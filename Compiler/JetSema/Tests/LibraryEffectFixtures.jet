@@ -16,8 +16,8 @@ use {
 }
 use verbs: jet_driver.verbs
 
-library_effect_fixture_reject: fn(file: String, code: String) Err! {
-    checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
+library_effect_fixture_reject: fn(file: String, code: String, source: String?{None}) Err! {
+    checked: shared5.compile_entry(file, false, None, shared4.CompileMode.Program, source, None)!
     if checked == {
         .Refused(refusal) -> {
             if !refusal.stderr.contains(code) { panic("{file}: refusal lost {code}") }
@@ -25,12 +25,14 @@ library_effect_fixture_reject: fn(file: String, code: String) Err! {
         }
         .Compiled(result, snapshot) -> {
             if result.internal_problem != None { panic("{file}: internal compiler failure") }
+            ^observed: ""
             loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                observed = "{observed} {diagnostic.code} {diagnostic.what}"
                 if diagnostic.severity == diagnostic_mod.ERROR && diagnostic.code == code {
                     return
                 }
             }
-            panic("{file}: expected checked refusal {code}")
+            panic("{file}: expected checked refusal {code}, got [{observed}]")
         }
     }
 }
@@ -48,6 +50,23 @@ library_effect_fixture_accept: fn(file: String) Err! {
             }
         }
     }
+}
+
+#Test("Secret uses its provider trait without introducing another effect root") {
+    file: "Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet"
+    library_effect_fixture_accept(file)!
+    library_effect_fixture_reject(file, "E0749", Val(`read_service: fn() -[Secret]> String { Secret.read("demo") ?? "missing" }
+run: fn() -[!Secret]> { _: read_service() }
+`))!
+    library_effect_fixture_reject(file, "E0761", Val(`use core.effects.[MemorySecret]
+Secret: struct {}
+run: fn() {
+    #Context(Secret: MemorySecret{secrets: [String:String]{}}) {}
+}
+`))!
+    library_effect_fixture_reject(file, "E0119", Val(`use core.effects.[SecretProvider]
+run: fn() -[SecretProvider]> {}
+`))!
 }
 
 #Test("library_effect_fixtures") {

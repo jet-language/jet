@@ -1820,6 +1820,17 @@ ComptimePlaceKey: struct {
     site: foundation.Span,
 }
 
+// The module slot and owner id address this check's index only. The
+// source keeps the symbolic owner and both spans for publication. Nested
+// checks share the immutable payload but decide independently whether
+// to hold a diagnostic. No payload is copied to take a snapshot.
+StagedBodyRow: struct {
+    slot: Int,
+    key: ComptimePlaceKey,
+    payload: Shared<ComptimeBodySource?>,
+    held: Bool,
+}
+
 // One module's index of staged places: each owner key's id in `owners`,
 // and the row each place names.
 ComptimePlaceRows: struct {
@@ -2112,7 +2123,7 @@ CheckContext: struct {
     return_view_provenance: foundation.ViewProvenanceMap?,
     name_references: [NameReferenceFact],
     comptime_requests: [ComptimeRequest],
-    comptime_body_sources: [ComptimeBodySource],
+    comptime_body_sources: [StagedBodyRow],
     // The calls of `#Recorded` callees this body makes (Calls/Recorded.jet).
     recorded_calls: [RecordedCall],
     // The records the body's heard calls' rules made (call_rule_records),
@@ -2292,6 +2303,9 @@ CheckContext: struct {
     // does not handle yet or a lost compiler invariant. These reach the
     // driver's internal-problem report (I2), never the user's diagnostics.
     incomplete_reasons: [String]{[String]{}},
+    // A lost compiler invariant recorded while checking this body, which
+    // ends its function as incomplete with a compiler fault (I2).
+    fault: String?{None},
     origin_facts: [foundation.TOriginProjection]{[foundation.TOriginProjection]{}},
     // The body's `todo` goals, with the card naming each one's expected type.
     typed_goals: [foundation.TTypedGoal]{[foundation.TTypedGoal]{}},
@@ -2508,6 +2522,9 @@ ScopeTable: struct {
     // What the bodies checked in this scope found out about shared types.
     // A copy starts without them, as does a new graph or module.
     settled: foundation.SettledTypes{foundation.SettledTypes{}},
+    // What the last check of a body asked (AskedRow), until it is published
+    // or the body is checked again.
+    asked: [foundation.AskedRow]{[foundation.AskedRow]{}},
     // Rollback support (sema_scope_mark / sema_scope_rollback): while a mark
     // is open, an in-place edit of an existing binding first records the old
     // row here, so a rollback restores the table without a whole-table copy.
@@ -3183,7 +3200,7 @@ check_context_init: fn() -> CheckContext {
         return_view_provenance: None,
         name_references: [NameReferenceFact]{},
         comptime_requests: [ComptimeRequest]{},
-        comptime_body_sources: [ComptimeBodySource]{},
+        comptime_body_sources: [StagedBodyRow]{},
         recorded_calls: [RecordedCall]{},
         derivations: [foundation.MarkerDerivation]{},
         comptime_body_values: ComptimeBodyValues{},
@@ -3290,7 +3307,7 @@ check_context_snapshot: fn(source: CheckContext) -> CheckContext {
     nested.stmt_base = source.arena.tree.stmt_base + source.arena.tree.stmts.len()
     nested.symbols = source.arena.tree.symbols.copy()
     nested.templates = source.arena.tree.templates.copy()
-    ^snapshot: CheckContext{
+    snapshot: CheckContext{
         exact_int_reachable: source.exact_int_reachable,
         unsafe_depth: source.unsafe_depth,
         duty_scope_depth: source.duty_scope_depth,
@@ -3327,8 +3344,8 @@ check_context_snapshot: fn(source: CheckContext) -> CheckContext {
         // values (a handle: Shared facts plus length) outlive the live context's later publication
         // edits.
         comptime_body_values: source.comptime_body_values.copy(),
-        comptime_body_source_modules: [Int]{},
-        comptime_body_source_rows: [ComptimePlaceRows]{},
+        comptime_body_source_modules: source.comptime_body_source_modules.copy(),
+        comptime_body_source_rows: source.comptime_body_source_rows.copy(),
         generic_crossings: source.generic_crossings.copy(),
         generic_calls: source.generic_calls.copy(),
         generic_duties: source.generic_duties.copy(),
@@ -3403,7 +3420,6 @@ check_context_snapshot: fn(source: CheckContext) -> CheckContext {
         requested_lints: source.requested_lints.copy(),
         suppress_positional_bool_lint: source.suppress_positional_bool_lint,
     }
-    comptime_body_sources_index(^snapshot)
     comptime_body_work_count(source.comptime_body_values, ComptimeBodyWorkOperation.ContextSnapshot)
     snapshot
 }
@@ -3614,7 +3630,7 @@ check_context_rollback: fn(context: ^CheckContext, mark: ^^CheckContextMark) {
     context.pending_loop_value = saved.pending_loop_value.move()
     context.collect_item_types = saved.collect_item_types.move()
     context.collect_item_if = saved.collect_item_if.copy()
-    context.last_loop_result_type = saved.last_loop_result_type.copy()
+    context.last_loop_result_type = saved.last_loop_result_type
     context.arrow_loop_body = saved.arrow_loop_body
     context.reactive_upgrades = saved.reactive_upgrades.move()
     context.reactive_upgrade_names = saved.reactive_upgrade_names.move()
@@ -3627,7 +3643,7 @@ check_context_rollback: fn(context: ^CheckContext, mark: ^^CheckContextMark) {
     context.inferred_failure_carrier = saved.inferred_failure_carrier.move()
     context.callback_return_open = saved.callback_return_open
     context.callback_return_closed = saved.callback_return_closed
-    context.callback_return_row = saved.callback_return_row.copy()
+    context.callback_return_row = saved.callback_return_row
     context.failure_contract_source = saved.failure_contract_source.move()
     context.failure_repair = saved.failure_repair.move()
     context.unwritten_failure_at = saved.unwritten_failure_at
@@ -3654,6 +3670,13 @@ check_context_rollback: fn(context: ^CheckContext, mark: ^^CheckContextMark) {
 // Every path that marks a body incomplete without a diagnostic calls this.
 check_unsupported: fn(context: ^CheckContext, reason: String) {
     context.incomplete_reasons.push(reason.copy())
+}
+
+// Records a lost compiler invariant on this body so it finishes incomplete
+// with a compiler fault instead of stopping the compiler process.
+check_fault: fn(context: ^CheckContext, reason: String) {
+    if context.fault == None { context.fault = Val("{reason}") }
+    context.incomplete_reasons.push("{reason}")
 }
 
 // Gives `value`, the checked form of `expr`, the expression's node id, or a

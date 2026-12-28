@@ -753,7 +753,21 @@ write_struct: fn(out: ^CodecOut, name: String, shape: CodecShape) {
         return
     }
     lines.push("body_codec_put_{function}: fn(out: ^BodyCodecOut, value: {name}) {{")
-    loop field in shape.fields { lines.push("    {put_call(field.ty, "value.{field.name}")}") }
+    if name == "Span" {
+        lines.push("    if out.relative_to.copy() == .Val(origin) {{")
+        lines.push("        if value.start < origin.start || value.end < value.start || value.end > origin.end {{")
+        lines.push("            out.relative_failed = true")
+        lines.push("            return")
+        lines.push("        }}")
+        lines.push("        body_codec_put_int(^out, value.start - origin.start)")
+        lines.push("        body_codec_put_int(^out, value.end - origin.start)")
+        lines.push("        return")
+        lines.push("    }}")
+    }
+    loop field in shape.fields {
+        value: if name == "FnBody" && field.name == "line" { "if out.relative_to == None {{ value.line }} else {{ 0 }}" } else { "value.{field.name}" }
+        lines.push("    {put_call(field.ty, value)}")
+    }
     lines.push("}}")
     lines.push("")
     lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(shape.takes_tables)}) -> {name} {{")

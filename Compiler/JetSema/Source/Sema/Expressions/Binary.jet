@@ -191,8 +191,17 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
     rhs_precise: shared3.expr_precise_name(program.registration_graph.interner, type_delta, checked_rhs.ty)
-    if shared3.dyn_float_literal_value(tables, check.tables_own, left) == .Val(number) && (shared3.is_type(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, checked_rhs.ty, environment, program)) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion"))) {
-        checked_lhs = shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_FLOAT, foundation.NodeKind.FloatLit{value: number}, checked_lhs.span)
+    if shared3.dyn_float_literal_value(tables, check.tables_own, left) == .Val(number) {
+        rhs_expected: shared3.expr_expected_type(^type_delta, checked_rhs.ty, environment, program)
+        if shared3.is_type(program.registration_graph.interner, type_delta, rhs_expected) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion")) {
+            checked_lhs = shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_FLOAT, foundation.NodeKind.FloatLit{value: number}, checked_lhs.span)
+        }
+    }
+    // `n + bump(^n)` adds what `n` held before the call. `&&` and `||` have
+    // read their left side by the time the right one runs.
+    if op != foundation.BinOp.And && op != foundation.BinOp.Or {
+        writes: shared3.ownership_part_writes(^type_delta, tables, right, program, environment, ^check)
+        checked_lhs = shared3.ownership_settle_part(^type_delta, tables, left, ^^checked_lhs, writes, program, environment, ^check) ?? return None
     }
     // A value whose type is not optional is never None, so `x == None` /
     // `x != None` would answer the same every time: refused here, before
@@ -248,7 +257,9 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     // layout values and compare into a Constraint (E2932 across axes).
     layout: shared3.expr_check_layout_binary(^type_delta, op, lhs, rhs, span, line, expected, program, environment, ^check)
     if layout.handled { return layout.value.copy() }
-    if shared3.is_type(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, lhs.ty, environment, program)) || shared3.is_type(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, rhs.ty, environment, program)) {
+    lhs_expected_ty: shared3.expr_expected_type(^type_delta, lhs.ty, environment, program)
+    rhs_expected_ty: shared3.expr_expected_type(^type_delta, rhs.ty, environment, program)
+    if shared3.is_type(program.registration_graph.interner, type_delta, lhs_expected_ty) || shared3.is_type(program.registration_graph.interner, type_delta, rhs_expected_ty) {
         if op == foundation.BinOp.And || op == foundation.BinOp.Or {
             check.diagnostics.push(shared3.condition_error(span))
             return None
@@ -662,7 +673,10 @@ expr_check_binary: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     // (sema_failure_err_coercion); the `Err` side is checked first to tell.
     if (op == foundation.BinOp.Eq || op == foundation.BinOp.Ne) && !expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) && !foundation.type_is_none(failure_set_value(^type_delta, tables, left, program, environment, check)) {
         checked_rhs: expr_check_operand(^type_delta, tables, op, right, foundation.type_none(), program, environment, ^check) ?? return None
-        left_expected: if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == (foundation.TypeView.Named{name: "Err"}) { foundation.Type?{Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})))} } else { foundation.Type?{None} }
+        left_expected: if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == (foundation.TypeView.Named{name: "Err"}) {
+            err_named_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
+            foundation.Type?{Val(foundation.types_syntax(program.registration_graph.interner, type_delta, err_named_ty))}
+        } else { foundation.Type?{None} }
         left_expected_id: if left_expected == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
         checked_lhs: expr_check_operand(^type_delta, tables, op, left, left_expected_id, program, environment, ^check) ?? return None
         return expr_check_binary_operands(^type_delta, tables, op, left, right, span, expected, checked_lhs, program, environment, ^check, checked_right: Val(checked_rhs))

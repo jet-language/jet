@@ -649,7 +649,7 @@ priv opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> OptPassIds
 // Lock-free single-threaded bottom-up optimization in exact `ids` order:
 // zero Shared mutex cells, zero IRFunction copies. Every non-recursive callee
 // precedes its callers in `ids` and is already finalized in `bodies.flat`.
-serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, ids: [Int], report: ^shared3.Report, live: [Bool]) {
+serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, ids: [Int], report: ^shared3.Report, live: [Bool]) {
     count: functions.len()
     if count == 0 { return }
     pass_ids: opt_pass_ids(view, options)
@@ -668,7 +668,7 @@ serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [Str
             skip
         }
         ^may_loop: false
-        optimized: opt_function_with(view, bodies, keys, glue, ^^body, recursive, sites, options, lint, pass_ids, ^scratch, ^report, ^may_loop)
+        optimized: opt_function_with(view, bodies, keys, glue, box_drops, ^^body, recursive, sites, options, lint, pass_ids, ^scratch, ^report, ^may_loop)
         summary: if options.inline == .Marked || recursive[id] || sites[id] == 0 { shared3.opt_callee_summary_none() } else { shared3.opt_callee_summary(view, optimized, pass_ids.poll, pass_ids.trap, pass_ids.turn, pass_ids.trace_name, pass_ids.summary_cap) }
         bodies.slot[id] = bodies.flat.len()
         bodies.flat.push(optimized)
@@ -719,6 +719,118 @@ only_frees: fn(f: shared3.Function, routes: [Int]) -> Bool {
         if op == .Drop || op == .DropList || op == .Call || op == .CallIndirect || (op == .CallRuntime && !routes.contains(f.a[at])) { return false }
     }
     true
+}
+
+// Extracts the light payload field drops from a pure single-payload wrapper
+// box drop glue (`if p != 0 { if block_release(p) { <drops>; free(p) } }`).
+// Rejects variant tag branches, Close, loops, calls, and non-light payloads.
+priv extract_box_drop_fields: fn(m: shared3.Module, functions: [shared3.Function], glue: [Int], light: [Bool], g: shared3.Function, routes: [Int], release: Int, out: ^[shared3.BoxDropField]) -> Bool {
+    if g.param_count != 1 { return false }
+    facts: shared3.facts3(g)
+    ^has_release: false
+    loop at in 0..<g.op.len() {
+        op: g.op[at]
+        if op == .Call || op == .CallIndirect || op == .Close || op == .DropList || op == .Store || op == .CopyBytes || op == .Loop || op == .Else || op == .Br || op == .BrIf || op == .StackAddress {
+            return false
+        }
+        if op == .CallRuntime {
+            if !routes.contains(g.a[at]) || g.c[at] < 1 || g.args[g.b[at]] != 0 { return false }
+            if g.a[at] == release { has_release = true }
+            skip
+        }
+        if op == .If {
+            cond: g.a[at]
+            if cond < 0 || facts.defs[cond] != 1 { return false }
+            cdef: facts.def_at[cond]
+            if cdef < 0 { return false }
+            cop: g.op[cdef]
+            if cop == .CallRuntime && g.a[cdef] == release && g.c[cdef] == 1 && g.args[g.b[cdef]] == 0 {
+                skip
+            }
+            if cop == .Ne {
+                la: g.a[cdef]
+                rb: g.b[cdef]
+                ok_null: (la == 0 && (shared3.const_at(g, facts, rb, cdef) ?? -1) == 0) || (rb == 0 && (shared3.const_at(g, facts, la, cdef) ?? -1) == 0)
+                if ok_null { skip }
+            }
+            return false
+        }
+        if op == .Drop {
+            slot: g.a[at]
+            if slot < 1 || facts.defs[slot] != 1 { return false }
+            d: facts.def_at[slot]
+            if d < 0 { return false }
+            dop: g.op[d]
+            if dop == .Load && g.a[d] == 0 && g.b[d] >= 0 {
+                frow: g.slot_type[slot]
+                if m.types[frow].kind != .Int && shared3.name2(m, m.types[frow].drop) != shared3.TEXT_DROP {
+                    return false
+                }
+                out.push(shared3.BoxDropField{offset: g.b[d], row: frow, by_addr: false})
+                skip
+            }
+            if dop == .Offset && g.a[d] == 0 && g.b[d] >= 0 {
+                frow: g.slot_type[slot]
+                off: g.b[d]
+                if shared3.name2(m, m.types[frow].drop) == shared3.TEXT_DROP {
+                    out.push(shared3.BoxDropField{offset: off, row: frow, by_addr: true})
+                    skip
+                }
+                if frow < glue.len() && glue[frow] >= 0 && frow < light.len() && light[frow] {
+                    sub: functions[glue[frow]]
+                    sub_facts: shared3.facts3(sub)
+                    loop k in 0..<sub.op.len() {
+                        if sub.op[k] != .Drop { skip }
+                        ss: sub.a[k]
+                        if ss < 1 || sub_facts.defs[ss] != 1 { return false }
+                        sd: sub_facts.def_at[ss]
+                        if sd < 0 { return false }
+                        if sub.op[sd] == .Load && sub.a[sd] == 0 && sub.b[sd] >= 0 {
+                            out.push(shared3.BoxDropField{offset: off + sub.b[sd], row: sub.slot_type[ss], by_addr: false})
+                        } else if sub.op[sd] == .Offset && sub.a[sd] == 0 && sub.b[sd] >= 0 {
+                            out.push(shared3.BoxDropField{offset: off + sub.b[sd], row: sub.slot_type[ss], by_addr: true})
+                        } else {
+                            return false
+                        }
+                    }
+                    skip
+                }
+            }
+            return false
+        }
+    }
+    has_release
+}
+
+// Per type row of `m`, precomputes the flat light field drops of pure wrapper
+// box drop glues once per module before parallel optimization begins.
+priv box_drop_table: fn(m: shared3.Module, functions: [shared3.Function], glue: [Int], light: [Bool]) -> shared3.BoxDropTable {
+    ^routes: [Int]{}
+    loop route in ([String]{"jet_rt_block_unique", "jet_rt_block_release", "jet_rt_free"}) {
+        routes.push(shared3.interned_name(m, route) ?? -2)
+    }
+    release: shared3.interned_name(m, "jet_rt_block_release") ?? -2
+    ^ok: [Bool]{}
+    ^start: [Int]{}
+    ^end: [Int]{}
+    ^fields: [shared3.BoxDropField]{}
+    loop row in 0..<glue.len() {
+        id: glue[row]
+        from: fields.len()
+        if id >= 0 && id < functions.len() && row < m.types.len() && m.types[row].kind == .Pointer {
+            if extract_box_drop_fields(m, functions, glue, light, functions[id], routes, release, ^fields) {
+                ok.push(true)
+                start.push(from)
+                end.push(fields.len())
+                skip
+            }
+            loop fields.len() > from { ^_: fields.pop() }
+        }
+        ok.push(false)
+        start.push(from)
+        end.push(from)
+    }
+    shared3.BoxDropTable{ok: ok.move(), start: start.move(), end: end.move(), fields: fields.move()}
 }
 
 // The functions of one thread of opt_prepare, in order, the direct calls
@@ -1117,7 +1229,7 @@ function4: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], f: ^^sha
     glue: if enabled2(options, "glue") { glue_table(m) } else { [Int]{} }
     ^scratch: shared3.opt_scratch()
     ^may_loop: false
-    opt_function_with(m, bodies, keys, glue, ^^f, recursive, sites, options, lint, opt_pass_ids(m, options), ^scratch, ^report, ^may_loop)
+    opt_function_with(m, bodies, keys, glue, shared3.box_drop_table_empty(), ^^f, recursive, sites, options, lint, opt_pass_ids(m, options), ^scratch, ^report, ^may_loop)
 }
 
 // After inlining, allow small acyclic leaves as well as straight-line
@@ -1146,7 +1258,7 @@ priv opt_tiny: fn(f: shared3.Function, leaf: Bool{false}) -> Bool {
     true
 }
 
-priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: OptPassIds, scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities{shared3.Capabilities{}}) -> shared3.Function {
+priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: OptPassIds, scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities{shared3.Capabilities{}}) -> shared3.Function {
     level: options.level
     ^body: f.move()
     ^checking: options.verify && shared3.lint2(m, lint, body, "prepare", ^report)
@@ -1198,7 +1310,9 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     }
     // Local boxes after simplify: the copies between a box and its uses are
     // coalesced, and the unique tests the frame answers fold away again.
-    if caps.boxes && level >= 1 && enabled2(options, "localbox") && shared3.opt_local_boxes(m, ^out) > 0 {
+    ^box_notes: [String]{}
+    ^box_frame_used: 0
+    if caps.boxes && level >= 1 && enabled2(options, "localbox") && shared3.opt_local_boxes(m, ^out, ^box_notes, ^box_frame_used, box_drops) > 0 {
         caps.stack = true
         if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
         shared3.with2(m, ^out, ^scratch, ^report)
@@ -1222,7 +1336,22 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         report.aggregates_replaced += replaced
         if replaced > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
         if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
+        // A List's header or a local struct is in registers now, so its
+        // small buffer or boxed field is no longer stored in memory.
+        if replaced > 0 && caps.boxes && enabled2(options, "localbox") {
+            box_notes = [String]{}
+            if shared3.opt_local_boxes(m, ^out, ^box_notes, ^box_frame_used, box_drops) > 0 {
+                if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
+                shared3.with2(m, ^out, ^scratch, ^report)
+                if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
+                second: shared3.replace2(m, ^out, level >= 2 && enabled2(options, "promote"))
+                report.aggregates_replaced += second
+                if second > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
+                if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
+            }
+        }
     }
+    if box_notes.len() > 0 { foundation.compiler_transfer_rows<String>(^report.steps, ^box_notes) }
     if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") && shared3.opt_strength(m, ^out) > 0 {
         if checking { checking = shared3.lint2(m, lint, out, "strength", ^report) }
         shared3.with2(m, ^out, ^scratch, ^report)
@@ -1431,7 +1560,7 @@ priv opt_scheduled_edges: fn(m: shared3.Module, functions: [shared3.Function], k
 // A function is published before its last dependent edge is released.
 // Each ID is pushed once, so the ready stacks cannot suffer ABA. No worker
 // holds a body guard during optimization or waits for a dependency level.
-scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], order: Order2, sites: ^^[Int], calls: shared3.Calls, weights: [Int], prepared: ^^[shared3.Capabilities], options: shared3.Options, lint: ^^shared3.Context2, workers: Int, report: ^shared3.Report, live: [Bool], loop_ids: ^[Int]) {
+scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: ^^shared3.BoxDropTable, order: Order2, sites: ^^[Int], calls: shared3.Calls, weights: [Int], prepared: ^^[shared3.Capabilities], options: shared3.Options, lint: ^^shared3.Context2, workers: Int, report: ^shared3.Report, live: [Bool], loop_ids: ^[Int]) {
     count: functions.len()
     if count == 0 { return }
     ^callee_start: [Int]{}
@@ -1508,6 +1637,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
         prepared: prepared.move(),
         view: shared3.lend2(^m),
         bodies: shared3.Cells{slot: slot.move(), cells: [Shared<[shared3.Function]>]{}, published: published.move()},
+        box_drops: box_drops.move(),
         sites: sites.move(),
         lint: lint.move(),
         pass_ids: pass_ids,
@@ -1556,6 +1686,7 @@ Flow: struct {
     prepared: [shared3.Capabilities],
     view: shared3.Module,
     bodies: shared3.Cells,
+    box_drops: shared3.BoxDropTable,
     sites: [Int],
     lint: shared3.Context2,
     pass_ids: OptPassIds,
@@ -1676,7 +1807,7 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [B
         dumps_before: part_report.dumps.len()
         lint_before: part_report.lint.len()
         ^may_loop: false
-        optimized: opt_function_with(flow.view, flow.bodies, keys, glue, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
+        optimized: opt_function_with(flow.view, flow.bodies, keys, glue, flow.box_drops, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
         first: queue.caller_start[id]
         limit: queue.caller_start[id + 1]
         summary: if first < limit { shared3.opt_callee_summary(flow.view, optimized, flow.pass_ids.poll, flow.pass_ids.trap, flow.pass_ids.turn, flow.pass_ids.trace_name, flow.pass_ids.summary_cap) } else { shared3.opt_callee_summary_none() }
@@ -2545,6 +2676,10 @@ MIN_INSTRUCTIONS_PER_THREAD2: 2000
 // Result whose payloads fit seven words qualifies, such as a Region's four.
 FRAME_BOX_BYTES: 64
 
+// Maximum total frame storage bytes `localbox` may add to any one function,
+// keeping recursive frames and small task stacks bounded.
+FRAME_BOX_FUNCTION_LIMIT: 512
+
 // Optimizes `m` in place at `options.level` (0, 1 or 2), on as many threads
 // as `threads` admits. A function's passes read only its own body and the
 // final bodies of its non-recursive callees, so a function runs once those
@@ -2599,6 +2734,7 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
     workers: threads_mod.compiler_threads_admit(threads, fn_count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     glue: if enabled2(options, "glue") { glue_table(m) } else { [Int]{} }
     light: light2(m, functions, glue)
+    box_drops: box_drop_table(m, functions, glue, light)
     routines: routines2(m)
     ^edges: Calls{start: [Int]{}, to: [Int]{}}
     ^prepared: [Capabilities]{}
@@ -2658,10 +2794,10 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
     if trace_sink == .Val(sink) { sink.begin("ir.opt.scheduled", "", -1, -1) }
     ^loop_ids: [Int]{}
     if workers > 1 {
-        scheduled(^m, ^functions, keys, glue, order, ^^sites, calls, weights, ^^prepared, options, lint, workers, ^report, live, ^loop_ids)
+        scheduled(^m, ^functions, keys, glue, ^^box_drops, order, ^^sites, calls, weights, ^^prepared, options, lint, workers, ^report, live, ^loop_ids)
     } else {
         ^view: lend2(^m)
-        serial_flat(view, ^functions, keys, glue, order.recursive, sites, options, lint, order.order, ^report, live)
+        serial_flat(view, ^functions, keys, glue, box_drops, order.recursive, sites, options, lint, order.order, ^report, live)
         lend_into(^m, ^view)
     }
     if trace_sink == .Val(sink) { sink.end("ir.opt.scheduled", fn_count) }

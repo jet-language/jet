@@ -11,6 +11,7 @@ use {
 use {
     diagnostics: jet_foundation.diagnostics
     hangar_root: jetpack_foundation.hangar_root
+    state_home: jet_foundation.state_root
 }
 
 #Error
@@ -42,15 +43,21 @@ PackageSourceEntry: struct {
 
 // `JET_PACKAGE_STORE_DIR`, else `<cache home>/sources`: fetched source trees
 // are replaceable.
-pkg_source_store_dir: fn() -[Env]> String {
+pkg_source_store_dir: fn() -[FS, Env]> String state_home.UserFolderError! {
     explicit: sys.get(ENV_JET_PACKAGE_STORE_DIR)
-    if explicit == .Val(path) { return path }
-    files.join(hangar_root.foundation_user_cache_root(), "sources")
+    if explicit == .Val(path) && path != "" { return Ok(path) }
+    Ok(files.join(hangar_root.foundation_user_cache_root()!, "sources"))
 }
 
-pkg_source_store_path: fn(name: String, version: String, fingerprint: String) -[Env]> String {
+pkg_source_store_path: fn(name: String, version: String, fingerprint: String) -[FS, Env]> String state_home.UserFolderError! {
     fp: fingerprint.removeprefix("sha256-")
-    files.join(pkg_source_store_dir(), "{name}-{version}-{fp}")
+    Ok(files.join(pkg_source_store_dir()!, "{name}-{version}-{fp}"))
+}
+
+priv pkg_source_store_user_folder: fn(error: state_home.UserFolderError) -> PackageSourceStoreError {
+    PackageSourceStoreError{
+        diagnostic: diagnostics.diagnostic_from_registry("E2105", None, error.what, error.why, error.fix),
+    }
 }
 
 pkg_source_store_component: fn(value: String) PackageSourceStoreError! {
@@ -97,7 +104,7 @@ pkg_source_snapshot_tree: fn(path: String) -[FS, Env, Time]> PackageSourceSnapsh
 }
 
 pkg_source_snapshot_authority: fn(source: tree_hash.FoundationDirectoryAuthority) -[FS, Env, Time]> PackageSourceSnapshot PackageSourceStoreError! {
-    root: pkg_source_store_dir()
+    root: pkg_source_store_dir() !! return Err(pkg_source_store_user_folder(err))
     store: tree_hash.foundation_open_directory_authority(root, true) !! return Err(pkg_source_store_io("creating source snapshot store", root, err))
     snapshots: store.child(".snapshots", true) !! return Err(pkg_source_store_io("opening source snapshot root", files.join(root, ".snapshots"), err))
     pkg_source_snapshot_into(source, snapshots)!
@@ -125,7 +132,7 @@ pkg_source_store_ensure: fn(name: String, version: String, fingerprint: String, 
     pkg_source_store_component(version)!
     fp: fingerprint.removeprefix("sha256-")
     pkg_source_store_component(fp)!
-    root: pkg_source_store_dir()
+    root: pkg_source_store_dir() !! return Err(pkg_source_store_user_folder(err))
     destination_name: "{name}-{version}-{fp}"
     destination: files.join(root, destination_name)
     parent: tree_hash.foundation_open_directory_authority(root, true) !! return Err(pkg_source_store_io("creating store entry parent", root, err))

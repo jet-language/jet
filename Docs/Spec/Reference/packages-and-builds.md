@@ -170,7 +170,9 @@ value is a `NamingCase`, as in `#Rename(.Camel)`. It applies to the fields and
 enum cases of every type the package declares: `user_id` is written `userId`,
 `FreeTier` `freeTier`. An acronym is written like any other word. The strongest
 name wins: a field's or case's own `#Rename("…")`, then its type's
-`#Rename(.Style)`, then the package's `naming:`, then the Jet name as written.
+`#Rename(.Style)`, then the package's `naming:`, then the default for that place.
+Data keys keep the Jet name as written. SQL columns use lowercase words joined
+by underscores, without pluralization.
 Flags (`--user-id`) and environment variables (`USER_ID`) keep their own fixed
 styles. `jet inspect shapes` prints every outside name of a type.
 

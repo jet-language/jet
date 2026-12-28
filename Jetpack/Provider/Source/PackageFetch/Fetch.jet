@@ -5,11 +5,11 @@ use files: core.files
 pkg_fetch: fn(verification: StoreVerification, project_root: String, manifest: Manifest, existing: LockFile?, options: PackageFetchOptions) -[FS, Env, Exec, Net, Time, Time.Wait, State]> PackageFetchResult PackageFetchError! {
     root: files.canonicalize(project_root) !! return Err(pkg_fetch_error("E1224", "couldn't open project root", "{err:Debug}", "restore the package directory"))
     pkg_check_toolchain(manifest, files.join(root, PACKAGE_FILE)) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
-    roots: pkg_resolve_roots()
+    roots: pkg_resolve_roots() !! return Err(pkg_fetch_error("E2105", err.what, err.why, err.fix))
     context: ProviderCtx{fixtures: provider_fixtures_from_env(None), store_dir: roots.hangar_dir(), offline: options.locked, project_dir: Val(root.copy()), nix_index: None, nix_roots: None, allow_local_nix_catalog: false}
     if options.locked {
         lock: existing.copy() ?? return Err(pkg_fetch_error("E1202", pkg_fetch_missing_lock_what(manifest), "locked mode requires an exact package graph", "run `jet fetch` and commit `.jet/lock`"))
-        pkg_lock_verify_lock_matches_manifest(lock, manifest, files.join(root, UNIFIED_LOCK_FILE)) !! return Err(pkg_fetch_lock_error(err))
+        pkg_lock_verify_lock_matches_manifest(lock, manifest, pkg_lock_path(root)) !! return Err(pkg_fetch_lock_error(err))
         pkg_lock_verify_all_manifest_deps_locked(manifest, lock) !! return Err(PackageFetchError{diagnostic: err.diagnostic()})
         lock.validate_completeness() !! return Err(PackageFetchError{diagnostic: err.diagnostic()})
         pkg_fetch_provenance(lock, manifest)!
@@ -181,7 +181,7 @@ pkg_fetch_locked_source: fn(name: String, package: LockedPackage, tree: String?)
     loop component in ([String]{name, package.version.copy(), package.fingerprint.removeprefix("sha256-")}) {
         pkg_source_store_component(component) !! return Err(pkg_fetch_locked_error(name, "locked source store identity is not one safe component"))
     }
-    path: pkg_source_store_path(name, package.version, package.fingerprint)
+    path: pkg_source_store_path(name, package.version, package.fingerprint) !! return Err(pkg_fetch_error("E2105", err.what, err.why, err.fix))
     expected: package.content_hash.copy() ?? if package.locked == .Val(revision) { revision.tree_hash } else { "" }
     if tree == .Val(directory) && expected != "" && !files.exists(path) {
         snapshot: pkg_source_snapshot_tree(directory) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})

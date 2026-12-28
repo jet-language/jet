@@ -16,7 +16,7 @@ use {
 }
 
 // How long one service probe may take, in milliseconds.
-PROBE_TIMEOUT_MS: 5000
+TIMEOUT_MS: 5000
 
 // Response headers a repeat of which Node drops, keeping the first.
 SINGLE_HEADERS: ["age", "authorization", "content-length", "content-type", "etag", "expires", "from", "host", "if-modified-since", "if-unmodified-since", "last-modified", "location", "max-forwards", "proxy-authorization", "referer", "retry-after", "server", "user-agent"]
@@ -26,14 +26,14 @@ SINGLE_HEADERS: ["age", "authorization", "content-length", "content-type", "etag
 // them) and body of a response, or the error of a request that failed, and
 // the latency in milliseconds. `probe` names the `method` (GET by default),
 // `path` and `body`; a request that takes `timeout_ms` fails.
-http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, FS.Read, Time, Rand, Env.Read]> Dyn {
+http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, FS.Read, Time, Rand, Env.Read, State.Read, State.Replace]> Dyn {
     started: time.instant()
     method: or_text(member(probe, "method"), "GET")
     path: if truthy_at(probe, "path") { js_text(dyn_at(probe, "path")) } else { "/" }
     ^request: client.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms * 1ms).redirects(0)
     if value_at(probe, "body") == .Val(sent) { request = request.body(js_text(sent)) }
-    answer: request.send() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
-    body: answer.text() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
+    answer: request.send() !! return failed_probe(request_error(err, port, started, timeout_ms), started)
+    body: answer.text() !! return failed_probe(request_error(err, port, started, timeout_ms), started)
     ^out: Dyn.object()
     out["ok"] = Dyn.Bool(true)
     out["status"] = Dyn.Int(answer.status())
@@ -47,7 +47,7 @@ http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, FS.Read, Time, Ran
 // one: a line service's body is the expected line; an HTTP service's
 // status and body are the expected ones when the probe names them, and its
 // headers carry every expected header.
-probe_matches: fn(probe: Dyn, result: Dyn, protocol: Dyn) -> Bool {
+response_matches: fn(probe: Dyn, result: Dyn, protocol: Dyn) -> Bool {
     if !truthy_at(result, "ok") { return false }
     if protocol == Dyn.Text("line") {
         return strictly_equal(value_at(result, "body"), value_at(probe, "expect"))
@@ -106,7 +106,7 @@ failed_probe: fn(error: String, started: time.Instant) -> Dyn {
 // The error Node gives for a request to local `port` that failed: a request
 // still unanswered once `timeout_ms` passed since `started` timed out, one
 // that could not connect was refused, and any other one hung up.
-probe_error: fn(error: HTTPError, port: Int, started: time.Instant, timeout_ms: Int) -> String {
+request_error: fn(error: HTTPError, port: Int, started: time.Instant, timeout_ms: Int) -> String {
     if {
         error == .Timeout(_) || started.elapsed().ns >= timeout_ms * 1000000 -> "HTTP probe timeout"
         error == .Connect(_) -> "connect ECONNREFUSED 127.0.0.1:{port}"
@@ -200,13 +200,13 @@ closed_probe: fn(stream: TCPStream, result: ^^Dyn) -> Dyn {
 
 // One probe of the service on local `port` over `protocol`: a line probe
 // for "line", else an HTTP probe, each failing after 5 seconds.
-service_probe: fn(port: Int, probe: Dyn, protocol: String) -[Net, FS.Read, Time, Rand, Env.Read]> Dyn {
-    if protocol == "line" { line_probe(port, probe, PROBE_TIMEOUT_MS) } else { http_probe(port, probe, PROBE_TIMEOUT_MS) }
+service_probe: fn(port: Int, probe: Dyn, protocol: String) -[Net, FS.Read, Time, Rand, Env.Read, State.Read, State.Replace]> Dyn {
+    if protocol == "line" { line_probe(port, probe, TIMEOUT_MS) } else { http_probe(port, probe, TIMEOUT_MS) }
 }
 
 // Why the answer `result` to `probe` over `protocol` is not the expected
 // one: the error of a probe that failed, else the first part that differs.
-probe_mismatch: fn(probe: Dyn, result: Dyn, protocol: String) -> String {
+response_mismatch: fn(probe: Dyn, result: Dyn, protocol: String) -> String {
     if !truthy_at(result, "ok") { return js_text(dyn_at(result, "error")) }
     if protocol == "line" {
         return "body {json_shown(value_at(result, "body"))}, expected {json_shown(value_at(probe, "expect"))}"
@@ -259,11 +259,11 @@ json_shown: fn(value: Dyn?) -> String {
 #Test("a probe matches only an answer that is ok and as expected") {
     answer: Dyn{[String:Dyn]{"ok": Dyn.Bool(true), "status": Dyn.Int(200), "body": "hi", "headers": Dyn{[String:Dyn]{"content-type": "text/plain"}}}}
     probe: Dyn{[String:Dyn]{"expectStatus": Dyn.Int(200), "expectBody": "hi", "expectHeaders": Dyn{[String:Dyn]{"Content-Type": "text/plain"}}}}
-    assert(probe_matches(probe, answer, Dyn.Text("http")))
-    assert(!probe_matches(Dyn{[String:Dyn]{"expectStatus": Dyn.Null, "expectHeaders": Dyn{[String:Dyn]{"Content-Type": "text/plain"}}}}, answer, Dyn.Text("http")))
-    assert(!probe_matches(Dyn{[String:Dyn]{"expectStatus": Dyn.Int(200)}}, answer, Dyn.Null))
-    assert(probe_matches(Dyn{[String:Dyn]{"expect": "hi"}}, answer, Dyn.Text("line")))
-    assert(!probe_matches(probe, Dyn{[String:Dyn]{"ok": Dyn.Bool(false)}}, Dyn.Text("http")))
+    assert(response_matches(probe, answer, Dyn.Text("http")))
+    assert(!response_matches(Dyn{[String:Dyn]{"expectStatus": Dyn.Null, "expectHeaders": Dyn{[String:Dyn]{"Content-Type": "text/plain"}}}}, answer, Dyn.Text("http")))
+    assert(!response_matches(Dyn{[String:Dyn]{"expectStatus": Dyn.Int(200)}}, answer, Dyn.Null))
+    assert(response_matches(Dyn{[String:Dyn]{"expect": "hi"}}, answer, Dyn.Text("line")))
+    assert(!response_matches(probe, Dyn{[String:Dyn]{"ok": Dyn.Bool(false)}}, Dyn.Text("http")))
 }
 
 #Test("repeated response headers merge as Node merges them") {

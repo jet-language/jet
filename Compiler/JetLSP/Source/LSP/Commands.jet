@@ -1,5 +1,6 @@
 // Code lenses and the commands `workspace/executeCommand` runs.
 use {
+    state_home: jet_foundation.state_root
     core.encoding.[Dyn]
     lsp_command_files: core.files
     names_mod: jet_foundation.names
@@ -177,12 +178,12 @@ reasoning_lens: fn(record: foundation.DerivationRecord) -> String {
 
 // The nearest enclosing directory holding `package.jet` or `.jet/perf/reports`,
 // else the file's own parent directory.
-budget_project_root: fn(path: String) -[FS.Read]> String {
+budget_project_root: fn(path: String) -[FS, Env]> String {
     ^dir: if lsp_command_files.is_dir(path) { "{path}" } else { lsp_command_files.dirname(path) }
     if dir == "" { return "." }
     first: "{dir}"
     loop {
-        if lsp_command_files.is_file(lsp_command_files.join(dir, "package.jet")) || lsp_command_files.is_dir(lsp_command_files.join(dir, ".jet/perf/reports")) {
+        if lsp_command_files.is_file(lsp_command_files.join(dir, "package.jet")) || lsp_command_files.is_dir(lsp_command_files.join((state_home.state_root(dir, "perf/reports") !! return dir.copy()), ".jet/perf/reports")) {
             return dir
         }
         parent: lsp_command_files.dirname(dir)
@@ -249,7 +250,7 @@ budget_report_entry_json: fn(report: canonical_json.CanonicalJSON) -> String? {
 // `jet.budgetReports` with arguments [uri] projects the verified canonical
 // reports under `<root>/.jet/perf/reports` strictly read-only without
 // measuring or writing any file.
-budget_reports_response: fn(params: Dyn?, id: Dyn) -[FS.Read]> String {
+budget_reports_response: fn(params: Dyn?, id: Dyn) -[FS, Env]> String {
     arguments: if (shared.param2(params, "arguments") ?? return shared.error_response(id, -32602, BUDGET_REPORTS_USAGE)) == {
         .Array(rows) -> rows
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
@@ -259,7 +260,7 @@ budget_reports_response: fn(params: Dyn?, id: Dyn) -[FS.Read]> String {
     if arguments.len() < 1 { return shared.error_response(id, -32602, BUDGET_REPORTS_USAGE) }
     uri: shared.text_value(arguments[0]) ?? return shared.error_response(id, -32602, BUDGET_REPORTS_USAGE)
     root: budget_project_root(uri_mod.to_path(uri))
-    reports_dir: lsp_command_files.join(root, ".jet/perf/reports")
+    reports_dir: lsp_command_files.join((state_home.state_root(root, "perf/reports") !! return shared.error_response(id, -32602, err.message())), ".jet/perf/reports")
     ^reports: [String]{}
     ^rejected: [String]{}
     if lsp_command_files.is_dir(reports_dir) {

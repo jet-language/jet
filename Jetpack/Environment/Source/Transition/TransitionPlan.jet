@@ -7,6 +7,7 @@
 // bytes its journal recorded. A plan is safe to preview, apply, and fold
 // without timestamps or last-writer-wins behavior.
 use {
+    project_paths: jet_foundation.state_root
     project_lock: jetpack_foundation.project_lock
     package_facts: jet_pkg_model.package_facts
     files: core.files
@@ -129,7 +130,8 @@ TransitionPlan: struct {
             if journal_parent == "" {
                 return Err(package_source_edit.env_transition_error("transition journal has no parent"))
             }
-            transition_journal.env_transition_create_real_dirs(self.root, journal_parent)!
+            journal_root: project_paths.rooted_store_root(self.root, [String]{".jet"}, true) !! return Err(package_source_edit.env_transition_error("{err:Debug}"))
+            transition_journal.env_transition_create_real_dirs(journal_root, journal_parent)!
             transition_journal.env_transition_write_atomic(self.journal_path, self.journal)!
         }
         if self.apply_changes() == {
@@ -146,7 +148,7 @@ TransitionPlan: struct {
             env_transition_apply_state(self.root, path, desired)!
         }
         if self.reverse && files.exists(self.journal_path) {
-            transition_journal.env_transition_remove_regular(self.root, self.journal_path)!
+            transition_journal.env_transition_remove_regular((project_paths.state_root(self.root, "package-transition") !! return Err(package_source_edit.env_transition_error(err.message()))), self.journal_path)!
         }
     }
 
@@ -289,7 +291,7 @@ env_transition_fold_plan: fn(root: String, path: String) -[FS, Env]> TransitionP
     if relative == transition_journal.TRANSITION_PACKAGE_FILE {
         return Err(package_source_edit.env_transition_error("jet fold needs the generated file named by a split, not package.jet"))
     }
-    journal_dir: files.join(canonical, transition_journal.DIR)
+    journal_dir: files.join((project_paths.state_root(canonical, "package-transition") !! return Err(package_source_edit.env_transition_error(err.message()))), transition_journal.DIR)
     entries: files.list_dir(journal_dir) !! return Err(package_source_edit.env_transition_error("no transition journal for {relative}: {err:Debug}"))
     ^matches: [TransitionJournalMatch]{}
     loop entry in entries {
@@ -318,7 +320,7 @@ TransitionJournalMatch: struct {
 }
 
 env_transition_forward_plan: fn(root: String, operation: String, changes: [transition_journal.TransitionFileChange], before_fingerprint: String, after_fingerprint: String) -> TransitionPlan environment_error.EnvironmentError! {
-    journal_path: transition_journal.env_transition_journal_path(root, operation, changes)
+    journal_path: transition_journal.env_transition_journal_path(root, operation, changes) !! return Err(package_source_edit.env_transition_error(err.message()))
     encoded: transition_journal.env_transition_encode_journal(transition_journal.TransitionJournal{operation: operation.copy(), before_fingerprint: before_fingerprint.copy(), after_fingerprint: after_fingerprint.copy(), changes: changes.copy()})
     if encoded.len() > transition_journal.TRANSITION_MAX_JOURNAL_BYTES {
         return Err(package_source_edit.env_transition_error("transition journal exceeds the {transition_journal.TRANSITION_MAX_JOURNAL_BYTES}-byte limit"))

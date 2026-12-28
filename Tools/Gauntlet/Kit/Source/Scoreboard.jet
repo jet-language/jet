@@ -9,7 +9,7 @@ use {
     comparison.[peer_comparisons, primary_metric, unjudged_cell]
     metrics.[loss_owner_category]
     policy.[CEILING_REFERENCES, PEER_FLOOR_METRICS, invalid_applicability, matrix_cell_mode, matrix_peer_languages, metric_applicability, ratio_verdict, ratio_verdicts, required_policy_cells, strict_performance_policy, strict_performance_policy_issues, tier_policy]
-    result.[GATED_RUN_CACHE_STATES, RATIO_TIERS, comparable_at_tier, is_value, members, peer_tier_policy, positive, result_shape_issues, tier_policy_object]
+    result.[GATED_RUN_CACHE_STATES, RATIO_TIERS, comparable_at_tier, is_value, members, peer_tier_policy, positive, report_shape_issues, tier_policy_object]
     shape.[ENTRY_MODES, comparison_metrics, truthy]
     tree.[int_at, is_true, items_at, member, number_at, put_present, text_at, text_or_empty, texts_at, value_at]
 }
@@ -60,7 +60,7 @@ tower_state: fn(store: Dyn) -> TowerState {
 // measured them (`measurements`, null when none did).
 scoreboard: fn(matrix: Dyn, results: Dyn, manifest: Dyn, tower: TowerState?, ceiling: Dyn) -> Dyn {
     inputs: items_at(results, "")
-    issues: combinatorics.unique<String>(inputs.flat_map(fn(result) { result_shape_issues(result, matrix) }).concat(strict_performance_policy_issues(matrix)))
+    issues: combinatorics.unique<String>(inputs.flat_map(fn(result) { report_shape_issues(result, matrix) }).concat(strict_performance_policy_issues(matrix)))
     allowed: items_at(manifest, "corpus/allowed_uncovered_cells")
     canonical: inputs.filter(fn(result) { value_at(result, "entry") == .Val(.Object(_)) || value_at(result, "entry") == .Val(.Array(_)) })
     owners: member(manifest, "loss_owners") ?? Dyn.object()
@@ -132,7 +132,7 @@ scoreboard: fn(matrix: Dyn, results: Dyn, manifest: Dyn, tower: TowerState?, cei
     ^loss_owners: Dyn.object()
     loss_owners["declared"] = owners
     loss_owners["tower"] = if state == {
-        .Available(found) -> Dyn{[String:Dyn]{"status": "available", "revision": found.revision}}
+        .Available(found) -> Dyn{[String:Dyn]{"status": "available", "revision": found.revision.move()}}
         .Unavailable(reason) -> Dyn{[String:Dyn]{"status": "unavailable", "reason": reason}}
     }
     loss_owners["unresolved"] = Dyn.Array(unresolved)
@@ -371,7 +371,7 @@ peer_record: fn(entry: Dyn, language: String, comparison: Dyn, rows: Dyn, metric
     tiers: rules.map(fn(rule) { rule.tier })
     ^comparisons: Dyn.object()
     loop item in metrics {
-        comparisons[item] = scoreboard_metric_comparison(entry, language, comparison, item, tiers)
+        comparisons[item] = metric_comparison(entry, language, comparison, item, tiers)
     }
     ^verdicts: Dyn.object()
     loop item in metrics { verdicts[item] = member(comparisons, "{item}/verdict") ?? Dyn.Null }
@@ -422,7 +422,7 @@ peer_record: fn(entry: Dyn, language: String, comparison: Dyn, rows: Dyn, metric
 // One metric of a peer on each of the peer's `tiers`: the comparison's
 // cell re-judged, so that a cell counts only when it is measured with the
 // verdict of its own ratio, and a verdict over the ratio tiers.
-scoreboard_metric_comparison: fn(entry: Dyn, language: String, comparison: Dyn, metric: String, tiers: [String]) -> Dyn {
+metric_comparison: fn(entry: Dyn, language: String, comparison: Dyn, metric: String, tiers: [String]) -> Dyn {
     declared: metric_applicability(entry, language, metric)
     if text_or_empty(declared, "status") == {
         "invalid" -> return unmeasured_metric_comparison(tiers, declared, text_or_empty(declared, "reason"))

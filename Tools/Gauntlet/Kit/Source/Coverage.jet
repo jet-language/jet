@@ -21,7 +21,7 @@ use {
     tree.[int_at, items_at, member, number_at, text_at, texts_at, truthy_at]
 }
 
-COVERAGE_MINIMUM_PROGRAMS: 30
+MINIMUM_PROGRAMS: 30
 
 MEMORY_METRIC: "runtime_peak_rss_kb"
 
@@ -47,7 +47,7 @@ OwnerCard: struct {
 // One program of the corpus with its matched peers (each with its twin) and
 // loss owners: a gauntlet program's cards by metric category, a workload's
 // cards.
-CoverageProgram: struct {
+Program: struct {
     source: String,
     name: String,
     key: String,
@@ -70,13 +70,13 @@ ScriptBenchCell: struct {
 }
 
 #Codable
-CoverageSources: struct {
+Sources: struct {
     gauntlet: Int,
     scriptbench: Int,
 }
 
 #Codable
-CoverageLoss: struct {
+Loss: struct {
     source: String,
     program: String,
     cells: [String],
@@ -89,7 +89,7 @@ CoverageLoss: struct {
 }
 
 #Codable
-CoverageGap: struct {
+Gap: struct {
     source: String,
     program: String,
     cells: [String],
@@ -101,16 +101,16 @@ CoverageGap: struct {
 #Codable
 LossRoot: struct {
     owner: String,
-    losses: [CoverageLoss],
+    losses: [Loss],
 }
 
 #Codable
-CoverageCensus: struct {
+Census: struct {
     programs: Int,
-    sources: CoverageSources,
+    sources: Sources,
     measured: Int,
-    losses: [CoverageLoss],
-    uncovered: [CoverageGap],
+    losses: [Loss],
+    uncovered: [Gap],
     roots: [LossRoot],
 }
 
@@ -123,7 +123,7 @@ CensusFile: struct {
     gauntlet_report: String,
     scriptbench: String,
     corpus_issues: [String],
-    #Codable(.Flatten) census: CoverageCensus,
+    #Codable(.Flatten) census: Census,
 }
 
 // A lost reading's values: Jet's, the peer's and their ratio Jet/peer.
@@ -142,7 +142,7 @@ Reading: enum {
 
 // Why the corpus cannot be read: the file and its read or parse error.
 #Error
-CoverageError: struct {
+CorpusError: struct {
     message: String,
 
     impl Display {
@@ -151,9 +151,9 @@ CoverageError: struct {
 }
 
 // The JSON file `path` under `repo`.
-read_manifest: fn(repo: String, path: String) -> Dyn CoverageError! {
-    text: files.read(files.join(repo, path)) !! return Err(CoverageError{message: "{path}: {err}"})
-    tree: json.parse(text) !! return Err(CoverageError{message: "{path}: {err}"})
+read_manifest: fn(repo: String, path: String) -> Dyn CorpusError! {
+    text: files.read(files.join(repo, path)) !! return Err(CorpusError{message: "{path}: {err}"})
+    tree: json.parse(text) !! return Err(CorpusError{message: "{path}: {err}"})
     Ok(tree)
 }
 
@@ -176,13 +176,13 @@ corpus_entry_dir: fn(catalog: EntryCatalog, name: String) -> String? {
 // twin in its source directory: LuaJIT runs the Lua twin), then one per
 // ScriptBench workload. A corpus entry is named by its entry.json name and
 // found in whichever entry folder declares it (load_entries).
-load_corpus: fn(repo: String) -[FS, IO]> [CoverageProgram] CoverageError! {
+load_corpus: fn(repo: String) -[FS, IO]> [Program] CorpusError! {
     manifest: read_manifest(repo, "Tools/Gauntlet/measurement-manifest.json")!
     bench: read_manifest(repo, "Tools/Perf/Scriptbench/manifest.json")!
     catalog: load_entries(files.join(repo, "Tools/Gauntlet/Entries"), None)
-    ^programs: [CoverageProgram]{}
+    ^programs: [Program]{}
     loop name in texts_at(manifest, "corpus/entry_names") {
-        dir: corpus_entry_dir(catalog, name) ?? return Err(CoverageError{message: "the coverage corpus names no entry: {name}"})
+        dir: corpus_entry_dir(catalog, name) ?? return Err(CorpusError{message: "the coverage corpus names no entry: {name}"})
         entry: read_manifest(dir, "entry.json")!
         ^peers: [Twin]{}
         loop language in texts_at(entry, "languages") {
@@ -200,7 +200,7 @@ load_corpus: fn(repo: String) -[FS, IO]> [CoverageProgram] CoverageError! {
                 }
             }
         }
-        programs.push(CoverageProgram{source: "gauntlet", name: name.copy(), key: name, cells: texts_at(entry, "cells"), peers: peers, owner_cards: owners, cards: []})
+        programs.push(Program{source: "gauntlet", name: name.copy(), key: name, cells: texts_at(entry, "cells"), peers: peers, owner_cards: owners, cards: []})
     }
     peer_files: items_at(bench, "peers")
     loop workload in items_at(bench, "workloads") {
@@ -211,17 +211,17 @@ load_corpus: fn(repo: String) -[FS, IO]> [CoverageProgram] CoverageError! {
             file: peer_files.find(fn(known) { text_at(known, "name") == Val((wanted)) }).map(fn(known) { text_at(known, "file") })
             peers.push(Twin{peer: peer, path: if file == .Val(name) { Val(files.join(dir, name)) } else { None }})
         }
-        programs.push(CoverageProgram{source: "scriptbench", name: text_at(workload, "dir") ?? "", key: text_at(workload, "id") ?? "", cells: [], peers: peers, owner_cards: [], cards: texts_at(workload, "cards")})
+        programs.push(Program{source: "scriptbench", name: text_at(workload, "dir") ?? "", key: text_at(workload, "id") ?? "", cells: [], peers: peers, owner_cards: [], cards: texts_at(workload, "cards")})
     }
     Ok(programs)
 }
 
 // Why `programs` is not a coverage corpus: too few programs, a repeated
 // one, or one without a peer twin on disk.
-corpus_issues: fn(programs: [CoverageProgram]) -[FS]> [String] {
+corpus_issues: fn(programs: [Program]) -[FS]> [String] {
     ^issues: [String]{}
-    if programs.len() < COVERAGE_MINIMUM_PROGRAMS {
-        issues.push("the corpus has {programs.len()} programs, fewer than {COVERAGE_MINIMUM_PROGRAMS}")
+    if programs.len() < MINIMUM_PROGRAMS {
+        issues.push("the corpus has {programs.len()} programs, fewer than {MINIMUM_PROGRAMS}")
     }
     ^seen: [String]{}
     loop program in programs {
@@ -258,7 +258,7 @@ column: fn(columns: [String], values: [String], name: String) -> String? {
 
 // The owner of a loss on `metric`: a workload's cards, a gauntlet program's
 // card for the metric's category, or "unowned".
-owner_of: fn(program: CoverageProgram, metric: String) -> String {
+owner_of: fn(program: Program, metric: String) -> String {
     if program.source == "scriptbench" {
         return if program.cards.len() > 0 { program.cards.join(",") } else { "unowned" }
     }
@@ -290,7 +290,7 @@ gauntlet_reading: fn(result: Dyn?, peer: String, metric: String) -> Reading {
 // One reading of a ScriptBench workload: its jet-bin cell for `peer` on
 // `metric`. Bench judges the unrounded ratio, so its verdict decides; a peer
 // that overran the timeout is a win on wall with no ratio.
-scriptbench_reading: fn(cells: [ScriptBenchCell], program: CoverageProgram, peer: String, metric: String) -> Reading {
+scriptbench_reading: fn(cells: [ScriptBenchCell], program: Program, peer: String, metric: String) -> Reading {
     wanted: if metric == MEMORY_METRIC { "rss" } else { "wall" }
     loop cell in cells {
         // `Val((name))` compares with the name's value; `Val(name)` would bind a new one.
@@ -312,10 +312,10 @@ cell_number: fn(text: String?) -> Float { Float.parse(text ?? "") !! math.NAN }
 
 // The census: every loss and every uncovered reading of `programs`, from a
 // gauntlet report and ScriptBench cells, with the losses grouped by owner.
-build_census: fn(programs: [CoverageProgram], report: Dyn, cells: [ScriptBenchCell]) -> CoverageCensus {
+build_census: fn(programs: [Program], report: Dyn, cells: [ScriptBenchCell]) -> Census {
     results: items_at(report, "entries")
-    ^losses: [CoverageLoss]{}
-    ^uncovered: [CoverageGap]{}
+    ^losses: [Loss]{}
+    ^uncovered: [Gap]{}
     ^measured: 0
     ^gauntlet: 0
     loop program in programs {
@@ -330,13 +330,13 @@ build_census: fn(programs: [CoverageProgram], report: Dyn, cells: [ScriptBenchCe
                 if reading == {
                     .NotApplicable -> {}
                     .Uncovered(reason) -> {
-                        uncovered.push(CoverageGap{source: program.source.copy(), program: program.name.copy(), cells: program.cells.copy(), peer: peer.copy(), metric: metric, reason: reason})
+                        uncovered.push(Gap{source: program.source.copy(), program: program.name.copy(), cells: program.cells.copy(), peer: peer.copy(), metric: metric, reason: reason})
                     }
                     .Won -> { measured += 1 }
                     .Lost(values) -> {
                         measured += 1
                         owner: owner_of(program, metric)
-                        losses.push(CoverageLoss{source: program.source.copy(), program: program.name.copy(), cells: program.cells.copy(), peer: peer.copy(), metric: metric, jet: values.jet, peer_value: values.peer, ratio: values.ratio, owner: owner})
+                        losses.push(Loss{source: program.source.copy(), program: program.name.copy(), cells: program.cells.copy(), peer: peer.copy(), metric: metric, jet: values.jet.move(), peer_value: values.peer.move(), ratio: values.ratio, owner: owner})
                     }
                 }
             }
@@ -346,9 +346,9 @@ build_census: fn(programs: [CoverageProgram], report: Dyn, cells: [ScriptBenchCe
     grouped: losses.copy().group_by(.owner)
     ^owners: grouped.keys().to_list()
     owners.sort()
-    CoverageCensus{
+    Census{
         programs: programs.len(),
-        sources: CoverageSources{gauntlet: gauntlet, scriptbench: programs.len() - gauntlet},
+        sources: Sources{gauntlet: gauntlet, scriptbench: programs.len() - gauntlet},
         measured: measured,
         losses: losses,
         uncovered: uncovered,
@@ -356,12 +356,12 @@ build_census: fn(programs: [CoverageProgram], report: Dyn, cells: [ScriptBenchCe
     }
 }
 
-test_gauntlet_program: fn(name: String, twin: String) -> CoverageProgram {
-    CoverageProgram{source: "gauntlet", name: name.copy(), key: name.copy(), cells: ["cell.{name}"], peers: [Twin{peer: "c", path: Val(twin.copy())}], owner_cards: [OwnerCard]{{category: "runtime", card: 1111}, {category: "rss", card: 1112}}, cards: []}
+test_gauntlet_program: fn(name: String, twin: String) -> Program {
+    Program{source: "gauntlet", name: name.copy(), key: name.copy(), cells: ["cell.{name}"], peers: [Twin{peer: "c", path: Val(twin.copy())}], owner_cards: [OwnerCard]{{category: "runtime", card: 1111}, {category: "rss", card: 1112}}, cards: []}
 }
 
-test_scriptbench_program: fn(name: String, twin: String) -> CoverageProgram {
-    CoverageProgram{source: "scriptbench", name: name.copy(), key: "w-{name}", cells: [], peers: [Twin{peer: "python", path: Val(twin.copy())}], owner_cards: [], cards: ["#2222"]}
+test_scriptbench_program: fn(name: String, twin: String) -> Program {
+    Program{source: "scriptbench", name: name.copy(), key: "w-{name}", cells: [], peers: [Twin{peer: "python", path: Val(twin.copy())}], owner_cards: [], cards: ["#2222"]}
 }
 
 // A gauntlet report holding `name`'s aot comparison with peer `c`, one
@@ -407,8 +407,8 @@ TEST_HEADER: "workload\ttier\tpeer\tmetric\tjet\tpeer_value\tratio\tverdict\tcar
 
 #Test("a corpus under 30 programs, a repeated program and a missing twin are corpus issues") {
     here: files.cwd()!
-    ^programs: [CoverageProgram]{}
-    loop index in 0..<(COVERAGE_MINIMUM_PROGRAMS - 1) {
+    ^programs: [Program]{}
+    loop index in 0..<(MINIMUM_PROGRAMS - 1) {
         programs.push(test_gauntlet_program("p{index}", here))
     }
     assert_eq(corpus_issues(programs), ["the corpus has 29 programs, fewer than 30"])

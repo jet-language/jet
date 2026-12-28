@@ -19,8 +19,8 @@ use {
     comparison.[TIMER_SCHEMA, peer_comparisons, primary_metric]
     memory_safety_fuzz.[limited]
     policy.[TierRule, WEB_WASM_LANGUAGES, base_language, language_source_dir, tier_policy]
-    probe.[connect_within, http_probe, json_shown, line_probe, probe_matches, probe_mismatch, service_probe]
-    process_tree.[PROCESS_POLL_MS, process_tree_pids, processes_ended, signal_process_tree]
+    probe.[connect_within, http_probe, json_shown, line_probe, response_matches, response_mismatch, service_probe]
+    process_tree.[PROCESS_POLL_MS, tree_pids, processes_ended, signal_process_tree]
     publication.[or_text]
     result.[members, object_or_empty, positive]
     scoreboard.[strictly_equal]
@@ -40,7 +40,7 @@ GATED_STATE_ORDER: ["edited", "repeat"]
 TIER_TIMEOUT_CAP_MS: 180000
 
 // How much of a failed run's stderr a reason keeps, and a timer sample.
-STAGE_REASON_LIMIT: 300
+REASON_LIMIT: 300
 
 SAMPLE_STDERR_LIMIT: 500
 
@@ -91,7 +91,7 @@ WEB_ASSET_URL: Regex{\bnew\s+URL\(\s*[\x22']([^\x22']+)[\x22']\s*,\s*import\.met
 // on a --languages run the rows it measures (None for every row): every
 // other row with a program is recorded unmeasured, with its program's tree
 // hash, and so are Jet's tiers when "jet" is not among them.
-StageOptions: struct {
+StagingOptions: struct {
     jet_bin: String,
     runs: Int?,
     dev: Bool,
@@ -198,7 +198,7 @@ WebFile: struct {
 // The entry `entry`, from `entry_dir`, staged under `run_dir` and measured:
 // its rows, Jet tiers, comparisons and provenance, as stageEntry returns
 // them. `repo_dir` holds the JetEnv runner and the timer.
-stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String, options: StageOptions) -[Net, FS, IO, Time, Rand, Env, Exec]> Dyn IOError! {
+run_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String, options: StagingOptions) -[Net, FS, IO, Time, Rand, Env, Exec, State.Read, State.Replace]> Dyn IOError! {
     s: stager(repo_dir, run_dir, options)
     name: js_text(dyn_at(entry, "name"))
     entry_stage: path_joined(run_dir, name)
@@ -241,7 +241,7 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
             else -> {
                 ran: run_in(s, entry_stage, ["python3", script, fixture_out.copy()], .Plain, s.timeout_ms)
                 if ran.code != 0 {
-                    return Ok(broken_entry(entry, languages_value, languages, options, "fixture generator exit {ran.code}: {limited(ran.stderr.trim(), STAGE_REASON_LIMIT)}", provenance))
+                    return Ok(broken_entry(entry, languages_value, languages, options, "fixture generator exit {ran.code}: {limited(ran.stderr.trim(), REASON_LIMIT)}", provenance))
                 }
             }
         }
@@ -254,7 +254,7 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
     ^rows: Dyn.object()
     ^jet_reset: no_reset()
     loop language in languages {
-        staged_row: stage_row(st, language)!
+        staged_row: run_row(st, language)!
         rows[language] = staged_row.row
         if staged_row.jet_reset == .Val(reset) { jet_reset = reset }
     }
@@ -283,7 +283,7 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
 
 // What the staging under `repo_dir` runs with, its launcher's clock read
 // through a report in `run_dir`.
-stager: fn(repo_dir: String, run_dir: String, options: StageOptions) -> Stager {
+stager: fn(repo_dir: String, run_dir: String, options: StagingOptions) -> Stager {
     timeout_ms: tool_timeout_ms()
     tier_text: sys.get("JET_GAUNTLET_TIER_TIMEOUT_MS") ?? ""
     tier_value: if tier_text == "" { 0 } else { Int.parse(tier_text) !! panic("JET_GAUNTLET_TIER_TIMEOUT_MS `{tier_text}` is not an Int") }
@@ -322,7 +322,7 @@ clock_offset_ns: fn(launcher: String, run_dir: String) -> Int {
 
 // An entry that could not be staged for `reason`: every row and Jet tier
 // broken or unavailable for it.
-broken_entry: fn(entry: Dyn, languages_value: Dyn, languages: [String], options: StageOptions, reason: String, provenance: Dyn) -> Dyn {
+broken_entry: fn(entry: Dyn, languages_value: Dyn, languages: [String], options: StagingOptions, reason: String, provenance: Dyn) -> Dyn {
     ^rows: Dyn.object()
     loop language in languages {
         ^row: Dyn.object()
@@ -369,7 +369,7 @@ StagedRow: struct {
 
 // The row of `language`: staged, built, verified and timed. A batch-steps
 // Jet row returns its state reset alongside the row.
-stage_row: fn(st: Staging, language: String) -> StagedRow IOError! {
+run_row: fn(st: Staging, language: String) -> StagedRow IOError! {
     base: base_language(language)
     source_dir: path_joined(st.entry_dir, language_source_dir(language))
     source_file: language_file(base)
@@ -469,17 +469,17 @@ stage_row: fn(st: Staging, language: String) -> StagedRow IOError! {
     artifact: build.artifact
     ^jet_reset: Reset?{None}
     if st.mode == {
-        "batch-steps" -> { jet_reset = stage_steps(st, language, staged, artifact, ^row)! }
-        "service" -> stage_service(st, language, staged, artifact, ^row)!
-        "web" | "web-app" -> stage_web(st, language, staged, ^row)!
-        else -> stage_batch(st, language, staged, artifact, fixture_reset, ^row)!
+        "batch-steps" -> { jet_reset = run_steps(st, language, staged, artifact, ^row)! }
+        "service" -> collect_service_row(st, language, staged, artifact, ^row)!
+        "web" | "web-app" -> run_web(st, language, staged, ^row)!
+        else -> run_batch(st, language, staged, artifact, fixture_reset, ^row)!
     }
     Ok(StagedRow{row: row, jet_reset: jet_reset})
 }
 
 // A batch-steps row: its steps verified in order from its state baseline,
 // then timed as one sequence. Returns the Jet state reset when `language` is "jet".
-stage_steps: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn) -> Reset? IOError! {
+run_steps: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn) -> Reset? IOError! {
     commands: items_at(st.entry, "spec/steps").map(fn(step) { run_command(language, artifact, words_of(step)) })
     reset: make_state_reset(staged)!
     jet_reset: if language == "jet" { Val(reset.copy()) } else { Reset?{None} }
@@ -502,7 +502,7 @@ stage_steps: fn(st: Staging, language: String, staged: String, artifact: String,
 
 // A service row: its probe sequence verified and its startup, latencies and
 // peak memory measured.
-stage_service: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn) IOError! {
+collect_service_row: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn) IOError! {
     service: run_service(st.s, st.entry, staged, run_command(language, artifact, []), st.runs)!
     row["command"] = words(run_command(language, artifact, ["<port>"]))
     ^metrics: dyn_at(row, "metrics")
@@ -535,7 +535,7 @@ stage_service: fn(st: Staging, language: String, staged: String, artifact: Strin
 
 // A web row: its configured run verified, its artifact measured and its
 // runs timed with that artifact in every sample.
-stage_web: fn(st: Staging, language: String, staged: String, row: ^Dyn) IOError! {
+run_web: fn(st: Staging, language: String, staged: String, row: ^Dyn) IOError! {
     configured: language_spec_value(member(st.entry, "spec/run") ?? dyn_at(st.entry, "run"), language)
     command: command_from_spec(configured, language, st.s.jet_bin, Val(["node", "runner.mjs"])) ?? []
     shell: entry_shell(st.entry)
@@ -564,7 +564,7 @@ stage_web: fn(st: Staging, language: String, staged: String, row: ^Dyn) IOError!
 
 // A batch row: its peer started, its run verified from the fixture and
 // timed, then its peer stopped.
-stage_batch: fn(st: Staging, language: String, staged: String, artifact: String, fixture_reset: Reset, row: ^Dyn) IOError! {
+run_batch: fn(st: Staging, language: String, staged: String, artifact: String, fixture_reset: Reset, row: ^Dyn) IOError! {
     peer: dyn_at(st.entry, "spec/peer")
     ^peer_service: Service?{None}
     if truthy(Val(peer)) {
@@ -689,7 +689,7 @@ language_file: fn(base: String) -> String {
 }
 
 // The Jet tiers of the staged entry, each by its policy.
-jet_tiers: fn(st: Staging, rows: Dyn, jet_reset: Reset, options: StageOptions) -> Dyn IOError! {
+jet_tiers: fn(st: Staging, rows: Dyn, jet_reset: Reset, options: StagingOptions) -> Dyn IOError! {
     jet_row: dyn_at(rows, "jet")
     jet_dir: path_joined(st.entry_stage, "jet")
     jet_source: files.exists(jet_dir)
@@ -913,7 +913,7 @@ runs_state: fn(st: Staging, jet_dir: String, commands: [[String]], before: ^Befo
 // The run tier broken when a gated cache state is; otherwise it carries the
 // slower gated state's runtime and metrics, so it never reads faster than
 // either.
-settle_run_tier: fn(tier: ^Dyn, metric: String, source_metrics: Dyn, kind: String) {
+settle_run_tier: fn(tier: ^Dyn, metric: String, source_values: Dyn, kind: String) {
     gated: GATED_STATE_ORDER.map(fn(state) { dyn_at(tier, "cache_states/{state}") })
     if gated.find(fn(state) { dyn_at(state, "status") != Dyn.Text("ok") }) == .Val(failed_state) {
         reason: "{or_text(member(failed_state, "cache_state"), "gated")} cache state: {or_text(member(failed_state, "reason"), "unmeasured")}"
@@ -930,7 +930,7 @@ settle_run_tier: fn(tier: ^Dyn, metric: String, source_metrics: Dyn, kind: Strin
     }
     tier["cache_state"] = dyn_at(slower, "cache_state")
     tier["runtime"] = dyn_at(slower, "runtime")
-    tier["metrics"] = merged(source_metrics, dyn_at(slower, "metrics"))
+    tier["metrics"] = merged(source_values, dyn_at(slower, "metrics"))
 }
 
 // Running ---------------------------------------------------------------
@@ -965,7 +965,7 @@ timer_sample: fn(run: ToolRun) -> Dyn {
     object: parsed == .Object(_)
     ^sample: if object { parsed } else { Dyn.object() }
     if !object {
-        sample["error"] = Dyn.Text(if run.stdout != "" { limited(run.stdout, STAGE_REASON_LIMIT) } else { limited(run.stderr, STAGE_REASON_LIMIT) })
+        sample["error"] = Dyn.Text(if run.stdout != "" { limited(run.stdout, REASON_LIMIT) } else { limited(run.stderr, REASON_LIMIT) })
     }
     if run.code != 0 && value_at(sample, "exit_code") == None {
         sample["exit_code"] = Dyn.Int(run.code)
@@ -1003,7 +1003,7 @@ verify_steps: fn(s: Stager, cwd: String, commands: [[String]], expected: [U8], r
 }
 
 failed_run: fn(run: ToolRun) -> String {
-    "exit {run.code}: {limited(run.stderr.trim(), STAGE_REASON_LIMIT)}"
+    "exit {run.code}: {limited(run.stderr.trim(), REASON_LIMIT)}"
 }
 
 // The samples of `count` timed runs of `command`, each after `before`.
@@ -1537,7 +1537,7 @@ run_service: fn(s: Stager, entry: Dyn, cwd: String, prefix: [String], runs: Int)
         loop probe in repeated {
             result: service_probe(port, probe, protocol)
             latencies.push(number_at(result, "latencyMs") ?? 0.0)
-            if !probe_matches(probe, result, Dyn.Text(protocol.copy())) {
+            if !response_matches(probe, result, Dyn.Text(protocol.copy())) {
                 measurement = "probe failed during measurement: {or_text(member(result, "error"), "response mismatch")}"
                 break
             }
@@ -1547,7 +1547,7 @@ run_service: fn(s: Stager, entry: Dyn, cwd: String, prefix: [String], runs: Int)
         last: probes[probes.len() - 1]
         shutdown: service_probe(port, last, protocol)
         latencies.push(number_at(shutdown, "latencyMs") ?? 0.0)
-        if !probe_matches(last, shutdown, Dyn.Text(protocol.copy())) {
+        if !response_matches(last, shutdown, Dyn.Text(protocol.copy())) {
             measurement = "shutdown probe failed: {or_text(member(shutdown, "error"), "response mismatch")}"
         }
     }
@@ -1620,7 +1620,7 @@ startup_sample: fn(s: Stager, cwd: String, prefix: [String], shell: Shell, confi
     }
     last: probes[probes.len() - 1]
     shutdown: service_probe(port, last, protocol)
-    if !probe_matches(last, shutdown, Dyn.Text(protocol.copy())) {
+    if !response_matches(last, shutdown, Dyn.Text(protocol.copy())) {
         stop_process(^service)
         return Err("startup sample shutdown probe failed: {or_text(member(shutdown, "error"), "response mismatch")}")
     }
@@ -1638,8 +1638,8 @@ startup_sample: fn(s: Stager, cwd: String, prefix: [String], shell: Shell, confi
 probe_sequence: fn(port: Int, probes: [Dyn], protocol: String) -> String {
     loop index in 0..<probes.len() {
         result: service_probe(port, probes[index], protocol)
-        if !probe_matches(probes[index], result, Dyn.Text(protocol.copy())) {
-            return "probe {index} failed: {probe_mismatch(probes[index], result, protocol)}"
+        if !response_matches(probes[index], result, Dyn.Text(protocol.copy())) {
+            return "probe {index} failed: {response_mismatch(probes[index], result, protocol)}"
         }
     }
     ""
@@ -1802,7 +1802,7 @@ wait_for_exit: fn(service: ^Service, timeout_ms: Int) -> ServiceExit {
 // to the ones still running after five seconds.
 stop_process: fn(service: ^Service) {
     if !ended(service) {
-        pids: process_tree_pids(service.child.id())
+        pids: tree_pids(service.child.id())
         signal_process_tree(pids, "TERM")
         if !processes_ended(pids, 5000) {
             signal_process_tree(pids, "KILL")

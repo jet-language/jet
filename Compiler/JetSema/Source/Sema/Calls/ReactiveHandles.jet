@@ -378,7 +378,8 @@ ui_handle_optional_arg: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         return Val(shared3.node2(program.registration_graph.interner, ^check.context, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: ty}), foundation.NodeKind.Absent, arg.span))
     }
     value: ui_handle_typed_arg(^type_delta, tables, arg, ty, program, environment, ^check) ?? return None
-    return Val(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: ty}), shared3.TExprKind.Present{value: value.copy()}, value.span))
+    made_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: ty})
+    return Val(shared3.tree_node(program.registration_graph.interner, type_delta, made_ty, shared3.TExprKind.Present{value: value.copy()}, value.span))
 }
 
 ui_handle_button: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.SpecialCheck {
@@ -582,7 +583,11 @@ call_try_reactive_handle_method: fn(type_delta: ^[foundation.InternerDelta], tab
         }
         result_type = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: slots_elem})
         checked_args.push(id_expr)
-    } else if method == "stop" && reactive_is_ffi_callback_event(program.registration_graph.interner, type_delta, call_resolved_type(^type_delta, receiver_value.ty, environment, program)) {
+    } else if method == "stop" {
+        stop_recv_ty: call_resolved_type(^type_delta, receiver_value.ty, environment, program)
+        if !reactive_is_ffi_callback_event(program.registration_graph.interner, type_delta, stop_recv_ty) {
+            return MethodSpecialCheck{handled: false, value: None}
+        }
         if args.len() != 0 {
             ^_: reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
             check.diagnostics.push(call_arity_diagnostic("FfiCallbackEvent.stop", 0, args.len(), false, span))

@@ -6,6 +6,7 @@
 // own child; every member still runs and the batch reports its first error
 // in action order.
 use {
+    action_paths: jet_foundation.state_root
     jet_environment_names.[ENV_JET_BUILD_THREADS]
     diagnostic: jet_foundation.diagnostic
     json_tree: jet_pkg_model.json_tree
@@ -471,7 +472,7 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
-    executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "tool {action.argv[0]} was not found"}) }
+    executable: if made_tool { files.join((action_paths.project_path_root(project_root, action.argv[0]) !! return Err(BuildExecutionError.IO{action: action.name.copy(), detail: err.message()})), action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "tool {action.argv[0]} was not found"}) }
     executable_digest: build_tool_digest(action, inputs, executable) !! return Err(err)
     ^action_probe_names: [String]{}
     loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name.copy()) }
@@ -486,7 +487,7 @@ build_start_action: fn(plan: common.HermeticBuildPlan, declared: model_mod.Herme
         program_digests.push(digest)
     }
     key: common.build_canonical_effective_action_key(plan, action, snapshots, grants, executable_digest, program_digests, effective_probe_facts)
-    sandbox: files.join(files.join(project_root, ".jet/build-sandbox"), "{sys.pid()}-{action.id}-{key.removeprefix("act-sha256:")}")
+    sandbox: files.join(files.join((action_paths.state_root(project_root, "build-sandbox") !! return Err(BuildExecutionError.IO{action: action.name.copy(), detail: err.message()})), ".jet/build-sandbox"), "{sys.pid()}-{action.id}-{key.removeprefix("act-sha256:")}")
     files_mod.build_ensure_real_directory(files.dirname(sandbox)) !! return Err(build_io_action(action, err))
     if files.stat(sandbox) == {
         .Ok(info) -> {
@@ -749,7 +750,7 @@ build_finish_action: fn(run_value: BuildActionRun, receipt: ProcessReceipt, proj
 // is stream-hashed first so one that already holds its bytes is left as it is
 // and one holding bytes no build wrote (build_output_write) refuses
 // publication and returns its path.
-build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action: model_mod.HermeticBuildAction) -[FS, Rand]> String? shared.BuildIOError! {
+build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action: model_mod.HermeticBuildAction) -[FS, Rand, Env]> String? shared.BuildIOError! {
     ^writes: [files_mod.BuildOutputWrite]{}
     loop declared in action.outputs {
         from: shared.build_resolve_under(sandbox, declared)!
@@ -769,9 +770,10 @@ build_publish_sandbox_outputs: fn(sandbox: String, project_root: String, action:
     loop index in 0..<action.outputs.len() {
         if writes[index] == .Unchanged { skip }
         declared: action.outputs[index]
-        to: shared.build_resolve_under(project_root, declared)!
-        files_mod.build_prepare_output_destination(project_root, to)!
-        files_mod.build_move_output(sandbox, shared.build_resolve_under(sandbox, declared)!, project_root, to)!
+        destination: (action_paths.project_path_root(project_root, declared) !! return Err(shared.BuildIOError.new(.Other, err.message())))
+        to: shared.build_resolve_under(destination, declared)!
+        files_mod.build_prepare_output_destination(destination, to)!
+        files_mod.build_move_output(sandbox, shared.build_resolve_under(sandbox, declared)!, destination, to)!
     }
     Ok(None)
 }

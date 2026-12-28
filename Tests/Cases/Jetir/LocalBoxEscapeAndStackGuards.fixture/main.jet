@@ -1,0 +1,242 @@
+// Programs whose small boxes must stay on the heap or preserve exact Close
+// counts and stack bounds across O0, O1, O2 (with and without --checked-alloc).
+Res: struct {
+    id: Int,
+    name: String,
+    impl Close {
+        close: fn(^^self) -[IO]> { print("close {self.id}") }
+    }
+}
+
+Holder: struct { r: Res?, tag: Int }
+Rec: struct { name: String, n: Int }
+Pt: struct { x: Int, y: Int }
+
+#Error
+Bad: struct { why: String }
+
+openr: fn(i: Int) -> Res? {
+    if i % 3 == 0 { return None }
+    Val(Res{id: i, name: "resource number {i} with a long tail ........"})
+}
+
+tryr: fn(i: Int) -> Res Bad! {
+    if i % 4 == 1 { return Err(Bad{why: "bad input number {i} with a long tail ......"}) }
+    Res{id: i + 100, name: "ok resource {i} ........................"}
+}
+
+pt: fn(i: Int) -> Pt? {
+    if i % 3 == 0 { return None }
+    Val(Pt{x: i, y: i * 2})
+}
+
+rec: fn(i: Int) -> Rec? {
+    if i % 5 == 0 { return None }
+    Val(Rec{name: "record {i} ................................", n: i})
+}
+
+nums: fn(i: Int) -> [Int] { [Int]{i, i * 2, i * 3} }
+
+// Second live name pointing at the same box value (cloned/copied while both live).
+second_name: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        a: rec(i)
+        b: a.copy()
+        if a == .Val(x) { sum += x.n }
+        if b == .Val(y) { sum += y.name.len() }
+    }
+    sum
+}
+
+// Second name (alias via copy/clone) and kept previous value.
+second_and_prev: fn(n: Int) -> Int {
+    ^sum: 0
+    ^last: pt(1)
+    loop i in 0..<n {
+        alias: last
+        last = pt(i)
+        if alias == .Val(p) { sum += p.x * 100 }
+        if last == .Val(q) { sum += q.y }
+    }
+    sum
+}
+
+// Three-way swap across loop iterations.
+swap_boxes: fn(n: Int) -> Int {
+    ^sum: 0
+    ^a: pt(1)
+    ^b: pt(2)
+    loop i in 0..<n {
+        t: a
+        a = b
+        b = pt(i + 1)
+        if t == .Val(p) { sum = sum * 3 + p.x }
+        if a == .Val(q) { sum += q.y }
+        sum = sum % 1000000
+    }
+    sum
+}
+
+// Closure capturing boxes across loop iterations must keep them on the heap.
+closure_capture: fn(n: Int) -> Int {
+    ^sum: 0
+    ^fs: [fn() -> Int]{}
+    loop i in 0..<n {
+        r: rec(i)
+        fs.push(fn() -> Int {
+            if r == .Val(v) { v.n + v.name.len() } else { 0 }
+        })
+    }
+    loop f in fs { sum += f() }
+    sum
+}
+
+worker: fn(p: Pt?) -> Int {
+    if p == .Val(v) { v.x + v.y } else { 7 }
+}
+
+// Task receiving a box must keep it on the heap.
+task_send: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        p: pt(i)
+        h: #Task worker(p)
+        sum += h.join() !! 0
+    }
+    sum
+}
+
+// Field of an escaping struct and element of an escaping list stay on the heap.
+field_escape: fn(n: Int) -> [Holder] {
+    ^out: [Holder]{}
+    loop i in 0..<n {
+        out.push(Holder{r: openr(i), tag: i})
+    }
+    out
+}
+
+list_escape: fn(n: Int) -> Int {
+    ^sum: 0
+    ^kept: [[Int]]{}
+    loop i in 0..<n {
+        a: nums(i)
+        b: nums(i + 1)
+        sum += a[0] + a[2] + b[i % 3]
+        if i % 3 == 0 { kept.push(b) }
+    }
+    loop k in kept { sum += k[1] }
+    sum
+}
+
+// Early return of a box must keep it on the heap.
+early_return: fn(n: Int) -> Rec? {
+    loop i in 0..<n {
+        r: rec(i)
+        if r == .Val(x) {
+            if x.n > 5 { return r }
+        }
+    }
+    None
+}
+
+// !, !! and ?? return with Close values inside boxes.
+prop_err: fn(n: Int) -> Int Bad! {
+    ^sum: 0
+    loop i in 0..<n {
+        r: tryr(i)!
+        sum += r.id
+    }
+    sum
+}
+
+fallback_and_close: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        r: tryr(i) !! {
+            sum += err.why.len()
+            skip
+        }
+        sum += r.id
+        if openr(i) == .Val(x) {
+            if i > 4 { return sum + x.id }
+            sum += x.id
+        }
+    }
+    sum
+}
+
+opt_return: fn(n: Int) -> Int? {
+    ^sum: 0
+    loop i in 1..<n {
+        p: pt(i) ?? return None
+        sum += p.x
+    }
+    Val(sum)
+}
+
+// Loop round overwriting a box while previous box is still read.
+overwrite_check: fn(n: Int) -> Int {
+    ^sum: 0
+    ^saved: rec(1)
+    loop i in 0..<n {
+        cur: rec(i)
+        if saved == .Val(s) { sum += s.n }
+        if cur == .Val(c) { sum += c.n * 10 }
+        if i % 2 == 0 { saved = cur }
+    }
+    if saved == .Val(s) { sum += s.name.len() }
+    sum
+}
+
+// Deep recursion with local boxes stays within frame budget.
+deep_rec: fn(depth: Int) -> Int {
+    if depth <= 0 { return 0 }
+    o: pt(depth)
+    a: [Int]{depth, depth + 1}
+    here: if o == .Val(p) { p.x + a[0] } else { a[1] }
+    here + deep_rec(depth - 1)
+}
+
+// Task with small stack running recursive local-box work.
+small_task: fn() -> Int {
+    h: #Task deep_rec(400)
+    h.join() !! -1
+}
+
+// A yielded box can remain reachable after the producer resumes.
+points: fn(n: Int) -> Stream<Pt?> {
+    loop i in 1..<n { emit(pt(i)) }
+}
+
+retained: fn(n: Int) -> Int {
+    ^seen: [Pt?]{}
+    loop item in points(n) { seen.push(item) }
+    ^sum: 0
+    loop item in seen {
+        if item == .Val(p) { sum = sum * 10 + p.x }
+    }
+    sum
+}
+
+run: fn() {
+    print("stream {retained(6)}")
+    print("sn {second_name(12)}")
+    print("sp {second_and_prev(15)}")
+    print("sw {swap_boxes(18)}")
+    print("cl {closure_capture(8)}")
+    print("tk {task_send(9)}")
+    held: field_escape(5)
+    print("fe {held.len()}")
+    print("le {list_escape(15)}")
+    if early_return(12) == .Val(r) { print("er {r.n} {r.name.len()}") }
+    p: prop_err(6) !! -1
+    print("pe {p}")
+    print("fc {fallback_and_close(8)}")
+    o1: opt_return(3) ?? -1
+    o2: opt_return(5) ?? -1
+    print("or {o1} {o2}")
+    print("ow {overwrite_check(12)}")
+    print("dr {deep_rec(2000)}")
+    print("st {small_task()}")
+}

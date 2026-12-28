@@ -4,6 +4,7 @@
 // the bytes its put wrote as it was, and writes the same bytes again; a read
 // cut short fails and still ends.
 use {
+    lookup_fixture: "StringViewLookups.jet"
     shared3: jet_sema.shared3
     parser: jet_parser.shared
     shared4: jet_driver.shared4
@@ -152,7 +153,10 @@ codec_declared: fn(type_delta: ^[foundation.InternerDelta], failures: ^[String],
     facts: shared3.BuildFacts{package_name: "body-codec", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
     input: shared3.RegistrationModuleInput{package_identity: package.copy(), module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source}
-    ^inputs: [shared3.RegistrationModuleInput]{input, canonical}
+    // The sample calls Map.get and Map.len. Register their Core signatures
+    // in the same table as the program before solving its calls.
+    map_module: lookup_fixture.string_view_core_module("core.collections.map", lookup_fixture.STRING_VIEW_MAP_STUB, ^names, ^table)
+    ^inputs: [shared3.RegistrationModuleInput]{input, map_module, canonical}
     ^entry_id: main_id
     if own_entry {
         entry_source: "start: fn() {{}}\n"
@@ -321,6 +325,37 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
     }
+}
+
+#Test("queued checks release native packets and restore all facts in source order") {
+    ^failures: [String]{}
+    packets: codec_packets(^failures)
+    assert(failures.len() == 0, "cannot construct body packets: {failures:Debug}")
+    assert(packets.len() >= 8)
+    ^ready: [shared3.QueuedBody]{}
+    ^packed: 0
+    loop packet in packets {
+        row: shared3.queue_body(packet.copy())
+        assert_eq(row.calls, packet.call_facts.len())
+        assert_eq(row.references, packet.name_references.len())
+        assert_eq(row.memory_position, packet.memory_position)
+        assert_eq(row.memory_known, packet.memory_known)
+        if row.bytes.len() > 0 {
+            assert_eq(row.native.len(), 0)
+            packed += 1
+        }
+        ready.push(^^row)
+    }
+    assert(packed > 0)
+    ready.reverse()
+    ^deltas: [foundation.InternerDelta?]{}
+    ^out: [foundation.InternerDelta]{}
+    loop packet in packets {
+        queued: shared3.check_take_body(^ready, ^deltas, packet.job_index, ^out) ?? panic("lost queued check")
+        taken: shared3.open_queued_body(^^queued)
+        assert_eq("{taken:Debug}", "{packet:Debug}")
+    }
+    assert_eq(ready.len(), 0)
 }
 
 #Test("a checked body packet reads back from its bytes as it was") {

@@ -72,19 +72,21 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
 }
 
 #Test("job_registry") {
-    ^names: names_mod.name_table()
+    // The schema recognizes the receiver by its well-known name ID.
+    ^names: names_mod.name_table_compilation()
     ^tables: nodes.ast_tables()
     modules: names_mod.module_table()
+    registry_functions: [foundation.Func]{
+        registry_function(^names, ^tables, "root", .Dev),
+        registry_function(^names, ^tables, "right", .Ship),
+        registry_function(^names, ^tables, "leaf", .Internal),
+        registry_function(^names, ^tables, "left", .Dev),
+    }
     registry: registry_build(
         names,
         modules,
         tables,
-        [foundation.Func]{
-            registry_function(^names, ^tables, "root", .Dev),
-            registry_function(^names, ^tables, "right", .Ship),
-            registry_function(^names, ^tables, "leaf", .Internal),
-            registry_function(^names, ^tables, "left", .Dev),
-        },
+        registry_functions,
         [RegistryGraphRow]{
             {after: [String]{"left", "right"}, parallel: 1},
             {after: [String]{"leaf"}, parallel: 2},
@@ -99,15 +101,16 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
     registry.validate_graph() !! panic(err.message)
     assert(registry_error(registry, "absent") == "job graph references unknown job `absent`")
 
+    duplicate_functions: [foundation.Func]{
+        registry_function(^names, ^tables, "shared", .Internal),
+        registry_function(^names, ^tables, "shared", .Dev),
+        registry_function(^names, ^tables, "later", .Ship),
+    }
     duplicate: registry_build(
         names,
         modules,
         tables,
-        [foundation.Func]{
-            registry_function(^names, ^tables, "shared", .Internal),
-            registry_function(^names, ^tables, "shared", .Dev),
-            registry_function(^names, ^tables, "later", .Ship),
-        },
+        duplicate_functions,
         [RegistryGraphRow]{},
     )
     assert((duplicate.find("shared") ?? panic("find"))[0].scope == .Internal)
@@ -115,15 +118,16 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
     assert(duplicate.completion_words().join(" ") == "shared later")
     assert(registry_error(duplicate, "shared") == "job `shared` has an ambiguous declaration")
 
+    cycle_functions: [foundation.Func]{
+        registry_function(^names, ^tables, "root", .Dev),
+        registry_function(^names, ^tables, "a", .Dev),
+        registry_function(^names, ^tables, "b", .Internal),
+    }
     cycle: registry_build(
         names,
         modules,
         tables,
-        [foundation.Func]{
-            registry_function(^names, ^tables, "root", .Dev),
-            registry_function(^names, ^tables, "a", .Dev),
-            registry_function(^names, ^tables, "b", .Internal),
-        },
+        cycle_functions,
         [RegistryGraphRow]{
             {after: [String]{"a"}, parallel: 1},
             {after: [String]{"b"}, parallel: 1},
@@ -131,14 +135,15 @@ registry_optional: fn(value: String?, expected: String) -> Bool {
         },
     )
     assert(registry_error(cycle, "root") == "job graph contains a cycle: a -> b -> a")
+    invalid_functions: [foundation.Func]{
+        registry_function(^names, ^tables, "z", .Dev),
+        registry_function(^names, ^tables, "a", .Dev),
+    }
     invalid: registry_build(
         names,
         modules,
         tables,
-        [foundation.Func]{
-            registry_function(^names, ^tables, "z", .Dev),
-            registry_function(^names, ^tables, "a", .Dev),
-        },
+        invalid_functions,
         [RegistryGraphRow]{
             {after: [String]{}, parallel: 0},
             {after: [String]{"missing"}, parallel: 1},

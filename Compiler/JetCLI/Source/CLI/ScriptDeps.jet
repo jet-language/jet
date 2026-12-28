@@ -46,6 +46,21 @@ script_dependency_authority: fn(root: String, name: String) -[FS, Env]> tree_has
     Ok(Val(package))
 }
 
+// Both the fetch decision and admission hash the selected package.
+// Use the resolver's version selection before either opens source files.
+script_name_problem: fn(dep: inline_deps.InlineDep, script_dir: String, batteries: String, color: Bool) -[FS, Env]> verbs.VerbOutput? {
+    selected: inline_deps.pkg_inline_deps_local(dep, script_dir) !! return None
+    problem: if selected == .Val(local) {
+        shared5.package_name_problem(local.dir, true)
+    } else {
+        shared5.package_name_problem(cli_files.join(batteries, dep.name))
+    }
+    if problem == .Val(report) {
+        return Val(shared5.report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
+    }
+    None
+}
+
 shared5: module {
 // When a loose script's `use pkg#version` names a package
 // no local copy knows, `jet run` first runs the engine's one fetch path,
@@ -73,6 +88,7 @@ script_dependency_fetch: fn(file: String, source: String, color: Bool, json: Boo
         if !inline_deps.pkg_inline_deps_valid_package_name(dep.name) || inline_deps.pkg_inline_deps_numeric_version(dep.selector) == None {
             skip
         }
+        if script_name_problem(dep, script_dir, batteries, color) == .Val(refusal) { return Val(refusal) }
         if inline_deps.pkg_inline_deps_resolve(dep, script_dir, Val(batteries)) == .Err(reason) {
             if reason == {
                 .UnknownPackage -> { missing = true }
@@ -122,7 +138,7 @@ script_dependency_roots: fn(roots: ^[shared4_mod.AuthorizedSourceRoot], entry_pa
         if inline_deps.pkg_inline_deps_numeric_version(dep.selector) == None {
             return Val(script_dependency_error(entry_path, entry.source, dep, .InvalidSelector, color))
         }
-        local_root: cli_files.join(script_dir, ".jet/inline-deps")
+        local_root: cli_files.join((state_root(script_dir, "inline-deps") !! return Val(shared5.build_failed(err.what, err.why, err.fix, color))), ".jet/inline-deps")
         ^authority: if script_dependency_authority(local_root, dep.name) == {
             .Val(held) -> Val(held)
             .None -> None
@@ -139,6 +155,7 @@ script_dependency_roots: fn(roots: ^[shared4_mod.AuthorizedSourceRoot], entry_pa
                 }
             }
         }
+        if script_name_problem(dep, script_dir, batteries, color) == .Val(refusal) { return Val(refusal) }
         resolved: inline_deps.pkg_inline_deps_resolve(dep, script_dir, Val(batteries)) !! return Val(script_dependency_error(entry_path, entry.source, dep, err, color))
         if authority == .Val(held) {
             held.revalidate() !! return Val(script_dependency_error(entry_path, entry.source, dep, .InvalidTree(tree_hash.HashError.IO{path: resolved.dir.copy(), detail: "{err:Debug}"}), color))
@@ -158,8 +175,11 @@ script_dependency_roots: fn(roots: ^[shared4_mod.AuthorizedSourceRoot], entry_pa
         if !found {
             ^files: [shared4_mod.AuthorizedSourceFile]{}
             ^directories: [identity.AuthorizedDirectory]{}
-            ^budget: SourceBudget{entries: 0, bytes: 0, files: 0}
+            ^budget: SourceBudget{entries: 0, bytes: 0, files: 0, package_root: true}
             if walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
+                if budget.name_problem == .Val(report) {
+                    return Val(report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
+                }
                 return Val(script_dependency_error(entry_path, entry.source, dep, .InvalidTree(tree_hash.HashError.IO{path: canonical, detail: problem}), color))
             }
             roots.push(shared4_mod.AuthorizedSourceRoot{canonical_path: canonical.copy(), identity: root_identity.copy(), allow_hardlinks: false, files: files, directories: directories, toolchain: canonical == authority_path(batteries, dep.name)})

@@ -144,7 +144,8 @@ value_method_option_map: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     if !shared3.effect_record_intrinsic_effects(program, environment, ^check, "Option.map", span, [foundation.EffectRowEntry]{}) {
         return shared3.MethodSpecialCheck{handled: true, value: None}
     }
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: success}), shared3.TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: foundation.TClosureOp.OptionMap, args: [shared3.TExpr]{callback}}, span)
+    made_ty_3: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: success})
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, made_ty_3, shared3.TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: foundation.TClosureOp.OptionMap, args: [shared3.TExpr]{callback}}, span)
     shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -173,9 +174,10 @@ value_method_option_or_err: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
     }
     callee: shared3.call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
-    kind: shared3.TExprKind.Call{callee: callee, type_args: target.type_args.copy(), args: [shared3.TCallArg]{shared3.value_method_source_arg(receiver_value), shared3.value_method_source_arg(why)}}
+    kind: shared3.TExprKind.Call{callee: callee, type_args: target.type_args.move(), args: [shared3.TCallArg]{shared3.value_method_source_arg(receiver_value), shared3.value_method_source_arg(why)}}
     named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: inner, err: named_id}), ^^kind, span)
+    made_ty_2: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: inner, err: named_id})
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, made_ty_2, ^^kind, span)
     // A success slot (`return opt.or_err("why")` in a `T Err!` body) meets the
     // carrier the way any fallible call does: the caller propagates it.
     if !foundation.type_is_none(expected) && !(foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, expected)) == .Result(_, _)) {
@@ -233,7 +235,9 @@ value_method_replace_mismatch: fn(type_delta: ^[foundation.InternerDelta], table
     mismatch_index: value_mismatch_index(check.diagnostics, start, value_span) ?? return
     ^probe_diagnostics: [foundation.Diagnostic]{}
     offered: probe_expression(^type_delta, tables, argument, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return
-    check.diagnostics[mismatch_index] = value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, expr_expected_type(^type_delta, required, environment, program), expr_expected_type(^type_delta, offered.ty, environment, program), value_span)
+    expected_ty: expr_expected_type(^type_delta, required, environment, program)
+    expected_ty_2: expr_expected_type(^type_delta, offered.ty, environment, program)
+    check.diagnostics[mismatch_index] = value_method_argument_mismatch(program.registration_graph.interner, type_delta, method, index, expected_ty, expected_ty_2, value_span)
 }
 
 value_method_source_arg: fn(value: TExpr) -> TCallArg {
@@ -373,6 +377,13 @@ call_try_value_method: fn(type_delta: ^[foundation.InternerDelta], tables: found
     if !ownership.accepted || !ownership.complete {
         return MethodSpecialCheck{handled: true, value: None}
     }
+    // The receiver and each argument are read before the later ones run.
+    read_settled: if row.access == foundation.AccessConvention.Read && ownership_needs_settle_before(^type_delta, tables, receiver, receiver_value.ty, args, 0, program, environment, ^check) {
+        Val(tree_node(program.registration_graph.interner, type_delta, receiver_value.ty, TExprKind.ExplicitCopy{value: receiver_value.copy()}, receiver_value.span))
+    } else { None }
+    loop (index, argument) in args {
+        if index + 1 < args.len() { ownership_settle_before_slot(^type_delta, tables, argument.expr, ^typed[index], args, index + 1, program, environment, ^check) }
+    }
     if row.access == foundation.AccessConvention.Write {
         if !effect_record_mem_intrinsic(program, environment, ^check, callee, span) {
             return MethodSpecialCheck{handled: true, value: None}
@@ -390,7 +401,11 @@ call_try_value_method: fn(type_delta: ^[foundation.InternerDelta], tables: found
         }
     }
     if row.lowering == .CoreSource(source_owner, role) {
-        return value_method_core_source(^type_delta, source_owner, role, receiver_value, typed, span, expected, program, environment, ^check)
+        return if read_settled == .Val(settled) {
+            value_method_core_source(^type_delta, source_owner, role, settled, typed, span, expected, program, environment, ^check)
+        } else {
+            value_method_core_source(^type_delta, source_owner, role, receiver_value, typed, span, expected, program, environment, ^check)
+        }
     }
     result: builtin_methods.builtin_method_bind(program.registration_graph.interner, ^type_delta, row.result, receiver_value.ty)
     needs_line: if row.lowering == {
@@ -403,13 +418,24 @@ call_try_value_method: fn(type_delta: ^[foundation.InternerDelta], tables: found
         // the sign and reduces; x == 0 stops "divided by zero").
         if typed.pop() == .Val(arg) {
             exponent: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, TExprKind.Unary{op: foundation.TUnaryOp.Neg, operand: arg}, span)
-            power: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, value_method_kind(type_delta, row, method, receiver_value, [TExpr]{exponent}, foundation.TYPE_ID_INT, line, span, program, environment, check), span)
+            power_kind: if read_settled == .Val(settled) {
+                value_method_kind(type_delta, row, method, settled, [TExpr]{exponent}, foundation.TYPE_ID_INT, line, span, program, environment, check)
+            } else {
+                value_method_kind(type_delta, row, method, receiver_value, [TExpr]{exponent}, foundation.TYPE_ID_INT, line, span, program, environment, check)
+            }
+            power: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, power_kind, span)
             one: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, TExprKind.IntLit{value: 1, width: None}, span)
-            exact: tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_FRACTION}), TExprKind.PreciseBuiltin{type_name: "Fraction", function: "from_parts", args: [TExpr]{one, power}}, span)
+            made_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_FRACTION})
+            exact: tree_node(program.registration_graph.interner, type_delta, made_ty, TExprKind.PreciseBuiltin{type_name: "Fraction", function: "from_parts", args: [TExpr]{one, power}}, span)
             return MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, exact, expected, environment, program, ^check.diagnostics)}
         }
     }
-    value: tree_node(program.registration_graph.interner, type_delta, result, value_method_kind(type_delta, row, method, receiver_value, typed, result, line, span, program, environment, check), span)
+    final_kind: if read_settled == .Val(settled) {
+        value_method_kind(type_delta, row, method, settled, typed, result, line, span, program, environment, check)
+    } else {
+        value_method_kind(type_delta, row, method, receiver_value, typed, result, line, span, program, environment, check)
+    }
+    value: tree_node(program.registration_graph.interner, type_delta, result, final_kind, span)
     MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 }

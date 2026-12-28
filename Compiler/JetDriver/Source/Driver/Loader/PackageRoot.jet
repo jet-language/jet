@@ -250,6 +250,26 @@ check_profile_settings: fn(settings: [shared4.PackageSetting], profile_settings:
 }
 
 shared4: module {
+// Validate every supplied package before parsing the first manifest.
+// A loose script has no package namespace. Use the loader's existing
+// carrier selection to distinguish it from an inline package. The parser
+// owns diagnostics for malformed carriers.
+snapshot_name_problem: fn(snapshot: AuthorizedSourceSnapshot) -> foundation.Diagnostic? {
+    loop (index, root) in snapshot.roots {
+        if !root.files.any(fn(file) { file.relative_path.to_ascii_lower() == syntax_registry.PACKAGE_FILE }) {
+            if root.identity == snapshot.entry_root_identity {
+                ^ignored: [foundation.Diagnostic]{}
+                if root_inline_carrier(snapshot, index, false, ^ignored) == None { skip }
+            }
+        }
+        ^taken: SourceNames{}
+        loop file in root.files {
+            if file_name_problem(^taken, file.relative_path) == .Val(problem) { return Val(problem) }
+        }
+    }
+    None
+}
+
 parse_package_root: fn(snapshot: AuthorizedSourceSnapshot, root_index: Int, diagnostics: ^[foundation.Diagnostic]) -> PackageInfo {
     root: snapshot.roots[root_index]
     entry_root: entry_root_path(snapshot)

@@ -153,7 +153,7 @@ cli_cmd_env_project: fn(verification: seal_record.StoreVerification, cache: ^aut
         }
         return cli_enter_foreign_flake(verification, theme, project_dir, flake_path, parsed)
     }
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     if roots.dev_mode { theme.detail(theme.gray("user-owned hangar: using {roots.root}")) }
     // JETPACK_TIMING=1 prints one line per entry phase. A 100 percent cache
     // hit has no work beyond reading the stamp and projecting the closure.
@@ -175,7 +175,8 @@ cli_cmd_env_project: fn(verification: seal_record.StoreVerification, cache: ^aut
     channels.cli_apply_locked_channels(theme, project_dir, ^plan.table, flags) !! return job_runner.cli_exit_for(theme, err)
     // U19: `jet env` never runs a project function, but it realizes the
     // project's declared packages, so first entry gates on trust.
-    if trust_gate.environment(theme, trust_store.store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, flags.trust) == .Val(code) {
+    trust_path: trust_store.store_path() !! return cli_error.cli_user_folder_error(theme, err)
+    if trust_gate.environment(theme, trust_path, project_dir, plan.refs, plan.table, plan.secrets, plan.environment, flags.trust) == .Val(code) {
         return code
     }
     cli_env_timing_mark(timing, ready_started, "trust-gate")
@@ -385,10 +386,11 @@ cli_configure_project_catalog: fn(theme: terminal.Theme, roots: store_model.Hang
 // operation.
 cli_cmd_env_test: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, theme: terminal.Theme, parsed: cli_flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     project_dir: project_plans.cli_project_env_root(^cache, workspace_sources.cli_current_dir())
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     ^plan: project_plans.cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return job_runner.cli_exit_for(theme, err)
     channels.cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return job_runner.cli_exit_for(theme, err)
-    if trust_gate.environment(theme, trust_store.store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
+    trust_path: trust_store.store_path() !! return cli_error.cli_user_folder_error(theme, err)
+    if trust_gate.environment(theme, trust_path, project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
     secrets_command.cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return job_runner.cli_exit_for(theme, err)
@@ -410,7 +412,7 @@ cli_cmd_env_test: fn(verification: seal_record.StoreVerification, cache: ^author
 // enabled dev service reporting healthy.
 cli_cmd_dev: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: cli_flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     ^cache: authority.WorkspaceDeclarationCache.new()
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     if roots.dev_mode { theme.detail(theme.gray("user-owned hangar: using {roots.root}")) }
     project_dir: project_plans.cli_project_env_root(^cache, workspace_sources.cli_current_dir())
     entry: project_entry.cli_find_project_entry(project_dir)
@@ -420,7 +422,8 @@ cli_cmd_dev: fn(verification: seal_record.StoreVerification, theme: terminal.The
     }
     ^plan: project_plans.cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return job_runner.cli_exit_for(theme, err)
     channels.cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return job_runner.cli_exit_for(theme, err)
-    if trust_gate.environment(theme, trust_store.store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
+    trust_path: trust_store.store_path() !! return cli_error.cli_user_folder_error(theme, err)
+    if trust_gate.environment(theme, trust_path, project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
     secrets_command.cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return job_runner.cli_exit_for(theme, err)
@@ -460,7 +463,8 @@ cli_cmd_env_fetch_toolchain: fn(verification: seal_record.StoreVerification, the
         driver_invocation.cli_cc_report_provider_error(realizations.ProviderError.Unsupported(err.message()))
         return exit_codes.EXIT_USER_ERROR
     }
-    tools: cc_toolchain_pack.provider_cc_pack_ensure(verification, hangar_roots.pkg_resolve_roots(), asset, cc_toolchain_pack.provider_cc_pack_default_sources(), parsed.flags.offline) !! {
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    tools: cc_toolchain_pack.provider_cc_pack_ensure(verification, user_roots, asset, cc_toolchain_pack.provider_cc_pack_default_sources(), parsed.flags.offline) !! {
         driver_invocation.cli_cc_report_provider_error(err)
         return exit_codes.EXIT_USER_ERROR
     }
@@ -471,7 +475,7 @@ cli_cmd_env_fetch_toolchain: fn(verification: seal_record.StoreVerification, the
         driver_invocation.cli_cc_report_provider_error(realizations.ProviderError.Unsupported("the pack's musl target `{musl_target}` is not a toolchain reference: {err:Debug}"))
         return exit_codes.EXIT_USER_ERROR
     }
-    musl: driver_invocation.cli_cc_resolve_toolchain(verification, hangar_roots.pkg_resolve_roots(), spec, None, parsed.flags.offline, workspace_sources.cli_current_dir()) !! {
+    musl: driver_invocation.cli_cc_resolve_toolchain(verification, user_roots, spec, None, parsed.flags.offline, workspace_sources.cli_current_dir()) !! {
         driver_invocation.cli_cc_report_provider_error(err)
         return exit_codes.EXIT_USER_ERROR
     }
@@ -495,7 +499,8 @@ cli_cmd_env_sync: fn(cache: ^authority.WorkspaceDeclarationCache, theme: termina
         return exit_codes.EXIT_USAGE
     }
     source_snapshot: if plan.environment.files.len() == 0 { String?{None} } else { Val(file_plan.source_snapshot_hash()) }
-    if trust_gate.environment(theme, trust_store.store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust, source_snapshot: source_snapshot) == .Val(code) {
+    trust_path: trust_store.store_path() !! return cli_error.cli_user_folder_error(theme, err)
+    if trust_gate.environment(theme, trust_path, project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust, source_snapshot: source_snapshot) == .Val(code) {
         return code
     }
     secrets_command.cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return job_runner.cli_exit_for(theme, err)
@@ -552,7 +557,8 @@ cli_project_declares_env: fn(dir: String) -[FS, Env, Exec, Net, Time.Wait, State
 // refs and fields with no `env.*` meaning are reported as L0204 losses.
 // Jetpack never delegates this product path to an installed `nix` binary.
 cli_enter_foreign_flake: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, project_dir: String, flake_path: String, parsed: cli_flags.CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    if trust_gate.flake(theme, trust_store.store_path(), project_dir, flake_path, parsed.flags.trust) == .Val(code) {
+    trust_path: trust_store.store_path() !! return cli_error.cli_user_folder_error(theme, err)
+    if trust_gate.flake(theme, trust_path, project_dir, flake_path, parsed.flags.trust) == .Val(code) {
         return code
     }
     parent: files.dirname(flake_path)
@@ -574,7 +580,8 @@ cli_enter_foreign_flake: fn(verification: seal_record.StoreVerification, theme: 
         plan.refs.push(ref_spec.RefSpec{source: providers.RefSource.Jetpack, package: package.copy(), raw: "{package}@{syntax_registry.REF_SOURCE_JETPACK}"})
     }
     theme.status("entering native projection of foreign shell: {theme.bold(flake_path)}")
-    ^env: compose_env.cli_compose_env(verification, theme, hangar_roots.pkg_resolve_roots(), parsed.flags, plan) !! return job_runner.cli_exit_for(theme, err)
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    ^env: compose_env.cli_compose_env(verification, theme, user_roots, parsed.flags, plan) !! return job_runner.cli_exit_for(theme, err)
     #Defer { use_command.cli_release_env_leases(^env) }
     command: parsed.command.copy() ?? [String]{}
     code: if {

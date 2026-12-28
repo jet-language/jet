@@ -3,6 +3,9 @@
 use {
     shared5: jet_cli.shared5
     cli_files: core.files
+    shell_process: core.process
+    host_mod: jet_cli.host_mod
+    environment_names: jet_environment_names
 }
 
 // Member 0 waits up to 5 s for member 1's marker file, so it sees it only
@@ -10,9 +13,9 @@ use {
 // stderr only.
 workspace_argvs: fn(dir: String) -> [[String]] {
     [[String]]{
-        [String]{"/bin/sh", "-c", "i=0; while [ ! -e '{dir}/one' ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; if [ -e '{dir}/one' ]; then echo together; else echo alone; fi"},
-        [String]{"/bin/sh", "-c", "touch '{dir}/one'; echo one; exit 3"},
-        [String]{"/bin/sh", "-c", "echo two >&2"},
+        [String]{shell_process.which("sh") ?? panic("the declared shell is unavailable"), "-c", "i=0; while [ ! -e '{dir}/one' ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; if [ -e '{dir}/one' ]; then echo together; else echo alone; fi"},
+        [String]{shell_process.which("sh") ?? panic("the declared shell is unavailable"), "-c", ": > '{dir}/one'; echo one; exit 3"},
+        [String]{shell_process.which("sh") ?? panic("the declared shell is unavailable"), "-c", "echo two >&2"},
     }
 }
 
@@ -44,6 +47,17 @@ workspace_run: fn(width: Int) -> [shared5.TestMemberRun] Err! {
     }
 }
 
+#Test("a package and its Tests child share one workspace slot") {
+    siblings: [[String]]{
+        [String]{environment_names.ENV_JET_TEST_SIBLING_PACKAGE, "1"},
+        [String]{environment_names.ENV_JET_TEST_SIBLING_PACKAGE, "1"},
+    }
+    free: 2 * shared5.JET_TEST_MEMBER_MEMORY
+    assert_eq(host_mod.workspace_member_width(siblings, 4, Val(free)), 1)
+    assert_eq(host_mod.workspace_member_width(siblings, 4, None), 1)
+    assert_eq(host_mod.workspace_member_width(no_env(2), 4, Val(free)), 2)
+}
+
 #Test("the workspace pool runs members at once only when its width allows") {
     assert_eq(workspace_run(1)![0].output, "alone\n")
     assert_eq(workspace_run(2)![0].output, "together\n")
@@ -52,7 +66,7 @@ workspace_run: fn(width: Int) -> [shared5.TestMemberRun] Err! {
 
 #Test("a workspace member that can't start fails its own run only") {
     scratch: cli_files.temp_dir("jet-cli-test-workspace-missing") !! panic("workspace scratch")
-    argvs: [[String]]{[String]{"{scratch.path}/no-such-jet", "test"}, [String]{"/bin/sh", "-c", "echo fine"}}
+    argvs: [[String]]{[String]{"{scratch.path}/no-such-jet", "test"}, [String]{shell_process.which("sh") ?? panic("the declared shell is unavailable"), "-c", "echo fine"}}
     runs: shared5.test_members_run("test: member", [String]{"missing", "fine"}, argvs, no_env(2), 2, true)!
     assert(runs[0].code != 0)
     assert(runs[0].errors.contains("couldn't run"))
@@ -61,7 +75,7 @@ workspace_run: fn(width: Int) -> [shared5.TestMemberRun] Err! {
 }
 
 #Test("each pooled run sees its own environment pairs") {
-    argvs: [[String]]{[String]{"/bin/sh", "-c", "echo \"$JET_POOL_A:$JET_POOL_B\""}, [String]{"/bin/sh", "-c", "echo \"$JET_POOL_A:$JET_POOL_B\""}}
+    argvs: [[String]]{[String]{shell_process.which("sh") ?? panic("the declared shell is unavailable"), "-c", "echo \"$JET_POOL_A:$JET_POOL_B\""}, [String]{shell_process.which("sh") ?? panic("the declared shell is unavailable"), "-c", "echo \"$JET_POOL_A:$JET_POOL_B\""}}
     envs: [[String]]{[String]{"JET_POOL_A", "first", "JET_POOL_B", "1"}, [String]{"JET_POOL_A", "second"}}
     runs: shared5.test_members_run("test: run", [String]{"first", "second"}, argvs, envs, 2, true)!
     assert_eq(runs[0].output, "first:1\n")

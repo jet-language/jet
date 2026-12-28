@@ -86,6 +86,9 @@ Result4: struct {
 }
 
 GraphModuleResult: struct {
+    incremental_top_level: Int{0},
+    incremental_run: Int{0},
+    checked_run: Int{0},
     module_identity: names.ModuleID,
     module_name: String,
     package_identity: String,
@@ -342,13 +345,19 @@ FunctionResult: struct {
 // A function's result: `value` when its check completed, None when it did
 // not, with the facts its check gathered taken out of the spent context.
 function_result: fn(value: ^^foundation.FnBody?, function_key: String, context: ^^CheckContext) -> FunctionResult {
-    complete: value != None
+    ^row_fault: context.fault.move()
+    comptime_body_sources: comptime_body_sources_finish(context.comptime_body_sources.move(), ^row_fault)
+    fault: if row_fault == .Val(reason) { Val("function `{function_key}`: {reason}") } else { None }
+    complete: value != None && fault == None
+    ^incomplete_reasons: if complete { [String]{} } else { context.incomplete_reasons.move() }
+    // A rolled-back probe drops the reasons it gave, never the fault.
+    if row_fault == .Val(reason) && !incomplete_reasons.contains(reason) { incomplete_reasons.push("{reason}") }
     FunctionResult{
-        value: value.move(),
+        value: if complete { value.move() } else { None },
         complete: complete,
         exact_int_reachable: context.exact_int_reachable,
         copy_events: context.copy_events.move(),
-        comptime_body_sources: context.comptime_body_sources.move(),
+        comptime_body_sources: comptime_body_sources,
         generic_crossing_facts: GenericCrossingFacts{
             function_key: function_key.copy(),
             autodiff_safe_panic: context.autodiff_safe_panic,
@@ -370,10 +379,11 @@ function_result: fn(value: ^^foundation.FnBody?, function_key: String, context: 
             union_edges: failure_union_edges_once(context.failure_union_edges.move()),
             union_general: context.failure_union_general || context.failure_direct_source,
         }),
-        incomplete_reasons: if complete { [String]{} } else { context.incomplete_reasons.move() },
+        incomplete_reasons: incomplete_reasons,
         failed_locals: if complete { None } else { Val(context.arena.tree.symbols.move()) },
         eval_answers: context.eval_walk.answers.move(),
         recorded_calls: context.recorded_calls.move(),
+        fault: fault,
     }
 }
 

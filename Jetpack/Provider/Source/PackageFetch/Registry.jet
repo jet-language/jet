@@ -1,4 +1,7 @@
-use files: core.files
+use {
+    files: core.files
+    registry_paths: jet_foundation.state_root
+}
 
 pkg_fetch_registry_edges: fn(manifest: Manifest, metadata: PublicationRegistryPackageMetadata?, name: String) -> [PublicationRegistryDependency] PackageFetchError! {
     if metadata == .Val(record) {
@@ -54,7 +57,8 @@ pkg_fetch_registry_plan: fn(resolver: PackageFetchResolver, manifest: Manifest) 
         loop entry in available.entries {
             if entry.yanked && locked != Val(entry.version) { skip }
             version: publication_parse_semver(entry.version) ?? return Err(pkg_fetch_registry_error(name, "registry entry has invalid SemVer `{entry.version}`"))
-            snapshot: publication_snapshot_verified_artifact(publication_index_repo_path(registry), entry) !! return Err(pkg_fetch_registry_error(name, "published artifact is unavailable or corrupt: {err:Debug}"))
+            repo_dir: publication_index_repo_path(registry) !! return Err(pkg_fetch_error("E2105", err.what, err.why, err.fix))
+            snapshot: publication_snapshot_verified_artifact(repo_dir, entry) !! return Err(pkg_fetch_registry_error(name, "published artifact is unavailable or corrupt: {err:Debug}"))
             dep_manifest: pkg_fetch_load_manifest(snapshot.path(), name)!
             if dep_manifest.package.name != name || dep_manifest.package.version != entry.version {
                 return Err(pkg_fetch_registry_error(name, "published source metadata disagrees with its registry index entry"))
@@ -179,7 +183,8 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
             publication_authorize_registry_candidate(policy, name, entry.version, source_exception: exception) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
         }
     }
-    snapshot: publication_snapshot_verified_artifact(publication_index_repo_path(registry), entry) !! return Err(pkg_fetch_registry_error(name, "published artifact is unavailable or corrupt: {err:Debug}"))
+    repo_dir: publication_index_repo_path(registry) !! return Err(pkg_fetch_error("E2105", err.what, err.why, err.fix))
+    snapshot: publication_snapshot_verified_artifact(repo_dir, entry) !! return Err(pkg_fetch_registry_error(name, "published artifact is unavailable or corrupt: {err:Debug}"))
     manifest: pkg_fetch_load_manifest(snapshot.path(), name)!
     if manifest.package.name != name || manifest.package.version != entry.version {
         return Err(pkg_fetch_registry_error(name, "published source metadata disagrees with its registry index entry"))
@@ -230,7 +235,7 @@ pkg_fetch_registry_node: fn(verification: StoreVerification, roots: HangarRoots,
     if (publication_registry_artifact_hash(installed.out) !! "") != entry.content_hash {
         return Err(pkg_fetch_registry_error(name, "stored registry artifact failed its content hash"))
     }
-    replaced: pkg_source_store_view_into_project(installed.out, files.join(files.join(resolver.root, ".jet/build/deps"), name)) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
+    replaced: pkg_source_store_view_into_project(installed.out, files.join(files.join((registry_paths.state_root(resolver.root, "build/deps") !! return Err(pkg_fetch_error("E2105", err.what, err.why, err.fix))), ".jet/build/deps"), name)) !! return Err(PackageFetchError{diagnostic: err.diagnostic.copy()})
     if replaced { resolver.replaced_views.push(name.copy()) }
     ^provenance: pkg_fetch_existing_provenance(resolver, name, entry.version, entry.content_hash) ?? DependencyProvenance.empty()
     if entry.public_key != "" && entry.signature != "" {

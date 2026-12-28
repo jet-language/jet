@@ -9,6 +9,8 @@ use {
     parser: jet_parser.shared
 }
 use {
+    body_codec_rows: jet_codec.body_codec_rows
+    codec: jet_codec.shared
     foundation: jet_foundation.common
     pipeline: jet_driver.pipeline
     schema_mod: jet_driver.schema
@@ -134,6 +136,151 @@ seams_checked_projection: fn() Err! {
     seams_require(!failed.compile.complete && failed.source_modules.len() == 0 && failed.entry_module == None, "failed checking does not publish a complete projection")
     legacy: pipeline.compile2(seams_request(source, shared4.CompileMode.Doc))!
     seams_require(legacy.complete && legacy.doc_modules.filter(fn(row) { !row.module_name.starts_with("core.") }).len() == 1, "legacy Doc projects the one user module beside the Core modules every program loads: {legacy.doc_modules.map(fn(row) { row.module_name })}")
+}
+
+// Exercise the same registration, declaration and finalization boundary as
+// a cold driver invocation.
+seams_observe_bodies: fn(source: String) -> shared4.BodyObservation Err! {
+    request: seams_request(source, shared4.CompileMode.Program)
+    ^preloaded: [shared4.Preloaded]{}
+    ^kg: shared4.keep_going_log(None)
+    ^capture: shared4.CheckedProjectionCapture{stop_before_lowering: true, observe_bodies: true}
+    compiled: pipeline.compile_stages(request, ^preloaded, ^kg, false, ^capture)!
+    seams_require(compiled.complete && compiled.internal_problem == None, "body observation requires a complete compile")
+    observation: capture.body_observation.move() ?? panic("missing cold body observation")
+    assert(observation.declaration_reads <= observation.before_finalize)
+    assert(observation.before_finalize <= observation.reads.len())
+    observation
+}
+
+seams_read_phase: fn(observation: shared4.BodyObservation, index: Int) -> Int {
+    if index < observation.declaration_reads { return 0 }
+    if index < observation.before_finalize { 1 } else { 2 }
+}
+
+seams_read_key: fn(observation: shared4.BodyObservation, index: Int) -> String {
+    row: observation.reads[index]
+    "{seams_read_phase(observation, index)}|{row.owner}|{row.after_values}|{row.facet:Debug}|{row.asked}|{row.answer}"
+}
+
+// Compare in both directions when an edit should change just one answer.
+// A disappeared question alone is not evidence of a changed value.
+seams_changed_reads: fn(first: shared4.BodyObservation, edited: shared4.BodyObservation) -> [Int] {
+    ^answers: [String:Bool]{}
+    loop index in 0..<edited.reads.len() { answers[seams_read_key(edited, index)] = true }
+    [loop index in 0..<first.reads.len() if !answers.has_key(seams_read_key(first, index)) { index }]
+}
+
+// A changed packet with no changed answer must be explained by an edit
+// to its owner. Withholding a read simulates an incomplete dependency log.
+seams_unexplained: fn(first: shared4.BodyObservation, edited: shared4.BodyObservation, omit: String{""}, facet: foundation.AskedFacet{foundation.AskedFacet.Head}) -> [String] {
+    ^stale: [String:Bool]{}
+    loop row in first.reads {
+        if row.answer == "" { stale[row.owner.copy()] = true }
+    }
+    loop index in seams_changed_reads(first, edited) {
+        row: first.reads[index]
+        if omit != "" && row.asked == omit && row.facet == facet { skip }
+        stale[row.owner.copy()] = true
+    }
+    ^changed: [String]{}
+    loop (owner, digest) in first.packets {
+        other: edited.packets.get(owner) ?? panic("missing packet for {owner}")
+        if other != digest && !stale.has_key(owner) { changed.push(owner.copy()) }
+    }
+    assert_eq(first.packets.len(), edited.packets.len())
+    changed.sort()
+    changed
+}
+
+#Test("driver body reads reject spans outside the observed declaration") {
+    ^relative: body_codec_rows.body_codec_out()
+    relative.relative_to = Val(foundation.Span{start: 10, end: 30})
+    codec.put_span(^relative, foundation.Span{start: 11, end: 17})
+    ^absolute: body_codec_rows.body_codec_out()
+    codec.put_span(^absolute, foundation.Span{start: 1, end: 7})
+    assert_eq(relative.bytes, absolute.bytes)
+    assert(!relative.relative_failed)
+    codec.put_span(^relative, foundation.Span{start: 9, end: 12})
+    assert(relative.relative_failed)
+    codec.put_span(^relative, foundation.Span{start: 15, end: 16})
+    assert(relative.relative_failed)
+}
+
+#Test("driver body reads distinguish a shifted declaration from an inner offset change") {
+    source: "helper: fn() -> Int {{ 7 }}\nrun: fn() {{ _: helper() }}"
+    first: seams_observe_bodies(source)!
+    shifted: seams_observe_bodies("\n{source}")!
+    padded: seams_observe_bodies(source.replace(" 7 ", "  7"))!
+    ^seen: 0
+    loop (owner, absolute) in first.packets {
+        if !owner.ends_with(".helper") { skip }
+        seen += 1
+        before: first.relative_packets.get(owner) ?? panic("missing relative packet for {owner}")
+        after: shifted.relative_packets.get(owner) ?? panic("missing shifted packet for {owner}")
+        inner: padded.relative_packets.get(owner) ?? panic("missing padded packet for {owner}")
+        moved: shifted.packets.get(owner) ?? panic("missing absolute packet for {owner}")
+        assert(absolute != moved)
+        assert_eq(before, after)
+        assert(before != inner)
+    }
+    assert_eq(seen, 1)
+}
+
+#Test("driver body reads distinguish an edited packet from an unchanged callee heading") {
+    source: "LIMIT: 3\nhelper: fn(n: Int{{1}}) -> Int {{ n + LIMIT }}\nrun: fn() {{ _: helper() }}"
+    first: seams_observe_bodies(source)!
+    edited: seams_observe_bodies(source.replace("n + LIMIT", "n * LIMIT"))!
+    changed: seams_unexplained(first, edited)
+    assert_eq(changed.len(), 1)
+    helper: changed[0]
+    assert(helper.ends_with(".helper"))
+    ^phases: [Int]{0, 0, 0}
+    loop (index, row) in first.reads {
+        if row.owner != helper || row.facet != foundation.AskedFacet.ModuleCard { skip }
+        phase: seams_read_phase(first, index)
+        phases[phase] += 1
+    }
+    assert(phases[0] + phases[1] + phases[2] > 0)
+    print("helper module reads in collection, staging, finalization: {phases:Debug}")
+    // Changing the default changes the caller's packet. Its heading read
+    // explains the change until we deliberately omit the callee.
+    default_edit: seams_observe_bodies(source.replace("Int{{1}}", "Int{{2}}"))!
+    explained: seams_unexplained(first, default_edit)
+    assert(!explained.any(fn(owner) { owner.ends_with(".run") }))
+    omitted: seams_unexplained(first, default_edit, helper)
+    assert(omitted.any(fn(owner) { owner.ends_with(".run") }))
+}
+
+#Test("driver body reads expose a missing folded constant value even with its heading present") {
+    // An Int operand can keep a reference to LIMIT. A U8 argument
+    // requires the literal itself in the checked caller packet.
+    source: "LIMIT: 3\nsmall: fn(x: U8) -> U8 {{ x }}\nhelper: fn() -> U8 {{ small(LIMIT) }}\nrun: fn() {{ _: helper() }}"
+    first: seams_observe_bodies(source)!
+    edited: seams_observe_bodies(source.replace("LIMIT: 3", "LIMIT: 5"))!
+    changed: seams_changed_reads(first, edited)
+    reverse: seams_changed_reads(first: edited, edited: first)
+    loop index in changed { print("changed read {seams_read_key(first, index)}") }
+    assert_eq(changed.len(), 1)
+    assert_eq(reverse.len(), 1)
+    value: first.reads[changed[0]]
+    other: edited.reads[reverse[0]]
+    assert_eq(seams_read_phase(first, changed[0]), seams_read_phase(edited, reverse[0]))
+    assert(value.owner == other.owner && value.asked == other.asked && value.facet == other.facet && value.after_values == other.after_values)
+    assert(other.answer != "" && other.answer != value.answer)
+    assert(value.owner.ends_with(".helper") && value.asked.ends_with(".LIMIT"))
+    assert(value.facet == foundation.AskedFacet.ConstantValue && value.answer != "")
+    ^saw_head: false
+    loop row in first.reads {
+        if row.owner == value.owner && row.asked == value.asked && row.facet == foundation.AskedFacet.Head && row.answer != "" { saw_head = true }
+    }
+    assert(saw_head)
+    before: first.packets.get(value.owner) ?? panic("missing original helper packet")
+    after: edited.packets.get(value.owner) ?? panic("missing edited helper packet")
+    assert(before != after, "the helper must embed the changed literal")
+    assert_eq(seams_unexplained(first, edited), [String]{})
+    omitted: seams_unexplained(first, edited, value.asked, foundation.AskedFacet.ConstantValue)
+    assert_eq(omitted, [String]{value.owner.copy()})
 }
 
 #Test("cli_seams") {

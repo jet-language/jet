@@ -4,6 +4,7 @@
 // (`$XDG_CACHE_HOME/jet/scripts/<kind>`, else `~/.cache/jet/scripts/<kind>`),
 // named by its content hash. Every run compiles; nothing else is kept there.
 use {
+    state_home: jet_foundation.state_root
     entry_crypto: core.crypto
     cli_files: core.files
     cli_sys: core.sys
@@ -15,11 +16,7 @@ use terminators: jet_lexer.terminators
 // The directory entry files live in, or None when there is no user cache
 // directory.
 entry_dir2: fn() -> String? {
-    if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
-        if cache.starts_with("/") { return Val("{cache}/jet/scripts") }
-    }
-    home: cli_sys.home_dir() ?? return None
-    Val("{home}/.cache/jet/scripts")
+    Val(state_home.user_directory(.Cache, [String]{"scripts"}, false) !! return None)
 }
 
 // Whether `code` reads a Core module by its full name
@@ -143,13 +140,11 @@ eval_items: fn(code: String) -> {items: String, body: String} {
 // beside its place and renamed into it, so a concurrent run never reads part
 // of it. None when there is no user cache directory to hold it.
 entry_file2: fn(kind: String, source: String) -> String? {
-    entries: entry_dir2() ?? return None
-    directory: "{entries}/{kind}"
+    directory: state_home.user_directory(.Cache, [String]{"scripts", kind}, true) !! return None
     path: "{directory}/{entry_crypto.sha256(source.bytes()).hex()}.jet"
     if cli_files.read(path) == .Ok(written) {
         if written == source { return Val(path) }
     }
-    cli_files.create_dir_all(directory) !! return None
     staged: "{path}.{cli_sys.pid()}"
     cli_files.write(staged, source) !! return None
     if cli_files.rename(staged, path) == .Err(_) {

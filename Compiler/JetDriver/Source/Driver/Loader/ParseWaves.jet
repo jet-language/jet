@@ -101,6 +101,20 @@ ParseSlot: struct {
     early: Bool{false},
 }
 
+// Only the approved direct, package and Test miss routes may also
+// store clean source parses. Other incremental layers remain disabled.
+priv parse_cache_dir: fn(request: shared4.CompileRequest) -> String {
+    if request.incremental_dir != "" { return request.incremental_dir.copy() }
+    if request.target_body_dir == "" || request.receipt_dir != request.target_body_dir || request.receipt_context == "" || request.recheck_verify || request.settled_verify { return "" }
+    if request.generated_modules.len() > 0 || request.organization_policy.len() > 0 || request.organization_deny.len() > 0 { return "" }
+    if request.host_facts.compiler_identity == .Val(stamp) && stamp != "" && stamp == request.incremental_compiler_identity {
+        tag: request.target_body_identity
+        if request.mode == .Test && tag.starts_with("test-v1:") { return request.target_body_dir.copy() }
+        if request.mode == .Program && (tag.starts_with("direct-v1:") || tag.starts_with("package-v1:")) { return request.target_body_dir.copy() }
+    }
+    ""
+}
+
 // Slots before next_merge have final ids assigned (a rewrite may still be
 // in flight); later slots hold local parses. Neither lex nor parse waits
 // for an earlier file. Only the coordinator touches the shared name table.
@@ -239,7 +253,7 @@ priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStr
     } else {
         parse_stream_flush_merges(^stream, jobs, ^compilation_names)
     }
-    parse_stream_refill(^stream, jobs, request.incremental_dir)
+    parse_stream_refill(^stream, jobs, parse_cache_dir(request))
 }
 
 shared4: module {
@@ -340,7 +354,7 @@ parse_stream_send: fn(
     if first >= pending.len() {
         return
     }
-    if first == 0 && request.incremental_dir != "" {
+    if first == 0 && parse_cache_dir(request) != "" {
         stream.compiler_identity = jet_inc_compiler_identity(request)
     }
     count: pending.len() - first
@@ -381,9 +395,9 @@ parse_stream_send: fn(
         loop long in stream.next_issue..<stream.slots.len() {
             if stream.slots[long].weight < PARSE_LONG_BYTES || stream.slots[long].source.len() == 0 { skip }
             stream.slots[long].early = true
-            parse_stream_issue(^stream, jobs, request.incremental_dir, long)
+            parse_stream_issue(^stream, jobs, parse_cache_dir(request), long)
         }
-        parse_stream_refill(^stream, jobs, request.incremental_dir)
+        parse_stream_refill(^stream, jobs, parse_cache_dir(request))
     }
     if !parallel {
         loop position in first..<stream.slots.len() { stream.slots[position].local = true }
@@ -395,7 +409,7 @@ parse_stream_take: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finish
     ^parsed: ParsedUnit?{None}
     if position < stream.next_merge { parsed = stream.slots[position].parsed.pop() }
     waited: parsed == None
-    inc_dir: request.incremental_dir
+    inc_dir: parse_cache_dir(request)
     if waited {
         if request.trace_sink == .Val(sink) {
             sink.begin("parse", unit.relative_path, position, queued)
@@ -429,10 +443,10 @@ parse_stream_take: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finish
         taken.parsed = remap_mod.ast_merge_late_names_with_items(^compilation_names, taken.parsed.move(), ^taken.dropped)
         parse_stream_flush_merges(^stream, jobs, ^compilation_names)
     }
-    if taken.inc_source_text != "" {
+    if taken.inc_parse_key != "" {
         owned_names: replace(^compilation_names, names_mod.name_table_compilation())
-        compilation_names = jet_inc_parse_try_save(inc_dir, stream.compiler_identity, taken.inc_source_text, taken, ^^owned_names, position)
-        taken.inc_source_text = ""
+        compilation_names = jet_inc_parse_try_save(inc_dir, stream.compiler_identity, taken, ^^owned_names, position)
+        taken.inc_parse_key = ""
     }
     // When this answer was buffered we didn't enter receive. Drain up to
     // one window without waiting, so walking buffered imports doesn't leave

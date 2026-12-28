@@ -710,10 +710,12 @@ call_check_ambient_assert_eq: fn(type_delta: ^[foundation.InternerDelta], tables
         check.diagnostics.push(shared3.error2("E0312", call.name_span, "`assert_eq` can't compare values of type `{shared3.type_show(program.registration_graph.interner, type_delta, left_value.ty)}`", "this type doesn't support `==`", "compare fields individually, or use a different check"))
         return shared3.SpecialCheck{handled: true, value: None}
     }
+    writes: shared3.ownership_part_writes(^type_delta, tables, call.args[1].expr, program, environment, ^check)
+    settled_left: shared3.ownership_settle_part(^type_delta, tables, call.args[0].expr, ^^left_value, writes, program, environment, ^check) ?? return shared3.SpecialCheck{handled: true, value: None}
     ^location: shared3.expression_panic_location(environment, program, check.scopes, call.name_span)
     location.locals = shared3.expression_panic_locals(program.registration_graph.interner, ^type_delta, check.scopes, call.name_span)
-    hook: call_assert_eq_hook(^type_delta, left_value, right_value, call.name_span, program, environment, ^check)
-    stop: call_stop(program.registration_graph.interner, type_delta, ^check, shared3.TRequireKind.RequireEq{left: left_value, right: right_value, hook: hook}, ^^location, false, call.name_span)
+    hook: call_assert_eq_hook(^type_delta, settled_left, right_value, call.name_span, program, environment, ^check)
+    stop: call_stop(program.registration_graph.interner, type_delta, ^check, shared3.TRequireKind.RequireEq{left: settled_left, right: right_value, hook: hook}, ^^location, false, call.name_span)
     shared3.SpecialCheck{handled: true, value: Val(stop)}
 }
 
@@ -1417,9 +1419,16 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     // SemaCallChecked still exposes the call to sema_expr_record_call_fact
     // (including transaction-wall and foreign checks) before publication.
     call_value: shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.Call{callee: callee.move(), type_args: candidate.type_args.copy(), args: lowered.move()}, call.name_span)
+    // A load of a literal plugin artifact whose Component the compiler read
+    // (or of an explicit interface trait) carries `Plugin<identity>` from the
+    // resolved `core.plugin.load` callee, regardless of how the call is spelled.
+    loaded: shared3.call_plugin_load_type(^type_delta, candidate, call_value, program, environment, check)
     contracted: shared3.call_with_contracts(program.registration_graph.interner, type_delta, ^^contract_bindings, ^^contract_nodes, ^^call_value, call.name_span)
     value: shared3.call_with_binder_pins(program.registration_graph.interner, type_delta, ^^pins, ^^contracted, call.name_span)
-    checked: shared3.expression_call_expected_owned(^type_delta, ^^value, expected, program, environment, ^check) ?? return None
+    ^checked: shared3.expression_call_expected_owned(^type_delta, ^^value, expected, program, environment, ^check) ?? return None
+    if !foundation.type_is_none(loaded) {
+        shared3.expr_retype(program.registration_graph.interner, type_delta, ^checked, loaded)
+    }
     facts: shared3.call_facts2(program.registration_graph.interner, ^type_delta, candidate.signature, candidate.type_args, binding) ?? return None
     return_view_facts: shared3.call_return_view_facts(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, candidate.signature, None, args, binding, ^check, call.name_span)
     Val(shared3.CallChecked{value: checked.move(), binding: binding.move(), facts: facts, return_view_facts: return_view_facts})
@@ -2709,7 +2718,8 @@ call_web_table_column_schema: fn(type_delta: ^[foundation.InternerDelta], tables
     if row == .Named(name) { row_name = name }
     if row == .Apply(name, _) { row_name = name }
     if row_name == "" {
-        check.diagnostics.push(error2("E2475", span, "table column `{column_name}` needs a declared row schema, got `{type_show(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row))}`", "table columns are checked against row fields before a renderer can consume them", "declare a row struct, then use one of its fields as the column name"))
+        interned_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row)
+        check.diagnostics.push(error2("E2475", span, "table column `{column_name}` needs a declared row schema, got `{type_show(program.registration_graph.interner, type_delta, interned_ty)}`", "table columns are checked against row fields before a renderer can consume them", "declare a row struct, then use one of its fields as the column name"))
         return
     }
     row_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row)

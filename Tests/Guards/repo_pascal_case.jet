@@ -8,6 +8,7 @@
 // package may spell its files as it likes.
 use {
     core.process
+    core.files
     repo_root
 }
 
@@ -34,10 +35,27 @@ pascal: fn(name: String) -> Bool {
 misspelled: fn(tracked: [String]) -> [String] {
     ^found: [String]{}
     loop path in tracked {
-        if !path.ends_with(".jet") || !covered(path) { skip }
+        if !path.to_ascii_lower().ends_with(".jet") || !covered(path) { skip }
         name: path.split("/").to_list().last() ?? skip
         folder: path.removesuffix("/{name}")
-        if RESERVED.contains(name) || pascal(name) || tracked.contains("{folder}/package.jet") { skip }
+        if RESERVED.contains(name) { skip }
+        reserved: [String]{"run.jet", "package.jet", "build.jet", "dev.jet", "test.jet"}.contains(name.to_ascii_lower())
+        if pascal(name) && !reserved { skip }
+        root: tracked.contains("{folder}/package.jet")
+        if reserved && (root || ["package.jet", "run.jet"].contains(name.to_ascii_lower())) {
+            if name != name.to_ascii_lower() { found.push(path.copy()) }
+            skip
+        }
+        if pascal(name) { skip }
+        // A root module takes the package name, not a blanket exemption
+        // for every file beside a manifest.
+        if root {
+            manifest: files.read("{folder}/package.jet") !! ""
+            declared: loop line in manifest.lines() {
+                if line.trim() == "name: \"{name.removesuffix(".jet")}\"" { break true }
+            } ?? false
+            if declared { skip }
+        }
         found.push(path.copy())
     }
     found
@@ -52,6 +70,7 @@ misspelled: fn(tracked: [String]) -> [String] {
 }
 
 #Test("repo_pascal_case: a wrong name is found, and reserved, root and test files are not") {
-    tracked: [String]{"Core/Net/http_server.jet", "Core/Net/HTTPServer.jet", "Core/Net/HTTP-Server.jet", "Jetpack/Trust/package.jet", "Jetpack/Trust/jetpack_trust.jet", "Jetpack/Trust/Source/key.jet", "Compiler/JetX/Source/run.jet", "Compiler/JetX/Tests/some_case.jet", "Examples/hello.jet"}
-    assert(misspelled(tracked) == [String]{"Core/Net/http_server.jet", "Core/Net/HTTP-Server.jet", "Jetpack/Trust/Source/key.jet"}, "{misspelled(tracked)}")
+    repo_root.guards_enter_root()
+    tracked: [String]{"Core/Net/http_server.jet", "Core/Net/HTTPServer.jet", "Core/Net/HTTP-Server.jet", "Jetpack/Trust/package.jet", "Jetpack/Trust/jetpack_trust.jet", "Jetpack/Trust/wrong_name.jet", "Jetpack/Trust/Run.jet", "Jetpack/Trust/Source/key.jet", "Compiler/JetX/Source/run.jet", "Core/Lib/Run.jet", "Core/Lib/PACKAGE.JET", "Core/Lib/Build.jet", "Compiler/JetX/Tests/some_case.jet", "Examples/hello.jet"}
+    assert(misspelled(tracked) == [String]{"Core/Net/http_server.jet", "Core/Net/HTTP-Server.jet", "Jetpack/Trust/wrong_name.jet", "Jetpack/Trust/Run.jet", "Jetpack/Trust/Source/key.jet", "Core/Lib/Run.jet", "Core/Lib/PACKAGE.JET"}, "{misspelled(tracked)}")
 }

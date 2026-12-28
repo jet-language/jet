@@ -1846,18 +1846,22 @@ registration_value_type_rules: fn(type_table: foundation.Interner, type_delta: ^
             }
             if definition.range == .Val(range) {
                 if definition.base != foundation.Type.Int {
-                    diagnostics.push(shared3.error2("E0003", range.span, "a range constraint only works on `Int`, but `{names_mod.ast_name_text(ast_names, definition.name)}` is {shared3.type_show(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, definition.base))}", "`distinct Base(lo..hi)` provably bounds a whole-number value", "use `distinct Int({range.lo}..{range.hi})`, or drop the range"))
+                    interned_ty: foundation.types_intern_syntax(type_table, ^type_delta, definition.base)
+                    diagnostics.push(shared3.error2("E0003", range.span, "a range constraint only works on `Int`, but `{names_mod.ast_name_text(ast_names, definition.name)}` is {shared3.type_show(type_table, type_delta, interned_ty)}", "`distinct Base(lo..hi)` provably bounds a whole-number value", "use `distinct Int({range.lo}..{range.hi})`, or drop the range"))
                 }
             }
         }
         .TypeAlias(definition) -> {
-            if definition.type_params.len() == 0 && !(definition.target == .Named(_)) && !shared3.registration_record_type(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, definition.target)) && !shared3.registration_generic_application(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, definition.target)) {
-                if shared3.alias_number_zero(ast_names, definition) == .Val(zero) {
-                    diagnostics.push(shared3.alias_number_diagnostic(ast_names, definition, zero))
+            if definition.type_params.len() == 0 && !(definition.target == .Named(_)) {
+                target_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, definition.target)
+                if !shared3.registration_record_type(type_table, type_delta, target_ty_id) && !shared3.registration_generic_application(type_table, type_delta, target_ty_id) {
+                    if shared3.alias_number_zero(ast_names, definition) == .Val(zero) {
+                        diagnostics.push(shared3.alias_number_diagnostic(ast_names, definition, zero))
+                        return false
+                    }
+                    diagnostics.push(shared3.error2("E0324", definition.name_span, "a type alias of a plain type needs type parameters — write `Name<T>: …`", "a transparent type alias is only for shortening generic spellings, so one without type parameters names a generic application such as `Set<Int>`", "for a distinct type name over a primitive, use `Name: distinct BaseType` instead"))
                     return false
                 }
-                diagnostics.push(shared3.error2("E0324", definition.name_span, "a type alias of a plain type needs type parameters — write `Name<T>: …`", "a transparent type alias is only for shortening generic spellings, so one without type parameters names a generic application such as `Set<Int>`", "for a distinct type name over a primitive, use `Name: distinct BaseType` instead"))
-                return false
             }
         }
         .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -5780,7 +5784,8 @@ priv registration_collect_entry_targets: fn(type_delta: ^[foundation.InternerDel
             targets.push(EntryThunkTarget{wrapper: entry_function_wrapper(package_entry), callee: package_entry.copy(), param_ty: entry_param, target_mod_idx: mod_idx, alias: None, fallible: registration_one_param_fn_fallible(graph, mod_idx, package_entry)})
         }
     }
-    output_ty: foundation.types_syntax(graph.interner, type_delta, foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Output"}))
+    made_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Output"})
+    output_ty: foundation.types_syntax(graph.interner, type_delta, made_ty)
     loop item in graph.modules[mod_idx].program.items {
         if item == .Const(definition) {
             if definition.ty != Val(output_ty) { skip }
@@ -7006,6 +7011,11 @@ RegistrationGraph: struct {
     // them from the host's bodies file (CoreBodies.jet
     // sema_core_bodies_hold), as the body pass sets it.
     core_bodies_held: Bool{false},
+    // What every body check of this graph asked (AskedRow), in the order the
+    // checks end; a reader sorts it. None records nothing.
+    asked: Shared<[foundation.AskedRow]>?{None},
+    // Whether the checks run now see landed compile-time values.
+    asked_after_values: Bool{false},
     // Opt-in incremental cache per-module flags (empty when --incremental is
     // off): `inc_held_modules[i]` holds user module `i` on the module pass
     // thread so it loads cached packets; `inc_capture_modules[i]` captures

@@ -4,7 +4,7 @@
 // reads every function of the compiler, Core and Jetpack and finds a private
 // converter by what it does, whatever it is called: it splits text at `_` or
 // `-` and capitalizes the parts, or it writes `_` or `-` between letters it
-// lowers. CC_CENSUS names the few that are no name converter or must not
+// lowers, or changes separators directly. CC_CENSUS names the few that are no name converter or must not
 // change, each with its reason; a row nothing matches is a finding too.
 use {
     cc_process: core.process
@@ -20,6 +20,16 @@ CaseConverter: struct {
 CC_HOME: "Core/Text/Naming.jet"
 
 CC_CENSUS: [CaseConverter]{
+    CaseConverter{home: "Compiler/JetCLI/Source/CLI/Host.jet", function: "plugin_verifier_main", reason: "checks a Component export against a binary descriptor, preserving case"},
+    CaseConverter{home: "Compiler/JetCLI/Source/CLI/NewApp.jet", function: "route2", reason: "a route cache key joins already projected path segments including bracketed captures"},
+    CaseConverter{home: "Compiler/JetSema/Source/Sema/Calls/Reflection.jet", function: "call_reflection_row_names", reason: "normalizes a module path to look up a registered type"},
+    CaseConverter{home: "Compiler/JetSema/Source/Sema/Comptime/Reflection.jet", function: "comptime_reflection_declared_identity", reason: "normalizes source module paths for declared type identity"},
+    CaseConverter{home: "Core/Crypto/Assurance.jet", function: "vec_cipher_name", reason: "a literal upstream vector identifier with a protocol-specific substitution"},
+    CaseConverter{home: "Core/Crypto/Assurance.jet", function: "vec_digest_case", reason: "decodes an upstream test vector token"},
+    CaseConverter{home: "Core/Crypto/Assurance.jet", function: "vec_suite_case", reason: "reads case-sensitive cipher suite identifiers from test vectors"},
+    CaseConverter{home: "Jetpack/Provider/Source/Federation/TextReports.jet", function: "pypi_metadata_document", reason: "reads PyPI metadata field keys with their protocol spelling"},
+    CaseConverter{home: "Jetpack/Recipe/Source/Build/Fetch.jet", function: "recipe_credential_field_key", reason: "compares a decoded query key to a list of credential fields"},
+    CaseConverter{home: "Jetpack/CLI/Source/Jobs/JobCache.jet", function: "cli_is_sensitive_environment_name", reason: "a secret-word check that consumes an environment key and produces a Boolean"},
     CaseConverter{home: "Core/App/App.jet", function: "app_desktop_id", reason: "a desktop entry's ID from a title people read, not from a name"},
     CaseConverter{home: "Compiler/JetSema/Source/Sema/InlineModules.jet", function: "inline_type_prefix", reason: "a mangled type prefix that counts each part's letters"},
 }
@@ -27,10 +37,11 @@ CC_CENSUS: [CaseConverter]{
 // The function declared on code line `text`, or "" for none.
 cc_declared: fn(text: String) -> String {
     ^body: text.trim().copy()
-    if body.starts_with("priv") && body.contains(" ") {
+    if body.starts_with("priv ") || body.starts_with("priv(") {
         body = (body.split_once(" ") ?? return "").after.copy()
     }
-    at: body.find(": fn") ?? return ""
+    at: body.find(":") ?? return ""
+    if !body.slice(at + 1, body.len()).trim().starts_with("fn") { return "" }
     name: body.slice(0, at)
     if name.contains(" ") || name.contains("(") || name.contains("\"") { "" } else { name }
 }
@@ -39,14 +50,41 @@ cc_declared: fn(text: String) -> String {
 // `c` capitalizes, `w` writes a separator, `l` lowers a letter.
 cc_marks: fn(text: String) -> String {
     ^marks: ""
-    if text.contains("split(\"_\")") || text.contains("split(\"-\")") { marks = "{marks}s" }
-    if text.contains(".to_upper()") || text.contains(" - 32") || text.contains("capitalize") {
+    compact: text.replace(" ", "").replace("\t", "")
+    // Test for the opposite separator, not a filter that keeps the same byte.
+    if compact.contains("==95") && !compact.contains("==45") { marks = "{marks}u" }
+    if compact.contains("==45") && !compact.contains("==95") { marks = "{marks}h" }
+    if compact.contains("U8{{45}}") { marks = "{marks}d" }
+    if compact.contains("U8{{95}}") { marks = "{marks}b" }
+    if compact.contains("-32") && compact.contains("push(if") { marks = "{marks}a" }
+    if compact.contains("+=\"_\"") || compact.contains("+=\"-\"") { marks = "{marks}w" }
+    if (compact.contains("}}_{{") || compact.contains("}}-{{")) && (compact.contains(".is_upper()") || compact.contains(".is_ascii_upper()")) {
+        marks = "{marks}w"
+    }
+    if compact.contains(".replace_all(\"_\",\"-\")") || compact.contains(".replace_all(\"-\",\"_\")") {
+        marks = "{marks}r"
+    }
+    if compact.contains(".replace(\"_\",\"-\")") || compact.contains(".replace(\"-\",\"_\")") {
+        marks = "{marks}r"
+    }
+    if compact.contains(".split(\"_\")") { marks = "{marks}i" }
+    if compact.contains(".split(\"-\")") { marks = "{marks}k" }
+    if compact.contains(".join(\"_\")") { marks = "{marks}o" }
+    if compact.contains(".join(\"-\")") { marks = "{marks}p" }
+    if compact.contains(".join(\"_\")") || compact.contains(".join(\"-\")") { marks = "{marks}j" }
+    if compact.contains(".to_lower()") || compact.contains(".to_ascii_lower()") || compact.contains(".to_upper()") || compact.contains(".to_ascii_upper()") {
+        marks = "{marks}t"
+    }
+    if compact.contains("split(\"_\")") || compact.contains("split(\"-\")") || compact.contains("split_words(") {
+        marks = "{marks}s"
+    }
+    if text.contains(".to_upper()") || text.contains(".to_ascii_upper()") || text.contains(" - 32") || text.contains("capitalize") {
         marks = "{marks}c"
     }
     if text.contains("push(\"_\")") || text.contains("push(\"-\")") || text.contains("push(U8{{95}})") || text.contains("push(U8{{45}})") || text.contains("}}_\"") || text.contains("}}-\"") {
         marks = "{marks}w"
     }
-    if text.contains(".to_lower()") || text.contains("lowercase") || text.contains(" + 32") {
+    if text.contains(".to_lower()") || text.contains(".to_ascii_lower()") || text.contains("lowercase") || text.contains(" + 32") {
         marks = "{marks}l"
     }
     marks
@@ -66,17 +104,24 @@ cc_findings: fn(lines: [String], census: [CaseConverter]) -> [String] {
         if parts.len() < 3 { skip }
         text: parts[2..<parts.len()].join(":")
         if text.trim().starts_with("//") { skip }
+        if parts[0] != CC_HOME && text.trim().removeprefix("priv ").starts_with("ACRONYMS:") {
+            findings.push("{parts[0]}:{parts[1]}: use the acronym list in core.text.naming")
+        }
         name: cc_declared(text)
-        if name != "" || parts[0] != file {
+        if name != "" || parts[0] != file || text.trim().starts_with("#Test(") {
             file = parts[0].copy()
             function = name
             marks = ""
             reported = false
         }
+        if function == "" { skip }
         marks = "{marks}{cc_marks(text)}"
         joins: marks.contains("s") && marks.contains("c")
         splits: marks.contains("w") && marks.contains("l")
-        if reported || file == CC_HOME || !(joins || splits) { skip }
+        changes_separator: (marks.contains("i") && marks.contains("p")) || (marks.contains("k") && marks.contains("o"))
+        recases: changes_separator || marks.contains("r") || (marks.contains("t") && marks.contains("j"))
+        byte_map: (marks.contains("u") && marks.contains("d")) || (marks.contains("h") && marks.contains("b")) || ((marks.contains("u") || marks.contains("h")) && marks.contains("a"))
+        if reported || file == CC_HOME || !(joins || splits || recases || byte_map) { skip }
         reported = true
         key: "{file} {function}"
         if census.any(fn(row) { "{row.home} {row.function}" == key }) {
@@ -96,7 +141,7 @@ cc_findings: fn(lines: [String], census: [CaseConverter]) -> [String] {
 // The lines of every tracked Jet source that declare a function or that
 // cc_marks may read.
 cc_grep: fn() -> [String] {
-    argv: [String]{"git", "-c", "core.quotePath=false", "grep", "-I", "-n", "-E", "^ *(priv(\\([a-z]+\\))? )?[a-z_][a-z0-9_]*: fn|split\\(\"[_-]\"\\)|to_upper\\(\\)|to_lower\\(\\)|capitalize|lowercase| [-+] 32|push\\(\"[_-]\"\\)|push\\(U8\\{{(95|45)\\}}\\)|\\}}[_-]\"", "--", ":(glob)Compiler/*/Source/**/*.jet", ":(glob)Core/**/*.jet", ":(glob)Jetpack/**/*.jet", ":(exclude,glob)Jetpack/**/Tests/**"}
+    argv: [String]{"git", "-c", "core.quotePath=false", "grep", "-I", "-n", "-E", "^ *(priv )?ACRONYMS:|^ *(priv(\\([a-z]+\\))? )?[a-z_][a-z0-9_]*:[[:space:]]*fn|\\.(split|join|replace|replace_all)\\(|split_words\\(|to_(ascii_)?(upper|lower)\\(\\)|^ *#Test\\(|== *(95|45)|U8\\{{(95|45)\\}}|[+] *= *\"[_-]\"|\\}}[_-]\\{{|capitalize|lowercase| [-+] 32|push\\(\"[_-]\"\\)|push\\(U8\\{{(95|45)\\}}\\)|\\}}[_-]\"", "--", ":(glob)Compiler/**/*.jet", ":(glob)Core/**/*.jet", ":(glob)Jetpack/**/*.jet"}
     listed: cc_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run git grep: {err}")
     assert(listed.code == 0 || listed.code == 1, "git grep failed: {cc_process.combined_output(listed).trim()}")
     [loop line in cc_process.stdout_lines(listed) {
@@ -115,6 +160,8 @@ cc_grep: fn() -> [String] {
             "Compiler/JetCLI/Source/CLI/Flags.jet:7:    dashed: fn(self) -> String {{",
             "Compiler/JetCLI/Source/CLI/Flags.jet:8:        out.push(\"-\")",
             "Compiler/JetCLI/Source/CLI/Flags.jet:9:        out.push(letter.to_lower())",
+            "Jetpack/Tests/Names.jet:4:private_copy: fn(name: String) -> String {{",
+            "Jetpack/Tests/Names.jet:5:    loop part in name.split(\"_\") {{ out.push(part.to_ascii_upper()) }}",
             "Core/Text/Naming.jet:1:snake: fn(name: String) -> String {{ words(name).join(\"_\").to_lower() }}",
         },
         [CaseConverter]{CaseConverter{home: "Core/UI/UI.jet", function: "label_of", reason: "gone"}},
@@ -124,12 +171,55 @@ cc_grep: fn() -> [String] {
         [String]{
             "Core/Log/Log.jet:5: `title_of` converts a name's case itself: call core.text.naming",
             "Compiler/JetCLI/Source/CLI/Flags.jet:9: `dashed` converts a name's case itself: call core.text.naming",
+            "Jetpack/Tests/Names.jet:5: `private_copy` converts a name's case itself: call core.text.naming",
             "CC_CENSUS row `label_of` of Core/UI/UI.jet matches nothing now: delete it",
         },
     )
 }
 
-#Test("single_case_converter: the compiler, Core and Jetpack convert a name's case in core.text.naming only") {
+#Test("single_case_converter: separator changes and case folding belong together regardless of order") {
+    lines: [String]{
+        "Core/Extra.jet:1:wire_flag: fn(name: String) -> String {{ name.to_lower().replace(\"_\", \"-\") }}",
+        "Compiler/More.jet:1:priv env_key: fn(name: String) -> String {{",
+        "Compiler/More.jet:2:    key: name.replace(\"-\",\"_\")",
+        "Compiler/More.jet:3:    key.to_ascii_upper()",
+        "Jetpack/Names.jet:1:flag: fn(n: String) -> String {{ n.split(\"_\").to_list().join(\"-\").to_ascii_lower() }}",
+        "Jetpack/Names.jet:2:first: fn(n: String) -> String {{ n.to_upper() }}",
+        "Jetpack/Names.jet:3:second: fn(n: String) -> String {{ n.replace(\"-\", \"_\") }}",
+    }
+    assert_eq(cc_findings(lines, [CaseConverter]{}).len(), 4)
+}
+
+#Test("single_case_converter: a second acronym list or a split and rejoin changes the naming rule") {
+    lines: [String]{
+        "Core/Text/Naming.jet:1:ACRONYMS: [String]{{",
+        "Compiler/Names.jet:1:priv ACRONYMS: [String]{{",
+        "Core/Extra.jet:2:flag: fn(name: String) -> String {{ name.split(\"_\").to_list().join(\"-\") }}",
+        "Jetpack/Names.jet:3:column: fn(name: String) -> String {{",
+        "Jetpack/Names.jet:4:    words: name.split(\"-\").to_list()",
+        "Jetpack/Names.jet:5:    words.join(\"_\")",
+        "Core/Extra.jet:6:same: fn(name: String) -> String {{ name.split(\"_\").to_list().join(\"_\") }}",
+    }
+    assert_eq(cc_findings(lines, [CaseConverter]{}).len(), 3)
+}
+
+#Test("single_case_converter: byte, interpolation and string helpers are all detected") {
+    loop sample in
+        [[String]]{
+        [String]{"Core/Extra.jet:1:wire: fn(n: String) -> String {{", "Core/Extra.jet:2:    ^out: [U8]{{}}", "Core/Extra.jet:3:    loop b in n.bytes() {{", "Core/Extra.jet:4:        out.push(if b == 95 {{ U8{{45}} }} else {{ b }})", "Core/Extra.jet:5:    }}", "Core/Extra.jet:6:    String.from_bytes(out) !! \"\"", "Core/Extra.jet:7:}}"},
+        [String]{"Core/Extra.jet:1:camel_of: fn(n: String) -> String {{", "Core/Extra.jet:2:    ^up: false", "Core/Extra.jet:3:    loop b in n.bytes() {{", "Core/Extra.jet:4:        if b == 95 {{ up = true }} else {{ out.push(if up {{ b - 32 }} else {{ b }}) }}", "Core/Extra.jet:5:    }}"},
+        [String]{"Core/Extra.jet:1:snake_of: fn(n: String) -> String {{", "Core/Extra.jet:2:    loop c in n.chars() {{", "Core/Extra.jet:3:        if c.is_upper() {{ out = \"{{out}}_{{c.to_lower()}}\" }} else {{ out = \"{{out}}{{c}}\" }}", "Core/Extra.jet:4:    }}"},
+        [String]{"Core/Extra.jet:1:snake2: fn(n: String) -> String {{", "Core/Extra.jet:2:    loop c in n.chars() {{", "Core/Extra.jet:3:        if c.is_upper() {{ out += \"_\" }}", "Core/Extra.jet:4:        out += c.to_lower()", "Core/Extra.jet:5:    }}"},
+        [String]{"Core/Extra.jet:1:header_of: fn(n: String) -> String {{", "Core/Extra.jet:2:    n.split(\"_\").to_list().map(fn(w) {{ w.slice(0, 1).to_upper() + w.slice(1, w.len()) }}).join(\"-\")"},
+        [String]{"Core/Extra.jet:1:flag_of: fn(n: String) -> String {{ n.replace(\"_\", \"-\") }}"},
+        [String]{"Core/Extra.jet:1:name_of: fn(words: [String]) -> String {{ words.join(\"_\").to_lower() }}"},
+        [String]{"Core/Extra.jet:1:    dash: fn(self) -> String {{", "Core/Extra.jet:2:        self.name.replace_all(\"_\", \"-\").to_lower()"},
+        [String]{"Core/Extra.jet:1:sep_of: fn(n: String) -> String {{", "Core/Extra.jet:2:    n.split(SEP).to_list().join(\"-\").to_lower()"},
+        [String]{"Jetpack/Names.jet:1:priv pascal: fn(n: String) -> String {{", "Jetpack/Names.jet:2:    [loop p in names.split_words(n) {{ p.slice(0, 1).to_upper() + p.slice(1, p.len()) }}].join(\"\")"},
+    } { assert_eq(cc_findings(sample, [CaseConverter]{}).len(), 1) }
+}
+
+#Test("single_case_converter: the compiler, Core and Jetpack have no unlisted converters") {
     repo_root.guards_enter_root()
     assert_eq(cc_findings(cc_grep(), CC_CENSUS).join("\n"), "")
 }

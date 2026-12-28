@@ -248,7 +248,7 @@ load_context: fn(paths: Paths, manifest_path: String) -[FS]> Context Err! {
         ids.push(id.copy())
         families.push(load_family(paths.root, record, id, hashes)!)
     }
-    Ok(Context{paths: paths.copy(), manifest: manifest, manifest_sha256: hashes.manifest, harness_sha256: hashes.harness, families: families})
+    Ok(Context{paths: paths.copy(), manifest: manifest, manifest_sha256: hashes.manifest.move(), harness_sha256: hashes.harness.move(), families: families})
 }
 
 // The family `record`, checked: its owner card, premises, falsifier,
@@ -404,7 +404,7 @@ toolchain_identity: fn(root: String) -[Env, Exec, Time.Wait]> Dyn {
 
 // One run of `command` with `args` in `cwd`, stopped after `timeout_ms`:
 // its status (ok, failed or timeout), exit code, signal, error and output.
-run_process: fn(command: String, args: [String], cwd: String, timeout_ms: Int) -[Exec, Time, Time.Wait]> Dyn {
+execute_process: fn(command: String, args: [String], cwd: String, timeout_ms: Int) -[Exec, Time, Time.Wait]> Dyn {
     argv: [command.copy()].concat(args)
     ^out: Dyn{[String:Dyn]{"command": Dyn.Array(argv.map(fn(item) { Dyn.Text(item.copy()) })), "cwd": Dyn.Text(cwd.copy())}}
     found: process.cmd(argv).cwd(cwd).timeout(time.duration_ms(timeout_ms)).run() !! {
@@ -539,8 +539,8 @@ execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait
     loop family in context.families {
         expected: files.read_bytes(family.expected_path) !! return Err("{err:Debug}")
         loop variant in family.variants {
-            ^inspected: run_process(runner, ["full", compiler.copy(), "inspect", "compiler", "check", variant.source_path.copy()], root, options.timeout_ms)
-            ^direct: run_process(runner, ["full", compiler.copy(), "run", variant.source_path.copy()], root, options.timeout_ms)
+            ^inspected: execute_process(runner, ["full", compiler.copy(), "inspect", "compiler", "check", variant.source_path.copy()], root, options.timeout_ms)
+            ^direct: execute_process(runner, ["full", compiler.copy(), "run", variant.source_path.copy()], root, options.timeout_ms)
             output: text_or_empty(direct, "stdout").bytes()
             ^record: variant_record(root, family, variant)
             record["identity"] = identity_with_execution(variant.identity, direct, target, tools)
@@ -557,7 +557,7 @@ execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait
     entries: stage_entries(context, scratch)!
     ^harness_args: ["full", "node", context.paths.harness.copy(), "--entries-dir", entries]
     if text_at(target, "compiler_path") == .Val(path) { harness_args.extend(["--jet-bin", path]) }
-    harness: run_process(runner, harness_args, root, options.timeout_ms)
+    harness: execute_process(runner, harness_args, root, options.timeout_ms)
     result_path: results_path(text_or_empty(harness, "stdout"))
     named: result_path ?? ""
     ^gauntlet: Dyn{[String:Dyn]{"process": harness}}

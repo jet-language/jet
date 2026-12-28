@@ -336,9 +336,9 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         return Val(shared3.mark_trait(^m, interned))
     }
     if kind == foundation.TypeKind.Tuple && shared3.type_view2(m, p, ty) == .Tuple(fields) {
-        members: tuple_members_in(^m, p, fields, laying) ?? return None
-        size: struct_size(m, members) ?? return None
-        interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, size, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+        laid: tuple_members_in(^m, p, fields, laying) ?? return None
+        members: laid.members.move()
+        interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
         marked: shared3.mark_members(^m, interned, members)
         debug_members_keep(^m, interned, members)
         return Val(marked)
@@ -478,7 +478,7 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
             // Never materialize members here: a List may lead right back
             // to this row without contributing its element to the width.
             if definition.enum_inline_bytes > 0 {
-                inline_row: shared3.intern_type(^m, "enum:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, definition.enum_inline_bytes, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+                inline_row: shared3.intern_type(^m, "enum:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, definition.enum_inline_bytes, layout_mod.JET_TARGET_LAYOUT_WORD_BYTES, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
                 if definition.enum_inline_drop {
                     glue: shared3.drop_name(^m, inline_row)
                     m.types[inline_row].drop = glue
@@ -582,12 +582,12 @@ struct_row2: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, r
 // `#Check` and `Int(lo..hi)` rules leave its members are kept once per row
 // for OptRange (IRModule.field_ranges), before the members move.
 struct_row_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID, row: Int, args: [foundation.TypeID], identity: String, laying: [String]) -> Int? {
-    members: struct_members_in(^m, p, row, args, laying, false) ?? return None
-    size: struct_size(m, members) ?? return None
+    laid: struct_members_in(^m, p, row, args, laying, false) ?? return None
+    members: laid.members.move()
     // copy: the row owns its spelling; the program keeps the declaration's key.
     key: p.types[row].key
     keyed_tid: if args.len() == 0 { shared3.type_make2(^m, p, foundation.TypeView.Named{name: key.copy()}) } else { shared3.type_make2(^m, p, foundation.TypeView.Apply{name: key.copy(), args: shared3.type_args2(m, p, ty)}) }
-    interned: shared3.intern_type(^m, "struct:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, size, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
+    interned: shared3.intern_type(^m, "struct:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
     marked: shared3.mark_members(^m, interned, members)
     if p.types[row].predicates.len() > 0 && m.debug_members.get(interned) == None {
         m.field_ranges.extend(shared3.range_collect_struct_predicates(m, interned, p.types[row].predicates, members))
@@ -1125,7 +1125,8 @@ record_member_arg: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         }
         box: shared3.temp2(m, ^b, pointer_row)
         shared3.emit2(^b.f, shared3.Op2.Load, box, holder, at, -1, b.line)
-        if shared3.text_row2(m, shared3.value_type2(^m, p, inner) ?? -1) {
+        text_probe_row: shared3.value_type2(^m, p, inner) ?? -1
+        if shared3.text_row2(m, text_probe_row) {
             // The runtime reads a String payload's word at the box: a frame
             // word holding the box's address, the String value's, which its
             // text readers take as a borrowed text (audit §10.6).
@@ -1745,19 +1746,17 @@ render_name: fn(name: String) -> String {
 // `resolve`, a recursive edge reaching one of them keeps type row -1 and
 // stays wrapped: only its 8 bytes count toward the layout, as they do for a
 // pointer the resolved edge may hold instead.
-struct_members_in: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], laying: [String], resolve: Bool) -> [shared3.Member]? {
+struct_members_in: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], laying: [String], resolve: Bool) -> PlacedMembers? {
     definition: p.types[row]
     if definition.kind == .Struct(fields, _) {
         ^inner: laying
         inner.push(shared3.instance_identity(m, p, definition.key, args))
         if args.len() == 1 && shared3.rows_is_core_def(p, row) {
             if shared3.rows_struct_members_in(^m, p, args[0], inner, resolve) == .Val(col_members) {
-                return Val(col_members)
+                return place_members(m, col_members, 0, false)
             }
         }
         ^members: [shared3.Member]{}
-        ^sizes: [Int]{}
-        ^aligns: [Int]{}
         loop field in fields {
             if field.computed { skip }
             declared: shared3.type_def_instance_type(^m, p, p.types[row], args, field.ty)
@@ -1769,13 +1768,9 @@ struct_members_in: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [f
                 ty = shared3.value_type_in(^m, p, field_ty, inner) ?? -1
             } else { ty = shared3.value_type_in(^m, p, field_ty, inner) ?? return None }
             boxed: edge && (!resolve || edge_wrapped(m, ty))
-            sizes.push(if boxed { 8 } else { m.types[ty].size })
-            aligns.push(if boxed || m.types[ty].kind == .Aggregate { 8 } else { m.types[ty].align })
             members.push(shared3.Member{name: shared3.name_of(^m, field.name), offset: 0, ty: ty, boxed: boxed, redact: field.redact})
         }
-        placed: layout_mod.jet_target_layout_place(sizes, aligns, 0, definition.layout == None) ?? return None
-        loop index in 0..<members.len() { members[index].offset = placed.offsets[index] }
-        return Val(members)
+        return place_members(m, members, 0, definition.layout == None)
     }
     None
 }
@@ -1790,30 +1785,34 @@ edge_wrapped: fn(m: shared3.Module, ty: Int) -> Bool {
     ty < 0 || m.types[ty].kind == .Aggregate || m.types[ty].size != 8
 }
 
-// The bytes of a struct or record of `members` (jet_target_layout_aggregate_size:
-// whole words, at least one); None when they overflow a layout.
-struct_size: fn(m: shared3.Module, members: [shared3.Member]) -> Int? {
-    ^end: 0
-    loop member in members {
-        width: if member.boxed { 8 } else { m.types[member.ty].size }
-        if member.offset + width > end { end = member.offset + width }
-    }
-    layout_mod.jet_target_layout_aggregate_size(end)
+PlacedMembers: struct {
+    members: [shared3.Member],
+    size: Int,
+    alignment: Int,
 }
 
-tuple_members_in: fn(m: ^shared3.Module, p: shared3.Program, fields: [foundation.TypeIDTupleField], laying: [String]) -> [shared3.Member]? {
-    ^members: [shared3.Member]{}
+// Resolve storage rows here. Foundation owns placement, including tail padding.
+priv place_members: fn(m: shared3.Module, members: ^^[shared3.Member], start: Int, reorder: Bool) -> PlacedMembers? {
+    word: layout_mod.JET_TARGET_LAYOUT_WORD_BYTES
     ^sizes: [Int]{}
     ^aligns: [Int]{}
+    loop member in members {
+        sizes.push(if member.boxed { word } else { m.types[member.ty].size })
+        aligns.push(if member.boxed || m.types[member.ty].kind == .Aggregate { word } else { m.types[member.ty].align })
+    }
+    placed: layout_mod.jet_target_layout_place(sizes, aligns, start, reorder) ?? return None
+    ^resolved: members.move()
+    loop index in 0..<resolved.len() { resolved[index].offset = placed.offsets[index] }
+    Val(PlacedMembers{members: resolved, size: placed.size, alignment: placed.alignment})
+}
+
+tuple_members_in: fn(m: ^shared3.Module, p: shared3.Program, fields: [foundation.TypeIDTupleField], laying: [String]) -> PlacedMembers? {
+    ^members: [shared3.Member]{}
     loop field in fields {
         ty: shared3.value_type_in(^m, p, field.ty, laying) ?? return None
-        sizes.push(m.types[ty].size)
-        aligns.push(if m.types[ty].kind == .Aggregate { 8 } else { m.types[ty].align })
         members.push(shared3.Member{name: shared3.name_of(^m, field.name), offset: 0, ty: ty})
     }
-    placed: layout_mod.jet_target_layout_place(sizes, aligns, 0, false) ?? return None
-    loop index in 0..<members.len() { members[index].offset = placed.offsets[index] }
-    Val(members)
+    place_members(m, members, 0, false)
 }
 
 binary_op: fn(op: foundation.BinOp) -> shared3.Op2? {
@@ -3062,18 +3061,20 @@ compiler_owned_def: fn(module_identity: names_mod.ModuleID, name: String, kind: 
     }
 }
 
-variant_members_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, bound: [foundation.TypeID], identity: String, index: Int) -> [shared3.Member]? {
+variant_members_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, bound: [foundation.TypeID], identity: String, index: Int) -> shared3.VariantLayout? {
     memo: "{identity}#{index}"
     if names_mod.name_column_value(m.variant_members_keys, m.variant_members, memo) == .Val(known) {
-        return Val(shared3.member_list(m, known))
+        return Val(m.variant_layouts[known])
     }
     found: variant_members_laid(^m, p, row, bound, index) ?? return None
-    list: shared3.member_list_add(^m, found)
-    names_mod.name_column_set(^m.variant_members_keys, ^m.variant_members, memo, list)
-    Val(found)
+    list: shared3.member_list_add(^m, found.members)
+    names_mod.name_column_set(^m.variant_members_keys, ^m.variant_members, memo, m.variant_layouts.len())
+    layout: shared3.VariantLayout{list: list, size: found.size}
+    m.variant_layouts.push(layout)
+    Val(layout)
 }
 
-variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], index: Int) -> [shared3.Member]? {
+variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args: [foundation.TypeID], index: Int) -> PlacedMembers? {
     definition: p.types[row]
     ^members: [shared3.Member]{}
     if definition.kind == .Enum(variants, _) {
@@ -3110,8 +3111,6 @@ variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args:
                 }
             }
         }
-        ^sizes: [Int]{}
-        ^aligns: [Int]{}
         loop (position, name) in names {
             position_id: shared3.intern_tid(^m, p, types[position])
             held: shared3.type_def_instance_type(^m, p, p.types[row], args, position_id)
@@ -3124,18 +3123,12 @@ variant_members_laid: fn(m: ^shared3.Module, p: shared3.Program, row: Int, args:
             ty: shared3.value_type2(^m, p, if unloaded { foundation.TYPE_ID_INT } else { held }) ?? return None
             boxed: (definition.boxed_edges.contains(edges[position]) && edge_wrapped(m, ty)) || variant_member_outsized(m, definition, ty)
             if boxed && definition.enum_inline_bytes > 0 { return None }
-            sizes.push(if boxed { 8 } else { m.types[ty].size })
-            aligns.push(if boxed || m.types[ty].kind == .Aggregate { 8 } else { m.types[ty].align })
             members.push(shared3.Member{name: shared3.name_of(^m, name), offset: 0, ty: ty, boxed: boxed, redact: redacts[position]})
         }
-        // The shared fields and case payload from byte 8, after the tag word,
-        // in their written order: the placement of reflection's case facts
-        // (jet_target_layout_native_enum_facts).
-        placed: layout_mod.jet_target_layout_place(sizes, aligns, 8, false) ?? return None
-        if definition.enum_inline_bytes > 0 && placed.end > definition.enum_inline_bytes { return None }
-        loop at in 0..<members.len() { members[at].offset = placed.offsets[at] }
     }
-    Val(members)
+    placed: place_members(m, members, layout_mod.JET_TARGET_LAYOUT_WORD_BYTES, false) ?? return None
+    if definition.enum_inline_bytes > 0 && placed.size > definition.enum_inline_bytes { return None }
+    Val(placed)
 }
 
 // Whether `ty` names a Core declaration whose module this program never
@@ -3165,21 +3158,17 @@ priv enum_storage_size_bound: fn(m: ^shared3.Module, p: shared3.Program, row: In
     if names_mod.name_column_value(m.enum_sizes_keys, m.enum_sizes, identity) == .Val(known) {
         return Val(known)
     }
-    ^end: 8
+    ^size: layout_mod.JET_TARGET_LAYOUT_WORD_BYTES
     if p.types[row].kind == .Enum(variants, _) {
         loop index in 0..<variants.len() {
-            members: variant_members_bound(^m, p, row, args, identity, index) ?? return None
-            loop member in members {
-                size: if member.boxed { 8 } else { m.types[member.ty].size }
-                if member.offset + size > end { end = member.offset + size }
-            }
+            placed: variant_members_bound(^m, p, row, args, identity, index) ?? return None
+            if placed.size > size { size = placed.size }
         }
     }
     // Canonical Dyn.Object keeps a lazy key-index word at offset 32 inside the
     // existing 64-byte heap class (or the wider DateTime box when core.time is
     // loaded), so small objects take no extra heap memory.
-    if shared3.dyn_declaration(p.types[row]) && end < 40 { end = 40 }
-    size: shared3.align8(end)
+    if shared3.dyn_declaration(p.types[row]) && size < 40 { size = 40 }
     if p.types[row].enum_inline_bytes > 0 && size != p.types[row].enum_inline_bytes { return None }
     names_mod.name_column_set(^m.enum_sizes_keys, ^m.enum_sizes, identity, size)
     Val(size)
@@ -5865,15 +5854,16 @@ struct_members: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID]) 
         return Val(member_list(m, known))
     }
     found: struct_members_in(^m, p, row, args, [String]{}, true) ?? return None
-    list: member_list_add(^m, found)
+    list: member_list_add(^m, found.members)
     names_mod.name_column_set(^m.struct_members_keys, ^m.struct_members, memo, list)
-    Val(found)
+    Val(found.members.move())
 }
 
 // The members of a tuple or record type in their written order, never
 // reordered, placed as a struct's are (jet_target_layout_place).
 tuple_members2: fn(m: ^Module, p: Program, fields: [foundation.TypeIDTupleField]) -> [Member]? {
-    tuple_members_in(^m, p, fields, [String]{})
+    placed: tuple_members_in(^m, p, fields, [String]{}) ?? return None
+    Val(placed.members.move())
 }
 
 // Whether compound assignment `place op= value` checks overflow: as its
@@ -6856,7 +6846,8 @@ carrier_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
 variant_members: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID], index: Int) -> [Member]? {
     identity: "{row}|{instance_identity(m, p, p.types[row].key, args)}"
     if p.types[row].enum_inline_bytes > 0 && enum_storage_size_bound(^m, p, row, args, identity) == None { return None }
-    variant_members_bound(^m, p, row, args, identity, index)
+    placed: variant_members_bound(^m, p, row, args, identity, index) ?? return None
+    Val(member_list(m, placed.list))
 }
 
 // The fixed-offset IRMember for shared field `name` of enum `row` applied to
@@ -6892,15 +6883,11 @@ enum_box_size: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID]) -
 // in one class share a size and a box keeps the class it had at the widest
 // size or a smaller one; any other enum's is the widest (ir_enum_box_size).
 enum_variant_box_size: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeID], index: Int) -> Int? {
-    widest: enum_box_size(^m, p, row, args) ?? return None
+    identity: "{row}|{instance_identity(m, p, p.types[row].key, args)}"
+    widest: enum_storage_size_bound(^m, p, row, args, identity) ?? return None
     if !enum_variant_sized(p.types[row]) { return Val(widest) }
-    members: variant_members(^m, p, row, args, index) ?? return None
-    ^end: 8
-    loop member in members {
-        size: if member.boxed { 8 } else { m.types[member.ty].size }
-        if member.offset + size > end { end = member.offset + size }
-    }
-    filled: heap_block_fill(align8(end))
+    placed: variant_members_bound(^m, p, row, args, identity, index) ?? return None
+    filled: heap_block_fill(placed.size)
     Val(if filled < widest { filled } else { widest })
 }
 

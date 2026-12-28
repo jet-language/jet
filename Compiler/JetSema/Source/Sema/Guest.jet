@@ -55,7 +55,8 @@ scalar2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDel
 scalar_shape: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], params: [foundation.Param], return_type: foundation.TypeID) -> lib.Scalar? {
     ^shape: lib.Scalar?{None}
     loop parameter in params {
-        next_shape: scalar2(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)) ?? return None
+        interned_ty_7: foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)
+        next_shape: scalar2(type_table, type_delta, interned_ty_7) ?? return None
         if shape == .Val(existing) && existing != next_shape { return None }
         shape = Val(next_shape)
     }
@@ -96,11 +97,13 @@ check_c_signature: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Re
     loop parameter_index in 0..<function.params.len() {
         ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
         if !shared3.foreign_type(^type_delta, graph, ty_id, module_identity, false, handles, [foundation.SymbolID]{}) {
-            diagnostics.push(shared3.foreign_type_error(graph.interner, type_delta, foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty), function.params[parameter_index].ty_span))
+            interned_ty_6: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[parameter_index].ty)
+            diagnostics.push(shared3.foreign_type_error(graph.interner, type_delta, interned_ty_6, function.params[parameter_index].ty_span))
             valid = false
         }
     }
-    return_type: c_return_type(graph.interner, type_delta, if function.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() })
+    interned_ty_5: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+    return_type: c_return_type(graph.interner, type_delta, interned_ty_5)
     if !foundation.type_is_none(return_type) {
         return_span: function.return_type_span.copy() ?? function.name_span
         pointer_return: if foundation.types_view(graph.interner, type_delta, return_type) == {
@@ -444,12 +447,14 @@ check_runtime_binding: fn(type_table: foundation.Interner, type_delta: ^[foundat
     why: "a jet.runtime function crosses the runtime's route carriers"
     fix: "use Int, a machine integer, Float, Bool, String, a Core type the runtime holds as a handle, or a List of those or of such Lists, a View of a scalar, a payload-free Core enum or an Option of Int or of a handle (read only), a written (`^`) handle or List of scalars, a taken (`^^`) carried value, or a read or taken function whose parameters are read and that returns nothing; a result may also be an Option of one or of a tuple, a tuple of those and Options of them, a `Receiver<T>` or `Event<T>`, `Never`, or `T E!` with a carried, Option or Unit success and the default Err or a handle error"
     loop param in function.params {
-        if !runtime_param(type_table, type_delta, param.convention, foundation.types_intern_syntax(type_table, ^type_delta, param.ty)) {
+        interned_ty_4: foundation.types_intern_syntax(type_table, ^type_delta, param.ty)
+        if !runtime_param(type_table, type_delta, param.convention, interned_ty_4) {
             diagnostics.push(shared3.error2("E3203", param.ty_span, "`{foundation.type_name(param.ty)}` is not a runtime carrier for the parameter `{names.ast_name_text(ast_names, param.name)}` of `{names.ast_name_text(ast_names, function.name)}`", why, fix))
             valid = false
         }
     }
-    returned: c_return_type(type_table, type_delta, if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() })
+    interned_ty_3: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
+    returned: c_return_type(type_table, type_delta, interned_ty_3)
     if !foundation.type_is_none(returned) {
         if !runtime_result(type_table, ^type_delta, returned) {
             diagnostics.push(shared3.error2("E3203", function.return_type_span ?? function.name_span, "`{foundation.type_name(foundation.types_syntax(type_table, type_delta, returned))}` is not a runtime carrier for the result of `{names.ast_name_text(ast_names, function.name)}`", why, fix))
@@ -548,7 +553,8 @@ import_bridge_compatible: fn(type_table: foundation.Interner, type_delta: ^[foun
     loop parameter_index in 0..<function.params.len() {
         if function.params[parameter_index].convention == {
             .Read -> {
-                if !import_bridge_value(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)) {
+                interned_ty_2: foundation.types_intern_syntax(type_table, ^type_delta, function.params[parameter_index].ty)
+                if !import_bridge_value(type_table, type_delta, interned_ty_2) {
                     return false
                 }
             }
@@ -557,7 +563,10 @@ import_bridge_compatible: fn(type_table: foundation.Interner, type_delta: ^[foun
             .Write | .Move -> return false
         }
     }
-    if function.return_type == .Val(returned) { import_bridge_value(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, returned)) } else { true }
+    if function.return_type == .Val(returned) {
+        ret_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, returned)
+        import_bridge_value(type_table, type_delta, ret_ty_id)
+    } else { true }
 }
 
 // The package identity prefixes (Driver Loader/ManifestDependencies.jet jet_driver_package_identity)
@@ -631,7 +640,8 @@ check_surfaces: fn(type_delta: ^[foundation.InternerDelta], graph: ^Registration
                 }
                 if module_index == entry_index && function_is_guest_export(graph.interner.names, graph.modules[module_index].program.tables, function) {
                     if export_written_params(graph.interner.names, function, ^diagnostics) { failed = true }
-                    if declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) == .Val(carrier) {
+                    interned_ty: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+                    if declared_carrier(graph.interner, type_delta, interned_ty) == .Val(carrier) {
                         diagnostics.push(export_carrier_error(graph.interner.names, function, "declares the carrier `{carrier}`"))
                         failed = true
                     } else if !library_component_signature(^type_delta, graph, graph.modules[module_index].module_identity, function) {
@@ -714,7 +724,11 @@ check_export_failures: fn(type_delta: ^[foundation.InternerDelta], graph: Regist
     ^refused: false
     loop item in graph.modules[entry_index].program.items {
         if item == .Func(function) {
-            if !function_is_guest_export(graph.interner.names, graph.modules[entry_index].program.tables, function) || declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) != None {
+            if !function_is_guest_export(graph.interner.names, graph.modules[entry_index].program.tables, function) {
+                skip
+            }
+            export_ret_id: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+            if declared_carrier(graph.interner, type_delta, export_ret_id) != None {
                 skip
             }
             loop body in modules[entry_index].functions {

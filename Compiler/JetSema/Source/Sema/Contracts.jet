@@ -219,6 +219,7 @@ contract_merge_context_delta: fn(source: shared3.CheckContext, call_start: Int, 
     }
     loop span in source.unchecked_bounds { destination.unchecked_bounds.push(span) }
     loop reason in source.incomplete_reasons { destination.incomplete_reasons.push(reason.copy()) }
+    if destination.fault == None && source.fault == .Val(reason) { destination.fault = Val("{reason}") }
     shared3.check_context_merge_expr_ids(source, ^destination)
     if source.exact_int_reachable { destination.exact_int_reachable = true }
 }
@@ -1246,9 +1247,13 @@ contract_required_post_answer: fn(type_delta: ^[foundation.InternerDelta], table
     unsettled: comptime.failure_contract_of_function(func.return_type, func.return_type_span) == .Default(_, _) && !shared3.failure_solved(program)
     func_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
     carrier: shared3.effective_return_type(program.registration_graph.interner, ^type_delta, func_ret_id)
-    cannot_fail: foundation.types_view(program.registration_graph.interner, type_delta, carrier) == foundation.TypeView.Result{ok: contract_success_type(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }), err: foundation.TYPE_ID_NEVER}
-    if !unsettled && !cannot_fail && contract_result_mode(program.registration_graph.interner, type_delta, carrier, contract_success_type(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() })) != foundation.TContractResultMode.Direct {
-        return contract_fails(None, "`result` names the success value of a call that can fail, which building does not compute")
+    interned_ty: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+    cannot_fail: foundation.types_view(program.registration_graph.interner, type_delta, carrier) == foundation.TypeView.Result{ok: contract_success_type(program.registration_graph.interner, type_delta, interned_ty), err: foundation.TYPE_ID_NEVER}
+    if !unsettled && !cannot_fail {
+        contract_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+        if contract_result_mode(program.registration_graph.interner, type_delta, carrier, contract_success_type(program.registration_graph.interner, type_delta, contract_ret_id)) != foundation.TContractResultMode.Direct {
+            return contract_fails(None, "`result` names the success value of a call that can fail, which building does not compute")
+        }
     }
     owner: shared3.scope_function_owner_key(check.scopes)
     staged_call: shared3.comptime_body_value_find_in(check.context, environment, environment.module_identity, owner, clause.span, call_span)
@@ -1259,7 +1264,10 @@ contract_required_post_answer: fn(type_delta: ^[foundation.InternerDelta], table
         }
     }
     shared3.scope_enter(^check.scopes, ^check.state, owner)
-    result_type: if unsettled || cannot_fail { contract_success_type(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) } else { written.result_type.copy() }
+    result_type: if unsettled || cannot_fail {
+        result_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+        contract_success_type(program.registration_graph.interner, type_delta, result_ret_id)
+    } else { written.result_type.copy() }
     result_symbol: contract_result_binding_symbol(environment, program, ^check.context, owner, result_type, call_span)
     result_key: shared3.symbol_key3(program, check.context, result_symbol.id)
     if !shared3.scope_declare_local(^check.scopes, result_symbol, result_key, false, foundation.AccessConvention.Read, None, false) {
@@ -1442,7 +1450,8 @@ contract_check_function: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     graph: program.registration_graph
     if declared_return == .Val(declared) {
         declared_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, declared)
-        declared_return = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, type_resolve_declared_with_generics(^type_delta, graph, declared_id, environment.module_identity, environment.generic_params)))
+        resolved_ty: type_resolve_declared_with_generics(^type_delta, graph, declared_id, environment.module_identity, environment.generic_params)
+        declared_return = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, resolved_ty))
     }
     declared_return_id: if declared_return == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
     owner_key: scope_function_owner_key(check.scopes)

@@ -1,0 +1,54 @@
+# Compare counts at the same outer list capacity to cancel startup costs.
+# Scalar counts must stay flat. Container limits below include generic results.
+fixture: TypedDecodeLargeInputNoDyn.fixture
+env: NO_COLOR=1
+step: jet build -O2 allocations.jet
+exit: 0
+
+# No per-item allocation for short integers.
+step: jet debug {work}/.jet/build/allocations -- 1200 ints
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "ints values=1201\n" # confirm decoded length
+capture: ints = text stdout.after_first("Allocator: counting, ").split(" allocations,", 0)
+step: jet debug {work}/.jet/build/allocations -- 1800 ints
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "ints values=1801\n" # confirm decoded length
+stdout+stderr: ~ "Allocator: counting, {cap:ints} allocations," # high water differs with input size
+
+# No per-item allocation for inline UTF-8 strings.
+step: jet debug {work}/.jet/build/allocations -- 1200 strings
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "strings values=1201\n" # confirm decoded length
+capture: strings = text stdout.after_first("Allocator: counting, ").split(" allocations,", 0)
+step: jet debug {work}/.jet/build/allocations -- 1800 strings
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "strings values=1801\n" # confirm decoded length
+stdout+stderr: ~ "Allocator: counting, {cap:strings} allocations," # high water differs with input size
+
+# Allow the generic read result per record, no boxes for its two fields.
+step: jet debug {work}/.jet/build/allocations -- 1200 records
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "records values=1201\n" # confirm decoded length
+capture: records = text stdout.after_first("Allocator: counting, ").split(" allocations,", 0)
+step: jet debug {work}/.jet/build/allocations -- 1800 records
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "records values=1801\n" # confirm decoded length
+json: stdout.after_first("Allocator: counting, ").split(" allocations,", 0) doc $ <= {cap:records}+600 # 600 more containers
+
+# Allow an owned list buffer and generic read result per inner list, no boxes for its strings.
+step: jet debug {work}/.jet/build/allocations -- 1200 nested
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "nested values=1201\n" # confirm decoded length
+capture: nested = text stdout.after_first("Allocator: counting, ").split(" allocations,", 0)
+step: jet debug {work}/.jet/build/allocations -- 1800 nested
+stdin: typed_decode_scalar_allocations.stdin
+exit: 0
+stdout+stderr: ~ "nested values=1801\n" # confirm decoded length
+json: stdout.after_first("Allocator: counting, ").split(" allocations,", 0) doc $ <= {cap:nested}+1200 # 600 more containers

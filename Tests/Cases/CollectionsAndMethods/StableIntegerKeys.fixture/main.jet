@@ -1,0 +1,70 @@
+Item: struct {
+    key: Int,
+    tag: Int,
+}
+
+checked: fn(item: Item) -> Int Err! {
+    if item.tag == 47 { return Err("stop", code: "E_SORT") }
+    item.key
+}
+
+verify: fn(name: String, keys: [Int], count: Int) {
+    ^input: [Item]{}
+    loop i in 0..<count {
+        input.push(Item{key: keys[(i * 7 + 3) % keys.len()], tag: i})
+    }
+    ^ascending: input.copy()
+    ^calls: 0
+    ascending.sort_by(fn(^calls, row: Item) {
+        assert_eq(row.tag, calls)
+        calls += 1
+        row.key
+    })
+    assert_eq(calls, count)
+    ^descending: input.copy()
+    descending.sort_by_desc(.key)
+    // The independently sorted key list supplies both expected orders.
+    // Enumerate the rows of each group in original order in both cases.
+    ^up: 0
+    ^down: 0
+    loop i in 0..<keys.len() {
+        loop row in input {
+            if row.key == keys[i] {
+                assert_eq(ascending[up].tag, row.tag)
+                up += 1
+            }
+            if row.key == keys[keys.len() - 1 - i] {
+                assert_eq(descending[down].tag, row.tag)
+                down += 1
+            }
+        }
+    }
+    assert_eq(up, count)
+    assert_eq(down, count)
+    ^failed: input.copy()
+    ^seen: 0
+    failed.sort_by(fn(^seen, row: Item) {
+        assert_eq(row.tag, seen)
+        seen += 1
+        checked(row)!
+    }) !! {
+        assert_eq(err.code, "E_SORT")
+        ()
+    }
+    assert_eq(seen, if count < 48 { count } else { 48 })
+    loop (index, row) in failed { assert_eq(row.tag, index) }
+    print("{name} {up} {down} {seen}")
+}
+
+run: fn() {
+    verify("empty", [0], 0)
+    verify("singleton", [-1], 1)
+    verify("sparse", [-1000000, 0, 1000000], 128)
+    verify("negative", [-6, -4, -1, 0, 2], 257)
+    verify("equal", [-33], 128)
+    verify("bottom", [-4611686018427387904, -4611686018427387903], 64)
+    verify("top", [4611686018427387902, 4611686018427387903], 65)
+    verify("wide", [-4611686018427387904, 0, 4611686018427387903], 96)
+    verify("big", [-18446744073709551616, -1, 18446744073709551616], 100)
+    verify("small", [-2, 0, 2], 63)
+}

@@ -3,6 +3,7 @@
 use {
     marker_names: jet_foundation.marker_names
     entry_mod: jet_parser.entry
+    parser: jet_parser.shared
 }
 use {
     body_mod: jet_foundation.body
@@ -16,12 +17,51 @@ use {
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
     runtime_handles: jet_foundation.runtime_handles
+    sha256: jet_foundation.sha256
     tool_stages: jet_foundation.tool_stages
     type_constraints: jet_foundation.type_constraints
     type_i_ds: jet_foundation.type_i_ds
     type_id_ops: jet_foundation.type_id_ops
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+}
+
+// Copies only the template row(s) covering `span` (and any enclosing template
+// chain) into `out` instead of copying every template in the module.
+priv seed_function_templates: fn(templates: [foundation.TemplateSpan], span: foundation.Span, out: ^[foundation.TemplateSpan]) {
+    ^at: span
+    loop at.start >= foundation.TEMPLATE_SPAN_BASE {
+        row: foundation.template_row(templates, at.start)
+        if row >= templates.len() || templates[row].start > at.start || templates[row].call.start >= at.start { break }
+        out.push(templates[row])
+        at = templates[row].call
+    }
+    if out.len() > 1 {
+        out = foundation.template_table(replace(^out, [foundation.TemplateSpan]{}))
+    }
+}
+
+#Test("seed_function_templates copies only the template rows covering the function span") {
+    ^rows: [foundation.TemplateSpan]{}
+    impl_at: foundation.Span{start: 20, end: 23}
+    ^starts: [Int]{}
+    loop _ in 0..<10 {
+        start: foundation.template_take(^rows, impl_at, 40, 100) ?? panic("no template span room")
+        starts.push(start)
+    }
+    nested_call: foundation.Span{start: starts[3] + 5, end: starts[3] + 10}
+    nested_start: foundation.template_take(^rows, nested_call, 20, 100) ?? panic("no nested template span room")
+    assert_eq(rows.len(), 11)
+    loop start in starts {
+        ^seeded: [foundation.TemplateSpan]{}
+        seed_function_templates(rows, foundation.Span{start: start, end: start + 25}, ^seeded)
+        assert_eq(seeded.len(), 1)
+        assert_eq(foundation.template_origin(seeded, foundation.Span{start: start + 2, end: start + 4}), impl_at)
+    }
+    ^nested_seeded: [foundation.TemplateSpan]{}
+    seed_function_templates(rows, foundation.Span{start: nested_start, end: nested_start + 15}, ^nested_seeded)
+    assert_eq(nested_seeded.len(), 2)
+    assert_eq(foundation.template_origin(nested_seeded, foundation.Span{start: nested_start + 1, end: nested_start + 3}), impl_at)
 }
 
 named_type_symbol: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], module_identity: names_mod.ModuleID, module_name: String, name: String, span: foundation.Span, is_pub: Bool, is_package_pub: Bool) -> types.Symbol {
@@ -369,6 +409,8 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // to is kept with the pass's own types.
     if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(program.registration_graph.interner)) }
     type_delta[0].keeps_resolved = true
+    type_delta[0].asked = [foundation.AskedRow]{}
+    if program.registration_graph.asked != None { shared3.asked_module_card(^type_delta, program.registration_graph, owner_key, updated.module_identity) }
     // Code of another module's definition reads its names there.
     if updated.definition_module == "" {
         if scopes.settled.base != type_delta[0].base.types { scopes.settled = foundation.SettledTypes{base: type_delta[0].base.types} }
@@ -396,10 +438,19 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     if func.definition_module != "" && func.definition_module != module_text_value {
         graph: program.registration_graph
         shared3.scope_bind_definition_site(^scopes, graph, func)
+        if graph.asked != None {
+            if shared3.registration_module_index_text(graph, func.definition_module) == .Val(site) { shared3.asked_module_card(^type_delta, graph, owner_key, graph.modules[site].module_identity) }
+        }
     }
     ^check: shared3.body_check_init(tables, false)
     shared3.function_scratch_swap(^scopes.scratch, ^check.context)
     shared3.function_ownership_swap(^scopes.scratch, ^check.state, ^check.tail_store)
+    if func.span.start >= foundation.TEMPLATE_SPAN_BASE {
+        seg_guard: updated.source_segments.guard_read()
+        if seg_guard.value.len() > 0 {
+            seed_function_templates(seg_guard.value[0].templates, func.span, ^check.context.arena.tree.templates)
+        }
+    }
     // Flattening consumes the node columns. Size those once from the
     // same AST counts used for dispatch, not a source byte multiplier.
     nodes: replace(^scopes.scratch.node_hint, 0)
@@ -1140,6 +1191,8 @@ function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundati
         type_delta[0].resolved = [Int:foundation.TypeID]{}
         type_delta[0].facts = [Int:Int]{}
         type_delta[0].keeps_resolved = false
+        // Before the delta may be dropped below.
+        scopes.asked = replace(^type_delta[0].asked, [foundation.AskedRow]{})
         kept: replace(^type_delta[0].settled, foundation.SettledTypes{})
         if kept.base > 0 { scopes.settled = kept.move() }
         if !type_id_ops.delta_has_rows(type_delta[0]) { type_delta.clear() }
@@ -1420,7 +1473,10 @@ function_normalize_owner_type: fn(type_delta: ^[foundation.InternerDelta], graph
             // through the caller's import; its methods' owner is the type's
             // own identity, the one its values carry, as the impl row's
             // self type is (sema_checked_impl_row).
-            owner_name: if name.contains(".") && foundation.types_view(graph.interner, type_delta, type_resolve_declared(^type_delta, graph, owner_type, caller_module_identity)) == .Named(resolved) { resolved } else { name }
+            owner_name: if name.contains(".") {
+                resolved_owner_ty: type_resolve_declared(^type_delta, graph, owner_type, caller_module_identity)
+                if foundation.types_view(graph.interner, type_delta, resolved_owner_ty) == .Named(resolved) { resolved } else { name }
+            } else { name }
             // copy: the normalized owner type is a new owned Type. For a non-generic nominal it
             // equals `owner_type`, the caller's owner type (a read parameter), which the caller
             // keeps.
@@ -1590,6 +1646,197 @@ generics2: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, en
     Generics{own: own_result.params.move(), merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
 }
 
+asked_row: fn(graph: RegistrationGraph, owner_key: String, facet: foundation.AskedFacet, asked: String, answer: String) -> foundation.AskedRow {
+    foundation.AskedRow{owner: owner_key.copy(), after_values: graph.asked_after_values, facet: facet, asked: asked.copy(), answer: answer.copy()}
+}
+
+// The row for the module `module_identity`: its place, its package, and what
+// each name it imports stands for.
+// ponytail: digested once a body; once a module if recording costs too much.
+asked_module_card: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, owner_key: String, module_identity: names_mod.ModuleID) {
+    text: names_mod.module_text(graph.module_table, module_identity)
+    ^answer: ""
+    if shared3.registration_module_index2(graph, module_identity) == .Val(at) {
+        ^parts: [String]{text.copy(), graph.modules[at].module_name.copy(), graph.modules[at].module_path.copy(), graph.modules[at].package_identity.copy(), "{graph.modules[at].memory_kernel} {graph.modules[at].toolchain}"}
+        loop imported in graph.modules[at].imports {
+            parts.push(names_mod.module_text(graph.module_table, imported.target_module_identity))
+            loop binding in imported.bindings {
+                parts.push("{binding.local}={binding.original} {names_mod.module_text(graph.module_table, binding.target_module_identity)} {registration_symbol_key(graph, binding.symbol.id)}")
+            }
+        }
+        answer = sha256.hex2("{parts:Debug}")
+    }
+    type_delta[0].asked.push(asked_row(graph, owner_key, foundation.AskedFacet.ModuleCard, text, answer))
+}
+
+// One row for each declaration the body's names or calls resolved to, its own
+// names left out, and one for the value of each constant among them. A call's
+// callee is no name reference: its row comes from the call's fact, which every
+// form of call records (expr_record_call_fact).
+asked_heads: fn(asked: ^[foundation.AskedRow], program: ProgramTables, owner_key: String, references: [NameReferenceFact], calls: [CallSiteFact]) {
+    ^seen: [String:Bool]{}
+    loop reference in references {
+        if reference.symbol.kind == types.SymbolKind.Local || reference.symbol.kind == types.SymbolKind.Parameter { skip }
+        asked_head(^asked, ^seen, program, owner_key, reference.symbol)
+    }
+    loop call in calls {
+        callee: call.callee ?? skip
+        if types.symbol_is_local(callee) { skip }
+        asked_head(^asked, ^seen, program, owner_key, asked_callee(program.registration_graph, callee, call.span))
+    }
+}
+
+// The declaration a call's fact names by its id alone.
+asked_callee: fn(graph: RegistrationGraph, callee: foundation.SymbolID, span: foundation.Span) -> NameReferent {
+    ^referent: NameReferent{id: callee, kind: types.SymbolKind.Function, name: "", module_identity: graph.modules[0].module_identity, owner: "", span: span}
+    if shared3.registration_symbol_key_parts(graph, registration_symbol_key(graph, callee)) == .Val(parts) {
+        referent.name = parts.name.copy()
+        referent.owner = parts.owner.copy()
+    }
+    referent
+}
+
+asked_head: fn(asked: ^[foundation.AskedRow], seen: ^[String:Bool], program: ProgramTables, owner_key: String, symbol: NameReferent) {
+    graph: program.registration_graph
+    key: registration_symbol_key(graph, symbol.id)
+    // A symbol without a key of the run is named by its place, and its
+    // answer stays unknown.
+    name: if key == "" { "{names_mod.module_text(graph.module_table, symbol.module_identity)} {symbol.owner} {symbol.name}" } else { key.copy() }
+    if seen.has_key(name) { return }
+    seen[name.copy()] = true
+    answer: if key == "" { "" } else { asked_head_digest(graph, symbol) }
+    asked.push(asked_row(graph, owner_key, foundation.AskedFacet.Head, name, answer))
+    if symbol.kind == types.SymbolKind.Constant {
+        asked.push(asked_row(graph, owner_key, foundation.AskedFacet.ConstantValue, name, asked_constant_digest(program, symbol)))
+    }
+}
+
+// The digest of the value of the module constant `symbol`: the one it landed
+// with, else its staged one, else a literal as it is written. Any other
+// written value may hang on another constant, so it is "", unknown.
+asked_constant_digest: fn(program: ProgramTables, symbol: NameReferent) -> String {
+    graph: program.registration_graph
+    if program.constant_values.get(symbol.id.id) == .Val(landed) { return sha256.hex2("{landed:Debug}") }
+    at: shared3.registration_module_index2(graph, symbol.module_identity) ?? return ""
+    loop constant in graph.modules[at].constants {
+        if constant.symbol.id != symbol.id { skip }
+        if constant.declaration.ct == .Val(staged) {
+            // The types it interns are the question's own, not the body's.
+            ^scratch: [foundation.InternerDelta]{}
+            value: shared3.comptime2(graph.interner, ^scratch, staged) ?? return ""
+            return sha256.hex2("{value:Debug}")
+        }
+        tables: graph.modules[at].program.tables
+        kind: foundation.ast_over_expr_kind(tables, tables, constant.declaration.value)
+        if kind != .Int && kind != .Float && kind != .Bool { return "" }
+        text: stmt_source_text(graph.modules[at].source_bytes, overlay.ast_over_expr_span(tables, tables, constant.declaration.value)) ?? return ""
+        return sha256.hex2("written {text}")
+    }
+    ""
+}
+
+// The digest of the declaration `symbol` names, without a function's body,
+// or "" when it is not known: a reader takes that for a changed answer. A
+// field or a variant answers with its whole type.
+asked_head_digest: fn(graph: RegistrationGraph, symbol: NameReferent) -> String {
+    // An import's key holds its module, its target and its alias.
+    if symbol.kind == types.SymbolKind.Module || symbol.kind == types.SymbolKind.Import { return sha256.hex2(registration_symbol_key(graph, symbol.id)) }
+    if registration_callable_declaration(graph, symbol.id) == .Val(func) {
+        row: registration_callable_row_of(graph, symbol.id) ?? return ""
+        ^at: 0
+        ^signature: foundation.type_none()
+        ^heading: func.span
+        // A registered declaration is a heading without its body.
+        ^body: [foundation.StmtNode]{}
+        if row == {
+            .Function(m, i) -> {
+                at = m
+                body = shared3.registration_function_body(graph.modules[m], graph.modules[m].functions[i])
+                signature = graph.modules[m].functions[i].signature
+            }
+            .NominalMethod(m, o, i) -> {
+                at = m
+                if func.compiler_generated {
+                    // A derived trait method's spans belong to the compiler's
+                    // template. Its owner names the derivation in this source.
+                    // The row key names the method and the signature records
+                    // its types. User templates need their own source first.
+                    if graph.modules[m].nominals[o].methods[i].trait_block_index < 0 || func.definition_module != "" || func.markers.len() > 0 { return "" }
+                    heading = graph.modules[m].nominals[o].symbol.span
+                } else {
+                    body = shared3.registration_function_body(graph.modules[m], graph.modules[m].nominals[o].methods[i])
+                }
+                signature = graph.modules[m].nominals[o].methods[i].signature
+            }
+            .ImplMethod(m, o, i) -> {
+                at = m
+                body = shared3.registration_function_body(graph.modules[m], graph.modules[m].impls[o].methods[i])
+                signature = graph.modules[m].impls[o].methods[i].signature
+            }
+            .Foreign(_, _) -> return ""
+        }
+        if body.len() > 0 {
+            // `n + 1` or `a.b()` is spanned after its left side: the heading
+            // ends at the statement's leftmost byte, or it would hold body text.
+            tables: graph.modules[at].program.tables
+            heading.end = if foundation.ast_over_stmt_kind(tables, tables, body[0]) == {
+                .Expr -> parser.jfmt_expr_start(tables, tables, foundation.ast_over_stmt_expr(tables, tables, body[0]).expr)
+                .Assign -> parser.jfmt_expr_start(tables, tables, foundation.ast_over_stmt_assign(tables, tables, body[0]).place)
+                .Val | .Return | .Switch | .Jump | .Loop | .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> compiler_index_stmt_span(tables, tables, body[0]).start
+            }
+        }
+        if foundation.type_is_none(signature) { return "" }
+        ^spans: [loop marker in func.markers { marker.span }]
+        spans.push(heading)
+        return asked_text_digest(graph, at, spans, [foundation.TypeID]{signature})
+    }
+    ^nominal: graph.nominal_symbol_rows.get(symbol.id.id)
+    if nominal == None && symbol.owner != "" {
+        if types.symbol_find(graph.symbols, symbol.owner) == .Val(owner) { nominal = graph.nominal_symbol_rows.get(owner.id) }
+    }
+    if nominal == .Val(row) {
+        item: registration_nominal_source_item(graph.modules[row.module_index].nominals[row.row].source) ?? return ""
+        ^tys: [loop field in graph.modules[row.module_index].nominals[row.row].fields { field.ty }]
+        tys.extend([loop variant in graph.modules[row.module_index].nominals[row.row].variants { variant.payload_type }])
+        return asked_text_digest(graph, row.module_index, [foundation.Span]{item_span2(item)}, tys)
+    }
+    if symbol.kind == types.SymbolKind.Constant {
+        at: shared3.registration_module_index2(graph, symbol.module_identity) ?? return ""
+        loop constant in graph.modules[at].constants {
+            if constant.symbol.id == symbol.id {
+                // A folded integer has a separate ConstantValue read. Including
+                // its digits here too would hide a missing read of that value.
+                // Keep the full declaration for typed and compound expressions.
+                span: constant.declaration.span
+                tables: graph.modules[at].program.tables
+                if graph.modules[at].source_bytes.len() > 0 && expr_number_plain_integer(tables, constant) {
+                    value: overlay.ast_over_expr_span(tables, tables, constant.declaration.value)
+                    if span.start >= value.start || value.start >= value.end || value.end > span.end || span.end > graph.modules[at].source_bytes.len() { return "" }
+                    ^spans: [foundation.Span]{foundation.Span{start: span.start, end: value.start}}
+                    if value.end < span.end { spans.push(foundation.Span{start: value.end, end: span.end}) }
+                    return asked_text_digest(graph, at, spans, [foundation.TypeID]{constant.ty})
+                }
+                return asked_text_digest(graph, at, [foundation.Span]{span}, [foundation.TypeID]{constant.ty})
+            }
+        }
+    }
+    ""
+}
+
+// The digest of the text at `spans` in module `at` and the resolved `tys`, or
+// "" when the module's source does not hold a span. A variant without a payload
+// has no type, nor has a constant whose type is not written: that one follows
+// from its value, a question of its own. A Core module read from
+// its image has no source; the compiler's identity stands for its text.
+asked_text_digest: fn(graph: RegistrationGraph, at: Int, spans: [foundation.Span], tys: [foundation.TypeID]) -> String {
+    ^parts: [String]{names_mod.module_text(graph.module_table, graph.modules[at].module_identity)}
+    if graph.modules[at].source_bytes.len() > 0 || !names_mod.module_is_core(graph.modules[at].module_identity) {
+        loop span in spans { parts.push(stmt_source_text(graph.modules[at].source_bytes, span) ?? return "") }
+    }
+    loop ty in tys { parts.push(if foundation.type_is_none(ty) { "no type" } else { foundation.type_name(foundation.type_syntax(graph.interner, ty)) }) }
+    sha256.hex2("{parts:Debug}")
+}
+
 // The checks of one function (sema_function_check): again while a use decides
 // a changeable number name's type (Expressions/NumberNames.jet), then its last
 // pass's reports and facts are kept.
@@ -1624,6 +1871,12 @@ passes2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
         retypes: expr_number_accept_retypes(^number_known, ^^number_found)
         if !retypes {
             graph: program.registration_graph
+            if graph.asked == .Val(log) {
+                ^asked: replace(^module_scopes.asked, [foundation.AskedRow]{})
+                asked_heads(^asked, program, owner_key, pass_name_references, pass_call_facts)
+                ^guard: log.guard_edit()
+                guard.value.extend(^^asked)
+            }
             func_name_text: if name_delta.len() > 0 { foundation.delta_name_text(graph.interner, name_delta[0], func.name) } else { program_name_text(program, func.name) }
             instance: name_instance_span(graph, environment.module_identity, func_name_text)
             if instance == .Val(owner) {

@@ -115,28 +115,30 @@ Check: struct {
     runs_jet: Bool{false},
 }
 
+// Grant each test its inputs by folder. The separate workload runner
+// owns the intentional dangling and escaping links in CompiledWorkloads.
 CHECKS: [Check]{
     {name: "PreludeRows --check"},
-    {name: "Compiler/JetBackend/Tests", folders: ["../Tests"], programs: ["sh", "objdump"], runs_jet: true},
+    {name: "Compiler/JetBackend/Tests", folders: ["../Tests/CLI", "../Tests/Fixtures"], programs: ["sh", "objdump"], runs_jet: true},
     {name: "Compiler/JetCanvas/Tests", programs: ["node"]},
-    {name: "Compiler/JetCLI/Tests", folders: ["../Tests", "../Examples", "../Docs/Spec"], programs: ["sh", "bash", "cc", "git"], runs_jet: true},
+    {name: "Compiler/JetCLI/Tests", folders: ["../Tests/CLI", "../Tests/Cases", "../Tests/Fixtures", "../Tests/UI", "../Examples", "../Docs/Spec"], programs: ["sh", "bash", "cc", "git", "sleep"], runs_jet: true},
     {name: "Compiler/JetDebug/Tests", runs_jet: true},
-    {name: "Compiler/JetDevServer/Tests", folders: ["../Tests"], programs: ["node"], runs_jet: true},
-    {name: "Compiler/JetDriver/Tests", folders: ["../Tests", "../Tools/Gauntlet"], programs: ["sh", "cc"], runs_jet: true},
+    {name: "Compiler/JetDevServer/Tests", programs: ["node"], runs_jet: true},
+    {name: "Compiler/JetDriver/Tests", folders: ["../Tests/Cases", "../Tests/UI", "../Tools/Gauntlet"], programs: ["sh", "cc"], runs_jet: true},
     {name: "Compiler/JetEval/Tests"},
-    {name: "Compiler/JetFoundation/Tests", folders: ["../Examples"]},
+    {name: "Compiler/JetFoundation/Tests", folders: ["../Tests/Cases", "../Tests/Guards", "../Tests/Run", "../Tests/UI", "../Examples", "../Docs/Spec"]},
     {name: "Compiler/JetImpact/Tests"},
     {name: "Compiler/JetIR/Tests", programs: ["strings", "node"]},
     {name: "Compiler/JetIR/Tests/Lint"},
     {name: "Compiler/JetLexer/Tests"},
-    {name: "Compiler/JetLSP/Tests", folders: ["../Tests"], runs_jet: true},
-    {name: "Compiler/JetParser/Tests", folders: ["../Tests", "../Docs/Spec"]},
+    {name: "Compiler/JetLSP/Tests", folders: ["../Tests/Cases/LSP"], runs_jet: true},
+    {name: "Compiler/JetParser/Tests", folders: ["../Tests/UI", "../Docs/Spec"]},
     {name: "Compiler/JetQueries/Tests"},
-    {name: "Compiler/JetRuntime/Tests", folders: ["../Tests"], programs: ["cc"]},
-    {name: "Compiler/JetSema/Tests", folders: ["../Tests", "../Examples", "../Tools/Perf"], programs: ["rm", "ln"], runs_jet: true},
+    {name: "Compiler/JetRuntime/Tests", folders: ["../Tests/Cases", "../Tests/Data", "../Tests/Guards"], programs: ["cc"], runs_jet: true},
+    {name: "Compiler/JetSema/Tests", folders: ["../Tests/Cases", "../Tests/Run", "../Tests/UI", "../Examples", "../Tools/Perf"], programs: ["rm", "ln"], runs_jet: true},
     {name: "Compiler/JetSemIndex/Tests"},
     {name: "Compiler/JetTimingCheck/Tests"},
-    {name: "Compiler/JetWasm/Tests", folders: ["../Tests", "../Examples"]},
+    {name: "Compiler/JetWasm/Tests", folders: ["../Tests/Cases", "../Tests/Fixtures", "../Tests/Run", "../Examples"]},
 }
 
 // The checkout every check runs in, which its tool puts together: Core and
@@ -195,6 +197,7 @@ CHECKOUT_FILES: [String]{
     "JetEval/package.jet",
     "JetLexer/Source/Lexer/Chunks.jet",
     "JetLexer/Source/Lexer/KeywordSpans.jet",
+    "JetLexer/Source/Lexer/Notes.jet",
     "JetLexer/Source/Lexer/Payload.jet",
     "JetLexer/Source/Lexer/Scan.jet",
     "JetLexer/Source/Lexer/Terminators.jet",
@@ -202,6 +205,7 @@ CHECKOUT_FILES: [String]{
     "JetLexer/jet_lexer.jet",
     "JetLexer/package.jet",
     "package.jet",
+    "test.jet",
 }
 
 // Two checks at once, each held to this much memory: the largest compiler
@@ -220,6 +224,7 @@ build: fn(b: Build) -[Exec, FS]> Err! {
         }
     }
     b.pool("checks", limit: CHECKS_AT_ONCE)!
+    b.pool("embedded-checks", limit: 1)!
     #Impure("run the source generators, the checks, the runtime pack step and the Core embed step") {
         keywords: b.run("lexer-keywords", b.jet(), [.Exec, .FS])!
         keywords.arg("run")
@@ -259,15 +264,22 @@ build: fn(b: Build) -[Exec, FS]> Err! {
             step: b.run("check-{file}", b.host(preflight), [.Exec, .FS])!
             step.arg("--check={check.name}")
             step.input("Toolchain/Preflight/PreflightBaseline.tsv", flag: "--baseline=")
+            step.input(".jet/known-failing.tsv", flag: "--ledger=")
             loop folder in checkout { step.file(folder, flag: "--folder=") }
             loop folder in check.folders { step.file(b.folder(folder), flag: "--folder=") }
             loop source in CHECKOUT_FILES { step.reads(source) }
+            // Backend tests read the exact runtime image and object beside
+            // the compiler whose binding and line tables they check.
+            if check.name == "Compiler/JetBackend/Tests" {
+                step.reads("{RUNTIME_DIR}/jet_runtime.image")
+                step.reads("{RUNTIME_DIR}/jet_runtime_jet.o")
+            }
             loop program in check.programs {
                 step.file(b.found(b.probe("{file}-{program}", .FindProgram, program)!), flag: "--program=")
             }
             step.output("JetCLI/.jet/build/checks/{file}.tsv", flag: "--out=").drop("the build reads the declared file, not this handle")
             step.env("NO_COLOR", "1")
-            step.pool("checks")
+            step.pool(if check.runs_jet { "embedded-checks" } else { "checks" })
             step.memory_scope(CHECK_MEMORY_BYTES)
             step.timeout(70min)
             // The first check also holds this file to the baseline.

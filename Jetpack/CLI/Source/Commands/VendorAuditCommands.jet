@@ -1,6 +1,7 @@
 // `jetpack hangar vendor` and `jetpack audit`, ported from
 // jetpack::CLI::package_hangar_vendor (T4).
 use {
+    cli_error: "../CLIError.jet"
     files: core.files
     exit_codes: jet_foundation.exit_codes
     hangar_roots: jet_pkg_model.hangar_roots
@@ -17,7 +18,7 @@ use {
 // `<dir>/<name>/` and `<dir>/<name>.sha256` records its A4 output hash, so a
 // later build is reproducible offline from pinned sources.
 cli_cmd_vendor: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     cwd: workspace_sources.cli_current_dir()
     ^vendor_dir: files.join(cwd, "vendor")
     if parsed.positional.len() > 0 {
@@ -71,7 +72,8 @@ cli_vendor_copy_dir: fn(src: String, dst: String) -[FS]> IOError! {
 // output hash, platform, closure, and signed producer facts. It executes
 // nothing, so it is safe to run against untrusted builds.
 cli_cmd_audit: fn(verification: seal_record.StoreVerification, theme: terminal.Theme) -[IO, FS, Env, Time.Wait, State]> Int {
-    snapshot: hangar_listing.store_audit_read_only(verification, hangar_roots.pkg_resolve_roots()) !! {
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    snapshot: hangar_listing.store_audit_read_only(verification, user_roots) !! {
         theme.error("could not read Hangar provenance", err.message(), "repair the Hangar journal or metadata, then retry audit.")
         return exit_codes.EXIT_USAGE
     }

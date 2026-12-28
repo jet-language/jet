@@ -63,7 +63,8 @@ expression_unit_literal_fact: fn(type_delta: ^[foundation.InternerDelta], suffix
     time_fact: expression_unit_literal_time_fact(suffix, graph)
     if time_fact == .Val(fact) { return Val(fact) }
     type_name_value: items_mod.unit_family_type_name(suffix)
-    registered: shared3.registration_unit_fact_for_type(type_delta, graph, foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: type_name_value}))
+    made_ty_6: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: type_name_value})
+    registered: shared3.registration_unit_fact_for_type(type_delta, graph, made_ty_6)
     if registered == .Val(fact) && fact.member == suffix && fact.kind == items_mod.QuantityKind.Linear {
         return Val(fact)
     }
@@ -407,7 +408,9 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         ^inferred_element: first_type
         loop item_type in element_types {
             if item_type == .Val(candidate) && !foundation.type_identity_equal(inferred_element, candidate) {
-                joined: shared3.expr_numeric_join(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element), foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, candidate))
+                interned_ty_8: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element)
+                interned_ty_9: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, candidate)
+                joined: shared3.expr_numeric_join(program.registration_graph.interner, type_delta, interned_ty_8, interned_ty_9)
                 if !foundation.type_is_none(joined) { inferred_element = foundation.types_syntax(program.registration_graph.interner, type_delta, joined) }
             }
         }
@@ -426,7 +429,9 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
                 .Element(value) -> {
                     // The join picked this type, so the item widens into it,
                     // safely (`U8` into `U16`) or checked (`Int` into `Float`).
-                    can_widen: shared3.expr_numeric_widening_to(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, item_type), foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element)) != None
+                    interned_ty_6: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, item_type)
+                    interned_ty_7: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element)
+                    can_widen: shared3.expr_numeric_widening_to(program.registration_graph.interner, type_delta, interned_ty_6, interned_ty_7) != None
                     if {
                         can_widen -> {
                             line: shared3.shared_source_line_at(environment.source_segments, overlay.ast_over_expr_span(tables, check.tables_own, elements[part_index])) ?? 0
@@ -437,7 +442,7 @@ expression_list_elements: fn(type_delta: ^[foundation.InternerDelta], tables: fo
                         }
                         // A later record with the first item's members in
                         // another order converts to the first item's type.
-                        shared3.type_record_converts(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, inferred_element), foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, item_type)) -> {
+                        shared3.type_record_converts(program.registration_graph.interner, type_delta, interned_ty_7, interned_ty_6) -> {
                             element_types[part_index] = Val(inferred_element)
                         }
                         else -> {
@@ -680,6 +685,9 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         }
         return None
     }
+    if read_only && !shared3.ownership_check_ordered_parts(^type_delta, tables, [shared3.OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: index, ty: inferred_index.ty}}, program, environment, ^check) {
+        return None
+    }
     if read_only {
         kp_read: shared3.key_path_index_read(^type_delta, tables, base, base_ty, index, inferred_index.ty, span, expected, program, environment, ^check)
         if kp_read.handled { return kp_read.value.copy() }
@@ -743,7 +751,8 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             }
             zero_start: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
             zero_end: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
-            value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: item}), shared3.TExprKind.Slice{base: checked_base, start: zero_start, end: zero_end, range: Val(checked_index), location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
+            made_ty_5: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: item})
+            value: shared3.tree_node(program.registration_graph.interner, type_delta, made_ty_5, shared3.TExprKind.Slice{base: checked_base, start: zero_start, end: zero_end, range: Val(checked_index), location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
             return shared3.expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
         }
     }
@@ -896,7 +905,8 @@ expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         return None
     }
     kind: shared3.expression_index_kind(program.registration_graph.interner, type_delta, resolved_kind, base_ty)
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, if result_ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.TYPE_ID_UNIT }, shared3.TExprKind.Index{base: checked_base, index: checked_index, kind: kind, access: foundation.AccessConvention.Read, checked_call: None, location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
+    interned_ty_3: if result_ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.TYPE_ID_UNIT }
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, interned_ty_3, shared3.TExprKind.Index{base: checked_base, index: checked_index, kind: kind, access: foundation.AccessConvention.Read, checked_call: None, location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
     shared3.expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
@@ -933,7 +943,8 @@ expression_get_place: fn(type_delta: ^[foundation.InternerDelta], base_ty: found
     }
     if positional && !shared3.expression_integer_index(program.registration_graph.interner, type_delta, checked_index, index_span, ^check.diagnostics) { return None }
     location: shared3.expression_panic_location(environment, program, check.scopes, span)
-    Val(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, item), shared3.TExprKind.Index{base: checked_base.copy(), index: checked_index.copy(), kind: foundation.TIndexKind.Get, access: foundation.AccessConvention.Read, checked_call: None, location: location}, span))
+    interned_ty_2: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, item)
+    Val(shared3.tree_node(program.registration_graph.interner, type_delta, interned_ty_2, shared3.TExprKind.Index{base: checked_base.copy(), index: checked_index.copy(), kind: foundation.TIndexKind.Get, access: foundation.AccessConvention.Read, checked_call: None, location: location}, span))
 }
 
 // Whether `name` is a number parameter (`<N: Int>`) of the body being checked.
@@ -1304,7 +1315,8 @@ expression_list: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
                     dyn_el_id: type2(program.registration_graph.interner, ^type_delta)
                     expected_element = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, dyn_el_id))
                     _df_717_1: type2(program.registration_graph.interner, ^type_delta)
-                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: _df_717_1})))
+                    made_ty_4: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: _df_717_1})
+                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_4))
                 }
             }
             .List(element) -> {
@@ -1375,7 +1387,8 @@ expression_list: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
             check.diagnostics.push(error2("E0501", span, "an empty list needs a type", "write `[]` only where the list type is already known from around it", "name the element type on the literal: `[T]{{}}` for a list of `T`"))
             return None
         }
-        result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: checked.element_types[0]})))
+        made_ty_3: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: checked.element_types[0]})
+        result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_3))
     }
     if !has_spread {
         expected_element_id2: if expected_element == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.type_none() }
@@ -1442,7 +1455,8 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                     dyn_val_id: type2(program.registration_graph.interner, ^type_delta)
                     expected_value = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, dyn_val_id))
                     _df_853_2: type2(program.registration_graph.interner, ^type_delta)
-                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Map{key: foundation.TYPE_ID_STRING, key_span: None, value: _df_853_2})))
+                    made_ty_2: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Map{key: foundation.TYPE_ID_STRING, key_span: None, value: _df_853_2})
+                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_2))
                 }
             }
             .Map(key, key_span, value) -> {
@@ -1465,6 +1479,7 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         return expr_expected_owned(^type_delta, tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Map{entries: [TMapEntry]{}}, span), expected, environment, program, ^check.diagnostics)
     }
     ^lowered: [TMapEntry]{}
+    ^ordered_parts: [OwnershipOrderedPart]{}
     ^inferred_key: foundation.Type?{None}
     ^inferred_value: foundation.Type?{None}
     // Each written key's spelling by name id, and its first entry.
@@ -1519,13 +1534,17 @@ expression_map: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                 .None -> first_at[id] = Val(position)
             }
         }
+        ordered_parts.push(OwnershipOrderedPart{expr: entry.key, ty: checked_key.ty})
+        ordered_parts.push(OwnershipOrderedPart{expr: entry.value, ty: checked_value.ty})
         lowered.push(TMapEntry{key: checked_key, value: checked_value})
         position += 1
     }
+    if !ownership_check_ordered_parts(^type_delta, tables, ordered_parts, program, environment, ^check) { return None }
     if result_ty == None {
         inferred_value_id: if inferred_value == .Val(written2) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { foundation.type_none() }
         inferred_key_id: if inferred_key == .Val(written3) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written3) } else { foundation.type_none() }
-        result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Map{key: foundation.type_or(inferred_key_id, foundation.TYPE_ID_INT), key_span: Val(overlay.ast_over_expr_span(tables, check.tables_own, entries[0].key)), value: foundation.type_or(inferred_value_id, foundation.TYPE_ID_INT)})))
+        made_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Map{key: foundation.type_or(inferred_key_id, foundation.TYPE_ID_INT), key_span: Val(overlay.ast_over_expr_span(tables, check.tables_own, entries[0].key)), value: foundation.type_or(inferred_value_id, foundation.TYPE_ID_INT)})
+        result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty))
     }
     ty: if result_ty == .Val(written_ty) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty) } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Map{key: foundation.TYPE_ID_INT, key_span: None, value: foundation.TYPE_ID_INT}) }
     expr_expected_owned(^type_delta, tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Map{entries: lowered}, span), expected, environment, program, ^check.diagnostics)
@@ -1556,6 +1575,7 @@ expression_tuple: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         ownership_span_same(overlay.ast_over_expr_span(tables, check.tables_own, root), span)
     } else { false }
     ^values: [TExpr]{}
+    ^ordered_parts: [OwnershipOrderedPart]{}
     ^types: [foundation.TypeIDTupleField]{}
     loop field in fields {
         duplicate: loop previous in types {
@@ -1593,9 +1613,11 @@ expression_tuple: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         member: if lent { value.move() } else {
             copy_site_tuple_value(^type_delta, tables, field.value, ^^value, program, environment, ^check) ?? return None
         }
+        ordered_parts.push(OwnershipOrderedPart{expr: field.value, ty: value_ty})
         values.push(member)
         types.push(foundation.TypeIDTupleField{name: name_text2(program, check.context, field.name), ty: value_ty})
     }
+    if !ownership_check_ordered_parts(^type_delta, tables, ordered_parts, program, environment, ^check) { return None }
     if expected_fields != None && fields.len() != (expected_fields ?? [foundation.TypeIDTupleField]{}).len() {
         check.diagnostics.push(error2("E0108", span, "tuple fields do not match the expected tuple type", "tuple arity is part of the tuple type", "provide every tuple field exactly once"))
         return None
@@ -1756,6 +1778,7 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
             named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Range"})
             range_checked: check_expression(^type_delta, tables, window_range, named_id, program, environment, ^check) ?? return None
             if foundation.types_view(program.registration_graph.interner, type_delta, range_checked.ty) != (foundation.TypeView.Named{name: "Range"}) { return None }
+            if !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: window_range, ty: range_checked.ty}}, program, environment, ^check) { return None }
             window: expression_storage_window(^type_delta, tables, base, checked_base, range_checked, provider, span, program, environment, ^check) ?? return None
             return expr_expected(^type_delta, window, expected, environment, program, ^check.diagnostics)
         }
@@ -1774,10 +1797,17 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
             named_id2: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Range"})
             range_checked: check_expression(^type_delta, tables, range_expr, named_id2, program, environment, ^check) ?? return None
             if foundation.types_view(program.registration_graph.interner, type_delta, range_checked.ty) != (foundation.TypeView.Named{name: "Range"}) { return None }
+            if !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: range_expr, ty: range_checked.ty}}, program, environment, ^check) { return None }
             range_value = Val(range_checked)
             if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_base.ty)) == {
-                .List(element) -> { result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element}))) }
-                .FixedList(element, _) -> { result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element}))) }
+                .List(element) -> {
+                    made_ty_7: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element})
+                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_7))
+                }
+                .FixedList(element, _) -> {
+                    made_ty_8: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element})
+                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_8))
+                }
                 .String -> result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING))
                 .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                     sub_ty: expression_view_subrange_type(program.registration_graph.interner, ^type_delta, checked_base.ty)
@@ -1788,14 +1818,21 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         .None -> {
             start_checked: check_expression(^type_delta, tables, start, foundation.TYPE_ID_INT, program, environment, ^check) ?? return None
             end_checked: check_expression(^type_delta, tables, end, foundation.TYPE_ID_INT, program, environment, ^check) ?? return None
+            if !ownership_check_ordered_parts(^type_delta, tables, [OwnershipOrderedPart]{{expr: base, ty: checked_base.ty}, {expr: start, ty: start_checked.ty}, {expr: end, ty: end_checked.ty}}, program, environment, ^check) { return None }
             if !expr_is_integer(program.registration_graph.interner, type_delta, start_checked.ty) || !expr_is_integer(program.registration_graph.interner, type_delta, end_checked.ty) {
                 return None
             }
             checked_start = Val(start_checked)
             checked_end = Val(end_checked)
             if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_base.ty)) == {
-                .List(element) -> { result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element}))) }
-                .FixedList(element, _) -> { result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element}))) }
+                .List(element) -> {
+                    made_ty_9: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element})
+                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_9))
+                }
+                .FixedList(element, _) -> {
+                    made_ty_10: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: element})
+                    result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty_10))
+                }
                 .String -> result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING))
                 .Int | .Float | .Bool | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                     sub_ty: expression_view_subrange_type(program.registration_graph.interner, ^type_delta, checked_base.ty)
@@ -1814,7 +1851,8 @@ expression_slice: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     }
     zero_start: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
     zero_end: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)
-    result: tree_node(program.registration_graph.interner, type_delta, if result_ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.TYPE_ID_UNIT }, TExprKind.Slice{base: checked_base, start: checked_start ?? zero_start, end: checked_end ?? zero_end, range: range_value, location: expression_panic_location(environment, program, check.scopes, span)}, span)
+    interned_ty: if result_ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.TYPE_ID_UNIT }
+    result: tree_node(program.registration_graph.interner, type_delta, interned_ty, TExprKind.Slice{base: checked_base, start: checked_start ?? zero_start, end: checked_end ?? zero_end, range: range_value, location: expression_panic_location(environment, program, check.scopes, span)}, span)
     expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics)
 }
 

@@ -17,35 +17,65 @@ use {
     workspace_plan: jet_pkg_model.workspace_plan
 }
 
-// The files of the importer's package that the module path `module_name` names
-// (casing.file_answers_module), each by its row in `source_units`. A generated
-// module goes by the name it was made with.
-module_files: fn(source_units: [shared4.SourceUnit], source_unit: shared4.SourceUnit, module_name: String) -> [Int] {
+// Generated modules have declared names. Disk files answer by the same
+// rule that selected them for a loose entry's source snapshot.
+module_files: fn(source_units: [shared4.SourceUnit], source_unit: shared4.SourceUnit, module_name: String, beside: String?{None}) -> [Int] {
     segments: module_name.split(".").to_list()
-    last: segments.len() - 1
-    stem: casing.file_module_name("{segments[last]}.jet")
+    stem: casing.file_module_name("{segments[segments.len() - 1]}.jet")
     ^found: [Int]{}
     loop (row, unit) in source_units {
         if unit.root_index != source_unit.root_index || unit.package_identity != source_unit.package_identity { skip }
-        named: unit.module_name == module_name || (unit.module_name == stem && casing.folders_spell(shared4.folder_of(unit.relative_path), segments[0..<last]))
-        dotted: last > 0 && casing.dotted_file_answers(unit.relative_path.split("/").to_list().last() ?? "", segments)
-        if named || dotted || (unit.relative_path.ends_with("/run.jet") && casing.folders_spell(shared4.folder_of(unit.relative_path), segments)) {
-            found.push(row)
-        }
+        if unit_answers_module(unit, module_name, segments, stem, beside) { found.push(row) }
     }
     found
 }
 
-// E0606 for a module path that names several files. A longer path tells files
-// of different folders apart; files of one folder need a rename.
-module_ambiguous: fn(source_units: [shared4.SourceUnit], rows: [Int], module_name: String, span: foundation.Span) -> foundation.Diagnostic {
+unit_answers_module: fn(unit: shared4.SourceUnit, module_name: String, segments: [String], stem: String, beside: String?) -> Bool {
+    if unit.source_origin != shared3.SourceOrigin.Snapshot || unit.embedded { return unit.module_name == module_name }
+    if unit.module_name != stem && segments.len() == 1 && !unit.relative_path.ends_with("/run.jet") && !(beside != None && unit.relative_path.ends_with("/module.jet")) { return false }
+    casing.file_answers_module(shared4.folder_of(unit.relative_path), shared4.path_leaf(unit.relative_path), segments, beside, unit.module_name, stem)
+}
+
+// Verify the proposed longer import with the resolver itself. Two
+// candidates can share several trailing folders, or one can be run.jet.
+longer_import: fn(units: [shared4.SourceUnit], rows: [Int], name: String) -> String? {
+    segments: name.split(".").to_list()
+    ^at: rows.len()
+    loop at > 0 {
+        at -= 1
+        row: rows[at]
+        unit: units[row]
+        ^parent: shared4.folder_of(unit.relative_path)
+        // Drop the folders the current query already consumed. A
+        // directory entry takes one more than an ordinary file does.
+        entry: unit.relative_path.ends_with("/run.jet") && casing.folders_spell(parent, segments)
+        count: if entry { segments.len() } else { segments.len() - 1 }
+        loop _ in 0..<count { parent = shared4.folder_of(parent) }
+        ^query: name.copy()
+        loop parent != "" {
+            part: shared4.path_leaf(parent)
+            parent = shared4.folder_of(parent)
+            if !casing.module_words(part) { break }
+            query = "{casing.file_module_name("{part}.jet")}.{query}"
+            found: module_files(units, unit, query)
+            if found.len() == 1 && found[0] == row { return Val(query) }
+        }
+    }
+    None
+}
+
+module_ambiguous: fn(source_units: [shared4.SourceUnit], importer: shared4.SourceUnit, rows: [Int], module_name: String, span: foundation.Span) -> foundation.Diagnostic {
     paths: [loop row in rows { "`{source_units[row].relative_path}`" }]
-    folder: shared4.folder_of(source_units[rows[rows.len() - 1]].relative_path)
-    apart: folder != "" && folder != shared4.folder_of(source_units[rows[0]].relative_path)
-    fix: if apart {
-        leaf: casing.file_module_name("{folder.split("/").to_list().last() ?? folder}.jet")
-        "write the folder too, such as `use {leaf}.{module_name}`, or import the file by its path, such as `use \"{source_units[rows[0]].relative_path.removesuffix(".jet")}\"`"
-    } else { "rename or remove all but one of these files" }
+    ^fix: "rename or remove all but one of these files"
+    if longer_import(source_units, rows, module_name) == .Val(query) {
+        fix = "write the folder too, such as `use {query}`"
+        file: source_units[rows[0]].relative_path
+        literal: file.removesuffix(".jet")
+        resolved: shared4.file_import_path(importer.relative_path, literal)
+        if resolved.valid && resolved.path == file {
+            fix = "{fix}, or import the file by its path, such as `use \"{literal}\"`"
+        }
+    }
     shared4.diagnostic2("E0606", span, "the module name `{module_name}` matches more than one file: {paths.join(", ")}", "an import finds its file by the words of its name, in any capitalization, so it must fit exactly one file of the package", fix)
 }
 
@@ -306,11 +336,14 @@ find_module_import_target: fn(ast_names: names_mod.NameTable,
             }
         }
         dependency_shadow_check(source_units, source_unit, module_name, span, ^diagnostics)
-        // A dependency alias selects a root, never a random discovered file.
+        // A dependency alias selects a root, never a random discovered file,
+        // through the same word-key resolver as a local import.
         root: selected_dependency.target_root_index
-        stem: casing.file_module_name(target_package.name)
-        ^named: [Int]{}
+        stem: casing.file_module_name("{target_package.name}.jet")
+        dot_key: String?{Val(if target_package.name.contains(".") { casing.module_path_key(target_package.name, false) ?? "" } else { "" })}
         ^members: [Int]{}
+        ^named: [Int]{}
+        ^best: 0
         loop (position, member) in source_units {
             if member.root_index != root || member.embedded || member.relative_path == "package.jet" { skip }
             if target_package.inline_package {
@@ -319,14 +352,21 @@ find_module_import_target: fn(ast_names: names_mod.NameTable,
             }
             if target_package.manifest_path != None && !unit_is_namespace_member(member) { skip }
             members.push(position)
-            if member.module_name == stem { named.push(position) }
+            rank: if member.source_origin == shared3.SourceOrigin.Snapshot { casing.package_root_rank(member.relative_path, target_package.name, member.module_name, stem, dot_key) } else { casing.package_root_rank(member.relative_path, target_package.name, "", stem, dot_key) }
+            if rank == 0 || rank < best { skip }
+            if rank > best {
+                named = [Int]{}
+                best = rank
+            }
+            named.push(position)
         }
         if named.len() == 1 { return Val(named[0]) }
         if named.len() > 1 {
-            diagnostics.push(diagnostic2("E0606", span, "the package root `{stem}` matches more than one file", "a dependency needs one root module", "keep one file named `{stem}.jet`"))
+            paths: [loop row in named { "`{source_units[row].relative_path}`" }]
+            diagnostics.push(diagnostic2("E0606", span, "the package root `{stem}` matches more than one file: {paths.join(", ")}", "a dependency needs one root module", "rename or remove all but one of these files"))
             return None
         }
-        loop path in [String]{"{stem}/run.jet", "run.jet", "module.jet"} {
+        loop path in [String]{"run.jet", "module.jet"} {
             loop position in members {
                 if source_units[position].relative_path == path { return Val(position) }
             }
@@ -346,7 +386,7 @@ find_module_import_target: fn(ast_names: names_mod.NameTable,
     found: module_files(source_units, source_unit, module_name)
     if found.len() == 1 { return Val(found[0]) }
     if found.len() > 1 {
-        diagnostics.push(module_ambiguous(source_units, found, module_name, span))
+        diagnostics.push(module_ambiguous(source_units, source_unit, found, module_name, span))
         return None
     }
     root_prefix: if source_unit.path.ends_with(source_unit.relative_path) && source_unit.path != source_unit.relative_path { source_unit.path.slice(0, source_unit.path.len() - source_unit.relative_path.len()) } else { root_display2(source_package.root_path) }
@@ -580,29 +620,21 @@ lookup_file_target: fn(source_units: [SourceUnit], importing_unit: SourceUnit, i
 missing_file_import: fn(unit: SourceUnit, import_path: String, span: foundation.Span) -> foundation.Diagnostic {
     resolved: file_import_path(unit.relative_path, import_path)
     prefix: if unit.path.ends_with(unit.relative_path) { unit.path.slice(0, unit.path.len() - unit.relative_path.len()) } else { "" }
-    diagnostic2("E0603", span, "can't find the file `{import_path}`", "a file import path must point at an existing `.jet` file next to this file's tree", "create `{import_path}.jet`, or fix the path in `use \"{import_path}\"` (authority path `{prefix}{resolved.path}` is missing)")
+    folder: import_path.removesuffix(path_leaf(import_path))
+    diagnostic2("E0603", span, "can't find the file `{import_path}`", "a file import path must point at an existing `.jet` file next to this file's tree", "create `{folder}{path_leaf(resolved.path)}`, or fix the path in `use \"{import_path}\"` (authority path `{prefix}{resolved.path}` is missing)")
 }
 
-// A body-less module selects one canonical adjacent stem or a nested
-// `name/module.jet`. Ambiguity is an error regardless of source order.
+// A body-less module selects a sibling or a direct child's entry file.
 code_module_file: fn(source_units: [SourceUnit], unit: SourceUnit, name: String, name_span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Int? {
-    direct: file_import_path(unit.relative_path, name)
-    nested: file_import_path(unit.relative_path, "{name}/module")
-    root_prefix: if unit.path.ends_with(unit.relative_path) { unit.path.slice(0, unit.path.len() - unit.relative_path.len()) } else { "" }
-    searched: [String]{direct.path.copy(), nested.path.copy()}
-    ^found: Int?{None}
-    prefix: direct.path.removesuffix("{name}.jet")
-    loop (index, source_unit) in source_units {
-        if source_unit.root_index != unit.root_index || source_unit.package_identity != unit.package_identity { skip }
-        path: source_unit.relative_path
-        if path != nested.path && !(path.starts_with(prefix) && !path.removeprefix(prefix).contains("/") && source_unit.module_name == name) { skip }
-        if found != None {
-            diagnostics.push(diagnostic2("E0606", name_span, "the module name `{name}` matches more than one file", "a module declaration must select one file", "keep only one of {searched.join(", ")}"))
-            return None
-        }
-        found = Val(index)
+    found: module_files(source_units, unit, name, Val(folder_of(unit.relative_path)))
+    if found.len() == 1 { return Val(found[0]) }
+    if found.len() > 1 {
+        paths: [loop row in found { "`{source_units[row].relative_path}`" }]
+        diagnostics.push(diagnostic2("E0606", name_span, "the module name `{name}` matches more than one file: {paths.join(", ")}", "a module declaration must select one file", "rename or remove all but one of these files"))
+        return None
     }
-    if found != None { return found }
+    root_prefix: if unit.path.ends_with(unit.relative_path) { unit.path.slice(0, unit.path.len() - unit.relative_path.len()) } else { "" }
+    searched: [String]{file_import_path(unit.relative_path, name).path, file_import_path(unit.relative_path, "{name}/module").path}
     diagnostics.push(diagnostic2("E0607", name_span, "module `{name}` not found", "searched the package root `{if root_prefix == "" { "./" } else { root_prefix }}` for {searched_paths("", searched)}", "create `{name}.jet` next to this file"))
     None
 }

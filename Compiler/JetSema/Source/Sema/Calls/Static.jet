@@ -844,7 +844,8 @@ call_builtin_static_argument: fn(type_delta: ^[foundation.InternerDelta], tables
             }]
             ^probe_hint: foundation.Type?{None}
             if closed {
-                probe_hint = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: hinted, ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})))
+                made_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: hinted, ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+                probe_hint = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, made_ty))
             }
             ^probe_diagnostics: [foundation.Diagnostic]{}
             probe_hint_id: if probe_hint == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
@@ -946,7 +947,8 @@ call_try_builtin_static: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         wanted: foundation.TypeID{id: expected.id}
         hinted: shared3.call_resolved_type(^type_delta, wanted, environment, program)
         ^seeded: [shared3.InferenceBinding]{}
-        if call_builtin_static_bind(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.return_type), hinted, row, ^seeded) {
+        interned_ty_3: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.return_type)
+        if call_builtin_static_bind(program.registration_graph.interner, type_delta, interned_ty_3, hinted, row, ^seeded) {
             bindings = seeded
         }
     }
@@ -1067,7 +1069,8 @@ call_try_builtin_static: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             shared3.ownership_note_call_views(^check.state, span, unlock_facts)
             check.context.call_return_views.push(shared3.CallReturnView{span: span, facts: unlock_facts})
         }
-        value: shared3.tree_node(program.registration_graph.interner, type_delta, result, shared3.TExprKind.Call{callee: function, type_args: [foundation.TypeID]{}, args: shared3.call_core_source_arguments(^type_delta, values, filler_params, program, environment, check)}, span)
+        hoisted_val: shared3.call_core_source_arguments(^type_delta, values, filler_params, program, environment, check)
+        value: shared3.tree_node(program.registration_graph.interner, type_delta, result, shared3.TExprKind.Call{callee: function, type_args: [foundation.TypeID]{}, args: hoisted_val}, span)
         return shared3.MethodSpecialCheck{handled: true, value: shared3.expression_call_expected(^type_delta, value, expected, program, environment, ^check)}
     }
 
@@ -1885,9 +1888,12 @@ call_secret_owner_accepts: fn(type_delta: ^[foundation.InternerDelta], tables: f
     ^accepted: true
     ^probe_diagnostics: [foundation.Diagnostic]{}
     value: shared3.probe_expression(^type_delta, tables, args[0].expr, foundation.type_none(), program, environment, ^check, ^probe_diagnostics)
-    if value == .Val(checked_value) && !shared3.is_expiring_secret_member_type(program.registration_graph.interner, type_delta, shared3.call_resolved_type(^type_delta, checked_value.ty, environment, program)) {
-        check.diagnostics.push(shared3.error2("E0112", overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{owner}.{method}` cannot own {shared3.type_show(program.registration_graph.interner, type_delta, checked_value.ty)}", "expiring secrets accept only the closed, move-only secret family with audited zeroizing Drop behavior", "convert text or bytes to `crypto.Secret`, or use `crypto.SigningKey` / `crypto.X25519SecretKey`"))
-        accepted = false
+    if value == .Val(checked_value) {
+        checked_resolved: shared3.call_resolved_type(^type_delta, checked_value.ty, environment, program)
+        if !shared3.is_expiring_secret_member_type(program.registration_graph.interner, type_delta, checked_resolved) {
+            check.diagnostics.push(shared3.error2("E0112", overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{owner}.{method}` cannot own {shared3.type_show(program.registration_graph.interner, type_delta, checked_value.ty)}", "expiring secrets accept only the closed, move-only secret family with audited zeroizing Drop behavior", "convert text or bytes to `crypto.Secret`, or use `crypto.SigningKey` / `crypto.X25519SecretKey`"))
+            accepted = false
+        }
     }
     accepted
 }
@@ -2488,7 +2494,8 @@ call_try_distinct_conversion: fn(type_delta: ^[foundation.InternerDelta], tables
     if numeric_row == .Val(numeric) {
         source: foundation.types_intern_syntax(graph.interner, ^type_delta, numeric.parameters[0])
         exact = source == facts.base || expr_is_integer(graph.interner, type_delta, source)
-        if foundation.types_view(graph.interner, type_delta, foundation.types_intern_syntax(graph.interner, ^type_delta, numeric.return_type)) == .Result(_, base_failure) {
+        interned_ty_2: foundation.types_intern_syntax(graph.interner, ^type_delta, numeric.return_type)
+        if foundation.types_view(graph.interner, type_delta, interned_ty_2) == .Result(_, base_failure) {
             exact = false
             failure = Val(foundation.type_name(foundation.types_syntax(graph.interner, type_delta, base_failure)))
         }
@@ -2603,7 +2610,8 @@ call_distinct_conversion_built: fn(type_delta: ^[foundation.InternerDelta], tabl
     // keeps its own failure, which is what the lowering returns.
     ^failure: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "RangeError"})
     ^base_fallible: false
-    if foundation.types_view(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.return_type)) == .Result(_, base_failure) {
+    interned_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.return_type)
+    if foundation.types_view(program.registration_graph.interner, type_delta, interned_ty) == .Result(_, base_failure) {
         base_fallible = true
         if facts.range == None || !(operation == .CastAs(_)) { failure = base_failure }
     }

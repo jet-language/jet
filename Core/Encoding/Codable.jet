@@ -951,11 +951,14 @@ impl Decode.Derive {
         dec_is_generic: info.type_params.len() > 0
         ^dec_tp_names: [String]{}
         ^dec_read_tp_names: [String]{}
+        ^dec_append_tp_names: [String]{}
         loop tp in info.type_params {
             dec_tp_names.push(tp.name)
             dec_read_tp_names.push(tp.name)
+            dec_append_tp_names.push(tp.name)
         }
         dec_read_tp_names.push("__DecodeTree")
+        dec_append_tp_names.push("__Source")
         dec_type_args_text: dec_tp_names.join(", ")
         dec_target_type: if dec_tp_names.len() > 0 { "{info.name}<{dec_type_args_text}>" } else { "{info.name}" }
         ^dec_base_type: ""
@@ -1145,8 +1148,9 @@ impl Decode.Derive {
                 flattens: f_flatten,
                 is_option: is_opt,
                 is_wire_field: is_synth,
-                plain: false,
-                zero_expr: 0,
+                // Scalar readers write a concrete slot. Track presence separately
+                // so an owned value need not pass through an Option payload.
+                plain: zero_form == "int" || zero_form == "sized_int" || zero_form == "sized_float" || zero_form == "float" || zero_form == "bool" || zero_form == "text",
                 decoded_type: decoded_ty,
                 slot_type: slot_ty,
                 slot_var: slot_v,
@@ -1346,6 +1350,7 @@ impl Decode.Derive {
             is_generic: dec_is_generic,
             type_args: dec_tp_names,
             read_type_args: dec_read_tp_names,
+            append_type_args: dec_append_tp_names,
             untagged: dec_untagged,
             has_tag_key: dec_has_tag_key,
             adjacent: dec_adjacent,
@@ -1380,11 +1385,58 @@ impl Decode.Derive {
                 }
 
                 __read: fn<__Source: __DecodeSource>(jet_serde_reader: ^__Source) -> #{name} [FieldError]! {
+                    #run {
+                        dec_append_targs: target.append_type_args
+                        dec_values_ty: "[{target.target_type}]"
+                    }
+                    // A validator can reject with no fields. Only an appended
+                    // record means success, even when the error list is empty.
+                    ^jet_serde_values: #{dec_values_ty}{}
+                    jet_serde_failures: JetTarget.__read_append<#{dec_append_targs}>(^jet_serde_reader, ^jet_serde_values)
+                    jet_serde_value: jet_serde_values.pop() ?? return Err(__decode_shape_fail(jet_serde_failures))
+                    return Ok(jet_serde_value)
+                }
+
+                // The list reader lends its final destination. Publish the
+                // record once, after field checks and validation succeed.
+                __read_append: fn<__Source: __DecodeSource>(jet_serde_reader: ^__Source, jet_serde_out: ^[#{name}]) -> [FieldError] {
                     ^jet_serde_errors: [FieldError]{}
                     ^jet_serde_respelled: [FieldError]{}
                     if !jet_serde_reader.begin_object() {
                         jet_serde_reader.skip()
-                        return Err(__decode_shape_fail([FieldError]{FieldError{path: "", reason: "expected an object"}}))
+                        return [FieldError]{FieldError{path: "", reason: "expected an object"}}
+                    }
+                    #loop dec_f in target.fields {
+                        #if (dec_f.zeroes_wire && dec_f.zero_form != "empty") || (!dec_f.computed && !dec_f.skips && dec_f.plain) {
+                            #run {
+                                dec_zero: dec_f.zero_var
+                                dec_zero_ty: if dec_f.zero_form == "none" { dec_f.slot_type } else { dec_f.decoded_type }
+                            }
+                            #if dec_f.zero_form == "none" {
+                                #{dec_zero}: #{dec_zero_ty}{None}
+                            }
+                            #if dec_f.zero_form == "int" {
+                                #{dec_zero}: 0
+                            }
+                            #if dec_f.zero_form == "sized_int" {
+                                #{dec_zero}: #{dec_zero_ty}{0}
+                            }
+                            #if dec_f.zero_form == "float" {
+                                #{dec_zero}: 0.0
+                            }
+                            #if dec_f.zero_form == "sized_float" {
+                                #{dec_zero}: #{dec_zero_ty}{0.0}
+                            }
+                            #if dec_f.zero_form == "bool" {
+                                #{dec_zero}: false
+                            }
+                            #if dec_f.zero_form == "text" {
+                                #{dec_zero}: ""
+                            }
+                            #if dec_f.zero_form == "char" {
+                                #{dec_zero}: '\u{0}'
+                            }
+                        }
                     }
                     #loop dec_f in target.fields {
                         #if !dec_f.computed && !dec_f.skips {
@@ -1396,7 +1448,7 @@ impl Decode.Derive {
                                 dec_set: dec_f.set_var
                             }
                             #if dec_f.plain {
-                                ^#{dec_slot}: __expr(dec_f.zero_expr)
+                                ^#{dec_slot}: __move(dec_f.zero_var)
                                 ^#{dec_set}: false
                             } else {
                                 ^#{dec_slot}: #{dec_slot_ty}{None}
@@ -1433,9 +1485,38 @@ impl Decode.Derive {
                                                 }
                                             }
                                         } else {
-                                            jet_serde_ok: FieldError.under(__str(dec_f.key), __Decoding.read<#{dec_ftype}, __Source>(^jet_serde_reader)) !! {
-                                                #{dec_fail} = __decode_shape_fields(err.copy())
-                                                skip
+                                            #if dec_f.plain {
+                                                ^jet_serde_scalar_errors: [FieldError]{}
+                                                #if dec_f.zero_form == "int" {
+                                                    jet_serde_ok: jet_serde_reader.read_int(^jet_serde_scalar_errors)
+                                                }
+                                                #if dec_f.zero_form == "sized_int" {
+                                                    #run {
+                                                        dec_read_scalar: "scalar_{dec_f.decoded_type.to_lower()}"
+                                                    }
+                                                    jet_serde_ok: __Decoding.#{dec_read_scalar}<__Source>(^jet_serde_reader, ^jet_serde_scalar_errors)
+                                                }
+                                                #if dec_f.zero_form == "sized_float" {
+                                                    jet_serde_ok: jet_serde_reader.read_f32(^jet_serde_scalar_errors)
+                                                }
+                                                #if dec_f.zero_form == "float" {
+                                                    jet_serde_ok: jet_serde_reader.read_float(^jet_serde_scalar_errors)
+                                                }
+                                                #if dec_f.zero_form == "bool" {
+                                                    jet_serde_ok: jet_serde_reader.read_bool(^jet_serde_scalar_errors)
+                                                }
+                                                #if dec_f.zero_form == "text" {
+                                                    jet_serde_ok: jet_serde_reader.read_string(^jet_serde_scalar_errors)
+                                                }
+                                                if !jet_serde_scalar_errors.is_empty() {
+                                                    #{dec_fail} = __Decoding.under_key(__str(dec_f.key), jet_serde_scalar_errors)
+                                                    skip
+                                                }
+                                            } else {
+                                                jet_serde_ok: FieldError.under(__str(dec_f.key), __Decoding.read<#{dec_ftype}, __Source>(^jet_serde_reader)) !! {
+                                                    #{dec_fail} = __decode_shape_fields(err.copy())
+                                                    skip
+                                                }
                                             }
                                             #if dec_f.plain {
                                                 #{dec_slot} = jet_serde_ok.move()
@@ -1537,51 +1618,28 @@ impl Decode.Derive {
                     if jet_serde_errors.is_empty() {
                         #loop dec_f in target.fields {
                             #if !dec_f.computed && !dec_f.skips && !dec_f.is_option {
+                                #run {
+                                    dec_val: dec_f.val_var
+                                }
                                 #if dec_f.plain {
                                     if !__ident(dec_f.set_var) {
-                                        return Err(__decode_shape_fail(jet_serde_errors))
+                                        return jet_serde_errors
                                     }
+                                    #{dec_val}: __move(dec_f.slot_var)
                                 } else {
-                                    #run {
-                                        dec_val: dec_f.val_var
-                                    }
-                                    #{dec_val}: __move(dec_f.slot_var) ?? return Err(__decode_shape_fail(jet_serde_errors))
+                                    #{dec_val}: __move(dec_f.slot_var) ?? return jet_serde_errors
                                 }
                             }
                         }
+                        // Construct skipped aggregate defaults only after all
+                        // field checks pass, as their initializers can run code.
                         #loop dec_f in target.fields {
-                            #if dec_f.zeroes_wire {
+                            #if dec_f.zeroes_wire && dec_f.zero_form == "empty" {
                                 #run {
                                     dec_zero: dec_f.zero_var
-                                    dec_zero_ty: if dec_f.zero_form == "none" { dec_f.slot_type } else { dec_f.decoded_type }
+                                    dec_zero_ty: dec_f.decoded_type
                                 }
-                                #if dec_f.zero_form == "none" {
-                                    #{dec_zero}: #{dec_zero_ty}{None}
-                                }
-                                #if dec_f.zero_form == "int" {
-                                    #{dec_zero}: 0
-                                }
-                                #if dec_f.zero_form == "sized_int" {
-                                    #{dec_zero}: #{dec_zero_ty}{0}
-                                }
-                                #if dec_f.zero_form == "float" {
-                                    #{dec_zero}: 0.0
-                                }
-                                #if dec_f.zero_form == "sized_float" {
-                                    #{dec_zero}: #{dec_zero_ty}{0.0}
-                                }
-                                #if dec_f.zero_form == "bool" {
-                                    #{dec_zero}: false
-                                }
-                                #if dec_f.zero_form == "text" {
-                                    #{dec_zero}: ""
-                                }
-                                #if dec_f.zero_form == "char" {
-                                    #{dec_zero}: '\u{0}'
-                                }
-                                #if dec_f.zero_form == "empty" {
-                                    #{dec_zero}: #{dec_zero_ty}{}
-                                }
+                                #{dec_zero}: #{dec_zero_ty}{}
                             }
                         }
                         #run {
@@ -1597,14 +1655,15 @@ impl Decode.Derive {
                             jet_serde_checked: decoded.validate()
                             if jet_serde_checked == {
                                 .Err(jet_serde_invalid) -> {
-                                    return Err(__decode_shape_fail(jet_serde_invalid.fields.copy()))
+                                    return jet_serde_invalid.fields.copy()
                                 }
                                 .Ok(_) -> {}
                             }
                         }
-                        return Ok(decoded)
+                        jet_serde_out.push(decoded)
+                        return [FieldError]{}
                     }
-                    return Err(__decode_shape_fail(jet_serde_errors))
+                    return jet_serde_errors
                 }
                 }
             } else {

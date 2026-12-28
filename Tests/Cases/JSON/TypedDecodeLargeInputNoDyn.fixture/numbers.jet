@@ -1,0 +1,93 @@
+use core.encoding.json
+use core.math
+
+#Codable
+Label: struct {
+    name: String,
+    tags: [String],
+}
+
+#Codable
+Numbers: struct {
+    as_int: Int,
+    as_float: Float,
+    as_f32: F32,
+    as_i8: I8,
+    as_i16: I16,
+    as_i32: I32,
+    as_i64: I64,
+    as_u8: U8,
+    as_u16: U16,
+    as_u32: U32,
+    as_u64: U64,
+}
+
+// Compare the values and every field of every error, including its order.
+// Parse failures precede conversion and have a single root diagnostic.
+compare: fn<T: [Decode, Encode]>(text: String) {
+    tree: json.parse(text) !! panic("bad parity input {text}: {err}")
+    if tree.decode<T>() == {
+        .Ok(expected) -> {
+            actual: json.decode<T>(text) !! panic("typed refused {text}: {err}")
+            assert_eq(json.to_string(actual) !! panic("typed encoding"), json.to_string(expected) !! panic("tree encoding"))
+        }
+        .Err(expected) -> {
+            if json.decode<T>(text) == {
+                .Ok(_) -> panic("typed accepted {text}")
+                .Err(actual) -> {
+                    assert_eq(actual.len(), expected.len())
+                    loop i in 0..<expected.len() {
+                        assert_eq(actual[i].path, expected[i].path)
+                        assert_eq(actual[i].reason, expected[i].reason)
+                    }
+                }
+            }
+        }
+    }
+}
+
+run: fn() {
+    compare<[String]>(`["","café","日本語","🙂","a\\b","a\"b","\u0000","\ud83d\ude42","012345678901234567890123456789"]`)
+    compare<[String]>(`[1,"ok",false,{},[],null]`)
+    compare<[[String]]>(`[[],["a","b"],["\u0061","café"]]`)
+    compare<[[String]]>(`[["ok",1],[null],true]`)
+    compare<[Label]>(`[{"n\u0061me":"élève","tags":["a\\b","雪"]},{"name":"","tags":[]}]`)
+    compare<[Label]>(`[{"tags":[false,null],"name":1},{"tags":"no"}]`)
+    compare<[String:String]>(`{"é":"a","\u0062":"x\ny","":"🙂"}`)
+    compare<[String:String]>(`{"é":1,"\u0062":null}`)
+    compare<[Int?]>(`[1,null,-2,0]`)
+    compare<[Int?]>(`[1,"bad",false,null]`)
+    negatives: json.decode<[Float]>("[0,-0,-0.0,-0e2]") !! panic("{err}")
+    assert(!math.sign_bit(negatives[0]))
+    loop i in 1..<4 { assert(math.sign_bit(negatives[i])) }
+    loop token in ["0", "-0", "-0.0", "0e999", "1.25", "0.123456789012345", "0.1234567890123456", "1e22", "1e23", "1e-22", "1e-23", "9.12345678901234e36", "1e+00000003", "12.00", "120e-1", "-2E+3", "1e-999", "5e-324", "1e309", "1e1000001", "127", "128", "-129", "255", "256", "65536", "-32769", "4294967296", "18446744073709551615", "18446744073709551616", "3.5e38", "9007199254740993", "9223372036854775808", "-9223372036854775809", "1234567890123456789012345678901234567890", "false", "null", "\"1\""] {
+        text: "[0,{token},-1]"
+        compare<Numbers>("{{\"as_int\":{token},\"as_float\":{token},\"as_f32\":{token},\"as_i8\":{token},\"as_i16\":{token},\"as_i32\":{token},\"as_i64\":{token},\"as_u8\":{token},\"as_u16\":{token},\"as_u32\":{token},\"as_u64\":{token}}}")
+        compare<[Int]>(text)
+        compare<[Float]>(text)
+        compare<[I8]>(text)
+        compare<[I16]>(text)
+        compare<[I32]>(text)
+        compare<[I64]>(text)
+        compare<[U16]>("[0,{token}]")
+        compare<[U32]>("[0,{token}]")
+        compare<[U64]>("[0,{token}]")
+        compare<U8>(token)
+        compare<F32>(token)
+        compare<[F32]>(text)
+        compare<Decimal>(token)
+    }
+    loop bad in ["[01]", "[-01]", "[false,00]"] {
+        failure: json.parse(bad) !! {
+            if json.decode<[Int]>(bad) == .Err(errors) {
+                assert_eq(errors.len(), 1)
+                assert_eq(errors[0].path, "")
+                assert_eq(errors[0].reason, "invalid JSON (line 1): {err.reason}")
+                skip
+            }
+            panic("typed accepted {bad}")
+        }
+        panic("tree accepted {failure}")
+    }
+    print("numeric parity")
+}

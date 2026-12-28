@@ -245,6 +245,10 @@ test_case_file: fn(path: String, settings: [test_settings.TestSetting], update: 
     options.jet = cli_files.realpath(compiler) !! compiler
     options.jetpack = test_settings.settings_get(settings, "jetpack") ?? shared5.find_engine_binary_for(shared5.JETPACK_BINARY, options.jet) ?? ""
     // The exact row id: it selects this case alone and runs an opt-in case.
+    if cli_sys.get(environment_names.ENV_JET_TEST_EPHEMERAL_DIR) == .Val(isolated_scratch) {
+        options.ephemeral = true
+        options.scratch = isolated_scratch.copy()
+    }
     options.filter = relative.copy()
     options.jobs = test_settings.settings_number(settings, "jobs")
     options.memory = test_settings.settings_number(settings, "memory")
@@ -322,7 +326,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
     ^envs: [[String]]{}
     // Runs that reuse their results whole: the child's folder then holds its
     // report or rows, and `kept` a result that stands for the run.
-    reusing: test_settings.settings_on(settings, "reuse") && !update && !listing
+    reusing: test_settings.settings_on(settings, "reuse") && !update && !listing && test_settings.settings_get(settings, "cases") == None
     ^store: if !reusing { reuse.store_off() } else { reuse.store_open(kit.state_dir(root) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't open the kept results: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}, "suites-{profile}") }
     ^wholes: [String]{}
     // How each run ended: the kept ones now, the others once they ran.
@@ -487,7 +491,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         // The run's own verdict stands with or without a baseline.
         if status > exit_code { exit_code = status }
         shown: run.rows_file
-        stored: shared5.rooted_join(root, shown)
+        stored: shared5.rooted_join((shared5.state_root(root) !! return shared5.build_failed(err.what, err.why, err.fix, color)), shown)
         partial: run.partial
         if update || !cli_files.exists(stored) {
             if partial != "" {
@@ -497,7 +501,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 skip
             }
             directory: cli_files.dirname(shown)
-            cli_files.create_dir_all(shared5.rooted_join(root, directory)) !! {
+            cli_files.create_dir_all(cli_files.dirname(stored)) !! {
                 if verbs.EXIT_USER_ERROR2 > exit_code { exit_code = verbs.EXIT_USER_ERROR2 }
                 summary = "{summary}{site}: couldn't create `{directory}`: {err:Debug}\n"
                 skip
@@ -901,6 +905,34 @@ test_rows_report: fn(site: String, shown: String, count: Int, diff: TestRowsDiff
 }
 
 shared5: module {
+// The tests a `cases` file names, one name per line (a blank line or a `#`
+// line names none), in selection order.
+test_case_names: fn(text: String) -> [String] {
+    ^names: [String]{}
+    loop line in text.split("\n").to_list() {
+        name: line.trim()
+        if name.copy() != "" && !name.starts_with("#") { names.push(name.copy()) }
+    }
+    names
+}
+
+test_case_problem: fn(requested: [String], available: [String]) -> String? {
+    if requested.len() == 0 { return Val("the cases file names no tests") }
+    ^counts: [String:Int]{}
+    loop name in available {
+        before: counts.get(name) ?? 0
+        counts[name] = before + 1
+    }
+    ^seen: [String:Bool]{}
+    loop name in requested {
+        if seen.get(name) != None { return Val("the cases file repeats `{name}`") }
+        seen[name] = true
+        count: counts.get(name) ?? 0
+        if count != 1 { return Val("the requested case `{name}` matches {count} tests") }
+    }
+    None
+}
+
 // Set in each child of a profile run to the profile's name: a child never
 // plans a profile of its own. Every child also finds the jet under test in
 // JET (JET_CLI_TEST_SUITE_JET_ENV).
@@ -1034,6 +1066,7 @@ plan10: fn(jet_argv: [String], positionals: [String], show_default: Bool, flags:
     partial: if {
         test_settings.shard_count(settings) > 1 -> "a sharded run"
         test_settings.settings_get(settings, "filter") != None -> "a filtered run"
+        test_settings.settings_get(settings, "cases") != None -> "a case selection"
         member_restricted -> "a member-restricted run"
         else -> ""
     }
@@ -1076,10 +1109,36 @@ test_profile: fn(profile: String, root: String, settings: [test_settings.TestSet
     if profile == "" { return test_case_file(root, settings, update, checked_alloc)! }
     if !quiet { write_notice(test_settings_notice(settings)) }
     ^results: [testkit.CaseResult]{}
+    selection: test_settings.settings_get(settings, "cases")
+    ^requested: [String]{}
+    if selection == .Val(list) {
+        contents: cli_files.read(list) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: cannot read `{list}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        requested = test_case_names(contents)
+        if test_case_problem(requested, requested) == .Val(problem) {
+            return verbs.VerbOutput{stdout: "", stderr: "jet test: {problem}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        }
+    }
     ^output: if runs.len() > 0 { runs3(profile, root, settings, runs, update, quiet, known2(profile, root), ^results)! } else { verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2} }
     corpus: corpus2(profile, root, settings, update, ^results, checked_alloc)!
     if corpus.exit_code > output.exit_code { output.exit_code = corpus.exit_code }
     output.stderr = "{output.stderr}{corpus.stderr}"
+    // The same case can legitimately run at several levels. A shard has
+    // only its own rows and a list has no verdicts, so neither can prove
+    // whole-profile coverage from this report.
+    if selection != None && !test_settings.settings_on(settings, "list") && test_settings.shard_count(settings) == 1 && output.exit_code == verbs.EXIT_OK2 {
+        ^seen: [String:Bool]{}
+        ^observed: [String]{}
+        loop result in results {
+            if seen.get(result.case) == None {
+                seen[result.case.copy()] = true
+                observed.push(result.case.copy())
+            }
+        }
+        if test_case_problem(requested, observed) == .Val(problem) {
+            output.stderr = "{output.stderr}jet test: profile `{profile}`: {problem}\n"
+            output.exit_code = verbs.EXIT_USER_ERROR2
+        }
+    }
     // A filter that selects no test in any suite fails the run: a pass would
     // prove nothing. `--allow-empty` passes it.
     if !test_settings.settings_on(settings, "list") && !test_settings.settings_on(settings, "allow_empty") && test_settings.settings_get(settings, "filter") == .Val(filter) && results.len() == 0 {

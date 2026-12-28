@@ -5343,12 +5343,14 @@ the same words, in any capitalization: `use http_client` finds
 any depth, or `HTTPClient/run.jet`. A longer path names the folders too, by the
 same rule: `use net.http_client` finds `App/Net/HTTPClient.jet`. A name that
 fits several files is **E0606**; name the folder too, or use a quoted path. Two
-files of one package folder with the same words, and `Package.jet` or `Run.jet`
-at a package's root (the reserved names are always lowercase), are E0606
-before any source is read, so the answer is the same on every file system.
+files or two source-bearing subfolders of one package folder with the same
+words or differing only in capitalization are E0606 before any source is read.
+The reserved names `package.jet` and `run.jet` must be lowercase everywhere.
+At a package root this also holds for `build.jet`, `dev.jet` and `test.jet`.
+A wrong capitalization is E0606 on every file system.
 `core` is compiler-provided. For a declared dependency, `use pkg` and
 `use local: pkg` select the same library root: the unique file named after
-the package, otherwise `name/run.jet`, `run.jet`, `module.jet` in that order,
+the package (a direct file wins over nested namesakes), otherwise `name/run.jet`, `run.jet`, `module.jet` in that order,
 or the sole source. Discovery order never selects among multiple candidates.
 `use pkg.child` and `use local: pkg.child` descend through exported modules;
 a module takes precedence over a member. A root can re-export an individual
@@ -6355,7 +6357,8 @@ Time: trait {
   (`HostConsole`, `BufferConsole`), `Log` (`HostLogger`, `BufferLogger`),
   `Net` (`HostNetwork`, `StubNetwork`), `DB` (`HostDatabase`,
   `MemoryDatabase`), `Exec` (`HostProcessRunner`, `StubProcessRunner`), and
-  `Secret` (`HostSecret`, `MemorySecret`). See
+  `Secret` (`HostSecret`, `MemorySecret`). Both secret providers implement
+  `SecretProvider`. Effect rows and context bindings use `Secret`. See
   [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet)
   and
   [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet).
@@ -6764,8 +6767,7 @@ Native libraries are declared inside a foreign module,
 (`name: fn(...) -> T = "c_symbol"`), so scalar, `String`, `Char`, and
 `#Layout(c)` record values cross the C ABI as checked Jet values. Foreign-module
 head markers belong to that module's declaration and are parsed before ordinary
-item or file-rule replay; they are not unattached file rules. A second C `use`
-form for the same library is E3204. See
+item or file-rule replay; they are not unattached file rules. See
 [`Examples/Interop/FFI/FFI.jet`](../../Examples/Interop/FFI/FFI.jet),
 [`Examples/Interop/FFI/NativeC/run.jet`](../../Examples/Interop/FFI/NativeC/run.jet),
 and [`Examples/Interop/FFI/LibraryGrant.jet`](../../Examples/Interop/FFI/LibraryGrant.jet).

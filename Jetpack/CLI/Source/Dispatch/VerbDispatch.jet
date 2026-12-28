@@ -5,7 +5,7 @@ use {
     files: core.files
     json: core.encoding.json
     naming: core.text.naming
-    sys: core.sys
+    state_home: jet_foundation.state_root
     term: core.term
     cli_commands: jet_foundation.cli_commands
     foundation: jet_foundation.common
@@ -153,20 +153,9 @@ CLISettingsResult: enum {
     Refused(reports: [foundation.Diagnostic]),
 }
 
-// The user configuration directory, from `XDG_CONFIG_HOME` and the home
-// directory: the variable when it is an absolute path, else `.config` in an
-// absolute home directory, else None.
-cli_settings_user_config_dir: fn(xdg: String?, home: String?) -> String? {
-    if xdg == .Val(set) && files.is_absolute(set) { return Val(set.copy()) }
-    if home == .Val(root) && files.is_absolute(root) {
-        return Val(files.join(root, ".config"))
-    }
-    None
-}
-
 // The user settings file under the configuration directory `config`.
 cli_settings_user_file: fn(config: String) -> String {
-    files.join_all([String]{config, "jet", "settings.jet"})
+    files.join(state_home.jet_dir(config), "settings.jet")
 }
 
 // The nearest directory at or above `directory` that holds `package.jet`.
@@ -407,7 +396,7 @@ cli_main: fn(args: [String], invocation: terminal.DiagnosticInvocation) -[IO, FS
         .None -> false
     }
     rest: if checks_flags && !verb.starts_with("__") {
-        if cli_apply_command_settings(verb, raw_rest, workspace_sources.cli_current_dir(), cli_settings_user_config_dir(sys.get("XDG_CONFIG_HOME"), sys.home_dir())) == {
+        if cli_apply_command_settings(verb, raw_rest, workspace_sources.cli_current_dir(), state_home.config_base()) == {
             .Args(effective) -> effective
             .Refused(reports) -> {
                 raw_parsed: flags.cli_parse_args_for(verb, raw_rest)
@@ -435,7 +424,7 @@ cli_main: fn(args: [String], invocation: terminal.DiagnosticInvocation) -[IO, FS
     }
     parsed: flags.cli_parse_args_for(verb, rest)
     // Under `--json` every failure the verb records is its failed status
-    // envelope on stdout (Entry/Run.jet cli_status_flush), not a card.
+    // envelope on stdout (Entry/Engine.jet cli_status_flush), not a card.
     if parsed.flags.json { invocation.answer_json(verb) }
     color: if parsed.flags.json { terminal.ColorChoice.Never } else { parsed.flags.color }
     theme: terminal.Theme.resolve_choice(color).with_invocation(invocation)

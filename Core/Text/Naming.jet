@@ -9,7 +9,10 @@ package: {
     }
 }
 
-use core.compiler.lang.[NamingCase]
+use {
+    core.compiler.lang.[NamingCase]
+    unicode: core.text
+}
 
 // core.text.naming: how a name is spelled in each place it is written.
 //
@@ -17,7 +20,8 @@ use core.compiler.lang.[NamingCase]
 // spelling of a Jet name: data keys, environment variables, command-line
 // flags, SQL columns and header names. The compiler, Core and Jetpack all ask
 // here, so no two of them can disagree about the words of a name. The module
-// is `priv(toolchain)`: a program changes an outside name with `#Rename`.
+// is `priv(toolchain)`: outside packages reach only `core.text.names`,
+// and a program changes an outside name with `#Rename`.
 
 /// The words of `name`, spelled as written. `_` and `-` separate words, and so
 /// does a capital: after a lowercase letter or a digit it starts a word, and in
@@ -76,6 +80,47 @@ foreign_words: fn(name: String, after_digit: Bool{false}) -[]> [String] {
         }
         if inside { word = "{word}{text.to_lower()}" }
         parts = if digit { after_digit } else { small(text) }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+// Whether one character belongs inside a word: a letter, a digit, or a
+// non-ASCII combining mark (such as Devanagari virama U+094D).
+priv word_letter: fn(letter: String) -[]> Bool {
+    if letter.is_alphabetic() || letter.is_numeric() { return true }
+    letter.bytes().len() > 1 && !letter.is_whitespace() && !unicode.is_punctuation(letter)
+}
+
+/// The words of `name` in lowercase, using the one word-splitting rule across
+/// Jet and foreign names. Any non-word separator (`_`, `-`, `.`, `:`, spaces)
+/// and camel/Pascal/acronym boundaries split words, while fixed spellings
+/// (`IPv4`, `IPv6`, `MacOS`) and capital plurals (`userURLs`) stay whole.
+///
+/// ```jet
+/// assert_eq(split_words("user_id"), ["user", "id"])
+/// assert_eq(split_words("HTTPHeader"), ["http", "header"])
+/// assert_eq(split_words("userURLs"), ["user", "urls"])
+/// ```
+split_words: fn(name: String) -[]> [String] {
+    spelled: outside_spelling(name)
+    letters: [loop letter in spelled.chars() { "{letter}" }]
+    ^out: [String]{}
+    ^word: ""
+    loop (index, letter) in letters {
+        if !word_letter(letter) {
+            if word != "" { out.push(word) }
+            word = ""
+            skip
+        }
+        if word != "" && capital(letter) {
+            ends_run: index + 1 < letters.len() && small(letters[index + 1])
+            if !capital(letters[index - 1]) || ends_run {
+                out.push(word)
+                word = ""
+            }
+        }
+        word = "{word}{letter.to_lower()}"
     }
     if word != "" { out.push(word) }
     out
@@ -422,8 +467,10 @@ type_name: fn(name: String) -[]> String {
     }
     loop row in rows { assert_eq(words(row.name).join(" "), row.parts) }
     assert_eq(foreign_words("XOpenDisplay").join("_"), "xopen_display")
+    assert_eq(foreign_words("glTexImage2D").join("_"), "gl_tex_image2d")
     assert_eq(foreign_words("sqlite3_open::v2()").join("_"), "sqlite3_open_v2")
     assert_eq(foreign_words("create2D").join("_"), "create2d")
+    assert_eq(foreign_words("XMLParser").join("_"), "xmlparser")
     assert_eq(foreign_words("create2D", after_digit: true).join("_"), "create2_d")
     assert_eq(foreign_words("café.au-lait").join("_"), "café_au_lait")
     assert_eq(foreign_words("--").len(), 0)
@@ -501,6 +548,50 @@ type_name: fn(name: String) -[]> String {
     assert_eq(type_name("wasm_module"), "WasmModule")
     assert_eq(type_name("macos_window"), "MacOSWindow")
     assert_eq(type_name("free_tier"), "FreeTier")
+    assert_eq(type_name("SDL_Window"), "SDLWindow")
+    assert_eq(type_name("EVP_MD_CTX"), "EVPMDCTX")
+    assert_eq(type_name("FILE"), "FILE")
+    assert_eq(type_name("id"), "ID")
+    assert_eq(type_name("uuid"), "UUID")
+    assert_eq(type_name("db_instance"), "DBInstance")
+    assert_eq(type_name("api_key"), "APIKey")
     assert_eq(title("http_client"), "HttpClient")
     assert_eq(title("HTTP_client"), "HTTPClient")
+}
+
+#Test("naming/projection_split_words: split_words shares word splitting across Jet and foreign names") {
+    rows: [{name: String, parts: String}]{
+        {name: "user_id", parts: "user id"},
+        {name: "userID", parts: "user id"},
+        {name: "userId", parts: "user id"},
+        {name: "HTTPHeader", parts: "http header"},
+        {name: "HTTP2Server", parts: "http2 server"},
+        {name: "FreeTier", parts: "free tier"},
+        {name: "x86_64", parts: "x86 64"},
+        {name: "content-type", parts: "content type"},
+        {name: "_hidden__name_", parts: "hidden name"},
+        {name: "IPv4", parts: "ipv4"},
+        {name: "IPv6Only", parts: "ipv6 only"},
+        {name: "MacOS", parts: "macos"},
+        {name: "userURLs", parts: "user urls"},
+        {name: "URLsSeen", parts: "urls seen"},
+        {name: "getURLValue", parts: "get url value"},
+        {name: "sqlite3_open::v2()", parts: "sqlite3 open v2"},
+        {name: "café.au-lait", parts: "café au lait"},
+        {name: "ÉcoleNormale", parts: "école normale"},
+        {name: "नमस्ते", parts: "नमस्ते"},
+        {name: "CPUTime", parts: "cpu time"},
+        {name: "InvalidURL", parts: "invalid url"},
+        {name: "Utf8Error", parts: "utf8 error"},
+        {name: "keep_going", parts: "keep going"},
+        {name: "foo—bar", parts: "foo bar"},
+        {name: "", parts: ""},
+        {name: "__", parts: ""},
+        {name: "--", parts: ""},
+    }
+    loop row in rows { assert_eq(split_words(row.name).join(" "), row.parts) }
+    assert_eq(split_words("avatarURL").join("_"), outside_name("avatarURL", .SQL))
+    assert_eq(split_words("avatarURL").join("-"), outside_name("avatarURL", .Flag))
+    assert_eq(split_words("avatarURL").join("_").to_upper(), outside_name("avatarURL", .Environment))
+    assert_eq(split_words("Content-Type").join("-"), outside_name("Content-Type", .Header))
 }

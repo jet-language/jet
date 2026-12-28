@@ -2,6 +2,7 @@
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
 use {
+    state_home: jet_foundation.state_root
     json_mod: jet_foundation.json
     cli_files: core.files
     plugin_crypto: core.crypto
@@ -20,6 +21,7 @@ use {
     shared3: jet_ir.shared3
     formatter_mod: jet_parser.formatter
     translate: jet_plugin.translate
+    alias_classify: jet_sema.alias_classify
     outputs_mod: jet_sema.outputs
     types_mod: jet_semindex.types
     shared4_mod: jet_pkg_model.shared4
@@ -400,6 +402,18 @@ workspace_serial: fn(member_args: [[String]]) -> Bool {
     false
 }
 
+// A package and its Tests package compile much of the same dependency
+// graph. Keep both children within the one slot their parent occupied,
+// even when each child sees enough free memory for another pool.
+workspace_member_width: fn(envs: [[String]], cores: Int, available: Int?) -> Int {
+    loop row in envs {
+        loop pair in 0..<(row.len() /% 2) {
+            if row[2 * pair] == environment_names.ENV_JET_TEST_SIBLING_PACKAGE { return 1 }
+        }
+    }
+    shared5.native_test_width(cores, available, shared5.JET_TEST_MEMBER_MEMORY)
+}
+
 // jet_cli_test_workspace with `scratch` ("" without `results` or a
 // `handoff` report) holding each child's evidence report.
 test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]], executable: String, heading: String, results: String, tiers: [String], scratch: String, handoff: String, quiet: Bool) -> verbs.VerbOutput Err! {
@@ -451,7 +465,7 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
     }
     // One member's runs at several levels never overlap.
     one_level: tiers.len() == 0 || tiers[0] == tiers[tiers.len() - 1]
-    width: if heading == "member" && one_level && !workspace_serial(member_args) { shared5.native_test_width(cli_sys.cpu_count(), shared5.memory_available2(), shared5.JET_TEST_MEMBER_MEMORY) } else { 1 }
+    width: if heading == "member" && one_level && !workspace_serial(member_args) { workspace_member_width(clean_envs, cli_sys.cpu_count(), shared5.memory_available2()) } else { 1 }
     ^exit_code: verbs.EXIT_OK2
     ^runs: shared5.test_members_run("{workspace_command(member_args)}: {heading}", names, argvs, clean_envs, width, quiet)!
     // A child the filter selects nothing of is fine beside one it selects
@@ -769,7 +783,7 @@ ice_trap: fn(census: ^[shared4.Row], program: ^shared3.Module, key: String, pass
 // `jet build`; jet_cli_symbols_file links that name to the symbol store).
 // `recorded`: the sources the image records it was compiled from
 // (jet_cli_build_digests).
-native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, sources: shared5.ForeignSources, options: build_options.BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[shared4.Row], file: String, root: String, hot: [String], debug_link: String?, recorded: [emission.X64DebugSource], fenced: Bool{false}) -[FS, Env, Exec, Time, FFI, State]> NativeLinked {
+native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, sources: shared5.ForeignSources, options: build_options.BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[shared4.Row], file: String, root: String, hot: [String], debug_link: String?, recorded: [emission.X64DebugSource], fenced: Bool{false}) -[IO, FS, Env, Exec, Time, FFI, State]> NativeLinked {
     trace_sink: result.trace_sink
     checked: inputs.move()
     if harness == None && checked.entry_key == None {
@@ -1053,7 +1067,7 @@ native_with_plugin_parts: fn(executable: ^^backend.X64Executable, has_plugin_loa
 
 // The symbol store of the package at `root`, where a split link's side
 // debug file is filed under its build id (jet_cli_symbols_file).
-symbols_store: fn(root: String) -> String { "{shared5.state_root(root)}/.jet/symbols/.build-id" }
+symbols_store: fn(root: String) -> String state_home.UserFolderError! { "{shared5.state_root(root, "symbols/.build-id")!}/.jet/symbols/.build-id" }
 
 // File the side debug file of the split image written at `path` in the
 // package at `root`'s symbol store, `<store>/<first two hex digits of the
@@ -1070,7 +1084,8 @@ symbols_store: fn(root: String) -> String { "{shared5.state_root(root)}/.jet/sym
 symbols_file: fn(root: String, executable: backend.X64Executable, path: String) -[FS, Env]> shared5.NativeFailure? {
     if executable.build_id.len() == 0 { return None }
     id: sha256.hex_bytes(executable.build_id)
-    dir: "{symbols_store(root)}/{id.slice(0, 2)}"
+    symbol_base: symbols_store(root) !! return Val(shared5.NativeFailure.Write{what: err.message()})
+    dir: "{symbol_base}/{id.slice(0, 2)}"
     cli_files.create_dir_all(dir) !! return Val(shared5.NativeFailure.Write{what: "couldn't create the symbol store {dir}: {err:Debug}"})
     file: "{dir}/{id.slice(2, id.len())}.debug"
     side: "{path}.debug"
@@ -1345,7 +1360,7 @@ plugin_needs2: fn(result: shared4.CompileResult) -> [String] {
 // `ir_x64_compile_module_logged` run early Drops fused before selection so
 // O0 avoids an extra stop-the-world pass. Under verify/stress/dump it runs
 // the full ir_opt_o0_bodies pass.
-native_o0: fn(program: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?) -[FS, Time, State]> {
+native_o0: fn(program: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?) -[IO, FS, Time, State]> {
     count: program.functions.len()
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O0", -1, -1) }
     ^report: opt_mod.module_start(^program, options, threads)
@@ -1405,7 +1420,7 @@ emit_log_report: fn(lines: [String]) -[FS, Env]> String {
 // first (ir_x64_hot_order); `--trace` counts the names that name none
 // (`ir.object.hot_missing`). Its debug info records the sources `recorded`
 // (`.debug_jetsource`).
-native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: shared5.RuntimeExports, census: ^[shared4.Row], file: String, root: String, hot: [String], recorded: [emission.X64DebugSource], fenced: Bool, direct: Bool{false}) -[FS, Env, Time, Exec.Args, State]> NativeObject {
+native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: shared5.RuntimeExports, census: ^[shared4.Row], file: String, root: String, hot: [String], recorded: [emission.X64DebugSource], fenced: Bool, direct: Bool{false}) -[IO, FS, Env, Time, Exec.Args, State]> NativeObject {
     trace_sink: result.trace_sink
     log_names: emit_log_names()
     // The incremental cache owns a complete row-indexed selection. Only
@@ -1574,8 +1589,8 @@ build_option_policy: fn(root: String, key: statements.PolicyKey, choice: build_o
 
 // The source root's `.jet/build` directory, where builds and runs that can't
 // run from memory write their binaries.
-build_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> String {
-    "{shared5.state_root(snapshot.roots[0].canonical_path)}/.jet/build"
+build_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> String state_home.UserFolderError! {
+    "{shared5.state_root(snapshot.roots[0].canonical_path, "build")!}/.jet/build"
 }
 
 // The diagnostics jet_driver_report_problems shows (all but the advisory
@@ -1609,7 +1624,7 @@ present_shown: fn(result: shared4.CompileResult, snapshot: shared4.AuthorizedSou
 // native lowering pipeline in memory over the clean and trapped items, appends
 // every backend fault row plus one lowering census row to the keep-going
 // report, and writes no output binary.
-keep_going_lower_census: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot) -[FS, Env, Time, Exec.Args, State]> {
+keep_going_lower_census: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot) -[IO, FS, Env, Time, Exec.Args, State]> {
     checked: inputs.move()
     if checked.entry_key == None { return }
     function_count: checked.functions.len()
@@ -1635,7 +1650,7 @@ short_diagnostics: fn(file: String, diagnostics: [foundation.Diagnostic]) -> Str
 
 // Emit a single relocatable ELF object (`output_kind: object`) into the output
 // directory as `<name>.o`.
-build_object_file: fn(file: String, name: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[Env, FS, Time, Exec.Args, State]> verbs.VerbOutput {
+build_object_file: fn(file: String, name: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[IO, Env, FS, Time, Exec.Args, State]> verbs.VerbOutput {
     checked: inputs.move() ?? return shared5.ice2("the compiler finished `{file}` without its checked functions")
     root: shared4.entry_root_path(snapshot)
     runtime_exports: shared5.runtime_exports2(shared5.runtime_dir2())
@@ -1647,7 +1662,7 @@ build_object_file: fn(file: String, name: String, color: Bool, options: build_op
     if census.len() > 0 {
         return shared5.ice2(shared4.text2(census))
     }
-    build_dir: shared5.output_dir_path(snapshot, options)
+    build_dir: shared5.output_dir_path(snapshot, options) !! return shared5.build_failed(err.what, err.why, err.fix, color)
     if shared5.build_dir2(build_dir, color) == .Val(refused) { return refused }
     path: cli_files.join(build_dir, "{name}.o")
     cli_files.write_bytes(path, object.bytes) !! return shared5.report_output("", "E2105", "couldn't write `{path}`: {err:Debug}", shared5.why3("E2105"), "make `{build_dir}` writable", color, verbs.EXIT_USER_ERROR2)
@@ -1694,7 +1709,7 @@ priv build_lock_rows: fn(physical: String, read: [shared4.ComptimeInputRecord], 
     rows
 }
 
-priv build_lock_inputs: fn(file: String, result: shared4.CompileResult, color: Bool) -[FS, Env, Exec, Time, State]> verbs.VerbOutput {
+priv build_lock_inputs: fn(file: String, result: shared4.CompileResult, color: Bool) -[IO, FS, Env, Exec, Time, State]> verbs.VerbOutput {
     recorded: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     root: shared5.manifest_root(shared5.parent2(file) ?? ".") ?? return recorded
     if result.trace_sink == .Val(sink) { sink.begin("cli.lock.load", "", -1, -1) }
@@ -1788,7 +1803,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     inc_root: shared5.root3(snapshot)
     inc_dir: shared5.dir2(inc_root)
     effective_name: if build_options.options_value(options, "output_name") != "" { build_options.options_value(options, "output_name") } else { shared5.stem2(file) }
-    build_dir: shared5.output_dir_path(snapshot, options)
+    build_dir: shared5.output_dir_path(snapshot, options) !! return shared5.build_failed(err.what, err.why, err.fix, color)
     target_binary: "{build_dir}/{effective_name}"
     ^build_cache_key: ""
     ^build_compiler_id: ""
@@ -1821,7 +1836,9 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
         if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
     }
-    prepared: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
+    body_scope: if build_cache_key != "" { shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, body_scope: true) } else { "" }
+    pending: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
+    prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope)
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, build_log: if build_cache_key != "" { Val(build_log) } else { None })!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
@@ -2007,8 +2024,8 @@ discovery_counters: fn(discovery: shared5_mod.WorkspaceDeclarationCache) {
     if !shared5.control_on("phase_counters") {
         return
     }
-    _: shared5.trace_append(shared5.TRACE_STDERR, "JET_PHASE_COUNTERS {{\"phase\":\"discovery\",\"listings\":{discovery.listings}}}\n")
-    _: shared5.trace_append(shared5.TRACE_STDERR, "JET_PHASE_COUNTERS {{\"phase\":\"discovery\",\"lexes\":{discovery.lexes}}}\n")
+    _: shared5.report_stderr("JET_PHASE_COUNTERS {{\"phase\":\"discovery\",\"listings\":{discovery.listings}}}\n")
+    _: shared5.report_stderr("JET_PHASE_COUNTERS {{\"phase\":\"discovery\",\"lexes\":{discovery.lexes}}}\n")
 }
 
 // Run the linked program `executable` of `file` with `program_args`, and
@@ -2177,7 +2194,8 @@ threads_reason: fn(joined: Bool, threads: Int) -> String {
 native_source: fn(file: String, level: Int, run: Bool, program_args: [String], color: Bool) -> verbs.VerbOutput {
     path: cli_files.absolute(file) !! file.copy()
     directory: shared5.parent2(path) ?? "."
-    build_dir: "{shared5.state_root(shared5.manifest_root(directory) ?? directory)}/.jet/build"
+    kept_root: shared5.state_root(shared5.manifest_root(directory) ?? directory, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)
+    build_dir: "{kept_root}/.jet/build"
     if shared5.build_dir2(build_dir, color) == .Val(refused) { return refused }
     stem: native_source_stem(path)
     binary: "{build_dir}/{stem}"
@@ -2378,7 +2396,7 @@ run_settled: fn(step: ^^RunStep, finish: Bool) -> RunStep {
 // the outcomes of the claims of `doctests` (Doctests.jet) settle before the
 // report. Under `--measure`, `measure` selects the measured claims, whose
 // records (Measure.jet) settle there too.
-test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, verbose: Bool, options: shared5.TestOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, binary: String) -> TestBuilt {
+test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, verbose: Bool, options: shared5.TestOptions, result: ^^shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, requested: [String], cacheable: Bool{false}) -> TestBuilt {
     if shared5.errors2(result.diagnostics).len() > 0 {
         shown: present_shown(result, snapshot, verbose)
         // As `jet build --json`: the compile reports' status line on stdout.
@@ -2412,7 +2430,8 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
     // A member that lowers its Package root's claims floor stops before the
     // harness builds. A `jet prove` child leaves the floor to its parent.
     if test_floor(file, source, measure != None, options, snapshot, color) == .Refused(refused) { return TestBuilt.Stopped{output: refused} }
-    build_dir: "{shared5.state_root(root)}/.jet/build"
+    kept_root: shared5.state_root(root, "build") !! return TestBuilt.Stopped{output: shared5.build_failed(err.what, err.why, err.fix, color)}
+    build_dir: "{kept_root}/.jet/build"
     cli_files.create_dir_all(build_dir) !! return TestBuilt.Stopped{output: shared5.build_failed("couldn't create the build directory {build_dir}: {err:Debug}", shared5.why3("E2105"), "check that the project directory is writable", color)}
     // A run killed before its own cleanup leaves its harness and records
     // behind; every one whose process is gone goes before this run adds its
@@ -2441,10 +2460,22 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
         options.docs -> shared5.doctest_claims(selected, doctests)
         else -> selected.copy()
     }
-    measured_tests: if measure == .Val(measured) { shared5.claims2(documented, measured) } else { documented }
+    measured_tests: if measure != None { shared5.claims2(documented) } else { documented }
     // `cases` keeps the tests its file names, then `shard` I/N runs its
     // slice of them (jet_cli_test_shard).
-    listed_tests: if test_settings.settings_get(options.settings, "cases") == .Val(list) { test_listed(measured_tests, cli_files.read(list) !! "") } else { measured_tests }
+    ^listed_tests: measured_tests
+    if test_settings.settings_get(options.settings, "cases") != None {
+        if !code_suite && shared5.test_answers_empty() {
+            if shared5.test_case_problem(requested, [loop test in listed_tests { test.name.copy() }]) == .Val(problem) {
+                return TestBuilt.Stopped{output: test_case_refusal(problem, color, options.json)}
+            }
+        }
+        ^matched: [shared5.JetNativeTestCase]{}
+        loop test in listed_tests {
+            if requested.contains(test.name) { matched.push(test.copy()) }
+        }
+        listed_tests = matched
+    }
     ^native_tests: if test_settings.shard_count(options.settings) > 1 { test_shard(listed_tests, options.settings) } else { listed_tests }
     // `list` names the tests the run selects, and runs none.
     if test_settings.settings_on(options.settings, "list") {
@@ -2475,7 +2506,9 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
     }
     ^check_names: [String]{}
     ^checks: [build_tests.OutputCheck]{}
-    if !options.docs && measure == None && !code_suite {
+    // A case selection never promotes output checks to standalone tests.
+    // Checks of a nonempty batch still run against that batch's state.
+    if !options.docs && measure == None && !code_suite && (native_tests.len() > 0 || test_settings.settings_get(options.settings, "cases") == None) {
         if native_tests.len() == 0 {
             loop (index, check) in plan.output_checks {
                 if options.filter == .Val(needle) && !check.name.contains(needle) { skip }
@@ -2523,13 +2556,21 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
         }
     }
     if result.trace_sink == .Val(sink) { sink.end("native.build", -1) }
-    TestBuilt.Ready{plan: shared5.TestPlan{tests: native_tests, check_names: check_names, claims: claims, announce_override: announce_override, covered: covered, law_faults: law_faults, replay_record: replay_record.move(), program_sha256: digest}}
+    // Only the plan and its verified input records survive the build.
+    // Release the compiler result before the harness starts another process.
+    ^records: [shared4.ComptimeInputRecord]?{None}
+    if cacheable && result.repeatable && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == "" && !shared5.reads_asset_folder(result.comptime_inputs) {
+        if options.json || verbs.tidy_warnings(verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)).len() == 0 {
+            records = Val(result.comptime_inputs.move())
+        }
+    }
+    TestBuilt.Ready{records: records.move(), plan: shared5.TestPlan{tests: native_tests, check_names: check_names, claims: claims, announce_override: announce_override, covered: covered, law_faults: law_faults, replay_record: replay_record.move(), program_sha256: digest}}
 }
 
 // `jet test`'s compiled run: what jet_cli_test_run runs, or why it stopped.
 TestBuilt: enum {
     Stopped(output: verbs.VerbOutput),
-    Ready(plan: shared5.TestPlan),
+    Ready(plan: shared5.TestPlan, records: [shared4.ComptimeInputRecord]?),
 }
 
 // The claims floor of the tested package, or the report of a member that
@@ -2565,10 +2606,19 @@ test_program_gone: fn(binary: String, color: Bool) -[FS.Read]> verbs.VerbOutput?
     }
 }
 
+priv TestLaunch: struct {
+    root: String,
+    floor: TestFloor,
+}
+
+priv test_launch: fn(file: String, source: String, measured: Bool, options: shared5.TestOptions, snapshot: ^^shared4.AuthorizedSourceSnapshot, color: Bool) -> TestLaunch {
+    TestLaunch{root: snapshot.roots[0].canonical_path.copy(), floor: test_floor(file, source, measured, options, snapshot, color)}
+}
+
 // Runs the harness `binary` as `plan` names its tests, and reports it.
-test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, options: shared5.TestOptions, snapshot: shared4.AuthorizedSourceSnapshot, build_dir: String, stem: String, planned_run: ^^shared5.TestPlan) -> verbs.VerbOutput {
+test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, options: shared5.TestOptions, launch: TestLaunch, build_dir: String, stem: String, planned_run: ^^shared5.TestPlan) -> verbs.VerbOutput {
     plan: planned_run.move()
-    root: snapshot.roots[0].canonical_path
+    root: launch.root
     binary: "{build_dir}/{stem}"
     native_tests: plan.tests.move()
     check_names: plan.check_names.move()
@@ -2576,7 +2626,7 @@ test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], meas
     law_faults: plan.law_faults.move()
     covered: plan.covered.move()
     replay_record: plan.replay_record.move()
-    floor: if test_floor(file, source, measure != None, options, snapshot, color) == {
+    floor: if launch.floor == {
         .Holds(found) -> found
         .Refused(refused) -> {
             cli_files.remove(binary).drop("the run was refused")
@@ -2859,19 +2909,58 @@ test_shard: fn(tests: [shared5.JetNativeTestCase], settings: [test_settings.Test
     kept
 }
 
-// The tests a `cases` file names, one name per line (a blank line or a `#`
-// line names none), in selection order.
-test_listed: fn(tests: [shared5.JetNativeTestCase], text: String) -> [shared5.JetNativeTestCase] {
+test_case_refusal: fn(problem: String, color: Bool, json: Bool) -> verbs.VerbOutput {
+    diagnostic: diagnostics_mod.diagnostic_from_registry("E2104", None, problem, shared5.why3("E2104"), "use --list and write each selected name exactly once")
+    shared5.diagnostics_output("", "", diagnostic, color, json, "")
+}
+
+TestInventory: struct {
+    names: [String],
+    paths: [String],
+}
+
+// Keep the checked discovery path for computed names, generated declarations,
+// property tests, nested modules and marker-driven expansion.
+test_inventory: fn(snapshot: shared4.AuthorizedSourceSnapshot, only_file: Bool, filter: String?) -> TestInventory? {
+    if snapshot.roots.len() == 0 || snapshot.roots[0].identity != snapshot.entry_root_identity { return None }
     ^names: [String]{}
-    loop line in text.split("\n").to_list() {
-        name: line.trim()
-        if name.copy() != "" && !name.starts_with("#") { names.push(name.copy()) }
+    ^paths: [String]{}
+    loop file in snapshot.roots[0].files {
+        if file.relative_path == "package.jet" || !file.relative_path.ends_with(".jet") { skip }
+        if only_file && file.path != snapshot.entry_path { skip }
+        carrier: shared4.inline_package(file.source)
+        if carrier.found || carrier.error != None { return None }
+        parsed: shared5.parsed_program(file.source) ?? return None
+        if parsed.program.policy_declarations.len() > 0 || parsed.program.script_body.len() > 0 { return None }
+        if only_file && parsed.program.imports.len() > 0 { return None }
+        ^local_names: [String:Bool]{}
+        loop item in parsed.program.items {
+            if item == .Func(function) {
+                if function.markers.len() > 0 || alias_classify.alias_item_name(parsed.names, item) == "test" { return None }
+                skip
+            }
+            if item == .Test(test) {
+                if test.name == names_mod.name_empty() || test.fn_keyword_span != None || test.markers.len() != 1 { return None }
+                if test.expected_fail_expr != None || test.faults_expr != None || test.reruns_expr != None { return None }
+                name: names_mod.ast_name_text(parsed.names, test.name)
+                if local_names.get(name) != None { return None }
+                local_names[name] = true
+                if filter == .Val(needle) && !name.contains(needle) && shared5.stem2(file.path) != needle { skip }
+                names.push(name.copy())
+                paths.push(file.path.copy())
+            } else { return None }
+        }
     }
-    ^kept: [shared5.JetNativeTestCase]{}
-    loop test in tests {
-        if names.contains(test.name) { kept.push(test.copy()) }  // copy: the selection keeps every test.
+    Val(TestInventory{names: names, paths: paths})
+}
+
+test_selected_paths: fn(inventory: TestInventory, requested: [String]) -> [String] {
+    ^paths: [String]{}
+    loop (index, name) in inventory.names {
+        if requested.len() > 0 && !requested.contains(name) { skip }
+        if !paths.contains(inventory.paths[index]) { paths.push(inventory.paths[index].copy()) }
     }
-    kept
+    paths
 }
 
 // Why `jet test`'s harness build stopped (jet_cli_native_executable).
@@ -2897,17 +2986,25 @@ test_records_failed: fn(fault: shared5.JetNativeTestRecordsFault, color: Bool) -
 
 compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threads: Int?, options: shared5.TestOptions, trace_sink: shared5.TraceSink?, finish: Bool{true}) -> verbs.VerbOutput Err! {
     if finish { shared5.write_notice(options.status) }
+    // Bind one request so discovery and the checked harness select the same rows.
+    ^requested: [String]{}
+    if test_settings.settings_get(options.settings, "cases") == .Val(list) {
+        text: cli_files.read(list) !! return test_case_refusal("cannot read `{list}`: {err:Debug}", color, options.json)
+        requested = shared5.test_case_names(text)
+    }
     // A Core library source tests as the Core unit it is.
     if shared5.core_test_path(file) == .Val(path) {
-        return compile_core_test(file, source, path, color, verbose, threads, options, trace_sink)!
+        return compile_core_test(file, source, path, color, verbose, threads, options, trace_sink, requested)!
     }
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     snapshotted: shared5.prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color)
     ^doctests: [shared5.DoctestFile]{}
     ^measure: shared5.Plan3?{None}
+    ^inventory: TestInventory?{None}
+    cases: test_settings.settings_get(options.settings, "cases") != None
+    listing: test_settings.settings_on(options.settings, "list")
     ^tested: source
-    ^held_run: [shared4.AuthorizedSourceSnapshot]{}
     ^inc_dir: ""
     ^cache_key: ""
     compiler_id: shared5.compiler_id2()
@@ -2929,22 +3026,50 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
                     tested = shared5.doctest_source(doctest_file)
                 }
             }
-            build_dir = "{shared5.state_root(held.roots[0].canonical_path)}/.jet/build"
+            plain: !options.docs && !options.measure && doctests.len() == 0 && cli_sys.get(shared5.TEST_SUITE_ENV) == None && shared5.test_answers_empty()
+            ordered: options.shuffle_seed == None && test_settings.shard_count(options.settings) <= 1
+            ordinary: !options.build.deny_warnings && !verbose && build_options.link_override(options.build) == None && test_settings.settings_get(options.settings, "record") == None && !test_settings.settings_on(options.settings, "coverage")
+            if (cases || (!options.only_file && options.filter != None) || (listing && options.only_file)) && plain && ordered && ordinary {
+                inventory = test_inventory(held, options.only_file, options.filter)
+                if !options.only_file && inventory == .Val(found) && (!cases || shared5.test_case_problem(requested, found.names) == None) {
+                    paths: test_selected_paths(found, requested)
+                    if paths.len() > 0 { test_focus_snapshot(^held, selected_paths: paths) }
+                }
+            }
+            kept_root: shared5.state_root(held.roots[0].canonical_path, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)
+            build_dir = "{kept_root}/.jet/build"
             inc_dir = shared5.dir2(shared5.root3(held))
-            if inc_dir != "" { cache_key = shared5.inc_test_key(compiler_id, file, build_dir, color, verbose, options, held) }
-            if cache_key != "" { held_run.push(held.copy()) }
+            // The cache would reopen the cases file to key the plan.
+            if !cases && inc_dir != "" { cache_key = shared5.inc_test_key(compiler_id, file, build_dir, color, verbose, options, held) }
             shared5.prepare_request(held, color, threads, shared4.CompileMode.Test)
         }
     }
     if trace_sink == .Val(sink) { sink.end("sources", shared5.prepared_file_count(prepared)) }
+    // List or refuse a single loose source. Packages, organization
+    // policies and cross-module ordering require the checked request.
+    if options.only_file && options.project_root == None && inventory == .Val(found) && (listing || shared5.test_case_problem(requested, found.names) != None) && prepared == .Prepared(request, snapshot) && snapshot.roots.len() == 1 && snapshot.roots[0].files.len() == 1 && request.organization_policy.len() == 0 && request.organization_deny.len() == 0 {
+        ^answer: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+        if test_floor(file, source, false, options, snapshot, color) == .Refused(refused) {
+            answer = refused
+        } else if cases && shared5.test_case_problem(requested, found.names) == .Val(problem) {
+            answer = test_case_refusal(problem, color, options.json)
+        } else {
+            ^lines: [String]{}
+            loop name in found.names {
+                if !cases || requested.contains(name) { lines.push("{name}\n") }
+            }
+            answer.stdout = lines.join("")
+        }
+        if finish { shared5.finish3(answer, trace_sink) }
+        if options.status != "" { answer.stderr = "{options.status}{answer.stderr}" }
+        return answer
+    }
     binary: "{build_dir}/{stem}"
-    if held_run.pop() == .Val(held) {
-        cli_files.create_dir_all(build_dir) !! return shared5.build_failed("couldn't create the build directory {build_dir}: {err:Debug}", shared5.why3("E2105"), "check that the project directory is writable", color)
-        shared5.native_test_sweep(build_dir)
-        shared5.native_test_sweep(shared5.native_test_records_dir(build_dir))
-        if shared5.inc_test_try_load(inc_dir, cache_key, compiler_id, binary) == .Val(plan) {
+    ready: if shared5.test_cache_lookup(^^prepared, inc_dir, cache_key, compiler_id, build_dir, binary, color) == {
+        .Refused(refusal) -> return refusal
+        .Hit(held, plan) -> {
             if trace_sink == .Val(sink) { sink.progress("counters.inc.build_hit", 1, -1) }
-            ^again: test_run(file, tested, doctests, measure, color, options, held, build_dir, stem, ^^plan)
+            ^again: test_run(file, tested, doctests, measure, color, options, test_launch(file, tested, measure != None, options, ^^held, color), build_dir, stem, ^^plan)
             if {
                 finish -> { shared5.finish3(again, trace_sink) }
                 else -> {
@@ -2953,22 +3078,28 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
                 }
             }
         }
-        if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
+        .Miss(pending) -> {
+            if cache_key != "" && trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
+            body_scope: if cache_key != "" && pending == .Prepared(_, held) {
+                shared5.inc_test_key(compiler_id, file, build_dir, color, verbose, options, held, body_scope: true)
+            } else { "" }
+            shared5.body_miss(^^pending, inc_dir, compiler_id, body_scope)
+        }
     }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
-    compiled: shared5.compile_executable(prepared, None, options.build, trace_sink, color, build_log: if cache_key != "" { Val(build_log) } else { None })!
+    compiled: shared5.compile_executable(ready, None, options.build, trace_sink, color, build_log: if cache_key != "" { Val(build_log) } else { None })!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
-            tested_out: if test_build(file, tested, doctests, measure, color, verbose, options, result, inputs, snapshot, binary) == {
+            tested_out: if test_build(file, tested, doctests, measure, color, verbose, options, ^^result, inputs, snapshot, binary, requested, cacheable: cache_key != "" && !verbose) == {
                 .Stopped(stopped) -> stopped
-                .Ready(plan) -> {
-                    // A warning or a lint already printed is no part of the plan.
-                    said: verbose || (!options.json && verbs.tidy_warnings(verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)).len() > 0)
-                    if cache_key != "" && !shared5.reads_asset_folder(result.comptime_inputs) && result.repeatable && !said && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == "" && shared5.comptime_inputs_read(built_files).len() == 0 {
-                        shared5.inc_test_try_save(inc_dir, cache_key, compiler_id, binary, plan, result.comptime_inputs.move())
+                .Ready(plan, records) -> {
+                    if records == .Val(reads) {
+                        if shared5.comptime_inputs_read(built_files).len() == 0 {
+                            shared5.inc_test_try_save(inc_dir, cache_key, compiler_id, binary, plan, ^^reads)
+                        }
                     }
-                    test_run(file, tested, doctests, measure, color, options, snapshot, build_dir, stem, ^^plan)
+                    test_run(file, tested, doctests, measure, color, options, test_launch(file, tested, measure != None, options, ^^snapshot, color), build_dir, stem, ^^plan)
                 }
             }
             if {
@@ -3005,11 +3136,11 @@ test_suite_file: fn(root: String, relative: String) -> Bool {
 
 // `jet test <file>` of a dedicated test suite file compiles that file, its
 // package's other sources and only the sibling suite files it reaches: a
-// sibling stays when a name it declares at top level is written in a kept
-// suite file, until no more are reached. Unrelated sibling suites are never
+// sibling stays when imported or when its top-level name is written in a kept
+// file, until no more are reached. Unrelated sibling suites are never
 // compiled, so they neither slow the run nor break it with their own errors.
 // Any other entry keeps its whole package.
-test_focus_snapshot: fn(snapshot: ^shared4.AuthorizedSourceSnapshot) {
+test_focus_snapshot: fn(snapshot: ^shared4.AuthorizedSourceSnapshot, selected_paths: [String]{[String]{}}) {
     loop root_index in 0..<snapshot.roots.len() {
         if snapshot.roots[root_index].identity != snapshot.entry_root_identity { skip }
         root: snapshot.roots[root_index].canonical_path.copy()
@@ -3018,22 +3149,46 @@ test_focus_snapshot: fn(snapshot: ^shared4.AuthorizedSourceSnapshot) {
         loop (index, file) in files {
             if file.path == snapshot.entry_path { entry_at = index }
         }
-        if entry_at < 0 || !test_suite_file(root, files[entry_at].relative_path) { return }
+        if entry_at < 0 || (selected_paths.len() == 0 && !test_suite_file(root, files[entry_at].relative_path)) { return }
         ^kept: [Bool]{}
         ^names: [[String]]{}
         loop (index, file) in files {
             suite: test_suite_file(root, file.relative_path)
-            kept.push(!suite || index == entry_at)
-            names.push(if suite && index != entry_at { top_level_names(file.source) } else { [String]{} })
+            retain: !suite || index == entry_at || selected_paths.contains(file.path)
+            kept.push(retain)
+            if !retain {
+                declared: top_level_names(file.source) ?? return
+                names.push(^^declared)
+            } else { names.push([String]{}) }
         }
+        ^dependencies: [String]{}
+        loop file in files {
+            if file.relative_path != "package.jet" { skip }
+            manifest: manifest_mod.pkg_manifest_parse(file.path, file.source) !! return
+            loop key in manifest.dependencies.keys() { dependencies.push(key.copy()) }
+        }
+        ^scanned: [loop _ in files { false }]
+        ^imported: [String]{}
         ^changed: true
         loop changed {
             changed = false
+            // A retained helper can itself depend on a suite. Use the loader's
+            // import rules and keep every file when resolution is uncertain.
+            loop index in 0..<files.len() {
+                if !kept[index] || scanned[index] { skip }
+                scanned[index] = true
+                if files[index].relative_path == "package.jet" { skip }
+                carrier: shared4.inline_package(files[index].source)
+                if carrier.found || carrier.error != None { return }
+                parsed: shared5.parsed_program(files[index].source) ?? return
+                if !shared5.reached_paths(parsed.names, root, files[index].relative_path, parsed.program, ^imported, snapshot_files: files, dependencies: dependencies) { return }
+            }
             loop index in 0..<files.len() {
                 if kept[index] { skip }
-                ^reached: false
+                ^reached: imported.contains(files[index].relative_path)
                 loop other in 0..<files.len() {
-                    if !kept[other] || !test_suite_file(root, files[other].relative_path) { skip }
+                    if reached { break }
+                    if !kept[other] { skip }
                     loop name in names[index] {
                         if mentions_word(files[other].source, name) {
                             reached = true
@@ -3055,6 +3210,94 @@ test_focus_snapshot: fn(snapshot: ^shared4.AuthorizedSourceSnapshot) {
         snapshot.roots[root_index].files = focused
         return
     }
+}
+
+
+#Test("exact case inventory retains transitive helpers and rejects ambiguous selections") {
+    root: "/inventory/Tests"
+    ^snapshot: focus_fixture_snapshot(root, "#Test(\"other\") {{}}\n")
+    snapshot.roots[0].files[1].source = "#Test(\"selected\") {{ mentioned_case() }}\n"
+    snapshot.roots[0].files[2].source = "mentioned_case: fn() {{}}\n"
+    assert_eq(shared5.test_case_problem([String]{}, [String]{"selected"}) != None, true)
+    inventory: test_inventory(snapshot, false, None) ?? panic("literal inventory")
+    assert_eq(inventory.names, [String]{"other", "selected"})
+    requested: shared5.test_case_names("# comment\n selected \n")
+    assert_eq(shared5.test_case_problem(requested, inventory.names), None)
+    assert(shared5.test_case_problem([String]{"selected", "selected"}, inventory.names) != None)
+    assert(shared5.test_case_problem([String]{"missing"}, inventory.names) != None)
+    assert(shared5.test_case_problem(requested, [String]{"selected", "selected"}) != None)
+    test_focus_snapshot(^snapshot, selected_paths: test_selected_paths(inventory, requested))
+    assert_eq(snapshot.roots[0].files.len(), 3)
+    assert_eq(snapshot.roots[0].files[2].relative_path, "Mentioned.jet")
+    snapshot.roots[0].files[1].source = "#Test(computed_name()) {{}}\n"
+    assert(test_inventory(snapshot, false, None) == None)
+}
+
+focus_fixture_snapshot: fn(root: String, entry: String) -> shared4.AuthorizedSourceSnapshot {
+    relatives: [String]{"Main.jet", "Aliased.jet", "Mentioned.jet", "Unrelated.jet"}
+    sources: [String]{entry, "aliased_case: fn() {{}}\n", "mentioned_case: fn() {{}}\n", "unrelated_case: fn() {{}}\n"}
+    ^files: [shared4.AuthorizedSourceFile]{}
+    loop (index, relative) in relatives {
+        files.push(shared4.AuthorizedSourceFile{path: "{root}/{relative}", relative_path: relative.copy(), identity: "file:{relative}", source: sources[index].copy()})
+    }
+    shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: root.copy(), identity: "focus-root", allow_hardlinks: false, files: files}},
+        entry_root_identity: "focus-root",
+        entry_path: "{root}/Main.jet",
+    }
+}
+
+// `jet test <suite file>` keeps a sibling suite a kept suite file names in a
+// quoted `use` even when it writes none of the sibling's names, drops an
+// unrelated one, and keeps the whole package when an import may name any file.
+#Test("test_focus_snapshot_file_imports") {
+    root: "{cli_sys.temp_dir()}/jet-focus-snapshot-{cli_process.current_pid()}/Tests"
+    ^snapshot: focus_fixture_snapshot(root, "use {{\n    aliased_file: \"Aliased.jet\"\n}}\naliased: aliased_file\n#Test(\"main\") {{ mentioned_case() }}\n")
+    test_focus_snapshot(^snapshot)
+    kept: snapshot.roots[0].files.copy()
+    assert(kept.len() == 3)
+    assert(kept[0].relative_path == "Main.jet")
+    assert(kept[1].relative_path == "Aliased.jet")
+    assert(kept[2].relative_path == "Mentioned.jet")
+    ^whole: focus_fixture_snapshot(root, "use focus_missing_module\n#Test(\"main\") {{}}\n")
+    test_focus_snapshot(^whole)
+    assert(whole.roots[0].files.len() == 4)
+    ^chain: focus_fixture_snapshot(root, "use helper: aliased\n#Test(\"main\") {{}}\n")
+    chain.roots[0].files[1].source = "use second: mentioned\n"
+    chain.roots[0].files[2].source = "use first: aliased\n"
+    test_focus_snapshot(^chain)
+    assert_eq(chain.roots[0].files.len(), 3)
+    assert_eq(chain.roots[0].files[1].relative_path, "Aliased.jet")
+    assert_eq(chain.roots[0].files[2].relative_path, "Mentioned.jet")
+    ^ambiguous: focus_fixture_snapshot(root, "use helper: aliased\n#Test(\"main\") {{}}\n")
+    ambiguous.roots[0].files[2].relative_path = "Other/Aliased.jet"
+    ambiguous.roots[0].files[2].path = "{root}/Other/Aliased.jet"
+    test_focus_snapshot(^ambiguous)
+    assert_eq(ambiguous.roots[0].files.len(), 3)
+    assert_eq(ambiguous.roots[0].files[1].relative_path, "Aliased.jet")
+    assert_eq(ambiguous.roots[0].files[2].relative_path, "Other/Aliased.jet")
+    ^broken: focus_fixture_snapshot(root, "use helper: aliased\n#Test(\"main\") {{}}\n")
+    broken.roots[0].files[1].source = "use missing: nowhere\n"
+    test_focus_snapshot(^broken)
+    assert_eq(broken.roots[0].files.len(), 4)
+    ^decorated: focus_fixture_snapshot(root, "#Test(\"main\") {{ mentioned_case() }}\n")
+    decorated.roots[0].files[2].source = "    mentioned_case: fn() {{}}\n"
+    test_focus_snapshot(^decorated)
+    assert_eq(decorated.roots[0].files.len(), 2)
+    assert_eq(decorated.roots[0].files[1].relative_path, "Mentioned.jet")
+    ^unknown: focus_fixture_snapshot(root, "#Test(\"main\") {{}}\n")
+    unknown.roots[0].files[2].source = "malformed: fn(\n"
+    test_focus_snapshot(^unknown)
+    assert_eq(unknown.roots[0].files.len(), 4)
+    ^mixed: focus_fixture_snapshot(root, "#Test(\"main\") {{}}\n")
+    mixed.roots[0].canonical_path = root.removesuffix("/Tests")
+    mixed.roots[0].files[0].relative_path = "Tests/Main.jet"
+    mixed.roots[0].files[1].relative_path = "Tests/Aliased.jet"
+    mixed.roots[0].files[2].source = "use {{ alias: \"Tests/Aliased.jet\" }}\n"
+    mixed.roots[0].files[3].relative_path = "Tests/Unrelated.jet"
+    test_focus_snapshot(^mixed)
+    assert_eq(mixed.roots[0].files.len(), 3)
+    assert_eq(mixed.roots[0].files[1].relative_path, "Tests/Aliased.jet")
 }
 
 // `jet test <file.jet>` (JetCLITestOptions.only_file): the selected tests
@@ -3082,22 +3325,19 @@ test_entry_tests: fn(selected: [shared5.JetNativeTestCase], functions: [foundati
     kept
 }
 
-// The names a source declares at top level: each line that starts with a
-// name (after `priv `/`pub `) followed by `:`.
-top_level_names: fn(source: String) -> [String] {
+// Inventory declarations through the same parsed item names as resolution.
+// A generated or unnamed declaration can affect an unrelated looking test.
+// Keep the whole snapshot when its reach cannot be proved from a name.
+top_level_names: fn(source: String) -> [String]? {
+    parsed: shared5.parsed_program(source) ?? return None
     ^names: [String]{}
-    loop line in source.split("\n") {
-        declared: line.removeprefix("priv ").removeprefix("pub ")
-        bytes: declared.bytes()
-        if bytes.len() == 0 || !word_byte(bytes[0]) || !declared.contains(":") { skip }
-        name: declared.split(":").to_list()[0].copy()
-        ^word: name.count_bytes() > 0
-        loop byte in name.bytes() {
-            if !word_byte(byte) { word = false }
-        }
-        if word && !names.contains(name) { names.push(name.copy()) }
+    loop item in parsed.program.items {
+        if item == .Test(_) { skip }
+        name: alias_classify.alias_item_name(parsed.names, item)
+        if name == "" { return None }
+        if !names.contains(name) { names.push(^^name) }
     }
-    names
+    Val(names.move())
 }
 
 word_byte: fn(byte: U8) -> Bool {
@@ -3125,7 +3365,7 @@ mentions_word: fn(source: String, word: String) -> Bool {
 // The compile's entry imports the module that loads it
 // (jet_cli_core_test_source) from a scratch directory, which holds the test
 // build and goes when the run ends.
-compile_core_test: fn(file: String, source: String, path: String, color: Bool, verbose: Bool, threads: Int?, options: shared5.TestOptions, trace_sink: shared5.TraceSink?) -> verbs.VerbOutput Err! {
+compile_core_test: fn(file: String, source: String, path: String, color: Bool, verbose: Bool, threads: Int?, options: shared5.TestOptions, trace_sink: shared5.TraceSink?, requested: [String]) -> verbs.VerbOutput Err! {
     // The compile collects the Core unit's tests alone, and the snapshot's
     // entry is the scratch import, which declares none: `only_file`
     // (jet_cli_test_entry_tests) would drop every one of them.
@@ -3157,12 +3397,13 @@ compile_core_test: fn(file: String, source: String, path: String, color: Bool, v
     if compiled.move() == {
         .Refused(refusal) -> refusal
         .Checked(result, inputs, snapshot) -> {
-            build_dir: "{shared5.state_root(snapshot.roots[0].canonical_path)}/.jet/build"
+            kept_root: shared5.state_root(snapshot.roots[0].canonical_path, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)
+            build_dir: "{kept_root}/.jet/build"
             stem: ".test_{shared5.stem2(file)}.{cli_process.current_pid()}"
             core_source: tested ?? source.copy()
-            if test_build(file, core_source, doctests, measure, color, verbose, unit_options, result, inputs, snapshot, "{build_dir}/{stem}") == {
+            if test_build(file, core_source, doctests, measure, color, verbose, unit_options, ^^result, inputs, snapshot, "{build_dir}/{stem}", requested) == {
                 .Stopped(stopped) -> stopped
-                .Ready(plan) -> test_run(file, core_source, doctests, measure, color, unit_options, snapshot, build_dir, stem, ^^plan)
+                .Ready(plan, _) -> test_run(file, core_source, doctests, measure, color, unit_options, test_launch(file, core_source, measure != None, unit_options, ^^snapshot, color), build_dir, stem, ^^plan)
             }
         }
     }
@@ -3274,9 +3515,10 @@ new_project: fn(name: String, template: String, annotated: Bool, quiet: Bool, js
     if run_source.report != None || run_source.diagnostics.len() > 0 {
         return shared5.ice2("the `jet new` run.jet template `{template}` does not format")
     }
-    cli_files.create_dir_all("{name}/.jet") !! return shared5.new_failed("E2105", "couldn't create `{name}`/.jet: {err:Debug}", write_failed, color)
+    lock_path: shared5_mod.pkg_lock_file_path(name)
+    cli_files.create_dir_all(cli_files.dirname(lock_path)) !! return shared5.new_failed("E2105", "couldn't create `{name}`/.jet: {err:Debug}", write_failed, color)
     cli_files.write("{name}/package.jet", manifest.text) !! return shared5.new_failed("E2105", "couldn't write package.jet: {err:Debug}", write_failed, color)
-    cli_files.write("{name}/.jet/lock", new_lock(name)) !! return shared5.new_failed("E1224", "couldn't write .jet/lock", "check the project lock permissions: could not write `.jet/lock`: {err:Debug}", color)
+    cli_files.write(lock_path, new_lock(name)) !! return shared5.new_failed("E1224", "couldn't write .jet/lock", "check the project lock permissions: could not write `.jet/lock`: {err:Debug}", color)
     cli_files.write("{name}/run.jet", run_source.text) !! return shared5.new_failed("E2105", "couldn't write run.jet: {err:Debug}", write_failed, color)
     ^extras: [String]{}
     loop extra in new_extra_files(template) {
@@ -3400,7 +3642,10 @@ doc_result: fn(file: String, source: String, color: Bool, json: Bool, request: s
     if json {
         return verbs.VerbOutput{stdout: "{shared5.doc_status_json(graph)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
     }
-    output_dir: request.out.copy() ?? "{shared5.state_root(snapshot.roots[0].canonical_path)}/.jet/doc"
+    output_dir: request.out.copy() ?? {
+        kept_root: shared5.state_root(snapshot.roots[0].canonical_path, "doc") !! return shared5.build_failed(err.what, err.why, err.fix, color)
+        "{kept_root}/.jet/doc"
+    }
     unwritable: "correct the named problem, then run the command again"
     pages: [String]{"index.html", "index.md"}
     loop page in pages {
@@ -5588,11 +5833,14 @@ IDENTITY_PART: "jet.identity"
 // (jet_cli_launch_plan) and reads the runtime the compiler build lays out
 // for it, .jet/build/jet-runtime in the source's package (Compiler/build.jet
 // RUNTIME_DIR).
-runtime_dir2: fn() -[Env]> String {
+runtime_dir2: fn() -[FS, Env]> String {
     executable: cli_sys.executable()
     ^parts: executable.split("/").to_list()
     ^_: parts.pop()
-    if executable.ends_with(".jet") { return "{parts.join("/")}/.jet/build/jet-runtime" }
+    if executable.ends_with(".jet") {
+        kept: shared5.state_root(parts.join("/"), "build") !! return ""
+        return "{kept}/.jet/build/jet-runtime"
+    }
     "{parts.join("/")}/jet-runtime"
 }
 
@@ -5963,7 +6211,7 @@ runtime_exports_mark: fn(bytes: [U8], wanted: ^[String:Bool]) {
 // `jet debug`'s evaluated expression (DebugCompile.jet). Without `own` the
 // program keeps its process root even where its stops need none, as the
 // image an evaluation is placed in does when its `main` doesn't own it.
-native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}) -[FS, Env, Time, Exec.Args, State]> NativeProgram {
+native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
     level: native_level(options)
     ^checked: inputs.move()
@@ -6163,16 +6411,17 @@ native_checks: fn(result: shared4.CompileResult, checked: ^shared4.LoweringInput
 
 // Writes requested `--opt-dump` / `JET_OPT_DUMP` IR dumps to stderr, leaving
 // program stdout untouched across every native path.
-emit_opt_dumps: fn(dumps: [String]) -[FS]> {
+emit_opt_dumps: fn(dumps: [String]) -[IO]> {
     if dumps.len() == 0 { return }
-    _: trace_append(TRACE_STDERR, "{dumps.join("\n")}\n")
+    text: dumps.join("\n")
+    _: shared5.report_stderr("{text}\n")
 }
 
 // The built `program`'s IR passes with the optimizer's options `opt`
 // (jet_cli_opt_options) at its level (O0's jet_cli_native_o0, else the
 // optimizer and one IR Lint over its result), each finding an ICE row of
 // `census` that traps its function.
-native_optimize: fn(program: ^shared3.Module, opt: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?, program_only: Bool{false}) -[FS, Env, Time, Exec.Args, State]> {
+native_optimize: fn(program: ^shared3.Module, opt: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?, program_only: Bool{false}) -[IO, FS, Env, Time, Exec.Args, State]> {
     function_count: program.functions.len()
     level: opt.level
     if level <= 0 {
@@ -6356,7 +6605,7 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         return Built.Failed{output: ice2("the Jet compiler finished `{file}` without its checked functions")}
     }
     if result.trace_sink == .Val(sink) { sink.end("cli.native.inputs", checked.functions.len()) }
-    build_dir: if command == "build" { output_dir_path(snapshot, options) } else { build_dir_path(snapshot) }
+    build_dir: if command == "build" { output_dir_path(snapshot, options) !! return Built.Failed{output: build_failed(err.what, err.why, err.fix, color)} } else { build_dir_path(snapshot) !! return Built.Failed{output: build_failed(err.what, err.why, err.fix, color)} }
     binary: "{build_dir}/{name}"
     if command == "run" {
         return build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded)
@@ -6389,9 +6638,9 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
 
 // Where `jet build` writes its executables: the `output_dir` build option,
 // under the source root unless it is absolute, or `.jet/build`.
-output_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions) -> String {
+output_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions) -> String state_home.UserFolderError! {
     written: build_options.options_value(options, "output_dir")
-    if written == "" { return build_dir_path(snapshot) }
+    if written == "" { return build_dir_path(snapshot)! }
     if written.starts_with("/") { return written }
     "{snapshot.roots[0].canonical_path}/{written}"
 }
@@ -6399,8 +6648,9 @@ output_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_o
 // Where a program of the home folder itself was built, which no `.jet` beside
 // it shows (state_root); "" for every other program.
 home_build_note: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions) -> String {
-    if state_root(snapshot.roots[0].canonical_path) == snapshot.roots[0].canonical_path { return "" }
-    "Note: built in {output_dir_path(snapshot, options)}, because a program in the home folder keeps its files in Jet's cache\n"
+    if (state_root(snapshot.roots[0].canonical_path) !! return "") == snapshot.roots[0].canonical_path { return "" }
+    directory: output_dir_path(snapshot, options) !! return ""
+    "Note: built in {directory}, because a program in the home folder keeps its files in Jet's cache\n"
 }
 
 // Create the build directory, or the report of why it can't be.
@@ -6411,7 +6661,7 @@ build_dir2: fn(build_dir: String, color: Bool) -[FS]> verbs.VerbOutput? {
 
 // The application authority of a checked compile (jet_cli_application_authority),
 // traced as `cli.authority`.
-traced_authority: fn(invocation: InvocationAuthority?, result: shared4.CompileResult) -[FS, Env, Time, State.Replace]> Authority2 {
+traced_authority: fn(invocation: InvocationAuthority?, result: shared4.CompileResult) -[IO, FS, Env, Time, State.Replace]> Authority2 {
     if result.trace_sink == .Val(sink) { sink.begin("cli.authority", "", -1, -1) }
     authority: application_authority(result, invocation)
     if result.trace_sink == .Val(sink) { sink.end("cli.authority", authority.required.len()) }
@@ -6431,7 +6681,7 @@ authority_report: fn(file: String, source: String, color: Bool, json: Bool, auth
 // An output of `build: fn` has its own record, `options/<output>.json`: the
 // file beside it is the whole build's.
 record_build_options: fn(root: String, options: build_options.BuildOptions) -[FS, Env]> {
-    directory: join(state_root(root), ".jet/build")
+    directory: join((state_root(root, "build") !! return), ".jet/build")
     path: cli_files.join(directory, if options.output == "" { "options.json" } else { "options/{options.output}.json" })
     if cli_files.create_dir_all(cli_files.dirname(path)) == .Err(_) { return }
     cli_files.write(path, build_reports.build_options_json(options)) !! return
@@ -6557,7 +6807,8 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                         output_removed(written_path)
                         return refused
                     }
-                    path: "{output_dir_path(snapshot, options)}/{effective_name}"
+                    directory: output_dir_path(snapshot, options) !! return build_failed(err.what, err.why, err.fix, color)
+                    path: "{directory}/{effective_name}"
                     if path != written_path && output_moved(written_path, path, color) == .Val(refused) { return refused }
                     if use_json {
                         emitted = Val(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}))
@@ -6664,6 +6915,20 @@ compile_target: fn(file: String, name: String, source: String, sources: [String]
         }
         .Prepared(request, snapshot) -> {
             ^with_generated: request
+            // Keep incremental_dir empty. Only a stamped build target
+            // may reuse plain checked bodies. Recompute all values.
+            if with_generated.host_facts.compiler_identity == .Val(stamp) && stamp != "" {
+                dir: dir2(root3(snapshot))
+                if dir != "" && generated.len() == 0 && !remote_invocation(invocation) && with_generated.receipt_dir == dir && with_generated.receipt_context != "" && with_generated.incremental_dir == "" && with_generated.incremental_compiler_identity == stamp && inc_build_eligible(snapshot, options, false) {
+                    directory: output_dir_path(snapshot, options) !! return build_failed(err.what, err.why, err.fix, color)
+                    scope: inc_build_key(stamp, file, name, directory, color, options, invocation, false, false, false, snapshot, body_scope: true)
+                    if scope != "" {
+                        identity: target_body_identity(stamp, file, name, sources, options)
+                        with_generated.target_body_dir = dir.copy()
+                        with_generated.target_body_identity = "package-v1:{scope}:{identity}"
+                    }
+                }
+            }
             with_generated.generated_modules = generated.copy()
             with_generated.target_sources = sources.copy()
             compile_executable(Prepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, trace_sink, color)!
@@ -7078,9 +7343,10 @@ external_gate_rows: fn(external: ^^[gate_ledger_mod.GateEntry], snapshot: shared
     ^ledger: gate_ledger_mod.GateLedger{}
     loop entry in external.move() { gate_ledger_mod.push(^ledger, entry) }
     gate_append_package_writers(^ledger, snapshot)
-    store: trust_store.store_path()
-    trusted: gate_trust_entries(store, trust_store.trust_list_records(store))
-    loop entry in trusted.move() { gate_ledger_mod.push(^ledger, entry) }
+    if trust_store.store_path() == .Ok(store) {
+        trusted: gate_trust_entries(store, trust_store.trust_list_records(store))
+        loop entry in trusted.move() { gate_ledger_mod.push(^ledger, entry) }
+    }
     gate_append_invocation(^ledger, args)
     ledger.rows.copy()
 }

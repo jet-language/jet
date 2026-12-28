@@ -185,6 +185,7 @@ name_without_owner: fn(name: String, owner: String) -> String? {
 }
 
 // Catalog lookup and quoted imports must agree even for acronym stems.
+// A run of separators is one `_`, and an edge `_` stays, in any capitalization.
 file_module_name: fn(relative_path: String) -> String {
     ^parts: relative_path.split("/").to_list()
     file_name: parts.pop() ?? "module.jet"
@@ -198,12 +199,12 @@ file_module_name: fn(relative_path: String) -> String {
     loop index < raw_bytes.len() {
         byte: Int{raw_bytes[index]}
         if {
-            (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 -> {
+            (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) -> {
                 alias = "{alias}{String.from_bytes([raw_bytes[index]]) !! "_"}"
                 index += 1
             }
-            byte >= 128 -> {
-                alias = "{alias}_"
+            else -> {
+                if !alias.ends_with("_") { alias = "{alias}_" }
                 width: if {
                     byte >= 240 -> 4
                     byte >= 224 -> 3
@@ -212,16 +213,25 @@ file_module_name: fn(relative_path: String) -> String {
                 }
                 index += width
             }
-            else -> {
-                alias = "{alias}_"
-                index += 1
-            }
         }
     }
     if alias.len() == 0 { alias = "module" }
     first: Int{alias.bytes()[0]}
     if first >= 48 && first <= 57 { alias = "_{alias}" }
-    sema_casing_canonical(alias, .Snake)
+    spelled: sema_casing_canonical(alias, .Snake)
+    if alias.ends_with("_") && !spelled.ends_with("_") { "{spelled}_" } else { spelled }
+}
+
+// A quoted path may need an alias even when its file has no word key.
+// Only names made of words participate in unquoted lookup.
+module_words: fn(stem: String) -> Bool {
+    ^word: false
+    loop byte in stem.bytes() {
+        if byte == 95 || byte == 45 { skip }
+        if !((byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)) { return false }
+        word = true
+    }
+    word
 }
 
 // Whether the folders `path` ends in spell `segments` word for word, in any
@@ -233,34 +243,94 @@ folders_spell: fn(path: String, segments: [String]) -> Bool {
     skipped: folders.len() - segments.len()
     if skipped < 0 { return false }
     loop (at, segment) in segments {
-        if file_module_name("{folders[skipped + at]}.jet") != file_module_name("{segment}.jet") { return false }
+        if !module_words(folders[skipped + at]) || file_module_name("{folders[skipped + at]}.jet") != file_module_name("{segment}.jet") { return false }
     }
     true
 }
 
-// Whether the source file `name` in the folder `folder` ("" for the root) is
-// one the module path `segments` names: its stem and folders spell the path
-// Whether a file's name spells the whole module path, its dots included:
-// `net.http_client.jet` for `net.http_client`, in any folder.
+// A dot separates module segments, never words inside a segment.
+// The catalog and lookup must agree even before any import is read.
+module_path_key: fn(stem: String, directory: Bool) -> String? {
+    if module_words(stem) { return Val(file_module_name("{stem}.jet")) }
+    if directory || !stem.contains(".") { return None }
+    ^keys: [String]{}
+    loop part in stem.split(".") {
+        if !module_words(part) { return None }
+        keys.push(file_module_name("{part}.jet"))
+    }
+    Val(keys.join("."))
+}
+
 dotted_file_answers: fn(name: String, segments: [String]) -> Bool {
     if segments.len() < 2 { return false }
-    parts: name.split(".").to_list()
-    if parts.len() != segments.len() + 1 || parts[segments.len()] != "jet" { return false }
-    loop (at, segment) in segments {
-        if file_module_name("{parts[at]}.jet") != file_module_name("{segment}.jet") { return false }
-    }
-    true
+    stem: name.removesuffix(".jet")
+    if !stem.contains(".") { return false }
+    key: module_path_key(stem, false) ?? return false
+    key == [loop part in segments { file_module_name("{part}.jet") }].join(".")
 }
 
-// (`App/Net/HTTPClient.jet` for `net.http_client`), it is the entry file of
-// the folder that does (`HTTPClient/run.jet` for `http_client`), or its name
-// holds the whole path (`net.http_client.jet`).
-file_answers_module: fn(folder: String, name: String, segments: [String]) -> Bool {
-    if segments.len() == 0 { return false }
-    if name == "run.jet" && folder != "" && folders_spell(folder, segments) { return true }
+// A declaration searches beside its file, including a direct child's
+// module.jet. Imports search by suffix throughout the selected package.
+// The catalog has already computed the key of each source and query.
+file_answers_module: fn(folder: String, name: String, segments: [String], beside: String?{None}, file_key: String{""}, query_key: String{""}) -> Bool {
+    if segments.len() == 0 || !name.ends_with(".jet") { return false }
+    if beside == .Val(parent) {
+        if folder != parent {
+            if folder == "" || folder.rpartition("/").head != parent { return false }
+            return (name == "run.jet" || name == "module.jet") && folders_spell(folder, segments)
+        }
+    } else if name == "run.jet" && folder != "" && folders_spell(folder, segments) { return true }
     if dotted_file_answers(name, segments) { return true }
     last: segments.len() - 1
-    file_module_name(name) == file_module_name("{segments[last]}.jet") && folders_spell(folder, segments[0..<last])
+    same: if file_key != "" && query_key != "" {
+        file_key == query_key
+    } else { file_module_name(name) == file_module_name("{segments[last]}.jet") }
+    same && module_words(name.removesuffix(".jet")) && folders_spell(folder, segments[0..<last])
+}
+
+// A package root is a narrower query than a local import. The direct
+// file wins over a nested namesake. Only a direct child can supply the
+// directory entry. Equal ranks are ambiguous, regardless of walk order.
+// A dotted package name is found under its dots or as words: `acme.shapes`
+// in `acme.shapes.jet` or `AcmeShapes.jet`, never in `acme.jet`.
+// Loop callers may supply ready keys: `file_key` from `file_module_name(path)`,
+// `name_key` from `file_module_name("{name}.jet")`, and `dot_key` from
+// `module_path_key(name, false) ?? ""`.
+package_root_rank: fn(path: String, name: String, file_key: String{""}, name_key: String{""}, dot_key: String?{None}) -> Int {
+    if !path.ends_with(".jet") { return 0 }
+    if file_key != "" && name_key != "" && file_key != name_key && !path.ends_with("/run.jet") { return 0 }
+    resolved_name: if name_key != "" { name_key.copy() } else { file_module_name("{name}.jet") }
+    if file_key != "" && file_key != resolved_name && !path.ends_with("/run.jet") { return 0 }
+    split: path.rpartition("/")
+    leaf: split.tail
+    folder: split.head
+    stem: leaf.removesuffix(".jet")
+    if {
+        file_key == "" -> {
+            if module_path_key(stem, false) == .Val(key) {
+                want_dot: if dot_key == .Val(ready) { ready.copy() } else { module_path_key(name, false) ?? "" }
+                if key == resolved_name || (want_dot != "" && key == want_dot) {
+                    return if folder == "" { 3 } else { 2 }
+                }
+            }
+        }
+        file_key == resolved_name -> {
+            if {
+                !stem.contains(".") -> {
+                    if module_words(stem) { return if folder == "" { 3 } else { 2 } }
+                }
+                else -> {
+                    want_dot: if dot_key == .Val(ready) { ready.copy() } else { module_path_key(name, false) ?? "" }
+                    if want_dot != "" && module_path_key(stem, false) == .Val(key) && key == want_dot {
+                        return if folder == "" { 3 } else { 2 }
+                    }
+                }
+            }
+        }
+        else -> {}
+    }
+    if leaf == "run.jet" && folder != "" && !folder.contains("/") && module_words(folder) && file_module_name("{folder}.jet") == resolved_name { return 1 }
+    0
 }
 
 // Respell every word of a PascalCase name (`HttpUrlId` -> `HTTPURLID`).
@@ -358,6 +428,10 @@ sema_casing_marker_qualifier: fn(path: String) -> String {
         assert(!file_answers_module("App/Web", name, [String]{"net", "http_client"}), "{name} in Web is another module")
     }
     assert(file_answers_module("", "HTTP_APIClient.jet", [String]{"http_api_client"}))
+    assert(!file_answers_module("", "http client.jet", http))
+    assert(!file_answers_module("[net]", "HTTPClient.jet", [String]{"net", "http_client"}))
+    assert(file_answers_module("App/HTTPClient", "module.jet", http, Val("App")))
+    assert(!file_answers_module("Other/HTTPClient", "module.jet", http, Val("App")))
     assert(file_answers_module("", "UTF8.jet", [String]{"utf8"}))
     assert(file_answers_module("HTTPClient", "run.jet", http), "a folder answers through its entry file")
     assert(file_answers_module("App/Net/HTTPClient", "run.jet", [String]{"net", "http_client"}))
@@ -366,6 +440,81 @@ sema_casing_marker_qualifier: fn(path: String) -> String {
     assert(file_answers_module("", "net.http_client.jet", [String]{"net", "http_client"}), "a dotted file name spells the whole path")
     assert(file_answers_module("Other", "Net.HTTPClient.jet", [String]{"net", "http_client"}))
     assert(!file_answers_module("", "net.http_client.jet", http) && !file_answers_module("", "web.http_client.jet", [String]{"net", "http_client"}))
+}
+
+#Test("a run of separators is one underscore, in any capitalization") {
+    loop name in [String]{"http_client.jet", "http__client.jet", "http--client.jet", "HTTP--Client.jet", "HTTP__Client.jet", "Http-_Client.jet"} {
+        assert_eq(file_module_name(name), "http_client")
+    }
+    loop name in [String]{"_http_client.jet", "__http_client.jet", "_HTTPClient.jet", "-HTTPClient.jet"} {
+        assert_eq(file_module_name(name), "_http_client")
+    }
+    loop name in [String]{"http_client_.jet", "http_client__.jet", "HTTPClient_.jet", "HTTPClient-.jet"} {
+        assert_eq(file_module_name(name), "http_client_")
+    }
+    assert_eq(file_module_name("_.jet"), "_")
+    assert_eq(file_module_name("2d.jet"), "_2d")
+}
+
+#Test("a dotted package name finds its root by the whole name") {
+    loop name in [String]{"acme.shapes.jet", "Acme.Shapes.jet", "acme_shapes.jet", "AcmeShapes.jet"} {
+        assert_eq(package_root_rank(name, "acme.shapes"), 3)
+        assert_eq(package_root_rank("Lib/{name}", "acme.shapes"), 2)
+    }
+    assert_eq(package_root_rank("AcmeShapes/run.jet", "acme.shapes"), 1)
+    loop name in [String]{"Acme.jet", "acme.jet", "shapes.jet", "run.jet", "acme.circles.jet", "Acme/run.jet"} {
+        assert_eq(package_root_rank(name, "acme.shapes"), 0)
+    }
+    assert_eq(package_root_rank("HTTPClient.jet", "http-client"), 3)
+    assert_eq(package_root_rank("http.client.jet", "http-client"), 0)
+}
+
+#Test("ready keys give the same package root rank as unkeyed lookup") {
+    check: fn(path: String, name: String, want: Int) {
+        name_key: file_module_name("{name}.jet")
+        dot_key: String?{Val(if name.contains(".") { module_path_key(name, false) ?? "" } else { "" })}
+        assert_eq(package_root_rank(path, name), want)
+        assert_eq(package_root_rank(path, name, file_module_name(path), name_key, dot_key), want)
+        assert_eq(package_root_rank(path, name, "", name_key, dot_key), want)
+    }
+    check("acme.shapes.jet", "acme.shapes", 3)
+    check("Lib/Acme.Shapes.jet", "acme.shapes", 2)
+    check("AcmeShapes.jet", "acme.shapes", 3)
+    check("Lib/acme_shapes.jet", "acme.shapes", 2)
+    check("acme.shapes.jet", "acme_shapes", 0)
+    check("acme.2d.jet", "acme.2d", 3)
+    check("acme._2d.jet", "acme.2d", 3)
+    check("acme..shapes.jet", "acme.shapes", 0)
+    check("http-client.jet", "http-client", 3)
+    check("src/http_client.jet", "http-client", 2)
+    check("http--client.jet", "http_client", 3)
+    check("_http_client.jet", "-http-client", 3)
+    check("http_client_.jet", "http-client-", 3)
+    check("http_client_.jet", "http-client", 0)
+    check("HTTPClient.jet", "http-client", 3)
+    check("Lib/HTTP_APIClient.jet", "http_api_client", 2)
+    check("UTF8Parser.jet", "utf8-parser", 3)
+    check("a/b/XMLHttpRequest.jet", "xml_http_request", 2)
+    check("run.jet", "acme", 0)
+    check("run.jet", "run", 3)
+    check("Acme/run.jet", "acme", 1)
+    check("HTTPClient/run.jet", "http-client", 1)
+    check("AcmeShapes/run.jet", "acme.shapes", 1)
+    check("acme.shapes/run.jet", "acme.shapes", 0)
+    check("Lib/Acme/run.jet", "acme", 0)
+    check("Run/run.jet", "run", 2)
+    check("module.jet", "acme", 0)
+    check("Acme/module.jet", "acme", 0)
+    check("module.jet", "module", 3)
+    check("Lib/module.jet", "module", 2)
+    check("http client.jet", "http-client", 0)
+    check("foo+bar.jet", "foo_bar", 0)
+    check("foo_bar.jet", "foo+bar", 3)
+    check("_.jet", "_", 0)
+    check(".jet", "module", 0)
+    check("acme.+shapes.jet", "acme.shapes", 0)
+    check("acme.txt", "acme", 0)
+    check("foo+bar/run.jet", "foo_bar", 0)
 }
 
 common: module {}

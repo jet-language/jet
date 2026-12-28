@@ -23,7 +23,7 @@ package: {
 use {
     crypto: core.crypto
     files: core.files
-    jet_perf_kit.[MeasureError, completed_from, is_text, js_string, js_trim, json_quote, json_stringify, measure_error, number_from_text, read_failure, read_trace, safe_integer, safe_number, same, text_of, truthy]
+    jet_perf_kit.[SamplingError, completed_from, is_text, js_string, js_trim, quote_string, stringify, sampling_error, parse_number, read_failure, read_trace, safe_integer, safe_number, same, text_of, truthy]
     json: core.encoding.json
     process: core.process
     stats: core.math.stats
@@ -75,42 +75,42 @@ crash: fn(message: String) -[Exec, IO]> Never {
     process.exit(1)
 }
 
-read_text: fn(file: String) -[FS]> String MeasureError! {
+read_text: fn(file: String) -[FS]> String SamplingError! {
     Ok(files.read(file) !! return Err(read_failure(file, err)))
 }
 
-read_json: fn(file: String) -[FS]> Dyn MeasureError! {
+read_json: fn(file: String) -[FS]> Dyn SamplingError! {
     text: read_text(file)!
-    Ok(json.parse(text) !! return Err(MeasureError{message: "{err:Debug}", syntax: true}))
+    Ok(json.parse(text) !! return Err(SamplingError{message: "{err:Debug}", syntax: true}))
 }
 
 // fs.realpathSync: a missing path is node's lstat ENOENT.
-real_path: fn(path: String) -[Env, FS]> String MeasureError! {
+real_path: fn(path: String) -[Env, FS]> String SamplingError! {
     resolved: files.canonicalize(path) !! {
         if err == .NotFound(_) {
-            return Err(measure_error("ENOENT: no such file or directory, lstat '{files.collapse(files.absolute(path) !! path)}'"))
+            return Err(sampling_error("ENOENT: no such file or directory, lstat '{files.collapse(files.absolute(path) !! path)}'"))
         }
-        return Err(measure_error("{err:Debug}"))
+        return Err(sampling_error("{err:Debug}"))
     }
     Ok(resolved)
 }
 
 // startupReceipt: one key=value per non-empty line, the last of a key kept.
-startup_receipt: fn(text: String) -> Receipt MeasureError! {
+startup_receipt: fn(text: String) -> Receipt SamplingError! {
     ^fields: [String:String]{}
     loop line in text.split("\n") {
         if line == "" { skip }
         parts: line.partition("=")
         if parts.sep == "" || parts.head == "" {
-            return Err(measure_error("invalid canonical startup receipt"))
+            return Err(sampling_error("invalid canonical startup receipt"))
         }
         fields[parts.head.copy()] = parts.tail.copy()
     }
     Ok(
         Receipt{
             complete: fields.get("complete") == Val("true"),
-            report_count: if fields.get("report_count") == .Val(count) { safe_number(number_from_text(count)) } else { None },
-            source_bytes: if fields.get("source_bytes") == .Val(bytes) { safe_number(number_from_text(bytes)) } else { None },
+            report_count: if fields.get("report_count") == .Val(count) { safe_number(parse_number(count)) } else { None },
+            source_bytes: if fields.get("source_bytes") == .Val(bytes) { safe_number(parse_number(bytes)) } else { None },
             selected_factory_tier: fields.get("selected_factory_tier"),
             actual_factory_tier: fields.get("actual_factory_tier"),
             compiler_identity: fields.get("compiler_identity"),
@@ -119,32 +119,32 @@ startup_receipt: fn(text: String) -> Receipt MeasureError! {
 }
 
 // startupInputHash's walk: [name, sha256] of every regular file in name order.
-walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> MeasureError! {
-    listed: files.list_dir(files.join(root, relative)) !! return Err(measure_error("{err:Debug}"))
+walk_inputs: fn(root: String, relative: String, out: ^[String]) -[FS]> SamplingError! {
+    listed: files.list_dir(files.join(root, relative)) !! return Err(sampling_error("{err:Debug}"))
     ^names: [String]{}
     loop entry in listed { names.push(entry.name.copy()) }
     names.sort()
     loop name in names {
         child: if relative == "" { name.copy() } else { "{relative}/{name}" }
         path: files.join(root, child)
-        info: files.stat(path) !! return Err(measure_error("{err:Debug}"))
+        info: files.stat(path) !! return Err(sampling_error("{err:Debug}"))
         if info.is_dir {
             walk_inputs(root, child, ^out)!
             skip
         }
         if !info.is_file {
-            return Err(measure_error("startup inputs must be an immutable regular-file snapshot"))
+            return Err(sampling_error("startup inputs must be an immutable regular-file snapshot"))
         }
-        bytes: files.read_bytes(path) !! return Err(measure_error("{err:Debug}"))
-        out.push("[{json_quote(child)},{json_quote(crypto.sha256(bytes).hex())}]")
+        bytes: files.read_bytes(path) !! return Err(sampling_error("{err:Debug}"))
+        out.push("[{quote_string(child)},{quote_string(crypto.sha256(bytes).hex())}]")
     }
     Ok()
 }
 
-startup_input_hash: fn(root: String) -[FS]> String MeasureError! {
+startup_input_hash: fn(root: String) -[FS]> String SamplingError! {
     ^entries: [String]{}
     walk_inputs(root, "", ^entries)!
-    if entries.len() == 0 { return Err(measure_error("startup input snapshot is empty")) }
+    if entries.len() == 0 { return Err(sampling_error("startup input snapshot is empty")) }
     Ok(crypto.sha256("[{entries.join(",")}]").hex())
 }
 
@@ -155,22 +155,22 @@ boundaries: fn(events: [Dyn], cat: String, name: String, ph: String) -> [Dyn] {
 // startupTiming: the one compile span and the pinned entry's parse span of
 // one thread, and the process wall time, `wall_ms` (the launcher's recorded
 // process window).
-startup_timing: fn(events: [Dyn], wall_ms: Int, entry: String) -> Timing MeasureError! {
+startup_timing: fn(events: [Dyn], wall_ms: Int, entry: String) -> Timing SamplingError! {
     begins: boundaries(events, "compile", "compile", "B")
     ends: boundaries(events, "compile", "compile", "E")
     parse_begins: boundaries(events, "parse", entry, "B")
     parse_ends: boundaries(events, "parse", entry, "E")
     if ([[Dyn]]{begins.copy(), ends.copy(), parse_begins.copy(), parse_ends.copy()}).any(fn(rows) { rows.len() != 1 }) {
-        return Err(measure_error("missing or ambiguous compile/selected-entry parse boundaries"))
+        return Err(sampling_error("missing or ambiguous compile/selected-entry parse boundaries"))
     }
     begin: begins[0]
     // begin, end, parse and parse_end, as safe integers.
     ts: ([Dyn]{begin.copy(), ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).filter_map(fn(event) { safe_integer(event.get("ts")) }).to_list()
     if ([Dyn]{ends[0].copy(), parse_begins[0].copy(), parse_ends[0].copy()}).any(fn(event) { !same(event.get("pid"), begin.get("pid")) || !same(event.get("tid"), begin.get("tid")) }) || ts.len() != 4 || !(ts[0] < ts[2] && ts[2] <= ts[3] && ts[3] <= ts[1]) {
-        return Err(measure_error("invalid compile/selected-entry parse boundaries"))
+        return Err(sampling_error("invalid compile/selected-entry parse boundaries"))
     }
     if wall_ms <= 0 {
-        return Err(measure_error("invalid process wall time"))
+        return Err(sampling_error("invalid process wall time"))
     }
     Ok(
         Timing{
@@ -195,21 +195,21 @@ median_timing: fn(trials: [Trial], name: String) -> Int? {
     stats.median_high_int(trials.map(fn(row) { timing_of(row.timing, name) }))
 }
 
-check_identity: fn(rows: [Trial]) MeasureError! {
+check_identity: fn(rows: [Trial]) SamplingError! {
     first: rows[0].receipt.compiler_identity
     if ([String]{"", "unavailable"}).contains(first ?? "") {
-        return Err(measure_error("compiler identity unavailable"))
+        return Err(sampling_error("compiler identity unavailable"))
     }
     if rows.any(fn(row) { row.receipt.compiler_identity != first }) {
-        return Err(measure_error("compiler identity changed within an arm"))
+        return Err(sampling_error("compiler identity changed within an arm"))
     }
     Ok()
 }
 
 // compareStartup: the receipt's leading fields and whether every median wins.
-compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value: Dyn}] MeasureError! {
+compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value: Dyn}] SamplingError! {
     if plain.len() < 3 || plain.len() != optimized.len() {
-        return Err(measure_error("require at least three matched startup trials"))
+        return Err(sampling_error("require at least three matched startup trials"))
     }
     oracle: plain[0]
     ^rows: plain.copy()  // copy: plain is read again below
@@ -217,16 +217,16 @@ compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value:
     loop row in rows {
         receipt: row.receipt
         if !receipt.complete || receipt.report_count != Val(0) || (receipt.source_bytes ?? 0) <= 0 || receipt.selected_factory_tier != Val("Aot") || receipt.actual_factory_tier != Val("Aot") {
-            return Err(measure_error("startup compile did not complete through the canonical AOT factory"))
+            return Err(sampling_error("startup compile did not complete through the canonical AOT factory"))
         }
         if !HEX64.full_match(row.artifact_sha256) || row.artifact_sha256 != oracle.artifact_sha256 || receipt.source_bytes != oracle.receipt.source_bytes {
-            return Err(measure_error("paired emitted artifact differs"))
+            return Err(sampling_error("paired emitted artifact differs"))
         }
         if !HEX64.full_match(row.source_sha256) || row.source_sha256 != oracle.source_sha256 {
-            return Err(measure_error("paired actual project inputs differ"))
+            return Err(sampling_error("paired actual project inputs differ"))
         }
         if METRICS.any(fn(name) { timing_of(row.timing, name) <= 0 }) {
-            return Err(measure_error("missing or invalid startup timing"))
+            return Err(sampling_error("missing or invalid startup timing"))
         }
     }
     check_identity(plain)!
@@ -234,8 +234,8 @@ compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value:
     ^metrics: [{key: String, value: Dyn}]{}
     ^wins: true
     loop name in METRICS {
-        base: median_timing(plain, name) ?? return Err(measure_error("no startup trials"))
-        candidate: median_timing(optimized, name) ?? return Err(measure_error("no startup trials"))
+        base: median_timing(plain, name) ?? return Err(sampling_error("no startup trials"))
+        candidate: median_timing(optimized, name) ?? return Err(sampling_error("no startup trials"))
         verdict: if candidate < base { "win" } else { "loss" }
         if candidate >= base { wins = false }
         ^row: [{key: String, value: Dyn}]{}
@@ -254,31 +254,31 @@ compare_startup: fn(plain: [Trial], optimized: [Trial]) -> [{key: String, value:
 }
 
 // The arm's trial-N directories in name order.
-trial_names: fn(root: String, arm: String) -[FS]> [String] MeasureError! {
-    listed: files.list_dir(files.join(root, arm)) !! return Err(measure_error("{err:Debug}"))
+trial_names: fn(root: String, arm: String) -[FS]> [String] SamplingError! {
+    listed: files.list_dir(files.join(root, arm)) !! return Err(sampling_error("{err:Debug}"))
     ^names: listed.map(fn(entry) { entry.name.copy() }).filter(fn(name) { TRIAL.full_match(name) })
     names.sort()
     Ok(names)
 }
 
-read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env, FS]> Trial MeasureError! {
+read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env, FS]> Trial SamplingError! {
     exit_code: js_trim(read_text(files.join(dir, "rc"))!)
-    if exit_code != "0" { return Err(measure_error("startup process failed")) }
+    if exit_code != "0" { return Err(sampling_error("startup process failed")) }
     invocation: read_json(files.join(dir, "invocation.json"))!
     // realpathSync(undefined) resolves the path "undefined".
-    root_text: if invocation.get("source_root") == None { "undefined" } else { text_of(invocation.get("source_root")) ?? return Err(measure_error("The \"path\" argument must be of type string")) }
+    root_text: if invocation.get("source_root") == None { "undefined" } else { text_of(invocation.get("source_root")) ?? return Err(sampling_error("The \"path\" argument must be of type string")) }
     source_root: real_path(root_text)!
     if source_root != input_root || !same(invocation.get("source_sha256"), pair.get("source_sha256")) || !same(invocation.get("entry"), pair.get("entry")) {
-        return Err(measure_error("startup trial did not use the actual matched input snapshot and entry"))
+        return Err(sampling_error("startup trial did not use the actual matched input snapshot and entry"))
     }
     receipt: startup_receipt(read_text(files.join(dir, "receipt"))!)!
     if !receipt.complete || receipt.report_count != Val(0) {
-        return Err(measure_error("startup compile did not complete"))
+        return Err(sampling_error("startup compile did not complete"))
     }
     trace_file: files.join(dir, "trace.json")
     trace_bytes: files.read_bytes(trace_file) !! return Err(read_failure(trace_file, err))
     if !is_text(invocation.get("trace_sha256"), crypto.sha256(trace_bytes).hex()) {
-        return Err(measure_error("startup trace differs from the recorded completed process"))
+        return Err(sampling_error("startup trace differs from the recorded completed process"))
     }
     completed: completed_from(Val(0), invocation.get("process_pid"), invocation.get("process_started_unix_ms"), invocation.get("process_finished_unix_ms"))
     wall_ms: completed.finished_unix_ms - completed.started_unix_ms
@@ -295,7 +295,7 @@ read_trial: fn(dir: String, pair: Dyn, input_root: String, entry: String) -[Env,
     )
 }
 
-read_arm: fn(root: String, arm: String, trials: [String], pair: Dyn, input_root: String, entry: String) -[Env, FS]> [Trial] MeasureError! {
+read_arm: fn(root: String, arm: String, trials: [String], pair: Dyn, input_root: String, entry: String) -[Env, FS]> [Trial] SamplingError! {
     ^out: [Trial]{}
     loop name in trials {
         out.push(read_trial(files.join(files.join(root, arm), name), pair, input_root, entry)!)
@@ -304,23 +304,23 @@ read_arm: fn(root: String, arm: String, trials: [String], pair: Dyn, input_root:
 }
 
 // compareStartupDirectory.
-compare_directory: fn(root: String) -[Env, FS]> Compared MeasureError! {
+compare_directory: fn(root: String) -[Env, FS]> Compared SamplingError! {
     pair: read_json(files.join(root, "pair.json"))!
     if !is_text(pair.get("schema"), SCHEMA) || !HEX64.full_match(js_string(pair.get("source_sha256"))) || !truthy(pair.get("machine")) || !truthy(pair.get("build_profile")) {
-        return Err(measure_error("startup pair must record shared source hash, machine, and build profile"))
+        return Err(sampling_error("startup pair must record shared source hash, machine, and build profile"))
     }
     input_root: real_path(files.join(root, "inputs"))!
     if !is_text(pair.get("source_sha256"), startup_input_hash(input_root)!) {
-        return Err(measure_error("startup input snapshot differs from the paired source hash"))
+        return Err(sampling_error("startup input snapshot differs from the paired source hash"))
     }
-    pinned: measure_error("startup pair must pin its relative source entry")
+    pinned: sampling_error("startup pair must pin its relative source entry")
     entry: text_of(pair.get("entry")) ?? return Err(pinned)
     if files.is_absolute(entry) || files.relative(real_path(files.join(input_root, entry))!, input_root) != entry || !files.is_file(files.join(input_root, entry)) {
         return Err(pinned)
     }
     trials: trial_names(root, "plain")!
     if trials.join("\n") != trial_names(root, "optimized")!.join("\n") {
-        return Err(measure_error("unmatched startup trial directories"))
+        return Err(sampling_error("unmatched startup trial directories"))
     }
     plain: read_arm(root, "plain", trials, pair, input_root, entry)!
     optimized: read_arm(root, "optimized", trials, pair, input_root, entry)!
@@ -336,7 +336,7 @@ run: fn() {
     if argv.len() < 2 || argv[0] == "" || argv[1] == "" { crash(USAGE) }
     root: files.collapse(files.absolute(argv[0]) !! crash("{err:Debug}"))
     compared: compare_directory(root) !! crash(err.message)
-    text: json_stringify(compared.receipt, 2)
+    text: stringify(compared.receipt, 2)
     if files.lexists(argv[1]) { crash("EEXIST: file already exists, open '{argv[1]}'") }
     files.write(argv[1], "{text}\n") !! crash(read_failure(argv[1], err).message)
     print(text)

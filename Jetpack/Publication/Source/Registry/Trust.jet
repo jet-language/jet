@@ -9,10 +9,13 @@ use {
     files: core.files
     sys: core.sys
 }
-use hangar_root: jetpack_foundation.hangar_root
+use {
+    hangar_root: jetpack_foundation.hangar_root
+    state_home: jet_foundation.state_root
+}
 
-publication_registry_root_key_path: fn(registry_name: String) -[Env]> String {
-    publication_registry_trust_path(hangar_root.foundation_user_keys_dir(), registry_name, "registry-roots", "pub")
+publication_registry_root_key_path: fn(registry_name: String) -[FS, Env]> String state_home.UserFolderError! {
+    Ok(publication_registry_trust_path(hangar_root.foundation_user_keys_dir()!, registry_name, "registry-roots", "pub"))
 }
 
 // The parent of a root has no value; a single relative component has the
@@ -22,9 +25,9 @@ publication_registry_trust_path: fn(keys_dir: String, registry_name: String, dir
     files.join(files.join(base, directory), "{digest.pkg_sha256_hex(registry_name.bytes())}.{extension}")
 }
 
-publication_configured_registry_root_key_path: fn(registry_name: String) -[Env]> String {
+publication_configured_registry_root_key_path: fn(registry_name: String) -[FS, Env]> String state_home.UserFolderError! {
     configured: sys.get(ENV_JET_REGISTRY_ROOT_KEY) ?? ""
-    if configured != "" { configured } else { publication_registry_root_key_path(registry_name) }
+    if configured != "" { Ok(configured) } else { publication_registry_root_key_path(registry_name)! }
 }
 
 publication_registry_root_key_is_hex: fn(public_key: String) -> Bool {
@@ -70,7 +73,7 @@ publication_ensure_registry_root_key: fn(registry_name: String, public_key: Stri
     if !publication_registry_root_key_is_hex(public_key) {
         return Err(shared.publication_read_error(.InvalidInput, registry_name, "registry root key is not a 32-byte hexadecimal public key"))
     }
-    path: publication_configured_registry_root_key_path(registry_name)
+    path: publication_configured_registry_root_key_path(registry_name) !! return Err(shared.publication_read_error(.InvalidInput, registry_name, "{err.what}: {err.fix}"))
     if publication_check_registry_root_pin(path, public_key)! { return Ok(path) }
     if (sys.get(ENV_JET_REGISTRY_ROOT_KEY) ?? "") != "" {
         return Err(shared.publication_read_error(.NotFound, path, "configured registry root key is unavailable at {path}"))
@@ -123,12 +126,12 @@ publication_registry_root_key_read_error: fn(path: String, error: IOError) -> IO
 }
 
 shared: module {
-publication_registry_checkpoint_path: fn(registry_name: String) -[Env]> String {
-    publication_registry_trust_path(hangar_root.foundation_user_keys_dir(), registry_name, "registry-checkpoints", "state")
+publication_registry_checkpoint_path: fn(registry_name: String) -[FS, Env]> String state_home.UserFolderError! {
+    Ok(publication_registry_trust_path(hangar_root.foundation_user_keys_dir()!, registry_name, "registry-checkpoints", "state"))
 }
 
 publication_read_registry_root_key: fn(registry_name: String) -[FS, Env]> String IOError! {
-    path: publication_configured_registry_root_key_path(registry_name)
+    path: publication_configured_registry_root_key_path(registry_name) !! return Err(publication_read_error(.InvalidInput, registry_name, "{err.what}: {err.fix}"))
     info: files.stat(path) !! return Err(publication_registry_root_key_read_error(path, err))
     if info.is_symlink || !info.is_file {
         return Err(publication_read_error(.InvalidInput, path, "registry root key is not a regular file"))

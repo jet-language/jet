@@ -18,6 +18,7 @@ use {
     diagnostics: jet_foundation.diagnostics
     hangar_root: jetpack_foundation.hangar_root
     resolve
+    state_home: jet_foundation.state_root
     syntax: jetpack_foundation.syntax
 }
 
@@ -34,18 +35,19 @@ PublicationGeneratedKey: struct {
     public_key_hex: String,
 }
 
-publication_key_paths: fn(registry: String) -[Env]> PublicationKeyPaths {
-    root: hangar_root.foundation_user_keys_dir()
-    PublicationKeyPaths{seed_path: files.join(root, "{registry}.ed25519"), public_key_path: files.join(root, "{registry}.ed25519.pub")}
+publication_key_paths: fn(registry: String) -[FS, Env]> PublicationKeyPaths state_home.UserFolderError! {
+    root: hangar_root.foundation_user_keys_dir()!
+    Ok(PublicationKeyPaths{seed_path: files.join(root, "{registry}.ed25519"), public_key_path: files.join(root, "{registry}.ed25519.pub")})
 }
 
 publication_key_exists: fn(registry: String) -[FS, Env]> Bool {
-    paths: publication_key_paths(registry)
+    paths: publication_key_paths(registry) !! return false
     files.is_file(paths.seed_path)
 }
 
 publication_read_public_key: fn(registry: String) -[FS, Env]> String? {
-    bytes: tree_hash.foundation_read_file_nofollow_at_root(hangar_root.foundation_user_keys_dir(), "{registry}.ed25519.pub", syntax.MAX_TREE_FILE_BYTES) !! return None
+    keys_dir: hangar_root.foundation_user_keys_dir() !! return None
+    bytes: tree_hash.foundation_read_file_nofollow_at_root(keys_dir, "{registry}.ed25519.pub", syntax.MAX_TREE_FILE_BYTES) !! return None
     text: String.from_bytes(bytes) !! return None
     key: text.trim()
     if key.copy() == "" { return None }
@@ -56,7 +58,7 @@ publication_read_public_key: fn(registry: String) -[FS, Env]> String? {
 // owns root creation, exclusive reservation, descriptor permissions, fsync,
 // binding checks, atomic create-new/replace and cleanup (#3593).
 publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand, Secret.Expert]> PublicationGeneratedKey resolve.PublicationDiagnosticError! {
-    paths: publication_key_paths(registry)
+    paths: publication_key_paths(registry) !! return Err(resolve.PublicationDiagnosticError{diagnostic: diagnostics.diagnostic_from_registry("E2105", None, err.what, err.why, err.fix)})
     if files.is_file(paths.seed_path) && !force {
         return Err(resolve.PublicationDiagnosticError{diagnostic: publication_e1248(paths.seed_path)})
     }

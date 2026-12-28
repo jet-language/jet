@@ -3,6 +3,7 @@ use {
     casing: jet_foundation.casing
     foundation: jet_foundation.common
     key_rows
+    registration_items: items
     names_mod: jet_foundation.names
     nodes_mod: jet_foundation.nodes
     types_mod: jet_foundation.types
@@ -929,55 +930,6 @@ genmod_definition_items: fn(src: foundation.ASTTables, items: [foundation.Item],
     kept
 }
 
-// A test named by an expression (`#Test(NAME)`, `#Test(label)` in a generic
-// module) is named by the string that expression folds to at compile time,
-// behind its instance's prefix. Every later pass reads the resolved `name`:
-// the duplicate-name check, the test plan and the test report.
-priv genmod_resolve_test_name_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, item: ^foundation.Item, values: shared3.InlineValues, enums: shared3.GenericModuleEnums) {
-    if item.in_place() == {
-        .Test(definition) -> {
-            if definition.name != names_mod.name_empty() { return }
-            expression: definition.name_expr ?? return
-            folded: genmod_fold(^ast_names, ^tables, expression, values, enums) ?? return
-            text: genmod_text(ast_names, tables, folded) ?? return
-            resolved_name: if definition.name_prefix != names_mod.name_empty() { shared3.genmod_value_name(names_mod.ast_name_text(ast_names, definition.name_prefix), text) } else { text }
-            definition.name = names_mod.name_intern(^ast_names, resolved_name)
-        }
-        .Module(definition) -> {
-            if items_mod.ast_module_is_code(definition) && definition.body.in_place() == .Val(body) {
-                if genmod_has_expression_tests(body) {
-                    genmod_resolve_test_names(^ast_names, ^tables, ^body, values, enums)
-                }
-            }
-        }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
-    }
-}
-
-genmod_resolve_test_names: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], inherited: shared3.InlineValues, enums: shared3.GenericModuleEnums) {
-    values: genmod_folded_consts(^ast_names, ^tables, items, inherited, enums)
-    loop index in 0..<items.len() {
-        genmod_resolve_test_name_item(^ast_names, ^tables, ^items[index], values, enums)
-    }
-}
-
-genmod_has_expression_tests: fn(items: [foundation.Item]) -> Bool {
-    loop item in items {
-        if item == {
-            .Test(definition) -> {
-                if definition.name == names_mod.name_empty() && definition.name_expr != None { return true }
-            }
-            .Module(definition) -> {
-                if items_mod.ast_module_is_code(definition) && definition.body == .Val(body) {
-                    if genmod_has_expression_tests(body) { return true }
-                }
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
-        }
-    }
-    false
-}
-
 genmod_has_aliases: fn(items: [foundation.Item]) -> Bool {
     loop item in items {
         if item == .Module(declared) && items_mod.ast_module_is_instance(declared) { return true }
@@ -1688,24 +1640,15 @@ genmod_specialize_nested: fn(ast_names: ^names_mod.NameTable, tables: ^foundatio
 }
 
 genmod_specialize_test: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, definition: foundation.TestDef, alias: String) -> foundation.TestDef {
-    ^updated: definition
-    if definition.name_expr == .Val(expression) {
-        updated.name_expr = Val(shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, expression))
+    ^updated: shared3.inline_rewrite_test(^ast_names, ^tables, ^rewrite, definition)
+    if definition.name_expr != None {
         updated.name = names_mod.name_empty()
         updated.name_prefix = names_mod.name_intern(^ast_names, alias)
     } else if definition.name != names_mod.name_empty() {
         updated.name = names_mod.name_intern(^ast_names, shared3.genmod_value_name(alias, names_mod.ast_name_text(ast_names, definition.name)))
     }
-    updated.faults_expr = shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.faults_expr)
-    updated.expected_fail_expr = shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.expected_fail_expr)
-    updated.reruns_expr = shared3.inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.reruns_expr)
     updated.expected_fail = false
     updated.faults = [String]{}
-    saved: rewrite.locals.len()
-    shared3.inline_rewrite_params(^ast_names, ^tables, ^rewrite, ^updated.params)
-    shared3.inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^updated.pre)
-    updated.body = shared3.inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.body)
-    shared3.inline_restore_locals(^rewrite, saved)
     updated
 }
 
@@ -2097,7 +2040,61 @@ priv genmod_literal_text_ro: fn(shared: foundation.Interner, delta: foundation.I
     }
 }
 
+priv settle_module_test_labels: fn(ast_names: ^names_mod.NameTable, items: ^[foundation.Item], identity: names_mod.ModuleID, keys: names_mod.NameTable, rows: [Int], labels: [String]) -> Bool {
+    ^changed: false
+    loop index in 0..<items.len() {
+        if items[index].in_place() == .Test(definition) {
+            if definition.name != names_mod.name_empty() { skip }
+            key: "{identity.id}:{shared3.test_name_destination_key(index, definition.span)}"
+            row: names_mod.name_column_get(keys, rows, key) ?? skip
+            prefix: if definition.name_prefix != names_mod.name_empty() { names_mod.ast_name_text(ast_names, definition.name_prefix) } else { "" }
+            resolved: shared3.qualify_test_label(prefix, labels[row])
+            definition.name = names_mod.name_intern(^ast_names, resolved)
+            changed = true
+        }
+    }
+    changed
+}
+
 shared3: module {
+// Staged destination key for one test item's label expression: the item index
+// keeps loop-expanded and generic-instantiated tests distinct even when they
+// share a source span.
+test_name_destination_key: fn(item_index: Int, span: foundation.Span) -> String {
+    "test.name.{item_index}.{span.start}..{span.end}"
+}
+
+// Combine a settled label with its saved generic-module or inline-module
+// prefix: inline prefixes end with `.` (`sub.shared`), generic aliases join
+// with `_` (`first_case`).
+qualify_test_label: fn(prefix: String, text: String) -> String {
+    if prefix == "" { return text.copy() }
+    if prefix.ends_with(".") { return "{prefix}{text}" }
+    genmod_value_name(prefix, text)
+}
+
+// Apply test labels evaluated by the compiler's own compile-time evaluator
+// before duplicate checking, body checking, and test selection.
+settle_test_labels: fn(graph: ^RegistrationGraph, values: [ComptimeItemValue]) {
+    ^keys: names_mod.name_column_table()
+    ^rows: names_mod.name_column()
+    ^labels: [String]{}
+    loop value in values {
+        if value.kind != ComptimeItemKind.MarkerArgument || !value.destination_key.starts_with("test.name.") { skip }
+        if value.value == .String(text) && text != "" {
+            names_mod.name_column_set(^keys, ^rows, "{value.module_identity.id}:{value.destination_key}", labels.len())
+            labels.push(text.copy())
+        }
+    }
+    if labels.len() == 0 { return }
+    loop m in 0..<graph.modules.len() {
+        identity: graph.modules[m].module_identity
+        if settle_module_test_labels(^graph.interner.names, ^graph.modules[m].program.items, identity, keys, rows, labels) {
+            registration_items.registration_mint_tests(^graph, m)
+        }
+    }
+}
+
 check7: fn(graph: ^RegistrationGraph, inputs: [RegistrationModuleInput]) {
     per_module: collect3(graph, inputs)
     ^module_index: 0
@@ -2337,12 +2334,33 @@ expand3: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, modul
         nesting: GenericModuleNesting{module_identity: module_identity, module_text: module_text_value.copy(), key_prefix: "{module_text_value}:", path: ""}
         ^_: genmod_expand_items(^ast_names, ^program.tables, ^program.items, nesting, imported, values, enums)
     }
-    if !genmod_has_expression_tests(program.items) {
-        return
+}
+
+TestLabels: struct {
+    collect: Bool{false},
+    tests: [foundation.TestDef]{[foundation.TestDef]{}},
+}
+
+label_test: fn(labels: ^TestLabels, ast_names: ^names_mod.NameTable, test: ^foundation.TestDef, path: String) {
+    if test.name != names_mod.name_empty() {
+        full: items_mod.ast_test_path(ast_names, path, test.name)
+        test.name = names_mod.name_intern(^ast_names, full)
+    } else if path != "" {
+        prefix: if test.name_prefix != names_mod.name_empty() {
+            "{path}.{names_mod.ast_name_text(ast_names, test.name_prefix)}"
+        } else {
+            "{path}."
+        }
+        test.name_prefix = names_mod.name_intern(^ast_names, prefix)
     }
-    enums: genmod_enums(ast_names, program.items, [foundation.ModuleDef]{})
-    literals: genmod_setting_literals(^ast_names, ^program.tables, settings, enums)
-    genmod_resolve_test_names(^ast_names, ^program.tables, ^program.items, literals, enums)
+    if labels.collect { labels.tests.push(test.copy()) }
+}
+
+// Source-only consumers run on their own parse and qualify literal test labels.
+source_tests: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program) -> [foundation.TestDef] {
+    ^labels: TestLabels{collect: true}
+    items_mod.ast_visit_tests(^ast_names, ^program.items, "", ^labels, label_test)
+    labels.tests.move()
 }
 
 genmod_value_name: fn(alias: String, name: String) -> String {

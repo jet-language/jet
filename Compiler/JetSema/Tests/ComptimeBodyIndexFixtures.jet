@@ -10,10 +10,12 @@ use {
     body_requests: jet_sema.body_requests
     comptime_items: jet_sema.comptime_items
     comptime_precheck: jet_sema.comptime_precheck
+    contracts_mod: jet_sema.contracts
     effect_vocabulary: jet_foundation.effect_vocabulary
     finalize: jet_sema.finalize
     items_mod: jet_sema.items
     lambdas: jet_sema.lambdas
+    local_splice: jet_sema.local_splice
     local_values: jet_sema.local_values
     names_mod: jet_foundation.names
     nodes: jet_foundation.nodes
@@ -133,10 +135,24 @@ body_index_source_identity: fn() {
     ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site start", expression, foundation.TYPE_ID_INT, source, foundation.Span{start: 4, end: 7})
     ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "site end", expression, foundation.TYPE_ID_INT, source, foundation.Span{start: 3, end: 8})
     body_index_require(context.comptime_body_sources.len() == 7, "source dedup preserves module/function and all source/site span endpoints")
+    // Put a different module and a different owner first. Both local ids
+    // change, but the original source must still answer to its own name.
+    ^rebound: shared3.check_context_init()
+    loop index in ([Int]{1, 2, 0}) {
+        shared3.comptime_body_source_merge(^rebound, context.comptime_body_sources[index])
+    }
+    base: body_index_read_source(context.comptime_body_sources[0])
+    body_index_require(rebound.comptime_body_sources[2].slot != context.comptime_body_sources[0].slot && rebound.comptime_body_sources[2].key.owner != context.comptime_body_sources[0].key.owner, "the receiving index has different local ids")
+    body_index_require(shared3.comptime_body_source_row(rebound, base.module_identity, base.function_key, source, site) == Val(2), "the symbolic owner survives unrelated insertions")
+    body_index_require(body_index_same_source(body_index_read_source(rebound.comptime_body_sources[2]), base), "rebinding keeps the full payload")
     expected_names: [String]{"base", "module", "function", "source start", "source end", "site start", "site end"}
     loop index in 0..<expected_names.len() {
-        body_index_require(context.comptime_body_sources[index].name == expected_names[index], "distinct source rows retain exact producer order")
+        body_index_require(body_index_read_source(context.comptime_body_sources[index]).name == expected_names[index], "distinct source rows retain exact producer order")
     }
+}
+
+body_index_read_source: fn(row: shared3.StagedBodyRow) -> shared3.ComptimeBodySource {
+    shared3.comptime_body_source_read(row) ?? panic("ComptimeBodyIndexFixtures: missing staged source")
 }
 
 // The whole row, every field (its AST tables and prepared locals too):
@@ -225,6 +241,13 @@ body_index_identity_and_lifecycle: fn() {
     after_rollback: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
     retained: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "after rollback", after_rollback, foundation.TYPE_ID_BOOL, source, site)
     body_index_require(body_index_same_source(retained, first) && context.comptime_body_sources.len() == 1, "duplicate pop retains the first source index")
+    ^publication: shared3.check_context_snapshot(context)
+    body_index_require(context.comptime_body_sources[0].payload.strong_count() == 2, "a snapshot shares the first staged payload")
+    publication.comptime_body_sources[0].held = true
+    ^finish_fault: String?{None}
+    child_rows: shared3.comptime_body_sources_finish(publication.comptime_body_sources.move(), ^finish_fault)
+    body_index_require(finish_fault == None, "publishing a live snapshot records no fault")
+    body_index_require(child_rows[0].rule_held && !body_index_read_source(context.comptime_body_sources[0]).rule_held, "publishing a snapshot leaves its parent's row and held flag intact")
     ^child: shared3.check_context_snapshot(context)
     start: child.comptime_body_sources.len()
     lambda_value: views_mod.ast_add_expr_int(^tables, 9, source, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
@@ -237,7 +260,7 @@ body_index_identity_and_lifecycle: fn() {
     shared3.comptime_body_source_append(^replacement_parent, added)
     shared3.comptime_body_source_append(^replacement_parent, first)
     child = shared3.check_context_snapshot(replacement_parent)
-    body_index_require(body_index_same_source(child.comptime_body_sources[0], added) && body_index_same_source(context.comptime_body_sources[0], first), "same-length snapshot replacement preserves source order and parent independence")
+    body_index_require(body_index_same_source(body_index_read_source(child.comptime_body_sources[0]), added) && body_index_same_source(body_index_read_source(context.comptime_body_sources[0]), first), "same-length snapshot replacement preserves source order and parent independence")
     reordered_value: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
     reordered: shared3.comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "reordered", reordered_value, foundation.TYPE_ID_BOOL, source, site)
     body_index_require(body_index_same_source(reordered, first) && child.comptime_body_sources.len() == 2, "snapshot source replacement rebuilds row positions at the same length")
@@ -245,7 +268,7 @@ body_index_identity_and_lifecycle: fn() {
     body_requests.comptime_body_values_replace(^child, [shared3.ComptimeBodyValue]{})
     fresh: views_mod.ast_add_expr_bool(^tables, false, source, foundation.AST_NODE_GENERATED)
     ^_: shared3.comptime_body_capture(^type_delta, tables, tables, ^child, environment, program, scopes, "fresh", fresh, foundation.TYPE_ID_BOOL, source, site)
-    body_index_require(child.comptime_body_sources.len() == 1 && child.comptime_body_sources[0].name == "fresh" && context.comptime_body_sources.len() == 2, "reset and recapture do not use a stale row or alter the parent")
+    body_index_require(child.comptime_body_sources.len() == 1 && body_index_read_source(child.comptime_body_sources[0]).name == "fresh" && context.comptime_body_sources.len() == 2, "reset and recapture do not use a stale row or alter the parent")
     body_index_query(child, "mod.one", "function.one", source, site)
     body_index_query(context, "mod.one", "function.one", source, site)
 }
@@ -274,7 +297,7 @@ body_index_size: fn(size: Int) {
         duplicate_value: views_mod.ast_add_expr_bool(^tables, true, source, foundation.AST_NODE_GENERATED)
         existing: shared3.comptime_body_capture(^type_delta, tables, tables, ^context, environment, program, scopes, "duplicate", duplicate_value, foundation.TYPE_ID_BOOL, source, site)
         expected_name: "row_{index}"
-        body_index_require(existing.name == expected_name && context.comptime_body_sources[index].name == existing.name, "scaled duplicate capture retains source order and the first payload")
+        body_index_require(existing.name == expected_name && body_index_read_source(context.comptime_body_sources[index]).name == existing.name, "scaled duplicate capture retains source order and the first payload")
     }
     body_index_require(context.comptime_body_sources.len() == size, "scaled unique source cardinality")
     duplicate: values[size - 1].copy()
@@ -359,6 +382,23 @@ body_index_duplicate_prefixes: fn() {
     body_index_require(context.comptime_body_values.length == 3, "prefix forks leave the parent publication visible")
 }
 
+// A lost staged row outlives a rolled-back probe and a contract condition's
+// merge, each with its reason, so the body never passes as checked.
+body_index_faults_survive: fn() {
+    ^context: shared3.check_context_init()
+    mark: shared3.check_context_mark(^context)
+    shared3.check_fault(^context, "lost row")
+    shared3.check_context_rollback(^context, ^^mark)
+    rolled_back: shared3.function_result(None, "function.one", ^^context)
+    body_index_require(rolled_back.fault != None && rolled_back.incomplete_reasons == [String]{"lost row"}, "a rolled-back probe keeps its fault and the reason once")
+    ^parent: shared3.check_context_init()
+    ^condition: shared3.check_context_snapshot(parent)
+    shared3.check_fault(^condition, "lost row")
+    contracts_mod.contract_merge_context_delta(condition, 0, 0, 0, 0, 0, ^parent)
+    merged: shared3.function_result(None, "function.one", ^^parent)
+    body_index_require(merged.fault != None && merged.incomplete_reasons == [String]{"lost row"}, "a contract condition's fault reaches its function")
+}
+
 body_index_publication_lifecycle: fn() {
     source: "staged: fn() -> Int {{ 1 }}\n"
     parsed: parser.parse_source(source.bytes())
@@ -368,7 +408,7 @@ body_index_publication_lifecycle: fn() {
     bytes: source.bytes()
     input: shared3.RegistrationModuleInput{package_identity: "body-index", module_identity: body_index_module("mod.one"), module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "lifecycle.jet", source_segments: [shared3.SourceSegment]{shared3.SourceSegment{generated: foundation.Span{start: 0, end: bytes.len()}, source_file: "lifecycle.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source}
     facts: shared3.BuildFacts{package_name: "body-index", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    canonical_identity: canonical.module_identity.copy()
+    canonical_identity: canonical.module_identity
     graph: items_mod.registration_prepare_graph([shared3.RegistrationModuleInput]{input, canonical}, [shared3.RegistrationImportEdge]{}, "body-index", body_index_module("mod.one"), canonical_identity, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("the real publication-lifecycle graph fails to register: {err:Debug}")
     body_index_require(graph.complete && graph.internal_problem == None, "the real publication-lifecycle graph registers")
     span: foundation.Span{start: 10, end: 20}
@@ -496,6 +536,7 @@ body_index_append_size: fn(size: Int) {
 }
 
 body_index_constant_graph: fn(sources: [String]) -> shared3.RegistrationGraph Err! {
+    ^edges: [shared3.RegistrationImportEdge]{}
     ^inputs: [shared3.RegistrationModuleInput]{}
     ^table: body_index_table()
     // Each module's words join the compilation's names, as the loader merges
@@ -507,13 +548,98 @@ body_index_constant_graph: fn(sources: [String]) -> shared3.RegistrationGraph Er
         file: "constant_{index}.jet"
         segments: shared4.source_segments2(file, sources[index])
         // The module path is built again from the index; the source file takes `file`.
-        inputs.push(shared3.RegistrationModuleInput{package_identity: "constant-index", module_identity: names_mod.module_intern(^table, "constant.{index}"), module_name: "module_{index}", core_source_alias: "", module_path: "constant_{index}.jet", source_file: file.move(), source_segments: segments, source_origin: shared3.SourceOrigin.Snapshot, program: pipeline.remap_parsed_program(^names, parsed.names, parsed.program.move()), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: sources[index].copy()})
+        program: pipeline.remap_parsed_program(^names, parsed.names, parsed.program.move())
+        // A member re-export has its own declaration span. Resolve its
+        // module alias to the file edge just as the loader does.
+        ^aliases: [String:Int]{}
+        loop declaration in program.imports {
+            ^target: Int?{None}
+            if declaration.kind == .File(path, _) {
+                loop candidate in 0..<sources.len() {
+                    if names_mod.ast_name_text(names, path) != "constant_{candidate}.jet" { skip }
+                    aliases[names_mod.ast_name_text(names, declaration.alias)] = candidate
+                    target = Val(candidate)
+                }
+            }
+            if declaration.kind == .Unqualified(alias, _, _, _, _) {
+                target = aliases.get(names_mod.ast_name_text(names, alias))
+            }
+            row: target ?? panic("missing fixture import target: {declaration:Debug}")
+            edges.push(shared3.RegistrationImportEdge{source_module_identity: names_mod.module_intern(^table, "constant.{index}"), target_module_identity: names_mod.module_intern(^table, "constant.{row}"), target_package_identity: "constant-index", foreign_binding: None, declaration: declaration.copy()})
+        }
+        inputs.push(shared3.RegistrationModuleInput{package_identity: "constant-index", module_identity: names_mod.module_intern(^table, "constant.{index}"), module_name: "module_{index}", core_source_alias: "", module_path: "constant_{index}.jet", source_file: file.move(), source_segments: segments, source_origin: shared3.SourceOrigin.Snapshot, program: program, foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: sources[index].copy()})
     }
     canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("the canonical effect module declares no effects")
-    canonical_identity: canonical.module_identity.copy()
+    canonical_identity: canonical.module_identity
     inputs.push(canonical)
     facts: shared3.BuildFacts{package_name: "constant-index", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
-    items_mod.registration_prepare_graph(inputs, [shared3.RegistrationImportEdge]{}, "constant-index", body_index_module("constant.0"), canonical_identity, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^names)!
+    items_mod.registration_prepare_graph(inputs, edges, "constant-index", body_index_module("constant.0"), canonical_identity, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads.compiler_threads_single(), compilation_names: ^^names)!
+}
+
+// Seed the previous checked publication, not the declaration. The owner
+// now produces a Bool. A changed signature must reach both callers, even
+// through a re-export. A same-signature check must leave both untouched.
+body_index_owner_signature: fn(changed: Bool, workers: Int) Err! {
+    graph: body_index_constant_graph([String]{
+        "value: fn() -> Bool {{ true }}\n",
+        "use owner: \"constant_0.jet\"\ndirect: fn() -> Bool {{ owner.value() }}\n",
+        "use owner: \"constant_0.jet\"\nvalue: owner.value\n",
+        "use bridge: \"constant_2.jet\"\nclient: fn() -> Bool {{ bridge.value() }}\n",
+        "unrelated: fn() -> Bool {{ false }}\n",
+        `use spare: "constant_4.jet"
+left: fn() -> Bool { spare.unrelated() && spare.unrelated() }
+middle: fn() -> Bool { spare.unrelated() && spare.unrelated() }
+right: fn() -> Bool { spare.unrelated() && spare.unrelated() }
+`,
+    })!
+    body_index_require(graph.complete, "expected complete owner graph, got {graph.complete}: {graph.diagnostics:Debug} {graph.internal_problem:Debug}")
+    policy: threads.CompilerThreads{cap: Val(workers), cores: workers, memory_available: None}
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^delta, graph, [shared3.RegistrationPackagePolicy]{}, policy, None)!
+    resolved: stage.graph.move() ?? panic("missing owner graph")
+    stage.graph = None
+    ^cache: shared3.CoreBodiesCache{}
+    ^trail: shared3.graph_trail_init()
+    ^bodies: finalize.bodies_empty()
+    values: [shared3.ComptimeItemValue]{}
+    initial: finalize.user_bodies(^delta, ^^resolved, ^trail, stage, values, hooks, ^cache, policy, None, ^bodies)!
+    loop m in ([Int]{0, 1, 3, 4}) {
+        body_index_require(bodies.modules[m].complete && bodies.modules[m].functions.len() == 1, "initial owner fixture module {m}: expected complete=true functions=1, got complete={bodies.modules[m].complete} functions={bodies.modules[m].functions.len()} reasons={bodies.modules[m].incomplete_reasons:Debug} faults={bodies.modules[m].faults:Debug} diagnostics={bodies.modules[m].diagnostics:Debug}")
+        bodies.modules[m].functions[0].fixed_tags.push("previous")
+    }
+    clean_types: [loop m in ([Int]{0, 1, 3, 4}) { bodies.modules[m].functions[0].ret }]
+    clean_reports: [loop row in bodies.modules { row.diagnostics.copy() }]
+    body_index_require(clean_types[0] != foundation.TYPE_ID_STRING, "old and new owner results must differ")
+    if changed { bodies.modules[0].functions[0].ret = foundation.TYPE_ID_STRING }
+    // Keep both neighbors marked so a full-module fallback cannot
+    // masquerade as a successful replacement of the middle owner.
+    body_index_require(bodies.modules[5].functions.len() == 3, "expected three neighbors, got {bodies.modules[5].functions.len()}")
+    loop i in 0..<3 { bodies.modules[5].functions[i].fixed_tags.push("previous") }
+    middle: bodies.modules[5].functions[1].key.copy()
+    calls: bodies.modules[5].call_facts.copy()
+    references: bodies.modules[5].name_references.copy()
+    body_index_require(calls.len() == 6, "expected six calls, got {calls.len()}")
+    if changed {
+        bodies.modules[5].call_facts = [loop fact in calls if fact.caller_key != middle { fact.copy() }]
+    } else {
+        bodies.modules[5].call_facts[2].discarded = true
+    }
+    keys: [[String]]{[String]{bodies.modules[0].functions[0].key.copy()}, [String]{middle}}
+    ^_: local_splice.recheck_landed_owners(^delta, ^^initial, [Int]{}, [Int]{0, 5}, ^^keys, shared3.ComptimeKeySet{}, false, values, values, [shared3.ComptimeFunctionResult]{}, hooks, ^cache, policy, None, ^bodies)!
+    body_index_require(bodies.modules[5].call_facts == calls && bodies.modules[5].name_references == references, "expected original call and reference order, changed={changed}")
+    loop i in 0..<3 {
+        replaced: bodies.modules[5].functions[i].fixed_tags.len() == 0
+        body_index_require(replaced == (i == 1), "expected only middle owner refreshed, index={i} refreshed={replaced}")
+    }
+    loop (index, row) in bodies.modules {
+        body_index_require(row.diagnostics == clean_reports[index], "module {index}: expected {clean_reports[index]:Debug}, got {row.diagnostics:Debug}")
+    }
+    loop (index, m) in ([Int]{0, 1, 3, 4}) {
+        refreshed: m == 0 || (changed && (m == 1 || m == 3))
+        body_index_require(bodies.modules[m].complete && bodies.modules[m].functions[0].ret == clean_types[index], "module {m}: expected complete=true return={clean_types[index]:Debug}, got complete={bodies.modules[m].complete} return={bodies.modules[m].functions[0].ret:Debug}")
+        body_index_require((bodies.modules[m].functions[0].fixed_tags.len() == 0) == refreshed, "module {m}: expected refresh={refreshed}, got tags={bodies.modules[m].functions[0].fixed_tags:Debug}, changed={changed}, workers={workers}")
+    }
 }
 
 body_index_constant_value: fn(module_identity: String, key: String, number: Int) -> shared3.ComptimeItemValue {
@@ -558,9 +684,14 @@ body_index_constant_projection: fn() Err! {
 }
 
 #Test("comptime_body_index_fixtures") {
+    loop workers in ([Int]{1, 12}) {
+        body_index_owner_signature(false, workers)!
+        body_index_owner_signature(true, workers)!
+    }
     body_index_source_identity()
     body_index_identity_and_lifecycle()
     body_index_duplicate_prefixes()
+    body_index_faults_survive()
     body_index_publication_lifecycle()!
     body_index_append_prefixes()
     body_index_append_size(64)
@@ -696,10 +827,10 @@ C6: 4
 
     c0: body_index_constant_value("constant.0", c0_key, 10)
     b1_row: body_index_value("constant.0", "owner.one", foundation.Span{start: 1, end: 2}, foundation.Span{start: 3, end: 4}, 100)
-    b1: body_index_item(b1_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    b1: body_index_item(b1_row, shared3.ComptimeItemKind.BodyExpression)
     c2: body_index_constant_value("constant.0", c2_key, 20)
     b3_row: body_index_value("constant.0", "owner.two", foundation.Span{start: 5, end: 6}, foundation.Span{start: 7, end: 8}, 300)
-    b3: body_index_item(b3_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    b3: body_index_item(b3_row, shared3.ComptimeItemKind.BodyExpression)
     c4: body_index_constant_value("constant.0", c4_key, 40)
 
     values: [shared3.ComptimeItemValue]{c0.copy(), b1.copy(), c2.copy(), b3.copy(), c4.copy()}
@@ -714,7 +845,7 @@ C6: 4
 
     // Regression 1: interior body-value mutation with identical endpoints values[0] and values[4] MUST reject reuse and rebuild.
     b1_mut_row: body_index_value("constant.0", "owner.one", foundation.Span{start: 1, end: 2}, foundation.Span{start: 3, end: 4}, 999)
-    b1_mut: body_index_item(b1_mut_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    b1_mut: body_index_item(b1_mut_row, shared3.ComptimeItemKind.BodyExpression)
     interior_body_mut: [shared3.ComptimeItemValue]{c0.copy(), b1_mut.copy(), c2.copy(), b3.copy(), c4.copy()}
     body_index_require(!shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_body_mut, graph.symbols), "interior body mutation must invalidate carried prefix")
     pass2: shared3.pass_open(^type_delta, ^^graph, interior_body_mut, [foundation.TTypeDef]{}, threads.compiler_threads_single(), None, ^carried)
@@ -731,7 +862,7 @@ C6: 4
     graph = shared3.pass_close(^^pass3, "test.pass3", None, ^carried)
 
     // Regression 3: interior kind flip (BodyExpression -> DSL) and shortened prefix MUST reject reuse.
-    b1_dsl: body_index_item(b1_mut_row.copy(), shared3.ComptimeItemKind.DSL)
+    b1_dsl: body_index_item(b1_mut_row, shared3.ComptimeItemKind.DSL)
     interior_kind_mut: [shared3.ComptimeItemValue]{c0.copy(), b1_dsl, c2_mut.copy(), b3.copy(), c4.copy()}
     body_index_require(!shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, interior_kind_mut, graph.symbols), "interior kind flip must invalidate carried prefix")
     shortened: [shared3.ComptimeItemValue]{c0.copy(), b1_mut.copy()}
@@ -745,7 +876,7 @@ C6: 4
 
     // Valid append: matching prefix + appended tail reuses carried tables and incrementally appends both body and constant rows.
     b5_row: body_index_value("constant.0", "owner.three", foundation.Span{start: 9, end: 10}, foundation.Span{start: 11, end: 12}, 500)
-    b5: body_index_item(b5_row.copy(), shared3.ComptimeItemKind.BodyExpression)
+    b5: body_index_item(b5_row, shared3.ComptimeItemKind.BodyExpression)
     c6: body_index_constant_value("constant.0", c6_key, 60)
     extended: [shared3.ComptimeItemValue]{c0, b1_mut, c2_mut, b3, c4, b5, c6}
     body_index_require(shared3.comptime_carried_prefix_matches(carried[0].values_carried, carried[0].body_values, carried[0].constant_values, extended, graph.symbols), "valid append must match carried prefix")

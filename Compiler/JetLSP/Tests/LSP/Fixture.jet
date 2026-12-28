@@ -8,6 +8,9 @@
 // marks fall just past each written `fail()`.
 use {
     core.encoding.[Dyn]
+    core.states.[States, StatesName]
+    ast: jet_foundation.names
+    sema: jet_sema.shared3
     foundation: jet_foundation.common
     parser: jet_parser.shared
     shared4: jet_driver.shared4
@@ -25,14 +28,50 @@ use {
     tool_stages_mod: jet_driver.tool_stages
 }
 
-FixtureChecker: struct {
+state_name: fn(table: ^ast.NameTable, row: StatesName, base: Int) -> foundation.NamedSpan {
+    foundation.NamedSpan{name: ast.name_intern(^table, row.name), span: foundation.Span{start: base + row.span.start, end: base + row.span.end}}
+}
+
+// The document checker has no compiler round to evaluate a state list.
+// Read the fixture body with Core and use sema for the method state types.
+read_state_members: fn(table: ^ast.NameTable, items: ^[foundation.Item]) {
+    ^found: false
+    loop i in 0..<items.len() {
+        if items[i].in_place() == .Struct(owner) {
+            if owner.state.in_place() == .Val(state) {
+                parsed: States.parse(state.raw)
+                assert(parsed.errors.len() == 0)
+                shape: parsed.shape ?? panic("missing fixture state list")
+                assert(shape.groups.len() == 0)
+                base: state.raw_span.start
+                loop row in shape.states { state.states.push(state_name(^table, row, base)) }
+                loop edge in shape.arrows {
+                    ^targets: [foundation.NamedSpan]{}
+                    loop target in edge.to { targets.push(state_name(^table, target, base)) }
+                    state.arrows.push(foundation.StateArrow{from: state_name(^table, edge.from, base), to: targets.move(), span: foundation.Span{start: base + edge.span.start, end: base + edge.span.end}})
+                }
+                state.lowered = true
+                found = true
+            }
+        }
+    }
+    if !found { return }
+    ^owners: sema.owners3()
+    sema.collect4(table, items, ^owners)
+    ^delta: [foundation.InternerDelta]{}
+    sema.rewrite_items_in_place(foundation.interner(), ^delta, ^table, ^items, owners, sema.owners3())
+}
+
+DocumentChecker: struct {
+    read_states: Bool{false},
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
             ^modules: [shared4.DocModule]{}
             ^diagnostics: [foundation.Diagnostic]{}
             loop overlay in overlays {
-                parsed: parser.parse_source(overlay.source.bytes())
-                alias: fixture_alias(overlay.path)
+                ^parsed: parser.parse_source(overlay.source.bytes())
+                if self.read_states { read_state_members(^parsed.names, ^parsed.program.items) }
+                alias: module_alias(overlay.path)
                 modules.push(
                     shared4.DocModule{
                         path: overlay.path.copy(),
@@ -102,7 +141,7 @@ FixtureChecker: struct {
 }
 
 // `/w/main.jet` is the module `main`.
-fixture_alias: fn(path: String) -> String {
+module_alias: fn(path: String) -> String {
     ^parts: path.split("/").to_list()
     name: parts.pop() ?? ""
     if name.ends_with(".jet") { return name.removesuffix(".jet") }
@@ -125,7 +164,7 @@ test_json: fn(text: String) -> Dyn {
     protocol_json.parse_protocol_json(text) ?? panic("fixture JSON does not parse: {text}")
 }
 
-test_server: fn() -> lsp.Server { lsp.server2(FixtureChecker{}) }
+test_server: fn() -> lsp.Server { lsp.server2(DocumentChecker{}) }
 
 // Opens `text` at `uri` as version 1, unpublished.
 test_open: fn(server: ^lsp.Server, uri: String, text: String) {

@@ -153,13 +153,13 @@ core_body_builtin_name: fn(key: String, holder: String) -> String? {
 // function the body pass checked before, against the graph as it has grown
 // since; the record is the last capture's, the check the library keeps.
 // Each table entry's offsets are written once the key and the record are.
-bytes2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], bodies: ^^[shared3.CoreBody], context: String) -> [U8] {
+bytes2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], bodies: ^^[shared3.CoreBody], context: String, plain_only: Bool{false}) -> [U8] {
     ^sorted: bodies.move()
     loop index in 0..<sorted.len() { sorted[index].ordinal = index }
     sorted.sort_by(fn(left: shared3.CoreBody, right: shared3.CoreBody) { if left.key == right.key { left.ordinal <=> right.ordinal } else { left.key <=> right.key } })
     ^kept: 0
     loop index in 0..<sorted.len() {
-        if !recaptured(sorted, index) { kept += 1 }
+        if !omit_capture(sorted, index, plain_only) { kept += 1 }
     }
     ^out: body_codec_rows.body_codec_out()
     codec.body_codec_put_string(^out, HEADER)
@@ -169,14 +169,14 @@ bytes2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelt
     loop _ in 0..<kept * ENTRY_BYTES { out.bytes.push(U8{0}) }
     ^entry: table
     loop index in 0..<sorted.len() {
-        if recaptured(sorted, index) { skip }
+        if omit_capture(sorted, index, plain_only) { skip }
         put_offset(^out, entry)
         entry += ENTRY_BYTES
         codec.body_codec_put_string(^out, sorted[index].key)
     }
     entry = table + OFFSET_BYTES
     loop index in 0..<sorted.len() {
-        if recaptured(sorted, index) { skip }
+        if omit_capture(sorted, index, plain_only) { skip }
         put_offset(^out, entry)
         entry += ENTRY_BYTES
         put_keys(^out, sorted[index].symbols)
@@ -198,9 +198,10 @@ put_offset: fn(out: ^codec.BodyCodecOut, at: Int) {
     }
 }
 
-// Whether the capture at `index` of `sorted` (in key order, then capture
-// order) has a later capture of the same function.
-recaptured: fn(sorted: [shared3.CoreBody], index: Int) -> Bool {
+// Select the last capture before filtering. A later valued capture
+// must hide the earlier plain record even in a plain-only file.
+omit_capture: fn(sorted: [shared3.CoreBody], index: Int, plain_only: Bool) -> Bool {
+    if plain_only && sorted[index].valued { return true }
     index + 1 < sorted.len() && sorted[index + 1].key == sorted[index].key
 }
 
@@ -1023,6 +1024,56 @@ core_expand_decode: fn(bytes: [U8], position: Int, unread: ^[String]) -> [founda
 }
 
 shared3: module {
+// Only the ordered merger opens these packets. Keep the preflight fields
+// readable without decoding a provisional body or keeping the writer maps.
+// The id columns belong to this check's own fork until the usual delta merge.
+QueuedBody: struct {
+    job_index: Int,
+    memory_position: Int?{None},
+    memory_known: Bool{false},
+    calls: Int{0},
+    references: Int{0},
+    native: [ParallelBody]{[ParallelBody]{}},
+    bytes: [U8]{[U8]{}},
+    symbols: [foundation.SymbolID]{[foundation.SymbolID]{}},
+    decls: [foundation.DeclID]{[foundation.DeclID]{}},
+    modules: [names.ModuleID]{[names.ModuleID]{}},
+    types: [foundation.TypeID]{[foundation.TypeID]{}},
+}
+
+queue_body: fn(packet: ^^ParallelBody) -> QueuedBody {
+    ^row: QueuedBody{job_index: packet.job_index, memory_position: packet.memory_position.copy(), memory_known: packet.memory_known, calls: packet.call_facts.len(), references: packet.name_references.len()}
+    // Pattern and syntax names would require rebinding into the check's
+    // original name table. Keep those packets native, including nested trees.
+    ^native: core_body_has_pattern_names(packet)
+    if packet.checked == .Val(result) && result.value == .Val(func) && func.tree.computed.len() > 0 {
+        native = true
+    }
+    if native {
+        row.native.push(^^packet)
+        return row
+    }
+    ^out: body_codec_rows.body_codec_out()
+    body_codec_put_semaparallelbody(^out, packet)
+    row.bytes = out.bytes.move()
+    row.symbols = out.symbols.move()
+    row.decls = out.decls.move()
+    row.modules = out.modules.move()
+    row.types = out.types.move()
+    row
+}
+
+open_queued_body: fn(row: ^^QueuedBody) -> ParallelBody {
+    ^held: row.move()
+    if held.native.pop() == .Val(packet) { return packet }
+    ^input: codec.BodyCodecIn{at: 0, end: held.bytes.len(), failed: false, symbols: held.symbols.move(), decls: held.decls.move(), modules: held.modules.move(), types: held.types.move()}
+    decoded: body_codec_get_semaparallelbody(held.bytes, ^input)
+    if input.failed || input.at != input.end || decoded.job_index != held.job_index {
+        panic("invalid queued body packet")
+    }
+    decoded
+}
+
 // How a captured symbol key spells the module that holds the compiler-owned
 // nominals (`Ordering`, `Encode`, `Decode`, …), which registration puts in
 // the entry module (Items.jet sema_registration_compiler_builtin_module).
@@ -1036,6 +1087,8 @@ BUILTIN_MODULE: "<builtins>"
 // name by position, and its place among the captures
 // (sema_core_bodies_bytes).
 CoreBody: struct {
+    // Only a cold read observation fills this. Never written by bytes2.
+    relative_bytes: [U8]?{None},
     key: String,
     bytes: [U8],
     symbols: [String],
@@ -1149,7 +1202,34 @@ core_body_capture_open: fn(program: ProgramTables) -> DemandMark {
     demand_capture_open(graph)
 }
 
-core_body_capture: fn(program: ProgramTables, owner_id: foundation.SymbolID, checked: ^^FunctionResult, type_delta: [foundation.InternerDelta], diagnostics: ^[foundation.Diagnostic], diagnostic_start: Int, call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], prior: DemandMark, bodies: ^[CoreBody]) -> FunctionResult {
+// Resolve a single written declaration before the packet becomes opaque.
+// Refuse generated bodies, overlapping source segments and foreign spans.
+// Type IDs are resolved after the module interner deltas have been merged.
+priv core_body_relative: fn(packet: ParallelBody, segments: [SourceSegment], declaration: foundation.Span, writer: codec.BodyCodecOut) -> [U8]? {
+    checked: packet.checked ?? return None
+    func: checked.value ?? return None
+    if !checked.complete || func.synthetic || func.source_file == "" || func.source_span != declaration { return None }
+    if declaration.start < 0 || declaration.end <= declaration.start || declaration.end >= foundation.TEMPLATE_SPAN_BASE { return None }
+    if packet.diagnostics.len() != 0 || packet.comptime_requests.len() != 0 || func.tree.templates.len() != 0 || func.tree.computed.len() != 0 { return None }
+    ^found: false
+    loop segment in segments {
+        if segment.generated.end <= declaration.start || segment.generated.start >= declaration.end { skip }
+        if found || segment.origin != SourceOrigin.Snapshot || segment.source_file != func.source_file { return None }
+        if segment.generated.start > declaration.start || segment.generated.end < declaration.end { return None }
+        if source_segment_line(segment, declaration.start - segment.generated.start) != .Val(func.line) { return None }
+        found = true
+    }
+    if !found { return None }
+    ^relative: body_codec_rows.body_codec_out()
+    relative.indexed = true
+    relative.relative_to = Val(declaration)
+    relative.names = writer.names.copy()
+    body_codec_put_semaparallelbody(^relative, packet)
+    if relative.relative_failed { return None }
+    Val(relative.bytes.move())
+}
+
+core_body_capture: fn(program: ProgramTables, module_index: Int, declaration: foundation.Span, owner_id: foundation.SymbolID, checked: ^^FunctionResult, type_delta: [foundation.InternerDelta], diagnostics: ^[foundation.Diagnostic], diagnostic_start: Int, call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], prior: DemandMark, bodies: ^[CoreBody]) -> FunctionResult {
     ^own: [foundation.Diagnostic]{}
     loop diagnostics.len() > diagnostic_start {
         diagnostic: diagnostics.pop() ?? break
@@ -1171,12 +1251,15 @@ core_body_capture: fn(program: ProgramTables, owner_id: foundation.SymbolID, che
             }
         }
     }
+    relative: if graph.asked != None {
+        core_body_relative(packet, graph.modules[module_index].source_segments, declaration, out)
+    } else { None }
     body_codec_put_semaparallelbody(^out, packet)
     entry: names.module_text(graph.module_table, graph.entry_module_identity)
     symbols: [loop id in out.symbols { core_body_capture_key(graph, types.symbol_table_key(graph.symbols, id), entry) }]
     decls: [loop id in out.decls { core_body_capture_key(graph, types.decl_table_key(graph.decls, graph.symbols, id), entry) }]
     modules: [loop id in out.modules { "{names.module_text(graph.module_table, id)}" }]
-    bodies.push(CoreBody{key: "{types.symbol_table_key(graph.symbols, owner_id)}", bytes: out.bytes.move(), symbols: symbols, decls: decls, modules: modules, strings: out.strings.move(), types: out.types.move()})
+    bodies.push(CoreBody{relative_bytes: relative.move(), key: "{types.symbol_table_key(graph.symbols, owner_id)}", bytes: out.bytes.move(), symbols: symbols, decls: decls, modules: modules, strings: out.strings.move(), types: out.types.move()})
     check_drain_body(packet, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 

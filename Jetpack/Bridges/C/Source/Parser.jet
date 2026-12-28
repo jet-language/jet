@@ -13,7 +13,7 @@
 // length parameter, lengths that can't be told apart, unsupported types) are
 // skipped with their exact reason, never faked; a header with zero bindable
 // prototypes reports E3208.
-use core.regex
+use names: core.text.names
 
 /// One declared C opaque handle and its consuming destructor function.
 HandleSpec: struct {
@@ -142,13 +142,9 @@ priv ascii_lower: fn(text: String) -[]> String {
     String.from_bytes(out) !! ""
 }
 
-// `raw` in snake_case: a capital after a small letter starts a word, a run of
-// capitals is one word, and only ASCII letters and digits stay.
+// `raw` in snake_case, using Core's foreign word splitter.
 priv snake_name: fn(raw: String, fallback: String) -[]> String {
-    small_then_capital: regex.compile("([a-z])([A-Z])") !! panic("a fixed pattern compiles")
-    word: regex.compile("[A-Za-z0-9]+") !! panic("a fixed pattern compiles")
-    words: regex.find_all(word, regex.replace(small_then_capital, raw, "$1 $2"))
-    name: words.join("_").to_lower()
+    name: names.foreign_words(raw).join("_")
     if {
         name == "" -> fallback.copy()
         name.slice(0, 1).is_numeric() -> "{fallback}_{name}"
@@ -158,35 +154,10 @@ priv snake_name: fn(raw: String, fallback: String) -[]> String {
 
 priv pascal_name: fn(raw: String, fallback: String) -[]> String {
     trimmed: if raw.ends_with("_t") && raw.len() > 2 { raw.removesuffix("_t") } else { raw.copy() }
-    bytes: trimmed.bytes()
-    ^out: [U8]{}
-    ^cap_next: true
-    loop byte in bytes {
-        code: Int{byte}
-        if code >= 65 && code <= 90 {
-            out.push(byte)
-            cap_next = false
-        } else if code >= 97 && code <= 122 {
-            if cap_next {
-                out.push(U8{code - 32})
-            } else {
-                out.push(byte)
-            }
-            cap_next = false
-        } else if code >= 48 && code <= 57 {
-            out.push(byte)
-            cap_next = true
-        } else {
-            cap_next = true
-        }
-    }
-    if out.len() == 0 { return fallback.copy() }
-    first: Int{out[0]}
-    if first >= 48 && first <= 57 {
-        text: String.from_bytes(out) !! fallback.copy()
-        return "{fallback}{text}"
-    }
-    String.from_bytes(out) !! fallback.copy()
+    out: names.type_name(trimmed)
+    if out == "" { return fallback.copy() }
+    if out.slice(0, 1).is_numeric() { return "{fallback}{out}" }
+    out
 }
 
 priv unique_name: fn(used: ^[String], preferred: String) -[]> String {

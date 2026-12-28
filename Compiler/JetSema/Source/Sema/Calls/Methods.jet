@@ -107,7 +107,8 @@ call_try_builtin_host_route: fn(type_delta: ^[foundation.InternerDelta], tables:
             callback_value.kind = shared3.TExprKind.Lambda{value: moved_lambda}
         }
     }
-    shared3.expr_retype(program.registration_graph.interner, type_delta, ^callback_value, shared3.call_host_callback_type(program.registration_graph.interner, ^type_delta, foundation.type_or(shared3.guarded_inner(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_UNIT), if shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty) { foundation.type_none() } else { callback_result }, shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty)))
+    made: shared3.call_host_callback_type(program.registration_graph.interner, ^type_delta, foundation.type_or(shared3.guarded_inner(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_UNIT), if shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty) { foundation.type_none() } else { callback_result }, shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty))
+    shared3.expr_retype(program.registration_graph.interner, type_delta, ^callback_value, made)
     callback_name: shared3.host_method_name(program.registration_graph.interner, type_delta, receiver_value.ty, method)
     if !shared3.effect_record_intrinsic_effects(program, environment, ^check, callback_name, span, shared3.effect_row3(program.registration_graph.interner, type_delta, receiver_value.ty, method, span)) {
         return shared3.MethodSpecialCheck{handled: true, value: None}
@@ -151,7 +152,8 @@ call_try_authority_method: fn(type_delta: ^[foundation.InternerDelta], tables: f
     handle: shared3.TCallArg{value: receiver_value.copy(), template_items: [foundation.SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false}
     text: shared3.TCallArg{value: right, template_items: [foundation.SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false}
     reference: foundation.TMethodRef{symbol: shared3.symbol_id2(program, ^check.context, types.SymbolKind.Function, "", "JetAuthority", method), name: method.copy(), mangled: false, trait_owner: None, operator_identity: None}
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Authority"}), shared3.TExprKind.StaticCall{owner: foundation.TStaticOwner.Prelude{rooted: true, path: "JetAuthority", generics: [checked_mod.TPreludeArg]{}}, owner_type: foundation.type_none(), method: reference, type_args: [foundation.TypeID]{}, args: [shared3.TCallArg]{handle, text}}, span)
+    made: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Authority"})
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, made, shared3.TExprKind.StaticCall{owner: foundation.TStaticOwner.Prelude{rooted: true, path: "JetAuthority", generics: [checked_mod.TPreludeArg]{}}, owner_type: foundation.type_none(), method: reference, type_args: [foundation.TypeID]{}, args: [shared3.TCallArg]{handle, text}}, span)
     shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -324,7 +326,7 @@ call_authority_rights_words: fn(rights: [String]) -> String {
 // method decides, so a registered trait bound keeps its candidate path. When no
 // bound declares it, the trait with the least name that does is the missing
 // bound (E0901).
-call_try_type_param_hook_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_value: shared3.TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+call_try_type_param_hook_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     unhandled: shared3.MethodSpecialCheck{handled: false, value: None}
     rejected: shared3.MethodSpecialCheck{handled: true, value: None}
     if environment.generic_params.len() == 0 { return unhandled }
@@ -387,7 +389,9 @@ call_try_type_param_hook_method: fn(type_delta: ^[foundation.InternerDelta], tab
     ordering: method == "compare"
     op: if ordering { foundation.BinOp.Compare } else { foundation.BinOp.Eq }
     result_ty: if ordering { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Ordering"}) } else { foundation.TYPE_ID_BOOL }
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, result_ty, shared3.TExprKind.Binary{op: op, overflow: false, line: line, lhs: receiver_value.copy(), rhs: argument}, span)
+    writes: shared3.ownership_part_writes(^type_delta, tables, args[0].expr, program, environment, ^check)
+    compared: shared3.ownership_settle_part(^type_delta, tables, receiver, receiver_value.copy(), writes, program, environment, ^check) ?? return rejected
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, result_ty, shared3.TExprKind.Binary{op: op, overflow: false, line: line, lhs: compared.move(), rhs: argument}, span)
     shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -821,7 +825,7 @@ call_typecheck_host_bound_arguments: fn(type_delta: ^[foundation.InternerDelta],
     if !shared3.call_validate_binding(callee, params, binding, args, span, ^check.diagnostics) {
         return None
     }
-    ^values: [shared3.TExpr]{}
+    ^rows: [shared3.TCallArg]{}
     ^slots: [Int]{}
     required_types: [loop index in 0..<args.len() {
         slot: shared3.call_bound_slot(binding, shared3.call_source_at(binding, index), args[index])
@@ -845,11 +849,11 @@ call_typecheck_host_bound_arguments: fn(type_delta: ^[foundation.InternerDelta],
             check.diagnostics.push(shared3.type_mismatch(^type_delta, required, value.ty, args[index].span, program))
             return None
         }
-        values.push(value)
+        rows.push(shared3.call_argument_row(^^value))
         slots.push(slot)
         required
     }]
-    Val(shared3.CallTypedArguments{values: values.move(), slots: slots, required_types: required_types, source_indices: [loop _ in args { -1 }]})
+    Val(shared3.CallTypedArguments{rows: rows.move(), slots: slots, required_types: required_types})
 }
 
 // Whether `owner` is a builtin trait (sema_type_builtin_trait_symbol).
@@ -1130,7 +1134,8 @@ priv call_method_with_params: fn(type_delta: ^[foundation.InternerDelta], tables
     ^pins: [shared3.TStmt]{}
     ^call_receiver: if typed.pin_arguments {
         access: resolved_candidate.receiver_convention
-        borrowed: access != foundation.AccessConvention.Move && shared3.ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state).len() > 0
+        plain: access == foundation.AccessConvention.Read && shared3.ownership_state_type_is_unowned(^type_delta, program, environment, check.state, receiver_value.ty)
+        borrowed: !plain && access != foundation.AccessConvention.Move && shared3.ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state).len() > 0
         pin_slot: -unpacked.len() - 1
         owner: shared3.scope_function_owner_key(check.scopes)
         symbol: shared3.call_binder_ref_symbol(type_delta, environment, program, ^check.context, owner, typed.binder_site, pin_slot, "receiver", receiver_value.ty, span)
@@ -1145,7 +1150,7 @@ priv call_method_with_params: fn(type_delta: ^[foundation.InternerDelta], tables
         value: shared3.tree_node(program.registration_graph.interner, type_delta, receiver_value.ty, shared3.TExprKind.Local{local: local}, receiver_value.span)
         shared3.call_move_if(program.registration_graph.interner, type_delta, ^^value, access == foundation.AccessConvention.Move)
     } else { receiver_value.copy() }
-    shared3.call_pin_binder_arguments(type_delta, typed, params, ^unpacked, program, environment, ^check, span, ^pins)
+    shared3.call_pin_binder_arguments(^type_delta, typed, checked_args, params, ^unpacked, program, environment, ^check, span, ^pins)
     ^lowered: shared3.call_pack_variadic_arguments(^type_delta, resolved_binding, typed, params, ^^unpacked, program, environment, ^check, span) ?? return None
     result_type_raw: shared3.call_signature_return(program.registration_graph.interner, type_delta, resolved_candidate.signature)
     if foundation.type_is_none(result_type_raw) { return None }
@@ -1184,7 +1189,8 @@ priv call_method_with_params: fn(type_delta: ^[foundation.InternerDelta], tables
                 callback.kind = shared3.TExprKind.Lambda{value: moved_lambda}
             }
         }
-        shared3.expr_retype(program.registration_graph.interner, type_delta, ^callback, shared3.call_host_callback_type(program.registration_graph.interner, ^type_delta, foundation.type_or(shared3.guarded_inner(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_UNIT), if shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty) { foundation.type_none() } else { result_type }, shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty)))
+        made: shared3.call_host_callback_type(program.registration_graph.interner, ^type_delta, foundation.type_or(shared3.guarded_inner(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_UNIT), if shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty) { foundation.type_none() } else { result_type }, shared3.is_shared_type(program.registration_graph.interner, type_delta, receiver_value.ty))
+        shared3.expr_retype(program.registration_graph.interner, type_delta, ^callback, made)
         callback_name: shared3.host_method_name(program.registration_graph.interner, type_delta, receiver_value.ty, resolved_candidate.method.name)
         shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.HostCall{call: shared3.THostCall.Method{receiver: call_receiver, method: callback_name, args: [shared3.TExpr]{callback}}}, span)
     } else {
@@ -1844,7 +1850,7 @@ call_try_duration_source: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 // the already checked receiver so builtin identity comes from its Type rather
 // than from a user spelling or a basename.
 call_try_builtin_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
-    hook: call_try_type_param_hook_method(^type_delta, tables, receiver_value, method, args, span, expected, program, environment, ^check)
+    hook: call_try_type_param_hook_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if hook.handled { return hook }
     compiler: call_try_compiler_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if compiler.handled { return compiler }

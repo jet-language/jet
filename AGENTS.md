@@ -23,7 +23,7 @@ A violation stops affected work until fixed at the root:
 ## Strict performance gate
 - **Peer floor (hard gate):** For every required cell, wall time and peak memory beat every matched peer (`Jet/peer < 1.00`, Rust included, no parity band).
 - **Machine ceiling:** Match hand-optimized machine code (`Tools/Perf/AsmParity`) with the same safety/diagnostics (reported until owner enables gating); cold compile target 30M LOC/s.
-- **General root fixes only:** Fix losses in compiler/runtime/Core and prove on a second program; never special-case benchmarks, average away losses, drop peers, or trade safety/diagnostics/I9. Full gate policy: `POLICY_PARAGRAPHS` in `Tools/Gauntlet/Kit/Source/Policy.jet`.
+- **General root fixes only:** Fix losses in compiler/runtime/Core and prove on a second program; never special-case benchmarks, average away losses, drop peers, or trade safety/diagnostics/I9. Full gate policy: `PARAGRAPHS` in `Tools/Gauntlet/Kit/Source/Policy.jet`.
 
 ## Documentation boundaries
 - `Docs/Spec/philosophy.md` holds vision only. Never commit generated catalogs or duplicate status tables in docs.

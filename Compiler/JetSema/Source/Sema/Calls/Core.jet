@@ -54,12 +54,18 @@ CallRoute: enum {
 call_core_import_target: fn(environment: ScopeEnvironment, program: ProgramTables, alias: String, def_mod_override: String{""}) -> CallImportTarget? {
     graph: program.registration_graph
     module_index: scope_caller_index(environment, graph) ?? return None
-    ^imported_opt: core_registration_import(program.registration_graph.interner.names, graph.modules[module_index], graph.module_table, alias)
     def_mod: if def_mod_override != "" { "{def_mod_override}" } else { "{environment.definition_module}" }
-    if imported_opt == None && def_mod != "" {
+    prefer_def_mod: def_mod != "" && (def_mod != environment.definition_module || !environment.site_names.contains(alias))
+    ^imported_opt: CoreImport?{None}
+    ^def_bound: false
+    if prefer_def_mod {
         if registration_module_index_text(graph, def_mod) == .Val(def_index) {
             imported_opt = core_registration_import(program.registration_graph.interner.names, graph.modules[def_index], graph.module_table, alias)
+            def_bound = imported_opt != None || registration_import_binding_named(graph.modules[def_index], alias) != None || registration_module_has_name(graph.modules[def_index], alias)
         }
+    }
+    if !def_bound {
+        imported_opt = core_registration_import(program.registration_graph.interner.names, graph.modules[module_index], graph.module_table, alias)
     }
     imported: imported_opt ?? return None
     ^module_name: imported.module_name.copy()
@@ -75,16 +81,24 @@ call_core_import_target: fn(environment: ScopeEnvironment, program: ProgramTable
 // The source module a whole-module import alias binds: `use slots`, or the
 // file import a body-less `math: module` declares. None for a Core
 // module or a member import.
-call_source_import_target: fn(environment: ScopeEnvironment, program: ProgramTables, alias: String) -> CallImportTarget? {
+call_source_import_target: fn(environment: ScopeEnvironment, program: ProgramTables, alias: String, def_mod_override: String{""}) -> CallImportTarget? {
     graph: program.registration_graph
     module_index: scope_caller_index(environment, graph) ?? return None
-    slot: registration_import_binding_named(graph.modules[module_index], alias) ?? return None
-    binding: graph.modules[module_index].imports[slot.import_index].bindings[slot.binding]
+    def_mod: if def_mod_override != "" { "{def_mod_override}" } else { "{environment.definition_module}" }
+    prefer_def_mod: def_mod != "" && (def_mod != environment.definition_module || !environment.site_names.contains(alias))
+    def_index_opt: if prefer_def_mod { registration_module_index_text(graph, def_mod) } else { None }
+    def_slot: if def_index_opt == .Val(def_index) { registration_import_binding_named(graph.modules[def_index], alias) } else { None }
+    if def_slot == None && def_index_opt == .Val(def_index) && registration_module_has_name(graph.modules[def_index], alias) {
+        return None
+    }
+    owner_index: if def_slot != None { def_index_opt ?? module_index } else { module_index }
+    slot: def_slot ?? registration_import_binding_named(graph.modules[module_index], alias) ?? return None
+    binding: graph.modules[owner_index].imports[slot.import_index].bindings[slot.binding]
     if binding.symbol.kind != types.SymbolKind.Import || binding.declaration_position != None { return None }
     target_index: registration_module_index2(graph, binding.target_module_identity) ?? return None
     module_name: graph.modules[target_index].module_name
     if core_import_is_core(module_name) { return None }
-    Val(CallImportTarget{alias: alias.copy(), module_identity: names_mod.module_text(graph.module_table, binding.target_module_identity), module_name: module_name.copy(), item: None, inline_child: graph.modules[module_index].imports[slot.import_index].declaration.inline_child.copy(), span: binding.symbol.span})
+    Val(CallImportTarget{alias: alias.copy(), module_identity: names_mod.module_text(graph.module_table, binding.target_module_identity), module_name: module_name.copy(), item: None, inline_child: graph.modules[owner_index].imports[slot.import_index].declaration.inline_child.copy(), span: binding.symbol.span})
 }
 
 // E0628 for `alias.member` in a module that lists the file module `alias`
@@ -260,7 +274,9 @@ call_core_source_target: fn(type_delta: ^[foundation.InternerDelta], environment
         return None
     }
     row: call_export_function_row(environment, program, export) ?? {
-        diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, member, foundation.type_or(registration_export_ty(^type_delta, graph, export), foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Unknown"})), span))
+        export_ty: registration_export_ty(^type_delta, graph, export)
+        unknown_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Unknown"})
+        diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, member, foundation.type_or(export_ty, unknown_ty), span))
         return None
     }
     call_export_function_target(^type_delta, environment, program, export, row, type_args, span, ^diagnostics)
@@ -324,7 +340,8 @@ call_export_function_target: fn(type_delta: ^[foundation.InternerDelta], environ
 // inline-module member).
 call_try_source_module_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, alias: String, alias_span: foundation.Span, member: String, shown: String, type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, allow_core: Bool{false}) -> MethodSpecialCheck {
     unhandled: MethodSpecialCheck{handled: false, value: None}
-    imported: call_source_import_target(environment, program, alias) ?? (if allow_core { call_core_import_target(environment, program, alias, scope_effective_definition_module(environment, check.scopes)) } else { None }) ?? return unhandled
+    def_mod: scope_effective_definition_module(environment, check.scopes)
+    imported: call_source_import_target(environment, program, alias, def_mod) ?? (if allow_core { call_core_import_target(environment, program, alias, def_mod) } else { None }) ?? return unhandled
     if !call_core_record_import_reference(program, environment, ^check, imported, alias_span) { return unhandled }
     graph: program.registration_graph
     module_index: registration_module_index_text(graph, imported.module_identity) ?? return unhandled
@@ -389,7 +406,8 @@ call_private_member: fn(shown: String, span: foundation.Span) -> foundation.Diag
 // Whether the file module `alias` imports declares the inline module
 // `name` (`internal: module {…}`), whose members are lifted beside it.
 call_source_import_inline_module: fn(program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, alias: String, name: String) -> Bool {
-    imported: call_source_import_target(environment, program, alias) ?? call_core_import_target(environment, program, alias, scope_effective_definition_module(environment, check.scopes)) ?? return false
+    def_mod: scope_effective_definition_module(environment, check.scopes)
+    imported: call_source_import_target(environment, program, alias, def_mod) ?? call_core_import_target(environment, program, alias, def_mod) ?? return false
     graph: program.registration_graph
     module_index: registration_module_index_text(graph, imported.module_identity) ?? return false
     loop surface in graph.modules[module_index].inline_bindings.modules {
@@ -1240,7 +1258,8 @@ call_core_source_declared: fn(type_delta: ^[foundation.InternerDelta], module_na
     params: call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return None
     if params.len() != values.len() { return None }
     callee: call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
-    Val(tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args.copy(), args: call_core_source_arguments(^type_delta, values, params, program, environment, check)}, span))
+    hoisted_val: call_core_source_arguments(^type_delta, values, params, program, environment, check)
+    Val(tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: type_args.copy(), args: hoisted_val}, span))
 }
 
 // The Core module and function a source-owned row's `member` names: the row's
@@ -1459,13 +1478,7 @@ call_core_check_source_owned: fn(type_delta: ^[foundation.InternerDelta], tables
     if param_marker(graph, registration_symbol_key(graph, target.symbol.id), MODULE_WEB_TABLE, MARKER_COLUMN_OF) == .Val(param) {
         call_web_table_column_schema(^type_delta, tables, args, param, checked.value, program, environment, ^check)
     }
-    ^value: checked.value.move()
-    // A load of a literal plugin artifact whose Component the compiler read
-    // is that Component's `Plugin<identity>`, whose exports are its methods.
-    loaded: call_plugin_load_type(^type_delta, target, value, program, environment, check)
-    if !foundation.type_is_none(loaded) {
-        expr_retype(program.registration_graph.interner, type_delta, ^value, loaded)
-    }
+    value: checked.value.move()
     Val(call_publish_direct(program.registration_graph.interner, type_delta, ^check, ^^value))
 }
 
@@ -1852,8 +1865,12 @@ data_try_query_method: fn(type_delta: ^[foundation.InternerDelta], tables: found
             complete = false
         }
     }
-    if !data_group_sum_numeric(program.registration_graph.interner, type_delta, if value == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) {
-        shown: if value == .Val(found) { type_show(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, found)) } else { "missing" }
+    interned_ty: if value == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+    if !data_group_sum_numeric(program.registration_graph.interner, type_delta, interned_ty) {
+        shown: if value == .Val(found) {
+            found_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, found)
+            type_show(program.registration_graph.interner, type_delta, found_ty)
+        } else { "missing" }
         check.diagnostics.push(error2("E0112", span, "`sum` wants an Int, fixed-width Int, Float, or F32 result, but this is {shown}", "grouped sum follows the runtime numeric domain and does not add arbitrary values", "return a numeric row value, or use `count` for cardinality"))
         complete = false
     }

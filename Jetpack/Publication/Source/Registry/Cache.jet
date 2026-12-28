@@ -11,9 +11,11 @@ use {
     time: core.time
 }
 use {
+    diagnostics: jet_foundation.diagnostics
     digest: jet_pkg_model.digest
     hangar_root: jetpack_foundation.hangar_root
     resolve
+    state_home: jet_foundation.state_root
 }
 
 publication_registry_cache_component: fn(name: String) -> String {
@@ -27,10 +29,16 @@ publication_registry_cache_component: fn(name: String) -> String {
     if safe { name.copy() } else { "registry-{digest.pkg_sha256_hex(name.bytes())}" }
 }
 
-publication_index_repo_path: fn(registry: registry_identity.PublicationRegistryConfig) -[Env]> String {
+publication_index_repo_path: fn(registry: registry_identity.PublicationRegistryConfig) -[FS, Env]> String state_home.UserFolderError! {
     configured: sys.get(ENV_JET_REGISTRY_CACHE_DIR) ?? ""
-    base: if configured != "" { configured } else { files.join(hangar_root.foundation_user_cache_root(), "registry-index") }
-    files.join(base, publication_registry_cache_component(registry.name))
+    base: if configured != "" { configured } else { files.join(hangar_root.foundation_user_cache_root()!, "registry-index") }
+    Ok(files.join(base, publication_registry_cache_component(registry.name)))
+}
+
+priv publication_cache_user_folder_error: fn(error: state_home.UserFolderError) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{
+        diagnostic: diagnostics.diagnostic_from_registry("E2105", None, error.what, error.why, error.fix),
+    }
 }
 
 publication_registry_cache_lock_name: fn(name: String) -> String {
@@ -212,7 +220,7 @@ publication_ensure_index_clone_locked: fn<N: shared.PublicationRegistryNet>(regi
 publication_ensure_index_clone_via_network: fn<N: shared.PublicationRegistryNet>(registry: registry_identity.PublicationRegistryConfig, network: N) -[FS, Env, Time, Time.Wait, Exec, Net, State]> String resolve.PublicationDiagnosticError! {
     // Required validated transport: pre-DNS Endpoint is NOT an authority.
     transport: shared.publication_validate_registry_transport_via_network(registry, network)!
-    dir: publication_index_repo_path(registry)
+    dir: publication_index_repo_path(registry) !! return Err(publication_cache_user_folder_error(err))
     parent_path: files.dirname(dir)
     if parent_path == "" {
         return Err(publication_registry_cache_error(registry, "registry cache path has no parent"))
@@ -238,7 +246,7 @@ publication_ensure_local_index_clone: fn(registry: registry_identity.Publication
 
 publication_ensure_local_index_clone_via_network: fn<N: shared.PublicationRegistryNet>(registry: registry_identity.PublicationRegistryConfig, network: N) -[FS, Env, Exec, Net, Time.Wait, State]> String resolve.PublicationDiagnosticError! {
     transport: shared.publication_validate_registry_transport_via_network(registry, network)!
-    dir: publication_index_repo_path(registry)
+    dir: publication_index_repo_path(registry) !! return Err(publication_cache_user_folder_error(err))
     if !publication_validate_existing_index_clone(registry, dir, transport)! {
         return Err(publication_registry_cache_error(registry, "the local registry cache is unavailable; locked mode never downloads a new index"))
     }

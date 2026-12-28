@@ -21,18 +21,26 @@ use {
     assert_eq(findings[0].spelled, "Net")
 }
 
-#Test("path case: on disk the rule holds only below the lexicon's home, and reports each name once") {
-    root: "{path_case_sys.temp_dir()}/jet-path-case-{path_case_process.current_pid()}"
-    if path_case_files.exists(root) {
-        path_case_files.remove_all(root) !! panic("clear {root}: {err:Debug}")
-    }
+#Test("path case: on disk the rule holds only below the naming rule's home, and reports each name once") {
+    // A build step may put TMPDIR inside the checkout. The first two
+    // assertions need a tree with no enclosing naming rule.
+    temp: path_case_sys.temp_dir()
+    base: if path_case.repository("{temp}/probe") == None { temp.copy() } else { "/tmp" }
+    parent: path_case_files.open_directory(base) !! panic("open temporary folder: {err:Debug}")
+    name: "jet-path-case-{path_case_process.current_pid()}"
+    _: parent.create_directory(name, mode: Val(448)) !! panic("create fixture: {err:Debug}")
+    root: "{base}/{name}"
     path_case_files.create_dir_all("{root}/Core/Net") !! panic("create {root}: {err:Debug}")
     path_case_files.write("{root}/Core/Net/Tls.jet", "tls: fn() {{}}\n") !! panic("write: {err:Debug}")
     path_case_files.write("{root}/Core/Net/Udp.jet", "udp: fn() {{}}\n") !! panic("write: {err:Debug}")
     outside: path_case.disk_findings([String]{"{root}/Core/Net/Tls.jet"})
     assert(outside.len() == 0, "outside a repository the rule finds nothing, got {outside.len()}")
-    marker: "{root}/{path_case.LEXICON_PATH}"
-    path_case_files.create_dir_all("{root}/Compiler/JetFoundation/Data/Syntax") !! panic("create marker folder: {err:Debug}")
+    lexicon: "{root}/{path_case.LEXICON_PATH}"
+    path_case_files.create_dir_all(path_case_files.dirname(lexicon)) !! panic("create lexicon folder: {err:Debug}")
+    path_case_files.write(lexicon, "// toolchain\n") !! panic("write lexicon: {err:Debug}")
+    assert(path_case.disk_findings([String]{"{root}/Core/Net/Tls.jet"}).len() == 0, "Core alone is not a repository")
+    marker: "{root}/{path_case.RULE_PATH}"
+    path_case_files.create_dir_all(path_case_files.dirname(marker)) !! panic("create marker folder: {err:Debug}")
     path_case_files.write(marker, "// home\n") !! panic("write marker: {err:Debug}")
     placed: path_case.disk_findings([String]{"{root}/Core/Net/Tls.jet", "{root}/Core/Net/Udp.jet", "{root}/Core/Net/Tls.jet"})
     path_case_files.remove_all(root) !! panic("remove {root}: {err:Debug}")

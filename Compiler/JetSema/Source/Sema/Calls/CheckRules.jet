@@ -787,7 +787,8 @@ rule_known_written: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         typed_lit_view: foundation.ast_over_expr_typed_lit(tables, own, expression)
         head: typed_lit_view.head
         body: typed_lit_view.body
-        if head != (Val(foundation.types_syntax(graph.interner, type_delta, foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Path"})))) { return None }
+        made_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Path"})
+        if head != (Val(foundation.types_syntax(graph.interner, type_delta, made_ty))) { return None }
         if body == .Value(value) {
             known: rule_known_written(^type_delta, tables, own, graph, module_index, value, depth + 1) ?? return None
             return rule_known_path_text(known)
@@ -1609,7 +1610,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         if again { skip }
         ^call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
         call.words[CALL_RULE_PAIRED_WORD] = 1
-        check.context.rule_tables.passed.push(PassedRuleCall{owner: "{owner}", module_identity: rules[index].module_identity, rule: rules[index].span, call: call.move(), name_span: effective_name_span})
+        check.context.rule_tables.passed.push(PassedRuleCall{owner: "{owner}", module_identity: rules[index].module_identity, rule: rules[index].span, call: Shared<CallRuleHeard?>{Val(call.move())}, name_span: effective_name_span})
     }
     if waiting.len() == 0 { return hearing }
     // Each waiting rule takes its own row, made for it, so none is copied:
@@ -1694,7 +1695,7 @@ PassedRuleCall: struct {
     owner: String,
     module_identity: names.ModuleID,
     rule: foundation.Span,
-    call: CallRuleHeard,
+    call: Shared<CallRuleHeard?>,
     name_span: foundation.Span,
 }
 
@@ -1711,7 +1712,12 @@ call_rules_pass_again: fn(type_delta: ^[foundation.InternerDelta], program: Prog
     }
     check.context.rule_tables.passed = kept.move()
     loop row in again.move() {
-        call_rule_stage(^type_delta, program, environment, ^check, owner, "{owner}.again.{for_span.start}", rule, row.call.move(), row.name_span)
+        ^fault: String?{None}
+        if staged_take<CallRuleHeard>(row.call.move(), ^fault) == .Val(heard) {
+            call_rule_stage(^type_delta, program, environment, ^check, owner, "{owner}.again.{for_span.start}", rule, ^^heard, row.name_span)
+        } else if fault == .Val(reason) {
+            check_fault(^check.context, reason)
+        }
     }
 }
 
@@ -1789,7 +1795,12 @@ call_rules_reads_unchecked: fn(ast_names: names.NameTable, tables: foundation.AS
 
 // Whether a call of this body waits for its rule's answer with its errors
 // held back, so what is still unknown here is checked again after the run.
-call_rules_waiting: fn(check: BodyCheck) -> Bool { call_rules_held(check.context.comptime_body_sources) }
+call_rules_waiting: fn(check: BodyCheck) -> Bool {
+    loop row in check.context.comptime_body_sources {
+        if row.held { return true }
+    }
+    false
+}
 
 // After a staged call's ordinary checks wrote `held`: true when they failed,
 // so the call waits on its rules with the errors held back (a rejection
@@ -1798,8 +1809,9 @@ call_rules_waiting: fn(check: BodyCheck) -> Bool { call_rules_held(check.context
 call_rules_hold: fn(hearing: CallRuleHearing, held: ^^[foundation.Diagnostic], check: ^BodyCheck) -> Bool {
     if has_error_since(held, 0) {
         loop row in hearing.from..<check.context.comptime_body_sources.len() {
-            if check.context.comptime_body_sources[row].rule != None {
-                check.context.comptime_body_sources[row].rule_held = true
+            held_row: check.context.comptime_body_sources[row].payload.guard_read()
+            if held_row.value == .Val(source) && source.rule != None {
+                check.context.comptime_body_sources[row].held = true
             }
         }
         return true

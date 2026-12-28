@@ -17,6 +17,7 @@
 // anywhere else it is E1253. A local package stays
 // authoritative: an unmatched selector is E1253, never a fetch.
 use {
+    project_paths: jet_foundation.state_root
     jet_environment_names.[ENV_JET_INLINE_DEPS_FIXTURES]
     names: jet_foundation.names
     tree_hash: jetpack_foundation.tree_hash
@@ -109,18 +110,7 @@ InlineDepUnresolved: enum {
 // project-local source is authoritative: when it has the package but not a
 // matching version, no later root is consulted.
 pkg_inline_deps_resolve: fn(dep: InlineDep, script_dir: String, batteries: String?) -[FS, Env]> InlineDepResolved InlineDepUnresolved! {
-    if !pkg_inline_deps_valid_package_name(dep.name) { return Err(InlineDepUnresolved.InvalidName) }
-    if pkg_inline_deps_numeric_version(dep.selector) == None {
-        return Err(InlineDepUnresolved.InvalidSelector)
-    }
-    ^roots: [String]{files.join(files.join(script_dir, ".jet"), "inline-deps")}
-    if sys.get(PKG_INLINE_DEPS_FIXTURES_ENV) == {
-        .Val(fixtures) -> { roots.push(fixtures) }
-        .None -> {}
-    }
-    loop root in roots {
-        candidates: if pkg_inline_deps_list_versions(root, dep.name) == { .Val(candidates) -> candidates, .None -> skip, .Err(_) -> skip }
-        chosen: pkg_inline_deps_best_match(dep.selector, candidates) ?? return Err(InlineDepUnresolved.NoMatch)
+    if pkg_inline_deps_local(dep, script_dir)! == .Val(chosen) {
         // The same `sha256-<hex>` shape as `LockedPackage.content_hash`;
         // a hostile-tree failure stays typed for the caller.
         content_hash: if tree_hash.foundation_try_tree_hash(chosen.dir) == {
@@ -142,6 +132,26 @@ pkg_inline_deps_resolve: fn(dep: InlineDep, script_dir: String, batteries: Strin
         }
     }
     Ok(InlineDepResolved{name: dep.name.copy(), selector: dep.selector.copy(), resolved_version: battery.version.copy(), dir: battery.dir.copy(), content_hash: content_hash})
+}
+
+// Select a local version by its directory entries alone. Source admission
+// can inventory its names before resolution hashes any package contents.
+pkg_inline_deps_local: fn(dep: InlineDep, script_dir: String) -[FS, Env]> {version: String, dir: String}? InlineDepUnresolved! {
+    if !pkg_inline_deps_valid_package_name(dep.name) { return Err(InlineDepUnresolved.InvalidName) }
+    if pkg_inline_deps_numeric_version(dep.selector) == None {
+        return Err(InlineDepUnresolved.InvalidSelector)
+    }
+    ^roots: [String]{files.join((project_paths.state_root(script_dir, "inline-deps") !! return Err(InlineDepUnresolved.InvalidName)), ".jet/inline-deps")}
+    if sys.get(PKG_INLINE_DEPS_FIXTURES_ENV) == {
+        .Val(fixtures) -> { roots.push(fixtures) }
+        .None -> {}
+    }
+    loop root in roots {
+        candidates: if pkg_inline_deps_list_versions(root, dep.name) == { .Val(candidates) -> candidates, .None -> skip, .Err(_) -> skip }
+        chosen: pkg_inline_deps_best_match(dep.selector, candidates) ?? return Err(InlineDepUnresolved.NoMatch)
+        return Ok(Val(chosen))
+    }
+    Ok(None)
 }
 
 // The first-party battery `<batteries>/<name>` and the version its

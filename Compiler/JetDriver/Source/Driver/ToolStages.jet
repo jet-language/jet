@@ -547,9 +547,24 @@ moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot, all: Bool{false}) -
     hooks
 }
 
-// Whether a hook of `snapshot`'s packages may change an output's options
-// through its payload's `output`. Read from the text alone: a package with an
-// `#On` and the word `output` anywhere passes.
+// The text prefilter also matches comments and quoted examples. Only
+// exclude those when the lexer can identify the code unambiguously.
+// A paste or lexical error keeps the conservative answer.
+priv possible_output_hook: fn(source: String) -> Bool {
+    if !tool_stage_spells_on(source) { return false }
+    lexed: terminators.lex(source.bytes())
+    if lexed.diagnostics.len() > 0 || lexed.tables.has_paste { return true }
+    loop (index, token) in lexed.tokens {
+        if token.kind != lexer.TOKEN_HASH { skip }
+        if index + 1 >= lexed.tokens.len() { return true }
+        next_token: lexed.tokens[index + 1]
+        if next_token.kind != lexer.TOKEN_IDENT || lexer.token_text(lexed.tables, next_token) == "On" { return true }
+    }
+    false
+}
+
+// Whether a hook in any package might affect an output. The hook and
+// the use of its payload can be in different files.
 output_hooked: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
     ^hooks: false
     ^spells_output: false
@@ -557,7 +572,7 @@ output_hooked: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
         loop file in root.files {
             if !file.relative_path.ends_with(".jet") { skip }
             if !spells_output && file.source.contains("output") { spells_output = true }
-            if !hooks && tool_stage_spells_on(file.source) { hooks = true }
+            if !hooks && possible_output_hook(file.source) { hooks = true }
             if hooks && spells_output { return true }
         }
     }

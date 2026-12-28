@@ -4,6 +4,7 @@
 // publication of the checked `current` pointer. Every entry point runs under
 // the `profile-user-tools` lock on the tools state directory.
 use {
+    state_home: jet_foundation.state_root
     files: core.files
     sys: core.sys
     time: core.time
@@ -48,17 +49,17 @@ ToolGenerationRecord: struct {
 
 // ── Paths ──
 
-cli_tool_generation_dir: fn(generation: Int) -[Env]> String {
-    files.join(bin_projection.cli_tool_generations_dir(), "{generation}")
+cli_tool_generation_dir: fn(generation: Int) -[FS, Env]> String state_home.UserFolderError! {
+    Ok(files.join(bin_projection.cli_tool_generations_dir()!, "{generation}"))
 }
 
-cli_tool_manifest_path: fn() -[Env]> String {
-    files.join(bin_projection.cli_tools_state_dir(), TOOL_MANIFEST_FILE)
+cli_tool_manifest_path: fn() -[FS, Env]> String state_home.UserFolderError! {
+    Ok(files.join(bin_projection.cli_tools_state_dir()!, TOOL_MANIFEST_FILE))
 }
 
 // The profile lock; released at scope exit.
-cli_tool_profile_lock: fn() -[FS, Env, Time]> project_lock.RuntimeLock IOError! {
-    project_lock.env_runtime_lock(bin_projection.cli_tools_state_dir(), PROFILE_LOCK_SCOPE)!
+cli_tool_profile_lock: fn() -[FS, Env, Time]> project_lock.RuntimeLock cli_error.CLIError! {
+    project_lock.env_runtime_lock(bin_projection.cli_tools_state_dir()!, PROFILE_LOCK_SCOPE)!
 }
 
 // Unix seconds now.
@@ -76,18 +77,18 @@ cli_profile_failpoint: fn(phase: String) -[Env]> cli_error.CLIError! {
 // ── Manifest I/O ──
 
 cli_read_tool_manifest: fn() -[FS, Env]> tool_manifest.ToolManifest cli_error.CLIError! {
-    path: cli_tool_manifest_path()
+    path: cli_tool_manifest_path()!
     if !files.is_file(path) { return Ok(tool_manifest.ToolManifest.empty()) }
     tool_manifest.ToolManifest.parse(bin_projection.cli_read_bounded(path)!)!
 }
 
 cli_write_tool_manifest: fn(manifest: tool_manifest.ToolManifest) -[FS, Env]> cli_error.CLIError! {
-    files.create_dir_all(bin_projection.cli_tools_state_dir())!
-    partial: files.join(bin_projection.cli_tools_state_dir(), TOOL_MANIFEST_PARTIAL)
+    files.create_dir_all(bin_projection.cli_tools_state_dir()!)!
+    partial: files.join(bin_projection.cli_tools_state_dir()!, TOOL_MANIFEST_PARTIAL)
     if bin_projection.cli_stat_optional(partial)! != None { files.remove(partial)! }
     bin_projection.cli_write_synced(partial, manifest.format().bytes())!
-    bin_projection.cli_finalize_profile_pointer(partial, cli_tool_manifest_path())!
-    durable_sync.store_sync_store_directory(bin_projection.cli_tools_state_dir()) !! return Err(cli_error.CLIError.Store(err))
+    bin_projection.cli_finalize_profile_pointer(partial, cli_tool_manifest_path()!)!
+    durable_sync.store_sync_store_directory(bin_projection.cli_tools_state_dir()!) !! return Err(cli_error.CLIError.Store(err))
 }
 
 // Record the installed tools in the manifest: sources merge the old
@@ -177,14 +178,14 @@ cli_tool_generation_record_witness: fn(metadata: String, generation: Int) -> Str
 
 // A complete generation whose completion marker matches its metadata.
 cli_read_tool_generation_record: fn(generation: Int) -[FS, Env]> ToolGenerationRecord cli_error.CLIError! {
-    path: files.join(cli_tool_generation_dir(generation), PROFILE_META_FILE)
+    path: files.join(cli_tool_generation_dir(generation)!, PROFILE_META_FILE)
     if !files.is_file(path) {
         return Err(cli_error.CLIError.Other("tool generation {generation} has no metadata"))
     }
     text: bin_projection.cli_read_bounded(path)!
     tools: cli_parse_tool_generation_meta(text, generation)!
     witness: cli_tool_generation_record_witness(text, generation)!
-    marker: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation), PROFILE_COMPLETE_FILE))!
+    marker: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation)!, PROFILE_COMPLETE_FILE))!
     if marker != "{witness}\n" {
         return Err(cli_error.CLIError.Other("tool generation {generation} witness mismatch"))
     }
@@ -193,7 +194,7 @@ cli_read_tool_generation_record: fn(generation: Int) -[FS, Env]> ToolGenerationR
 
 // The tools of the published generation; none before the first publish.
 cli_read_current_tools: fn() -[FS, Env]> [bin_projection.InstalledUserTool] cli_error.CLIError! {
-    path: bin_projection.cli_tool_current_path()
+    path: bin_projection.cli_tool_current_path()!
     if !files.is_file(path) { return Ok([bin_projection.InstalledUserTool]{}) }
     pointer: generation_metadata.ToolProfilePointer.parse(bin_projection.cli_read_bounded(path)!)!
     if pointer.generation == 0 { return Ok([bin_projection.InstalledUserTool]{}) }
@@ -205,7 +206,7 @@ cli_read_current_tools: fn() -[FS, Env]> [bin_projection.InstalledUserTool] cli_
 }
 
 cli_tool_current_generation_locked: fn() -[FS, Env]> Int? cli_error.CLIError! {
-    path: bin_projection.cli_tool_current_path()
+    path: bin_projection.cli_tool_current_path()!
     if !files.is_file(path) { return Ok(None) }
     pointer: generation_metadata.ToolProfilePointer.parse(bin_projection.cli_read_bounded(path)!)!
     if pointer.generation > 0 { return Ok(Val(pointer.generation)) }
@@ -215,9 +216,9 @@ cli_tool_current_generation_locked: fn() -[FS, Env]> Int? cli_error.CLIError! {
 // Every generation directory's number, ascending; a non-numeric or zero
 // directory name is an error.
 cli_tool_generation_numbers: fn() -[FS, Env]> [Int] cli_error.CLIError! {
-    if !files.is_dir(bin_projection.cli_tool_generations_dir()) { return Ok([Int]{}) }
+    if !files.is_dir(bin_projection.cli_tool_generations_dir()!) { return Ok([Int]{}) }
     ^generations: [Int]{}
-    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir())! {
+    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir()!)! {
         info: files.stat(entry.path)!
         if !info.is_dir || info.is_symlink { skip }
         generation: generation_metadata.cli_parse_u64(entry.name) ?? return Err(cli_error.CLIError.Other("invalid tool generation name"))
@@ -229,9 +230,9 @@ cli_tool_generation_numbers: fn() -[FS, Env]> [Int] cli_error.CLIError! {
 }
 
 cli_tool_next_generation: fn() -[FS, Env]> Int cli_error.CLIError! {
-    files.create_dir_all(bin_projection.cli_tool_generations_dir())!
+    files.create_dir_all(bin_projection.cli_tool_generations_dir()!)!
     ^maximum: 0
-    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir())! {
+    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir()!)! {
         generation: generation_metadata.cli_parse_u64(entry.name) ?? return Err(cli_error.CLIError.Other("invalid tool generation `{entry.name}`"))
         info: files.stat(entry.path)!
         if generation == 0 || !info.is_dir || info.is_symlink {
@@ -246,15 +247,15 @@ cli_tool_next_generation: fn() -[FS, Env]> Int cli_error.CLIError! {
 // ── Disk usage ──
 
 cli_tool_generation_disk_bytes: fn(generation: Int) -[FS, Env]> Int cli_error.CLIError! {
-    cli_disk_file_bytes(cli_tool_generation_dir(generation), None)!
+    cli_disk_file_bytes(cli_tool_generation_dir(generation)!, None)!
 }
 
 cli_tool_profile_state_disk_bytes: fn() -[FS, Env]> Int cli_error.CLIError! {
-    cli_disk_file_bytes(bin_projection.cli_tools_state_dir(), Val("generations"))!
+    cli_disk_file_bytes(bin_projection.cli_tools_state_dir()!, Val("generations"))!
 }
 
 cli_tool_profile_bin_disk_bytes: fn() -[FS, Env]> Int cli_error.CLIError! {
-    cli_disk_file_bytes(bin_projection.cli_user_bin_dir(), None)!
+    cli_disk_file_bytes(bin_projection.cli_user_bin_dir()!, None)!
 }
 
 // Regular-file bytes below `path` without following links; `excluded`
@@ -279,7 +280,7 @@ cli_disk_file_bytes: fn(path: String, excluded: String?) -[FS]> Int cli_error.CL
 // completed is removed on failure.
 cli_write_tool_generation_locked: fn(verification: seal_record.StoreVerification, tools: [bin_projection.InstalledUserTool], live: ^^bin_projection.ToolLiveInstall?) -[FS, Env, Exec, Time, Rand, State]> Int cli_error.CLIError! {
     generation: cli_tool_next_generation()!
-    generation_dir: cli_tool_generation_dir(generation)
+    generation_dir: cli_tool_generation_dir(generation)!
     files.create_dir_all(generation_dir)!
     if cli_tool_write_generation_body(verification, generation, generation_dir, tools, live) == {
         .Ok(written) -> Ok(written)
@@ -301,7 +302,7 @@ cli_tool_write_generation_body: fn(verification: seal_record.StoreVerification, 
     witness: cli_tool_generation_record_witness(meta, generation)!
     bin_projection.cli_write_synced(files.join(generation_dir, PROFILE_COMPLETE_FILE), "{witness}\n".bytes())!
     durable_sync.store_sync_store_directory(generation_dir) !! return Err(cli_error.CLIError.Store(err))
-    durable_sync.store_sync_store_directory(bin_projection.cli_tool_generations_dir()) !! return Err(cli_error.CLIError.Store(err))
+    durable_sync.store_sync_store_directory(bin_projection.cli_tool_generations_dir()!) !! return Err(cli_error.CLIError.Store(err))
     pending: generation_metadata.ToolProfilePointer{generation: generation, witness: witness.copy()}.format()!
     bin_projection.cli_atomic_write_pending_pointer(pending.bytes())!
     cli_profile_failpoint("after-generation")!
@@ -362,9 +363,9 @@ cli_ensure_tool_generation_roots: fn(verification: seal_record.StoreVerification
 // generation used. A crash or an interrupted cleanup leaves the last
 // published name usable; stale names go on the next successful publish.
 cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [bin_projection.InstalledUserTool]) -[FS, Env]> cli_error.CLIError! {
-    files.create_dir_all(hangar_root.foundation_user_config_root())!
-    files.create_dir_all(bin_projection.cli_user_bin_dir())!
-    if files.stat(bin_projection.cli_user_bin_dir())!.is_symlink {
+    files.create_dir_all(hangar_root.foundation_user_config_root()!)!
+    files.create_dir_all(bin_projection.cli_user_bin_dir()!)!
+    if files.stat(bin_projection.cli_user_bin_dir()!)!.is_symlink {
         return Err(cli_error.CLIError.Other("legacy profile bin symlink requires explicit migration"))
     }
     previous: cli_read_current_tools() !! [bin_projection.InstalledUserTool]{}
@@ -374,11 +375,11 @@ cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [bin_pr
     }
     loop tool in tools {
         loop bin in tool.bins {
-            path: files.join(bin_projection.cli_user_bin_dir(), generation_metadata.cli_physical_bin_name(bin))
+            path: files.join(bin_projection.cli_user_bin_dir()!, generation_metadata.cli_physical_bin_name(bin))
             bin_projection.cli_install_profile_projection(generation, bin) !! return Err(bin_projection.cli_managed_tool_write_error(bin, path, err))
         }
     }
-    durable_sync.store_sync_store_directory(bin_projection.cli_user_bin_dir()) !! return Err(cli_error.CLIError.Store(err))
+    durable_sync.store_sync_store_directory(bin_projection.cli_user_bin_dir()!) !! return Err(cli_error.CLIError.Store(err))
     pointer: generation_metadata.ToolProfilePointer{generation: generation, witness: witness.copy()}.format()!
     bin_projection.cli_atomic_write_current_pointer(pointer.bytes())!
     cli_profile_failpoint("after-current-pointer")!
@@ -389,7 +390,7 @@ cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [bin_pr
         loop bin in tool.bins {
             physical: generation_metadata.cli_physical_bin_name(bin)
             if active.contains(physical) { skip }
-            path: files.join(bin_projection.cli_user_bin_dir(), physical)
+            path: files.join(bin_projection.cli_user_bin_dir()!, physical)
             info: (bin_projection.cli_stat_optional(path) !! None) ?? skip
             if info.is_symlink {
                 return Err(cli_error.CLIError.ManagedTool("managed tool `{bin}` cannot remove symlink projection `{path}`"))
@@ -400,13 +401,13 @@ cli_publish_tool_generation: fn(generation: Int, witness: String, tools: [bin_pr
             files.remove(path) !! return Err(bin_projection.cli_managed_tool_write_error(bin, path, cli_error.CLIError.IO(err)))
         }
     }
-    durable_sync.store_sync_store_directory(bin_projection.cli_user_bin_dir()) !! return Err(cli_error.CLIError.Store(err))
+    durable_sync.store_sync_store_directory(bin_projection.cli_user_bin_dir()!) !! return Err(cli_error.CLIError.Store(err))
 }
 
 // ── Recovery ──
 
 cli_tool_pending_publish_locked: fn() -[FS, Env]> generation_metadata.ToolProfilePointer? cli_error.CLIError! {
-    path: bin_projection.cli_tool_pending_path()
+    path: bin_projection.cli_tool_pending_path()!
     info: (bin_projection.cli_stat_optional(path) !! None) ?? return Ok(None)
     if !info.is_file || info.is_symlink {
         return Err(cli_error.CLIError.Other("tool generation pending pointer is not a regular file"))
@@ -422,10 +423,10 @@ cli_tool_pending_publish_locked: fn() -[FS, Env]> generation_metadata.ToolProfil
 // any generation whose publication crashed before switching `current`, and
 // republish the active generation.
 cli_recover_tool_profile_state: fn(verification: seal_record.StoreVerification) -[FS, Env, Exec, Time, Rand, State]> cli_error.CLIError! {
-    files.create_dir_all(bin_projection.cli_tools_state_dir())!
+    files.create_dir_all(bin_projection.cli_tools_state_dir()!)!
     partials: [String]{bin_projection.TOOL_PROFILE_POINTER_PARTIAL, bin_projection.TOOL_PROFILE_CURRENT_PARTIAL, bin_projection.TOOL_PROFILE_PENDING_PARTIAL, TOOL_MANIFEST_PARTIAL}
     loop name in partials {
-        partial: files.join(bin_projection.cli_tools_state_dir(), name)
+        partial: files.join(bin_projection.cli_tools_state_dir()!, name)
         info: (bin_projection.cli_stat_optional(partial) !! None) ?? skip
         if !info.is_file || info.is_symlink {
             return Err(cli_error.CLIError.Other("tool generation pointer partial is not a regular file"))
@@ -442,18 +443,18 @@ cli_recover_tool_profile_state: fn(verification: seal_record.StoreVerification) 
     pending_publish: cli_tool_pending_publish_locked()!
     ^publish: 0
     ^roll_forward: 0
-    if files.is_dir(bin_projection.cli_tool_generations_dir()) {
+    if files.is_dir(bin_projection.cli_tool_generations_dir()!) {
         ^generations: [Int]{}
-        loop entry in files.list_dir(bin_projection.cli_tool_generations_dir())! {
+        loop entry in files.list_dir(bin_projection.cli_tool_generations_dir()!)! {
             generation: generation_metadata.cli_parse_u64(entry.name) ?? return Err(cli_error.CLIError.Other("invalid tool generation name"))
             generations.push(generation)
         }
         generations.sort()
         loop generation in generations {
-            complete: files.join(cli_tool_generation_dir(generation), PROFILE_COMPLETE_FILE)
+            complete: files.join(cli_tool_generation_dir(generation)!, PROFILE_COMPLETE_FILE)
             if !files.is_file(complete) { skip }
             tools: cli_read_tool_generation_record(generation)!.tools
-            metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation), PROFILE_META_FILE))!
+            metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(generation)!, PROFILE_META_FILE))!
             witness: cli_tool_generation_record_witness(metadata, generation)!
             if bin_projection.cli_read_bounded(complete)!.trim() != witness {
                 return Err(cli_error.CLIError.Other("tool generation witness mismatch"))
@@ -474,7 +475,7 @@ cli_recover_tool_profile_state: fn(verification: seal_record.StoreVerification) 
             if known.contains(requested) { selected = requested }
         }
         tools: cli_read_tool_generation_record(selected)!.tools
-        metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(selected), PROFILE_META_FILE))!
+        metadata: bin_projection.cli_read_bounded(files.join(cli_tool_generation_dir(selected)!, PROFILE_META_FILE))!
         cli_publish_tool_generation(selected, cli_tool_generation_record_witness(metadata, selected)!, tools)!
     } else { bin_projection.cli_remove_pending_pointer()! }
 }
@@ -489,11 +490,11 @@ LegacyToolGeneration: struct {
 // Rewrite every complete legacy generation into the canonical schema (unless
 // an equal canonical generation exists) and archive the legacy directory.
 cli_migrate_legacy_tool_generations_locked: fn(verification: seal_record.StoreVerification) -[FS, Env, Exec, Time, Rand, State]> cli_error.CLIError! {
-    if !files.is_dir(bin_projection.cli_tool_generations_dir()) {
+    if !files.is_dir(bin_projection.cli_tool_generations_dir()!) {
         return
     }
     ^legacy: [LegacyToolGeneration]{}
-    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir())! {
+    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir()!)! {
         info: files.stat(entry.path)!
         if !info.is_dir || info.is_symlink {
             return Err(cli_error.CLIError.Other("invalid tool generation entry"))
@@ -522,7 +523,7 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: seal_record.StoreVe
         if !cli_canonical_tool_generation_matches(verification, tools)! {
             cli_write_tool_generation_locked(verification, tools, None)!
         }
-        archive: files.join(bin_projection.cli_tools_state_dir(), TOOL_LEGACY_GENERATIONS_DIR)
+        archive: files.join(bin_projection.cli_tools_state_dir()!, TOOL_LEGACY_GENERATIONS_DIR)
         files.create_dir_all(archive)!
         destination: files.join(archive, "generation-{old.generation}")
         if files.exists(destination) {
@@ -530,13 +531,13 @@ cli_migrate_legacy_tool_generations_locked: fn(verification: seal_record.StoreVe
         }
         files.rename(old.path, destination)!
         durable_sync.store_sync_store_directory(archive) !! return Err(cli_error.CLIError.Store(err))
-        durable_sync.store_sync_store_directory(bin_projection.cli_tool_generations_dir()) !! return Err(cli_error.CLIError.Store(err))
+        durable_sync.store_sync_store_directory(bin_projection.cli_tool_generations_dir()!) !! return Err(cli_error.CLIError.Store(err))
     }
 }
 
 // Whether a readable canonical generation already records `legacy`'s tools.
 cli_canonical_tool_generation_matches: fn(verification: seal_record.StoreVerification, legacy: [bin_projection.InstalledUserTool]) -[FS, Env, Time, State]> Bool cli_error.CLIError! {
-    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir())! {
+    loop entry in files.list_dir(bin_projection.cli_tool_generations_dir()!)! {
         generation: generation_metadata.cli_parse_u64(entry.name) ?? skip
         record: cli_read_tool_generation_record(generation) !! skip
         if record.tools.len() != legacy.len() { skip }
@@ -568,7 +569,7 @@ cli_parse_legacy_tool_generation_meta: fn(verification: seal_record.StoreVerific
     if entries.len() > generation_metadata.TOOL_PROFILE_MAX_TOOLS {
         return Err(cli_error.CLIError.Other("legacy profile tool count exceeds bound"))
     }
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots()!
     if !generation_metadata.cli_path_is_normalized_absolute(roots.root) {
         return Err(cli_error.CLIError.Other("profile Store authority is not an absolute normalized path"))
     }

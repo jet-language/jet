@@ -2,6 +2,7 @@
 // tree or an authorized snapshot, indexed by path and module alias.
 use {
     casing: jet_foundation.casing
+    syntax_registry: jetpack_foundation.syntax_registry
     shared3: jet_sema.shared3
     inline_deps: jet_pkg_model.inline_deps
 }
@@ -262,51 +263,93 @@ source_segment_matches: fn(aggregate: String, segment: shared3.SourceSegment, so
     source_segment_bytes_match(aggregate.bytes(), segment, source.bytes())
 }
 
-shared4: module {
-// Refuses the file names of a package that an import, or another computer,
-// would read as one: two files of one folder with the same words
-// (`HTTPClient.jet` beside `http_client.jet`), and `package.jet` or `run.jet`
-// in other capitals at the package's root. It reads names only, so the answer
-// is the same on every file system and comes before any source.
-check_file_names: fn(packages: [PackageInfo], source_units: [SourceUnit], diagnostics: ^[foundation.Diagnostic]) {
-    ^seen: [String:String]{}
-    loop unit in source_units {
-        if unit.embedded || unit.source_origin != shared3.SourceOrigin.Snapshot || unit.root_index >= packages.len() { skip }
-        if packages[unit.root_index].manifest_path == None || packages[unit.root_index].inline_package { skip }
-        path: unit.relative_path
-        lower: path.to_ascii_lower()
-        if path != lower && (lower == "package.jet" || lower == "run.jet") {
-            diagnostics.push(diagnostic_without_span("E0606", "`{path}` is the reserved file name `{lower}` in other capitals", "a package's `{lower}` is always written in small letters, and some computers can't tell the two names apart", "rename `{path}` to `{lower}`, or give it another name if it is a different file"))
-            skip
-        }
-        if !plain_stem(path) { skip }
-        key: "{unit.root_index}/{folder_of(path)}/{unit.module_name}"
-        if seen.get(key) == {
-            .Val(first) -> diagnostics.push(diagnostic_without_span("E0606", "`{first}` and `{path}` spell the same module name, `{unit.module_name}`", "an import finds its file by the words of its name, in any capitalization, so one folder can hold only one file with these words", "rename or remove one of the two files"))
-            .None -> { seen[key] = path.copy() }
-        }
+#Test("two entries of one folder can't share a spelling") {
+    assert(shared4.check_file_names([String]{"App/http_client.jet", "App/http_client.jet", "App/run.jet", "Web/HTTPClient.jet", "http_client/run.jet"}) == None)
+    loop pair in [[String]]{["http--client.jet", "http_client.jet"], ["Net/A.jet", "net/B.jet"], ["App/HTTPClient.jet", "App/http-client.jet"], ["HTTPClient.JET", "http_client.jet"], ["[ID].jet", "[id].jet"]} {
+        assert(shared4.check_file_names(pair) != None, "`{pair[0]}` & `{pair[1]}` clash")
     }
 }
 
-// Whether a file's name is words an import can spell: letters, digits, `_`
-// and `-` before `.jet`. Any other name (`[id].jet`) is reached by its path.
-plain_stem: fn(path: String) -> Bool {
-    if !path.ends_with(".jet") { return false }
-    bytes: path.bytes()
-    ^at: bytes.len() - ".jet".len()
-    loop at > 0 {
-        at -= 1
-        code: Int{bytes[at]}
-        if code == 47 { return true }
-        if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 45) { return false }
+shared4: module {
+// Test the spelling the directory supplied, never a successful open of a
+// lowercase path. A command home below the root is an ordinary source.
+reserved_file_problem: fn(name: String, at_root: Bool{true}) -> foundation.Diagnostic? {
+    lower: name.to_ascii_lower()
+    if name == lower { return None }
+    if lower != syntax_registry.PACKAGE_FILE && lower != syntax_registry.DEFAULT_ENTRY_FILE && !(at_root && syntax_registry.COMMAND_ROLE_FILES.contains(lower)) { return None }
+    Val(diagnostic_without_span("E0606", "`{name}` is the reserved file name `{lower}` in other capitals", "a package's `{lower}` is always written in small letters, and some computers can't tell the two names apart", "rename `{name}` to `{lower}`, or give it another name if it is a different file"))
+}
+
+// The entries one package's names were checked against. `seen` maps each
+// spelling key to the first entry in `paths` that has it.
+SourceNames: struct {
+    paths: [String]{},
+    seen: [String:Int]{},
+    folders: [String:Bool]{},
+}
+
+// A folder and a file are distinct entries: Foo.jet and Foo/run.jet
+// become ambiguous only when the same import reaches both. Check the
+// spelling as well as the words, even for literal-only names like [id].
+source_name_problem: fn(taken: ^SourceNames, path: String, directory: Bool) -> foundation.Diagnostic? {
+    folder: folder_of(path)
+    name: path_leaf(path)
+    if !directory {
+        if reserved_file_problem(name, folder == "") == .Val(problem) { return Val(problem) }
     }
-    true
+    kind: if directory { "folder" } else { "file" }
+    position: taken.paths.len()
+    taken.paths.push(path.copy())
+    word_key: if directory { casing.module_path_key(name, true) } else { casing.module_path_key(name.slice(0, name.len() - ".jet".len()), false) }
+    if word_key == .Val(words) {
+        key: "{kind}/words/{folder}/{words}"
+        if taken.seen.get(key) == .Val(at) {
+            if taken.paths[at] == path { return None }
+            return Val(diagnostic_without_span("E0606", "`{taken.paths[at]}` and `{path}` spell the same module name, `{words}`", "an import finds its file by the words of its name, in any capitalization, so one folder can hold only one entry with these words", "rename or remove one of the two {kind}s"))
+        }
+        taken.seen[key.move()] = position
+    }
+    folded: "{kind}/case/{folder}/{name.to_lower()}"
+    if taken.seen.get(folded) == .Val(at) && taken.paths[at] != path {
+        return Val(diagnostic_without_span("E0606", "`{taken.paths[at]}` and `{path}` differ only in capitalization", "some computers can't tell the two names apart", "rename or remove one of the two {kind}s"))
+    }
+    taken.seen[folded.move()] = position
+    None
+}
+
+// One namespace per package, whether the paths came from directory
+// entries, an editor overlay or a caller-supplied snapshot. Only folders
+// that contain sources participate. No file contents are needed.
+check_file_names: fn(paths: [String]) -> foundation.Diagnostic? {
+    ^taken: SourceNames{}
+    loop path in paths {
+        if file_name_problem(^taken, path) == .Val(problem) { return Val(problem) }
+    }
+    None
+}
+
+// One more file of the package `taken` describes, with its folders.
+file_name_problem: fn(taken: ^SourceNames, path: String) -> foundation.Diagnostic? {
+    if !path.to_ascii_lower().ends_with(".jet") { return None }
+    if source_name_problem(^taken, path, false) == .Val(problem) { return Val(problem) }
+    ^folder: folder_of(path)
+    loop folder != "" && !taken.folders.contains_key(folder) {
+        if source_name_problem(^taken, folder, true) == .Val(problem) { return Val(problem) }
+        parent: folder_of(folder)
+        taken.folders[folder.move()] = true
+        folder = parent
+    }
+    None
 }
 
 build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
     snapshot: request.authorized_sources
     ^diagnostics: [foundation.Diagnostic]{}
     validate_authorized_snapshot(snapshot, ^diagnostics)
+    if snapshot_name_problem(snapshot) == .Val(problem) {
+        diagnostics.push(problem)
+        return SourceCatalogResult{packages: [PackageInfo]{}, source_units: [SourceUnit]{}, entry_package_identity: "", diagnostics: diagnostics, complete: false}
+    }
     ^packages: [PackageInfo]{}
     loop root_index in 0..<snapshot.roots.len() {
         package: parse_package_root(snapshot, root_index, ^diagnostics)
@@ -502,15 +545,15 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
             source_units[index] = unit
         }
     }
-    check_file_names(packages, source_units, ^diagnostics)
+    complete: !has_errors2(diagnostics)
     SourceCatalogResult{
         packages: packages,
         source_units: source_units,
         entry_package_identity: entry_package_identity,
         co_root_packages: co_root_packages,
         deferred_entries: deferred_entries,
-        diagnostics: diagnostics.copy(),
-        complete: !has_errors2(diagnostics),
+        diagnostics: diagnostics,
+        complete: complete,
     }
 }
 

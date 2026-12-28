@@ -161,9 +161,12 @@ For an installed plugin, use the directory containing `tower.mjs` and `App/`:
 node ${CLAUDE_PLUGIN_ROOT}/tower.mjs help
 ```
 
-## Now reports
+## Notifications and CLI reports
 
-Post the epoch chain as a **Current epochs and progress** briefing on **Now**.
+Use `notify post --title "…" --by Pip` for an update on **Now**. Briefings and
+status snapshots are available through the CLI, not on **Now**.
+
+Post the epoch chain as a **Current epochs and progress** briefing.
 Refresh it at proven checkpoints and drop finished epochs. Derive progress
 from card evidence, not elapsed time; a briefing summarizes Tower state and
 never replaces cards or ballots. `publish` posts it, commits the board and
@@ -183,7 +186,7 @@ maps labels to percentages (0–100); links use `{card:"#12"}` or
 `{decision:"D-ID"}` with an optional `label`. References must exist when posted.
 `updatedAt` is optional on the snapshot and each workstream; posting always
 records its own timestamp and author. Snapshots replace the previous status,
-not card gates. Briefings keep collapsible history; `--sections sections.json`
+not card gates. Briefings retain history; `--sections sections.json`
 optionally adds an array of `{title,body,links}` markdown sections. The owner
 action list always adds live, non-draft, unratified ballots (including visual
 checks), so a snapshot never hides a new vote. Add `--json` for machine output.

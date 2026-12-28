@@ -2308,7 +2308,8 @@ comptime_reflection_method_info: fn(tables: foundation.ASTTables, registration: 
     result: shared3.effective_return_type(registration.interner, ^types, method_ret_id)
     ^dimensions: [foundation.TComptimeValue]{}
     loop parameter_index in 0..<method.params.len() {
-        loop dimension in comptime_reflection_type_dimensions(registration.interner, types, foundation.types_intern_syntax(registration.interner, ^types, method.params[parameter_index].ty)) {
+        param_ty_id: foundation.types_intern_syntax(registration.interner, ^types, method.params[parameter_index].ty)
+        loop dimension in comptime_reflection_type_dimensions(registration.interner, types, param_ty_id) {
             dimensions.push(dimension)
         }
     }
@@ -2328,6 +2329,7 @@ comptime_reflection_method_info: fn(tables: foundation.ASTTables, registration: 
         shared3.comptime_reflection_none(foundation.types_make(registration.interner, ^types, foundation.TypeView.Named{name: "Type"}))
     }
     method_type_params: [loop param in method.type_params { foundation.TComptimeValue.String{value: shared3.graph_name_text(registration, param.name)} }]
+    method_fail_ret_id: if method.return_type == .Val(each_type) { foundation.types_intern_syntax(registration.interner, ^types, each_type) } else { foundation.type_none() }
     comptime_reflection_struct(
         "MethodInfo",
         [ComptimeReflectionField]{
@@ -2336,7 +2338,7 @@ comptime_reflection_method_info: fn(tables: foundation.ASTTables, registration: 
             ComptimeReflectionField{name: "failure_contract", value: comptime_reflection_method_failure_type(registration.interner, ^types, method)},
             ComptimeReflectionField{name: "error_type", value: error_val},
             ComptimeReflectionField{name: "type_params", value: foundation.TComptimeValue.List{values: method_type_params}},
-            ComptimeReflectionField{name: "failure_source", value: foundation.TComptimeValue.String{value: shared3.failure_contract_source2(registration.interner, types, if method.return_type == .Val(each_type) { foundation.types_intern_syntax(registration.interner, ^types, each_type) } else { foundation.type_none() })}},
+            ComptimeReflectionField{name: "failure_source", value: foundation.TComptimeValue.String{value: shared3.failure_contract_source2(registration.interner, types, method_fail_ret_id)}},
             ComptimeReflectionField{name: "dimensions", value: foundation.TComptimeValue.List{values: dimensions}},
             ComptimeReflectionField{name: "facts", value: foundation.TComptimeValue.List{values: facts}},
             ComptimeReflectionField{name: "markers", value: foundation.TComptimeValue.List{values: markers}},
@@ -2458,7 +2460,8 @@ comptime_reflection_specialize_struct: fn(type_table: foundation.Interner, type_
     ^specialized: definition.copy()
     loop index in 0..<specialized.fields.len() {
         ty_id: foundation.types_intern_syntax(type_table, ^type_delta, definition.fields[index].ty)
-        specialized.fields[index].ty = foundation.types_syntax(type_table, type_delta, shared3.inference_substitute_type_bindings(type_table, ^type_delta, ty_id, bindings))
+        subst_ty_4: shared3.inference_substitute_type_bindings(type_table, ^type_delta, ty_id, bindings)
+        specialized.fields[index].ty = foundation.types_syntax(type_table, type_delta, subst_ty_4)
     }
     specialized
 }
@@ -2469,7 +2472,8 @@ comptime_reflection_specialize_enum: fn(type_table: foundation.Interner, type_de
     ^specialized: definition.copy()
     loop index in 0..<specialized.fields.len() {
         ty_id: foundation.types_intern_syntax(type_table, ^type_delta, definition.fields[index].ty)
-        specialized.fields[index].ty = foundation.types_syntax(type_table, type_delta, shared3.inference_substitute_type_bindings(type_table, ^type_delta, ty_id, bindings))
+        subst_ty_3: shared3.inference_substitute_type_bindings(type_table, ^type_delta, ty_id, bindings)
+        specialized.fields[index].ty = foundation.types_syntax(type_table, type_delta, subst_ty_3)
     }
     loop index in 0..<specialized.variants.len() {
         if definition.variants[index].payload == {
@@ -2477,13 +2481,15 @@ comptime_reflection_specialize_enum: fn(type_table: foundation.Interner, type_de
             // copy: the specialized payload owns its span; the declaration keeps its own.
             .Single(ty, span) -> {
                 ty_id2: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                specialized.variants[index].payload = foundation.VariantPayload.Single{ty: foundation.types_syntax(type_table, type_delta, shared3.inference_substitute_type_bindings(type_table, ^type_delta, ty_id2, bindings)), span: span}
+                subst_ty_5: shared3.inference_substitute_type_bindings(type_table, ^type_delta, ty_id2, bindings)
+                specialized.variants[index].payload = foundation.VariantPayload.Single{ty: foundation.types_syntax(type_table, type_delta, subst_ty_5), span: span}
             }
             .Named(fields) -> {
                 // copy: each specialized payload field owns its name and spans; the declaration keeps its own.
                 bound: [loop field in fields { 
                     _tid_3319: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                    foundation.VariantField{name: field.name.copy(), name_span: field.name_span.copy(), ty: foundation.types_syntax(type_table, type_delta, shared3.inference_substitute_type_bindings(type_table, ^type_delta, _tid_3319, bindings)), ty_span: field.ty_span.copy()}
+                    _sub_3319: shared3.inference_substitute_type_bindings(type_table, ^type_delta, _tid_3319, bindings)
+                    foundation.VariantField{name: field.name.copy(), name_span: field.name_span.copy(), ty: foundation.types_syntax(type_table, type_delta, _sub_3319), ty_span: field.ty_span.copy()}
                 }]
                 specialized.variants[index].payload = foundation.VariantPayload.Named{fields: bound}
             }
@@ -2770,7 +2776,8 @@ comptime_reflection_constants: fn(graph: shared3.RegistrationGraph, types: ^[fou
     owner_module: graph.modules[row.module_index]
     type_name_value: owner_module.nominals[row.row].symbol.name
     named_id: foundation.types_make(graph.interner, ^types, foundation.TypeView.Named{name: type_name_value.copy()})
-    owner: shared3.trait_constant_head(graph.interner, types, shared3.qualify_type(^types, graph, named_id, owner_module.module_identity)) ?? return [foundation.TComptimeValue]{}
+    qualified_ty: shared3.qualify_type(^types, graph, named_id, owner_module.module_identity)
+    owner: shared3.trait_constant_head(graph.interner, types, qualified_ty) ?? return [foundation.TComptimeValue]{}
     scope: shared3.comptime_reflection_declared_identity(graph, owner_module, type_name_value)
     ([loop found in shared3.of_type(^types, graph, row, owner, impls) { comptime_reflection_constant_info(
         found.name,
@@ -2916,7 +2923,8 @@ comptime_reflection_struct_type_info: fn(
         }
         ty_id: foundation.types_intern_syntax(registration.interner, ^types, field.ty)
         reflection_fields.push(comptime_reflection_field_info(tables, registration, ^types, caller, shared3.graph_name_text(registration, field.name), ty_id, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{shared3.graph_name_text(registration, definition.name)}.{shared3.graph_name_text(registration, field.name)}", registry, default, offset, default_literal))
-        dimensions.extend(comptime_reflection_type_dimensions(registration.interner, types, foundation.types_intern_syntax(registration.interner, ^types, field.ty)))
+        interned_ty_2: foundation.types_intern_syntax(registration.interner, ^types, field.ty)
+        dimensions.extend(comptime_reflection_type_dimensions(registration.interner, types, interned_ty_2))
     }
     ^method_values: [foundation.TComptimeValue]{}
     comptime_reflection_append_methods(tables, registration, ^types, caller, definition.methods, registered_module.module_path, identity, registry, bindings, ^method_values)
@@ -3021,7 +3029,8 @@ comptime_reflection_enum_type_info: fn(
         }
         ty_id: foundation.types_intern_syntax(registration.interner, ^types, field.ty)
         reflection_fields.push(comptime_reflection_field_info(tables, registration, ^types, caller, shared3.graph_name_text(registration, field.name), ty_id, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{shared3.graph_name_text(registration, definition.name)}.{shared3.graph_name_text(registration, field.name)}", registry, default, None, default_literal))
-        dimensions.extend(comptime_reflection_type_dimensions(registration.interner, types, foundation.types_intern_syntax(registration.interner, ^types, field.ty)))
+        interned_ty: foundation.types_intern_syntax(registration.interner, ^types, field.ty)
+        dimensions.extend(comptime_reflection_type_dimensions(registration.interner, types, interned_ty))
         facts.extend(comptime_reflection_type_fact_rows(registration.interner, ^types, "{shared3.graph_name_text(registration, definition.name)}.{shared3.graph_name_text(registration, field.name)}", ty_id))
     }
     loop (index, variant) in definition.variants {
@@ -3641,7 +3650,8 @@ comptime_reflection_template_type: fn(type_delta: ^[foundation.InternerDelta], g
         keyed.push(^^head)
     }
     if keyed.len() == 0 { return None }
-    Val(foundation.types_syntax(graph.interner, type_delta, comptime_reflection_headed_type(graph.interner, ^type_delta, keyed, ty, qualified: true)))
+    hoisted_val: comptime_reflection_headed_type(graph.interner, ^type_delta, keyed, ty, qualified: true)
+    Val(foundation.types_syntax(graph.interner, type_delta, hoisted_val))
 }
 
 // The declaration the head `shown` of a Type's `name` stands for
@@ -3862,6 +3872,7 @@ comptime_reflection_function_info: fn(registration: RegistrationGraph, types: ^[
     written_library: effect_declared_library_facts(registration, caller, comptime_reflection_declared_effect_names(function))
     declared: comptime_reflection_callable_signature(registration, ^types, caller, function, None, written_library, registered_module.source_file)
     signature: comptime_reflection_bound_signature(registration, ^types, caller, declared, bindings)
+    fn_fail_ret_id: if function.return_type == .Val(each_type) { foundation.types_intern_syntax(registration.interner, ^types, each_type) } else { foundation.type_none() }
     info: comptime_reflection_struct(
         "FunctionInfo",
         [ComptimeReflectionField]{
@@ -3871,7 +3882,7 @@ comptime_reflection_function_info: fn(registration: RegistrationGraph, types: ^[
             ComptimeReflectionField{name: "package", value: foundation.TComptimeValue.String{value: package.copy()}},
             ComptimeReflectionField{name: "signature", value: signature},
             ComptimeReflectionField{name: "failure_contract", value: comptime_reflection_method_failure_type(registration.interner, ^types, function)},
-            ComptimeReflectionField{name: "failure_source", value: foundation.TComptimeValue.String{value: failure_contract_source2(registration.interner, types, if function.return_type == .Val(each_type) { foundation.types_intern_syntax(registration.interner, ^types, each_type) } else { foundation.type_none() })}},
+            ComptimeReflectionField{name: "failure_source", value: foundation.TComptimeValue.String{value: failure_contract_source2(registration.interner, types, fn_fail_ret_id)}},
             ComptimeReflectionField{name: "span", value: comptime_reflection_span(function.name_span, registered_module.source_file)},
             ComptimeReflectionField{name: "reaches_panic", value: foundation.TComptimeValue.Bool{value: false}},
             ComptimeReflectionField{name: "facts", value: foundation.TComptimeValue.List{values: comptime_reflection_declared_function_facts(registration.interner, ^types, function, graph_name_text(registration, function.name))}},
@@ -3912,11 +3923,13 @@ comptime_reflection_specialize_func: fn(type_table: foundation.Interner, type_de
     ^specialized: function.copy()
     loop index in 0..<specialized.params.len() {
         ty_id: foundation.types_intern_syntax(type_table, ^type_delta, function.params[index].ty)
-        specialized.params[index].ty = foundation.types_syntax(type_table, type_delta, inference_substitute_type_bindings(type_table, ^type_delta, ty_id, bindings))
+        subst_ty_2: inference_substitute_type_bindings(type_table, ^type_delta, ty_id, bindings)
+        specialized.params[index].ty = foundation.types_syntax(type_table, type_delta, subst_ty_2)
     }
     if function.return_type == .Val(written) {
         written_id: foundation.types_intern_syntax(type_table, ^type_delta, written)
-        specialized.return_type = Val(foundation.types_syntax(type_table, type_delta, inference_substitute_type_bindings(type_table, ^type_delta, written_id, bindings)))
+        subst_ty: inference_substitute_type_bindings(type_table, ^type_delta, written_id, bindings)
+        specialized.return_type = Val(foundation.types_syntax(type_table, type_delta, subst_ty))
     }
     specialized
 }

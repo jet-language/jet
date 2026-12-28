@@ -1284,6 +1284,53 @@ is_copy2: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env
     answer
 }
 
+// Whether a value of `ty` holds no owned part at any depth: numbers, Bools,
+// Chars, views, and the optionals, results, tuples, fixed lists, structs and
+// enums made only of them. Its copy is a few fixed bytes, so an operand that a
+// later one changes is read as it was (spec: "Order of evaluation"). An owning
+// position still keeps only what is_copy2 allows without a written `.copy()`.
+holds_no_owned_part: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> Bool {
+    if is_copy2(^type_delta, ty, env, program, generic_params) { return true }
+    generic: generic_params.len() > 0 || env.generic_params.len() > 0
+    module_row: names_mod.module_index(env.module_identity)
+    kept: if generic { 0 } else { type_facts_kept(type_delta, ty, module_row) }
+    if (kept & TYPE_FACT_UNOWNED_KNOWN) != 0 { return (kept & TYPE_FACT_UNOWNED) != 0 }
+    ^path: [foundation.TypeID]{}
+    answer: unowned_walk(^type_delta, ty, env, program, generic_params, ^path)
+    if !generic { type_fact_keep(^type_delta, ty, module_row, if answer { TYPE_FACT_UNOWNED_KNOWN | TYPE_FACT_UNOWNED } else { TYPE_FACT_UNOWNED_KNOWN }) }
+    answer
+}
+
+// `path` holds the structs and enums the walk is inside: one that reaches
+// itself keeps that part in a box of its own.
+unowned_walk: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam], path: ^[foundation.TypeID]) -> Bool {
+    if is_copy2(^type_delta, ty, env, program, generic_params) { return true }
+    graph: program.registration_graph
+    parts: if foundation.types_kind(graph.interner, type_delta, ty) == {
+        .Option | .FixedList | .Tagged -> [foundation.TypeID]{type_i_ds.types_a_type(graph.interner, type_delta, ty)}
+        .Result -> [foundation.TypeID]{type_i_ds.types_a_type(graph.interner, type_delta, ty), type_i_ds.types_b_type(graph.interner, type_delta, ty)}
+        .Tuple | .Union -> [loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) if foundation.type_child_is_type(foundation.types_kind(graph.interner, type_delta, ty), index) { type_i_ds.types_child_type(graph.interner, type_delta, ty, index) }]
+        .Named | .Apply -> {
+            caller: type_module_row(graph, env.module_identity)
+            row: fork_row_at(^type_delta, ty, graph, caller) ?? return false
+            nominal: graph.modules[row.module_index].nominals[row.row]
+            if path.contains(ty) || nominal_linear(nominal) || nominal_declares(graph.interner.names, nominal, marker_hooks.MarkerHook.Copy) { return false }
+            ^walk: walk3()
+            facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+            if !facts.complete || !facts.cloneable || facts.holds_resource || facts.heap || facts.observable_clock { return false }
+            path.push(ty)
+            fork_parts(^type_delta, nominal, ty, graph)
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Never | .Case | .Quantity | .Measure -> return false
+    }
+    depth: path.len()
+    loop part in parts {
+        if !unowned_walk(^type_delta, part, env, program, generic_params, ^path) { return false }
+        loop path.len() > depth { _: path.pop() }
+    }
+    true
+}
+
 is_copy_walked: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, env: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> Bool {
     if scope_type_is_copy(^type_delta, ty, env, program) { return true }
     if lends_view(program.registration_graph.interner, type_delta, ty) { return true }
@@ -1454,32 +1501,90 @@ holds_declared_in: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.Ty
 }
 
 // Whether a value of `ty` acts when it goes: a resource or a value holding
-// one (a Close duty at any depth, a handle that never clones), a cell or
-// shared guard, a child process (its tree ends with its last handle), a
-// temporary directory (removed when its owner drops) or a `#Linear`
-// carrier such as a task handle (its duty speaks for it). A binding of one is
-// used by being held, so it is no unused binding (L0101).
+// one (a Close duty at any depth, including behind `Shared<T>`, a handle that
+// never clones), a cell or shared guard, a child process (its tree ends with
+// its last handle), a temporary directory (removed when its owner drops) or a
+// `#Linear` carrier such as a task handle (its duty speaks for it). A binding
+// of one is used by being held, so it is no unused binding (L0101).
 acts_when_dropped: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, generic_params: [foundation.TGenericParam]) -> Bool {
-    if carrier_declares(program.registration_graph.interner, type_delta, ty, marker_hooks.MarkerHook.Linear) { return true }
+    if generic_params.len() > 0 || environment.generic_params.len() > 0 {
+        ^seen: [String]{}
+        return acts_when_dropped_walk(^type_delta, ty, program, type_module_row(program.registration_graph, environment.module_identity), generic_params, ^seen)
+    }
+    module_row: names_mod.module_index(environment.module_identity)
+    kept: type_facts_kept(type_delta, ty, module_row)
+    if (kept & TYPE_FACT_DROP_KNOWN) != 0 { return (kept & TYPE_FACT_DROP) != 0 }
+    ^seen: [String]{}
+    answer: acts_when_dropped_walk(^type_delta, ty, program, type_module_row(program.registration_graph, environment.module_identity), generic_params, ^seen)
+    type_fact_keep(^type_delta, ty, module_row, if answer { TYPE_FACT_DROP_KNOWN | TYPE_FACT_DROP } else { TYPE_FACT_DROP_KNOWN })
+    answer
+}
+
+priv acts_when_dropped_walk: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, caller: Int, generic_params: [foundation.TGenericParam], seen: ^[String]) -> Bool {
     graph: program.registration_graph
-    caller: type_module_row(graph, environment.module_identity)
-    if foundation.types_kind(graph.interner, type_delta, ty) == {
-        .Int | .Float | .Bool | .IntN | .Float32 | .Char | .String | .Fn -> return false
+    if carrier_declares(graph.interner, type_delta, ty, marker_hooks.MarkerHook.Linear) { return true }
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
+        .Int | .Float | .Bool | .IntN | .Float32 | .Char | .String | .Fn | .Measure -> return false
+        .Shared | .List | .FixedList | .Option | .Tagged | .InlineRange | .Quantity -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            if acts_when_dropped_walk(^type_delta, inner, program, caller, generic_params, ^seen) { return true }
+        }
+        .Case -> {
+            payload: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            if acts_when_dropped_walk(^type_delta, payload, program, caller, generic_params, ^seen) { return true }
+        }
+        .Result | .Map -> {
+            first: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            if acts_when_dropped_walk(^type_delta, first, program, caller, generic_params, ^seen) { return true }
+            second: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            if acts_when_dropped_walk(^type_delta, second, program, caller, generic_params, ^seen) { return true }
+        }
+        .Tuple | .Union -> {
+            loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                if acts_when_dropped_walk(^type_delta, child, program, caller, generic_params, ^seen) { return true }
+            }
+        }
         .Named | .Apply | .Never -> {
             name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
             if name == "SharedGuard" { return true }
-            if foundation.types_kind(graph.interner, type_delta, ty) == foundation.TypeKind.Named && foundation.builtin_carrier_named(name) && !builtin_carriers.builtin_carrier_declares(name, marker_hooks.MarkerHook.Copy) {
+            if kind == foundation.TypeKind.Named && foundation.builtin_carrier_named(name) && !builtin_carriers.builtin_carrier_declares(name, marker_hooks.MarkerHook.Copy) {
                 return true
             }
             if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(row) {
-                if type_provider_close_owner(graph, graph.modules[row.module_index].nominals[row.row]) {
-                    return true
+                nominal: graph.modules[row.module_index].nominals[row.row]
+                if type_provider_close_owner(graph, nominal) { return true }
+                if nominal_close(^type_delta, graph, program.copy_facts, nominal, row).value { return true }
+                if nominal_linear(nominal) { return true }
+                shown: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, ty))
+                if seen.contains(shown) || seen.len() >= DECLARED_WALK { return false }
+                seen.push(shown)
+                if nominal.source == .SourceAST(item) {
+                    bindings: generic_bindings(graph.interner, type_delta, nominal, ty).bindings
+                    if item == {
+                        .TypeAlias(definition) -> {
+                            target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
+                            target: type_bound_member(^type_delta, graph, nominal, target_id, bindings)
+                            if acts_when_dropped_walk(^type_delta, target, program, caller, generic_params, ^seen) { return true }
+                        }
+                        .Distinct(definition) -> {
+                            base_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
+                            base: type_bound_member(^type_delta, graph, nominal, base_id, bindings)
+                            if acts_when_dropped_walk(^type_delta, base, program, caller, generic_params, ^seen) { return true }
+                        }
+                        .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+                    }
+                }
+                loop part in fork_parts(^type_delta, nominal, ty, graph) {
+                    if acts_when_dropped_walk(^type_delta, part, program, caller, generic_params, ^seen) { return true }
                 }
             } else if foundation.ir_runtime_handle_row(name) == .Val(handle_row) && foundation.IR_RUNTIME_HANDLES[handle_row].runtime.ends_with("Owner") {
                 return true
             }
         }
-        .List | .Map | .Shared | .Option | .Result | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
+        .TraitObject -> {}
     }
     ^walk: walk3()
     facts: type_facts(^type_delta, ty, program.registration_graph, program.copy_facts, caller, generic_params, ^walk)

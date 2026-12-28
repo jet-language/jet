@@ -12,6 +12,7 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [ChangeableNames](ChangeableNames.jet) — `^count: 0` makes a name you will change, and `place.in_place()` is a write window into the place itself.
 - [Compound](Compound.jet)
 - [ComprehensionForms](ComprehensionForms.jet)
+- [EvaluationOrder](EvaluationOrder.jet) — Read a number before changing it and keep the old text with an explicit copy.
 - [DefaultRefs](DefaultRefs.jet) — A default may reference an earlier parameter.
 - [DispatchHole](DispatchHole.jet) — A `<>` in an `if` header is its hole.
 - [FencedNames](FencedNames.jet) — `<: … :>` repeats its whole statement once per entry without creating a list.

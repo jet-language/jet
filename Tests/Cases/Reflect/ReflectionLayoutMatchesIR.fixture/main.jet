@@ -1,7 +1,7 @@
 // Each type's layout as `reflect().layout` reports it, checked against the
 // bytes the compiled program gives it: a member's offset is its address less
 // its value's, and a value's size is the distance between two list elements.
-// An enum case's payload offsets are the stores `rect` makes into its box.
+// An enum case's payload offsets are the stores `rect` makes into its inline value.
 use core.mem
 
 // A struct without `#Layout`: the compiler reorders its members.
@@ -34,11 +34,17 @@ Holder: struct {
     last: U16,
 }
 
-// An enum case's payload sits in its box after the tag word.
+// An enum case's payload sits inline after the tag word.
 Shape: enum {
     Dot,
     Circle(Float),
     Rect(w: U8, h: Int, k: U16),
+}
+
+// A tag and 57 payload bytes exceed the inline limit even before padding.
+Wide: enum {
+    Empty,
+    Data(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, tail: U8),
 }
 
 MIXED_SIZE: #run { Mixed.reflect().layout.size ?? -1 }
@@ -95,6 +101,14 @@ SHAPE_RECT: #run { Shape.reflect().layout.fields[2].offset ?? -1 }
 
 SHAPE_RECT_SIZE: #run { Shape.reflect().layout.fields[2].size ?? -1 }
 
+SHAPE_ALIGN: #run { Shape.reflect().layout.alignment ?? -1 }
+
+WIDE_SIZE: #run { Wide.reflect().layout.size ?? -1 }
+
+WIDE_DATA: #run { Wide.reflect().layout.fields[1].offset ?? -1 }
+
+WIDE_BYTES: #run { Wide.reflect().layout.fields[1].size ?? -1 }
+
 // One fact: what reflection reports against what the program has.
 agree: fn(what: String, reflected: Int, compiled: Int) {
     if reflected != compiled {
@@ -103,8 +117,12 @@ agree: fn(what: String, reflected: Int, compiled: Int) {
 }
 
 // Builds the Rect case; `jet emit --ir --fn rect` shows where it stores each
-// payload member in the box.
+// payload member in the inline value.
 rect: fn(w: U8, h: Int, k: U16) -> Shape { Shape.Rect{w: w, h: h, k: k} }
+
+wide_data: fn(n: Int, tail: U8) -> Wide {
+    Wide.Data{a: n, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, tail: tail}
+}
 
 run: fn() {
     mixed: [Mixed]{Mixed{a: U8{1}, b: 2, c: U8{3}, d: 4, e: U8{5}}, Mixed{a: U8{6}, b: 7, c: U8{8}, d: 9, e: U8{10}}}
@@ -152,7 +170,12 @@ run: fn() {
 
     // `h` is read at run time, so `rect` is built and called, not folded.
     shape: rect(U8{11}, mixed[0].b * 11, U16{33})
-    print("Shape: {SHAPE_SIZE} bytes, Circle at {SHAPE_CIRCLE}, Rect at {SHAPE_RECT} ({SHAPE_RECT_SIZE} bytes)")
+    print("Shape: {SHAPE_SIZE} bytes, alignment {SHAPE_ALIGN}, Circle at {SHAPE_CIRCLE}, Rect at {SHAPE_RECT} ({SHAPE_RECT_SIZE} bytes)")
+    boxed: wide_data(mixed[0].b, mixed[0].e)
+    if boxed == {
+        .Data(a, _, _, _, _, _, _, tail) -> print("Wide: {WIDE_SIZE} bytes, Data at {WIDE_DATA} ({WIDE_BYTES} bytes), ends {a} {tail}")
+        .Empty -> print("empty")
+    }
     loop value in mixed { print("{value.a} {value.b} {value.c} {value.d} {value.e}") }
     loop value in ordered { print("{value.a} {value.b} {value.c}") }
     loop value in wide { print("{value.flag} {value.value} {value.small}") }

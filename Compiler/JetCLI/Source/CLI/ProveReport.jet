@@ -13,6 +13,7 @@ use {
     exit_codes: jet_foundation.exit_codes
     items_mod: jet_foundation.items
     parser_mod: jet_parser.shared
+    shared3: jet_sema.shared3
     shared4_mod: jet_pkg_model.shared4
 }
 use {
@@ -203,28 +204,6 @@ prove_budgets: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMember
     prefix: shared5.join(root, "")
     sources: [loop member in members { shared5.BudgetSource{path: member.absolute.removeprefix(prefix), sha256: member.sha256.copy()} }]
     shared5.budget_read_compatible(root, sources)
-}
-
-// Whether `items` declare a `#Test`; each named one is added to `sites`.
-prove_collect_tests: fn(ast_names: names_mod.NameTable, member: shared5.ProveMember, items: [foundation.Item], sites: ^[shared5.ProveTestSite]) -> Bool {
-    ^found: false
-    loop item in items {
-        if item == {
-            .Test(declared) -> {
-                found = true
-                if declared.name != names_mod.name_empty() {
-                    sites.push(shared5.ProveTestSite{name: names_mod.ast_name_text(ast_names, declared.name), path: member.path.copy(), line: render.diagnostic_line_at(member.source, declared.span.start)})
-                }
-            }
-            .Module(nested) -> {
-                if items_mod.ast_module_is_code(nested) && nested.body == .Val(body) {
-                    if prove_collect_tests(ast_names, member, body, ^sites) { found = true }
-                }
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
-        }
-    }
-    found
 }
 
 prove_digest_or_none: fn(schema: String, fields: [shared5.ProveField]) -> String {
@@ -532,6 +511,18 @@ prove_tests: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMember],
             skip
         }
         report: evidence_io.evidence_report_read(report_path) !! return Err(shared5.prove_evidence_refusal("couldn't read the test evidence of `{entry.path}`: {err.message}"))
+        ^ran_any: false
+        loop record in report.records {
+            if record.kind != evidence_mod.Kind2.Runtime && record.kind != evidence_mod.Kind2.Contract {
+                ran_any = true
+                break
+            }
+        }
+        if !ran_any && child_exit == verbs.EXIT_OK2 {
+            exit_code = shared5.EXIT_ICE2
+            errors = "{errors}jet prove: `{entry.path}` declared tests, but the test producer ran none\n"
+            skip
+        }
         bytes: evidence_encode.evidence_report_encode(report) !! return Err(shared5.prove_evidence_refusal("couldn't encode the test evidence of `{entry.path}`: {err.message}"))
         artifact: prove_crypto.sha256(bytes).hex()
         shared5.evidence_persist_at(identity.authority_root, report, bytes, artifact, report.revision.source, true) !! return Err(shared5.prove_evidence_refusal("couldn't record the test evidence of `{entry.path}`: {err.message}"))
@@ -1845,15 +1836,38 @@ prove_groups: fn(members: [ProveMember], color: Bool, json: Bool) -> [ProveGroup
                 loop root in snapshot.roots {
                     loop file in root.files { files.push(file.path.copy()) }
                 }
+                // Cached site paths are relative to the entry root, even when
+                // prove was invoked from a parent directory.
+                entry_root: shared4.entry_root_path(snapshot)
+                site_paths: [loop site in result.test_sites { shared4.physical_path2(entry_root, site.source_path) }]
+                loop (at, site) in result.test_sites {
+                    if !files.contains(site_paths[at]) {
+                        return Err(ProveStop{output: ice2("checked test site `{site.name}` (`{site.source_path}`) matched no file in the snapshot for `{member.path}`")})
+                    }
+                }
                 ^has_tests: false
                 ^sites: [ProveTestSite]{}
                 loop (other, candidate) in members {
                     if owned[other] { skip }
                     if other != index && !files.contains(candidate.absolute) { skip }
                     owned[other] = true
-                    parsed_tests: parser_mod.parse_source(candidate.source.bytes())
-            if prove_collect_tests(parsed_tests.names, candidate, parsed_tests.program.items, ^sites) {
+                    ^matched_sites: false
+                    loop (site_index, site) in result.test_sites {
+                        if site_paths[site_index] != candidate.absolute { skip }
+                        matched_sites = true
                         has_tests = true
+                        if site.name != "" {
+                            sites.push(ProveTestSite{name: site.name.copy(), path: candidate.path.copy(), line: render.diagnostic_line_at(candidate.source, site.offset)})
+                        }
+                    }
+                    if !matched_sites && !result.complete {
+                        ^parsed_tests: parser_mod.parse_source(candidate.source.bytes())
+                        loop declared in shared3.source_tests(^parsed_tests.names, ^parsed_tests.program) {
+                            has_tests = true
+                            if declared.name != names_mod.name_empty() {
+                                sites.push(ProveTestSite{name: names_mod.ast_name_text(parsed_tests.names, declared.name), path: candidate.path.copy(), line: render.diagnostic_line_at(candidate.source, declared.span.start)})
+                            }
+                        }
                     }
                 }
                 ^floor: shared4_mod.ClaimsGrade?{None}

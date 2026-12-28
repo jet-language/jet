@@ -12,6 +12,9 @@ use {
 
 JET_TARGET_LAYOUT_FACT_VERSION: "layout-facts-v3"
 
+// Native aggregates occupy whole words. An enum starts with one tag word.
+JET_TARGET_LAYOUT_WORD_BYTES: 8
+
 // The widest struct an enum case holds inline. An enum whose layout is
 // promised elsewhere boxes every value as wide as its widest case, so one
 // rare wide payload would make every value that wide. Past six words, a
@@ -622,11 +625,13 @@ jet_target_layout_member_order: fn(aligns: [Int], reorder: Bool) -> [Int] {
 }
 
 // Where the compiler's own placement puts the members of one struct, record
-// or enum case: `offsets` by member, `end` where the placed bytes end and
-// `alignment` the widest member's (1 for none).
+// or enum case. The unpadded end and member alignment describe the payload.
+// The size and alignment describe the whole value including tail padding.
 JetLayoutPlacement: struct {
     offsets: [Int],
     end: Int,
+    member_alignment: Int,
+    size: Int,
     alignment: Int,
 }
 
@@ -650,15 +655,17 @@ jet_target_layout_place: fn(sizes: [Int], aligns: [Int], start: Int, reorder: Bo
         cursor = jet_layout_checked_add(cursor, sizes[index]) ?? return None
         if aligns[index] > alignment { alignment = aligns[index] }
     }
-    Val(JetLayoutPlacement{offsets: offsets, end: cursor, alignment: alignment})
+    size: jet_target_layout_aggregate_size(cursor) ?? return None
+    Val(JetLayoutPlacement{offsets: offsets, end: cursor, member_alignment: alignment, size: size, alignment: JET_TARGET_LAYOUT_WORD_BYTES})
 }
 
 // The bytes of a struct or record value whose placed members end at `end`
 // (jet_target_layout_place): whole words, at least one, aligned to 8. A
 // member struct or record is aligned to 8 in its own aggregate.
 jet_target_layout_aggregate_size: fn(end: Int) -> Int? {
-    words: jet_layout_align_up(end, 8) ?? return None
-    Val(if words < 8 { 8 } else { words })
+    word: JET_TARGET_LAYOUT_WORD_BYTES
+    words: jet_layout_align_up(end, word) ?? return None
+    Val(if words < word { word } else { words })
 }
 
 // The bytes the native code generator gives struct `definition`: its members
@@ -690,13 +697,12 @@ jet_target_layout_native_aggregate_facts: fn(names: [String], layouts: [ByteLayo
     sizes: [loop layout in layouts { layout.size }]
     aligns: [loop layout in layouts { layout.alignment }]
     placed: jet_target_layout_place(sizes, aligns, 0, reorder) ?? return jet_target_layout_unknown(names)
-    size: jet_target_layout_aggregate_size(placed.end) ?? return jet_target_layout_unknown(names)
     fields: [loop index in 0..<names.len() { FieldLayoutFacts{name: names[index].copy(), offset: Val(placed.offsets[index]), size: Val(layouts[index].size), alignment: Val(layouts[index].alignment), stride: Val(layouts[index].stride)} }]
     ^needs_drop: false
     loop layout in layouts {
         if layout.needs_drop { needs_drop = true }
     }
-    common.Facts2{bytes: Val(ByteLayout{size: size, alignment: 8, stride: size, needs_drop: needs_drop}), fields: fields}
+    common.Facts2{bytes: Val(ByteLayout{size: placed.size, alignment: placed.alignment, stride: placed.size, needs_drop: needs_drop}), fields: fields}
 }
 
 // The bytes a value of `ty` takes as a member of a struct the native code
@@ -978,7 +984,8 @@ jet_target_layout_native_enum_facts: fn(type_table: common.Interner, type_delta:
     query.stores = false
     cycles: query.cycle_hits
     ^facts: [FieldLayoutFacts]{}
-    ^widest: 8
+    tag: JET_TARGET_LAYOUT_WORD_BYTES
+    ^widest: tag
     ^wrapped: false
     ^needs_drop: false
     loop variant in definition.variants {
@@ -1017,10 +1024,10 @@ jet_target_layout_native_enum_facts: fn(type_table: common.Interner, type_delta:
             }
         }
         if known {
-            if jet_target_layout_place(sizes, aligns, 8, false) == .Val(placed) {
-                if jet_layout_align_up(placed.end - 8, placed.alignment) == .Val(stride) {
-                    if placed.end > widest { widest = placed.end }
-                    facts.push(FieldLayoutFacts{name: names_mod.ast_name_text(type_table.names, variant.name), offset: Val(8), size: Val(placed.end - 8), alignment: Val(placed.alignment), stride: Val(stride)})
+            if jet_target_layout_place(sizes, aligns, tag, false) == .Val(placed) {
+                if jet_layout_align_up(placed.end - tag, placed.member_alignment) == .Val(stride) {
+                    if placed.size > widest { widest = placed.size }
+                    facts.push(FieldLayoutFacts{name: names_mod.ast_name_text(type_table.names, variant.name), offset: Val(tag), size: Val(placed.end - tag), alignment: Val(placed.member_alignment), stride: Val(stride)})
                     skip
                 }
             }
@@ -1040,8 +1047,8 @@ jet_target_layout_native_enum_facts: fn(type_table: common.Interner, type_delta:
         return common.Facts2{bytes: Val(jet_target_layout_scalar(8)), fields: facts}
     }
     if !stores && !wrapped && cycles == query.cycle_hits && jet_target_layout_enum_candidate(type_table.names, engine, definition, identity) {
-        if jet_layout_align_up(widest, 8) == .Val(size) && size <= JET_TARGET_LAYOUT_ENUM_INLINE_BYTES {
-            return common.Facts2{bytes: Val(ByteLayout{size: size, alignment: 8, stride: size, needs_drop: needs_drop}), fields: facts, enum_inline: true}
+        if widest <= JET_TARGET_LAYOUT_ENUM_INLINE_BYTES {
+            return common.Facts2{bytes: Val(ByteLayout{size: widest, alignment: JET_TARGET_LAYOUT_WORD_BYTES, stride: widest, needs_drop: needs_drop}), fields: facts, enum_inline: true}
         }
     }
     common.Facts2{bytes: Val(jet_target_layout_owned_word()), fields: facts, stores: stores}
@@ -1247,7 +1254,8 @@ jet_target_layout_resolved_name: fn(engine: TargetLayoutEngine, owner_qualified_
 }
 
 jet_target_layout_named_item: fn(type_table: common.Interner, type_delta: ^[common.InternerDelta], engine: TargetLayoutEngine, item: common.Item, identity: String, registry_key: String, args: [common.TypeID], query: ^JetTargetLayoutQuery) -> ByteLayout? {
-    key: common.type_identity_key(common.types_syntax(type_table, type_delta, common.types_make(type_table, ^type_delta, common.TypeView.Apply{name: registry_key.copy(), args: args.copy()})))
+    applied_id: common.types_make(type_table, ^type_delta, common.TypeView.Apply{name: registry_key.copy(), args: args.copy()})
+    key: common.type_identity_key(common.types_syntax(type_table, type_delta, applied_id))
     if !jet_target_layout_active(query, identity) {
         if names_mod.name_column_get(query.completed_keys, query.completed_positions, key) == .Val(position) {
             return query.completed[position].copy()

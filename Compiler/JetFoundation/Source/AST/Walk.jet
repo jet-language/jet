@@ -2,6 +2,12 @@
 // A visit reads the original checked parser node; no source-text discovery.
 // It reads each node through its file's AST tables (Nodes.jet) and hands the
 // visitor the node's handle; a visitor reads the node with `ast_expr`.
+use {
+    items_mod: "Items.jet"
+    names_mod: "Names.jet"
+    views_mod: "Views.jet"
+}
+
 ast_visit_expr: fn(tables: common.ASTTables, own: common.ASTTables, expression: common.ExprNode, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
     visitor(expression)
     if common.ast_over_expr_kind(tables, own, expression) == {
@@ -548,6 +554,342 @@ ast_visit_statement: fn(tables: common.ASTTables, own: common.ASTTables, stateme
             loop argument in args { ast_visit_expr(tables, own, argument, visitor) }
             ast_visit_body(tables, own, body.copy(), visitor, nested_expression)
         }
+    }
+}
+
+// Visits every expression anywhere in `program`: every item (recursively into
+// modules, type bodies, traits, impls, constants, tests and comptime items),
+// the script body, and program-level rule markers.
+ast_visit_program: fn(program: common.Program, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    ast_visit_items(program.tables, program.tables, program.items, visitor, nested_expression)
+    ast_visit_body(program.tables, program.tables, program.script_body, visitor, nested_expression)
+    // Every statement rule in `applied_rules` is also pushed to `rule_facts`
+    // (Parser/Entry.jet), which also holds file/module rules; walking `rule_facts`
+    // alone visits each rule marker expression once.
+    loop rule in program.rule_facts { ast_visit_marker(program.tables, program.tables, rule.marker, visitor) }
+}
+
+ast_visit_items: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    loop item in items { ast_visit_item(tables, own, item, visitor, nested_expression) }
+}
+
+ast_visit_item: fn(tables: common.ASTTables, own: common.ASTTables, item: common.Item, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    if item == {
+        .Func(function) -> ast_visit_func(tables, own, function, visitor, nested_expression)
+        .Struct(record) -> {
+            ast_visit_markers(tables, own, record.serde_markers, visitor)
+            ast_visit_markers(tables, own, record.type_markers, visitor)
+            ast_visit_fields(tables, own, record.fields, visitor)
+            loop field_loop in record.field_loops {
+                ast_visit_expr(tables, own, field_loop.source, visitor)
+                ast_visit_fields(tables, own, field_loop.fields, visitor)
+            }
+            loop binding in record.cli_bindings {
+                ast_visit_markers(tables, own, binding.markers, visitor)
+                ast_visit_expr(tables, own, binding.target, visitor)
+            }
+            loop method in record.methods { ast_visit_func(tables, own, method, visitor, nested_expression) }
+            loop block in record.trait_impls { ast_visit_trait_impl_block(tables, own, block, visitor, nested_expression) }
+            if record.marker == .Val(role) { ast_visit_role_impl(tables, own, role, visitor, nested_expression) }
+            if record.fact == .Val(role) { ast_visit_role_impl(tables, own, role, visitor, nested_expression) }
+            if record.effect_impl == .Val(effect_impl) { ast_visit_effect_impl(tables, own, effect_impl, visitor) }
+        }
+        .Enum(choice) -> {
+            ast_visit_markers(tables, own, choice.serde_markers, visitor)
+            ast_visit_markers(tables, own, choice.type_markers, visitor)
+            ast_visit_fields(tables, own, choice.fields, visitor)
+            loop variant in choice.variants {
+                ast_visit_markers(tables, own, variant.serde_markers, visitor)
+                if variant.discriminant_expr == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+            }
+            loop method in choice.methods { ast_visit_func(tables, own, method, visitor, nested_expression) }
+            loop block in choice.trait_impls { ast_visit_trait_impl_block(tables, own, block, visitor, nested_expression) }
+            if choice.effect_impl == .Val(effect_impl) { ast_visit_effect_impl(tables, own, effect_impl, visitor) }
+        }
+        .Distinct(definition) -> ast_visit_markers(tables, own, definition.type_markers, visitor)
+        .TypeAlias(definition) -> {
+            ast_visit_markers(tables, own, definition.markers, visitor)
+            loop choice in definition.choices {
+                if choice.cond == .Val(cond) { ast_visit_expr(tables, own, cond, visitor) }
+            }
+        }
+        .UnitFamily(definition) -> {
+            ast_visit_markers(tables, own, definition.markers, visitor)
+            if definition.dimension == .Val(.Derived(expr)) { ast_visit_expr(tables, own, expr, visitor) }
+        }
+        .Trait(definition) -> {
+            ast_visit_markers(tables, own, definition.markers, visitor)
+            loop constant in definition.constants {
+                if constant.default == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+            }
+            loop method in definition.methods {
+                ast_visit_markers(tables, own, method.markers, visitor)
+                ast_visit_params(tables, own, method.params, visitor)
+                if method.default_body == .Val(body) { ast_visit_body(tables, own, body, visitor, nested_expression) }
+            }
+            loop law in definition.laws { ast_visit_test(tables, own, law, visitor, nested_expression) }
+        }
+        .Impl(block) -> {
+            ast_visit_markers(tables, own, block.markers, visitor)
+            loop constant in block.constants { ast_visit_expr(tables, own, constant.value, visitor) }
+            loop method in block.methods { ast_visit_func(tables, own, method, visitor, nested_expression) }
+            if block.derive == .Val(role) { ast_visit_role_impl(tables, own, role, visitor, nested_expression) }
+        }
+        .Const(constant) -> {
+            ast_visit_markers(tables, own, constant.markers, visitor)
+            ast_visit_expr(tables, own, constant.value, visitor)
+        }
+        .Test(test) -> ast_visit_test(tables, own, test, visitor, nested_expression)
+        .Module(module_def) -> {
+            ast_visit_markers(tables, own, module_def.markers, visitor)
+            loop arg in module_def.args {
+                if arg == .Value(expr, _) { ast_visit_expr(tables, own, expr, visitor) }
+            }
+            if module_def.body == .Val(body) { ast_visit_items(tables, own, body, visitor, nested_expression) }
+            if module_def.config == .Val(config) { ast_visit_module_config(tables, own, config, visitor) }
+            if module_def.foreign == .Val(foreign) {
+                loop ext in foreign.functions { ast_visit_params(tables, own, ext.params, visitor) }
+            }
+        }
+        .Comptime(comptime_item) -> {
+            if comptime_item.origin == .TemplateLoop(_, _, source) { ast_visit_expr(tables, own, source, visitor) }
+            ast_visit_derive_body(tables, own, comptime_item.body, visitor, nested_expression)
+        }
+    }
+}
+
+priv ast_visit_marker: fn(tables: common.ASTTables, own: common.ASTTables, marker: common.Marker, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop arg in marker.args {
+        if arg == .Expr(value) { ast_visit_expr(tables, own, value, visitor) }
+    }
+}
+
+priv ast_visit_markers: fn(tables: common.ASTTables, own: common.ASTTables, markers: [common.Marker], visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop marker in markers { ast_visit_marker(tables, own, marker, visitor) }
+}
+
+priv ast_visit_params: fn(tables: common.ASTTables, own: common.ASTTables, params: [common.Param], visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop param in params {
+        if param.default == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    }
+}
+
+priv ast_visit_contracts: fn(tables: common.ASTTables, own: common.ASTTables, clauses: [common.ContractClause], visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop clause in clauses {
+        ast_visit_expr(tables, own, clause.cond, visitor)
+        ast_visit_expr(tables, own, clause.message_expr, visitor)
+    }
+}
+
+priv ast_visit_func: fn(tables: common.ASTTables, own: common.ASTTables, function: common.Func, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    ast_visit_markers(tables, own, function.markers, visitor)
+    if function.head_pattern == .Val(pattern) { ast_visit_pattern(tables, own, pattern, visitor) }
+    ast_visit_params(tables, own, function.params, visitor)
+    ast_visit_contracts(tables, own, function.pre, visitor)
+    ast_visit_contracts(tables, own, function.post, visitor)
+    ast_visit_body(tables, own, function.body, visitor, nested_expression)
+}
+
+priv ast_visit_test: fn(tables: common.ASTTables, own: common.ASTTables, test: common.TestDef, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    ast_visit_markers(tables, own, test.markers, visitor)
+    if test.name_expr == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    if test.faults_expr == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    if test.expected_fail_expr == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    if test.reruns_expr == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    ast_visit_params(tables, own, test.params, visitor)
+    ast_visit_contracts(tables, own, test.pre, visitor)
+    ast_visit_body(tables, own, test.body, visitor, nested_expression)
+}
+
+priv ast_visit_fields: fn(tables: common.ASTTables, own: common.ASTTables, fields: [common.Field], visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop field in fields {
+        ast_visit_markers(tables, own, field.serde_markers, visitor)
+        if field.computed == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+        if field.default == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    }
+}
+
+priv ast_visit_trait_impl_block: fn(tables: common.ASTTables, own: common.ASTTables, block: common.TraitImplBlock, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    ast_visit_markers(tables, own, block.markers, visitor)
+    loop constant in block.constants { ast_visit_expr(tables, own, constant.value, visitor) }
+    loop method in block.methods { ast_visit_func(tables, own, method, visitor, nested_expression) }
+}
+
+priv ast_visit_derive_body: fn(tables: common.ASTTables, own: common.ASTTables, body: [common.DeriveBodyItem], visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    loop entry in body {
+        if entry == {
+            .Item(item) -> ast_visit_item(tables, own, item, visitor, nested_expression)
+            .Stmt(statement) -> ast_visit_statement(tables, own, statement, visitor, nested_expression)
+            .If(cond, _, then_body, else_body, _) -> {
+                ast_visit_expr(tables, own, cond, visitor)
+                ast_visit_derive_body(tables, own, then_body, visitor, nested_expression)
+                if else_body == .Val(branch) { ast_visit_derive_body(tables, own, branch, visitor, nested_expression) }
+            }
+            .Use(_, _) -> {}
+        }
+    }
+}
+
+priv ast_visit_role_impl: fn(tables: common.ASTTables, own: common.ASTTables, role: common.RoleImpl, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>, nested_expression: Bool) {
+    if role.group == .Val(markers) { ast_visit_markers(tables, own, markers, visitor) }
+    loop param in role.params {
+        if param.value == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    }
+    if role.body == .Val(body) { ast_visit_derive_body(tables, own, body, visitor, nested_expression) }
+}
+
+priv ast_visit_effect_impl: fn(tables: common.ASTTables, own: common.ASTTables, effect_impl: common.EffectImpl, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    if effect_impl.irreversible == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    if effect_impl.expert == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+    if effect_impl.access == .Val(value) { ast_visit_expr(tables, own, value, visitor) }
+}
+
+priv ast_visit_module_config: fn(tables: common.ASTTables, own: common.ASTTables, config: common.ModuleConfig, visitor: fn(common.ExprNode) -[Mem.Alloc, Mem.Rc, Time.Wait]>) {
+    loop expr in config.imports { ast_visit_expr(tables, own, expr, visitor) }
+    loop expr in config.members { ast_visit_expr(tables, own, expr, visitor) }
+    loop contrib in config.contributions {
+        if contrib.value == {
+            .Expr(value) -> ast_visit_expr(tables, own, value, visitor)
+            .Env(env) -> {
+                loop field in env.fields { ast_visit_expr(tables, own, field.value, visitor) }
+                loop service in env.services {
+                    loop field in service.fields { ast_visit_expr(tables, own, field.value, visitor) }
+                }
+            }
+            .Image(image) -> {
+                loop field in image.fields {
+                    if field.value == {
+                        .Other(value) -> ast_visit_expr(tables, own, value, visitor)
+                        .From(_, _) | .Platform(_, _, _) -> {}
+                    }
+                }
+            }
+            .Profile(profile) -> {
+                loop field in profile.fields { ast_visit_expr(tables, own, field.value, visitor) }
+            }
+            .Perf(perf) -> {
+                loop budget in perf.budgets {
+                    loop field in budget.fields { ast_visit_expr(tables, own, field.value, visitor) }
+                }
+                loop workload in perf.compile_workloads {
+                    ast_visit_expr(tables, own, workload.target, visitor)
+                    ast_visit_expr(tables, own, workload.patch, visitor)
+                }
+            }
+        }
+    }
+}
+
+#Test("ast_visit_program visits every item kind and nested modules") {
+    s: common.Span{start: 0, end: 1}
+    empty: names_mod.name_empty()
+    ^program: items_mod.ast_program()
+    mk: fn(^program, id: Int) -> common.ExprNode {
+        common.ast_add_expr_ident(^program.tables, empty, s, id)
+    }
+    mk_stmt: fn(^program, id: Int) -> common.StmtNode {
+        e: common.ast_add_expr_ident(^program.tables, empty, s, id)
+        views_mod.ast_add_stmt_expr(^program.tables, e)
+    }
+    mk_marker: fn(^program, id: Int) -> common.Marker {
+        e: common.ast_add_expr_ident(^program.tables, empty, s, id)
+        common.Marker{name: empty, negated: false, name_span: s, args: [common.MarkerCallArg]{common.MarkerCallArg.Expr{value: e}}, arg_labels: [common.CallLabel?]{None}, span: s, ct: None}
+    }
+
+    // 1. Func: body (1), param default (2), pre cond/msg (3, 4), marker (5)
+    ^top_fn: items_mod.ast_func(empty, s, s)
+    top_fn.body.push(mk_stmt(1))
+    top_fn.params.push(common.Param{convention: common.AccessConvention.Read, root: false, name: empty, name_span: s, public_label: None, zone: common.ParamZone.Either, ty: common.Type.Int, ty_span: s, default: Val(mk(2)), variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
+    top_fn.pre.push(common.ContractClause{cond: mk(3), message_expr: mk(4), message_span: s, span: s})
+    top_fn.markers.push(mk_marker(5))
+    program.items.push(common.Item.Func{value: top_fn})
+
+    // 2. Nested Module: inner func body (6), module arg value (7)
+    ^inner_fn: items_mod.ast_func(empty, s, s)
+    inner_fn.body.push(mk_stmt(6))
+    inner_mod: common.ModuleDef{name: empty, name_span: s, body: Val([common.Item]{common.Item.Func{value: inner_fn}}), span: s}
+    outer_mod: common.ModuleDef{name: empty, name_span: s, args: [common.ModuleArg]{common.ModuleArg.Value{expr: mk(7), span: s}}, body: Val([common.Item]{common.Item.Module{value: inner_mod}}), span: s}
+    program.items.push(common.Item.Module{value: outer_mod})
+
+    // 3. Struct: method (8), inline trait impl method (9) & const (10), field default (11) & computed (12)
+    ^st_method: items_mod.ast_func(empty, s, s)
+    st_method.body.push(mk_stmt(8))
+    ^st_impl_method: items_mod.ast_func(empty, s, s)
+    st_impl_method.body.push(mk_stmt(9))
+    ^record: items_mod.ast_struct(empty, s, s)
+    record.methods.push(st_method)
+    record.trait_impls.push(common.TraitImplBlock{trait_name: empty, trait_span: s, operator_rhs: None, operator_marker: None, methods: [common.Func]{st_impl_method}, compiler_generated: false, assoc_type_impls: [common.NamedType]{}, constants: [common.ImplConstValue]{common.ImplConstValue{name: empty, name_span: s, value: mk(10), span: s}}})
+    record.fields.push(common.Field{is_pub: true, is_package_pub: false, name: empty, name_span: s, ty: common.Type.Int, ty_span: s, serde_markers: [common.Marker]{}, redact: false, computed: Val(mk(12)), default: Val(mk(11)), default_ct: None})
+    program.items.push(common.Item.Struct{value: record})
+
+    // 4. Enum: method (13), inline trait impl method (14), variant discriminant (15)
+    ^en_method: items_mod.ast_func(empty, s, s)
+    en_method.body.push(mk_stmt(13))
+    ^en_impl_method: items_mod.ast_func(empty, s, s)
+    en_impl_method.body.push(mk_stmt(14))
+    ^choice: items_mod.ast_enum(empty, s, s)
+    choice.methods.push(en_method)
+    choice.trait_impls.push(common.TraitImplBlock{trait_name: empty, trait_span: s, operator_rhs: None, operator_marker: None, methods: [common.Func]{en_impl_method}, compiler_generated: false, assoc_type_impls: [common.NamedType]{}, constants: [common.ImplConstValue]{}})
+    choice.variants.push(common.Variant{name: empty, name_span: s, payload: common.VariantPayload.Unit, discriminant: None, discriminant_expr: Val(mk(15)), serde_markers: [common.Marker]{}})
+    program.items.push(common.Item.Enum{value: choice})
+
+    // 5. Trait: default body (16), law body (17), const default (18)
+    trait_def: common.TraitDef{
+        span: s,
+        is_pub: true,
+        is_package_pub: false,
+        name: empty,
+        name_span: s,
+        supertraits: [String]{},
+        assoc_types: [common.NamedSpan]{},
+        constants: [common.TraitConstDecl]{common.TraitConstDecl{name: empty, name_span: s, ty: common.Type.Int, ty_span: s, default: Val(mk(18)), span: s}},
+        methods: [common.TraitMethodSig]{common.TraitMethodSig{name: empty, name_span: s, type_params: [common.TypeParam]{}, params: [common.Param]{}, return_type: None, span: s, default_body: Val([common.StmtNode]{mk_stmt(16)}), is_pure: false, declared_effects: None, return_view_provenance: None, declared_return_view_provenance: None, markers: [common.Marker]{}}},
+        laws: [common.TestDef]{common.TestDef{span: s, name: empty, name_expr: None, faults_expr: None, faults: [String]{}, expected_fail_expr: None, expected_fail: false, marker_name_span: s, name_prefix: empty, name_span: s, params: [common.Param]{}, fn_keyword_span: None, body: [common.StmtNode]{mk_stmt(17)}}},
+    }
+    program.items.push(common.Item.Trait{value: trait_def})
+
+    // 6. Impl: method (19), constant (20)
+    ^imp_method: items_mod.ast_func(empty, s, s)
+    imp_method.body.push(mk_stmt(19))
+    program.items.push(common.Item.Impl{value: common.ImplDef{span: s, type_name: empty, type_span: s, trait_name: empty, trait_span: None, operator_rhs: None, operator_marker: None, methods: [common.Func]{imp_method}, delegation_field: empty, assoc_type_impls: [common.NamedType]{}, constants: [common.ImplConstValue]{common.ImplConstValue{name: empty, name_span: s, value: mk(20), span: s}}, is_lazy_derive: false, os_target: empty}})
+
+    // 7. Const: value (21)
+    program.items.push(common.Item.Const{value: items_mod.ast_const(empty, s, s, mk(21))})
+
+    // 8. Test: body (22), name_expr (23)
+    program.items.push(common.Item.Test{value: common.TestDef{span: s, name: empty, name_expr: Val(mk(23)), faults_expr: None, faults: [String]{}, expected_fail_expr: None, expected_fail: false, marker_name_span: s, name_prefix: empty, name_span: s, params: [common.Param]{}, fn_keyword_span: None, body: [common.StmtNode]{mk_stmt(22)}}})
+
+    // 9. Comptime: loop source (24), body if cond (25), nested stmt (26)
+    program.items.push(common.Item.Comptime{value: common.ComptimeItem{origin: common.ComptimeOrigin.TemplateLoop{var: empty, var_span: s, source: mk(24)}, body: [common.DeriveBodyItem]{common.DeriveBodyItem.If{cond: mk(25), cond_span: s, then_body: [common.DeriveBodyItem]{common.DeriveBodyItem.Stmt{value: mk_stmt(26)}}, else_body: None, span: s}}, span: s}})
+
+    // 10. TypeAlias: choice cond (27)
+    program.items.push(common.Item.TypeAlias{value: common.TypeAliasDef{is_pub: true, is_package_pub: false, name: empty, name_span: s, type_params: [common.TypeParam]{}, target: common.Type.Int, target_span: s, span: s, choices: [common.TypeAliasChoice]{common.TypeAliasChoice{cond: Val(mk(27)), target: common.Type.Int, target_span: s}}}})
+
+    // 11. UnitFamily: derived dimension expr (28)
+    program.items.push(common.Item.UnitFamily{value: common.UnitFamilyDef{is_pub: true, is_package_pub: false, family: empty, family_span: s, dimension: Val(common.UnitDimensionDecl.Derived{expr: mk(28)}), resolved_dimension: None, resolved_owner: None, base: None, members: [common.UnitFamilyMember]{}, span: s}})
+
+    // 12. Distinct: marker arg (29)
+    program.items.push(common.Item.Distinct{value: common.DistinctDef{is_pub: true, is_package_pub: false, type_markers: [common.Marker]{mk_marker(29)}, derives: [common.NamedSpan]{}, auto_derive_default: false, quantity: None, name: empty, name_span: s, base: common.Type.Int, base_span: s, range: None, span: s}})
+
+    // 13. Script body (30)
+    program.script_body.push(mk_stmt(30))
+
+    // 14. Program-level rule markers: statement rule in both applied_rules and
+    // rule_facts (31, mirrors Entry.jet:427-428) and file rule in rule_facts only (32).
+    stmt_rule: common.AppliedRuleApplication{marker: mk_marker(31), target: None, site: None}
+    program.applied_rules.push(stmt_rule.copy())
+    program.rule_facts.push(stmt_rule)
+    program.rule_facts.push(common.AppliedRuleApplication{marker: mk_marker(32), target: None, site: Val(items_mod.RuleSite.File)})
+
+    ^seen: [Int]{}
+    ast_visit_program(program, fn(^seen, expression: common.ExprNode) {
+        seen.push(common.ast_expr_id(program.tables, expression))
+    }, true)
+    assert_eq(seen.len(), 32)
+    loop expected in 1..32 {
+        ^hits: 0
+        loop id in seen { if id == expected { hits += 1 } }
+        assert(hits == 1, "ast_visit_program visited expr id {expected} {hits} times")
     }
 }
 

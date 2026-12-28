@@ -383,7 +383,12 @@ diagnostics_at_source: fn(diagnostics: ^[foundation.Diagnostic], start: Int, tem
 // a file, line or report asked for at a template's position finds the call.
 source_segments_take_templates: fn(segments: ^[SourceSegment], functions: [foundation.FnBody]) {
     if segments.len() == 0 { return }
-    segments[0].templates = function_templates(functions)
+    ^templates: [foundation.TemplateSpan]{}
+    loop template in segments[0].templates { templates.push(template) }
+    loop function in functions {
+        loop template in function.tree.templates { templates.push(template) }
+    }
+    segments[0].templates = foundation.template_table(^^templates)
 }
 
 source_file_at: fn(segments: [SourceSegment], fallback: String, fallback_origin: SourceOrigin, at: foundation.Span) -> String {
@@ -1045,7 +1050,9 @@ typed_text_mismatch: fn(type_delta: ^[foundation.InternerDelta], required: found
 // whether they can fail in a direction their place doesn't allow
 // (sema_type_nested_fn_failure_gap).
 nested_fn_failure_mismatch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic? {
-    if !type_carrier_compatible(type_table, type_delta, type_fn_failure_blind(type_table, ^type_delta, required), type_fn_failure_blind(type_table, ^type_delta, offered)) { return None }
+    blind_req: type_fn_failure_blind(type_table, ^type_delta, required)
+    blind_off: type_fn_failure_blind(type_table, ^type_delta, offered)
+    if !type_carrier_compatible(type_table, type_delta, blind_req, blind_off) { return None }
     required_fails: type_nested_fn_failure_gap(type_table, type_delta, required, offered, false) ?? return None
     required_form: if required_fails { "can fail" } else { "cannot fail" }
     offered_form: if required_fails { "cannot fail" } else { "can fail" }

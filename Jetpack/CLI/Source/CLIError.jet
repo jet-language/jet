@@ -5,9 +5,12 @@
 // package-generation refusal and `ManagedTool` the E1340 managed-tool write
 // refusal.
 use {
+    exit_codes: jet_foundation.exit_codes
     foundation: jet_foundation.common
+    state_home: jet_foundation.state_root
     authority: jet_pkg_model.shared5
     environment_error: jetpack_environment.environment_error
+    terminal: jetpack_foundation.terminal
     store_error: "../../Store/Source/Hangar/StoreError.jet"
 }
 
@@ -24,6 +27,7 @@ CLIError: enum {
     Store(store_error.StoreError),
     Environment(environment_error.EnvironmentError),
     Diagnostic(foundation.Diagnostic),
+    UserFolder(state_home.UserFolderError),
     Reported(Int),
 
     // An authority, workspace, or lock refusal as its registered diagnostic.
@@ -42,6 +46,7 @@ CLIError: enum {
             .Store(error) -> error.message()
             .Environment(error) -> error.message()
             .Diagnostic(diagnostic) -> diagnostic.what
+            .UserFolder(error) -> error.message()
             .Reported(code) -> "command failed with exit code {code}"
         }
     }
@@ -53,7 +58,7 @@ CLIError: enum {
             .NotFound(_) -> true
             .Store(error) -> error.is_not_found()
             .Environment(error) -> error.is_not_found()
-            .InvalidData(_) | .PermissionDenied(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .ManagedTool(_) | .Diagnostic(_) | .Reported(_) -> false
+            .InvalidData(_) | .PermissionDenied(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .ManagedTool(_) | .Diagnostic(_) | .UserFolder(_) | .Reported(_) -> false
         }
     }
 
@@ -62,7 +67,7 @@ CLIError: enum {
             .IO(error) -> cli_io_error_is_permission_denied(error)
             .PermissionDenied(_) -> true
             .Store(error) -> cli_store_error_is_permission_denied(error)
-            .InvalidData(_) | .NotFound(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .ManagedTool(_) | .Environment(_) | .Diagnostic(_) | .Reported(_) -> false
+            .InvalidData(_) | .NotFound(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .ManagedTool(_) | .Environment(_) | .Diagnostic(_) | .UserFolder(_) | .Reported(_) -> false
         }
     }
 
@@ -73,6 +78,15 @@ CLIError: enum {
     impl From(authority.AuthorityError) {
         from: fn(error: authority.AuthorityError) -> CLIError { CLIError.Diagnostic(error.diagnostic()) }
     }
+
+    impl From(state_home.UserFolderError) {
+        from: fn(error: state_home.UserFolderError) -> CLIError { CLIError.UserFolder(error.copy()) }
+    }
+}
+
+cli_user_folder_error: fn(theme: terminal.Theme, error: state_home.UserFolderError) -[IO, Time.Wait, State]> Int {
+    theme.error_coded("E2105", error.what, error.why, error.fix)
+    exit_codes.EXIT_USER_ERROR
 }
 
 cli_io_error_is_not_found: fn(error: IOError) -> Bool {

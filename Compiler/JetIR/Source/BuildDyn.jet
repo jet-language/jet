@@ -650,7 +650,8 @@ dyn_decode: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     tree: shared3.expr2(^m, p, ^b, receiver)
     if shared3.failed2(b) || tree < 0 { return -1 }
     if scalar == "string" {
-        if shared3.dyn_def(m, p, shared3.ty2(^m, p, b, receiver)) == .Val(dyn_row) {
+        recv_ty: shared3.ty2(^m, p, b, receiver)
+        if shared3.dyn_def(m, p, recv_ty) == .Val(dyn_row) {
             return dyn_text_read(^m, p, ^b, ty, dyn_row, tree, "jet_rt_codec_decode_string", span)
         }
     }
@@ -1062,7 +1063,8 @@ dyn_index_cell: fn(m: ^Module, p: Program, b: ^Builder, parent: Int, arg: Int, k
 // canonical Dyn and the operation is one of the tree methods here; None
 // leaves the operation to ir_handle_method.
 dyn_method: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, operation: foundation.HandleOp, args: [Int], span: foundation.Span) -> Int? {
-    dyn_row: dyn_def(m, p, ty2(^m, p, b, receiver)) ?? return None
+    recv_ty: ty2(^m, p, b, receiver)
+    dyn_row: dyn_def(m, p, recv_ty) ?? return None
     if operation == {
         .DynGetKey -> return Val(dyn_key_lookup(^m, p, ^b, ty, dyn_row, receiver, args, false, span))
         .DynHas -> return Val(dyn_key_lookup(^m, p, ^b, ty, dyn_row, receiver, args, true, span))
@@ -1220,16 +1222,35 @@ serde_encode: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, rec
 // the reference body: the value's captured tree, decoded (a range Int's
 // decode refuses a value outside its range, ir_dyn_range_decode).
 decoding_read: fn(m: ^Module, p: Program, function: foundation.FnBody, type_args: [foundation.TypeID]) -> {key: String, args: [foundation.TypeID]}? {
-    if function.role != core_modules.CORE_ROLE_TYPED_DECODE_READ || type_args.len() != 2 || !function.key.ends_with(function.name) {
-        return None
-    }
+    appending: function.name == "append_item"
+    if !appending && function.role != core_modules.CORE_ROLE_TYPED_DECODE_READ { return None }
+    if type_args.len() != 2 || !function.key.ends_with(function.name) { return None }
     if !names.module_is_core(function.module_identity) { return None }
     target: type_args[0]
     source: type_args[1]
-    if codec_impl(^m, p, target, "Decode", "__read") == .Val(own) {
+    prefix: function.key.slice(0, function.key.len() - function.name.len())
+    // Only the registered reader's sibling may lend its list to an
+    // appender. A same-named method elsewhere keeps its ordinary body.
+    if appending {
+        member: core_modules.core_role_member(core_modules.CORE_ROLE_TYPED_DECODE_READ)
+        row: function_row2(p, "{prefix}{member}") ?? return None
+        if p.functions[row].role != core_modules.CORE_ROLE_TYPED_DECODE_READ { return None }
+    }
+    method: if appending { "__read_append" } else { "__read" }
+    if codec_impl(^m, p, target, "Decode", method) == .Val(own) {
+        if appending {
+            row: function_row2(p, own.key) ?? return None
+            if !p.functions[row].synthetic { return None }
+        }
         ^args: own.args.copy()
         args.push(source.copy())
         return Val({key: own.key.copy(), args: args})
+    }
+    // Char, enums and custom Decode implementations stay on append_item.
+    if appending {
+        suffix: if type_view2(m, p, untag2(m, p, target)) == .Float32 { "f32" } else { codec_scalar(m, p, target) ?? return None }
+        if suffix == "char" { return None }
+        return Val({key: "{prefix}append_{suffix}", args: [foundation.TypeID]{intern_tid(^m, p, tid_syntax(m, p, source))}})
     }
     ^helper: ""
     ^args: [foundation.TypeID]{}
@@ -1262,6 +1283,6 @@ decoding_read: fn(m: ^Module, p: Program, function: foundation.FnBody, type_args
     }
     if helper == "" { return None }
     args.push(source.copy())
-    Val({key: "{function.key.slice(0, function.key.len() - function.name.len())}{helper}", args: [loop each_type in args { intern_tid(^m, p, tid_syntax(m, p, each_type)) }]})
+    Val({key: "{prefix}{helper}", args: [loop each_type in args { intern_tid(^m, p, tid_syntax(m, p, each_type)) }]})
 }
 }

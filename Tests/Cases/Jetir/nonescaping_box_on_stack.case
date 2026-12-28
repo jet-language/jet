@@ -1,16 +1,30 @@
 # A small heap allocation that never leaves its function lives in its frame
-# and then in registers: the slice a Reader's `take` returns, read in place
-# (binparse's loop). `jet inspect decisions` prints the function before and
-# after the passes; the outputs, worked out by hand, are the same at every
-# level. Slices and boxes that are returned, stored, captured or sent to a
-# task stay right on the heap.
+# and then in registers: Reader.take slices, Result boxes, small List buffers,
+# and Option boxes that are matched, skipped or given a default. An Option that is
+# named, or reassigned in a loop, still allocates; its output is checked all the same.
+# `jet inspect decisions` prints the functions before and after the passes; the
+# outputs are identical at O0, O1 and O2 with and without --checked-alloc.
+# Slices and boxes that are returned, stored, captured or sent to a task stay
+# right on the heap.
 fixture: NonescapingBoxOnStack.fixture
 env: NO_COLOR=1
 step: jet inspect decisions -O1 main.jet
 env: JET_OPT_DUMP=slices
 exit: 0
 stdout: ~ "after fn slices" # the dump names the loop that reads the slices
-stdout: count "jet_rt_free" = 2 # only a refused take's error box and its text are freed, no slice
+stdout: count "jet_rt_free" = 1 # only the refused take's text survives, its Result box is in the frame
+step boxes_o2: jet inspect decisions -O2 main.jet
+env: JET_OPT_DUMP=f_list,f_match,f_default,f_skip
+exit: 0
+stdout: ~ "after fn f_skip" # the dump holds the functions after the passes too
+stdout: count "jet_rt_alloc" = 0 # no Option, Result or List buffer alloc survives in after fn
+stdout: count "jet_rt_free" = 2 # only before fn f_default and f_skip free; after fn has zero
+step lit_o2: jet inspect decisions -O2 main.jet
+env: JET_OPT_DUMP=f_lit
+exit: 0
+stdout: ~ "after fn f_lit" # the dump includes the list literal loop
+stdout: count "jet_rt_alloc" = 1 # only before fn f_lit allocates; after fn f_lit has zero
+stdout: count "jet_rt_free" = 0 # no List buffer free survives in after fn f_lit
 step: jet run -O0 main.jet
 exit: 0
 stdout: = nonescaping_box_on_stack.out
@@ -20,3 +34,15 @@ stdout: = nonescaping_box_on_stack.out
 step: jet run -O2 main.jet
 exit: 0
 stdout: = nonescaping_box_on_stack.out
+step chk_o0: jet run -O0 --checked-alloc main.jet
+exit: 0
+stdout: = nonescaping_box_on_stack.out
+stderr: !~ "live at exit" # zero leaks at O0
+step chk_o1: jet run -O1 --checked-alloc main.jet
+exit: 0
+stdout: = nonescaping_box_on_stack.out
+stderr: !~ "live at exit" # zero leaks at O1
+step chk_o2: jet run -O2 --checked-alloc main.jet
+exit: 0
+stdout: = nonescaping_box_on_stack.out
+stderr: !~ "live at exit" # zero leaks at O2

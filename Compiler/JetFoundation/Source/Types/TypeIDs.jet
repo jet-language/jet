@@ -883,13 +883,15 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
     other: common.type_intern_syntax(^table, common.Type.Map{key: common.Type.String, key_span: None, value: common.Type.List{element: common.Type.Named{name: "Point"}}})
     assert(other != common.type_intern_syntax(^table, shapes[0]))
     // Canonical identity ignores Map key_span, non-identity tags, and Fn effect bounds.
-    assert(common.type_id_identity_equal(table, other, common.type_intern_syntax(^table, shapes[0])))
+    shape0_id: common.type_intern_syntax(^table, shapes[0])
+    assert(common.type_id_identity_equal(table, other, shape0_id))
     tagged_float: common.type_intern_syntax(^table, common.Type.Tagged{marker: common.TagMarker.User{name: "Celsius"}, inner: common.Type.Float})
     assert(common.type_id_identity_equal(table, tagged_float, common.TYPE_ID_FLOAT))
     crypto_id: common.type_intern_syntax(^table, common.Type.Tagged{marker: common.TagMarker.Internal{internal_tag: common.InternalTag.CoreCryptoNominal}, inner: common.Type.String})
     assert(!common.type_id_identity_equal(table, crypto_id, common.TYPE_ID_STRING))
     plain_fn: common.type_intern_syntax(^table, common.Type.Fn{params: [common.Type]{common.Type.Int, common.Type.Option{inner: common.Type.Char}}, ret: Val(common.Type.Result{ok: common.Type.Named{name: "Unit"}, err: common.Type.Named{name: "Err"}}), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-    assert(common.type_id_identity_equal(table, plain_fn, common.type_intern_syntax(^table, shapes[1])))
+    shape1_id: common.type_intern_syntax(^table, shapes[1])
+    assert(common.type_id_identity_equal(table, plain_fn, shape1_id))
 }
 
 #Test("a worker's own types merge to the ids a serial intern gives") {
@@ -940,11 +942,16 @@ delta_compute_canonical: fn(shared: common.Interner, delta: ^common.InternerDelt
     assert(keyed != bare)
     assert(common.type_id_identity_equal(table, keyed, bare))
     applied: common.type_intern_syntax(^table, common.Type.Apply{name: "<corelib>/core.compute.Tensor", args: [common.Type]{common.Type.Float}})
-    assert(common.type_id_identity_equal(table, applied, common.type_intern_syntax(^table, common.Type.Apply{name: "Tensor", args: [common.Type]{common.Type.Float}})))
-    assert(common.type_id_is_compute_tensor_family(table, common.type_intern_syntax(^table, common.Type.Named{name: "<corelib>/core.compute.Tensor"})))
+    applied_bare: common.type_intern_syntax(^table, common.Type.Apply{name: "Tensor", args: [common.Type]{common.Type.Float}})
+    assert(common.type_id_identity_equal(table, applied, applied_bare))
+    tensor_named: common.type_intern_syntax(^table, common.Type.Named{name: "<corelib>/core.compute.Tensor"})
+    assert(common.type_id_is_compute_tensor_family(table, tensor_named))
     user: common.type_intern_syntax(^table, common.Type.Named{name: "module:3:app:src/geo.jet.Complex"})
-    assert(!common.type_id_identity_equal(table, user, common.type_intern_syntax(^table, common.Type.Named{name: "Complex"})))
-    assert(!common.type_id_identity_equal(table, common.type_intern_syntax(^table, common.Type.Named{name: "<corelib>/core.math.NotAnExport"}), common.type_intern_syntax(^table, common.Type.Named{name: "NotAnExport"})))
+    bare_complex: common.type_intern_syntax(^table, common.Type.Named{name: "Complex"})
+    assert(!common.type_id_identity_equal(table, user, bare_complex))
+    not_export_core: common.type_intern_syntax(^table, common.Type.Named{name: "<corelib>/core.math.NotAnExport"})
+    not_export_bare: common.type_intern_syntax(^table, common.Type.Named{name: "NotAnExport"})
+    assert(!common.type_id_identity_equal(table, not_export_core, not_export_bare))
     ^delta: common.interner_fork_delta(table)
     own_keyed: common.delta_type_intern_syntax(table, ^delta, common.Type.Named{name: "<corelib>/core.math.Decimal"})
     own_bare: common.delta_type_intern_syntax(table, ^delta, common.Type.Named{name: "Decimal"})
@@ -1093,6 +1100,30 @@ OpenedName: struct {
     member: names_mod.Name,
 }
 
+// The kind of thing the check of a body asked for.
+AskedFacet: enum {
+    // The module whose names and policies the body is checked under.
+    ModuleCard,
+    // The declaration, without its body, a name of the body resolved to.
+    Head,
+    // The value of a module constant the body names.
+    ConstantValue,
+}
+
+// One question the check of a body asked, and what it was told. Every text is
+// the same in every process: a key, never a row or an id.
+AskedRow: struct {
+    // The key of the body's function.
+    owner: String,
+    // True for the check that ran after compile-time values landed.
+    after_values: Bool,
+    facet: AskedFacet,
+    // The key of the thing asked for.
+    asked: String,
+    // The digest of the answer.
+    answer: String,
+}
+
 // A zero-copy worker-local delta over an immutable shared `Interner`:
 // ids below `base` live in the shared interner (read directly with zero copy);
 // ids at or above `base` live in this delta at `(id - base)`.
@@ -1116,6 +1147,9 @@ InternerDelta: struct {
     // The names on the first such circle met, each leading to the next and
     // the last to the first.
     circle: [OpenedName]{[OpenedName]{}},
+    // What the check of the body asked, while its graph records it
+    // (RegistrationGraph.asked).
+    asked: [AskedRow]{[AskedRow]{}},
 }
 
 // The answers about types of the shared interner, ids below `base`, that

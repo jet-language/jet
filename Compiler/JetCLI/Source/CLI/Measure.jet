@@ -21,7 +21,6 @@ use {
 }
 use {
     diagnostics_mod: jet_foundation.diagnostics
-    names: jet_foundation.names
     render: jet_foundation.render
     status
 }
@@ -102,10 +101,10 @@ ns2: fn(ps: Int) -> String {
 }
 
 shared5: module {
-// What `--measure` needs from the tested files: the measured claims' names,
-// the budgets the files declare and the selected profile.
+// What `--measure` needs from the tested files: the budgets the files declare
+// and the selected profile. Measured claims come directly from the checked
+// test facts (`TTestFact.measured`), so computed names stay intact.
 Plan3: struct {
-    claims: [String],
     budgets: [Budget],
     profile: String,
 }
@@ -131,26 +130,12 @@ Record3: struct {
 // entry alone (as doctests, Doctests.jet). The compile validates the budgets
 // (and reports a broken one), so this only reads them.
 plan4: fn(snapshot: shared4.AuthorizedSourceSnapshot, package: Bool, profile: String) -> Plan3 {
-    ^plan: Plan3{claims: [String]{}, budgets: [Budget]{}, profile: profile.copy()}
+    ^plan: Plan3{budgets: [Budget]{}, profile: profile.copy()}
     if snapshot.roots.len() == 0 { return plan }
     loop file in snapshot.roots[0].files {
         if !package && file.path != snapshot.entry_path { skip }
         if !file.path.ends_with(".jet") { skip }
         parsed: shared4.parse_user_source(file.source)
-        loop item in parsed.program.items {
-            if item == .Test(test) {
-                loop statement in test.body {
-                    if foundation.ast_stmt_kind(parsed.program.tables, statement) == .ScopeMember {
-                        scope_member_view: foundation.ast_stmt_scope_member(parsed.program.tables, statement)
-                        member: names.ast_name_text(parsed.names, scope_member_view.name)
-                        if member == "measure" {
-                            plan.claims.push(if test.name != names.name_empty() { names.ast_name_text(parsed.names, test.name) } else { "" })
-                            break
-                        }
-                    }
-                }
-            }
-        }
         ^reported: [foundation.Diagnostic]{}
         ^td: [foundation.InternerDelta]{}
         loop spec in budget_specs.budget_elaborate_items(foundation.interner(), ^td, parsed.names, parsed.program.tables, parsed.program.items, ^reported) {
@@ -160,11 +145,11 @@ plan4: fn(snapshot: shared4.AuthorizedSourceSnapshot, package: Bool, profile: St
     plan
 }
 
-// The selected claims `plan` measures, in their order.
-claims2: fn(tests: [JetNativeTestCase], plan: Plan3) -> [JetNativeTestCase] {
+// The selected claims with a `.measure { … }` region, in their order.
+claims2: fn(tests: [JetNativeTestCase]) -> [JetNativeTestCase] {
     ^claims: [JetNativeTestCase]{}
     loop test in tests {
-        if plan.claims.contains(test.name) { claims.push(test.copy()) }
+        if test.measured { claims.push(test.copy()) }
     }
     claims
 }

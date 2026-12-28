@@ -220,9 +220,33 @@ context_resolve_effect_trait: fn(type_delta: ^[foundation.InternerDelta], writte
     graph: program.registration_graph
     caller: scope_caller_row(environment, graph)
     ^resolved_symbol: type_graph_trait_symbol_at(^type_delta, graph, caller, written)
-    if resolved_symbol == None && foundation.ROOTS.contains(written) && !context_module_declares_local_type(graph, caller, written) {
-        if call_core_module_identity(environment, program, "core.effects") == .Val(effects_identity) {
-            resolved_symbol = type_graph_trait_symbol_at(^type_delta, graph, type_module_row(graph, effects_identity), written)
+    if resolved_symbol == None {
+        // Only the real Core module can supply an ambient service. An
+        // imported module alias may qualify the same service root.
+        dot: written.partition(".")
+        root: if dot.tail == "" { written.copy() } else { dot.tail.copy() }
+        if foundation.ROOTS.contains(root) && !context_module_declares_local_type(graph, caller, dot.head) {
+            if call_core_module_identity(environment, program, "core.effects") == .Val(effects_identity) {
+                owner: type_module_row(graph, effects_identity)
+                ^visible: dot.tail == ""
+                if !visible && caller >= 0 {
+                    loop import_row in graph.modules[caller].imports {
+                        loop binding in import_row.bindings {
+                            if binding.symbol.kind == .Import && binding.local == dot.head && binding.target_module_index == .Val(bound_owner) && bound_owner == owner { visible = true }
+                        }
+                    }
+                }
+                if visible && owner >= 0 {
+                    loop item in graph.modules[owner].program.items {
+                        if item == .Trait(definition) && definition.type_params.len() == 0 {
+                            meta: effect_trait_meta(graph.interner.names, graph.modules[owner].program.tables, definition) ?? skip
+                            if meta.leaf != "" || !effect_names_its_root(meta.parent, root) { skip }
+                            resolved_symbol = type_graph_trait_symbol_at(^type_delta, graph, owner, graph_name_text(graph, definition.name))
+                            break
+                        }
+                    }
+                }
+            }
         }
     }
     if resolved_symbol == None && written.contains(".") {
@@ -267,7 +291,8 @@ context_resolve_effect_trait: fn(type_delta: ^[foundation.InternerDelta], writte
     module_name: graph.modules[trait_module].module_name
     trait_full_name: if module_name == "" { trait_def_name.copy() } else { "{module_name}.{trait_def_name}" }
     ^effect_key: "effect:{trait_key}"
-    ^effect_token: "{graph.modules[trait_module].package_identity}/{trait_def_name}"
+    effect_name: effect_provider_name(graph.modules[trait_module], meta, trait_def_name)
+    ^effect_token: "{graph.modules[trait_module].package_identity}/{effect_name}"
     ^emit_element: foundation.Type?{None}
     if is_prelude_emit {
         nominal: graph.modules[trait_module].nominals[nominal_row]
@@ -316,7 +341,8 @@ effect_trait_receiver_name: fn(type_delta: ^[foundation.InternerDelta], tables: 
         .TypeValue -> {
             type_value_view: foundation.ast_over_expr_type_value(tables, check.tables_own, receiver)
             ty: type_value_view.ty
-            Val(foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ty))))
+            interned_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
+            Val(foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, interned_ty)))
         }
         .Field -> {
             field_view: foundation.ast_over_expr_field(tables, check.tables_own, receiver)

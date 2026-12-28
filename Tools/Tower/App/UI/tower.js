@@ -5,7 +5,7 @@ import {
 import { renderMarkdown, splitBlocks } from './markdown.js';
 import { buildDoneMessageQueue, renderDoneMessageQueue } from './done-messages.js';
 import { applyIndexDelta } from './live-delta.js';
-import { renderNotifications, renderNowReports, refreshRelativeTimes, briefingBody } from './now.js';
+import { renderNotifications, refreshRelativeTimes } from './now.js';
 import { renderBallotIntro, lossText } from './ballot.js';
 
 import { gauntletDetail, projectGauntletStandings, renderGauntletDetail, renderGauntletStandings } from './gauntlet.js';
@@ -507,8 +507,7 @@ function undoToast(label, rev) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 7000);
 }
 
-// Now report sections fold per browser; the choice lives in localStorage so
-// live redraws and reloads keep it.
+// Keep the notification fold across live redraws and reloads.
 const REPORT_STORE = 'tower.now.reports';
 function reportFolds() {
   try { return JSON.parse(localStorage.getItem(REPORT_STORE) || '{}') || {}; } catch { return {}; }
@@ -558,7 +557,6 @@ function viewNow() {
   $('#focus-all')?.addEventListener('click', () => focusAll(openGenericDecisions()[0].id));
 
   v.appendChild(nowNotificationsNode());
-  v.appendChild(nowReportsNode());
 
   const queue = doneMessageBlock();
   if (queue) v.appendChild(queue);
@@ -593,7 +591,7 @@ let nowNotifs = null; // { html, node }
 function nowNotificationsNode() {
   const html = renderNotifications(S.notifications || [], { isOpen: reportIsOpen });
   if (nowNotifs?.html === html) return nowNotifs.node;
-  const node = el(`<div class="now-reports now-notifications">${html}</div>`);
+  const node = el(`<div class="now-notifications">${html}</div>`);
   node.addEventListener('click', (event) => {
     const clearOne = event.target.closest('[data-notif-clear]');
     if (clearOne) {
@@ -621,42 +619,6 @@ function nowNotificationsNode() {
     if (cardId) showDetail(cardId);
   });
   nowNotifs = { html, node };
-  return node;
-}
-
-// The reports block is the heaviest part of Now and rarely changes, while
-// agent writes redraw Now many times a minute. Reuse the built node while its
-// HTML is unchanged; events are delegated so a reused node needs no rebinding.
-let nowReports = null; // { html, node }
-function nowReportsNode() {
-  const html = renderNowReports(S, { isOpen: reportIsOpen });
-  if (nowReports?.html === html) return nowReports.node;
-  const node = el(`<div class="now-reports">${html}</div>`);
-  node.addEventListener('click', (event) => {
-    const summary = event.target.closest('summary');
-    const fold = summary?.parentElement;
-    // Only real clicks change the saved choice; a redraw's initial open state
-    // also fires `toggle`, and that must not overwrite anything.
-    if (fold?.matches('details[data-report]') && node.contains(fold)) {
-      setTimeout(() => saveReportFold(fold.dataset.report, fold.open), 0);
-      return;
-    }
-    const button = event.target.closest('[data-report-card], [data-report-decision]');
-    if (!button) return;
-    const decision = S.decisions.find(d => d.id === button.dataset.reportDecision);
-    if (decision && decision.group !== 'acceptance') return focusAll(decision.id);
-    const cardId = decision?.cardId || button.dataset.reportCard;
-    if (cardId) showDetail(cardId);
-  });
-  // Folded past briefings arrive without a body; fill one when it is shown.
-  node.addEventListener('toggle', () => {
-    for (const fold of node.querySelectorAll('.report__history[open] details.report__past[open]')) {
-      if (fold.querySelector(':scope > .report__body')) continue;
-      const record = (S.briefings || []).find(b => `briefing:${b.id}` === fold.dataset.report);
-      if (record) fold.insertAdjacentHTML('beforeend', briefingBody(record));
-    }
-  }, true);
-  nowReports = { html, node };
   return node;
 }
 

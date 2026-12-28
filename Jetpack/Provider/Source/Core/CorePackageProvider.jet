@@ -401,11 +401,18 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
     if offline { args.push("--offline") }
     files.create_dir_all(files.join(scratch.path, "home")) !! return Err(CargoBuildError.Failed("could not create Cargo home: {err:Debug}"))
     files.create_dir_all(files.join(scratch.path, "cargo-home")) !! return Err(CargoBuildError.Failed("could not create Cargo cache home: {err:Debug}"))
-    env: [String:String]{
+    ^env: [String:String]{
         "CARGO_HOME": "/work/output/cargo-home",
         "CARGO_TARGET_DIR": "/work/output",
         "HOME": "/work/output/home",
         "SOURCE_DATE_EPOCH": "0",
+    }
+    // The sandbox clears PATH. Resolve the host compiler before entry,
+    // without importing host search paths or changing pinned toolchains.
+    if !toolchain.pinned {
+        if files.which("rustc") == .Val(path) {
+            env["RUSTC"] = files.canonicalize(path) !! return Err(CargoBuildError.Failed("could not resolve host rustc: {err:Debug}"))
+        }
     }
     sandboxed: foundation_run_native_sandboxed(toolchain.cargo, args, pkg_dir, Val(scratch.path), env, false) !! return Err(CargoBuildError.SandboxUnavailable("Core Cargo action could not enter the native sandbox: {err.message()}"))
     receipt: sandboxed.receipt

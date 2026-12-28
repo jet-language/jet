@@ -236,7 +236,7 @@ scalar: fn(character: String) -> Int {
 
 // `argv` from `cwd`, its output captured, at most 900 seconds; a program
 // that cannot start or runs out of time ends the run.
-run_command: fn(spec: ProcessSpec) -> ProcessReceipt Err! {
+execute_command: fn(spec: ProcessSpec) -> ProcessReceipt Err! {
     receipt: spec.copy().timeout(time.duration_seconds(900)).output_limit(268435456).run()!
     if receipt.timed_out { return Err("subprocess.TimeoutExpired: timed out after 900 seconds") }
     Ok(receipt)
@@ -253,15 +253,15 @@ built: fn(receipt: ProcessReceipt, artifact: String) -> Build {
 // artifact at `.jet/build/STEM` beside the entry.
 build_jet: fn(root: String, scratch: String, name: String) -> Build Err! {
     entry: files.join(scratch, "{name}.jet")
-    receipt: run_command(process.cmd([files.join(root, "target/debug/jet"), "build", entry, "--release"]).cwd(scratch).env("JET_ROOT", scratch).env("PWD", scratch))!
+    receipt: execute_command(process.cmd([files.join(root, "target/debug/jet"), "build", entry, "--release"]).cwd(scratch).env("JET_ROOT", scratch).env("PWD", scratch))!
     Ok(built(receipt, files.join_all([scratch, ".jet/build", name])))
 }
 
 // One run of `binary` from the repository root: its wall time in
 // nanoseconds; a failure or an output other than EXPECTED ends the run.
-run_binary: fn(root: String, binary: String) -> Int Err! {
+time_binary: fn(root: String, binary: String) -> Int Err! {
     started: time.instant()
-    receipt: run_command(process.cmd([binary]).cwd(root))!
+    receipt: execute_command(process.cmd([binary]).cwd(root))!
     elapsed: started.elapsed().ns
     name: files.basename(binary)
     if !receipt.success {
@@ -311,10 +311,10 @@ measure: fn(options: Options) -> {report: String, code: Int} Err! {
     rust: build_jet(root, scratch, "rust_builtin")!
     source: build_jet(root, scratch, "jet_source")!
     native_artifact: files.join(scratch, "rust_native")
-    native: run_command(process.cmd([files.join(root, "Tools/Agent/JetEnv.jet"), "rustc", "-O", native_source, "-o", native_artifact.copy()]).cwd(root))!
+    native: execute_command(process.cmd([files.join(root, "Tools/Agent/JetEnv.jet"), "rustc", "-O", native_source, "-o", native_artifact.copy()]).cwd(root))!
     builds: Builds{jet_source_aot: source.copy(), rust_core_aot: rust.copy(), rust_native: built(native, native_artifact)}
     // rust_native, rust_core_aot, jet_source_aot: the order every arm runs in.
-    paths: [builds.rust_native.artifact, builds.rust_core_aot.artifact, builds.jet_source_aot.artifact]
+    paths: [builds.rust_native.artifact.copy(), builds.rust_core_aot.artifact.copy(), builds.jet_source_aot.artifact.copy()]
     // A Jet arm is unbuilt when its build failed or left no program; the
     // native arm when rustc left none.
     ^ready: paths.map(fn(path) { files.is_file(path) })
@@ -323,10 +323,10 @@ measure: fn(options: Options) -> {report: String, code: Int} Err! {
         return Ok({report: tight(json.to_string_pretty(Unbuilt{builds: builds, metric: "runtime_only_ns", passed: false})!), code: 1})
     }
     // The warm-up checks every output and is left out of the samples.
-    loop path in paths { run_binary(root, path)! }
+    loop path in paths { time_binary(root, path)! }
     ^taken: [[Int]]{[], [], []}
     loop _ in 0..<samples {
-        loop index in 0..<paths.len() { taken[index].push(run_binary(root, paths[index])!) }
+        loop index in 0..<paths.len() { taken[index].push(time_binary(root, paths[index])!) }
     }
     baseline: median(taken[0])
     arms: Arms{rust_native: arm(taken[0], baseline), rust_core_aot: arm(taken[1], baseline), jet_source_aot: arm(taken[2], baseline)}

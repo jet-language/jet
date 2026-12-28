@@ -12,6 +12,8 @@ use {
         HostFS,
         MemoryDatabase,
         MemoryEnvironment,
+        MemorySecret,
+        SecretProvider,
     ]
 }
 
@@ -106,6 +108,25 @@ run_with_db_fake: fn() -[!DB]> String {
     tag
 }
 
+// The trait names the provider contract. The service row and the context
+// both use the effect root, even when the provider has a different name.
+read_from: fn<P: SecretProvider>(provider: P) -> String {
+    provider.read("demo") ?? "missing"
+}
+
+read_service: fn() -[Secret]> String {
+    Secret.read("demo") ?? "missing"
+}
+
+run_with_secret_fake: fn() -[!Secret]> String {
+    store: MemorySecret{secrets: [String:String]{"demo": "fixture"}}
+    ^value: ""
+    #Context(Secret: store) {
+        value = read_service()
+    }
+    value
+}
+
 // Narrowing wrapper: installing `ReadOnlyFS{inner: HostFS{}}` keeps real host
 // reads (`FS.Read`) while discharging `FS.Replace` even though `write_and_read`
 // invokes `FS.write_text`.
@@ -124,6 +145,8 @@ host_clock_positive: fn() -[Time]> Bool {
 
 run: fn() -[IO, Time, FS.Read, State.Replace]> {
     print("{run_with_fakes()} | db={run_with_db_fake()}")
+    direct: read_from(MemorySecret{secrets: [String:String]{"demo": "direct"}})
+    print("provider={direct} | scoped={run_with_secret_fake()}")
     print("readonly={run_read_only()}")
     print("ambient={host_clock_positive()}")
 }

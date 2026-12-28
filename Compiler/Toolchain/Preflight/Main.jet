@@ -1,7 +1,7 @@
 // One check of the compiler's sources, which a step of Compiler/build.jet runs:
 // a package's tests (`jet test Compiler/JetIR/Tests`), or PRELUDE_ROWS.
 //
-//   preflight --check=NAME --jet=JET --baseline=FILE --out=FILE
+//   preflight --check=NAME --jet=JET --baseline=FILE --ledger=FILE --out=FILE
 //       [--folder=DIR]... [--program=PATH]... [--limit:STEP=MS]... [--listed=NAME]...
 //
 // A step sees only the files it declares, read-only where it reads a folder
@@ -202,9 +202,9 @@ known_failing: fn(name: String, ledger: String) -> Bool {
 run_check: fn(name: String) {
     ^refused: [String]{}
     rows: read_rows(read_text(flag("--baseline=")))
-    at: loop (index, known) in rows {
-        if known.name == name { break index }
-    } ?? fail("`{name}` has no baseline row; add `{name}`, 0 and 0")
+    ^at: 0
+    loop at < rows.len() && rows[at].name != name { at += 1 }
+    if at == rows.len() { fail("`{name}` has no baseline row; add `{name}`, 0 and 0") }
     row: rows[at]
     listed: flags("--listed=")
     if listed.len() > 0 { refused = unlisted(listed, rows, test_packages()) }
@@ -216,13 +216,19 @@ run_check: fn(name: String) {
     loop folder in flags("--folder=") {
         if folder.starts_with("../") { copy_files(folder, "{root}/{folder.removeprefix("../")}") }
     }
+    files.create_dir_all("{root}/Tests") !! fail("cannot make the test folder: {err:Debug}")
+    files.copy(flag("--ledger="), "{root}/{KNOWN_FAILING}") !! fail("cannot copy the test ledger: {err:Debug}")
     files.create_dir_all("{root}.tmp") !! fail("cannot make `{root}.tmp`: {err:Debug}")
     path: [loop program in flags("--program=") { files.dirname(program) }].join(":")
-    argv: if name == PRELUDE_ROWS { [String]{jet, "Compiler/Toolchain/PreludeRows/Main.jet", "--check"} } else { [String]{jet, "test", name} }
+    argv: if name == PRELUDE_ROWS { [String]{jet.copy(), "Compiler/Toolchain/PreludeRows/Main.jet", "--check"} } else { [String]{jet.copy(), "test", name.copy()} }
     // The temporary files go beside the tree: a step's /tmp is a small one in
     // memory.
-    ran: process.cmd(argv).cwd(root).env(environment_names.ENV_JET_TOOLCHAIN_ROOT, root).env(environment_names.ENV_JETPACK_TEST_REPO_ROOT, root).env(environment_names.ENV_JET_BIN, jet).env("PATH", path).env("TMPDIR", "{root}.tmp").timeout(time.duration_minutes(HANG_MINUTES)).output_limit(OUTPUT_LIMIT).run() !! fail("{name} could not start: {err:Debug}")
-    ^now: Row{name: name, ms: cpu_ms(ran.user_cpu_ns, ran.system_cpu_ns), kib: (ran.peak_memory_bytes ?? 0) /% 1024}
+    ^command: process.cmd(argv)
+    if name == "Compiler/JetRuntime/Tests" {
+        command = command.env(environment_names.ENV_JET_TEST_EPHEMERAL_DIR, "{root}.tmp")
+    }
+    ran: command.cwd(root).env(environment_names.ENV_JET_TOOLCHAIN_ROOT, root).env(environment_names.ENV_JETPACK_TEST_REPO_ROOT, root).env(environment_names.ENV_JET_BIN, jet).env("PATH", path).env("TMPDIR", "{root}.tmp").timeout(time.duration_minutes(HANG_MINUTES)).output_limit(OUTPUT_LIMIT).run() !! fail("{name} could not start: {err:Debug}")
+    ^now: Row{name: name.copy(), ms: cpu_ms(ran.user_cpu_ns, ran.system_cpu_ns), kib: (ran.peak_memory_bytes ?? 0) /% 1024}
     // A failed step shows its errors and not its output.
     term.eprint("{row_text(now)} (last {row.ms} ms, {row.kib} KiB)")
     if ran.success {

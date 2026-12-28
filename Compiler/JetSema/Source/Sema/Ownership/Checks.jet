@@ -2449,6 +2449,23 @@ ownership_note_take_mark: fn(tables: foundation.ASTTables, own: foundation.ASTTa
     shared3.ownership_record_moved_places(program.registration_graph.interner.names, tables, own, ^state, arg.expr, places, scopes, false, origin)
 }
 
+// Whether the place an argument or a receiver names holds a plain value, by
+// its own type: a type parameter such a type fills copies like it.
+ownership_operand_is_copy: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable) -> Bool {
+    kind: foundation.ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren { return ownership_operand_is_copy(^type_delta, tables, own, program, environment, ^state, foundation.ast_over_expr_paren(tables, own, expr).value, scopes) }
+    ty: if kind == .Ident {
+        binding: shared3.ownership_binding_for_expr(program.registration_graph.interner.names, tables, own, ^state, expr, scopes) ?? return false
+        index: shared3.scope_resolve_index(scopes, binding.symbol.name) ?? return false
+        shared3.scope_binding_type(program.registration_graph.interner, ^type_delta, environment, scopes, index)
+    } else {
+        // The checked type of a field read.
+        read: state.place_types.get(shared3.ownership_span_key(overlay.ast_over_expr_span(tables, own, expr))) ?? return false
+        foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, read)
+    }
+    !foundation.type_is_none(ty) && shared3.ownership_state_type_is_unowned(^type_delta, program, environment, state, ty)
+}
+
 // The type of the name a `^^name` argument takes, whatever the parameter's
 // type: a type parameter a move-equivalent type fills copies like it.
 // `type_none()` for any other argument.
@@ -2496,6 +2513,23 @@ ownership_diag_place_alias_move: fn(name: String, consumer: String, span: founda
     shared3.error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value; moving it here would copy it", "write `{name}.copy()` when {consumer} should receive a copy, or move the place itself with `.move()` when this scope owns it")
 }
 
+// The arguments in the order they run: the written ones as the call writes
+// them, then the defaults.
+ownership_written_order: fn(args: [foundation.CallArg]) -> [Int] {
+    ^order: [Int]{}
+    loop (index, arg) in args {
+        turn: arg.flags.source_index ?? args.len() + index
+        ^at: order.len()
+        loop at > 0 {
+            before: order[at - 1]
+            if (args[before].flags.source_index ?? args.len() + before) <= turn { break }
+            at -= 1
+        }
+        order.insert(at, index)
+    }
+    order
+}
+
 // With `borrowed_read`, a read argument of a non-scalar read parameter keeps
 // its loan through the call. `linear` is false for a receiver call: E0142
 // belongs to direct calls and function values
@@ -2507,7 +2541,9 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
     // Reports that predate this call's argument checks: a nested call
     // already judged its own arguments against its own accesses.
     known: diagnostics.len()
-    loop index in 0..<args.len() {
+    // Named arguments stand in declaration order here; they run as written.
+    order: ownership_written_order(args)
+    loop (position, index) in order {
         ^arg: args[index].copy()
         param: shared3.ownership_param_for_arg(params, arg, index) ?? {
             complete = false
@@ -2612,9 +2648,10 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
             twice: decision == shared3.CallConventionDecision.NeedsImplicitClone && !binder_rooted && ownership_expr_site_listed(tables, own, state.implicit_take_twice, arg.expr)
             if !twice && (arg.convention != foundation.AccessConvention.Move || !param_is_copy) {
                 write: arg.convention == foundation.AccessConvention.Write
+                copied: arg.convention == foundation.AccessConvention.Read && position + 1 < args.len() && (param_is_copy || ownership_operand_is_copy(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes))
                 loop place in places {
                     can_reserve: write && !ownership_place_has_deref(place)
-                    accesses.push(shared3.OwnershipCallAccess{place: place, access: arg.convention.copy(), span: arg.span.copy(), reserved: can_reserve, retained: write || read_held})
+                    accesses.push(shared3.OwnershipCallAccess{place: place, access: arg.convention.copy(), span: arg.span.copy(), reserved: can_reserve, retained: write || read_held, copied: copied})
                 }
             }
         }
@@ -5651,6 +5688,7 @@ ownership_nested_argument_checks: fn(type_delta: ^[foundation.InternerDelta], ta
     ^transient: [shared3.OwnershipEvaluatedAccess]{}
     ^inner: [shared3.OwnershipNestedCheck]{}
     if mode == shared3.OwnershipAccessWalk.EvaluateNow {
+        ownership_nested_writer_checks(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes, ^checks)
         places: ownership_walk_places(program.registration_graph.interner.names, tables, own, state, arg.expr, scopes)
         if places.len() == 0 {
             ^bound: shared3.OwnershipBoundNames{}
@@ -5747,22 +5785,35 @@ ownership_nested_receiver_value_check: fn(type_delta: ^[foundation.InternerDelta
     loop place in places {
         checks.push(shared3.OwnershipNestedCheck{place: shared3.ownership_place_snapshot(place), access: foundation.AccessConvention.Read, reserved: false, holds: false, span: overlay.ast_over_expr_span(tables, own, callee)})
     }
+    ownership_nested_writer_checks(program.registration_graph.interner.names, tables, own, ^state, callee, scopes, ^checks)
 }
 
-// A nested argument's write runs to its end before the enclosing call takes
-// its places, so a whole binding or a field path the call names stays where it
-// was and the callee reads the written value. A place the call addressed
-// through an element, range, view or dereference of what the write reaches is
-// different: growing or replacing that container moves the element, so the
-// address the call computed would be stale. Returns that place's access.
+// A nested call may run its callee and any writer lent as an argument.
+// Both use the captured places recorded at binding, including aliases.
+ownership_nested_writer_checks: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, value: foundation.ExprNode, scopes: shared3.ScopeTable, checks: ^[shared3.OwnershipNestedCheck]) {
+    if state.closure_writes.len() == 0 { return }
+    ^events: [shared3.OwnershipEvaluatedAccess]{}
+    ownership_collect_forwarded_writer_events(ast_names, tables, own, ^state, value, scopes, ^events)
+    loop event in events {
+        checks.push(shared3.OwnershipNestedCheck{place: shared3.ownership_place_snapshot(event.place), access: event.access, reserved: false, holds: false, span: overlay.ast_over_expr_span(tables, own, event.site), sequenced_write: event.access == foundation.AccessConvention.Write})
+    }
+}
+
+// Arguments are read left to right, and a value read before stays what it
+// was. A nested argument's write runs before the call does, so a text, a List
+// or any other owned value an earlier argument reads there would have to be
+// copied: the copy must be written. A place the call only writes stays where
+// it was, unless the call addressed it through an element, range, view or
+// dereference of what the write reaches: growing or replacing that container
+// moves the element. Returns that place's access.
 ownership_call_access_invalidated: fn(accesses: [shared3.OwnershipCallAccess], written: shared3.OwnershipPlace) -> foundation.AccessConvention? {
     ^index: accesses.len() - 1
     loop index >= 0 {
         active: accesses[index]
         index -= 1
-        if !active.retained && !active.reserved { skip }
+        if active.copied || (!active.retained && !active.reserved && active.access != foundation.AccessConvention.Read) { skip }
         if !shared3.ownership_places_overlap(active.place, written) { skip }
-        if ownership_place_addresses_element(active.place, written.projections.len()) { return Val(active.access) }
+        if active.access == foundation.AccessConvention.Read || ownership_place_addresses_element(active.place, written.projections.len()) { return Val(active.access) }
     }
     None
 }
@@ -7283,6 +7334,12 @@ ownership_type_is_copy: fn(type_table: foundation.Interner, type_delta: ^[founda
 // (sema_copy_is_copy): the representation-only rule, then the structural rule
 // for named types, so a plain struct moves and copies alike wherever a plain
 // scalar does.
+// The same for a value an expression has read and not kept: it holds no
+// owned part (holds_no_owned_part).
+ownership_state_type_is_unowned: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, state: OwnershipState, ty: foundation.TypeID) -> Bool {
+    holds_no_owned_part(^type_delta, ty, environment, program, state.copy_generics)
+}
+
 ownership_state_type_is_copy: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, state: OwnershipState, ty: foundation.TypeID) -> Bool {
     is_copy2(^type_delta, ty, environment, program, state.copy_generics)
 }
@@ -9459,21 +9516,25 @@ OwnershipCallAccess: struct {
     span: foundation.Span,
     reserved: Bool,
     retained: Bool,
+    // A plain value (its copy is the move's own work): a later argument that
+    // changes its place finds it copied, so it never conflicts with one.
+    copied: Bool{false},
 }
 
 // The latest access of the call that overlaps `place` with a write on either
 // side. A later read (not itself a reservation) passes a reserved `^` receiver,
 // which activates after the arguments. `holds` marks an access that outlives
 // its argument's evaluation (a retained read, a move, a lambda capture), which
-// a reserved `^` argument does not let pass.
-ownership_call_access_conflict: fn(accesses: [OwnershipCallAccess], place: OwnershipPlace, access: foundation.AccessConvention, reserved: Bool, holds: Bool) -> foundation.AccessConvention? {
+// a reserved `^` argument does not let pass. With `before`, the access ends
+// before the call runs, so it can't meet a value that was copied (`copied`).
+ownership_call_access_conflict: fn(accesses: [OwnershipCallAccess], place: OwnershipPlace, access: foundation.AccessConvention, reserved: Bool, holds: Bool, before: Bool{false}) -> foundation.AccessConvention? {
     ^index: accesses.len() - 1
     loop index >= 0 {
         active: accesses[index]
         index -= 1
         // Only a generated borrow stays in the call frame; a finished scalar
         // or moved argument does not.
-        if !active.retained && !active.reserved { skip }
+        if (!active.retained && !active.reserved) || (before && active.copied) { skip }
         if !ownership_places_overlap(active.place, place) { skip }
         if active.reserved && access != foundation.AccessConvention.Write && !reserved && !(active.retained && holds) {
             skip
@@ -9523,7 +9584,8 @@ ownership_diag_move_from_borrowed: fn(type_table: foundation.Interner, type_delt
         param_ty: foundation.TypeID{id: ty.id}
         return error2("E0120", span, "`{name}` is a call-scoped `#Once` parameter and cannot be moved out", "a plain `#Once` parameter may only be called once or passed to another plain `#Once` parameter during this call", "take ownership of the callback instead: `{name}: ^^{foundation.type_name(foundation.types_syntax(type_table, type_delta, param_ty))}`")
     }
-    shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, foundation.type_or(ty, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "T"}))))
+    made: foundation.type_or(ty, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "T"}))
+    shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, made))
     error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "read and write parameters and named windows keep ownership with their source", "copy the value with `{name}.copy()`, or declare the parameter `{name}: ^^{shown}` to take ownership")
 }
 
@@ -10359,7 +10421,8 @@ ownership_signature_line: fn(type_table: foundation.Interner, type_delta: ^[foun
     }
     loop param in params {
         spread: if param.variadic { "..." } else { "" }
-        ty: foundation.type_name(foundation.types_syntax(type_table, type_delta, foundation.type_or(param.ty, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "_"}))))
+        made: foundation.type_or(param.ty, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "_"}))
+        ty: foundation.type_name(foundation.types_syntax(type_table, type_delta, made))
         name: if ownership_param_is_unnamed(param.name) { "" } else { "{param.name}: " }
         inputs.push("{name}{spread}{ownership_convention_mark(param.convention)}{ty}")
     }
@@ -10379,10 +10442,10 @@ OWNERSHIP_DISJOINT_METHOD_FOOTPRINT: true
 // Expand `receiver_places` into per-field projected accesses when disjoint
 // method footprints are enabled and the callee has a bounded field footprint;
 // otherwise record whole-receiver accesses.
-ownership_method_receiver_accesses: fn(receiver_places: [OwnershipPlace], receiver_convention: foundation.AccessConvention, receiver_footprint: [String]?, disjoint_enabled: Bool, span: foundation.Span, reserved: Bool) -> [OwnershipCallAccess] {
+ownership_method_receiver_accesses: fn(receiver_places: [OwnershipPlace], receiver_convention: foundation.AccessConvention, receiver_footprint: [String]?, disjoint_enabled: Bool, span: foundation.Span, reserved: Bool, copied: Bool{false}) -> [OwnershipCallAccess] {
     retained: !reserved && receiver_convention != foundation.AccessConvention.Move
     places: ownership_method_footprint_places(receiver_places, receiver_footprint, disjoint_enabled, span)
-    [loop place in places { OwnershipCallAccess{place: place, access: receiver_convention, span: span, reserved: reserved, retained: retained} }]
+    [loop place in places { OwnershipCallAccess{place: place, access: receiver_convention, span: span, reserved: reserved, retained: retained, copied: copied} }]
 }
 
 ownership_check_method_call_with_footprint: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, callee: String, consumer: String, receiver: foundation.ExprNode, receiver_convention: foundation.AccessConvention, receiver_footprint: [String]?, capability: Bool, reserved: Bool, borrowed_read: Bool, params: [CallParam], args: ^[foundation.CallArg], span: foundation.Span, change_span: foundation.Span) -> OwnershipCheckResult {
@@ -10390,7 +10453,8 @@ ownership_check_method_call_with_footprint: fn(type_delta: ^[foundation.Interner
     accepted: ownership_check_call_receiver_with_footprint(^type_delta, tables, program, environment, ^check, receiver, receiver_convention, receiver_footprint, capability, window_plain_name(callee), consumer, params, span, change_span)
     check.state.receiver_accesses[ownership_span_key(overlay.ast_over_expr_span(tables, check.tables_own, receiver))] = OwnershipReceiverAccess{convention: receiver_convention, reserved: reserved}
     receiver_places: ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state)
-    accesses: ownership_method_receiver_accesses(receiver_places, receiver_convention, receiver_footprint, OWNERSHIP_DISJOINT_METHOD_FOOTPRINT, span, reserved)
+    copied: receiver_convention == foundation.AccessConvention.Read && args.len() > 0 && ownership_operand_is_copy(^type_delta, tables, check.tables_own, program, environment, ^check.state, receiver, check.scopes)
+    accesses: ownership_method_receiver_accesses(receiver_places, receiver_convention, receiver_footprint, OWNERSHIP_DISJOINT_METHOD_FOOTPRINT, span, reserved, copied)
     ownership_check_call_arguments_with_accesses(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, Val(receiver_convention), ^args, check.scopes, ^check.diagnostics, accesses, accepted, true, borrowed_read, false)
 }
 
@@ -10903,6 +10967,14 @@ ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[foundation.InternerD
             if requirements {
                 ownership_collect_argument_requirements(^type_delta, tables, ^own, program, environment, ^state, call.args, ^bound, scopes, ^events, ^checks)
             } else if nested {
+                // A local called by name keeps the direct-call syntax. Its
+                // checked callee is recorded under the local call span.
+                if mode == OwnershipAccessWalk.EvaluateNow && state.closure_writes.len() > 0 {
+                    key: ownership_span_key(expr_local_call_span(tables, own, call))
+                    if state.call_value_callees.get(key) == .Val(callee) {
+                        ownership_nested_writer_checks(program.registration_graph.interner.names, tables, own, ^state, callee, scopes, ^checks)
+                    }
+                }
                 loop arg in call.args {
                     ownership_nested_argument_checks(^type_delta, tables, ^own, program, environment, ^state, arg, mode, scopes, ^checks)
                 }
@@ -11233,10 +11305,10 @@ ownership_alias_reported: fn(diagnostics: [foundation.Diagnostic], known: Int, s
 
 // A nested call's checks against this call's accesses. A conflict the nested
 // call already reported at the same place is that one report.
-ownership_check_nested_accesses: fn(accesses: [OwnershipCallAccess], checks: [OwnershipNestedCheck], known: Int, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+ownership_check_nested_accesses: fn(accesses: [OwnershipCallAccess], checks: [OwnershipNestedCheck], known: Int, diagnostics: ^[foundation.Diagnostic], before: Bool{false}) -> Bool {
     ^accepted: true
     loop check in checks {
-        ^found: ownership_call_access_conflict(accesses, check.place, check.access, check.reserved, check.holds)
+        ^found: ownership_call_access_conflict(accesses, check.place, check.access, check.reserved, check.holds, before: before)
         if found == None && check.sequenced_write {
             found = ownership_call_access_invalidated(accesses, check.place)
         }
@@ -11260,16 +11332,176 @@ ownership_check_argument_evaluation: fn(type_delta: ^[foundation.InternerDelta],
         ^bound: OwnershipBoundNames{}
         ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, arg.expr, OwnershipAccessWalk.EvaluateNow, ^bound, true, scopes, ^events, ^checks)
     }
+    if events.len() == 0 && checks.len() == 0 { return true }
     ^accepted: true
     loop event in events {
-        active: ownership_call_access_conflict(accesses, event.place, event.access, false, event.access == foundation.AccessConvention.Move || event.moves_owner) ?? skip
+        ^found: ownership_call_access_conflict(accesses, event.place, event.access, false, event.access == foundation.AccessConvention.Move || event.moves_owner, before: true)
+        if found == None && event.access == foundation.AccessConvention.Write { found = ownership_call_access_invalidated(accesses, event.place) }
+        active: found ?? skip
         accepted = false
         diagnostics.push(ownership_diag_alias(ownership_place_name(event.place), active == foundation.AccessConvention.Write, overlay.ast_over_expr_span(tables, own, event.site)))
     }
-    if !ownership_check_nested_accesses(accesses, checks, known, ^diagnostics) {
+    if !ownership_check_nested_accesses(accesses, checks, known, ^diagnostics, before: true) {
         accepted = false
     }
     accepted
+}
+
+// The places the operator operand, text part or index `later` changes or
+// takes while it runs. The parts of an expression run left to right, and an
+// earlier one stays where it lies until the last is ready.
+ownership_part_writes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, later: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> [OwnershipNestedCheck] {
+    if !ownership_part_may_write(tables, check.tables_own, later) { return [OwnershipNestedCheck]{} }
+    ^events: [OwnershipEvaluatedAccess]{}
+    ^checks: [OwnershipNestedCheck]{}
+    ^bound: OwnershipBoundNames{}
+    ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, later, OwnershipAccessWalk.EvaluateNow, ^bound, true, check.scopes, ^events, ^checks)
+    ^writes: [OwnershipNestedCheck]{}
+    loop written in checks {
+        if written.access == foundation.AccessConvention.Write || written.holds { writes.push(written) }
+    }
+    loop event in events {
+        if event.access == foundation.AccessConvention.Read && !event.moves_owner { skip }
+        writes.push(OwnershipNestedCheck{place: ownership_place_snapshot(event.place), access: foundation.AccessConvention.Write, reserved: false, holds: true, span: ownership_capture_site_span(tables, check.tables_own, event.site)})
+    }
+    writes
+}
+
+// The place `earlier` reads that one of `writes` changes, and where.
+ownership_part_conflict: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, writes: [OwnershipNestedCheck], program: ProgramTables, check: ^BodyCheck) -> OwnershipPartConflict? {
+    if writes.len() == 0 { return None }
+    ^held: ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, earlier, check.scopes, check.state)
+    loop fact in ownership_call_result_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, earlier, allow_opaque: false) {
+        loop place in fact.places { held.push(ownership_place_snapshot(place)) }
+    }
+    loop written in writes {
+        loop place in held {
+            if !ownership_places_overlap(place, written.place) { skip }
+            return Val(OwnershipPartConflict{name: ownership_place_name(place), span: written.span})
+        }
+    }
+    None
+}
+
+// The checked value `value` of `earlier`, safe from the `writes` of a later
+// part: a value with no owned part (a number, a Bool, a Char, a view, or an
+// aggregate made only of them) is copied first so it stays what it was when
+// read. Any owned value would need a costly copy, so sema refuses with E0204.
+ownership_settle_part: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, value: ^^TExpr, writes: [OwnershipNestedCheck], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    conflict: ownership_part_conflict(^type_delta, tables, earlier, writes, program, ^check) ?? return Val(value.move())
+    if ownership_state_type_is_unowned(^type_delta, program, environment, check.state, value.ty) {
+        ty: value.ty
+        span: value.span
+        return Val(tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: value.move()}, span))
+    }
+    check.diagnostics.push(ownership_diag_part(conflict))
+    None
+}
+
+// Settles `slot` in place when `writes` changes what `earlier` read: copies a
+// plain value and refuses an owned value with E0204.
+ownership_settle_slot: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, slot: ^TExpr, writes: [OwnershipNestedCheck], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    conflict: ownership_part_conflict(^type_delta, tables, earlier, writes, program, ^check) ?? return true
+    ty: slot.ty
+    if !ownership_state_type_is_unowned(^type_delta, program, environment, check.state, ty) {
+        check.diagnostics.push(ownership_diag_part(conflict))
+        return false
+    }
+    span: slot.span
+    dummy: tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Flat{index: 0}, span)
+    inner: replace(^slot, ^^dummy)
+    slot = tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: inner.move()}, span)
+    true
+}
+
+OwnershipOrderedPart: struct {
+    expr: foundation.ExprNode,
+    ty: foundation.TypeID,
+}
+
+// Enforces left-to-right evaluation order across sub-expressions of one
+// expression: if a later part writes or moves a place an earlier part reads
+// and the earlier value holds an owned part, refuses the write with E0204.
+// Plain values (holds_no_owned_part) are settled when lowered.
+ownership_check_ordered_parts: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, parts: [OwnershipOrderedPart], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    ^ok: true
+    loop later_index in 1..<parts.len() {
+        later: parts[later_index].expr
+        if !ownership_part_may_write(tables, check.tables_own, later) { skip }
+        ^writes: [OwnershipNestedCheck]{}
+        ^collected: false
+        loop earlier_index in 0..<later_index {
+            if ownership_state_type_is_unowned(^type_delta, program, environment, check.state, parts[earlier_index].ty) { skip }
+            if !collected {
+                writes = ownership_part_writes(^type_delta, tables, later, program, environment, ^check)
+                collected = true
+            }
+            if writes.len() == 0 { break }
+            if ownership_part_conflict(^type_delta, tables, parts[earlier_index].expr, writes, program, ^check) == .Val(conflict) {
+                check.diagnostics.push(ownership_diag_part(conflict))
+                ok = false
+                break
+            }
+        }
+    }
+    ok
+}
+
+// Whether `earlier` (with type `ty`) is a plain value whose place is changed
+// by one of `args` from `first` on.
+ownership_needs_settle_before: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, ty: foundation.TypeID, args: [foundation.CallArg], first: Int, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    loop index in first..<args.len() {
+        writes: ownership_part_writes(^type_delta, tables, args[index].expr, program, environment, ^check)
+        if ownership_part_conflict(^type_delta, tables, earlier, writes, program, ^check) == None { skip }
+        return ownership_state_type_is_unowned(^type_delta, program, environment, check.state, ty)
+    }
+    false
+}
+
+// Settles `slot` in place when a later argument from `first` on changes what
+// `earlier` read and `slot` holds no owned part.
+ownership_settle_before_slot: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, slot: ^TExpr, args: [foundation.CallArg], first: Int, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    if !ownership_needs_settle_before(^type_delta, tables, earlier, slot.ty, args, first, program, environment, ^check) { return }
+    ty: slot.ty
+    span: slot.span
+    dummy: tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Flat{index: 0}, span)
+    inner: replace(^slot, ^^dummy)
+    slot = tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: inner.move()}, span)
+}
+
+// The plain value `value` of `earlier`, copied when one of the arguments from
+// `first` on changes its place.
+ownership_settle_before: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, value: ^^TExpr, args: [foundation.CallArg], first: Int, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr {
+    if !ownership_needs_settle_before(^type_delta, tables, earlier, value.ty, args, first, program, environment, ^check) { return value.move() }
+    ty: value.ty
+    span: value.span
+    tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: value.move()}, span)
+}
+
+ownership_diag_part: fn(conflict: OwnershipPartConflict) -> foundation.Diagnostic {
+    error2("E0204", conflict.span, "`{conflict.name}` is still being read in this expression, so it can't be changed here", "while something is being looked at, nobody else may be changing it", "make the change on a line of its own, or read a copy with `.copy()`")
+}
+
+OwnershipPartConflict: struct {
+    name: String,
+    span: foundation.Span,
+}
+
+// Whether evaluating `expr` can change a place: anything but names, scalar
+// literals, plain texts and the fields and operators over them.
+ownership_part_may_write: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    kind: foundation.ast_over_expr_kind(tables, own, expr)
+    if {
+        kind == .Ident || kind == .Int || kind == .Float || kind == .Bool || kind == .Char || kind == .Unit || kind == .UnitLit -> false
+        kind == .Paren -> ownership_part_may_write(tables, own, foundation.ast_over_expr_paren(tables, own, expr).value)
+        kind == .Field -> ownership_part_may_write(tables, own, foundation.ast_over_expr_field(tables, own, expr).base)
+        kind == .Unary -> ownership_part_may_write(tables, own, foundation.ast_over_expr_unary(tables, own, expr).operand)
+        kind == .Binary -> {
+            view: foundation.ast_over_expr_binary(tables, own, expr)
+            ownership_part_may_write(tables, own, view.right) || ownership_part_may_write(tables, own, view.left)
+        }
+        else -> true
+    }
 }
 
 ownership_check_expression: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, state: ^OwnershipState, expr: foundation.ExprNode, scopes: ScopeTable, diagnostics: ^[foundation.Diagnostic]) -> Bool {

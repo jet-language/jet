@@ -1,6 +1,7 @@
 // The testkit's shared nominal types, step sequencer, suite table and corpus pool
 // (kit_execute_suites), which `jet test --profile` runs in process.
 use {
+    state_home: jet_foundation.state_root
     process: core.process
     files: core.files
     json: core.encoding.json
@@ -178,9 +179,7 @@ SCRATCH_MEMORY_ROOM: 4294967296
 // even HOME is set.
 disk_root: fn() -> String? {
     if sys.get(environment_names.ENV_JET_SCRATCH_ROOT) == .Val(root) { return Val(files.join(root, "testkit")) }
-    if sys.get("XDG_CACHE_HOME") == .Val(cache) { return Val(files.join(cache, "jet/testkit")) }
-    home: sys.get("HOME") ?? return None
-    Val(files.join(home, ".cache/jet/testkit"))
+    Val(state_home.user_directory(.Cache, [String]{"testkit"}, false) !! return None)
 }
 
 // The state directory under JET_TEST_STATE_DIR, else <kit_disk_root>/state,
@@ -259,15 +258,27 @@ execute_suites: fn(options: common.Options, root: String, selected_suites: [Stri
         else -> scratch_root() ?? return execution_refused("ERROR\tselection\t\tscratch: set HOME or pass --scratch")
     }
     canonical: execute_scratch_dir(base, root) !! return execution_refused("ERROR\tselection\t\tscratch: {err:Debug}")
-    // What outlives a run: each suite's measurements, and the FFI directory
-    // (Cargo's own incremental build) when the rows stage on disk.
-    state: state_dir(root) !! return execution_refused("ERROR\tselection\t\tstate: {err:Debug}")
+    scratch_memory: common.kit_exec_memory_backed(canonical)
+    if options.ephemeral {
+        if !scratch_memory || options.scratch == "" {
+            return execution_refused("REFUSED\tselection\t\tephemeral runs need explicit memory-backed scratch")
+        }
+        if options.reuse || options.bless.all || options.bless.ids.len() > 0 {
+            return execution_refused("REFUSED\tselection\t\tephemeral runs cannot reuse results or update expectations")
+        }
+    }
     run_scratch: files.join(canonical, "testkit-{process.current_pid()}-{selected_suites.join("-")}")
     if files.exists(run_scratch) {
         return execution_refused("ERROR\tselection\t\tscratch already exists: {run_scratch}")
     }
+    // Only persistent runs may read the shared state directory. The pack
+    // and temporary build inputs of an isolated run share its lifetime.
+    state: if options.ephemeral {
+        files.join(run_scratch, "state")
+    } else {
+        state_dir(root) !! return execution_refused("ERROR\tselection\t\tstate: {err:Debug}")
+    }
     files.create_dir_all(run_scratch) !! return execution_refused("ERROR\tselection\t\tscratch: {err:Debug}")
-    scratch_memory: common.kit_exec_memory_backed(canonical)
     ^env: common.Env2{root: root.copy(), scratch: run_scratch.copy(), jet: jet.copy(), jetpack: jetpack.copy(), timeout: limits.wall.copy(), cpu_limit: Val(limits.cpu.copy()), memory_limit: 0, resident_limit: resident_guard(), scratch_memory: scratch_memory, checked_alloc: options.checked_alloc}
     // Golden and cases C rows build on every tier, each with a fresh Hangar:
     // the run takes the pack once, so no tier unpacks a copy of its own, and
@@ -288,7 +299,7 @@ execute_suites: fn(options: common.Options, root: String, selected_suites: [Stri
     available: common.kit_exec_available_memory()
     jobs: execute_jobs(options.jobs, entries.len(), sys.cpu_count())
     history_dir: files.join(state, "history")
-    history: history_load(history_dir, selected_suites)
+    history: if options.ephemeral { [String:History]{} } else { history_load(history_dir, selected_suites) }
     schedule: execute_schedule(entries, history, jobs, execute_budget(options.memory, available), available)
     ^results: [common.CaseResult]{}
     ^ran_suites: [String]{}
@@ -307,7 +318,7 @@ execute_suites: fn(options: common.Options, root: String, selected_suites: [Stri
         if run.ran && !common.kit_expect_named(ran_suites, run.suite) { ran_suites.push(run.suite.copy()) }
         loop result in run.results { results.push(result) }
     }
-    history_save(history_dir, ran_suites, history, results)
+    if !options.ephemeral { history_save(history_dir, ran_suites, history, results) }
     if options.bless.ids.len() > 0 || options.bless.all {
         print("bless: ids={options.bless.ids} all={options.bless.all} reason={options.bless.reason}")
     }
@@ -1101,6 +1112,8 @@ Options: struct {
     // Report an entry's kept result while every input of it is unchanged
     // (Reuse.jet).
     reuse: Bool{false},
+    // Isolated callers can request a fresh, memory-only run without history.
+    ephemeral: Bool{false},
     // Forward `--checked-alloc` to native `jet run`/`build`/`test` invocations.
     checked_alloc: Bool{false},
 }

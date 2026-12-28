@@ -1,53 +1,307 @@
-// Local boxes (O1, O2, pass "localbox", after Simplify, which runs again
-// when a box moved, and before scalar replacement): a small fresh box
+// Local boxes (O1, O2, pass "localbox", after Simplify and again after
+// scalar replacement when aggregates were replaced): a small fresh box
 // (`jet_rt_alloc(size, 8)` or a program value's `jet_rt_alloc_value(size,
-// 8)`, size at most IR_FRAME_BOX_BYTES) that never leaves its function
-// becomes frame storage (StackAddress), such as the Result box an inlined
-// `route() ?? return` builds around each call of a runtime route. The box
-// never leaves when its slot is written only by the allocation and every
-// read of it is one of:
+// 8)`, size at most FRAME_BOX_BYTES) that provably never leaves its
+// function becomes frame storage (StackAddress), bounded per function by
+// FRAME_BOX_FUNCTION_LIMIT bytes.
 //
-// - the base of a Load or of a Store (of another slot) of at most 8 bytes
-//   inside the box, or the source or destination of a CopyBytes inside it;
-// - the base of an Offset inside the box (a field's address, such as the
-//   payload a `?? return` moves out with one CopyBytes), when the Offset's
-//   own slot is read only as such a Load, Store or CopyBytes base, inside
-//   the box;
-// - the unique test (`jet_rt_block_unique`) or the release
-//   (`jet_rt_block_release`): frame storage has no other owner, so both
-//   become 1 and the code they guard runs as it does for the last owner;
-// - the first argument of its `jet_rt_free`, which goes;
-// - a Drop, when nothing stored in the box has a Drop (its drop routine
-//   then only frees the box), which goes. Scalar replacement stores a String
-//   or a handle as plain words, so a word that isn't a constant may hold one
-//   unless the box's own routine only frees;
-// - an Eq or Ne against a constant 0 (the null test of an Option's None):
-//   an address is never null, so it becomes that constant;
-// - anything in the Else of an If on the box's unique test: a box nothing
-//   else reaches is always unique, so that arm (the shared owner's release
-//   and its last-owner routine) never runs, on the heap or in the frame;
-// - the Move into its join: a slot written only by such Moves, each right
-//   after its box's allocation (an inlined call's returns, each moving its
-//   own Result box into the call's result). The join is read as its boxes
-//   are, and they live in the frame only together.
-//
-// Any other read (another Move, a Store of the box itself, a Return, a call
-// argument, any other use of a field's address) keeps the heap box: the
-// box could outlive the frame or reach code that reads its block header. A
-// box made inside a Loop gets the same storage each round; only the box's
-// own slot and its fields' addresses hold it, and the round's allocation
-// and Offsets rewrite those slots, so no two rounds' boxes are ever
-// reachable together. The heap's payload is not zeroed either, so a Load
-// before any Store reads unknown bytes in both forms. Scalar replacement
-// (OptScalar.jet) then puts the storage's fields in registers.
+// Closed-world rule:
+// - Partition slots into box groups along ownership-transferring `Move`
+//   edges seeded at small fresh allocations.
+// - Every write to any slot in a group must be a small fresh allocation, a
+//   constant 0 (making the group nullable), or an intra-group `Move`.
+// - Every read of a group slot or derived address (`Offset`, safe-function
+//   `Add` on a zero-shift base, or single-def memory-only `Move` alias),
+//   outside dead `Else` arms of `If(jet_rt_block_unique(u))`, must be:
+//   * `Load`, `Store` (base only, never stored value), or `CopyBytes`,
+//     within the group's smallest box size for constant offsets;
+//   * `Offset` inside the box, `Add` in a function with no unsafe code, or
+//     a pure memory-only alias `Move`;
+//   * `Eq` or `Ne` of the box slot against constant 0;
+//   * `jet_rt_block_unique`, `jet_rt_block_release` (both become 1), or
+//     `jet_rt_free` (arg 0 only, removed);
+//   * `Drop` of an in-place Aggregate `Offset` within the box;
+//   * `Drop` of a box slot only when `frees_only` holds and nothing
+//     droppable, opaque-word, or `CopyBytes`-written entered the group;
+//   * an intra-group `Move`.
+// - Exact structured backward liveness (run only when at least one group
+//   survives the closed-world check, so functions without candidates pay
+//   nothing) verifies:
+//   * no derived address (`Offset`/`Add`/alias) of `v` is live across any
+//     write to `v`;
+//   * every intra-group `Move dst <- src` kills `src` and all of `src`'s
+//     derived addresses.
+// - Interference coloring assigns one `StackAddress` per non-interfering
+//   color within each group (coalescing single-owner chains with zero copy
+//   and giving interfering slots disjoint storage with guarded `CopyBytes`
+//   on `Move`). Scalar replacement (OptScalar.jet) then puts the fields in
+//   registers and turns `CopyBytes` between storages into register moves.
 use foundation: jet_foundation.common
 use {
     names: jet_foundation.names
     threads: jet_foundation.threads
 }
 
+// The shift of an address an Add computed: inside its box, place unknown.
+INDEXED: -1
+
+// Inline bitset chunk width (fits comfortably in 62-bit inline Int).
+BITS_PER_WORD: 58
+
+// All BITS_PER_WORD bits set.
+ALL_WORD_BITS: 288230376151711743
+
+// Union-find representative with path halving.
+uf_find: fn(parent: ^[Int], x: Int) -> Int {
+    ^cur: x
+    loop parent[cur] != cur {
+        grand: parent[parent[cur]]
+        parent[cur] = grand
+        cur = grand
+    }
+    cur
+}
+
+// Unions `a` and `b` in `parent`, returning the combined representative.
+uf_union: fn(parent: ^[Int], a: Int, b: Int) -> Int {
+    ra: uf_find(^parent, a)
+    rb: uf_find(^parent, b)
+    if ra == rb { return ra }
+    if ra < rb {
+        parent[rb] = ra
+        return ra
+    }
+    parent[ra] = rb
+    rb
+}
+
+// Records a decline reason for group `g` and marks it ineligible.
+decline_group: fn(group_ok: ^[Bool], group_reason: ^[String], g: Int, reason: ^^String) {
+    if group_ok[g] {
+        group_ok[g] = false
+        group_reason[g] = reason
+    }
+}
+
+// Human-readable decline reason for a disallowed read of a local box.
+read_decline_reason: fn(m: shared3.Module, f: shared3.Function, at: Int, read: Int, boxed: Int, shift: Int) -> String {
+    op: f.op[at]
+    if op == .Return { return "returned" }
+    if op == .Call || op == .CallIndirect { return "passed to call" }
+    if op == .CallRuntime { return "passed to runtime call" }
+    if op == .Store {
+        if f.c[at] == read { return "stored in memory" }
+        return "store outside box"
+    }
+    if op == .Load { return "load outside box" }
+    if op == .CopyBytes { return "copy outside box" }
+    if op == .Copy { return "copied" }
+    if op == .Move { return "moved outside group" }
+    if op == .Close { return "closed by routine" }
+    if op == .Drop {
+        if read != boxed { return "dropped field outside box" }
+        return "box holds droppable value"
+    }
+    if op == .Eq || op == .Ne { return "pointer comparison" }
+    if op == .Add { return "unsafe or unindexed address arithmetic" }
+    if op == .Offset { return "offset outside box" }
+    "read by {shared3.op_name(op)}"
+}
+
+// Computes in one O(n) pass which slots are single-def `Move d <- s` whose
+// every read in `f` is a pure memory/address use (`Load`/`Store` base,
+// `CopyBytes`, `Offset`, or safe-function `Add`). Such a temp is folded as a
+// zero-shift derived address alias rather than an ownership-transferring slot.
+find_mem_aliases: fn(f: shared3.Function, facts: shared3.Facts, alloc_size: [Int], null_move: [Bool], safe: Bool) -> [Bool] {
+    count: f.slot_type.len()
+    ^alias: [Bool]{}
+    loop slot in 0..<count {
+        ^ok: slot >= f.param_count && alloc_size[slot] < 0 && facts.defs[slot] == 1
+        if ok {
+            def: facts.def_at[slot]
+            ok = def >= 0 && f.op[def] == .Move && !null_move[def] && f.a[def] >= 0 && f.a[def] != slot
+        }
+        alias.push(ok)
+    }
+    ^reads: [Int]{}
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        shared3.x64_reads_into(f, at, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= count || !alias[slot] { skip }
+            if op == .Load {
+                if f.a[at] != slot { alias[slot] = false }
+            } else if op == .Store {
+                if f.a[at] != slot || f.c[at] == slot { alias[slot] = false }
+            } else if op == .CopyBytes {
+                if f.a[at] != slot && f.b[at] != slot { alias[slot] = false }
+            } else if op == .Offset {
+                if f.a[at] != slot { alias[slot] = false }
+            } else if op == .Add {
+                if !safe || (f.a[at] == slot) == (f.b[at] == slot) { alias[slot] = false }
+            } else { alias[slot] = false }
+        }
+    }
+    alias
+}
+
+// Structured control-flow successors for each instruction of `f` (skipping
+// dead `Else` arms of proven-unique `If`s). Returns parallel `[succ1, succ2]`
+// arrays of length `f.op.len()` (-1 for no edge, `f.op.len()` for exit).
+build_succs: fn(f: shared3.Function, dead: [Bool]) -> [[Int]] {
+    n: f.op.len()
+    ^succ1: [Int]{}
+    ^succ2: [Int]{}
+    loop _ in 0..<n {
+        succ1.push(-1)
+        succ2.push(-1)
+    }
+    ^open: [Int]{}
+    loop at in 0..<n {
+        op: f.op[at]
+        if op == .Block || op == .Loop || op == .If {
+            open.push(at)
+        } else if op == .End {
+            if open.len() > 0 { ^_: open.pop() }
+        }
+        if dead[at] { skip }
+        if op == .If {
+            succ1[at] = at + 1
+            if f.b[at] >= 0 {
+                // Dead Else arm (unique box): Else never runs.
+                if f.b[at] + 1 < f.c[at] && dead[f.b[at] + 1] {
+                    succ2[at] = -1
+                } else {
+                    succ2[at] = f.b[at] + 1
+                }
+            } else {
+                succ2[at] = f.c[at] + 1
+            }
+        } else if op == .Else {
+            succ1[at] = f.a[at] + 1
+        } else if op == .Br {
+            depth: f.a[at]
+            if depth >= 0 && depth < open.len() {
+                target: open[open.len() - 1 - depth]
+                if f.op[target] == .Loop {
+                    succ1[at] = target + 1
+                } else if f.op[target] == .If {
+                    succ1[at] = f.c[target] + 1
+                } else {
+                    succ1[at] = f.a[target] + 1
+                }
+            }
+        } else if op == .BrIf {
+            succ1[at] = at + 1
+            depth: f.b[at]
+            if depth >= 0 && depth < open.len() {
+                target: open[open.len() - 1 - depth]
+                if f.op[target] == .Loop {
+                    succ2[at] = target + 1
+                } else if f.op[target] == .If {
+                    succ2[at] = f.c[target] + 1
+                } else {
+                    succ2[at] = f.a[target] + 1
+                }
+            }
+        } else if op == .Return || op == .Unreachable {
+            // No outgoing edges.
+        } else {
+            succ1[at] = at + 1
+        }
+    }
+    [[Int]]{succ1, succ2}
+}
+
+// Appends unique decline notes for `f` to `notes`.
+record_decline_notes: fn(m: shared3.Module, f: shared3.Function, notes: ^[String], group_seen: [Bool], group_ok: [Bool], group_reason: [String]) {
+    ^emitted: [Int]{}
+    fn_name: shared3.name2(m, f.name)
+    loop g in 0..<group_seen.len() {
+        if !group_seen[g] || group_ok[g] || group_reason[g] == "" { skip }
+        reason: group_reason[g]
+        ^dup: false
+        loop prev in emitted {
+            if group_reason[prev] == reason {
+                dup = true
+                break
+            }
+        }
+        if dup { skip }
+        emitted.push(g)
+        notes.push("localbox {fn_name}: declined ({reason})")
+    }
+}
+
+// Finds `Move dst <- src` instructions inside an `If` arm where `src` is
+// provably constant 0 (`If(Eq(src, 0))` Then arm or `If(Ne(src, 0))` Else
+// arm) and `src` is never written between the compare and the `If` nor
+// anywhere in that arm. Rewriting such a Move to `Const dst <- 0` breaks
+// spurious live-source edges from `#clone<box>` null checks without touching
+// non-null Moves.
+find_null_moves: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts) -> [Bool] {
+    n: f.op.len()
+    count: f.slot_type.len()
+    ^null_move: [Bool]{}
+    loop _ in 0..<n { null_move.push(false) }
+    loop at in 0..<n {
+        if f.op[at] != .If { skip }
+        cond: f.a[at]
+        if cond < 0 || cond >= count || facts.defs[cond] != 1 { skip }
+        cmp_at: facts.def_at[cond]
+        if cmp_at < 0 || cmp_at >= at { skip }
+        cmp_op: f.op[cmp_at]
+        if cmp_op != .Eq && cmp_op != .Ne { skip }
+        left: f.a[cmp_at]
+        right: f.b[cmp_at]
+        if left < 0 || left >= count || right < 0 || right >= count || left == right { skip }
+        l_zero: (shared3.const_at(f, facts, left, cmp_at) ?? -1) == 0
+        r_zero: (shared3.const_at(f, facts, right, cmp_at) ?? -1) == 0
+        if l_zero == r_zero { skip }
+        slot: if l_zero { right } else { left }
+        skind: m.types[f.slot_type[slot]].kind
+        if skind != .Pointer && skind != .Word { skip }
+        if !shared3.straight2(f, cmp_at, at) { skip }
+        ^clobbered: false
+        loop k in (cmp_at + 1)..<at {
+            if shared3.x64_write(f, k) == slot {
+                clobbered = true
+                break
+            }
+        }
+        if clobbered { skip }
+        ^arm_start: -1
+        ^arm_end: -1
+        if cmp_op == .Eq {
+            arm_start = at + 1
+            arm_end = if f.b[at] >= 0 { f.b[at] } else { f.c[at] }
+        } else if f.b[at] >= 0 {
+            arm_start = f.b[at] + 1
+            arm_end = f.c[at]
+        }
+        if arm_start < 0 || arm_start >= arm_end { skip }
+        ^arm_writes: false
+        loop k in arm_start..<arm_end {
+            if shared3.x64_write(f, k) == slot {
+                arm_writes = true
+                break
+            }
+        }
+        if arm_writes { skip }
+        loop k in arm_start..<arm_end {
+            if f.op[k] == .Move && f.a[k] == slot && f.dst[k] >= f.param_count && f.dst[k] < count {
+                kind: m.types[f.slot_type[f.dst[k]]].kind
+                if kind == .Pointer || kind == .Word {
+                    null_move[k] = true
+                }
+            }
+        }
+    }
+    null_move
+}
+
 // Turns each small non-escaping heap box of `f` into frame storage; returns how many.
-allocs2: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
+allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_used_in: ^Int, box_drops: shared3.BoxDropTable) -> Int {
     alloc: shared3.interned_name(m, "jet_rt_alloc") ?? -2
     value: shared3.interned_name(m, "jet_rt_alloc_value") ?? -2
     if alloc == -2 && value == -2 { return 0 }
@@ -59,171 +313,869 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
         }
     }
     if !has_alloc { return 0 }
+    facts: shared3.facts3(f)
+    count: f.slot_type.len()
+    n: f.op.len()
+    // Each small fresh allocation site's byte size (-1: not an alloc site).
+    ^alloc_size: [Int]{}
+    loop _ in 0..<count { alloc_size.push(-1) }
+    ^cand_allocs: 0
+    loop at in 0..<n {
+        boxed: f.dst[at]
+        if f.op[at] != .CallRuntime || boxed < f.param_count || facts.defs[boxed] != 1 { skip }
+        bytes: shared3.ir_opt_frame_box_size(f, facts, at, alloc, value)
+        if bytes >= 0 {
+            alloc_size[boxed] = bytes
+            cand_allocs += 1
+        }
+    }
+    if cand_allocs == 0 { return 0 }
     unique: shared3.interned_name(m, "jet_rt_block_unique") ?? -2
     release: shared3.interned_name(m, "jet_rt_block_release") ?? -2
     free: shared3.interned_name(m, "jet_rt_free") ?? -2
-    facts: shared3.facts3(f)
-    count: f.slot_type.len()
-    // Each candidate slot's box size (-1: not a local box).
-    ^size: [Int]{}
-    loop _ in 0..<count { size.push(-1) }
-    loop at in 0..<f.op.len() {
-        boxed: f.dst[at]
-        if f.op[at] != .CallRuntime || boxed < f.param_count || facts.defs[boxed] != 1 { skip }
-        size[boxed] = shared3.ir_opt_frame_box_size(f, facts, at, alloc, value)
+    safe: !f.unsafe_fn && f.unsafe_ranges.len() == 0
+
+    // Identify Moves inside proven-null arms (`if x == 0 { dst = x }`) and
+    // single-def memory-only Move aliases (e.g. List drop-loop temps) in O(n).
+    null_move: find_null_moves(m, f, facts)
+    mem_alias: find_mem_aliases(f, facts, alloc_size, null_move, safe)
+
+    // Build closed-world box groups via symmetric union-find over non-alias,
+    // non-const-0, non-null-branch Moves seeded at small fresh allocation sites.
+    ^uf: [Int]{}
+    ^in_group: [Bool]{}
+    loop slot in 0..<count {
+        uf.push(slot)
+        in_group.push(alloc_size[slot] >= 0)
     }
-    // A join: a slot whose every write Moves in a candidate box right after
-    // the box's allocation, the way an inlined call's returns each move their
-    // Result box into the call's one result. The join stands for whichever
-    // box it last took, so it is read as a box is read, and it and its boxes
-    // stay candidates only together. Nothing between an allocation and its
-    // Move leaves the straight line, so a round that makes a box also points
-    // the join at it, and the join never names storage a later round reused.
-    ^join: [Int]{}
-    ^into: [Int]{}
-    loop _ in 0..<count {
-        join.push(0)
-        into.push(-1)
-    }
-    loop at in 0..<f.op.len() {
-        written: shared3.x64_write(f, at)
-        if written < 0 || written >= count { skip }
-        source: if f.op[at] == .Move { f.a[at] } else { -1 }
-        if written < f.param_count || source < 0 || source >= count || size[source] < 0 || into[source] >= 0 || !shared3.straight2(f, facts.def_at[source], at) {
-            join[written] = -1
-            skip
+    ^grew: true
+    loop grew {
+        grew = false
+        loop at in 0..<n {
+            if f.op[at] != .Move { skip }
+            dst: f.dst[at]
+            src: f.a[at]
+            if dst < 0 || dst >= count || src < 0 || src >= count || dst == src { skip }
+            if mem_alias[dst] || null_move[at] { skip }
+            if (shared3.const_at(f, facts, src, at) ?? -1) == 0 { skip }
+            if !in_group[src] && !in_group[dst] { skip }
+            if dst < f.param_count || src < f.param_count {
+                // Moving into or from a parameter will be poisoned in write check.
+                if !in_group[dst] {
+                    in_group[dst] = true
+                    grew = true
+                }
+                if !in_group[src] {
+                    in_group[src] = true
+                    grew = true
+                }
+            }
+            if !in_group[dst] {
+                in_group[dst] = true
+                grew = true
+            }
+            if !in_group[src] {
+                in_group[src] = true
+                grew = true
+            }
+            ra: uf_find(^uf, dst)
+            rb: uf_find(^uf, src)
+            if ra != rb {
+                ^_: uf_union(^uf, ra, rb)
+                grew = true
+            }
         }
-        if join[written] == 0 { join[written] = 1 }
-        into[source] = written
+    }
+
+    // Per-group metadata indexed by union-find root.
+    ^group_seen: [Bool]{}
+    ^group_ok: [Bool]{}
+    ^group_reason: [String]{}
+    ^group_min: [Int]{}
+    ^group_max: [Int]{}
+    ^group_nullable: [Bool]{}
+    ^group_rep_row: [Int]{}
+    loop _ in 0..<count {
+        group_seen.push(false)
+        group_ok.push(false)
+        group_reason.push("")
+        group_min.push(shared3.FRAME_BOX_BYTES + 1)
+        group_max.push(0)
+        group_nullable.push(false)
+        group_rep_row.push(-1)
     }
     loop slot in 0..<count {
-        target: if into[slot] >= 0 && join[into[slot]] == 1 { into[slot] } else { -1 }
-        if target >= 0 && (size[target] < 0 || size[slot] < size[target]) {
-            size[target] = size[slot]
+        if !in_group[slot] { skip }
+        g: uf_find(^uf, slot)
+        if !group_seen[g] {
+            group_seen[g] = true
+            group_ok[g] = true
+        }
+        if alloc_size[slot] >= 0 {
+            if alloc_size[slot] < group_min[g] { group_min[g] = alloc_size[slot] }
+            if alloc_size[slot] > group_max[g] { group_max[g] = alloc_size[slot] }
+            if group_rep_row[g] < 0 { group_rep_row[g] = f.slot_type[slot] }
+        }
+        if slot < f.param_count {
+            decline_group(^group_ok, ^group_reason, g, "parameter escapes")
+        }
+        kind: m.types[f.slot_type[slot]].kind
+        if kind != .Pointer && kind != .Word {
+            decline_group(^group_ok, ^group_reason, g, "non-pointer box slot")
         }
     }
-    // Until no candidate drops out: an Else arm is dead only while its box
-    // stays a candidate, and the reads in it then count again.
-    ^reads: [Int]{}
-    ^changed: true
-    loop changed {
-        changed = false
-        // The Else arms of the Ifs on a candidate's unique test.
-        ^dead: [Bool]{}
-        loop _ in 0..<f.op.len() { dead.push(false) }
-        loop at in 0..<f.op.len() {
-            if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 { skip }
-            test: facts.def_at[f.a[at]]
-            if test < 0 || f.op[test] != .CallRuntime || f.a[test] != unique || f.c[test] != 1 || size[f.args[f.b[test]]] < 0 {
+
+    // Closed-world write check: every write to any slot in group `g` must be
+    // a small fresh allocation, constant 0, or intra-group Move.
+    loop at in 0..<n {
+        written: shared3.x64_write(f, at)
+        if written < 0 || written >= count || !in_group[written] { skip }
+        g: uf_find(^uf, written)
+        if !group_ok[g] { skip }
+        op: f.op[at]
+        if op == .CallRuntime && (f.a[at] == alloc || f.a[at] == value) && alloc_size[written] >= 0 {
+            skip
+        }
+        if op == .Const && f.a[at] == 0 {
+            group_nullable[g] = true
+            skip
+        }
+        if op == .Move && f.a[at] >= 0 && f.a[at] < count {
+            src: f.a[at]
+            if null_move[at] || (shared3.const_at(f, facts, src, at) ?? -1) == 0 {
+                group_nullable[g] = true
                 skip
             }
-            loop k in (f.b[at] + 1)..<f.c[at] { dead[k] = true }
+            if in_group[src] && uf_find(^uf, src) == g { skip }
         }
-        // Each Offset inside a candidate (direct or nested through another
-        // Offset inside the same box): its slot is that field's address
-        // (`base` the box, `shift` the field's place in it).
-        ^base: [Int]{}
-        ^shift: [Int]{}
-        loop _ in 0..<count {
-            base.push(-1)
-            shift.push(0)
+        decline_group(^group_ok, ^group_reason, g, "non-local write")
+    }
+
+    // Outer fixed point: if liveness or the frame budget declines a group
+    // whose unique test had marked an Else arm dead, re-run the read check
+    // with that Else arm live again so no sibling group can rely on it.
+    ^reads: [Int]{}
+    ^dead: [Bool]{}
+    ^base: [Int]{}
+    ^shift: [Int]{}
+    ^group_members: [[Int]]{}
+    ^slot_color: [Int]{}
+    ^group_colors: [Int]{}
+    ^group_field_drop: [Bool]{}
+    ^bool_row: -1
+    loop row in 0..<m.types.len() {
+        if m.types[row].kind == .Bool {
+            bool_row = row
+            break
         }
-        ^offset_changed: true
-        loop offset_changed {
-            offset_changed = false
-            loop at in 0..<f.op.len() {
-                if dead[at] || f.op[at] != .Offset || f.dst[at] < f.param_count || f.a[at] < 0 || base[f.dst[at]] >= 0 || facts.defs[f.dst[at]] != 1 {
-                    skip
-                }
-                parent: of(base, f.a[at])
-                if size[parent] < 0 { skip }
-                total: shift[f.a[at]] + f.b[at]
-                if f.b[at] >= 0 && total >= 0 && total < size[parent] {
-                    base[f.dst[at]] = parent
-                    shift[f.dst[at]] = total
-                    offset_changed = true
+    }
+    ^outer_changed: true
+    ^frame_used_final: frame_used_in
+    loop outer_changed {
+        outer_changed = false
+        ^any_dead: false
+        ^changed: true
+        loop changed {
+            changed = false
+            any_dead = false
+            dead = [Bool]{}
+            loop _ in 0..<n { dead.push(false) }
+            loop at in 0..<n {
+                if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 { skip }
+                test: facts.def_at[f.a[at]]
+                if test < 0 || f.op[test] != .CallRuntime || f.a[test] != unique || f.c[test] != 1 { skip }
+                arg: f.args[f.b[test]]
+                if arg < 0 || arg >= count || !in_group[arg] || !group_ok[uf_find(^uf, arg)] { skip }
+                loop k in (f.b[at] + 1)..<f.c[at] {
+                    dead[k] = true
+                    any_dead = true
                 }
             }
-        }
-        // A Drop of a box is its drop routine; it only frees the box when
-        // nothing stored in it has a Drop (bytes a CopyBytes brings in may).
-        ^dropped: [Bool]{}
-        ^stored_drop: [Bool]{}
-        loop _ in 0..<count {
-            dropped.push(false)
-            stored_drop.push(false)
-        }
-        loop at in 0..<f.op.len() {
-            op: f.op[at]
-            if dead[at] { skip }
-            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 {
-                boxed: of(base, f.a[at])
-                row: m.types[f.slot_type[f.c[at]]]
-                if row.drop != names.name_empty() || (row.size == 8 && !frees_only(m, f.slot_type[boxed]) && shared3.const_at(f, facts, f.c[at], at) == None) {
-                    stored_drop[boxed] = true
+            // Derived addresses: Offset inside the box, safe-function Add on a
+            // zero-shift base, and single-def memory-only Move aliases. `base[d]`
+            // records the specific group slot `v` that `d` derives from.
+            base = [Int]{}
+            shift = [Int]{}
+            loop _ in 0..<count {
+                base.push(-1)
+                shift.push(0)
+            }
+            ^offset_changed: true
+            loop offset_changed {
+                offset_changed = false
+                loop at in 0..<n {
+                    if dead[at] { skip }
+                    op: f.op[at]
+                    dst: f.dst[at]
+                    if dst < f.param_count || dst >= count || base[dst] >= 0 || facts.defs[dst] != 1 { skip }
+                    if op == .Move && mem_alias[dst] && f.a[at] >= 0 && f.a[at] < count {
+                        parent: of(base, f.a[at])
+                        if parent >= 0 && parent < count && in_group[parent] && group_ok[uf_find(^uf, parent)] {
+                            base[dst] = parent
+                            shift[dst] = if f.a[at] == parent { 0 } else { shift[f.a[at]] }
+                            offset_changed = true
+                        }
+                        skip
+                    }
+                    if op == .Offset && f.a[at] >= 0 && f.a[at] < count {
+                        parent: of(base, f.a[at])
+                        if parent < 0 || parent >= count || !in_group[parent] { skip }
+                        g: uf_find(^uf, parent)
+                        if !group_ok[g] || shift[f.a[at]] == INDEXED { skip }
+                        total: shift[f.a[at]] + f.b[at]
+                        if f.b[at] >= 0 && total >= 0 && total < group_min[g] {
+                            base[dst] = parent
+                            shift[dst] = total
+                            offset_changed = true
+                        }
+                        skip
+                    }
+                    if safe && op == .Add && f.a[at] >= 0 && f.a[at] < count && f.b[at] >= 0 && f.b[at] < count {
+                        left: of(base, f.a[at])
+                        right: of(base, f.b[at])
+                        l_ok: left >= 0 && left < count && in_group[left] && group_ok[uf_find(^uf, left)] && shift[f.a[at]] == 0
+                        r_ok: right >= 0 && right < count && in_group[right] && group_ok[uf_find(^uf, right)] && shift[f.b[at]] == 0
+                        if l_ok != r_ok {
+                            parent: if l_ok { left } else { right }
+                            side: if l_ok { f.a[at] } else { f.b[at] }
+                            g: uf_find(^uf, parent)
+                            // Rewriting `side` to `buf` must preserve Add's operand layout.
+                            if m.types[f.slot_type[side]].kind == m.types[group_rep_row[g]].kind && m.types[f.slot_type[side]].size == m.types[group_rep_row[g]].size {
+                                base[dst] = parent
+                                shift[dst] = INDEXED
+                                offset_changed = true
+                            }
+                        }
+                    }
                 }
             }
-            if op == .CopyBytes && f.a[at] >= 0 {
-                stored_drop[of(base, f.a[at])] = true
+            ^group_dropped: [Bool]{}
+            ^group_stored_drop: [Bool]{}
+            group_field_drop = [Bool]{}
+            loop _ in 0..<count {
+                group_dropped.push(false)
+                group_stored_drop.push(false)
+                group_field_drop.push(false)
             }
-            shared3.x64_reads_into(f, at, ^reads)
-            loop slot in reads {
-                if slot < 0 || slot >= count { skip }
-                boxed: of(base, slot)
-                if size[boxed] < 0 { skip }
-                // A box moving into its join: the join's reads are its own.
-                joining: op == .Move && boxed == slot && into[slot] == f.dst[at] && join[f.dst[at]] == 1 && size[f.dst[at]] >= 0
-                if op == .Drop && boxed == slot { dropped[slot] = true } else if !joining && !read2(m, f, facts, at, slot, boxed, shift[slot], size[boxed], base, unique, release, free) {
-                    size[boxed] = -1
+            loop at in 0..<n {
+                if dead[at] { skip }
+                op: f.op[at]
+                if op == .Store && f.a[at] >= 0 && f.a[at] < count && f.c[at] >= 0 && f.c[at] < count {
+                    holder: of(base, f.a[at])
+                    if holder >= 0 && holder < count && in_group[holder] {
+                        g: uf_find(^uf, holder)
+                        if group_ok[g] {
+                            row: m.types[f.slot_type[f.c[at]]]
+                            if row.drop != names.name_empty() || (row.size == 8 && !frees_only(m, f.slot_type[holder]) && shared3.const_at(f, facts, f.c[at], at) == None) {
+                                group_stored_drop[g] = true
+                            }
+                        }
+                    }
+                }
+                if op == .CopyBytes && f.a[at] >= 0 && f.a[at] < count {
+                    holder: of(base, f.a[at])
+                    if holder >= 0 && holder < count && in_group[holder] {
+                        g: uf_find(^uf, holder)
+                        if group_ok[g] { group_stored_drop[g] = true }
+                    }
+                }
+                shared3.x64_reads_into(f, at, ^reads)
+                loop slot in reads {
+                    if slot < 0 || slot >= count { skip }
+                    holder: of(base, slot)
+                    if holder < 0 || holder >= count || !in_group[holder] { skip }
+                    g: uf_find(^uf, holder)
+                    if !group_ok[g] { skip }
+                    // Proven-null Move is rewritten to `Const dst <- 0` and does not read `slot`.
+                    if null_move[at] { skip }
+                    // Pure memory-only alias Move: checked as a derived address.
+                    if op == .Move && f.dst[at] >= 0 && f.dst[at] < count && mem_alias[f.dst[at]] && base[f.dst[at]] == holder {
+                        skip
+                    }
+                    // Intra-group ownership Move.
+                    if op == .Move && slot == holder && f.dst[at] >= 0 && f.dst[at] < count && in_group[f.dst[at]] && uf_find(^uf, f.dst[at]) == g {
+                        skip
+                    }
+                    if op == .Drop && slot == holder {
+                        trow: f.slot_type[slot]
+                        has_plan: trow >= 0 && trow < box_drops.ok.len() && box_drops.ok[trow] && box_drops.start[trow] < box_drops.end[trow]
+                        if has_plan {
+                            ^plan_ok: true
+                            loop fi in box_drops.start[trow]..<box_drops.end[trow] {
+                                fld: box_drops.fields[fi]
+                                fsize: m.types[fld.row].size
+                                if fld.offset < 0 || fld.offset + fsize > group_min[g] || (!fld.by_addr && (fsize < 1 || fsize > 8)) {
+                                    plan_ok = false
+                                    break
+                                }
+                            }
+                            if plan_ok {
+                                group_field_drop[g] = true
+                            } else {
+                                decline_group(^group_ok, ^group_reason, g, "dropped field outside box")
+                                changed = true
+                            }
+                            skip
+                        }
+                        group_dropped[g] = true
+                        if !frees_only(m, trow) {
+                            decline_group(^group_ok, ^group_reason, g, "box holds droppable or closeable value")
+                            changed = true
+                        }
+                        skip
+                    }
+                    if !read2(m, f, facts, at, slot, holder, shift[slot], group_min[g], base, unique, release, free) {
+                        decline_group(^group_ok, ^group_reason, g, read_decline_reason(m, f, at, slot, holder, shift[slot]))
+                        changed = true
+                    }
+                }
+            }
+            loop g in 0..<count {
+                if group_ok[g] && group_dropped[g] && group_stored_drop[g] {
+                    decline_group(^group_ok, ^group_reason, g, "dropped box holds droppable value")
                     changed = true
                 }
             }
         }
+
+        // Count surviving groups; if none survive, skip liveness completely.
+        ^live_groups: 0
+        loop g in 0..<count {
+            if group_seen[g] && group_ok[g] { live_groups += 1 }
+        }
+        if live_groups == 0 {
+            record_decline_notes(m, f, ^notes, group_seen, group_ok, group_reason)
+            return 0
+        }
+
+        // Assign compact bit indices ONLY to slots in surviving groups and their
+        // derived addresses, keeping liveness bitmasks tiny (usually 1 inline Int).
+        ^slot_bit: [Int]{}
+        ^bit_slot: [Int]{}
         loop slot in 0..<count {
-            if size[slot] >= 0 && dropped[slot] && stored_drop[slot] {
-                size[slot] = -1
-                changed = true
+            holder: of(base, slot)
+            relevant: holder >= 0 && holder < count && in_group[holder] && group_ok[uf_find(^uf, holder)]
+            if relevant {
+                slot_bit.push(bit_slot.len())
+                bit_slot.push(slot)
+            } else {
+                slot_bit.push(-1)
             }
         }
-        // A join and its boxes drop out together; a dropped join's routine
-        // frees whichever box it holds.
-        loop slot in 0..<count {
-            target: if into[slot] >= 0 && join[into[slot]] == 1 { into[slot] } else { -1 }
-            if target < 0 || (size[slot] >= 0 && size[target] >= 0 && !(dropped[target] && stored_drop[slot])) {
-                skip
-            }
-            if size[slot] >= 0 || size[target] >= 0 { changed = true }
-            size[slot] = -1
-            size[target] = -1
+        num_bits: bit_slot.len()
+        words: (num_bits + BITS_PER_WORD - 1) /% BITS_PER_WORD
+
+        // Cap scratch for the two liveness tables, derived-address masks
+        // and worst-case interference matrix before allocating any of them.
+        // Declining leaves the original IR and its ownership ledger intact.
+        if num_bits > 1024 || (2 * n + count + 1) * words > 1048576 {
+            notes.push("localbox {shared3.name2(m, f.name)}: declined (analysis budget)")
+            return 0
         }
+
+        // Exact structured backward liveness over `f` for the relevant slots.
+        succs: build_succs(f, dead)
+        succ1: succs[0]
+        succ2: succs[1]
+        ^use_mask: [Int]{}
+        ^def_word: [Int]{}
+        ^def_bit_val: [Int]{}
+        loop _ in 0..<(n * words) { use_mask.push(0) }
+        loop _ in 0..<n {
+            def_word.push(-1)
+            def_bit_val.push(0)
+        }
+        loop at in 0..<n {
+            if dead[at] { skip }
+            written: shared3.x64_write(f, at)
+            if written >= 0 && written < count && slot_bit[written] >= 0 {
+                b: slot_bit[written]
+                def_word[at] = b /% BITS_PER_WORD
+                def_bit_val[at] = 1 << (b % BITS_PER_WORD)
+            }
+            if !null_move[at] {
+                shared3.x64_reads_into(f, at, ^reads)
+                loop r in reads {
+                    if r >= 0 && r < count && slot_bit[r] >= 0 {
+                        b: slot_bit[r]
+                        idx: at * words + (b /% BITS_PER_WORD)
+                        use_mask[idx] = use_mask[idx] | (1 << (b % BITS_PER_WORD))
+                    }
+                }
+            }
+        }
+        ^live_in: [Int]{}
+        loop _ in 0..<((n + 1) * words) { live_in.push(0) }
+        ^live_changed: true
+        loop live_changed {
+            live_changed = false
+            ^at: n - 1
+            loop at >= 0 {
+                if !dead[at] {
+                    s1: succ1[at]
+                    s2: succ2[at]
+                    dw: def_word[at]
+                    db: def_bit_val[at]
+                    loop w in 0..<words {
+                        ^out_w: 0
+                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                        if dw == w { out_w = out_w & (ALL_WORD_BITS ~ db) }
+                        in_w: out_w | use_mask[at * words + w]
+                        pos: at * words + w
+                        if in_w != live_in[pos] {
+                            live_in[pos] = in_w
+                            live_changed = true
+                        }
+                    }
+                }
+                at -= 1
+            }
+        }
+
+        // Build per-slot derived-address bitmasks: `derived_mask[slot * words + w]`
+        // holds all bits of derived addresses `d` with `base[d] == slot`.
+        ^derived_mask: [Int]{}
+        loop _ in 0..<(count * words) { derived_mask.push(0) }
+        loop b in 0..<num_bits {
+            slot: bit_slot[b]
+            parent: base[slot]
+            if parent >= 0 && parent < count {
+                idx: parent * words + (b /% BITS_PER_WORD)
+                derived_mask[idx] = derived_mask[idx] | (1 << (b % BITS_PER_WORD))
+            }
+        }
+
+        // Check 1 & 2: no derived address outlives a write to its base slot, and
+        // every ownership-transferring intra-group Move kills its source (and
+        // every derived address of its source).
+        ^declined_later: false
+        loop at in 0..<n {
+            if dead[at] { skip }
+            s1: succ1[at]
+            s2: succ2[at]
+            written: shared3.x64_write(f, at)
+            if written >= 0 && written < count && in_group[written] {
+                g: uf_find(^uf, written)
+                if group_ok[g] {
+                    loop w in 0..<words {
+                        ^out_w: 0
+                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                        if (out_w & derived_mask[written * words + w]) != 0 {
+                            decline_group(^group_ok, ^group_reason, g, "derived address outlives write")
+                            declined_later = true
+                            break
+                        }
+                    }
+                }
+            }
+            if f.op[at] == .Move && !null_move[at] && f.dst[at] >= 0 && f.dst[at] < count && f.a[at] >= 0 && f.a[at] < count {
+                dst: f.dst[at]
+                src: f.a[at]
+                if dst != src && !mem_alias[dst] && in_group[src] && in_group[dst] {
+                    g: uf_find(^uf, src)
+                    if group_ok[g] && uf_find(^uf, dst) == g {
+                        sb: slot_bit[src]
+                        sw: sb /% BITS_PER_WORD
+                        sbit: 1 << (sb % BITS_PER_WORD)
+                        loop w in 0..<words {
+                            ^out_w: 0
+                            if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                            if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                            ^check_w: derived_mask[src * words + w]
+                            if w == sw { check_w = check_w | sbit }
+                            if (out_w & check_w) != 0 {
+                                decline_group(^group_ok, ^group_reason, g, "move source stays live")
+                                declined_later = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collect members of each surviving group for interference coloring.
+        group_members = [[Int]]{}
+        ^member_index: [Int]{}
+        loop _ in 0..<count {
+            group_members.push([Int]{})
+            member_index.push(-1)
+        }
+        loop slot in 0..<count {
+            if !in_group[slot] { skip }
+            g: uf_find(^uf, slot)
+            if !group_ok[g] { skip }
+            member_index[slot] = group_members[g].len()
+            group_members[g].push(slot)
+        }
+
+        // Build interference edges within each group: `u` interferes with `v`
+        // whenever a write to `u` or a Store/CopyBytes into `u` has `v` (or any
+        // derived address of `v`) live out.
+        ^group_interf: [[Int]]{}
+        loop g in 0..<count {
+            k: group_members[g].len()
+            ^adj: [Int]{}
+            loop _ in 0..<(k * k) { adj.push(0) }
+            group_interf.push(adj)
+        }
+        loop at in 0..<n {
+            if dead[at] { skip }
+            op: f.op[at]
+            ^touched: -1
+            written: shared3.x64_write(f, at)
+            if written >= 0 && written < count && in_group[written] && group_ok[uf_find(^uf, written)] {
+                touched = written
+            } else if (op == .Store || op == .CopyBytes) && f.a[at] >= 0 && f.a[at] < count {
+                holder: of(base, f.a[at])
+                if holder >= 0 && holder < count && in_group[holder] && group_ok[uf_find(^uf, holder)] {
+                    touched = holder
+                }
+            }
+            if touched < 0 { skip }
+            g: uf_find(^uf, touched)
+            k: group_members[g].len()
+            if k <= 1 { skip }
+            s1: succ1[at]
+            s2: succ2[at]
+            ui: member_index[touched]
+            loop vi in 0..<k {
+                if vi == ui { skip }
+                v: group_members[g][vi]
+                vb: slot_bit[v]
+                vw: vb /% BITS_PER_WORD
+                vbit: 1 << (vb % BITS_PER_WORD)
+                ^is_live: false
+                loop w in 0..<words {
+                    ^out_w: 0
+                    if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                    if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                    ^check_w: derived_mask[v * words + w]
+                    if w == vw { check_w = check_w | vbit }
+                    if (out_w & check_w) != 0 {
+                        is_live = true
+                        break
+                    }
+                }
+                if is_live {
+                    group_interf[g][ui * k + vi] = 1
+                    group_interf[g][vi * k + ui] = 1
+                }
+            }
+        }
+
+        // Greedy interference coloring per group (preferring a Move neighbor's
+        // color when conflict-free so non-interfering chains coalesce to 1 slot).
+        slot_color = [Int]{}
+        group_colors = [Int]{}
+        loop _ in 0..<count {
+            slot_color.push(-1)
+            group_colors.push(0)
+        }
+        ^move_pref: [[Int]]{}
+        loop _ in 0..<count { move_pref.push([Int]{}) }
+        loop at in 0..<n {
+            if dead[at] || f.op[at] != .Move || null_move[at] { skip }
+            dst: f.dst[at]
+            src: f.a[at]
+            if dst >= 0 && dst < count && src >= 0 && src < count && dst != src && !mem_alias[dst] && in_group[dst] && in_group[src] {
+                g: uf_find(^uf, dst)
+                if group_ok[g] && uf_find(^uf, src) == g {
+                    if !move_pref[dst].contains(src) { move_pref[dst].push(src) }
+                    if !move_pref[src].contains(dst) { move_pref[src].push(dst) }
+                }
+            }
+        }
+        loop g in 0..<count {
+            if !group_seen[g] || !group_ok[g] { skip }
+            k: group_members[g].len()
+            ^used_colors: 0
+            loop ui in 0..<k {
+                u: group_members[g][ui]
+                ^chosen: -1
+                loop peer in move_pref[u] {
+                    pc: slot_color[peer]
+                    if pc < 0 { skip }
+                    ^clash: false
+                    loop vi in 0..<k {
+                        if group_interf[g][ui * k + vi] != 0 && slot_color[group_members[g][vi]] == pc {
+                            clash = true
+                            break
+                        }
+                    }
+                    if !clash {
+                        chosen = pc
+                        break
+                    }
+                }
+                if chosen < 0 {
+                    ^c: 0
+                    loop {
+                        ^clash: false
+                        loop vi in 0..<k {
+                            if group_interf[g][ui * k + vi] != 0 && slot_color[group_members[g][vi]] == c {
+                                clash = true
+                                break
+                            }
+                        }
+                        if !clash {
+                            chosen = c
+                            break
+                        }
+                        c += 1
+                    }
+                }
+                slot_color[u] = chosen
+                if chosen + 1 > used_colors { used_colors = chosen + 1 }
+            }
+            group_colors[g] = used_colors
+        }
+
+        // Check per-function frame-growth budget and Bool row availability,
+        // prioritizing loop-nested box groups so hot loops win the budget
+        // ahead of cold setup boxes outside loops.
+        ^group_in_loop: [Bool]{}
+        loop _ in 0..<count { group_in_loop.push(false) }
+        ^loop_depth: 0
+        loop at in 0..<n {
+            op: f.op[at]
+            if op == .Loop { loop_depth += 1 }
+            if op == .End && f.a[at] >= 0 && f.op[f.a[at]] == .Loop { loop_depth -= 1 }
+            if loop_depth > 0 && !dead[at] {
+                written: shared3.x64_write(f, at)
+                if written >= 0 && written < count && alloc_size[written] >= 0 {
+                    group_in_loop[uf_find(^uf, written)] = true
+                }
+            }
+        }
+        ^frame_used: frame_used_in
+        loop pass_loop in ([Bool]{true, false}) {
+            loop g in 0..<count {
+                if !group_seen[g] || !group_ok[g] || group_in_loop[g] != pass_loop { skip }
+                if group_nullable[g] && (group_colors[g] > 1 || group_field_drop[g]) && bool_row < 0 {
+                    decline_group(^group_ok, ^group_reason, g, "no Bool type row")
+                    declined_later = true
+                    skip
+                }
+                needed: group_colors[g] * group_max[g]
+                if frame_used + needed > shared3.FRAME_BOX_FUNCTION_LIMIT {
+                    decline_group(^group_ok, ^group_reason, g, "frame budget of {shared3.FRAME_BOX_FUNCTION_LIMIT} bytes")
+                    declined_later = true
+                    skip
+                }
+                frame_used += needed
+            }
+        }
+        frame_used_final = frame_used
+        if declined_later && any_dead { outer_changed = true }
     }
+    frame_used_in = frame_used_final
+
+    // Record decline notes for all declined groups.
+    record_decline_notes(m, f, ^notes, group_seen, group_ok, group_reason)
+
+    // Count promoted allocation sites and allocate one StackAddress slot per
+    // (group, color) pair.
     ^made: 0
     loop slot in 0..<count {
-        if size[slot] >= 0 && join[slot] != 1 { made += 1 }
+        if alloc_size[slot] >= 0 && group_ok[uf_find(^uf, slot)] { made += 1 }
     }
     if made == 0 { return 0 }
-    loop at in 0..<f.op.len() {
-        op: f.op[at]
-        if op == .CallRuntime && (f.a[at] == alloc || f.a[at] == value) && f.dst[at] >= 0 && size[f.dst[at]] >= 0 {
-            f.op[at] = .StackAddress
-            f.a[at] = size[f.dst[at]]
-            f.b[at] = 8
-            f.c[at] = -1
-        } else if op == .CallRuntime && f.c[at] >= 1 && size[f.args[f.b[at]]] >= 0 {
-            if f.a[at] == free || f.dst[at] < 0 { shared3.kill2(^f, at) } else {
-                // The unique test or the release: the only owner.
-                f.op[at] = .Const
-                f.a[at] = 1
-                f.b[at] = -1
-                f.c[at] = -1
-            }
-        } else if op == .Drop && f.a[at] >= 0 && size[f.a[at]] >= 0 { shared3.kill2(^f, at) } else if (op == .Eq || op == .Ne) && ((f.a[at] >= 0 && size[f.a[at]] >= 0) || (f.b[at] >= 0 && size[f.b[at]] >= 0)) {
-            f.op[at] = .Const
-            f.a[at] = if op == .Ne { 1 } else { 0 }
-            f.b[at] = -1
-            f.c[at] = -1
+
+    ^buf_of: [Int]{}
+    loop _ in 0..<count { buf_of.push(-1) }
+    ^storage_slots: [Int]{}
+    ^storage_bytes: [Int]{}
+    loop g in 0..<count {
+        if !group_seen[g] || !group_ok[g] { skip }
+        ^color_bufs: [Int]{}
+        loop _ in 0..<group_colors[g] {
+            buf: shared3.slot2(^f, group_rep_row[g], shared3.SlotKind.Temp, -1, f.slot_line[g])
+            color_bufs.push(buf)
+            storage_slots.push(buf)
+            storage_bytes.push(group_max[g])
+        }
+        loop slot in group_members[g] {
+            buf_of[slot] = color_bufs[slot_color[slot]]
+            if !f.scattered.contains(slot) { f.scattered.push(slot) }
         }
     }
+
+    // Rewrite `f` in one pass, prepending the StackAddress slots at function
+    // entry and remapping ownership metadata.
+    ^code: shared3.OptCode{op: [shared3.Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
+    loop k in 0..<storage_slots.len() {
+        shared3.opt_code_put(^code, shared3.Op2.StackAddress, storage_slots[k], storage_bytes[k], 8, -1, f.line)
+    }
+    ^positions: [Int]{}
+    loop at in 0..<n {
+        positions.push(code.op.len())
+        op: f.op[at]
+        dst: f.dst[at]
+        a: f.a[at]
+        b: f.b[at]
+        c: f.c[at]
+        line: f.code_line[at]
+
+        // 1. Small fresh allocation of a promoted box.
+        if op == .CallRuntime && (a == alloc || a == value) && dst >= 0 && dst < count && alloc_size[dst] >= 0 && group_ok[uf_find(^uf, dst)] {
+            g: uf_find(^uf, dst)
+            if group_nullable[g] {
+                shared3.opt_code_put(^code, shared3.Op2.Const, dst, 1, -1, -1, line)
+            }
+            skip
+        }
+
+        // 2. Runtime unique / release / free on a promoted box.
+        if op == .CallRuntime && c >= 1 {
+            first: f.args[b]
+            if first >= 0 && first < count && in_group[first] && group_ok[uf_find(^uf, first)] {
+                if a == free || dst < 0 { skip }
+                shared3.opt_code_put(^code, shared3.Op2.Const, dst, 1, -1, -1, line)
+                skip
+            }
+        }
+
+        // 3. Safe Drop on a promoted box slot itself: lower light payload
+        // field drops directly on the frame storage when the drop glue drops
+        // inner Int/String fields; skip when the glue only frees the block.
+        if op == .Drop && a >= 0 && a < count && in_group[a] && group_ok[uf_find(^uf, a)] {
+            g: uf_find(^uf, a)
+            trow: f.slot_type[a]
+            if trow >= 0 && trow < box_drops.ok.len() && box_drops.ok[trow] && box_drops.start[trow] < box_drops.end[trow] {
+                if group_nullable[g] {
+                    zero: shared3.slot2(^f, trow, shared3.SlotKind.Temp, -1, line)
+                    shared3.opt_code_put(^code, shared3.Op2.Const, zero, 0, -1, -1, line)
+                    has: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+                    shared3.opt_code_put(^code, shared3.Op2.Ne, has, a, zero, -1, line)
+                    shared3.opt_code_put(^code, shared3.Op2.If, -1, has, -1, -1, line)
+                }
+                loop fi in box_drops.start[trow]..<box_drops.end[trow] {
+                    fld: box_drops.fields[fi]
+                    tmp: shared3.slot2(^f, fld.row, shared3.SlotKind.Temp, -1, line)
+                    if fld.by_addr {
+                        shared3.opt_code_put(^code, shared3.Op2.Offset, tmp, buf_of[a], fld.offset, -1, line)
+                    } else {
+                        shared3.opt_code_put(^code, shared3.Op2.Load, tmp, buf_of[a], fld.offset, -1, line)
+                    }
+                    shared3.opt_code_put(^code, shared3.Op2.Drop, -1, tmp, -1, -1, line)
+                }
+                if group_nullable[g] {
+                    shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
+                }
+            }
+            skip
+        }
+
+        // 3b. Proven-null Move inside a null-checked arm becomes `Const dst <- 0`.
+        if null_move[at] && ((in_group[dst] && group_ok[uf_find(^uf, dst)]) || (in_group[a] && group_ok[uf_find(^uf, a)])) {
+            shared3.opt_code_put(^code, shared3.Op2.Const, dst, 0, -1, -1, line)
+            skip
+        }
+
+        // 4. Pure memory-only alias Move at zero shift: fold directly into its
+        // base buffer. Aliases of Offset/Add keep their Move so shifted or
+        // indexed operands remain defined for Load/Store/CopyBytes.
+        if op == .Move && dst >= 0 && dst < count && mem_alias[dst] && base[dst] >= 0 && shift[dst] == 0 && group_ok[uf_find(^uf, base[dst])] {
+            skip
+        }
+
+        // 5. Intra-group ownership Move.
+        if op == .Move && dst >= 0 && dst < count && a >= 0 && a < count && in_group[dst] && in_group[a] {
+            g: uf_find(^uf, dst)
+            if group_ok[g] && uf_find(^uf, a) == g {
+                if buf_of[dst] != buf_of[a] {
+                    if group_nullable[g] {
+                        zero: shared3.slot2(^f, f.slot_type[a], shared3.SlotKind.Temp, -1, line)
+                        shared3.opt_code_put(^code, shared3.Op2.Const, zero, 0, -1, -1, line)
+                        has: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+                        shared3.opt_code_put(^code, shared3.Op2.Ne, has, a, zero, -1, line)
+                        shared3.opt_code_put(^code, shared3.Op2.If, -1, has, -1, -1, line)
+                        shared3.opt_code_put(^code, shared3.Op2.CopyBytes, -1, buf_of[dst], buf_of[a], group_max[g], line)
+                        shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
+                        shared3.opt_code_put(^code, shared3.Op2.Move, dst, a, -1, -1, line)
+                    } else {
+                        shared3.opt_code_put(^code, shared3.Op2.CopyBytes, -1, buf_of[dst], buf_of[a], group_max[g], line)
+                    }
+                } else if group_nullable[g] {
+                    shared3.opt_code_put(^code, shared3.Op2.Move, dst, a, -1, -1, line)
+                }
+                skip
+            }
+        }
+
+        // 6. Null test on a non-nullable promoted box folds to a constant;
+        // nullable boxes keep the test on their 0/1 presence tag.
+        if op == .Eq || op == .Ne {
+            boxed: if a >= 0 && a < count && in_group[a] && group_ok[uf_find(^uf, a)] { a } else if b >= 0 && b < count && in_group[b] && group_ok[uf_find(^uf, b)] { b } else { -1 }
+            if boxed >= 0 && !group_nullable[uf_find(^uf, boxed)] {
+                shared3.opt_code_put(^code, shared3.Op2.Const, dst, if op == .Ne { 1 } else { 0 }, -1, -1, line)
+                skip
+            }
+        }
+
+        // 7. Load, Store, Offset through a promoted box or constant Offset/alias.
+        if (op == .Load || op == .Store || op == .Offset) && a >= 0 && a < count {
+            holder: of(base, a)
+            if holder >= 0 && holder < count && in_group[holder] && group_ok[uf_find(^uf, holder)] && shift[a] != INDEXED {
+                new_b: if a != holder { b + shift[a] } else { b }
+                shared3.opt_code_put(^code, op, dst, buf_of[holder], new_b, c, line)
+                skip
+            }
+        }
+
+        // 8. CopyBytes with a promoted box (or zero-shift mem_alias) side.
+        if op == .CopyBytes {
+            ^na: a
+            ^nb: b
+            if a >= 0 && a < count {
+                ha: of(base, a)
+                if ha >= 0 && ha < count && in_group[ha] && group_ok[uf_find(^uf, ha)] && (a == ha || (mem_alias[a] && shift[a] == 0)) {
+                    na = buf_of[ha]
+                }
+            }
+            if b >= 0 && b < count {
+                hb: of(base, b)
+                if hb >= 0 && hb < count && in_group[hb] && group_ok[uf_find(^uf, hb)] && (b == hb || (mem_alias[b] && shift[b] == 0)) {
+                    nb = buf_of[hb]
+                }
+            }
+            shared3.opt_code_put(^code, op, dst, na, nb, c, line)
+            skip
+        }
+
+        // 9. Add computing an indexed element address in a promoted box.
+        if op == .Add {
+            ^na: a
+            ^nb: b
+            if a >= 0 && a < count {
+                ha: of(base, a)
+                if ha >= 0 && ha < count && in_group[ha] && group_ok[uf_find(^uf, ha)] && shift[a] == 0 {
+                    na = buf_of[ha]
+                }
+            }
+            if b >= 0 && b < count {
+                hb: of(base, b)
+                if hb >= 0 && hb < count && in_group[hb] && group_ok[uf_find(^uf, hb)] && shift[b] == 0 {
+                    nb = buf_of[hb]
+                }
+            }
+            shared3.opt_code_put(^code, op, dst, na, nb, c, line)
+            skip
+        }
+
+        shared3.opt_code_put(^code, op, dst, a, b, c, line)
+    }
+    positions.push(code.op.len())
+    f.op = code.op.move()
+    f.dst = code.dst.move()
+    f.a = code.a.move()
+    f.b = code.b.move()
+    f.c = code.c.move()
+    f.code_line = code.line.move()
+    shared3.ir_opt_remap_own_meta(^f, positions, n, f.op.len())
     shared3.compact(^f)
     made
 }
@@ -234,7 +1186,7 @@ frees_only: fn(m: shared3.Module, row: Int) -> Bool {
 }
 
 // The box whose storage `slot` addresses: the box itself, or the box an
-// Offset inside it took (`base`); `slot` when it is neither.
+// Offset, Add, or pure alias inside it took (`base`); `slot` when neither.
 of: fn(base: [Int], slot: Int) -> Int {
     if slot >= 0 && slot < base.len() && base[slot] >= 0 { return base[slot] }
     slot
@@ -242,9 +1194,18 @@ of: fn(base: [Int], slot: Int) -> Int {
 
 // Whether instruction `at` of `f` reads `read`, the box `boxed` (of `bytes`
 // bytes) or the address `shift` bytes into it, only as a local box may be
-// read (Drops are counted apart).
+// read (Drops on the box itself and intra-group Moves are handled apart).
 read2: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, read: Int, boxed: Int, shift: Int, bytes: Int, base: [Int], unique: Int, release: Int, free: Int) -> Bool {
     op: f.op[at]
+    // The element's address itself (an Add only one side of which is the box).
+    if op == .Add {
+        return f.dst[at] >= 0 && f.dst[at] < base.len() && base[f.dst[at]] == boxed && (f.a[at] == read) != (f.b[at] == read)
+    }
+    if read != boxed && shift == INDEXED {
+        if op == .Load { return f.a[at] == read && f.b[at] >= 0 && m.types[f.slot_type[f.dst[at]]].size <= 8 }
+        if op == .Store { return f.a[at] == read && f.b[at] >= 0 && f.c[at] >= 0 && f.c[at] != read && m.types[f.slot_type[f.c[at]]].size <= 8 }
+        return op == .CopyBytes && f.c[at] >= 0 && f.a[at] != f.b[at]
+    }
     if op == .Load {
         width: m.types[f.slot_type[f.dst[at]]].size
         return f.a[at] == read && f.b[at] >= 0 && width >= 1 && width <= 8 && shift + f.b[at] + width <= bytes
@@ -257,7 +1218,11 @@ read2: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int,
     if op == .CopyBytes { return f.c[at] >= 0 && shift + f.c[at] <= bytes }
     // The field's address itself (direct or nested): its reads are checked as its own.
     if op == .Offset { return f.a[at] == read && f.dst[at] >= 0 && base[f.dst[at]] == boxed }
-    if read != boxed { return false }
+    if read != boxed {
+        // An aggregate dropped in place reads only its own bytes.
+        row: m.types[f.slot_type[read]]
+        return op == .Drop && row.kind == .Aggregate && shift + row.size <= bytes
+    }
     if op == .CallRuntime {
         first: f.args[f.b[at]]
         if (f.a[at] == unique || f.a[at] == release) { return f.c[at] == 1 }
@@ -940,7 +1905,7 @@ test_module2: fn(escape: Bool, moved: Bool) -> shared3.Module {
         frame: shared3.slot2(^run, res, shared3.SlotKind.Temp, -1, 0)
         ^_: shared3.emit2(^run, shared3.Op2.StackAddress, frame, 16, 8, -1, 5)
         run.borrow_copies.push(shared3.emit2(^run, shared3.Op2.CopyBytes, -1, frame, field, 8, 5))
-        if escape { ^_: shared3.emit2(^run, shared3.Op2.Store, -1, frame, 8, field, 5) }
+        if escape { run.borrow_copies.push(shared3.emit2(^run, shared3.Op2.Store, -1, box, 8, field, 5)) }
         ^_: shared3.emit2(^run, shared3.Op2.Load, second, frame, 0, -1, 5)
     } else { ^_: shared3.emit2(^run, shared3.Op2.Load, second, box, 8, -1, 5) }
     alone: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
@@ -1168,6 +2133,833 @@ join_test_module: fn(escape: Bool) -> shared3.Module {
     assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
     assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 2)
     assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
+    assert(report.steps.contains("localbox run: declined (stored in memory)"))
+}
+
+// Plain raw pointer type row for synthetic post-inline Option IR tests.
+raw_box_type: fn(m: ^shared3.Module) -> Int {
+    tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "OptBox"})
+    shared3.intern_type(^m, "OptBox", shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 16, names.name_empty()))
+}
+
+// run(left) boxes 7 or gives null, as an inlined `T?` return does:
+// form 0: unnamed Option tested and freed;
+// form 1: named Option (`given = Move joined`) where `joined` is dead after;
+// form 2: second live name (`given = Move joined`) where `joined` is still read;
+// form 3: escaping Option (box stored into itself).
+option_box_test_module: fn(form: Int) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    boxed: raw_box_type(^m)
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:optbox.jet.run", "", "optbox.jet", 1)
+    run.result = word
+    left: shared3.slot2(^run, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "left"), 1)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "sum"), 1)
+    zero: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zero, 0, -1, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, sum, 0, -1, -1, 1)
+    joined: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, left, -1, -1, 2)
+    join_arm(^m, ^run, joined, 7, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 3)
+    null_ptr: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, null_ptr, 0, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, joined, null_ptr, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 3)
+    ^target: joined
+    if form == 1 || form == 2 {
+        given: shared3.slot2(^run, boxed, shared3.SlotKind.Local, shared3.intern_name(^m, "o"), 4)
+        ^_: shared3.emit2(^run, shared3.Op2.Move, given, joined, -1, -1, 4)
+        target = given
+    }
+    if form == 3 {
+        run.borrow_copies.push(shared3.emit2(^run, shared3.Op2.Store, -1, target, 8, target, 4))
+    }
+    zptr: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zptr, 0, -1, -1, 4)
+    has: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, has, target, zptr, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has, -1, -1, 4)
+    field: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Offset, field, target, 8, -1, 4)
+    got: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, got, field, 0, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, got, shared3.OVERFLOW_WRAP, 4)
+    if form == 2 {
+        // Keep `joined` live after `Move given <- joined` (second live name).
+        also: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^run, shared3.Op2.Load, also, joined, 0, -1, 4)
+        ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, also, shared3.OVERFLOW_WRAP, 4)
+    }
+    rel_args: shared3.args2(^run, [Int]{target})
+    last: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, last, release, rel_args, 1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, last, -1, -1, 5)
+    bytes: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, bytes, 16, -1, -1, 5)
+    eight: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, eight, 8, -1, -1, 5)
+    freed: shared3.args2(^run, [Int]{target, bytes, eight})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, freed, 3, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 6)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    m
+}
+
+#Test("An Option box beside null lives in registers, unnamed or named") {
+    loop round in 0..<4 {
+        level: 1 + round /% 2
+        ^m: option_box_test_module(round % 2)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
+        options.verify = true
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+        assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 0)
+    }
+}
+
+#Test("An Option box with a second live name or escaping store stays on the heap with a decision note") {
+    ^m_live: option_box_test_module(2)
+    ^opt_live: shared3.options2(2)
+    opt_live.inline = shared3.Inline.Marked
+    opt_live.verify = true
+    rep_live: shared3.optimize_module(^m_live, opt_live, threads.compiler_threads_single())
+    assert_eq([loop finding in rep_live.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m_live, "jet_rt_alloc"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m_live, "jet_rt_free"), 1)
+    assert(rep_live.steps.contains("localbox run: declined (move source stays live)"))
+
+    ^m_esc: option_box_test_module(3)
+    ^opt_esc: shared3.options2(2)
+    opt_esc.inline = shared3.Inline.Marked
+    opt_esc.verify = true
+    rep_esc: shared3.optimize_module(^m_esc, opt_esc, threads.compiler_threads_single())
+    assert_eq([loop finding in rep_esc.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m_esc, "jet_rt_alloc"), 1)
+    assert(rep_esc.steps.contains("localbox run: declined (stored in memory)"))
+}
+
+// Reassigned Option local across a loop (`^o: opt(1); loop { o = opt(i); ... }`).
+// With `dangling_offset`, an Offset of `o` is kept live across `o`'s overwrite.
+loop_reassign_option_test_module: fn(dangling_offset: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    boxed: raw_box_type(^m)
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:reassign.jet.run", "", "reassign.jet", 1)
+    run.result = word
+    n_param: shared3.slot2(^run, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "sum"), 1)
+    idx: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 1)
+    one: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, sum, 0, -1, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, idx, 0, -1, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, one, 1, -1, -1, 1)
+    o: shared3.slot2(^run, boxed, shared3.SlotKind.Local, shared3.intern_name(^m, "o"), 2)
+    init_tmp: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2)
+    join_arm(^m, ^run, init_tmp, 1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, o, init_tmp, -1, -1, 2)
+    ^saved_off: -1
+    if dangling_offset {
+        saved_off = shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2)
+        ^_: shared3.emit2(^run, shared3.Op2.Offset, saved_off, o, 0, -1, 2)
+    }
+    ^_: shared3.emit2(^run, shared3.Op2.Block, -1, -1, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Loop, -1, -1, -1, -1, 3)
+    done: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Ge, done, idx, n_param, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    next_tmp: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 4)
+    odd: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.BitAnd, odd, idx, one, shared3.OVERFLOW_WRAP, 4)
+    zero_w: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zero_w, 0, -1, -1, 4)
+    is_odd: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, is_odd, odd, zero_w, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, is_odd, -1, -1, 4)
+    join_arm(^m, ^run, next_tmp, 5, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, next_tmp, 0, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 4)
+    // Release old `o` after `next_tmp` is allocated (overlapping live ranges).
+    z0: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z0, 0, -1, -1, 5)
+    has_old: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, has_old, o, z0, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has_old, -1, -1, 5)
+    old_val: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, old_val, o, 0, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, old_val, shared3.OVERFLOW_WRAP, 5)
+    rel_a: shared3.args2(^run, [Int]{o})
+    rel_ok: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, rel_ok, release, rel_a, 1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, rel_ok, -1, -1, 5)
+    b16: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, b16, 16, -1, -1, 5)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, 5)
+    fa: shared3.args2(^run, [Int]{o, b16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fa, 3, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, o, next_tmp, -1, -1, 6)
+    z1: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z1, 0, -1, -1, 6)
+    has_new: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, has_new, o, z1, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has_new, -1, -1, 6)
+    v1: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, v1, o, 8, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, v1, shared3.OVERFLOW_WRAP, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, idx, idx, one, shared3.OVERFLOW_WRAP, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Br, -1, 0, -1, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 7)
+    if dangling_offset {
+        stale: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 8)
+        ^_: shared3.emit2(^run, shared3.Op2.Load, stale, saved_off, 0, -1, 8)
+        ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, stale, shared3.OVERFLOW_WRAP, 8)
+    }
+    z2: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z2, 0, -1, -1, 8)
+    has_end: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, has_end, o, z2, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has_end, -1, -1, 8)
+    rel_e: shared3.args2(^run, [Int]{o})
+    rel_eok: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, rel_eok, release, rel_e, 1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, rel_eok, -1, -1, 8)
+    b16e: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, b16e, 16, -1, -1, 8)
+    a8e: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8e, 8, -1, -1, 8)
+    fae: shared3.args2(^run, [Int]{o, b16e, a8e})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fae, 3, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 9)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    m
+}
+
+#Test("A reassigned Option local in a loop uses disjoint frame storage and scalar-replaces cleanly") {
+    loop level in 1..<3 {
+        ^m: loop_reassign_option_test_module(false)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
+        options.verify = true
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+        assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 0)
+    }
+}
+
+#Test("A derived Offset kept live across an overwrite refuses the box with a decision note") {
+    ^m: loop_reassign_option_test_module(true)
+    ^options: shared3.options2(2)
+    options.inline = shared3.Inline.Marked
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 2)
+    assert(report.steps.contains("localbox run: declined (derived address outlives write)"))
+}
+
+// Small List header on the frame whose 16-byte buffer is indexed via Add and
+// scanned via a single-def memory-only Move alias in a cleanup loop.
+list_buffer_test_module: fn(is_unsafe: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: true, bits: 64}})
+    list_row: shared3.intern_type(^m, "[I64]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
+    alloc: shared3.intern_name(^m, "jet_rt_alloc_value")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:listbuf.jet.run", "", "listbuf.jet", 1)
+    run.result = word
+    run.unsafe_fn = is_unsafe
+    idx: shared3.slot2(^run, word, shared3.SlotKind.Param, shared3.intern_name(^m, "idx"), 1)
+    s16: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s16, 16, -1, -1, 2)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, 2)
+    buf: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    alloc_args: shared3.args2(^run, [Int]{s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, buf, alloc, alloc_args, 2, 2)
+    two: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, two, 2, -1, -1, 2)
+    hdr: shared3.slot2(^run, list_row, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, hdr, 24, 8, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 0, two, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 8, two, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, buf, 0, idx, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, buf, 8, two, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 16, buf, 2)
+    data: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, data, hdr, 16, -1, 3)
+    alias: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, alias, data, -1, -1, 3)
+    off: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Mul, off, idx, a8, shared3.OVERFLOW_WRAP, 3)
+    elem_addr: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, elem_addr, alias, off, shared3.OVERFLOW_WRAP, 3)
+    loaded: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, loaded, elem_addr, 0, -1, 3)
+    free_data: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, free_data, hdr, 16, -1, 4)
+    fargs: shared3.args2(^run, [Int]{free_data, s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fargs, 3, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, loaded, -1, -1, 5)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    m
+}
+
+#Test("A small List buffer becomes frame storage after scalar unpacks its header, and stays on the heap in unsafe code") {
+    ^m_safe: list_buffer_test_module(false)
+    ^opt_safe: shared3.options2(2)
+    opt_safe.inline = shared3.Inline.Marked
+    opt_safe.verify = true
+    rep_safe: shared3.optimize_module(^m_safe, opt_safe, threads.compiler_threads_single())
+    assert_eq([loop finding in rep_safe.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m_safe, "jet_rt_alloc_value"), 0)
+    assert_eq(shared3.opt_slot_test_calls(m_safe, "jet_rt_free"), 0)
+
+    ^m_unsafe: list_buffer_test_module(true)
+    ^opt_unsafe: shared3.options2(2)
+    opt_unsafe.inline = shared3.Inline.Marked
+    opt_unsafe.verify = true
+    rep_unsafe: shared3.optimize_module(^m_unsafe, opt_unsafe, threads.compiler_threads_single())
+    assert_eq([loop finding in rep_unsafe.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m_unsafe, "jet_rt_alloc_value"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m_unsafe, "jet_rt_free"), 1)
+}
+
+#Test("Local box frame growth stops at FRAME_BOX_FUNCTION_LIMIT bytes per function") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    res_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "CapRes"})
+    res: shared3.intern_type(^m, "CapRes", shared3.layout2(shared3.TypeKind2.Pointer, res_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    boxed: shared3.mark_box(^m, res)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:budget.jet.run", "", "budget.jet", 1)
+    run.result = word
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "sum"), 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, sum, 0, -1, -1, 1)
+    s64: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s64, 64, -1, -1, 1)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, 1)
+    // Nine 64-byte boxes = 576 B > 512 B limit: 8 promoted, 1 stays on heap.
+    loop k in 0..<9 {
+        box: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2 + k)
+        aargs: shared3.args2(^run, [Int]{s64, a8})
+        ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, box, alloc, aargs, 2, 2 + k)
+        val: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2 + k)
+        ^_: shared3.emit2(^run, shared3.Op2.Const, val, k + 1, -1, -1, 2 + k)
+        ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 0, val, 2 + k)
+        got: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2 + k)
+        ^_: shared3.emit2(^run, shared3.Op2.Load, got, box, 0, -1, 2 + k)
+        ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, got, shared3.OVERFLOW_WRAP, 2 + k)
+        fargs: shared3.args2(^run, [Int]{box, s64, a8})
+        ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fargs, 3, 2 + k)
+    }
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 12)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    ^options: shared3.options2(1)
+    options.inline = shared3.Inline.Marked
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 1)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 1)
+    assert(report.steps.contains("localbox run: declined (frame budget of 512 bytes)"))
+}
+
+#Test("An exit Drop on a local Option box lowers through light drop glue, while a non-light drop stays on the heap") {
+    ^m: shared3.module_new()
+    int: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc_value")
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    // Light payload `Pt`: two Int fields dropped by `#drop<Pt>`.
+    pt_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "DropPt"})
+    pt_drop: shared3.name_of(^m, "#drop<DropPt>")
+    pt_row: shared3.intern_type(^m, "DropPt", shared3.layout2(shared3.TypeKind2.Aggregate, pt_tid, 16, 8, shared3.Class.Memory, false, 0, pt_drop))
+    opt_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "DropPtOpt"})
+    opt_drop: shared3.name_of(^m, "#drop<DropPtOpt>")
+    opt_row: shared3.intern_type(^m, "DropPtOpt", shared3.layout2(shared3.TypeKind2.Pointer, opt_tid, 8, 8, shared3.Class.Pointer, false, 16, opt_drop))
+    // Non-light payload `Res`: `#drop<DropRes>` calls an external routine.
+    res_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "DropRes"})
+    res_drop: shared3.name_of(^m, "#drop<DropRes>")
+    res_row: shared3.intern_type(^m, "DropRes", shared3.layout2(shared3.TypeKind2.Aggregate, res_tid, 8, 8, shared3.Class.Memory, false, 0, res_drop))
+    res_opt_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "DropResOpt"})
+    res_opt_drop: shared3.name_of(^m, "#drop<DropResOpt>")
+    res_opt_row: shared3.intern_type(^m, "DropResOpt", shared3.layout2(shared3.TypeKind2.Pointer, res_opt_tid, 8, 8, shared3.Class.Pointer, false, 8, res_opt_drop))
+
+    ^pt_glue: shared3.hashed_function(^m, "drop", "#drop<DropPt>", "jet_ir_drop_", "", 0)
+    pp: shared3.slot2(^pt_glue, pt_row, shared3.SlotKind.Param, shared3.intern_name(^m, "v"), 0)
+    px: shared3.slot2(^pt_glue, int, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^pt_glue, shared3.Op2.Load, px, pp, 0, -1, 0)
+    ^_: shared3.emit2(^pt_glue, shared3.Op2.Drop, -1, px, -1, -1, 0)
+    py: shared3.slot2(^pt_glue, int, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^pt_glue, shared3.Op2.Load, py, pp, 8, -1, 0)
+    ^_: shared3.emit2(^pt_glue, shared3.Op2.Drop, -1, py, -1, -1, 0)
+    ^_: shared3.emit2(^pt_glue, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    shared3.compact(^pt_glue)
+
+    ^opt_glue: shared3.hashed_function(^m, "drop", "#drop<DropPtOpt>", "jet_ir_drop_", "", 0)
+    op0: shared3.slot2(^opt_glue, opt_row, shared3.SlotKind.Param, shared3.intern_name(^m, "v"), 0)
+    oz: shared3.slot2(^opt_glue, opt_row, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Const, oz, 0, -1, -1, 0)
+    on: shared3.slot2(^opt_glue, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Ne, on, op0, oz, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.If, -1, on, -1, -1, 0)
+    ol: shared3.slot2(^opt_glue, flag, shared3.SlotKind.Temp, -1, 0)
+    oa: shared3.args2(^opt_glue, [Int]{op0})
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.CallRuntime, ol, release, oa, 1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.If, -1, ol, -1, -1, 0)
+    opv: shared3.slot2(^opt_glue, pt_row, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Offset, opv, op0, 0, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Drop, -1, opv, -1, -1, 0)
+    os: shared3.slot2(^opt_glue, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Const, os, 16, -1, -1, 0)
+    oal: shared3.slot2(^opt_glue, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Const, oal, 8, -1, -1, 0)
+    ofa: shared3.args2(^opt_glue, [Int]{op0, os, oal})
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.CallRuntime, -1, free, ofa, 3, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.End, -1, -1, -1, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.End, -1, -1, -1, -1, 0)
+    ^_: shared3.emit2(^opt_glue, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    shared3.compact(^opt_glue)
+
+    ^res_glue: shared3.hashed_function(^m, "drop", "#drop<DropRes>", "jet_ir_drop_", "", 0)
+    rp: shared3.slot2(^res_glue, res_row, shared3.SlotKind.Param, shared3.intern_name(^m, "v"), 0)
+    rc: shared3.args2(^res_glue, [Int]{rp})
+    ^_: shared3.emit2(^res_glue, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_close_hook"), rc, 1, 0)
+    ^_: shared3.emit2(^res_glue, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    shared3.compact(^res_glue)
+
+    ^res_opt_glue: shared3.hashed_function(^m, "drop", "#drop<DropResOpt>", "jet_ir_drop_", "", 0)
+    rop: shared3.slot2(^res_opt_glue, res_opt_row, shared3.SlotKind.Param, shared3.intern_name(^m, "v"), 0)
+    roz: shared3.slot2(^res_opt_glue, res_opt_row, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Const, roz, 0, -1, -1, 0)
+    ron: shared3.slot2(^res_opt_glue, flag, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Ne, ron, rop, roz, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.If, -1, ron, -1, -1, 0)
+    rol: shared3.slot2(^res_opt_glue, flag, shared3.SlotKind.Temp, -1, 0)
+    roa: shared3.args2(^res_opt_glue, [Int]{rop})
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.CallRuntime, rol, release, roa, 1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.If, -1, rol, -1, -1, 0)
+    ropv: shared3.slot2(^res_opt_glue, res_row, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Offset, ropv, rop, 0, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Drop, -1, ropv, -1, -1, 0)
+    ros: shared3.slot2(^res_opt_glue, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Const, ros, 8, -1, -1, 0)
+    roal: shared3.slot2(^res_opt_glue, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Const, roal, 8, -1, -1, 0)
+    rofa: shared3.args2(^res_opt_glue, [Int]{rop, ros, roal})
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.CallRuntime, -1, free, rofa, 3, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.End, -1, -1, -1, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.End, -1, -1, -1, -1, 0)
+    ^_: shared3.emit2(^res_opt_glue, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    shared3.compact(^res_opt_glue)
+
+    // `run(flag)` creates one `DropPtOpt` and one `DropResOpt` outside any loop
+    // and drops both via `Op2.Drop` at function exit.
+    ^run: shared3.function_new(^m, "run", "test:exitdrop.jet.run", "", "exitdrop.jet", 1)
+    cond: shared3.slot2(^run, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "c"), 1)
+    run.result = int
+    box_p: shared3.slot2(^run, opt_row, shared3.SlotKind.Local, shared3.intern_name(^m, "p"), 2)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, cond, -1, -1, 2)
+    s16: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s16, 16, -1, -1, 3)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, 3)
+    ap: shared3.slot2(^run, opt_row, shared3.SlotKind.Temp, -1, 3)
+    aa: shared3.args2(^run, [Int]{s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, ap, alloc, aa, 2, 3)
+    v1: shared3.slot2(^run, int, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, v1, 7, -1, -1, 3)
+    v2: shared3.slot2(^run, int, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, v2, 9, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, ap, 0, v1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, ap, 8, v2, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, box_p, ap, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, box_p, 0, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    // Non-light box must stay on the heap.
+    s8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s8, 8, -1, -1, 6)
+    a8b: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8b, 8, -1, -1, 6)
+    box_r: shared3.slot2(^run, res_opt_row, shared3.SlotKind.Local, shared3.intern_name(^m, "r"), 6)
+    ra: shared3.args2(^run, [Int]{s8, a8b})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, box_r, alloc, ra, 2, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box_r, 0, s8, 6)
+    out: shared3.slot2(^run, int, shared3.SlotKind.Local, shared3.intern_name(^m, "out"), 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, out, 0, -1, -1, 7)
+    z0: shared3.slot2(^run, opt_row, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z0, 0, -1, -1, 8)
+    has: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, has, box_p, z0, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, out, box_p, 0, -1, 9)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 10)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, box_r, -1, -1, 11)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, box_p, -1, -1, 12)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, out, -1, -1, 13)
+    shared3.compact(^run)
+
+    shared3.function_bind(^m, "#drop<DropPt>", 0)
+    m.functions.push(pt_glue)
+    shared3.function_bind(^m, "#drop<DropPtOpt>", 1)
+    m.functions.push(opt_glue)
+    shared3.function_bind(^m, "#drop<DropRes>", 2)
+    m.functions.push(res_glue)
+    shared3.function_bind(^m, "#drop<DropResOpt>", 3)
+    m.functions.push(res_opt_glue)
+    m.entry = 4
+    shared3.function_bind_name(^m, run.key, 4)
+    m.functions.push(run)
+
+    ^options: shared3.options2(1)
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    // Only the non-light `DropResOpt` alloc remains in `run`; `DropPtOpt` lives in registers.
+    ^run_allocs: 0
+    loop at in 0..<m.functions[4].op.len() {
+        if m.functions[4].op[at] == .CallRuntime && m.functions[4].a[at] == alloc { run_allocs += 1 }
+    }
+    assert_eq(run_allocs, 1)
+    assert(report.steps.contains("localbox run: declined (box holds droppable or closeable value)"))
+}
+
+#Test("A memory-only Move alias of a shifted Offset stays defined for CopyBytes") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    box_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "ShiftBox"})
+    box_row: shared3.intern_type(^m, "ShiftBox", shared3.layout2(shared3.TypeKind2.Pointer, box_tid, 8, 8, shared3.Class.Pointer, false, 16, names.name_empty()))
+    boxed: shared3.mark_box(^m, box_row)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^run: shared3.function_new(^m, "run", "test:shiftalias.jet.run", "", "shiftalias.jet", 1)
+    run.result = word
+    s16: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s16, 16, -1, -1, 1)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, 1)
+    b: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2)
+    aa: shared3.args2(^run, [Int]{s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, b, alloc, aa, 2, 2)
+    v: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, v, 55, -1, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, b, 8, v, 2)
+    off: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Offset, off, b, 8, -1, 3)
+    alias: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, alias, off, -1, -1, 3)
+    dst_buf: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, dst_buf, 8, 8, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.CopyBytes, -1, dst_buf, alias, 8, 4)
+    got: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, got, dst_buf, 0, -1, 5)
+    fa: shared3.args2(^run, [Int]{b, s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fa, 3, 6)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, got, -1, -1, 7)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    ^options: shared3.options2(1)
+    options.inline = shared3.Inline.Marked
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+}
+
+#Test("A recursive function keeps its local box in the frame, within the same budget") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    boxed: raw_box_type(^m)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    ^rec: shared3.function_new(^m, "rec", "test:recbox.jet.rec", "", "recbox.jet", 1)
+    rec.result = word
+    n: shared3.slot2(^rec, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    zero: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^rec, shared3.Op2.Const, zero, 0, -1, -1, 1)
+    done: shared3.slot2(^rec, flag, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^rec, shared3.Op2.Le, done, n, zero, -1, 1)
+    ^_: shared3.emit2(^rec, shared3.Op2.If, -1, done, -1, -1, 1)
+    ^_: shared3.emit2(^rec, shared3.Op2.Return, -1, zero, -1, -1, 1)
+    ^_: shared3.emit2(^rec, shared3.Op2.End, -1, -1, -1, -1, 1)
+    s16: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^rec, shared3.Op2.Const, s16, 16, -1, -1, 2)
+    a8: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^rec, shared3.Op2.Const, a8, 8, -1, -1, 2)
+    b: shared3.slot2(^rec, boxed, shared3.SlotKind.Temp, -1, 2)
+    aa: shared3.args2(^rec, [Int]{s16, a8})
+    ^_: shared3.emit2(^rec, shared3.Op2.CallRuntime, b, alloc, aa, 2, 2)
+    ^_: shared3.emit2(^rec, shared3.Op2.Store, -1, b, 0, n, 2)
+    one: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^rec, shared3.Op2.Const, one, 1, -1, -1, 3)
+    prev_n: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^rec, shared3.Op2.Sub, prev_n, n, one, shared3.OVERFLOW_WRAP, 3)
+    sub: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 3)
+    ca: shared3.args2(^rec, [Int]{prev_n})
+    ^_: shared3.emit2(^rec, shared3.Op2.Call, sub, 0, ca, 1, 3)
+    got: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^rec, shared3.Op2.Load, got, b, 0, -1, 4)
+    out: shared3.slot2(^rec, word, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^rec, shared3.Op2.Add, out, got, sub, shared3.OVERFLOW_WRAP, 4)
+    fa: shared3.args2(^rec, [Int]{b, s16, a8})
+    ^_: shared3.emit2(^rec, shared3.Op2.CallRuntime, -1, free, fa, 3, 5)
+    ^_: shared3.emit2(^rec, shared3.Op2.Return, -1, out, -1, -1, 5)
+    shared3.compact(^rec)
+    m.entry = 0
+    shared3.function_bind_name(^m, rec.key, 0)
+    m.functions.push(rec)
+    ^options: shared3.options2(2)
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+}
+
+// Emits an inlined `#clone<box>` of `src` into `dst` (with the `if src == 0 {
+// move dst <- src; br }` arm followed by alloc + CopyBytes).
+emit_box_clone: fn(m: ^shared3.Module, run: ^shared3.Function, dst: Int, src: Int, line: Int) {
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    alloc: shared3.intern_name(^m, "jet_rt_alloc_value")
+    ^_: shared3.emit2(^run, shared3.Op2.Block, -1, -1, -1, -1, line)
+    z: shared3.slot2(^run, run.slot_type[src], shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z, 0, -1, -1, line)
+    is_null: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Eq, is_null, src, z, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, is_null, -1, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, dst, src, -1, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Br, -1, 1, -1, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, line)
+    s16: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s16, 16, -1, -1, line)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, line)
+    fresh: shared3.slot2(^run, run.slot_type[dst], shared3.SlotKind.Temp, -1, line)
+    aargs: shared3.args2(^run, [Int]{s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, fresh, alloc, aargs, 2, line)
+    ^_: shared3.emit2(^run, shared3.Op2.CopyBytes, -1, fresh, src, 16, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, dst, fresh, -1, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, line)
+}
+
+// Emits an inlined Option release+free of `slot`.
+emit_opt_free: fn(m: ^shared3.Module, run: ^shared3.Function, slot: Int, line: Int) {
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    release: shared3.intern_name(^m, "jet_rt_block_release")
+    free: shared3.intern_name(^m, "jet_rt_free")
+    z: shared3.slot2(^run, run.slot_type[slot], shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z, 0, -1, -1, line)
+    has: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, has, slot, z, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, has, -1, -1, line)
+    rargs: shared3.args2(^run, [Int]{slot})
+    last: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, last, release, rargs, 1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, last, -1, -1, line)
+    s16: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, s16, 16, -1, -1, line)
+    a8: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, a8, 8, -1, -1, line)
+    fargs: shared3.args2(^run, [Int]{slot, s16, a8})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, -1, free, fargs, 3, line)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, line)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, line)
+}
+
+// `prev` (kept previous) and `swapped` (three-way rotation) test modules.
+overlap_boxes_test_module: fn(is_swap: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    boxed: raw_box_type(^m)
+    ^run: shared3.function_new(^m, "run", "test:overlap.jet.run", "", "overlap.jet", 1)
+    run.result = word
+    n_param: shared3.slot2(^run, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "sum"), 1)
+    idx: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 1)
+    one: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, sum, 0, -1, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, idx, 0, -1, -1, 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, one, 1, -1, -1, 1)
+    a_var: shared3.slot2(^run, boxed, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 2)
+    a_init: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2)
+    join_arm(^m, ^run, a_init, 1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, a_var, a_init, -1, -1, 2)
+    ^b_var: -1
+    if is_swap {
+        b_var = shared3.slot2(^run, boxed, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 2)
+        b_init: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2)
+        join_arm(^m, ^run, b_init, 2, 2)
+        ^_: shared3.emit2(^run, shared3.Op2.Move, b_var, b_init, -1, -1, 2)
+    }
+    ^_: shared3.emit2(^run, shared3.Op2.Block, -1, -1, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Loop, -1, -1, -1, -1, 3)
+    done: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Ge, done, idx, n_param, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.BrIf, -1, done, 1, -1, 3)
+    // Clone `a_var` into `kept` (uses `if a_var == 0 { move kept <- a_var; br }`).
+    kept_tmp: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 4)
+    emit_box_clone(^m, ^run, kept_tmp, a_var, 4)
+    kept: shared3.slot2(^run, boxed, shared3.SlotKind.Local, shared3.intern_name(^m, "kept"), 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, kept, kept_tmp, -1, -1, 4)
+    // Build next box (`pt(i)`).
+    next_tmp: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 5)
+    odd: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.BitAnd, odd, idx, one, shared3.OVERFLOW_WRAP, 5)
+    zw: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zw, 0, -1, -1, 5)
+    is_odd: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, is_odd, odd, zw, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, is_odd, -1, -1, 5)
+    join_arm(^m, ^run, next_tmp, 9, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, next_tmp, 0, -1, -1, 5)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 5)
+    // Rotate or reassign.
+    emit_opt_free(^m, ^run, a_var, 6)
+    if is_swap {
+        ^_: shared3.emit2(^run, shared3.Op2.Move, a_var, b_var, -1, -1, 6)
+        ^_: shared3.emit2(^run, shared3.Op2.Move, b_var, next_tmp, -1, -1, 6)
+    } else {
+        ^_: shared3.emit2(^run, shared3.Op2.Move, a_var, next_tmp, -1, -1, 6)
+    }
+    // Read both `kept` and `a_var`.
+    zk: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, zk, 0, -1, -1, 7)
+    hk: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, hk, kept, zk, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, hk, -1, -1, 7)
+    vk: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, vk, kept, 0, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, vk, shared3.OVERFLOW_WRAP, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 7)
+    za: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, za, 0, -1, -1, 7)
+    ha: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, ha, a_var, za, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, ha, -1, -1, 7)
+    va: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, va, a_var, 8, -1, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, sum, va, shared3.OVERFLOW_WRAP, 7)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 7)
+    emit_opt_free(^m, ^run, kept, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, idx, idx, one, shared3.OVERFLOW_WRAP, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.Br, -1, 0, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 8)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 8)
+    emit_opt_free(^m, ^run, a_var, 9)
+    if is_swap { emit_opt_free(^m, ^run, b_var, 9) }
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 10)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    m
+}
+
+#Test("Kept previous value and three-way swap of Option boxes live in disjoint frame slots with zero heap allocations") {
+    loop round in 0..<4 {
+        level: 1 + round /% 2
+        ^m: overlap_boxes_test_module(round % 2 == 1)
+        ^options: shared3.options2(level)
+        options.inline = shared3.Inline.Marked
+        options.verify = true
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+        assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc_value"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_free"), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_block_release"), 0)
+    }
+}
+
+#Test("A live Move inside a non-null branch is not refined to null and stays on the heap") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    boxed: raw_box_type(^m)
+    ^run: shared3.function_new(^m, "run", "test:nonnull.jet.run", "", "nonnull.jet", 1)
+    run.result = word
+    left: shared3.slot2(^run, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "left"), 1)
+    sum: shared3.slot2(^run, word, shared3.SlotKind.Local, shared3.intern_name(^m, "sum"), 1)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, sum, 0, -1, -1, 1)
+    joined: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, left, -1, -1, 2)
+    join_arm(^m, ^run, joined, 7, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, joined, 0, -1, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 2)
+    z: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, z, 0, -1, -1, 3)
+    nz: shared3.slot2(^run, flag, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Ne, nz, joined, z, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.If, -1, nz, -1, -1, 3)
+    alias: shared3.slot2(^run, boxed, shared3.SlotKind.Local, shared3.intern_name(^m, "alias"), 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Move, alias, joined, -1, -1, 3)
+    v1: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, v1, alias, 0, -1, 3)
+    v2: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Load, v2, joined, 8, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Add, sum, v1, v2, shared3.OVERFLOW_WRAP, 3)
+    emit_opt_free(^m, ^run, alias, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, sum, -1, -1, 5)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    ^options: shared3.options2(2)
+    options.inline = shared3.Inline.Marked
+    options.verify = true
+    report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+    assert_eq([loop finding in report.lint { "{finding.pass} {finding.rule}: {finding.message}" }], [String]{})
+    assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), 1)
+    assert(report.steps.contains("localbox run: declined (move source stays live)"))
 }
 
 // run(r, count) calls jet_reader_take(r, count, 1, out, &out[8], out), builds
@@ -1547,11 +3339,31 @@ opt_local_take_loop_test_module: fn(unsafe_br: Bool) -> shared3.Module {
 }
 
 shared3: module {
+// One field drop extracted from a pure wrapper-box drop glue (`#drop<T?>`).
+BoxDropField: struct {
+    offset: Int,
+    row: Int,
+    by_addr: Bool,
+}
+
+// Per type row of a module, whether its drop glue is a pure single-payload
+// wrapper box drop, and the flat field drops in `fields[start[row]..<end[row]]`.
+BoxDropTable: struct {
+    ok: [Bool],
+    start: [Int],
+    end: [Int],
+    fields: [BoxDropField],
+}
+
+box_drop_table_empty: fn() -> BoxDropTable {
+    BoxDropTable{ok: [Bool]{}, start: [Int]{}, end: [Int]{}, fields: [BoxDropField]{}}
+}
+
 // Turns each local box of `f` into frame storage and promotes non-escaping
 // read-only `jet_reader_take` byte slices to zero-copy views; returns how many.
-opt_local_boxes: fn(m: Module, f: ^Function) -> Int {
+opt_local_boxes: fn(m: Module, f: ^Function, notes: ^[String], frame_used: ^Int, box_drops: BoxDropTable{box_drop_table_empty()}) -> Int {
     if f.asm || f.op.len() == 0 { return 0 }
-    ^made: allocs2(m, ^f)
+    ^made: allocs2(m, ^f, ^notes, ^frame_used, box_drops)
     made += opt_local_reader_takes(m, ^f)
     made
 }

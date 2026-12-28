@@ -888,8 +888,11 @@ foreign_array_length_name: fn(name: String) -> Bool {
 
 foreign_has_array_length: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, params: [foundation.Param]) -> Bool {
     loop parameter in params {
-        if parameter.convention == foundation.AccessConvention.Write && foreign_integer_type(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)) && foreign_array_length_name(names_mod.ast_name_text(ast_names, parameter.name)) {
-            return true
+        if parameter.convention == foundation.AccessConvention.Write {
+            param_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)
+            if foreign_integer_type(type_table, type_delta, param_ty_id) && foreign_array_length_name(names_mod.ast_name_text(ast_names, parameter.name)) {
+                return true
+            }
         }
     }
     false
@@ -1367,10 +1370,12 @@ inline_validation: fn(type_table: foundation.Interner, type_delta: ^[foundation.
     _: shared3.raw_check_function_site(ast_names, module_row.program.tables, registered.declaration, ^diagnostics)
     ^scalar_valid: registered.declaration.type_params.len() == 0
     loop parameter in registered.declaration.params {
-        if !inline_ffi_scalar(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)) { scalar_valid = false }
+        interned_ty_5: foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)
+        if !inline_ffi_scalar(type_table, type_delta, interned_ty_5) { scalar_valid = false }
     }
     if registered.declaration.return_type == .Val(return_type) {
-        if !inline_ffi_scalar(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, return_type)) { scalar_valid = false }
+        interned_ty_4: foundation.types_intern_syntax(type_table, ^type_delta, return_type)
+        if !inline_ffi_scalar(type_table, type_delta, interned_ty_4) { scalar_valid = false }
     }
     if !scalar_valid {
         diagnostics.push(shared3.error2("E3222", registered.declaration.name_span, "`#FFI({names_mod.ast_name_text(ast_names, inline.lang)})` has a signature its binder can't represent", "inline foreign contracts are ABI boundaries; this systems tier accepts concrete integer, float, and Bool values only", "replace generic, collection, String, callback, or user-defined values with an explicit scalar ABI contract"))
@@ -1380,10 +1385,12 @@ inline_validation: fn(type_table: foundation.Interner, type_delta: ^[foundation.
     // The register binder takes integers only.
     ^asm_valid: true
     loop parameter in registered.declaration.params {
-        if !inline_asm_integer(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)) { asm_valid = false }
+        interned_ty_3: foundation.types_intern_syntax(type_table, ^type_delta, parameter.ty)
+        if !inline_asm_integer(type_table, type_delta, interned_ty_3) { asm_valid = false }
     }
     if registered.declaration.return_type == .Val(return_type) {
-        if !inline_asm_integer_or_void(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, return_type)) { asm_valid = false }
+        interned_ty_2: foundation.types_intern_syntax(type_table, ^type_delta, return_type)
+        if !inline_asm_integer_or_void(type_table, type_delta, interned_ty_2) { asm_valid = false }
     }
     if !asm_valid {
         diagnostics.push(shared3.error2("E3222", registered.declaration.name_span, "`#FFI(asm)` has a signature its register binder can't represent", "the audited assembly bridge uses general-purpose integer registers; floats and Bool need explicit conversion in Jet before the boundary", "use Int or I8/I16/I32/I64/U8/U16/U32/U64 parameters and return values"))
@@ -1916,11 +1923,15 @@ validate_static_only: fn(type_delta: ^[foundation.InternerDelta], graph: shared3
         if method.compiler_generated || shared3.owned_has_self(method) {
             return
         }
-        if method.return_type == .Val(returned) && shared3.type_contains_name(graph.interner, type_delta, foundation.types_intern_syntax(graph.interner, ^type_delta, returned), owner) {
-            return
+        if method.return_type == .Val(returned) {
+            ret_ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, returned)
+            if shared3.type_contains_name(graph.interner, type_delta, ret_ty_id, owner) {
+                return
+            }
         }
         loop parameter in method.params {
-            if shared3.type_contains_name(graph.interner, type_delta, foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty), owner) {
+            interned_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+            if shared3.type_contains_name(graph.interner, type_delta, interned_ty, owner) {
                 return
             }
         }
@@ -2938,7 +2949,8 @@ trait_method_expected: fn(type_table: foundation.Interner, type_delta: ^[foundat
         sigil: types_mod.access_sigil(param.convention)
         if param.name == names_mod.NAME_SELF { params.push("{sigil}self") } else {
             ty_id: foundation.types_intern_syntax(type_table, ^type_delta, param.ty)
-            params.push("{names_mod.ast_name_text(ast_names, param.name)}: {sigil}{foundation.type_name(foundation.types_syntax(type_table, type_delta, shared3.inference_substitute_type(type_table, ^type_delta, ty_id, names, types)))}")
+            subst_ty_2: shared3.inference_substitute_type(type_table, ^type_delta, ty_id, names, types)
+            params.push("{names_mod.ast_name_text(ast_names, param.name)}: {sigil}{foundation.type_name(foundation.types_syntax(type_table, type_delta, subst_ty_2))}")
         }
     }
     ^rendered: "{names_mod.ast_name_text(ast_names, declaration.name)}: fn({params.join(", ")})"
@@ -2957,7 +2969,8 @@ trait_method_expected: fn(type_table: foundation.Interner, type_delta: ^[foundat
     }
     if declaration.return_type == .Val(returned) {
         returned_id: foundation.types_intern_syntax(type_table, ^type_delta, returned)
-        rendered = "{rendered} {foundation.type_name(foundation.types_syntax(type_table, type_delta, shared3.inference_substitute_type(type_table, ^type_delta, returned_id, names, types)))}"
+        subst_ty: shared3.inference_substitute_type(type_table, ^type_delta, returned_id, names, types)
+        rendered = "{rendered} {foundation.type_name(foundation.types_syntax(type_table, type_delta, subst_ty))}"
     }
     rendered
 }
@@ -4004,6 +4017,9 @@ package_field_names: fn(names: ^declarations_mod.TShapeFieldNames, tables: found
             else -> {}
         }
     }
+    // Record the derived column too, so inspection and row decoding see
+    // the same SQL name even when only a JSON style was requested.
+    if names.db == None { names.db = Val(naming.outside_name(written, .SQL)) }
 }
 
 field_shape_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, definition: foundation.StructDef, field: foundation.Field) -> declarations_mod.TShapeFieldNames {

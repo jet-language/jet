@@ -3,6 +3,8 @@
 // scanned the object again: 2,000 members took 0.4 s, so the 200,000 here
 // would take over an hour. Each patch below walks the whole document once.
 use {
+    core.time
+    core.process
     core.encoding.[EncodingLimits]
     json: core.encoding.json
 }
@@ -16,7 +18,12 @@ document: fn(keys: Int) -> Dyn {
 }
 
 run: fn() {
-    doc: document(200000)
+    args: process.args()
+    n: Int.parse(args[0]) !! panic("expected small size")
+    m: Int.parse(args[1]) !! panic("expected large size")
+    assert(n == 200000 && m == 800000)
+    scaling(n, m)
+    doc: document(n)
     ops: json.parse("[{{\"op\": \"add\", \"path\": \"/extra\", \"value\": 1}}]") !! panic("the patch parses: {err}")
     patched: json.patch(doc, ops) !! panic("the patch applies: {err}")
     print("patched members: {patched.keys().len()}")
@@ -29,4 +36,50 @@ run: fn() {
     if json.patch(doc, ops, limits: one) == .Err(refused) {
         print("max_depth 1: {refused.reason}")
     }
+}
+
+// An empty patch still runs the complete depth walk. A replacement also
+// exercises path lookup and rebuilding the edited container. Build inputs
+// outside the samples and take independent minima to limit scheduler noise.
+sample: fn(doc: Dyn, ops: Dyn) -> Int {
+    watch: time.start()
+    result: json.patch(doc, ops) !! panic("patch failed: {err}")
+    elapsed: time.elapsed(watch).in(.Nanoseconds)
+    assert(result != Dyn.Null)
+    elapsed
+}
+
+pair: fn(small: Dyn, large: Dyn, ops: Dyn, label: String) {
+    // Repeat a noisy pair before reporting failure. A quadratic walk
+    // would exceed the same sixfold ceiling in both rounds.
+    loop _ in 0..<2 {
+        if within_limit(small, large, ops) { return }
+    }
+    panic("{label}: repeated growth above 6x for 4x input")
+}
+
+within_limit: fn(small: Dyn, large: Dyn, ops: Dyn) -> Bool {
+    ^a: sample(small, ops)
+    ^b: sample(large, ops)
+    loop _ in 0..<5 {
+        next_a: sample(small, ops)
+        next_b: sample(large, ops)
+        if next_a < a { a = next_a }
+        if next_b < b { b = next_b }
+    }
+    a > 0 && b <= 6 * a
+}
+
+scaling: fn(n: Int, m: Int) {
+    empty: Dyn.Array([Dyn]{})
+    operation: json.parse(`[{"op":"replace","path":"/k0","value":2}]`) !! panic("{err}")
+    small: document(n)
+    large: document(m)
+    pair(small, large, empty, "object depth")
+    pair(small, large, operation, "object patch")
+    items: Dyn.Array([loop i in 0..<n { Dyn.Int(i) }])
+    more: Dyn.Array([loop i in 0..<m { Dyn.Int(i) }])
+    change: json.parse(`[{"op":"replace","path":"/0","value":2}]`) !! panic("{err}")
+    pair(items, more, empty, "array depth")
+    pair(items, more, change, "array patch")
 }

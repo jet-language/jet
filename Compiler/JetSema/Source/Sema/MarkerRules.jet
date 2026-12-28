@@ -158,7 +158,8 @@ type_name_for_parameter: fn(parameter: foundation.RoleParam) -> String? {
 
 parameter_kind: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], parameter: foundation.RoleParam) -> applied_rules.TAppliedRuleArgKind {
     ty: parameter.ty ?? return applied_rules.TAppliedRuleArgKind.Any
-    type_kind2(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty))
+    interned_ty_2: foundation.types_intern_syntax(type_table, ^type_delta, ty)
+    type_kind2(type_table, type_delta, interned_ty_2)
 }
 
 metadata_expr: fn(ast_names: names_mod.NameTable, declaration: foundation.RoleImpl, name: String) -> foundation.ExprNode? {
@@ -267,9 +268,10 @@ applied_parameter2: fn(type_table: foundation.Interner, type_delta: ^[foundation
         default_expr: parameter.value ?? return None
         default_source = Val(source_slice(source, foundation.ast_expr_span(tables, default_expr)) ?? return None)
     }
+    ty_id: foundation.types_intern_syntax(type_table, ^type_delta, ty)
     Val(applied_rules.TAppliedRuleParameter{
         name: names_mod.ast_name_text(ast_names, parameter.name),
-        kind: type_kind2(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty)),
+        kind: type_kind2(type_table, type_delta, ty_id),
         source_type: foundation.type_name(ty),
         default_source: default_source,
     })
@@ -296,7 +298,8 @@ applied_row: fn(type_table: foundation.Interner, type_delta: ^[foundation.Intern
         ty: declaration.params[parameter_index].ty ?? return None
         if declaration.params[parameter_index].variadic {
             if variadic != None { return None }
-            variadic = Val(type_kind2(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty)))
+            interned_ty: foundation.types_intern_syntax(type_table, ^type_delta, ty)
+            variadic = Val(type_kind2(type_table, type_delta, interned_ty))
             variadic_source_type = Val(foundation.type_name(ty))
             variadic_name = Val(names_mod.ast_name_text(ast_names, declaration.params[parameter_index].name))
             skip
@@ -886,7 +889,14 @@ validate_argument_signature: fn(type_delta: ^[foundation.InternerDelta], tables:
                 .Bool -> observation_ty == (Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL)))
                 .Int -> observation_ty == (Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT)))
                 .DurationOrString -> unit_argument || observation_ty == (Val(foundation.Type.String)) || observed_core(observation_ty, core_heads.CORE_DURATION)
-                .DurationOrInstant -> observed_core(observation_ty, core_heads.CORE_DURATION) || shared3.stmt_deadline_instant(program.registration_graph.interner, type_delta, if observation_ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.TYPE_ID_INT })
+                .DurationOrInstant -> {
+                    if observed_core(observation_ty, core_heads.CORE_DURATION) {
+                        true
+                    } else {
+                        obs_ty_id: if observation_ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.TYPE_ID_INT }
+                        shared3.stmt_deadline_instant(program.registration_graph.interner, type_delta, obs_ty_id)
+                    }
+                }
                 .StringOrMenu -> shared3.names_menu_word(tables, check.tables_own, argument) || observation_ty == (Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING)))
                 .EffectRoots -> foundation.ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit
             }
@@ -1177,7 +1187,12 @@ check_static_item: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
                 return
             }
             marker: foundation.Marker{name: names_mod.Name{id: U32{299}}, negated: false, name_span: test.span, args: args, arg_labels: labels, span: test.span, ct: None}
-            ^_: shared3.check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
+            bound: shared3.check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
+            // A well-typed String is not necessarily a usable static label.
+            // Never let an unresolved claim fall through the runnable-test gate.
+            if bound && test.name == names_mod.name_empty() {
+                check.diagnostics.push(shared3.error2("E0930", test.name_span, "A test name must be a nonempty string known at compile time", "Jet lists and selects tests before running their bodies", "Use a nonempty string literal or a compile-time string expression."))
+            }
             check_test_reruns(tables, check.tables_own, test, ^check.diagnostics)
         }
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Module(_) | .Comptime(_) -> {}
@@ -2764,9 +2779,18 @@ check_context_fact: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
 // `expected_fail:` and `reruns:` are its `#Test` marker's arguments.
 check_static_sites: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, module_index: Int, scopes: ^ScopeTable, diagnostics: ^[foundation.Diagnostic]) {
     graph: program.registration_graph
-    if graph.marker_catalog == None {
-        return
+    // Duplicate identity includes labels that needed a staged constant.
+    ^test_names: names_mod.name_table_sized(4)
+    loop item in graph.modules[module_index].program.items {
+        if item == .Test(test) && test.name != names_mod.name_empty() {
+            label: program_name_text(program, test.name)
+            if names_mod.name_find(test_names, label) != None {
+                diagnostics.push(defined_twice(label, "every test needs a unique name so failures are easy to find", test.name_span))
+            } else { ^_: names_mod.name_intern(^test_names, label) }
+        }
     }
+    // Without a Prelude there are no signatures to bind, but selection
+    // still requires a static name. Use the same test validation below.
     ^check: body_check_init(tables)
     body_check_set_program_marks(^check, program)
     body_check_swap_diagnostics(^check, ^diagnostics)
@@ -2777,7 +2801,9 @@ check_static_sites: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         ^_: check_rule_signature(^type_delta, tables, graph.modules[module_index].program.rule_facts[index].marker, program, environment, ^check, static_site: true)
     }
     loop item_index in 0..<graph.modules[module_index].program.items.len() {
-        check_static_item(^type_delta, tables, graph.modules[module_index].program.items[item_index], program, environment, ^check)
+        item: graph.modules[module_index].program.items[item_index]
+        if graph.marker_catalog == None && !(item == .Test(_)) { skip }
+        check_static_item(^type_delta, tables, item, program, environment, ^check)
     }
     body_check_swap_scopes(^check, ^scopes)
     body_check_swap_diagnostics(^check, ^diagnostics)
@@ -3261,7 +3287,8 @@ check_memoized_function: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     }
     declared_return: func.return_type ?? return
     declared_return_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, declared_return)
-    if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, function_resolve_declared(^type_delta, environment, program, declared_return_id, environment.module_identity, generic_params)) {
+    resolved_ty: function_resolve_declared(^type_delta, environment, program, declared_return_id, environment.module_identity, generic_params)
+    if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, resolved_ty) {
         diagnostics.push(error2("E0940", marker.span, "`#Memo` cannot cache a lazy `Iter` result", "a lazy iterator carries live computation state instead of one completed result", "materialize the iterator before returning from the memoized function"))
     }
 }

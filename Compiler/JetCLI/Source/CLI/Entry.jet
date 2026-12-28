@@ -9,6 +9,7 @@
 // entry) is refused with E2104 instead of guessed.
 use {
     cli_files: core.files
+    casing: jet_foundation.casing
     shared4: jet_driver.shared4
     build_options: jet_foundation.build_options
     lexer: jet_lexer.shared
@@ -612,16 +613,19 @@ source_may_declare_run: fn(source: String) -> Bool {
     false
 }
 
-// `package_run_member`: the first discovered source (not `package.jet`) that
-// parses cleanly and declares a top-level `run: fn`.
+declares_run: fn(source: String) -> Bool {
+    if !source_may_declare_run(source) { return false }
+    parsed: shared5.parsed_program(source) ?? return false
+    function_count2(parsed.names, parsed.program, "run") > 0
+}
+
+// The first discovered member that declares a top-level run function.
 package_run_member: fn(root: String) -[FS]> String? {
     ^files: [shared4.AuthorizedSourceFile]{}
     if shared5.discover_sources(root, ^files) != None { return None }
     loop file in files {
         if shared5.file_name2(file.relative_path) == shared5.PACKAGE_FILE2 { skip }
-        if !source_may_declare_run(file.source) { skip }
-        parsed: shared5.parsed_program(file.source) ?? skip
-        if function_count2(parsed.names, parsed.program, "run") > 0 { return Val(file.path.copy()) }
+        if declares_run(file.source) { return Val(file.path.copy()) }
     }
     None
 }
@@ -1175,6 +1179,9 @@ find_project_entry: fn(root_path: String, command: String, color: Bool, notices:
 find_project_entry_at: fn(root_path: String, command: String, color: Bool, notices: ^[String], run_member: Bool, first_source: Bool{true}) -[FS, Env]> Found2 {
     root: cli_files.realpath(root_path) !! root_path.copy()
     ^package: Manifest?{None}
+    if package_name_problem(root) == .Val(report) {
+        return Found2.Refused{plan: fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+    }
     if checked_file(root, PACKAGE_FILE2) != None {
         package = root_manifest(root)
     }
@@ -1204,13 +1211,39 @@ find_project_entry_at: fn(root_path: String, command: String, color: Bool, notic
         .Absent -> {}
     }
     if package == .Val(manifest) {
-        if checked_file(root, "{manifest.name}.jet") == .Val(named) {
+        // After the stock entries, the package name selects its root by
+        // the same words as an import. Never let a host pick the first twin.
+        stem: casing.file_module_name("{manifest.name}.jet")
+        dot_key: String?{Val(if manifest.name.contains(".") { casing.module_path_key(manifest.name, false) ?? "" } else { "" })}
+        ^candidates: [String]{}
+        reach_module_files(root, "", 0, [String]{"{manifest.name}"}, ^candidates, Val(""))
+        if manifest.name.contains(".") { reach_module_files(root, "", 0, manifest.name.split(".").to_list(), ^candidates, Val("")) }
+        ^matches: [Int]{}
+        ^best: 0
+        loop (at, candidate) in candidates {
+            rank: casing.package_root_rank(candidate, manifest.name, "", stem, dot_key)
+            if rank == 0 || rank < best { skip }
+            if rank > best {
+                matches = [Int]{}
+                best = rank
+            }
+            matches.push(at)
+        }
+        if matches.len() > 1 {
+            paths: [loop at in matches { "`{candidates[at]}`" }]
+            return Found2.Refused{plan: fail2("E0606", "the package root `{stem}` matches more than one file: {paths.join(", ")}", "a package needs one root module", "rename or remove all but one of these files", color, verbs.EXIT_USER_ERROR2)}
+        }
+        // A library named after its package need not be its executable.
+        // Prefer it when it declares run, otherwise find the runnable
+        // member before falling back to a representative library file.
+        if matches.len() == 1 && checked_file(root, candidates[matches[0]]) == .Val(named) {
+            if run_member && !declares_run(cli_files.read(named) !! "") {
+                if package_run_member(root) == .Val(member) {
+                    return Found2.Entry{entry: Entry{path: member, callable: None}}
+                }
+            }
             return Found2.Entry{entry: Entry{path: named, callable: None}}
         }
-        // Without `run.jet`, the member declaring the
-        // package's one `run: fn` is the entry; a library package has none,
-        // and its first source file (never project configuration such as
-        // `env.jet`) stands for the package.
         if !cli_files.is_file(join(root, DEFAULT_ENTRY_FILE2)) {
             if run_member && package_run_member(root) == .Val(member) {
                 return Found2.Entry{entry: Entry{path: member, callable: None}}
@@ -1234,6 +1267,9 @@ find_project_entry_at: fn(root_path: String, command: String, color: Bool, notic
 command_override: fn(root_path: String, command: String, color: Bool) -[FS, Env]> Found2 {
     role: command_role_file(command) ?? return Found2.Absent
     root: cli_files.realpath(root_path) !! root_path.copy()
+    if package_name_problem(root) == .Val(report) {
+        return Found2.Refused{plan: fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+    }
     ^files: [shared4.AuthorizedSourceFile]{}
     if package_sources(root, ^files) == .Val(problem) {
         return Found2.Refused{plan: fail2("E2105", problem, "command resolution uses the checked package source tree", "repair the package source and run the command again", color, verbs.EXIT_USER_ERROR2)}
@@ -1338,6 +1374,15 @@ workspace_present: fn(source: WorkspaceSource) -> Bool {
 // membership; otherwise the one top-level `.jet` file that declares `module
 // workspace` (an index when it is `workspace.jet` or lists members).
 workspace_source: fn(dir: String, color: Bool) -[FS]> WorkspaceSource {
+    // A command aimed at a subdirectory may next climb into its package.
+    // Check that root before workspace discovery reads any of its sources.
+    choice: resolve_source_root(authority_path(dir, DEFAULT_ENTRY_FILE2))
+    if choice.problem == .Val(report) {
+        return WorkspaceSource.Failed{plan: fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+    }
+    if !choice.loose && package_name_problem(choice.path) == .Val(report) {
+        return WorkspaceSource.Failed{plan: fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+    }
     if checked_file(dir, PACKAGE_FILE2) == .Val(manifest_path) {
         source: cli_files.read(manifest_path) !! ""
         if manifest_facts(source, manifest_path).members.len() > 0 {
@@ -1418,6 +1463,9 @@ workspace_members: fn(root: String, index_path: String, command: String, color: 
         directory: join(root, path)
         canonical: cli_files.realpath(directory) !! return WorkspacePlan.Refused{plan: not_ported(command, "workspace with a missing member", color)}
         manifest_path: checked_file(canonical, PACKAGE_FILE2) ?? return WorkspacePlan.Refused{plan: not_ported(command, "workspace member without package.jet", color)}
+        if package_name_problem(canonical) == .Val(report) {
+            return WorkspacePlan.Refused{plan: fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+        }
         manifest: manifest_facts(cli_files.read(manifest_path) !! "", manifest_path)
         if seen.contains(canonical) || manifest.members.len() > 0 {
             return WorkspacePlan.Refused{plan: not_ported(command, "workspace with a duplicate or nested member", color)}
@@ -1459,7 +1507,7 @@ resolve_bare_entry: fn(command: String, cwd: String, member_flag: String?, use_o
     if !workspace_present(source) {
         // A workspace lock is a checked member index: a stale one with no
         // workspace source is E1202.
-        if checked_file(root, ".jet/lock") == .Val(lock_path) {
+        if checked_file(root, shared5_mod.pkg_lock_file_path("")) == .Val(lock_path) {
             if looks_like_workspace_lock(cli_files.read(lock_path) !! "") {
                 return Found2.Refused{plan: not_ported(command, "project with a workspace lock", color)}
             }
@@ -1660,7 +1708,11 @@ resolve_source_path: fn(command: String, raw: String, color: Bool, notices: [Str
         .Absent -> entry = join(root, DEFAULT_ENTRY_FILE2)
     }
     if !cli_files.is_file(entry) {
-        if checked_file(root, PACKAGE_FILE2) == .None {
+        choice: resolve_source_root(entry)
+        if choice.problem == .Val(report) {
+            return Target3.Refused{plan: with_notices(written, fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))}
+        }
+        if choice.loose || choice.path != root {
             return Target3.Refused{plan: with_notices(written, fail2("E2105", "no `{DEFAULT_ENTRY_FILE2}` entry in `{raw}`", why3("E2105"), "correct the named problem, then run the command again", color, verbs.EXIT_USER_ERROR2))}
         }
     }

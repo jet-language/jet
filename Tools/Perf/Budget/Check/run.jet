@@ -42,7 +42,7 @@ package: {
 
 use {
     files: core.files
-    jet_perf_kit.[as_number, field, integral, js_number, js_string, js_trim, map_key, number_from_text, present, text_of, texts, to_fixed, truthy]
+    jet_perf_kit.[as_number, field, integral, js_number, js_string, js_trim, map_key, parse_number, present, text_of, texts, to_fixed, truthy]
     json: core.encoding.json
     math: core.math
     process: core.process
@@ -147,7 +147,7 @@ parse_args: fn(args: [String]) -> Options CheckError! {
                 arg.starts_with("--column") -> options.column = value
                 arg.starts_with("--clock") -> options.clock = value
                 arg.starts_with("--lines") -> {
-                    options.lines = number_from_text(value)
+                    options.lines = parse_number(value)
                     options.lines_given = true
                 }
                 else -> options.budget = value
@@ -240,8 +240,8 @@ collect: fn(events: [Dyn]) -> Trace {
     loop position in 0..<events.len() {
         event: events[position]
         ts: number_field(event, "ts")
-        if ts == .Val(time) {
-            if time > last_ts || math.is_nan(last_ts) { last_ts = time }
+        if ts == .Val(time_value) {
+            if time_value > last_ts || math.is_nan(last_ts) { last_ts = time_value }
         }
         phase: text_of(field(event, "ph")) ?? ""
         if phase == "B" || phase == "E" {
@@ -453,7 +453,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
     columns: texts(field(budget, "columns"))
     if !columns.contains(options.column) {
         failure: usage("unknown column {options.column} (budget.json has {columns.join(", ")})")
-        return Outcome{out: [String]{}, err: failure.lines, code: failure.code}
+        return Outcome{out: [String]{}, err: failure.lines.move(), code: failure.code}
     }
     trace: collect(read_events(trace_text))
     spans: trace.spans
@@ -660,13 +660,13 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
     loop item in census_items {
         ^entries: detail(spans, item.kind, clock, ^notes)
         if entries.len() == 0 {
-            census.push([String]{item.name, item.kind, "-", "-", "-", "not in trace"})
+            census.push([String]{item.name.move(), item.kind.move(), "-", "-", "-", "not in trace"})
             skip
         }
         if item.labeled {
             entries.sort_by(fn(left: LabelEntry, right: LabelEntry) { "{left.sort},[object Object]" <=> "{right.sort},[object Object]" })
             loop entry in entries {
-                census.push([String]{item.name, js_trim("{item.kind} {entry.label}"), "{entry.count}", fixed(entry.ns / BILLION, 3), grouped(entry.ns / lines), grouped(entry.items)})
+                census.push([String]{item.name.copy(), js_trim("{item.kind} {entry.label}"), "{entry.count}", fixed(entry.ns / BILLION, 3), grouped(entry.ns / lines), grouped(entry.items)})
             }
         } else {
             ^count: 0
@@ -677,7 +677,7 @@ report: fn(options: Options, budget: Dyn, trace_text: String) -> Outcome {
                 ns += entry.ns
                 items += entry.items
             }
-            census.push([String]{item.name, item.kind, "{count}", fixed(ns / BILLION, 3), grouped(ns / lines), grouped(items)})
+            census.push([String]{item.name.move(), item.kind.move(), "{count}", fixed(ns / BILLION, 3), grouped(ns / lines), grouped(items)})
         }
     }
     out.push("")
@@ -723,7 +723,7 @@ read_text: fn(path: String) -> String CheckError! {
 
 check: fn(args: [String]) -> Outcome CheckError! {
     options: parse_args(args) !! return Err(err)
-    budget_path: if options.budget == DEFAULT_BUDGET { files.absolute(DEFAULT_BUDGET) !! DEFAULT_BUDGET } else { options.budget }
+    budget_path: if options.budget == DEFAULT_BUDGET { files.absolute(DEFAULT_BUDGET) !! DEFAULT_BUDGET } else { options.budget.copy() }
     budget_text: read_text(budget_path) !! return Err(err)
     budget: json.parse(budget_text) !! return Err(CheckError{lines: [String]{"{budget_path}: invalid JSON: {err:Debug}"}, code: 1})
     columns: texts(field(budget, "columns"))
@@ -823,7 +823,7 @@ parse_hello_args: fn(args: [String]) -> HelloOptions CheckError! {
 parse_limit: fn(measure: String, text: String) -> GateLimit? {
     space: text.find(" ") ?? return None
     if space == 0 { return None }
-    number: number_from_text(text.slice(0, space).replace(",", ""))
+    number: parse_number(text.slice(0, space).replace(",", ""))
     if !finite(number) || !(number > ZERO) { return None }
     unit: text.slice(space + 1, text.len()).trim()
     ^scale: ZERO
@@ -1117,10 +1117,10 @@ test_always_on_trace: fn(kinds: [String]) -> String {
     assert_eq(js_number(Float.parse("1e21") !! math.NAN), "1e+21")
     assert_eq(js_number(Float.parse("0.0000001") !! math.NAN), "1e-7")
     assert_eq(js_number(Float.parse("123.5") !! math.NAN), "123.5")
-    assert_eq(js_number(number_from_text(" 0x10 ")), "16")
-    assert(math.is_nan(number_from_text("12abc")))
-    assert_eq(js_number(number_from_text("")), "0")
-    assert_eq(js_number(number_from_text(".5e1")), "5")
+    assert_eq(js_number(parse_number(" 0x10 ")), "16")
+    assert(math.is_nan(parse_number("12abc")))
+    assert_eq(js_number(parse_number("")), "0")
+    assert_eq(js_number(parse_number(".5e1")), "5")
 }
 
 TEST_LIMITS: "| Measure | Limit |\n|---|---:|\n| Hello binary size | 150 KB |\n| Hello start time | 4 ms |\n"

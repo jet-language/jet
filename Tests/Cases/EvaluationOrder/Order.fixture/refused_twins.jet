@@ -1,0 +1,164 @@
+// Twins for every refused evaluation-order form: each stays accepted and
+// prints its left-to-right result when either nothing later changes the value
+// or the value/change is settled first (in a name or with `.copy()`).
+Box: struct { name: String, count: Int }
+
+wipe: fn(text: ^String) -> String {
+    text = "new"
+    "w"
+}
+
+peek: fn(text: String) -> String { if text.len() > 0 { "r" } else { "" } }
+
+grow: fn(items: ^[Int]) -> Int {
+    items.push(9)
+    items.len()
+}
+
+count_of: fn(items: [Int]) -> Int { items.len() }
+
+rename: fn(box: ^Box) -> String {
+    box.name = "new"
+    "w"
+}
+
+read_box: fn(box: Box) -> String { box.name }
+
+clear: fn(slot: ^String?) -> String {
+    slot = None
+    "w"
+}
+
+push_text: fn(items: ^[String]) -> String {
+    items.push("new")
+    "w"
+}
+
+both: fn(a: String, b: String) -> String { "{a} {b}" }
+
+size: fn(items: [Int], n: Int) -> String { "{items} {n}" }
+
+show_box: fn(box: Box, tag: String) -> String { "{box.name} {tag}" }
+
+show_opt: fn(value: String?, tag: String) -> String {
+    head: if value == .Val(text) { text } else { "none" }
+    "{head} {tag}"
+}
+
+all: fn(texts: ...String) -> String { "{texts}" }
+
+apply: fn(first: String, step: fn() -> String) -> String {
+    second: step()
+    "{first} {second}"
+}
+
+show: fn(what: String, got: String, want: String) {
+    print("{what}: {got} {if got == want { "ok" } else { "WRONG, not {want}" }}")
+}
+
+run: fn() {
+    // 1. text argument: read-only & settled in a name / copy
+    ^s1: "old"
+    show("text_argument read", both(s1, peek(s1)), "old r")
+    first1: s1.copy()
+    show("text_argument named", both(first1, wipe(^s1)), "old w")
+
+    // 2. text part: read-only & settled
+    ^s2: "old"
+    show("text_part read", "{s2} {peek(s2)}", "old r")
+    show("text_part copy", "{s2.copy()} {wipe(^s2)}", "old w")
+
+    // 3. text equal: read-only & settled
+    ^s3: "old"
+    show("text_equal read", "{s3 == peek(s3)}", "false")
+    show("text_equal copy", "{s3.copy() == wipe(^s3)}", "false")
+
+    // 4. text chain: read-only & settled
+    ^s4: "old"
+    show("text_chain read", "{s4 < peek(s4) < "z"}", "true")
+    show("text_chain copy", "{s4.copy() < wipe(^s4) < "z"}", "true")
+
+    // 5. list argument: read-only & settled
+    ^l1: [1, 2]
+    show("list_argument read", size(l1, count_of(l1)), "[1, 2] 2")
+    show("list_argument copy", size(l1.copy(), grow(^l1)), "[1, 2] 3")
+
+    // 6. slice: read-only & settled
+    ^l2: [1, 2]
+    show("slice read", "{l2[0..<count_of(l2)]}", "[1, 2]")
+    end2: grow(^l2)
+    show("slice named", "{l2[0..<end2]}", "[1, 2, 9]")
+
+    // 7. struct with an owned part: read-only & settled
+    ^b1: Box{name: "old", count: 1}
+    show("struct_owned_part read", show_box(b1, read_box(b1)), "old old")
+    saved_box: b1.copy()
+    show("struct_owned_part named", show_box(saved_box, rename(^b1)), "old w")
+
+    // 8. optional text: read-only & settled
+    ^o1: String?{Val("old")}
+    show("optional_text read", show_opt(o1, if o1 != None { "r" } else { "" }), "old r")
+    show("optional_text copy", show_opt(o1.copy(), clear(^o1)), "old w")
+
+    // 9. map entry key: read-only & settled
+    ^s5: "old"
+    show("map_entry_key read", "{[s5.copy(): peek(s5)]}", "[old: r]")
+    show("map_entry_key copy", "{[s5.copy(): wipe(^s5)]}", "[old: w]")
+
+    // 10. map entry value: read-only & settled
+    ^s6: "old"
+    show("map_entry_value read", "{["a": s6.copy(), "b": peek(s6)]}", "[a: old, b: r]")
+    show("map_entry_value copy", "{["a": s6.copy(), "b": wipe(^s6)]}", "[a: old, b: w]")
+
+    // 11. index: read-only & settled
+    ^l3: [1, 2]
+    show("index read", "{l3[count_of(l3) - 1]}", "2")
+    idx3: grow(^l3) - 2
+    show("index named", "{l3[idx3]}", "2")
+
+    // 12. method receiver: read-only & settled
+    ^s7: "old"
+    show("method_receiver read", "{s7.contains(peek(s7))}", "false")
+    show("method_receiver copy", "{s7.copy().contains(wipe(^s7))}", "false")
+
+    // 13. rest argument: read-only & settled
+    ^s8: "old"
+    show("rest_argument read", all(s8.copy(), peek(s8)), "[old, r]")
+    first8: s8.copy()
+    show("rest_argument named", all(first8, wipe(^s8)), "[old, w]")
+
+    // 14. spread argument: read-only & settled
+    ^xs1: ["old"]
+    show("spread_argument read", all(...xs1, xs1[0]), "[old, old]")
+    saved_xs: xs1.copy()
+    show("spread_argument named", all(...saved_xs, push_text(^xs1)), "[old, w]")
+
+    // 15. closure call argument: read-only & settled
+    ^s9: "old"
+    join: fn(a: String, b: String) -> String { "{a} {b}" }
+    show("closure_argument read", join(s9, peek(s9)), "old r")
+    show("closure_argument copy", join(s9.copy(), wipe(^s9)), "old w")
+
+    // 16. closure mutating argument: read-only closure & settled
+    ^s10: "old"
+    show("closure_mut_argument read", apply(s10, fn() -> String { peek(s10) }), "old r")
+    saved10: s10.copy()
+    show(
+        "closure_mut_argument named",
+        apply(saved10, fn(^s10) -> String {
+            s10 = "new"
+            "w"
+        }),
+        "old w",
+    )
+
+    // 17. nested call: read-only & settled
+    ^s11: "old"
+    show("nested_call read", both(s11, both("", peek(s11))), "old  r")
+    show("nested_call copy", both(s11.copy(), both("", wipe(^s11))), "old  w")
+
+    // 18. named argument: read-only & settled
+    ^s12: "old"
+    show("named_argument read", both(b: s12, a: peek(s12)), "r old")
+    show("named_argument copy", both(b: s12.copy(), a: wipe(^s12)), "w old")
+}

@@ -152,7 +152,7 @@ priv map_key_stop_pair: fn() -> [foundation.Type] { [foundation.Type]{foundation
 
 // Core's Map as the entry address reads it (map_storage_layout): one table
 // of dense slots, each slot a key and its value.
-priv map_key_stop_table_defs: fn(types: ^foundation.Interner) -> [foundation.TTypeDef] {
+map_key_stop_table_defs: fn(types: ^foundation.Interner) -> [foundation.TTypeDef] {
     both: [String]{"K", "V"}
     entry: foundation.Type.Apply{name: "core.collections.map.HashMapEntry", args: map_key_stop_pair()}
     table: foundation.Type.Apply{name: "demo.Table", args: map_key_stop_pair()}
@@ -217,6 +217,32 @@ priv map_key_stop_entry_roles: fn(types: ^foundation.Interner, map_ty: foundatio
 
 priv map_key_stop_field: fn(name: ^^String, ty: foundation.TypeID, value: Int) -> body_mod.StructFieldValue {
     body_mod.StructFieldValue{field: foundation.TFieldRef{owner: None, name: name, ty: ty, boxed: false}, value: value, boxed: false}
+}
+
+// Compilation-only roles for the structural diff fixture. Reuse the empty
+// table body with MapLiteral's two consuming parameters.
+map_diff_roles: fn(types: ^foundation.Interner, span: foundation.Span) -> [foundation.FnBody] {
+    map_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.Named{name: "K"}, key_span: span, value: foundation.Type.Named{name: "V"}})
+    key_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "K"})
+    value_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "V"})
+    keys: foundation.type_intern_syntax(^types, foundation.Type.List{element: foundation.Type.Named{name: "K"}})
+    values: foundation.type_intern_syntax(^types, foundation.Type.List{element: foundation.Type.Named{name: "V"}})
+    ^roles: [foundation.FnBody]{}
+    loop role in map_key_stop_entry_roles(^types, map_ty, key_ty, value_ty, span) {
+        if role.role == "MapFind" { roles.push(role.copy()) }
+        if role.role == "MapNew" {
+            ^literal: role.copy()
+            literal.name = "__map_literal"
+            literal.key = "function:demo.__map_literal"
+            literal.role = "MapLiteral"
+            literal.params = [body_mod.Parameter]{
+                map_key_stop_param(foundation.user_local("keys", span, keys), foundation.AccessConvention.Move),
+                map_key_stop_param(foundation.user_local("values", span, values), foundation.AccessConvention.Move),
+            }
+            roles.push(literal)
+        }
+    }
+    roles
 }
 
 // The checked program, built (`fresh` false):
@@ -409,7 +435,7 @@ priv map_key_stop_build: fn(fresh: Bool, nested: Bool{false}, reading: Bool{fals
     build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, MAP_KEY_STOP_STASH, map_key_stop_checks(), threads.compiler_threads_single(), None)
 }
 
-priv map_key_stop_failure_text: fn(failures: [shared3.Failure]) -> String {
+map_key_stop_failure_text: fn(failures: [shared3.Failure]) -> String {
     ^text: ""
     loop failure in failures { text = "{text}{failure.key}: {failure.message}; " }
     text

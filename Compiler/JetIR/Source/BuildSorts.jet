@@ -286,4 +286,76 @@ list_sort_body: fn(m: ^Module, p: Program, a: ^Builder, kind: String, list: Int,
     end2(^a.f, a.line)
     _: emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
 }
+
+// The keys have already been computed in input order. If their range fits
+// the merge scratch, count them there and scatter input positions into
+// order. Until that test passes both merge buffers are untouched.
+dense_key_order: fn(m: ^Module, p: Program, b: ^Builder, keys: Int, length: Int, order: Int, spare: Int, ascending: Bool, done: Int) {
+    fallback: open2(^b.f, Op2.Block, b.line)
+    threshold: word_const(^m, ^b, 64)
+    enough: bool_op(p, ^m, ^b, Op2.Ge, length, threshold)
+    exit_unless(m, ^b, enough, fallback)
+
+    // Read raw words only for this range test. The packed Int interval is
+    // signed and every big Int has its tag above that interval. Once both
+    // extremes fit, their difference fits a signed word, even across zero.
+    low: load_word(p, ^m, ^b, keys, 0)
+    high: temp_like(m, ^b, low)
+    emit2(^b.f, Op2.Copy, high, low, -1, -1, b.line)
+    scan: count_open(p, ^m, ^b, length)
+    at: element_address(p, ^m, ^b, keys, scan, 8)
+    key: load_word(p, ^m, ^b, at, 0)
+    smaller: bool_op(p, ^m, ^b, Op2.Lt, key, low)
+    open_if(^b.f, smaller, b.line)
+    emit2(^b.f, Op2.Copy, low, key, -1, -1, b.line)
+    end2(^b.f, b.line)
+    larger: bool_op(p, ^m, ^b, Op2.Gt, key, high)
+    open_if(^b.f, larger, b.line)
+    emit2(^b.f, Op2.Copy, high, key, -1, -1, b.line)
+    end2(^b.f, b.line)
+    count_close(p, ^m, ^b, scan)
+    limit: word_const(^m, ^b, OPTION_INT_NONE)
+    packed: bool_op(p, ^m, ^b, Op2.Lt, high, limit)
+    exit_unless(m, ^b, packed, fallback)
+    span: word_op(p, ^m, ^b, Op2.Sub, high, low)
+    fits: bool_op(p, ^m, ^b, Op2.Lt, span, length)
+    exit_unless(m, ^b, fits, fallback)
+
+    zero: word_const(^m, ^b, 0)
+    one: word_const(^m, ^b, 1)
+    buckets: word_op(p, ^m, ^b, Op2.Add, span, one)
+    clear: count_open(p, ^m, ^b, buckets)
+    cell: element_address(p, ^m, ^b, spare, clear, 8)
+    emit2(^b.f, Op2.Store, -1, cell, 0, zero, b.line)
+    count_close(p, ^m, ^b, clear)
+
+    // Count, replace counts by exclusive starts, then fill each run from
+    // left to right. Reverse the bucket numbers, never the ties.
+    loop scatter in [Bool]{false, true} {
+        if scatter {
+            base: word_const(^m, ^b, 0)
+            bucket: count_open(p, ^m, ^b, buckets)
+            slot: element_address(p, ^m, ^b, spare, bucket, 8)
+            size: load_word(p, ^m, ^b, slot, 0)
+            emit2(^b.f, Op2.Store, -1, slot, 0, base, b.line)
+            emit2(^b.f, Op2.Add, base, base, size, OVERFLOW_WRAP, b.line)
+            count_close(p, ^m, ^b, bucket)
+        }
+        index: count_open(p, ^m, ^b, length)
+        address: element_address(p, ^m, ^b, keys, index, 8)
+        value: load_word(p, ^m, ^b, address, 0)
+        offset: if ascending { word_op(p, ^m, ^b, Op2.Sub, value, low) } else { word_op(p, ^m, ^b, Op2.Sub, high, value) }
+        cursor: element_address(p, ^m, ^b, spare, offset, 8)
+        position: load_word(p, ^m, ^b, cursor, 0)
+        if scatter {
+            output: element_address(p, ^m, ^b, order, position, 8)
+            emit2(^b.f, Op2.Store, -1, output, 0, index, b.line)
+        }
+        next_position: word_op(p, ^m, ^b, Op2.Add, position, one)
+        emit2(^b.f, Op2.Store, -1, cursor, 0, next_position, b.line)
+        count_close(p, ^m, ^b, index)
+    }
+    emit2(^b.f, Op2.Br, -1, depth2(b.f, done), -1, -1, b.line)
+    end2(^b.f, b.line)
+}
 }

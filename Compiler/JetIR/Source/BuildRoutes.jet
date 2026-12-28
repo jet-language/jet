@@ -1100,7 +1100,8 @@ string_edit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, rec
             skip
         }
         position: if shared3.kind_of(m, b, value) == .Word && m.types[b.f.slot_type[value]].size < 8 {
-            shared3.copy_word(m, ^b, value, shared3.word_row2(^m))
+            pos_word_row: shared3.word_row2(^m)
+            shared3.copy_word(m, ^b, value, pos_word_row)
         } else {
             shared3.native_index(^m, p, ^b, value, span)
         }
@@ -2377,7 +2378,8 @@ option_map: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
         return shared3.fail_slot(^b, span, "Option map over Unit")
     }
     ^returned: mapped_ty
-    callback_ret: shared3.closure_result(m, p, shared3.ty2(^m, p, b, args[0]))
+    arg0_ty: shared3.ty2(^m, p, b, args[0])
+    callback_ret: shared3.closure_result(m, p, arg0_ty)
     if !foundation.type_is_none(callback_ret) { returned = callback_ret }
     result_row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
     inner_row: shared3.value_type2(^m, p, inner_ty) ?? return shared3.type_fail(m, p, ^b, span, inner_ty)
@@ -2848,6 +2850,9 @@ closure_sort: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     shared3.emit2(^b.f, shared3.Op2.Copy, target, spare, -1, -1, b.line)
     width: shared3.word_const(^m, ^b, 1)
     passes: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    if by_key && kind == "int" && key_stride == 8 {
+        shared3.dense_key_order(^m, p, ^b, keys, length, order, spare, ascending, passes)
+    }
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more_passes: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, width, length)
     shared3.exit_unless(m, ^b, more_passes, passes)
@@ -7072,7 +7077,8 @@ builtin2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receive
         if handle_field_lent(^m, p, ^b, receiver, span) == .Val(lent) {
             if failed2(b) || lent.slot < 0 { return -1 }
             result: if operation == .LenList {
-                load_at2(m, ^b, lent.slot, 0, type_row2(^m, foundation.TYPE_ID_INT) ?? 0)
+                int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+                load_at2(m, ^b, lent.slot, 0, int_row)
             } else {
                 length: load_word(p, ^m, ^b, lent.slot, 0)
                 zero: word_const(^m, ^b, 0)
@@ -8535,7 +8541,8 @@ route_call_args: fn(m: ^Module, p: Program, b: ^Builder, symbol: String, declare
         if body_node2(p, b, arg).kind == .Borrow(_, access) {
             if access == .Write { make_unique(^m, p, ^b, slot) }
         }
-        if index < borrow_mask.len() && !borrow_mask[index] && untag2(m, p, ty2(^m, p, b, arg)) == foundation.TYPE_ID_INT {
+        arg_ty: if index < borrow_mask.len() && !borrow_mask[index] { ty2(^m, p, b, arg) } else { foundation.type_none() }
+        if index < borrow_mask.len() && !borrow_mask[index] && untag2(m, p, arg_ty) == foundation.TYPE_ID_INT {
             slots.push(core_native_int(p, ^m, ^b, slot, span))
             if failed2(b) {
                 ir_unguard_releases(^b, mark)
@@ -8697,7 +8704,8 @@ plugin_load: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, args
     guards: [Int]{path_guard, wire_guard, limits_guard}
     if limits < 0 || kind_of(m, b, limits) != .Aggregate {
         unguard_operands(^b, guards)
-        shown: type_name2(m, p, ty2(^m, p, b, args[2]))
+        arg2_ty: ty2(^m, p, b, args[2])
+        shown: type_name2(m, p, arg2_ty)
         return fail_slot(^b, span, "plugin.load limits of {shown}")
     }
     ^inputs: [Int]{path, wire}

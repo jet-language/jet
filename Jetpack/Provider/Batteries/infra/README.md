@@ -228,7 +228,7 @@ its own, downloaded from the OpenTofu registry, checked against the hash in the
 generated file and kept in `~/.cache/jet-infra`. It ends with your program.
 
 A `#Test` can check what `compare` gives. It can't call `plan` or `apply`,
-because a test can't be given `Secret`; run a program for that, as `tests.jet`
+because a test can't be given `Secret`; run a program for that, as `Tests.jet`
 does.
 
 ## Limits

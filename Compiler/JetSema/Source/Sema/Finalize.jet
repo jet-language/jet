@@ -15,6 +15,65 @@ use {
     types_mod: jet_foundation.types
 }
 
+// References are cold between liveness and the end of the effect solve.
+// Preserve their exact order and every field. A local id is body-relative,
+// so only a full referent match can share a slot. Consecutive uses usually
+// carry the same body key, which needs storage only once per run.
+PackedRead: struct {
+    span: foundation.Span,
+    symbol: Int,
+    kind: types_mod.SymbolKind?,
+    body: Int,
+}
+
+PackedReads: struct {
+    symbols: [shared3.NameReferent]{[shared3.NameReferent]{}},
+    bodies: [String]{[String]{}},
+    reads: [PackedRead]{[PackedRead]{}},
+}
+
+priv pack_reads: fn(rows: ^^[shared3.NameReferenceFact]) -> PackedReads {
+    ^packed: PackedReads{}
+    ^latest: [U32:Int]{}
+    packed.reads.try_reserve(rows.len()) !! ()
+    loop fact in rows.move() {
+        id: fact.symbol.id.id
+        ^slot: latest.get(id) ?? -1
+        if slot < 0 || packed.symbols[slot] != fact.symbol {
+            slot = packed.symbols.len()
+            latest[id] = slot
+            packed.symbols.push(fact.symbol.move())
+        }
+        if packed.bodies.len() == 0 || packed.bodies[packed.bodies.len() - 1] != fact.body {
+            packed.bodies.push(fact.body.move())
+        }
+        packed.reads.push(PackedRead{span: fact.span, symbol: slot, kind: fact.kind.move(), body: packed.bodies.len() - 1})
+    }
+    packed
+}
+
+priv unpack_reads: fn(packed: ^^PackedReads) -> [shared3.NameReferenceFact] {
+    [loop read in packed.reads {
+        shared3.NameReferenceFact{span: read.span, symbol: packed.symbols[read.symbol].copy(), kind: read.kind.copy(), body: packed.bodies[read.body].copy()}
+    }]
+}
+
+#Test("packed reads preserve scoped symbols and repeated body keys") {
+    span: foundation.Span{start: 3, end: 8}
+    symbol: shared3.NameReferent{id: foundation.SymbolID{id: U32{1}}, kind: types_mod.SymbolKind.Local, name: "x", module_identity: names_mod.ModuleID{id: U32{0}}, owner: "left", span: span}
+    ^rows: [shared3.NameReferenceFact]{}
+    loop i in 0..<5 {
+        ^referent: symbol.copy()
+        if i == 2 { referent.owner = "right" }
+        rows.push(shared3.NameReferenceFact{span: foundation.Span{start: i, end: i + 1}, symbol: referent.move(), kind: if i == 1 { None } else { Val(types_mod.SymbolKind.Local) }, body: if i == 2 { "second" } else { "first" }})
+    }
+    packed: pack_reads(rows.copy())
+    assert_eq(packed.symbols.len(), 3)
+    assert_eq(packed.bodies.len(), 3)
+    assert_eq(unpack_reads(^^packed), rows)
+    assert_eq(unpack_reads(pack_reads([shared3.NameReferenceFact]{})).len(), 0)
+}
+
 // One finalize body pass: its checked modules, and the pass graph moved back
 // out of the pass's program tables.
 Checked: struct {
@@ -248,7 +307,29 @@ body_comptime_open: fn(bodies: shared3.Bodies, stage: shared3.ComptimeDeclaratio
 // Both slices are in function order. Validate the old projection before
 // removing anything: a row with no unique owner must never be attributed
 // to a neighbour. A body can gain its first edge or lose its last one.
-priv replace_owner_rows: fn<T>(held: ^[T], fresh: ^[T], owned: [Int:Bool], slots: [Int], before: [Int], after: [Int]) -> Bool {
+priv replace_owner_rows: fn<T>(held: ^[T], fresh: ^[T], owned: [Int:Bool], slots: [Int], before: [Int], after: [Int], projected: Bool) -> Bool {
+    // When each owner contributes the same number of rows in the same
+    // positions, replace just that subsequence. No payload comparison or
+    // ordering of unrelated owners is needed. Validate before moving.
+    if projected && before == after {
+        ^matched: 0
+        loop slot in slots {
+            if !owned.has_key(slot) { skip }
+            if matched >= before.len() || before[matched] != slot { return false }
+            matched += 1
+        }
+        if matched != before.len() { return false }
+        if matched == 0 { return true }
+        ^i: slots.len()
+        loop matched > 0 {
+            i -= 1
+            if !owned.has_key(slots[i]) { skip }
+            row: fresh.pop() ?? return false
+            ^_: replace(^held[i], ^^row)
+            matched -= 1
+        }
+        return true
+    }
     ^previous: -1
     ^at: 0
     loop slot in slots {
@@ -335,6 +416,15 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     ^after_body_graph: owned.move()
     held: bodies.move()
     if trace_sink != None {
+        ^replayed: 0
+        loop row in held.modules {
+            replayed += row.incremental_top_level
+            if row.checked_run + row.incremental_run > 0 {
+                trace_sink.progress("counters.sema.entry_checked", row.checked_run, -1)
+                trace_sink.progress("counters.sema.entry_replayed", row.incremental_run, -1)
+            }
+        }
+        trace_sink.progress("counters.sema.top_level_replayed", replayed, -1)
         shared3.counters(after_body_graph, held.core_tally, trace_sink)
         shared3.core_text_counters(after_body_graph, held.modules, host_hooks, ^core_cache, trace_sink)
     }
@@ -445,6 +535,15 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
         }
         else -> after_body_graph.move()
     }
+    // Only the caller index survives the last owner wave. Release the
+    // published values, checked types and demand rows before side checks.
+    ^effect_prepared: shared3.effect_prepared_empty()
+    if carried_for_recheck.len() > 0 {
+        effect_prepared.body_calls = replace(^carried_for_recheck[0].wave_state.body_calls, [Int:shared3.EffectModuleCalls]{})
+        carried_for_recheck.clear()
+    }
+    ^_: checked_types.move()
+    ^_: demand_tally.move()
     if trace_sink == .Val(sink) {
         sink.end("sema.recheck", modules.len())
         sink.begin("sema.reconcile", "", -1, -1)
@@ -522,10 +621,6 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     if trace_sink == .Val(sink) { sink.end("sema.reconcile", modules.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.side", "", -1, -1) }
     ^effect_inputs: [shared3.EffectModuleInput]{}
-    ^effect_prepared: shared3.effect_prepared_empty()
-    if carried_for_recheck.len() > 0 {
-        effect_prepared.body_calls = replace(^carried_for_recheck[0].wave_state.body_calls, [Int:shared3.EffectModuleCalls]{})
-    }
     ^taint_prepared: [shared3.Prepared]{}
     ^typestate_found: [foundation.Diagnostic]{}
     ^core_modules: [shared3.CoreModuleUsageResult]{}
@@ -536,6 +631,19 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     if side_checked.incomplete { complete = false }
     liveness: side_checked.liveness.move()
     field_caps: side_checked.type_caps.move()
+    ^reserved_reads: [PackedReads]{}
+    ^read_count: 0
+    ^symbol_count: 0
+    loop i in 0..<modules.len() {
+        packed: pack_reads(replace(^modules[i].name_references, [shared3.NameReferenceFact]{}))
+        read_count += packed.reads.len()
+        symbol_count += packed.symbols.len()
+        reserved_reads.push(^^packed)
+    }
+    if trace_sink == .Val(observer) {
+        observer.progress("counters.retained149.reads", read_count, -1)
+        observer.progress("counters.retained149.symbols", symbol_count, -1)
+    }
     if trace_sink == .Val(sink) { sink.end("sema.side", liveness.facts.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.effects", "", -1, -1) }
     root_denials: finalize_root_denials(shared3.comptime_policy_for_package(stage.package_policies, final_graph.package_identity))
@@ -625,6 +733,10 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
             if trace_sink == .Val(sink) { sink.end("sema.effects", effect_inputs.len()) }
             walked = walk_all(final_graph, walk_inputs)!
         }
+    }
+    loop reserved_reads.len() > 0 {
+        packed: reserved_reads.pop() ?? break
+        modules[reserved_reads.len()].name_references = unpack_reads(^^packed)
     }
     final_graph.symbols = effects.symbols.move()
     effects.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
@@ -2709,11 +2821,19 @@ priv(package) sema_body_signature_changed: fn(old: foundation.FnBody, fresh: fou
 // for the selected functions. Prove their old contribution against the
 // unstamped table. If an unkeyed aggregate changes, replace this module
 // instead; never retain a partial merge or guess which diagnostics to drop.
-priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [String], old: ModuleBodyRows, fresh: ^ModuleBodyRows) -> Bool {
-    if result.faults.len() > 0 || !old.complete || !fresh.complete || old.functions.len() != fresh.functions.len() { return false }
-    if old.diagnostics != fresh.diagnostics || old.eval_answers.len() > 0 || fresh.eval_answers.len() > 0 { return false }
-    if !comptime_requests_equal(old.comptime_requests, fresh.comptime_requests) || old.exact_int_reachable != fresh.exact_int_reachable || old.copy_events != fresh.copy_events { return false }
-    if old.incomplete_reasons != fresh.incomplete_reasons || old.injected_function_keys != fresh.injected_function_keys || old.tests != fresh.tests { return false }
+priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [String], replay: [ModuleBodyRows], prior: Int, fresh: ^ModuleBodyRows) -> Bool {
+    if result.faults.len() > 0 || !fresh.complete || fresh.eval_answers.len() > 0 { return false }
+    // A keyed module has no unkeyed contributions. Read its old rows in
+    // place. A replay additionally proves the old aggregates and bodies.
+    if prior < 0 {
+        if fresh.diagnostics.len() > 0 || fresh.comptime_requests.len() > 0 || fresh.exact_int_reachable || fresh.copy_events.len() > 0 { return false }
+        if fresh.incomplete_reasons.len() > 0 || fresh.injected_function_keys.len() > 0 || fresh.tests.len() > 0 { return false }
+    } else {
+        if !replay[prior].complete || replay[prior].functions.len() != fresh.functions.len() || replay[prior].eval_answers.len() > 0 { return false }
+        if replay[prior].diagnostics != fresh.diagnostics { return false }
+        if !comptime_requests_equal(replay[prior].comptime_requests, fresh.comptime_requests) || replay[prior].exact_int_reachable != fresh.exact_int_reachable || replay[prior].copy_events != fresh.copy_events { return false }
+        if replay[prior].incomplete_reasons != fresh.incomplete_reasons || replay[prior].injected_function_keys != fresh.injected_function_keys || replay[prior].tests != fresh.tests { return false }
+    }
     slots: slots2(result.functions)
     ^owned: [Int:Bool]{}
     loop key in keys {
@@ -2721,48 +2841,49 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
         if slot < 0 || result.functions[slot].stand_in { return false }
         owned[slot] = true
     }
-    if owned.len() != old.functions.len() { return false }
+    if owned.len() != fresh.functions.len() { return false }
     ^last: -1
-    loop (i, body) in old.functions {
+    loop (i, body) in fresh.functions {
         slot: comptime_key_row(slots, body.key) ?? -1
-        if slot <= last || !owned.has_key(slot) || body != result.functions[slot] { return false }
-        if body.key != fresh.functions[i].key || sema_body_signature_changed(body, fresh.functions[i]) { return false }
+        if slot <= last || !owned.has_key(slot) { return false }
+        if prior >= 0 && replay[prior].functions[i] != result.functions[slot] { return false }
+        if sema_body_signature_changed(result.functions[slot], body) { return false }
         last = slot
     }
-    if old.call_facts != fresh.call_facts {
+    if prior < 0 || replay[prior].call_facts != fresh.call_facts {
         held: [loop fact in result.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
-        before: [loop fact in old.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
+        before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop fact in replay[prior].call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }] }
         after: [loop fact in fresh.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
-        if !replace_owner_rows<CallSiteFact>(^result.call_facts, ^fresh.call_facts, owned, held, before, after) { return false }
+        if !replace_owner_rows<CallSiteFact>(^result.call_facts, ^fresh.call_facts, owned, held, before, after, prior < 0) { return false }
     }
-    if old.name_references != fresh.name_references {
+    if prior < 0 || replay[prior].name_references != fresh.name_references {
         held: [loop fact in result.name_references { comptime_key_row(slots, fact.body) ?? -1 }]
-        before: [loop fact in old.name_references { comptime_key_row(slots, fact.body) ?? -1 }]
+        before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop fact in replay[prior].name_references { comptime_key_row(slots, fact.body) ?? -1 }] }
         after: [loop fact in fresh.name_references { comptime_key_row(slots, fact.body) ?? -1 }]
-        if !replace_owner_rows<NameReferenceFact>(^result.name_references, ^fresh.name_references, owned, held, before, after) { return false }
+        if !replace_owner_rows<NameReferenceFact>(^result.name_references, ^fresh.name_references, owned, held, before, after, prior < 0) { return false }
     }
-    if old.failure_facts != fresh.failure_facts {
+    if prior < 0 || replay[prior].failure_facts != fresh.failure_facts {
         held: [loop fact in result.failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        before: [loop fact in old.failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
+        before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop fact in replay[prior].failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }] }
         after: [loop fact in fresh.failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        if !replace_owner_rows<FunctionFailureFacts>(^result.failure_facts, ^fresh.failure_facts, owned, held, before, after) { return false }
+        if !replace_owner_rows<FunctionFailureFacts>(^result.failure_facts, ^fresh.failure_facts, owned, held, before, after, prior < 0) { return false }
     }
-    if old.generic_crossing_facts != fresh.generic_crossing_facts {
+    if prior < 0 || replay[prior].generic_crossing_facts != fresh.generic_crossing_facts {
         held: [loop fact in result.generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        before: [loop fact in old.generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
+        before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop fact in replay[prior].generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }] }
         after: [loop fact in fresh.generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        if !replace_owner_rows<GenericCrossingFacts>(^result.generic_crossing_facts, ^fresh.generic_crossing_facts, owned, held, before, after) { return false }
+        if !replace_owner_rows<GenericCrossingFacts>(^result.generic_crossing_facts, ^fresh.generic_crossing_facts, owned, held, before, after, prior < 0) { return false }
     }
-    if old.recorded_calls != fresh.recorded_calls {
+    if prior < 0 || replay[prior].recorded_calls != fresh.recorded_calls {
         held: [loop fact in result.recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        before: [loop fact in old.recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }]
+        before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop fact in replay[prior].recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }] }
         after: [loop fact in fresh.recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        if !replace_owner_rows<RecordedCall>(^result.recorded_calls, ^fresh.recorded_calls, owned, held, before, after) { return false }
+        if !replace_owner_rows<RecordedCall>(^result.recorded_calls, ^fresh.recorded_calls, owned, held, before, after, prior < 0) { return false }
     }
     held: [loop source in result.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
-    before: [loop source in old.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
+    before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop source in replay[prior].comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }] }
     after: [loop source in fresh.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
-    if !replace_owner_rows<ComptimeBodySource>(^result.comptime_body_sources, ^fresh.comptime_body_sources, owned, held, before, after) { return false }
+    if !replace_owner_rows<ComptimeBodySource>(^result.comptime_body_sources, ^fresh.comptime_body_sources, owned, held, before, after, false) { return false }
     loop fresh.functions.len() > 0 {
         body: fresh.functions.pop() ?? break
         slot: comptime_key_row(slots, body.key) ?? -1
@@ -2861,15 +2982,17 @@ dirty_modules2: fn(
         graph.core_wave_rows = wave.move()
         held: module_body_rows_take(^bodies.modules, exact)
         demand: demand_swap(^graph, demand_empty())
+        graph.asked_after_values = false
         graph = check_modules(^type_delta, ^^graph, earlier_values, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
         before: module_body_rows_take(^bodies.modules, exact)
         ^_: demand_swap(^graph, ^^demand)
+        graph.asked_after_values = true
         graph = check_modules(^type_delta, ^^graph, values, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules)!
         ^after: module_body_rows_take(^bodies.modules, exact)
         graph.core_wave_rows = names_mod.name_table_sized(4)
         module_body_rows_put(^bodies.modules, ^^held)
         loop (row, m) in exact {
-            if sema_merge_body_owners(^bodies.modules[m], owners[positions[row]], before[row], ^after[row]) {
+            if sema_merge_body_owners(^bodies.modules[m], owners[positions[row]], before, row, ^after[row]) {
                 merged[m] = true
             }
         }
@@ -2877,6 +3000,7 @@ dirty_modules2: fn(
     replace_modules: [loop m in selected if !merged.has_key(m) { m }]
     if replace_modules.len() > 0 {
         ^rechecked: [GraphModuleResult]{}
+        graph.asked_after_values = true
         graph = check_modules(^type_delta, ^^graph, values, bodies.checked_types, replace_modules, true, host_hooks, ^core_cache, threads, "sema.bodies.dirty", trace_sink, ^bodies.carried, ^rechecked)!
         loop row in 0..<rechecked.len() {
             checked: replace(^rechecked[row], graph_module_result_empty())

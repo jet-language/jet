@@ -439,42 +439,64 @@ priv TypedCSV: struct {
             stream.object_from_entries(entries)
         }
 
-        read_int: fn(^self) -> Int [FieldError]! {
+        take_integer: fn(^self, _result: ^Int) -> Bool { false }
+
+        read_int: fn(^self, errors: ^[FieldError]) -> Int {
             if self.member() {
-                if self.plain_int(self.cursor) == .Val(value) { return Ok(value) }
+                if self.plain_int(self.cursor) == .Val(value) { return value }
             }
-            value: self.capture().decode<Int>() !! return Err(err)
-            Ok(value)
+            value: self.capture().decode<Int>() !! {
+                errors = err.copy()
+                return 0
+            }
+            value
         }
 
         // An escaped field holds a quote, so it is never one of these.
-        read_bool: fn(^self) -> Bool [FieldError]! {
+        read_bool: fn(^self, errors: ^[FieldError]) -> Bool {
             if self.member() {
                 start: self.spans[2 * self.cursor]
                 size: self.spans[2 * self.cursor + 1] - start
                 if size == 4 && self.raw[start] == (U8{116}) && self.raw[start + 1] == (U8{114}) && self.raw[start + 2] == (U8{117}) && self.raw[start + 3] == (U8{101}) {
-                    return Ok(true)
+                    return true
                 }
                 if size == 5 && self.raw[start] == (U8{102}) && self.raw[start + 1] == (U8{97}) && self.raw[start + 2] == (U8{108}) && self.raw[start + 3] == (U8{115}) && self.raw[start + 4] == (U8{101}) {
-                    return Ok(false)
+                    return false
                 }
             }
-            value: self.capture().decode<Bool>() !! return Err(err)
-            Ok(value)
-        }
-
-        read_float: fn(^self) -> Float [FieldError]! {
-            if self.member() {
-                if self.plain_float(self.cursor) == .Val(value) { return Ok(value) }
+            value: self.capture().decode<Bool>() !! {
+                errors = err.copy()
+                return false
             }
-            value: self.capture().decode<Float>() !! return Err(err)
-            Ok(value)
+            value
         }
 
-        read_string: fn(^self) -> String [FieldError]! {
-            if self.member() { return Ok(self.text(self.cursor)) }
-            value: self.capture().decode<String>() !! return Err(err)
-            Ok(value)
+        read_f32: fn(^self, errors: ^[FieldError]) -> F32 {
+            value: self.capture().decode<F32>() !! {
+                errors = err.copy()
+                return F32{0.0}
+            }
+            value
+        }
+
+        read_float: fn(^self, errors: ^[FieldError]) -> Float {
+            if self.member() {
+                if self.plain_float(self.cursor) == .Val(value) { return value }
+            }
+            value: self.capture().decode<Float>() !! {
+                errors = err.copy()
+                return 0.0
+            }
+            value
+        }
+
+        read_string: fn(^self, errors: ^[FieldError]) -> String {
+            if self.member() { return self.text(self.cursor) }
+            value: self.capture().decode<String>() !! {
+                errors = err.copy()
+                return ""
+            }
+            value
         }
     }
 }

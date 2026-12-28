@@ -747,7 +747,8 @@ alloc_new: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, ctor: 
     count: list_length(p, ^m, ^b, buffer)
     stride_bytes: list_stride(m, element_row)
     stride: word_const(^m, ^b, stride_bytes)
-    length: temp2(m, ^b, word_row2(^m))
+    len_word_row: word_row2(^m)
+    length: temp2(m, ^b, len_word_row)
     emit2(^b.f, Op2.Mul, length, count, stride, OVERFLOW_WRAP, b.line)
     data: list_data2(p, ^m, ^b, buffer)
     runtime3(^m, ^b, "jet_rt_mem_fixed_storage_over", [Int]{data, length}, row)
@@ -774,11 +775,14 @@ task_control: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, operation: 
     if failed2(b) || handle < 0 { return -1 }
     guard: guard_operand(^m, p, ^b, handle, span)
     ^operands: [Int]{handle}
-    if operation == .TaskCancel && type_view2(m, p, untag2(m, p, ty2(^m, p, b, receiver))) == (foundation.TypeView.Named{name: "Group"}) {
-        _: runtime3(^m, ^b, "jet_rt_native_task_group_cancel", operands, -1)
-        unguard_lent_handle_base(^b, guard)
-        release3(m, ^b, handle)
-        return -1
+    if operation == .TaskCancel {
+        recv_ty: ty2(^m, p, b, receiver)
+        if type_view2(m, p, untag2(m, p, recv_ty)) == (foundation.TypeView.Named{name: "Group"}) {
+            _: runtime3(^m, ^b, "jet_rt_native_task_group_cancel", operands, -1)
+            unguard_lent_handle_base(^b, guard)
+            release3(m, ^b, handle)
+            return -1
+        }
     }
     ^symbol: if operation == {
         .TaskPause -> "jet_rt_native_task_pause"

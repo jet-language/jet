@@ -52,6 +52,7 @@ LexedUnit: struct {
     kind: Int,
     ready: shared4.ParsedUnit?{None},
     cached_parse: shared4.CachedParse?{None},
+    inc_parse_key: String{""},
     text: String{""},
     source: [U8]{[U8]{}},
     lexed: [lexer.Lexed]{[lexer.Lexed]{}},
@@ -723,19 +724,22 @@ merge_lexed: fn(compilation_names: ^names_mod.NameTable, unit: ^LexedUnit, store
 // Opt-in incremental wrapper around `jet_driver_lex_unit`: when
 // `incremental_dir` is non-empty for a user `.Source` unit, tries the
 // content-addressed `SyntaxCodec` parse cache before lexing; on miss, keeps
-// `text` so the wave persists the clean parsed unit after late name merge.
+// the lookup key so the wave persists the clean parsed unit after late name merge.
 // When `incremental_dir` is empty, delegates directly with zero I/O.
 lex_unit_inc: fn(job_input: ^^ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool, incremental_dir: String, compiler_identity: String) -> LexedUnit Err! {
     job: job_input.move()
     if incremental_dir != "" && compiler_identity != "" && job.kind == .Source {
-        if jet_inc_parse_try_load(incremental_dir, compiler_identity, job.text) == .Val(cached) {
-            return LexedUnit{kind: LEXED_CACHED_USER, cached_parse: Val(cached), text: job.text.move()}
+        key: jet_inc_parse_key(compiler_identity, job.text)
+        if jet_inc_parse_try_load(incremental_dir, compiler_identity, key) == .Val(cached) {
+            LexedUnit{kind: LEXED_CACHED_USER, cached_parse: Val(cached), text: job.text.move()}
+        } else {
+            ^lexed: lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
+            if job.text != "" { lexed.inc_parse_key = key.move() }
+            lexed.move()
         }
-        ^lexed: lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
-        lexed.text = job.text.move()
-        return lexed
+    } else {
+        lex_unit(^^job, threads, compilation_names, do_resolve: do_resolve)!
     }
-    lex_unit(^^job, threads, compilation_names, do_resolve: do_resolve)!
 }
 
 // No compilation ids cross into a file worker. Ordinary files parse the
@@ -800,7 +804,7 @@ finish_lexed_with_names: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThr
     if unit.kind == LEXED_USER {
         demand: unit.demand.move() ?? empty_core_identifier_demand()
         parsed: entry_mod.parse_unit_threads(^^lexed, ^unit.source, ^unit.line_starts, unit.runs, threads)!
-        return ParsedUnit{parsed: parsed, demand: demand, lines: unit.lines, tokens: unit.tokens, line_starts: replace(^unit.line_starts, [Int]{}), words: replace(^unit.words, None), inc_source_text: replace(^unit.text, "")}
+        return ParsedUnit{parsed: parsed, demand: demand, lines: unit.lines, tokens: unit.tokens, line_starts: replace(^unit.line_starts, [Int]{}), words: replace(^unit.words, None), inc_parse_key: replace(^unit.inc_parse_key, "")}
     }
     is_prelude: unit.kind == LEXED_PRELUDE
     text: unit.text.move()

@@ -329,17 +329,14 @@ ir_type_handle: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRStat
         shared.ir_host_unwritable(types, p, ^s, value, shared3.row_ty2(types, p, row))
         return None
     }
-    members: shared3.struct_members(^types, p, definition, [foundation.TypeID]{}) ?? {
+    placed: build_types.struct_members_in(^types, p, definition, [foundation.TypeID]{}, [String]{}, true) ?? {
         shared.ir_host_unwritable(types, p, ^s, value, shared3.row_ty2(types, p, row))
         return None
     }
-    size: build_types.struct_size(types, members) ?? {
-        shared.ir_host_unwritable(types, p, ^s, value, shared3.row_ty2(types, p, row))
-        return None
-    }
-    address: shared.alloc(^s, size, 8) ?? return None
+    address: shared.alloc(^s, placed.size, placed.alignment) ?? return None
     names.name_column_set(^s.type_row_keys, ^s.type_rows, key, address)
-    if !ir_host_fill(^types, p, ^s, value, row, address) { return None }
+    checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+    if !ir_host_fields(^types, p, ^s, value, checked, address, placed.members) { return None }
     Val(address)
 }
 
@@ -556,6 +553,11 @@ ir_host_fill: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState,
             }
         }
     }
+    ir_host_fields(^types, p, ^s, value, checked, address, members)
+}
+
+// Write the fields at the offsets of the placement that owns their storage.
+ir_host_fields: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, value: foundation.TComptimeValue, checked: foundation.TypeID, address: Int, members: [shared3.Member]) -> Bool {
     fields: if {
         value == .Struct(_, written) -> written
         else -> {
@@ -746,7 +748,7 @@ ir_host_store: fn(types: ^shared3.Module, p: shared3.Program, s: ^IRState, value
         .Word -> {
             // An inline Option: None is the niche word, Some its payload's word.
             if shared3.type_view2(types, p, checked) == .Option(inner) && shared3.option_inline(types, row) {
-                if value == .Failed(_) { return Val(shared3.OPTION_INT_NONE) }
+                if value == .Failed(_) { return Val(shared3.option_none_word(types, row)) }
                 payload: if value == .Present(present) { present } else { value.copy() }
                 inner_row: shared3.value_type2(^types, p, inner) ?? {
                     ir_host_unwritable(types, p, ^s, value, checked)

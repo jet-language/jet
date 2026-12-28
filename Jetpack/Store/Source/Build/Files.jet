@@ -4,6 +4,7 @@
 // Core directory handle, whose relative opens refuse links. Nothing here is
 // kept for a later build: every action runs, and its inputs are hashed again.
 use {
+    input_paths: jet_foundation.state_root
     diagnostic_mod: jet_foundation.diagnostic
     files: core.files
     cli_paths: core.files.path
@@ -64,8 +65,13 @@ ActionOutcome: enum {
 build_snapshot_declared_inputs: fn(base: String, action: model.HermeticBuildAction) -[FS, Env]> [ActionInputCapture] shared.BuildIOError! {
     ^inputs: [ActionInputCapture]{}
     ^failure: shared.BuildIOError?{None}
+    ^input_roots: [String]{}
+    loop input in action.inputs {
+        resolved: input_paths.project_path_root(base, input) !! return Err(shared.BuildIOError.new(.Other, err.message()))
+        input_roots.push(resolved)
+    }
     snapshots: #Task(.Group, limit: sys.cpu_count()) {
-        reads: [loop input in action.inputs { #Task build_snapshot_input(base, input) }]
+        reads: [loop (index, input) in action.inputs { #Task build_snapshot_input(input_roots[index], input) }]
         loop (index, handle) in reads {
             read: handle.join() !! {capture: None, error: Val(shared.BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))}
             if failure != None { skip }
@@ -208,7 +214,7 @@ build_snapshot_folders: fn(base: String, action: model.HermeticBuildAction) -[FS
 // the project root `base`.
 build_folder_source: fn(base: String, folder: model.ActionFolder) -> String shared.BuildIOError! {
     if folder.source == .Val(source) { return Ok(source.copy()) }
-    shared.build_resolve_under(base, folder.path)!
+    shared.build_resolve_under((input_paths.project_path_root(base, folder.path) !! return Err(shared.BuildIOError.new(.Other, err.message()))), folder.path)!
 }
 
 // Whether a folder's file at `relative` is outside what its readers see:

@@ -762,7 +762,8 @@ expression_fn_slot: fn(type_delta: ^[foundation.InternerDelta], expected: founda
         .Fn(_, _, _, _, _, _) | .Option(_) | .Named(_) | .Never | .Apply(_, _) | .Tagged(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
     }
-    resolved: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, shared3.call_resolved_type(^type_delta, wanted, environment, program))
+    hoisted_val: shared3.call_resolved_type(^type_delta, wanted, environment, program)
+    resolved: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, hoisted_val)
     if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .Fn(_, _, _, _, _, _) { return resolved }
     shared3.expression_optional_fn_slot(^type_delta, expected, program, environment, check)
 }
@@ -1959,16 +1960,19 @@ expression_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     checked_base: checked_base_value ?? return None
     // `tree.member` on a Dyn reads the object member as a checked Dyn; method
     // names stay reserved.
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked_base.ty) == .Named(_) && is_type(program.registration_graph.interner, type_delta, expr_expected_type(^type_delta, checked_base.ty, environment, program)) {
-        if is_member(member) {
-            check.diagnostics.push(member_error(member, member_span))
-            return None
+    if foundation.types_view(program.registration_graph.interner, type_delta, checked_base.ty) == .Named(_) {
+        base_expected: expr_expected_type(^type_delta, checked_base.ty, environment, program)
+        if is_type(program.registration_graph.interner, type_delta, base_expected) {
+            if is_member(member) {
+                check.diagnostics.push(member_error(member, member_span))
+                return None
+            }
+            key: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: member.copy()}}}, member_span)
+            operation: foundation.HandleOp.DynIndexKey{site: "{site2(program.registration_graph.interner.names, tables, check.tables_own, base)}.{member}", location: expression_panic_location(environment, program, check.scopes, span)}
+            _df_1069_1: type2(program.registration_graph.interner, ^type_delta)
+            value: expr_handle_node(program.registration_graph.interner, ^check.context, _df_1069_1, checked_base, operation, [TExpr]{key}, span)
+            return expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
         }
-        key: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: member.copy()}}}, member_span)
-        operation: foundation.HandleOp.DynIndexKey{site: "{site2(program.registration_graph.interner.names, tables, check.tables_own, base)}.{member}", location: expression_panic_location(environment, program, check.scopes, span)}
-        _df_1069_1: type2(program.registration_graph.interner, ^type_delta)
-        value: expr_handle_node(program.registration_graph.interner, ^check.context, _df_1069_1, checked_base, operation, [TExpr]{key}, span)
-        return expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
     ownership_note_close_owner(^type_delta, tables, program, environment, ^check, base, checked_base.ty)
     value: expression_field_checked(^type_delta, tables, check.tables_own, checked_base, member, span, expected, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None

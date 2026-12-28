@@ -5,6 +5,7 @@
 // directory at or above the entry that holds `package.jet`, or the entry's own
 // directory for a loose file.
 use {
+    project_syntax: jetpack_foundation.syntax_registry
     environment_names: jet_environment_names
     textparse: core.text.parse
     cli_crypto: core.crypto
@@ -1092,7 +1093,7 @@ MAX_SOURCE_TOTAL: 4294967296
 MAX_SOURCE_FILES: 1000000
 
 // A directory holding one of these is its own project, outside the walk.
-PROJECT_MARKERS: [String]{"package.jet", "pkg.jet", "workspace.jet", ".jet/lock"}
+PROJECT_MARKERS: [String]{"package.jet", "pkg.jet", "workspace.jet", project_syntax.UNIFIED_LOCK_FILE}
 
 is_project_boundary: fn(directory: String) -[FS]> Bool {
     loop marker in PROJECT_MARKERS {
@@ -1153,6 +1154,14 @@ walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_file
             if name.ends_with(".jet") { return Val("`{path}` has a non-Unicode source name") }
             skip
         }
+        // Inventory the same tree as the reader, without opening any
+        // source. Include reserved names whose extension has capitals.
+        if budget.names_only && !entry.is_dir {
+            if !shared5_mod.pkg_authority_source_walk_skips(name) && name.to_ascii_lower().ends_with(".jet") {
+                budget.paths.push(child)
+            }
+            skip
+        }
         stat: held.entry_stat(name) !! return Val("cannot inspect `{path}`: {err:Debug}")
         if stat.is_symlink {
             // Reference source discovery skips directory links without reading
@@ -1183,7 +1192,7 @@ walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_file
             }
             skip
         }
-        if !name.ends_with(".jet") { skip }
+        if budget.names_only || !name.ends_with(".jet") { skip }
         if !stat.is_file { return Val("`{path}` is not a regular file") }
         limit: source_read_limit(budget, stat.size, path) !! return Val(err.message)
         read: read_held_source(held, name, limit) !! return Val("cannot read `{path}`: {err.message}")
@@ -1257,7 +1266,10 @@ reach_sources: fn(root: String, entry: String, overlays: [source_documents.Sourc
         if relative != entry && shared5.is_script(source) { skip }
         // What the file reaches is what its overlay says, when it has one.
         known: if shared5.overlay_at(path, overlays) == .Val(at) { reached_sources(overlays[at].source, root, relative, ^pending) } else { reached_sources(source, root, relative, ^pending) }
-        if !known { return Ok(false) }
+        if !known {
+            budget.package_root = shared4.inline_package(source).found
+            return Ok(false)
+        }
         ^at: files.len()
         loop (position, file) in files {
             if relative_precedes(relative, file.relative_path) {
@@ -1270,40 +1282,17 @@ reach_sources: fn(root: String, entry: String, overlays: [source_documents.Sourc
     Ok(true)
 }
 
-// The files under `root` that the module path `segments` names, onto
-// `pending` by the loader's own rule (jet_foundation casing.file_answers_module),
-// without opening unrelated files, links, or nested projects.
-reach_module_files: fn(root: String, folder: String, depth: Int, segments: [String], pending: ^[String]) -[FS]> {
-    if depth >= MAX_TREE_DEPTH { return }
-    directory: if folder == "" { root.copy() } else { shared5.authority_path(root, folder) }
-    entries: cli_files.list_dir(directory) !! return
-    loop entry in entries {
-        name: entry.name
-        child: if folder == "" { name.copy() } else { "{folder}/{name}" }
-        if !entry.is_dir {
-            if name.ends_with(".jet") && casing.file_answers_module(folder, name, segments) { pending.push(child) }
-            skip
-        }
-        if shared5_mod.pkg_authority_source_walk_skips(name) { skip }
-        child_path: shared5.authority_path(root, child)
-        child_stat: cli_files.stat(child_path) !! skip
-        if child_stat.is_symlink || !child_stat.is_dir { skip }
-        if is_project_boundary(child_path) { skip }
-        reach_module_files(root, child, depth + 1, segments, ^pending)
-    }
-}
-
 held_project_boundary: fn(directory: cli_files.Directory) -[FS]> Bool status_read.ReadError! {
     loop marker in PROJECT_MARKERS {
         if {
-            marker == ".jet/lock" -> {
-                info: directory.entry_stat(".jet") !! {
+            marker == project_syntax.UNIFIED_LOCK_FILE -> {
+                info: directory.entry_stat(project_syntax.SOURCE_ROOT_DIR) !! {
                     if err == .NotFound(_) { skip }
                     return Err(status_read.read_error(shared5.io_error_text(err)))
                 }
                 if info.is_symlink { return Ok(true) }
                 if !info.is_dir { skip }
-                nested: directory.open_directory(".jet") !! return Err(status_read.read_error(shared5.io_error_text(err)))
+                nested: directory.open_directory(project_syntax.SOURCE_ROOT_DIR) !! return Err(status_read.read_error(shared5.io_error_text(err)))
                 lock: nested.entry_stat("lock") !! {
                     if err == .NotFound(_) { skip }
                     return Err(status_read.read_error(shared5.io_error_text(err)))
@@ -1314,6 +1303,12 @@ held_project_boundary: fn(directory: cli_files.Directory) -[FS]> Bool status_rea
                 info: directory.entry_stat(marker) !! {
                     if err == .NotFound(_) { skip }
                     return Err(status_read.read_error(shared5.io_error_text(err)))
+                }
+                if info.is_file && marker == shared5.PACKAGE_FILE2 {
+                    // A case-insensitive lookup can find Package.jet.
+                    // It belongs to this walk and needs a rename diagnostic.
+                    listing: directory.list() !! return Err(status_read.read_error(shared5.io_error_text(err)))
+                    if !listing.any(fn(entry) { entry.name == marker }) { skip }
                 }
                 if info.is_file || info.is_symlink { return Ok(true) }
             }
@@ -1433,6 +1428,10 @@ path_dependency_links: fn(
             // No battery leaves the dependency unbound: the driver emits
             // E0603 at the declaration.
             batteries: shared5.batteries_dir(entry) !! return Val(shared5.batteries_refusal(err, color))
+            if shared4.dependency_selector(source, name) == None { skip }
+            if shared5.package_name_problem(shared5.authority_path(batteries, name)) == .Val(report) {
+                return Val(shared5.report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
+            }
             battery: first_party_battery(name, source, batteries) ?? skip
             if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, battery, "", true, color) == .Val(refusal) {
                 return Val(refusal)
@@ -1514,7 +1513,8 @@ locked_git_root: fn(lock: shared5_mod.LockFile?, name: String) -[FS, Env]> Strin
         .Root | .Path(_) | .Nix(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> false
     }
     if !pinned { return None }
-    Val(cli_files.realpath(source_store.pkg_source_store_path(name, package.version, package.fingerprint)) !! return None)
+    store_path: source_store.pkg_source_store_path(name, package.version, package.fingerprint) !! return None
+    Val(cli_files.realpath(store_path) !! return None)
 }
 
 // Why `locked_git_root` found no directory for `name`.
@@ -1580,8 +1580,11 @@ authorize_dependency_root: fn(roots: ^[shared4.AuthorizedSourceRoot], held_roots
     if !stat.is_dir { return None }
     ^files: [shared4.AuthorizedSourceFile]{}
     ^directories: [identity_mod.AuthorizedDirectory]{}
-    ^budget: shared5.SourceBudget{entries: 0, bytes: 0, files: 0}
+    ^budget: shared5.SourceBudget{entries: 0, bytes: 0, files: 0, package_root: true}
     if shared5.walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
+        if budget.name_problem == .Val(report) {
+            return Val(shared5.report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
+        }
         return Val(shared5.report_output("", "E2105", "can't securely read the sources under `{canonical}`: {problem}", shared5.why3("E2105"), "remove the symbolic link or unreadable file, or check a file outside this tree", color, verbs.EXIT_USER_ERROR2))
     }
     roots.push(shared4.AuthorizedSourceRoot{canonical_path: canonical.copy(), identity: shared5.identity_key("directory", stat), allow_hardlinks: false, files: files, directories: directories, content_hash: content_hash.copy(), toolchain: toolchain})
@@ -2538,8 +2541,8 @@ TraceUsage: struct {
 TraceState: struct {
     // False after a failed write: the trace stops, the compile does not.
     writing: Bool,
-    // The target, open for appending from the trace's start.
-    writer: cli_files.FileWriter,
+    // A named trace stays open for appending. None writes to inherited stderr.
+    writer: cli_files.FileWriter?,
     // Open spans per trace lane (jet_cli_trace_lane), innermost last.
     stacks: [Int:[TraceSpan2]],
     // Each task's trace lane, its events' `tid`: 1 for the task that opened
@@ -2613,7 +2616,7 @@ trace_progress_due: fn(state: Shared<TraceState>, name: String, last_item: Bool)
 // event carries `args` (`,"args":{...}` or ""), its readable line `place`.
 // An `item` span (one comptime item, or one indexed unit of a phase) reads
 // only its task's CPU clock, so a phase of many items stays cheap to trace.
-trace_open: fn(sink: shared5.TraceSink, name: String, detail: String, args: String, place: String, item: Bool) -[FS, Time, State.Replace]> {
+trace_open: fn(sink: shared5.TraceSink, name: String, detail: String, args: String, place: String, item: Bool) -[IO, FS, Time, State.Replace]> {
     ts: trace_micros(sink.start_us)
     id: cli_tasks.current_task()
     label: if detail == "" { name.copy() } else { detail.copy() }
@@ -2895,9 +2898,10 @@ trace_drain: fn(target: String, state: ^TraceState) {
     state.pending = [String]{}
     state.pending_bytes = 0
     state.flushes += 1
-    problem: trace_put(^state.writer, block) ?? return
+    failure: if state.writer.in_place() == .Val(file) { trace_put(^file, block) } else { report_stderr(block) }
+    problem: failure ?? return
     state.writing = false
-    _: shared5.trace_append(shared5.TRACE_STDERR, "jet: the compiler trace stopped: writing `{target}` failed: {problem}\n")
+    _: shared5.report_stderr("jet: the compiler trace stopped: writing `{target}` failed: {problem}\n")
 }
 
 // The readable stream's last line at clock `ts`: how many phases closed, the
@@ -2928,6 +2932,13 @@ trace_cores: fn(cpu_ns: Int, wall_us: Int) -> String {
 trace_totals: fn(state: Shared<TraceState>) -> {bytes: Int, flushes: Int} {
     permit: state.guard_read()
     {bytes: permit.value.bytes, flushes: permit.value.flushes}
+}
+
+// Share the inherited offset with diagnostics and the launched program.
+report_stderr: fn(text: String) -[IO]> String? {
+    ^stream: cli_term.stderr()
+    stream.write(text) !! return Val("{err:Debug}")
+    None
 }
 
 trace_put: fn(writer: ^cli_files.FileWriter, text: String) -> String? {
@@ -3217,9 +3228,49 @@ SourceBudget: struct {
     entries: Int,
     bytes: Int,
     files: Int,
+    names_only: Bool{false},
+    paths: [String]{[String]{}},
+    package_root: Bool{false},
+    name_problem: foundation.Diagnostic?{None},
+}
+
+// A wrong-case manifest must not disappear on a case-sensitive host.
+// Look only at the names here: an ancestor need not itself be a package.
+manifest_spelling_problem: fn(directory: String) -[FS]> foundation.Diagnostic? {
+    entries: cli_files.list_dir(directory) !! return None
+    loop entry in entries {
+        if !entry.is_dir && entry.name != PACKAGE_FILE2 && entry.name.to_ascii_lower() == PACKAGE_FILE2 {
+            return shared4.reserved_file_problem(entry.name)
+        }
+    }
+    None
+}
+
+// A manifest is itself a package read. Entry selection, workspace
+// discovery and dependency admission all go through this inventory before
+// opening it. Use the held walk's boundaries, exclusions and entry bound.
+package_name_problem: fn(root: String, required: Bool{false}) -[FS]> foundation.Diagnostic? {
+    if !required && !cli_files.is_file(authority_path(root, PACKAGE_FILE2)) { return manifest_spelling_problem(root) }
+    ^inventory: SourceBudget{entries: 0, bytes: 0, files: 0, names_only: true}
+    ^files: [shared4.AuthorizedSourceFile]{}
+    ^directories: [identity_mod.AuthorizedDirectory]{}
+    if walk_source_tree(root, "", 0, ^files, ^directories, false, ^inventory) == .Val(problem) {
+        return Val(shared4.diagnostic_without_span("E2105", "can't securely list the sources under `{root}`: {problem}", why3("E2105"), "check that the source folders are readable"))
+    }
+    inventory.paths.sort()
+    shared4.check_file_names(inventory.paths)
 }
 
 walk_sources: fn(root: String, relative: String, depth: Int, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^SourceBudget) -[FS]> String? {
+    if package_name_problem(root, budget.package_root) == .Val(problem) {
+        what: problem.what.copy()
+        budget.name_problem = Val(problem)
+        return Val(what)
+    }
+    walk_source_tree(root, relative, depth, ^files, ^directories, retain_directories, ^budget)
+}
+
+walk_source_tree: fn(root: String, relative: String, depth: Int, files: ^[shared4.AuthorizedSourceFile], directories: ^[identity_mod.AuthorizedDirectory], retain_directories: Bool, budget: ^SourceBudget) -[FS]> String? {
     directory: if relative == "" { root.copy() } else { authority_path(root, relative) }
     ^chain: [cli_files.Directory]{}
     ^names: [String]{}
@@ -3236,10 +3287,34 @@ walk_sources: fn(root: String, relative: String, depth: Int, files: ^[shared4.Au
     None
 }
 
+// The files under `root` that the module path `segments` names, onto
+// `pending` by the loader's own rule (jet_foundation casing.file_answers_module),
+// without opening unrelated files, links, or nested projects.
+reach_module_files: fn(root: String, folder: String, depth: Int, segments: [String], pending: ^[String], beside: String?{None}) -[FS]> {
+    if depth >= MAX_TREE_DEPTH { return }
+    directory: if folder == "" { root.copy() } else { shared5.authority_path(root, folder) }
+    entries: cli_files.list_dir(directory) !! return
+    loop entry in entries {
+        name: entry.name
+        child: if folder == "" { name.copy() } else { "{folder}/{name}" }
+        if !entry.is_dir {
+            if name.ends_with(".jet") && casing.file_answers_module(folder, name, segments, beside) { pending.push(child) }
+            skip
+        }
+        if shared5_mod.pkg_authority_source_walk_skips(name) { skip }
+        if beside != None && (depth > 0 || !casing.folders_spell(child, segments)) { skip }
+        child_path: shared5.authority_path(root, child)
+        child_stat: cli_files.stat(child_path) !! skip
+        if child_stat.is_symlink || !child_stat.is_dir { skip }
+        if is_project_boundary(child_path) { skip }
+        reach_module_files(root, child, depth + 1, segments, ^pending, beside)
+    }
+}
+
 // The root-relative paths the source at `relative` reaches, onto `pending`
 // (jet_cli_reach_sources); false when one may name any file of the tree: an
 // app route or the build entry.
-reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String, program: foundation.Program, pending: ^[String]) -[FS]> Bool {
+reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String, program: foundation.Program, pending: ^[String], snapshot_files: [shared4.AuthorizedSourceFile]{[shared4.AuthorizedSourceFile]{}}, dependencies: [String]{[String]{}}) -[FS]> Bool {
     if app_entry.app_route_names(ast_names, program).len() > 0 { return false }
     ^scoped: [shared4.ScopedImport]{}
     shared4.scoped_imports2(ast_names, program.imports, program.items, "", true, ^scoped)
@@ -3252,13 +3327,30 @@ reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String
         if declaration.kind == {
             .File(path, _) -> {
                 resolved: shared4.file_import_path(relative, names_mod.ast_name_text(ast_names, path))
-                if resolved.valid { pending.push(resolved.path.copy()) }
+                if resolved.valid { pending.push(resolved.path.copy()) } else if snapshot_files.len() > 0 { return false }
             }
             .Module(name, _) -> {
+                // The test snapshot is already authorized and frozen.
+                // Never use a later directory listing to exclude siblings.
                 path: names_mod.ast_name_text(ast_names, name)
                 if path.len() == 0 || path == "." || path == ".." || path.contains("/") || path.contains("\\") { return false }
                 before: pending.len()
-                reach_module_files(root, "", 0, path.split(".").to_list(), ^pending)
+                segments: path.split(".").to_list()
+                if snapshot_files.len() > 0 {
+                    if segments.len() == 0 || segments.contains("") { return false }
+                    loop file in snapshot_files {
+                        parts: file.relative_path.split("/").to_list()
+                        if parts.len() == 0 { return false }
+                        leaf: parts[parts.len() - 1]
+                        folder: file.relative_path.removesuffix(leaf).removesuffix("/")
+                        if leaf.ends_with(".jet") && casing.file_answers_module(folder, leaf, segments) {
+                            pending.push(file.relative_path.copy())
+                        }
+                    }
+                    if dependencies.contains(segments[0]) { skip }
+                } else {
+                    reach_module_files(root, "", 0, segments, ^pending)
+                }
                 if pending.len() == before { return false }
             }
             .Unqualified(_, _, _, _, _) -> {}
@@ -3268,11 +3360,8 @@ reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String
         if shared4.item_is_build_entry(ast_names, item) { return false }
         if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == None {
             def_name: names_mod.ast_name_text(ast_names, definition.name)
-            candidates: [String]{def_name.copy(), "{def_name}/module"}
-            loop candidate in candidates {
-                resolved: shared4.file_import_path(relative, candidate)
-                if resolved.valid { pending.push(resolved.path.copy()) }
-            }
+            folder: shared4.folder_of(relative)
+            reach_module_files(root, folder, 0, [String]{def_name}, ^pending, Val(folder))
         }
     }
     true
@@ -3283,7 +3372,12 @@ reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String
 // carries, written to the user's source store (Jetpack BatteryCatalog.jet).
 batteries_dir: fn(entry: String) -[FS, Env]> String battery_catalog.BatteryError! {
     named: if named_toolchain(entry) == .Val(toolchain) { authority_path(toolchain, BATTERIES_DIR) } else { "" }
-    folder: if cli_files.is_dir(named) { named } else { battery_catalog.env_battery_tree(source_store.pkg_source_store_dir())! }
+    folder: if cli_files.is_dir(named) {
+        named
+    } else {
+        store_dir: source_store.pkg_source_store_dir() !! return Err(battery_catalog.BatteryError{message: "{err.what}; {err.fix}"})
+        battery_catalog.env_battery_tree(store_dir)!
+    }
     cli_files.realpath(folder) !! return Err(battery_catalog.env_battery_io("find", folder, err))
 }
 
@@ -3297,15 +3391,46 @@ batteries_refusal: fn(error: battery_catalog.BatteryError, color: Bool) -> verbs
 // source root: its `package.jet` is the library's own manifest (its layer
 // table), and each Core file is a loose file.
 source_root2: fn(entry_path: String) -[FS]> String {
+    resolve_source_root(entry_path).path
+}
+
+SourceRootChoice: struct {
+    path: String,
+    loose: Bool,
+    problem: foundation.Diagnostic?{None},
+}
+
+// Only the entry directory can become the loose root. Use its actual
+// directory entries instead of probing a guessed lowercase spelling.
+// An enclosing package owns ordinary nested files such as Source/Build.jet.
+resolve_source_root: fn(entry_path: String) -[FS]> SourceRootChoice {
     start: parent2(entry_path) ?? "/"
-    ^current: start.copy()
-    loop {
-        if cli_files.is_file(authority_path(current, "package.jet")) && !is_toolchain_core(current) {
-            return current
+    ^problem: foundation.Diagnostic?{None}
+    ^manifest: false
+    if cli_files.list_dir(start) == .Ok(entries) {
+        loop entry in entries {
+            if entry.is_dir { skip }
+            if entry.name == PACKAGE_FILE2 { manifest = true }
+            if problem == None && entry.name.to_ascii_lower().ends_with(".jet") {
+                problem = shared4.reserved_file_problem(entry.name)
+            }
         }
-        if current == "/" { return start }
-        current = parent2(current) ?? return start
+    } else { manifest = cli_files.exists(authority_path(start, PACKAGE_FILE2)) }
+    if manifest && !is_toolchain_core(start) {
+        return SourceRootChoice{path: start, loose: false, problem: problem}
     }
+    ^current: start.copy()
+    loop current != "/" {
+        current = parent2(current) ?? break
+        if manifest_spelling_problem(current) == .Val(report) {
+            return SourceRootChoice{path: current, loose: false, problem: Val(report)}
+        }
+        if cli_files.is_file(authority_path(current, PACKAGE_FILE2)) {
+            if is_toolchain_core(current) { return SourceRootChoice{path: start, loose: true} }
+            return SourceRootChoice{path: current, loose: false}
+        }
+    }
+    SourceRootChoice{path: start, loose: !manifest, problem: problem}
 }
 
 // Whether `directory` is the Core library of the toolchain around it.
@@ -3465,6 +3590,8 @@ BatchHostFacts: struct {
     recheck_verify: Bool,
     settled_verify: Bool,
     tests_optional_env: Bool,
+    receipt_dir: String{""},
+    receipt_context: String{""},
     incremental_dir: String,
     incremental_compiler_identity: String,
     keep_going_enabled: Bool,
@@ -3489,8 +3616,16 @@ batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{fa
     settled_verify: control_on("opt_verify")
     tests_optional_env: cli_sys.get(TEST_SUITE_ENV) != None || cli_sys.get(ENV) != None || evidence_io.handoff_get(TEST_WORKSPACE_MEMBER_KEY) != None
     inc_session: session4(compiler_identity)
-    inc_dir: if parts_kept() { session_dir(inc_session, workspace_root) } else { "" }
-    inc_cid: if inc_dir != "" { "{inc_session.compiler_identity}" } else { "" }
+    receipt_dir: session_dir(inc_session, workspace_root)
+    inc_dir: if parts_kept() { receipt_dir.copy() } else { "" }
+    inc_cid: if receipt_dir != "" { "{inc_session.compiler_identity}" } else { "" }
+    ^context: ""
+    if receipt_dir != "" && control_items("opt_dump").len() == 0 {
+        surroundings: inc_build_surroundings()
+        if surroundings != "" && runtime_key2(runtime_dir2()) == .Val(runtime) {
+            context = "{runtime} {surroundings}"
+        }
+    }
     keep_going_enabled: if resolve_keep_going { keep_going_enabled2() } else { false }
     keep_going_skip: if keep_going_enabled { control_items("keep_going_skip") } else { [String]{} }
     keep_going_report: if keep_going_enabled { control_text("keep_going_report") } else { None }
@@ -3511,6 +3646,8 @@ batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{fa
         recheck_verify: recheck_verify,
         settled_verify: settled_verify,
         tests_optional_env: tests_optional_env,
+        receipt_dir: receipt_dir,
+        receipt_context: context,
         incremental_dir: inc_dir,
         incremental_compiler_identity: inc_cid,
         keep_going_enabled: keep_going_enabled,
@@ -3573,6 +3710,8 @@ driver_request_with_host: fn(
         toolchain_tree: tree,
         recheck_verify: host.recheck_verify,
         settled_verify: host.settled_verify,
+        receipt_dir: "{host.receipt_dir}",
+        receipt_context: "{host.receipt_context}",
         incremental_dir: "{host.incremental_dir}",
         incremental_compiler_identity: "{host.incremental_compiler_identity}",
     }
@@ -4322,7 +4461,15 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
     anchor_path: cli_files.realpath(anchor) !! overlaid_path(anchor, overlays) ?? return snapshot_refused(unread_file_what(anchor), "check the spelling, or run jet from the folder that contains it", color)
     entry_path: overlay_path(entry)
     script: alone || entry_is_script(entry_path, overlays)
-    root: if script { parent2(entry_path) ?? "/" } else { source_root2(anchor_path) }
+    choice: if script {
+        folder: parent2(entry_path) ?? "/"
+        loose: !cli_files.exists(authority_path(folder, PACKAGE_FILE2))
+        SourceRootChoice{path: folder, loose: loose}
+    } else { resolve_source_root(anchor_path) }
+    if choice.problem == .Val(problem) {
+        return Snapshotted.Refused{output: report_output("", problem.code, problem.what, problem.why, problem.fix, color, verbs.EXIT_USER_ERROR2)}
+    }
+    root: choice.path
     root_stat: cli_files.stat(root) !! return snapshot_refused("can't securely read the source root `{root}`", "check that the directory exists and is readable", color)
     ^files: [shared4.AuthorizedSourceFile]{}
     ^directories: [identity_mod.AuthorizedDirectory]{}
@@ -4331,17 +4478,20 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
     // A loose entry (no package around it, no unsaved buffer) holds only the
     // sources it reaches (jet_cli_reach_sources), never its whole folder; a
     // script is one whatever its name, with or without overlays.
-    loose: !alone && !target && (script || overlays.len() == 0 || appended) && (script || entry_path.ends_with(".jet")) && entry_path.starts_with(prefix) && (parent2(entry_path) ?? "") == root && !cli_files.exists(authority_path(root, "package.jet"))
+    loose: !alone && !target && (script || overlays.len() == 0 || appended) && (script || entry_path.ends_with(".jet")) && entry_path.starts_with(prefix) && (parent2(entry_path) ?? "") == root && choice.loose
     ^reached: false
     if loose {
         reached = reach_sources(root, entry_path.slice(prefix.len()..<entry_path.len()), overlays, ^files, ^budget) !! return snapshot_refused("can't securely read the sources under `{root}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
         if !reached {
             files = [shared4.AuthorizedSourceFile]{}
-            budget = SourceBudget{entries: 0, bytes: 0, files: 0}
+            budget = SourceBudget{entries: 0, bytes: 0, files: 0, package_root: budget.package_root}
         }
     }
     if !script && !reached {
         if walk_sources(root, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
+            if budget.name_problem == .Val(report) {
+                return Snapshotted.Refused{output: report_output("", report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2)}
+            }
             return snapshot_refused("can't securely read the sources under `{root}`: {problem}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
         }
     }
@@ -4524,15 +4674,13 @@ enclosing_workspace_manifest: fn(root: String) -[FS.Read]> source_documents.Sour
 // (core.time.instant, a vDSO read, never a file) from the trace's opening;
 // that clock counts from each process's own start, so the wall clock read
 // with the origin (`unix_us`) is what places one process's trace on
-// another's. stderr is written as
-// `/dev/stderr`. `%p` in FILE is this process's id, so every jet a traced
+// another's. `%p` in FILE is this process's id, so every jet a traced
 // process starts with the same `JET_TRACE_FILE` writes its own file; a
 // package build splices its steps' files into its own
 // (jet_cli_trace_splice).
-TRACE_STDERR: "/dev/stderr"
 
 TraceSink: struct {
-    // The trace file, or `/dev/stderr` for the readable stream.
+    // The trace file, or the stderr label for the readable stream.
     target: String,
     human: Bool,
     // The monotonic clock (µs) when the trace opened: the origin of every
@@ -4549,12 +4697,12 @@ TraceSink: struct {
     state: Shared<TraceState>,
 
     impl trace.CompilerTraceSink {
-        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[FS, Time, State.Replace]> {
+        begin: fn(self, name: String, detail: String, index: Int, total: Int) -[IO, FS, Time, State.Replace]> {
             args: if index >= 0 { ",\"args\":{{\"index\":{index},\"total\":{total}}}" } else { "" }
             trace_open(self, name, detail, args, trace_place(index, total), index >= 0)
         }
 
-        begin_item: fn(self, name: String, file: String, item: String) -[FS, Time, State.Replace]> {
+        begin_item: fn(self, name: String, file: String, item: String) -[IO, FS, Time, State.Replace]> {
             args: ",\"args\":{{\"file\":{json.quote2(file)},\"item\":{json.quote2(item)}}}"
             trace_open(self, name, item, args, " ({file})", true)
         }
@@ -4562,7 +4710,7 @@ TraceSink: struct {
         // Closes the innermost open span of kind `name` in this task, and any
         // deeper span an early return left open; no open span of that kind in
         // this task writes nothing.
-        end: fn(self, name: String, items: Int) -[FS, Time, State.Replace]> {
+        end: fn(self, name: String, items: Int) -[IO, FS, Time, State.Replace]> {
             cpu_ns: cli_tasks.cpu_ns()
             ts: trace_micros(self.start_us)
             id: cli_tasks.current_task()
@@ -4599,7 +4747,7 @@ TraceSink: struct {
             trace_write(self.target, ^permit.value, line, settle: top)
         }
 
-        progress: fn(self, name: String, done: Int, total: Int) -[FS, Time, State.Replace]> {
+        progress: fn(self, name: String, done: Int, total: Int) -[IO, FS, Time, State.Replace]> {
             if name.starts_with("counters.") {
                 self.counter(name, done)
                 return
@@ -4643,7 +4791,7 @@ TraceSink: struct {
     // A `counters.<phase>.<name>` progress kind: one #4319 scaling counter
     // value, written unthrottled as the `<phase>.<name>` counter event and,
     // with `--phase-counters`, as a `JET_PHASE_COUNTERS` stderr line.
-    counter: fn(self, kind: String, value: Int) -[FS, Time, State.Replace]> {
+    counter: fn(self, kind: String, value: Int) -[IO, FS, Time, State.Replace]> {
         ^parts: kind.split(".").to_list()
         if parts.len() < 3 {
             return
@@ -4662,7 +4810,7 @@ TraceSink: struct {
             trace_write(self.target, ^permit.value, line)
         }
         if self.phase_counters {
-            _: shared5.trace_append(shared5.TRACE_STDERR, "JET_PHASE_COUNTERS {{\"phase\":{json.quote2(phase)},{json.quote2(counter_name)}:{value}}}\n")
+            _: shared5.report_stderr("JET_PHASE_COUNTERS {{\"phase\":{json.quote2(phase)},{json.quote2(counter_name)}:{value}}}\n")
         }
     }
 }
@@ -4681,7 +4829,7 @@ trace_sink2: fn() -> TraceSink? {
     if chosen == "" { return None }
     human: chosen == "-" || chosen == "stderr"
     pid: cli_sys.pid()
-    target: if human { TRACE_STDERR } else { chosen.replace("%p", "{pid}") }
+    target: if human { "stderr" } else { chosen.replace("%p", "{pid}") }
     start_us: trace_clock_us()
     start_unix_us: cli_time.unix_ns() /% 1000
     executable: cli_sys.executable().split("/").to_list()
@@ -4692,9 +4840,9 @@ trace_sink2: fn() -> TraceSink? {
     functions: (control_text("trace_detail") ?? "") == "functions"
     detail: if functions { "true" } else { "false" }
     opening: if human { "[{trace_clock(0)}] trace: {process} pid {pid}, functions {detail}\n" } else { "[\n{{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":{pid},\"tid\":0,\"args\":{{\"name\":{json.quote2(process)}}}}},\n" }
-    opened: if human { trace_append(target, opening) } else { trace_create(target, opening) }
+    opened: if human { report_stderr(opening) } else { trace_create(target, opening) }
     if opened == .Val(problem) {
-        _: trace_append(TRACE_STDERR, "jet: cannot write the compiler trace `{chosen}`: {problem}\n")
+        _: report_stderr("jet: cannot write the compiler trace `{chosen}`: {problem}\n")
         return None
     }
     if !human {
@@ -4706,14 +4854,15 @@ trace_sink2: fn() -> TraceSink? {
         unix_ms: if cli_files.stat(target) == .Ok(info) { info.modified.to_unix_ms() } else { 0 }
         started: trace_append(target, "{{\"name\":\"trace.start\",\"ph\":\"i\",\"s\":\"g\",\"ts\":0,\"pid\":{pid},\"tid\":0,\"args\":{{\"unix_ms\":{unix_ms},\"functions\":{detail},\"unix_us\":{start_unix_us}}}}},\n")
         if started == .Val(problem) {
-            _: trace_append(TRACE_STDERR, "jet: cannot write the compiler trace `{chosen}`: {problem}\n")
+            _: report_stderr("jet: cannot write the compiler trace `{chosen}`: {problem}\n")
             return None
         }
     }
-    // The target stays open: every event appends to the same open file.
-    writer: cli_files.append(target) !! {
-        _: trace_append(TRACE_STDERR, "jet: cannot write the compiler trace `{chosen}`: {err:Debug}\n")
-        return None
+    writer: if human { None } else {
+        Val(cli_files.append(target) !! {
+            _: report_stderr("jet: cannot write the compiler trace `{chosen}`: {err:Debug}\n")
+            return None
+        })
     }
     Val(TraceSink{
         target: target,
@@ -4830,7 +4979,7 @@ trace_adopt: fn(trace_sink: TraceSink?) {
 // `trace.flushes` (the blocks written, this last one included), the readable
 // stream's summary (jet_cli_trace_summary), then every waiting event. An
 // event after it is written at once.
-trace_finish: fn(sink: TraceSink) -[Env, FS, Time, State.Replace]> {
+trace_finish: fn(sink: TraceSink) -[IO, Env, FS, Time, State.Replace]> {
     totals: trace_totals(sink.state)
     sink.counter("counters.trace.bytes", totals.bytes)
     sink.counter("counters.trace.flushes", totals.flushes + 1)

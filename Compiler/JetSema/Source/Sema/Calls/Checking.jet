@@ -1,7 +1,7 @@
 // Type-check and lower one already-resolved call binding.
 //
 // Binding owns declaration order; this file owns expression checking and the
-// one-way conversion to TCallArg. It never materializes a Type-only default:
+// completion of each checked argument row. It never materializes a Type-only default:
 // Registration must provide the original expression through
 // SemaCallDefaultValue first.
 use {
@@ -787,7 +787,7 @@ crypto_misuse: fn(operation: String, bound: CryptoBound, expected: String, actua
 // so the effect solve still reads its arguments; its implicit propagation is
 // not reported again (sema_crypto_misused_call), and an error of any earlier
 // check drops every E2702 (sema_crypto_misuse_precedence).
-call_crypto_misuse: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [shared3.CallParam], args: [foundation.CallArg], values: [shared3.TExpr], slots: [Int], check: ^shared3.BodyCheck) {
+call_crypto_misuse: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [shared3.CallParam], args: [foundation.CallArg], rows: [shared3.TCallArg], slots: [Int], check: ^shared3.BodyCheck) {
     if !callee.starts_with("core.crypto.") {
         return
     }
@@ -803,7 +803,7 @@ call_crypto_misuse: fn(type_table: foundation.Interner, type_delta: [foundation.
     ^refused: false
     loop bound in bounds {
         index: crypto_argument_index(params, slots, bound.parameter) ?? skip
-        known: if bound.bytes { crypto_known_length(type_table, type_delta, tables, check.tables_own, args[index].expr, values[index].ty) } else { call_compute_literal_int(tables, check.tables_own, args[index].expr) }
+        known: if bound.bytes { crypto_known_length(type_table, type_delta, tables, check.tables_own, args[index].expr, rows[index].value.ty) } else { call_compute_literal_int(tables, check.tables_own, args[index].expr) }
         actual: known ?? skip
         if bound.parameter == "memory_kib" {
             memory = Val(actual)
@@ -1023,7 +1023,7 @@ call_default_use_span: fn(scopes: shared3.ScopeTable, call_span: foundation.Span
 // (E0640). The one staged-value evaluator computes the default once per
 // call: the first check stages it, the checked default stands in until the
 // value lands, and the check after reads the value.
-call_run_default: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner_scope: ^^shared3.DefaultOwnerScope?, argument: foundation.CallArg, values: [shared3.TExpr], slots: [Int], complete: Bool, existing_binder_keys: [foundation.SymbolID], args: [foundation.CallArg], binding: shared3.CallBinding, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, call_span: foundation.Span) -> CheckedOwnerDefault {
+call_run_default: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner_scope: ^^shared3.DefaultOwnerScope?, argument: foundation.CallArg, rows: [shared3.TCallArg], slots: [Int], complete: Bool, existing_binder_keys: [foundation.SymbolID], args: [foundation.CallArg], binding: shared3.CallBinding, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, call_span: foundation.Span) -> CheckedOwnerDefault {
     owner_key: shared3.expr_runtime_body_owner(program, environment, check) ?? {
         if owner_scope != None {
             return call_check_owner_default(^type_delta, tables, owner_scope, argument, expected, shared3.CallParam{label: "", name: "", zone: foundation.ParamZone.Either, default: None, default_ref: None, convention: foundation.AccessConvention.Read, ty: expected, variadic: false}, None, false, program, environment, ^check, call_span)
@@ -1036,18 +1036,18 @@ call_run_default: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     ^missing_slot: false
     loop (ref_index, reference) in argument.flags.binder_refs {
         ^slot_found: false
-        loop value_index in 0..<values.len() {
+        loop value_index in 0..<rows.len() {
             if slots[value_index] != reference.slot { skip }
             slot_found = true
-            ^known_opt: shared3.expr_comptime_value(values[value_index], check.context)
-            if known_opt == None { known_opt = shared3.fact_constant_path_value(values[value_index], check.context) }
+            ^known_opt: shared3.expr_comptime_value(rows[value_index].value, check.context)
+            if known_opt == None { known_opt = shared3.fact_constant_path_value(rows[value_index].value, check.context) }
             if known_opt == .Val(known) {
                 prepared_slots.push(ref_index)
                 prepared_values.push(known)
                 prepared_sources.push(None)
                 break
             }
-            if call_run_default_function(^type_delta, tables, values[value_index].ty, reference.slot, args, binding, program, environment, ^check) == .Val(fn_info) {
+            if call_run_default_function(^type_delta, tables, rows[value_index].value.ty, reference.slot, args, binding, program, environment, ^check) == .Val(fn_info) {
                 prepared_slots.push(ref_index)
                 prepared_values.push(fn_info.info.copy())
                 prepared_sources.push(Val(fn_info.source.copy()))
@@ -1365,7 +1365,8 @@ call_compiler_handoffs: fn(type_delta: ^[foundation.InternerDelta], callee: Stri
         step: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: "`{location.function}` handed it to `{callee}` at {location.file}:{location.line}"}}}, span)
         // copy: the handoff's receiver is the argument's checked value, which is written back as the
         // handoff's result; Jet has no exchange on an element of the write-borrowed `args`.
-        handed: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Compiler"}), shared3.TExprKind.HostCall{call: shared3.THostCall.Method{receiver: args[index].value.copy(), method: "handoff", args: [shared3.TExpr]{step}}}, args[index].value.span)
+        made: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Compiler"})
+        handed: shared3.tree_node(program.registration_graph.interner, type_delta, made, shared3.TExprKind.HostCall{call: shared3.THostCall.Method{receiver: args[index].value.copy(), method: "handoff", args: [shared3.TExpr]{step}}}, args[index].value.span)
         args[index].value = handed
     }
 }
@@ -1421,13 +1422,13 @@ call_crossed_param_name: fn(param: shared3.CallParam) -> String {
 // (including `^x`, `^^x`, `x.move()`, and `x.copy()`). Labeled arguments opt
 // out explicitly, and field/index projections such as `a.x, b.x` are not bare
 // variable names.
-call_crossed_arg_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> String? {
+call_crossed_arg_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> names_mod.Name? {
     if arg.label != None || arg.spread { return None }
-    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Ident { return Val(foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, arg.expr).name)) }
+    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, arg.expr).name) }
     if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Copy {
         copy_view: foundation.ast_over_expr_copy(tables, own, arg.expr)
         inner: copy_view.value
-        if foundation.ast_over_expr_kind(tables, own, inner) == .Ident { return Val(foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, inner).name)) }
+        if foundation.ast_over_expr_kind(tables, own, inner) == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, inner).name) }
     }
     if foundation.ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
         method_call_view: foundation.ast_over_expr_method_call(tables, own, arg.expr)
@@ -1435,7 +1436,7 @@ call_crossed_arg_name: fn(ast_names: names_mod.NameTable, tables: foundation.AST
         method: method_call_view.method
         method_args: method_call_view.args
         if method_args.len() == 0 && (method == names_mod.NAME_COPY || method == names_mod.NAME_MOVE || overlay.ast_over_name_is(ast_names, own, method, syntax_registry.METHOD_FREEZE)) {
-            if foundation.ast_over_expr_kind(tables, own, receiver) == .Ident { return Val(foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, receiver).name)) }
+            if foundation.ast_over_expr_kind(tables, own, receiver) == .Ident { return Val(foundation.ast_over_expr_ident(tables, own, receiver).name) }
         }
     }
     None
@@ -1469,17 +1470,6 @@ call_crossed_same_type: fn(type_delta: ^[foundation.InternerDelta], params: [sha
 call_check_crossed_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [shared3.CallParam], binding: shared3.CallBinding, args: [foundation.CallArg], slots: [Int], required_types: [foundation.TypeID], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     param_count: params.len()
     arg_count: args.len()
-    if param_count < 2 || arg_count < 2 { return }
-    // Fast skip unless at least two written positional arguments are bare names.
-    ^bare_count: 0
-    loop index in 0..<arg_count {
-        if index < shared3.call_source_count(binding) && call_source_is_written(shared3.call_source_at(binding, index)) && call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[index]) != None {
-            bare_count += 1
-            if bare_count >= 2 { break }
-        }
-    }
-    if bare_count < 2 { return }
-
     ^slot_type_index: ([loop _ in 0..<param_count { -1 }])
     ^slot_written_index: ([loop _ in 0..<param_count { -1 }])
     loop index in 0..<arg_count {
@@ -1499,7 +1489,8 @@ call_check_crossed_arguments: fn(type_delta: ^[foundation.InternerDelta], tables
     loop slot in 0..<param_count {
         arg_index: slot_written_index[slot]
         if arg_index < 0 { skip }
-        arg_name: call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[arg_index]) ?? skip
+        arg_id: call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[arg_index]) ?? skip
+        arg_name: foundation.ast_over_name_text(program.registration_graph.interner.names, check.tables_own, arg_id)
         bound_name: call_crossed_param_name(params[slot])
         if bound_name == "" || bound_name == arg_name { skip }
         loop other_slot in 0..<param_count {
@@ -1560,7 +1551,7 @@ call_check_crossed_arguments: fn(type_delta: ^[foundation.InternerDelta], tables
                 ^labeled_pairs: [String]{}
                 loop s in order {
                     p_name: call_crossed_param_name(params[s])
-                    a_name: call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[slot_written_index[s]]) ?? ""
+                    a_name: if call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[slot_written_index[s]]) == .Val(id) { foundation.ast_over_name_text(program.registration_graph.interner.names, check.tables_own, id) } else { "" }
                     labeled_pairs.push("{p_name}: {a_name}")
                     param_names.push(p_name)
                     written_names.push(a_name)
@@ -1637,16 +1628,30 @@ call_compute_literal_int: fn(tables: foundation.ASTTables, own: foundation.ASTTa
 }
 
 shared3: module {
+// The enclosing call owns the rows. The row index selects the same slot
+// and required type until packing. Only the argument rows enter the body.
 CallTypedArguments: struct {
-    values: [TExpr],
+    rows: [TCallArg],
     slots: [Int],
     required_types: [foundation.TypeID],
-    // Each argument's written position (`-1` for a default). When a default
-    // reads an earlier parameter, every argument is pinned in
-    // `binder_ref_<site>_<slot>` in source order.
-    source_indices: [Int],
+    forward_once: [Int]{[Int]{}},
     pin_arguments: Bool{false},
     binder_site: Int{0},
+}
+
+call_argument_row: fn(value: ^^TExpr) -> TCallArg {
+    TCallArg{
+        value: value.move(),
+        template_items: [foundation.SymbolID]{},
+        borrow: false,
+        mut_borrow: false,
+        fn_coerce: None,
+        widen_to_vec: false,
+        widen_to_union: foundation.type_none(),
+        box_as_trait: foundation.type_none(),
+        label: None,
+        spread: false,
+    }
 }
 
 call_resolved_type: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> foundation.TypeID {
@@ -1938,24 +1943,24 @@ call_forwarded_writer_escapes: fn(name: String, span: foundation.Span) -> founda
 // (sema_call_method_lends_string_views), so a string view named at a read
 // `String` parameter is lent as the text it is. Any other callee's `String`
 // parameter takes a view only through its written `.copy()` (E0120).
-call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [CallParam], abi: RegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: CallBinding, args: ^[foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span, report_conventions: Bool, lends_string_views: Bool{false}) -> CallTypedArguments? {
+call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, callee: String, params: [CallParam], abi: RegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: CallBinding, args: ^[foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span, report_conventions: Bool, lends_string_views: Bool{false}, collect_once: Bool{false}) -> CallTypedArguments? {
     sync_own_names(^check)
     if !call_validate_binding(callee, params, binding, args, span, ^check.diagnostics) {
         return None
     }
     arg_count: args.len()
     if arg_count == 0 {
-        return Val(CallTypedArguments{values: [TExpr]{}, slots: [Int]{}, required_types: [foundation.TypeID]{}, source_indices: [Int]{}, pin_arguments: !binding.source_ordered, binder_site: span.start})
+        return Val(CallTypedArguments{rows: [TCallArg]{}, slots: [Int]{}, required_types: [foundation.TypeID]{}, pin_arguments: !binding.source_ordered, binder_site: span.start})
     }
-    ^values: [TExpr]{}
+    ^rows: [TCallArg]{}
     ^slots: [Int]{}
     ^required_types: [foundation.TypeID]{}
-    ^source_indices: [Int]{}
+    ^forward_once: [Int]{}
+    ^bare_count: 0
     ^reference_starts: [Int]{}
-    values.try_reserve(arg_count) !! ()
+    rows.try_reserve(arg_count) !! ()
     slots.try_reserve(arg_count) !! ()
     required_types.try_reserve(arg_count) !! ()
-    source_indices.try_reserve(arg_count) !! ()
     reference_starts.try_reserve(arg_count + 1) !! ()
     ^pin_arguments: !binding.source_ordered
     ^binder_site: span.start
@@ -2128,7 +2133,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
                 fp_built.value.move()
             }
             run_default -> {
-                run_checked: call_run_default(^type_delta, tables, owner_scope, args[index], values, slots, complete, binder_keys, args, binding, argument_expected, program, environment, ^check, span)
+                run_checked: call_run_default(^type_delta, tables, owner_scope, args[index], rows, slots, complete, binder_keys, args, binding, argument_expected, program, environment, ^check, span)
                 if run_checked.binder_keys.len() > 0 { binder_keys = run_checked.binder_keys.move() }
                 run_checked.expr.move()
             }
@@ -2455,14 +2460,25 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             check.state.exact_field_takes.push(overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr))
         }
         stored: call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, args[index].expr, ^^value) ?? return None
-        values.push(^^stored)
+        // Record candidates now. Ownership must accept the entire call before
+        // forwarding any of them, in the original checking order.
+        if collect_once && parameter.convention == foundation.AccessConvention.Read && type_id_is_once_fn(program.registration_graph.interner, type_delta, required) && type_id_is_once_fn(program.registration_graph.interner, type_delta, stored.ty) {
+            forward_once.push(index)
+        }
+        // A crossed-name cycle needs two written bare names. Count them
+        // while the source is in hand, without resolving either to text.
+        if bare_count < 2 && arg_count >= 2 && params.len() >= 2 && !is_default && call_crossed_arg_name(program.registration_graph.interner.names, tables, check.tables_own, args[index]) != None {
+            bare_count += 1
+        }
+        rows.push(call_argument_row(^^stored))
         slots.push(slot)
         required_types.push(required)
-        source_indices.push(args[index].flags.source_index.copy() ?? -1)
     }
     if !complete { return None }
-    call_crypto_misuse(program.registration_graph.interner, type_delta, tables, callee, params, args, values, slots, ^check)
-    call_check_crossed_arguments(^type_delta, tables, callee, params, binding, args, slots, required_types, program, environment, ^check)
+    call_crypto_misuse(program.registration_graph.interner, type_delta, tables, callee, params, args, rows, slots, ^check)
+    if bare_count >= 2 {
+        call_check_crossed_arguments(^type_delta, tables, callee, params, binding, args, slots, required_types, program, environment, ^check)
+    }
     // E2104: a C callback argument the compiler cannot hand to C itself (a
     // function value other than a named function or a lambda, or a tagged
     // callback parameter) is refused here, by a compile that lowers the call,
@@ -2482,7 +2498,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             ownership_note_implicit_take_twice(^check.state, overlay.ast_over_expr_span(tables, check.tables_own, args[take_indices[position]].expr))
         }
     }
-    Val(CallTypedArguments{values: values.move(), slots: slots.move(), required_types: required_types.move(), source_indices: source_indices.move(), pin_arguments: pin_arguments, binder_site: binder_site})
+    Val(CallTypedArguments{rows: rows.move(), slots: slots.move(), required_types: required_types.move(), forward_once: forward_once.move(), pin_arguments: pin_arguments, binder_site: binder_site})
 }
 
 // Whether an argument of type `ty` implements variadic bound `bound`: as a
@@ -2552,23 +2568,42 @@ call_binder_ref_key: fn(key: String, name: String) -> Bool {
     foundation.symbol_key_leaf(key).starts_with(CALL_BINDER_REF_PREFIX) && !name.starts_with(CALL_BINDER_REF_PREFIX)
 }
 
+// Stable buckets preserve written order, then defaults in binding order.
+// Read the binder's indices only when pins are needed.
+call_pin_order: fn(args: [foundation.CallArg]) -> [Int] {
+    count: args.len()
+    ^next: [loop _ in 0..<(count + 1) { 0 }]
+    loop arg in args {
+        source: arg.flags.source_index ?? -1
+        if source < count { next[if source < 0 { count } else { source }] += 1 }
+    }
+    ^total: 0
+    loop bucket in 0..<next.len() {
+        size: next[bucket]
+        next[bucket] = total
+        total += size
+    }
+    ^order: [loop _ in 0..<total { 0 }]
+    loop (index, arg) in args {
+        source: arg.flags.source_index ?? -1
+        if source >= count { skip }
+        bucket: if source < 0 { count } else { source }
+        order[next[bucket]] = index
+        next[bucket] += 1
+    }
+    order
+}
+
 // Declaration-order grouping must not reorder written expressions. Pin raw
 // supplied arguments in written order, then defaults in declaration order,
 // so binder references read the already-passed values. Methods and Fn calls
 // pin their receiver/callee first; this helper owns only argument pins.
-// Borrowed places are pinned as borrows, fresh values retain an owned pin.
-call_pin_binder_arguments: fn(type_delta: [foundation.InternerDelta], typed: CallTypedArguments, params: [CallParam], lowered: ^[TCallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span, bindings: ^[TStmt]) {
+// Borrowed places are pinned as borrows, fresh values retain an owned pin, and
+// so does a plain value: a later argument may change its place.
+call_pin_binder_arguments: fn(type_delta: ^[foundation.InternerDelta], typed: CallTypedArguments, args: [foundation.CallArg], params: [CallParam], lowered: ^[TCallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span, bindings: ^[TStmt]) {
     if !typed.pin_arguments { return }
     owner: scope_function_owner_key(check.scopes)
-    ^order: [Int]{}
-    loop written in 0..<typed.source_indices.len() {
-        loop index in 0..<typed.source_indices.len() {
-            if typed.source_indices[index] == written { order.push(index) }
-        }
-    }
-    loop index in 0..<typed.source_indices.len() {
-        if typed.source_indices[index] < 0 { order.push(index) }
-    }
+    order: call_pin_order(args)
     loop index in order {
         slot: typed.slots[index]
         // Each written rest argument must be evaluated before grouping the
@@ -2577,7 +2612,8 @@ call_pin_binder_arguments: fn(type_delta: [foundation.InternerDelta], typed: Cal
         if params[slot].variadic { pin_slot = -index - 1 }
         ty: lowered[index].value.ty
         original_span: lowered[index].value.span
-        borrowed: (lowered[index].borrow || lowered[index].mut_borrow) && call_pin_place(lowered[index].value)
+        plain: !lowered[index].mut_borrow && ownership_state_type_is_unowned(^type_delta, program, environment, check.state, ty)
+        borrowed: !plain && (lowered[index].borrow || lowered[index].mut_borrow) && call_pin_place(lowered[index].value)
         symbol: call_binder_ref_symbol(type_delta, environment, program, ^check.context, owner, typed.binder_site, pin_slot, params[slot].name, ty, span)
         ^local: checked_mod.symbol_local("binder_ref_{typed.binder_site}_{pin_slot}", span, symbol.id, ty)
         local.generated = true
@@ -2673,39 +2709,38 @@ call_widen_union: fn(type_table: foundation.Interner, type_delta: [foundation.In
 }
 
 call_lower_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, typed: ^CallTypedArguments, params: [CallParam], args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> [TCallArg]? {
-    ^lowered: [TCallArg]{}
-    count: typed.values.len()
-    lowered.try_reserve(count) !! ()
-    typed.values.reverse()
-    loop index in 0..<count {
-        value: typed.values.pop() ?? return None
+    ^lowered: replace(^typed.rows, [TCallArg]{})
+    loop index in 0..<lowered.len() {
+        offered: lowered[index].value.ty
         arg: args[index]
         param: params[typed.slots[index]]
-        required: if index < typed.required_types.len() { typed.required_types[index] } else { call_resolved_type(^type_delta, foundation.type_or(call_argument_parameter_type(program.registration_graph.interner, type_delta, param, arg), value.ty), environment, program) }
-        widen_to_vec: foundation.types_kind(program.registration_graph.interner, type_delta, required) == foundation.TypeKind.List && foundation.types_kind(program.registration_graph.interner, type_delta, value.ty) == foundation.TypeKind.FixedList
-        widen_to_union: call_widen_union(program.registration_graph.interner, type_delta, required, value.ty)
-        borrow: param.convention == foundation.AccessConvention.Read && !call_is_scalar(program.registration_graph.interner, type_delta, value.ty)
-        box_as_trait: call_box_as_resolved_trait(^type_delta, required, value.ty, program, environment, check)
+        required: typed.required_types[index]
+        widen_to_vec: foundation.types_kind(program.registration_graph.interner, type_delta, required) == foundation.TypeKind.List && foundation.types_kind(program.registration_graph.interner, type_delta, offered) == foundation.TypeKind.FixedList
+        widen_to_union: call_widen_union(program.registration_graph.interner, type_delta, required, offered)
+        borrow: param.convention == foundation.AccessConvention.Read && !call_is_scalar(program.registration_graph.interner, type_delta, offered)
+        box_as_trait: call_box_as_resolved_trait(^type_delta, required, offered, program, environment, check)
         // A plain spread remains a list borrow. Normalize owned rest elements
         // before putting them in the buffer, while we still own the value.
         prepare: param.variadic && (widen_to_vec || arg.convention == foundation.AccessConvention.Move || !arg.spread)
-        stored: if prepare {
-            call_prepare_variadic_element(^type_delta, tables, arg, ^^value, widen_to_vec, required, program, environment, ^check) ?? return None
-        } else { value.move() }
-        lowered.push(
-            TCallArg{
-                value: stored.move(),
-                template_items: [foundation.SymbolID]{},
-                borrow: !prepare && borrow,
-                mut_borrow: !prepare && param.convention == foundation.AccessConvention.Write,
-                fn_coerce: None,
-                widen_to_vec: !prepare && widen_to_vec,
-                widen_to_union: widen_to_union,
-                box_as_trait: box_as_trait,
-                label: if arg.label == .Val(label) { Val(name_text2(program, check.context, label.name)) } else { None },
-                spread: arg.spread,
-            },
-        )
+        // A plain read passed by address still points at the caller's place.
+        // Settle it before a later write unless binder pins already did so.
+        settle: borrow && !typed.pin_arguments && index + 1 < lowered.len() && !prepare
+        if prepare || settle {
+            empty: TExpr{ty: offered, kind: TExprKind.Flat{index: 0}, span: lowered[index].value.span}
+            value: replace(^lowered[index].value, ^^empty)
+            lowered[index].value = if prepare {
+                call_prepare_variadic_element(^type_delta, tables, arg, ^^value, widen_to_vec, required, program, environment, ^check) ?? return None
+            } else {
+                ownership_settle_before(^type_delta, tables, arg.expr, ^^value, args, index + 1, program, environment, ^check)
+            }
+        }
+        lowered[index].borrow = !prepare && borrow
+        lowered[index].mut_borrow = !prepare && param.convention == foundation.AccessConvention.Write
+        lowered[index].widen_to_vec = !prepare && widen_to_vec
+        lowered[index].widen_to_union = widen_to_union
+        lowered[index].box_as_trait = box_as_trait
+        if arg.label == .Val(label) { lowered[index].label = Val(name_text2(program, check.context, label.name)) }
+        lowered[index].spread = arg.spread
     }
     Val(lowered.move())
 }
@@ -2800,7 +2835,7 @@ call_pack_variadic_arguments: fn(type_delta: ^[foundation.InternerDelta], bindin
 // temporaries placed before the call.
 call_check_bound_arguments_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, callee: String, params: [CallParam], abi: RegistrationCallableABI?, apply_lambda_escape_override: Bool, binding: CallBinding, args: ^[foundation.CallArg], span: foundation.Span) -> {lowered: [TCallArg], pins: [TStmt]}? {
     typing_start: check.diagnostics.len()
-    ^typed: call_typecheck_bound_arguments(^type_delta, tables, callee, params, abi, apply_lambda_escape_override, binding, ^args, program, environment, ^check, span, false) ?? {
+    ^typed: call_typecheck_bound_arguments(^type_delta, tables, callee, params, abi, apply_lambda_escape_override, binding, ^args, program, environment, ^check, span, false, collect_once: true) ?? {
         // A mismatched argument type is reported and the call's argument
         // accesses are still checked (a lambda argument's captures against the
         // other arguments). The arguments are inferred in order, each one's
@@ -2835,20 +2870,16 @@ call_check_bound_arguments_owned: fn(type_delta: ^[foundation.InternerDelta], ta
     // parameter moves the caller's `#Once` place; a repeatable `fn(...)` passed
     // there is lent so the caller keeps owning and calling it.
     ^once_ok: true
-    loop index in 0..<args.len() {
-        param: params[typed.slots[index]]
-        required: if index < typed.required_types.len() { typed.required_types[index] } else { foundation.TYPE_ID_UNIT }
-        offered: typed.values[index].ty
-        if param.convention == foundation.AccessConvention.Read && type_id_is_once_fn(program.registration_graph.interner, type_delta, required) && type_id_is_once_fn(program.registration_graph.interner, type_delta, offered) {
-            if !ownership_forward_once_fn(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr, offered, callee, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)) {
-                once_ok = false
-            }
+    loop index in typed.forward_once {
+        offered: typed.rows[index].value.ty
+        if !ownership_forward_once_fn(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr, offered, callee, overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr)) {
+            once_ok = false
         }
     }
     if !once_ok { return None }
     ^lowered: call_lower_bound_arguments(^type_delta, tables, ^typed, params, args, program, environment, ^check) ?? return None
     ^pins: [TStmt]{}
-    call_pin_binder_arguments(type_delta, typed, params, ^lowered, program, environment, ^check, span, ^pins)
+    call_pin_binder_arguments(^type_delta, typed, args, params, ^lowered, program, environment, ^check, span, ^pins)
     ^packed: call_pack_variadic_arguments(^type_delta, binding, typed, params, ^^lowered, program, environment, ^check, span) ?? return None
     call_compiler_handoffs(^type_delta, callee, ^packed, program, environment, check, span)
     Val({lowered: packed.move(), pins: pins.move()})

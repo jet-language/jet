@@ -1,47 +1,377 @@
-// Where Jet keeps what belongs to a project: one answer for every command.
+// Every command resolves per-user paths here. Relative XDG overrides are
+// ignored. Callers that need a user folder report the returned error.
 use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
 }
 
-// The folder whose `.jet` holds what Jet keeps for the project at `root`:
-// `root` itself. Only the user's home folder without a `package.jet`, where a
-// loose program was built, keeps it in `<user cache>/jet/home`, since `~/.jet`
-// is no home of Jet's.
-state_root: fn(root: String) -[FS, Env]> String { state_home(root) ?? root }
+#Error
+UserFolderError: struct {
+    what: String,
+    why: String,
+    fix: String,
 
-// That cache folder, when `root` is such a home folder.
-priv state_home: fn(root: String) -[FS, Env]> String? {
-    home: cli_sys.home_dir() ?? return None
-    if root != home && root != (cli_files.realpath(home) !! home) { return None }
-    if cli_files.exists("{root}/package.jet") { return None }
-    if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
-        if cache.starts_with("/") { return Val("{cache}/jet/home") }
-    }
-    Val("{home}/.cache/jet/home")
+    message: fn(self) -> String { "{self.what}: {self.fix}" }
 }
 
-// The canonical root of the store `parts` name below `root`: a `.jet` store's
-// is its `state_root`, made when `create`.
-rooted_store_root: fn(root: String, parts: [String], create: Bool) -[FS, Env]> String {
-    kept: (if parts.len() > 0 && parts[0] == ".jet" { state_home(root) } else { None }) ?? return root
-    if create { cli_files.create_dir_all(kept).drop("opening it below reports the reason") }
-    cli_files.realpath(kept) !! kept
+HOME_FIX: "set HOME to an absolute folder"
+WINDOWS_HOME_FIX: "set USERPROFILE to an absolute folder"
+CACHE_FIX: "set HOME or XDG_CACHE_HOME to an absolute folder"
+CONFIG_FIX: "set HOME or XDG_CONFIG_HOME to an absolute folder"
+
+missing_user_folder: fn(fix: String) -> UserFolderError {
+    UserFolderError{
+        what: "cannot locate Jet's user folders",
+        why: "Jet needs an absolute folder for user files",
+        fix: fix.copy(),
+    }
+}
+
+priv is_windows_drive_root: fn(path: String) -> Bool {
+    bytes: path.bytes()
+    bytes.len() == 3 && bytes[1] == 58 && (bytes[2] == 47 || bytes[2] == 92)
+}
+
+// Strip trailing slashes and "/." once for every absolute user path.
+normalize_abs_dir: fn(path: String) -> String {
+    ^clean: path.copy()
+    loop {
+        if clean.len() > 1 && !(cli_sys.is_windows() && is_windows_drive_root(clean)) {
+            if clean.ends_with("/") || (cli_sys.is_windows() && clean.ends_with("\\")) {
+                clean = clean.slice(0..<(clean.len() - 1))
+                skip
+            }
+        }
+        if clean == "/." {
+            clean = "/"
+            skip
+        }
+        if clean.len() > 2 && (clean.ends_with("/.") || (cli_sys.is_windows() && clean.ends_with("\\."))) {
+            parent: clean.slice(0..<(clean.len() - 2))
+            if cli_sys.is_windows() && parent.len() == 2 && parent.bytes()[1] == 58 {
+                clean = clean.slice(0..<(clean.len() - 1))
+            } else {
+                clean = parent
+            }
+            skip
+        }
+        break
+    }
+    clean
+}
+
+home_dir: fn() -[Env]> String? {
+    if cli_sys.is_windows() {
+        if cli_sys.get("USERPROFILE") == .Val(profile) && cli_files.is_absolute(profile) {
+            return Val(normalize_abs_dir(profile))
+        }
+    }
+    home: cli_sys.get("HOME") ?? return None
+    if !cli_files.is_absolute(home) { return None }
+    Val(normalize_abs_dir(home))
+}
+
+// Readers of captured environments use the same rule as live commands.
+xdg_base: fn(variable: String?, home: String?, fallback: String) -> String? {
+    if variable == .Val(path) && cli_files.is_absolute(path) { return Val(normalize_abs_dir(path)) }
+    if home == .Val(root) && cli_files.is_absolute(root) { return Val(cli_files.join(normalize_abs_dir(root), fallback)) }
+    None
+}
+
+UserArea: enum { Config, Cache }
+
+// Live and captured environments share the same base selection. Only an
+// absolute XDG setting is an anchor. The default .cache/.config component
+// belongs to HOME and cannot itself redirect the walk through a link.
+priv selected_base: fn(area: UserArea) -[Env]> String? {
+    key: if area == .Cache { "XDG_CACHE_HOME" } else { "XDG_CONFIG_HOME" }
+    xdg_base(cli_sys.get(key), None, "")
+}
+
+priv default_leaf: fn(area: UserArea) -> String {
+    if area == .Cache { ".cache" } else { ".config" }
+}
+
+cache_base: fn() -[Env]> String? { xdg_base(selected_base(.Cache), home_dir(), default_leaf(.Cache)) }
+
+config_base: fn() -[Env]> String? { xdg_base(selected_base(.Config), home_dir(), default_leaf(.Config)) }
+
+jet_dir: fn(base: String) -> String { cli_files.join(base, "jet") }
+
+// Resolve the nearest existing ancestor of a selected anchor even when the
+// final components do not exist yet. No lookup below the anchor follows links.
+priv physical_base: fn(path: String) -[FS]> String IOError! {
+    canonical: cli_files.canonicalize(path) !! {
+        if !(err == .NotFound(_)) || cli_files.is_symlink(path) { return Err(err) }
+        parent: normalize_abs_dir(cli_files.dirname(path))
+        if parent == path || !cli_files.is_absolute(parent) { return Err(err) }
+        return Ok(cli_files.join(physical_base(parent)!, cli_files.basename(path)))
+    }
+    Ok(canonical)
+}
+
+// Return a missing leaf without creating it for a read. Check every existing
+// ancestor by descriptor. Creation uses the same walk and private permissions.
+priv walk_user_directory: fn(anchor: String, base_leaf: String, parts: [String], create: Bool) -[FS, Env]> String IOError! {
+    physical: physical_base(anchor)!
+    ^held: store_base(physical, create) !! {
+        if create || !(err == .NotFound(_)) { return Err(err) }
+        parent: normalize_abs_dir(cli_files.dirname(physical))
+        if parent == physical { return Err(err) }
+        checked: walk_user_directory(parent, "", [String]{}, false)!
+        ^missing: cli_files.join(checked, cli_files.basename(physical))
+        if base_leaf != "" { missing = cli_files.join(missing, base_leaf) }
+        loop part in parts { missing = cli_files.join(missing, part) }
+        return Ok(missing)
+    }
+    if base_leaf != "" {
+        held = store_base_child(held, base_leaf, create) !! {
+            if create || !(err == .NotFound(_)) { return Err(err) }
+            ^missing: cli_files.join(physical, base_leaf)
+            loop part in parts { missing = cli_files.join(missing, part) }
+            return Ok(missing)
+        }
+    }
+    loop (index, part) in parts {
+        held = store_child(held, part, create) !! {
+            if create || !(err == .NotFound(_)) { return Err(err) }
+            ^missing: held.path.copy()
+            loop rest in index..<parts.len() { missing = cli_files.join(missing, parts[rest]) }
+            return Ok(missing)
+        }
+    }
+    Ok(held.path)
+}
+
+// All Jet-owned folders, including the project store at HOME, start here.
+user_directory: fn(area: UserArea, children: [String], create: Bool) -[FS, Env]> String UserFolderError! {
+    // XDG governs Linux only. Other hosts retain their existing user
+    // directory, with package records in a separate native store.
+    native: cli_sys.is_macos() || cli_sys.is_windows()
+    override: if native { None } else { selected_base(area) }
+    fix: if {
+        cli_sys.is_windows() -> WINDOWS_HOME_FIX
+        cli_sys.is_macos() -> HOME_FIX
+        area == .Cache -> CACHE_FIX
+        else -> CONFIG_FIX
+    }
+    anchor: override ?? (home_dir() ?? return Err(missing_user_folder(fix)))
+    leaf: if !native && override == None { default_leaf(area) } else { "" }
+    ^parts: [String]{if native { ".jet" } else { "jet" }}
+    loop child in children {
+        if child == "" || child == "." || child == ".." || child.contains("/") || child.contains("\\") {
+            return Err(missing_user_folder("use a single directory name"))
+        }
+        parts.push(child.copy())
+    }
+    directory: walk_user_directory(anchor, leaf, parts, create) !! return Err(UserFolderError{
+        what: "cannot open Jet's user folder",
+        why: "the directory is inaccessible, linked, foreign-owned or writable by other users",
+        fix: "check the owner and permissions of the selected user folder",
+    })
+    Ok(directory)
+}
+
+config_root: fn() -[FS, Env]> String UserFolderError! { user_directory(.Config, [String]{}, false)! }
+
+cache_root: fn() -[FS, Env]> String UserFolderError! { user_directory(.Cache, [String]{}, false)! }
+
+keys_dir: fn(override: String?) -[FS, Env]> String UserFolderError! {
+    if override == .Val(path) && path != "" { return Ok(path.copy()) }
+    user_directory(.Config, [String]{"keys"}, false)!
+}
+
+store_root: fn(leaf: String) -[FS, Env]> String UserFolderError! {
+    if cli_sys.is_macos() {
+        home: home_dir() ?? return Err(missing_user_folder(HOME_FIX))
+        return Ok(cli_files.join(home, "Library/Application Support/Jet"))
+    }
+    if cli_sys.is_windows() {
+        if cli_sys.get("LOCALAPPDATA") == .Val(local) && cli_files.is_absolute(local) {
+            return Ok(cli_files.join(local, "Jet"))
+        }
+        home: home_dir() ?? return Err(missing_user_folder(WINDOWS_HOME_FIX))
+        return Ok(cli_files.join(home, "AppData/Local/Jet"))
+    }
+    user_directory(.Config, [String]{leaf}, false)!
+}
+
+priv matching_home: fn(root: String) -[FS, Env]> String? {
+    home: home_dir() ?? return None
+    norm_root: if cli_files.is_absolute(root) { normalize_abs_dir(root) } else { root.copy() }
+    // A new home has no inode yet. The same spelling with trailing slashes
+    // or "/." must still select the same store.
+    if norm_root == home { return Val(home) }
+    actual: cli_files.canonicalize(if root == "" { "." } else { root }) !! return None
+    if actual == (cli_files.canonicalize(home) !! return None) { return Val(home) }
+    None
+}
+
+// Project storage only redirects when the project itself is the user home.
+// Check the actual parent chain of the intended file before returning a
+// spelling to a path-based consumer. Missing directories stay missing.
+state_root: fn(root: String, directory: String{""}) -[FS, Env]> String UserFolderError! {
+    if matching_home(root) == None { return Ok(root.copy()) }
+    ^parts: [String]{"home", ".jet"}
+    loop part in directory.split("/") {
+        if part != "" { parts.push(part.copy()) }
+    }
+    ^path: user_directory(.Cache, parts, false)!
+    loop _ in 1..<parts.len() { path = cli_files.dirname(path) }
+    Ok(path)
+}
+
+project_path_root: fn(root: String, relative: String) -[FS, Env]> String UserFolderError! {
+    if relative == ".jet" { return state_root(root)! }
+    if !relative.starts_with(".jet/") { return Ok(root.copy()) }
+    tail: relative.removeprefix(".jet/")
+    directory: if tail.contains("/") { cli_files.dirname(tail) } else { "" }
+    state_root(root, directory)!
+}
+
+priv invalid_store: fn(path: String, reason: String) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val(reason.copy())})
+}
+
+// The user's home or cache base may be group-writable (0775) when owned by
+// the current user, but never world-writable or foreign-owned.
+check_base_directory: fn(dir: cli_files.Directory) -[FS, Env]> IOError! {
+    info: dir.stat()!
+    if !info.is_dir || info.mode & 0o002 != 0 || (!cli_sys.is_windows() && info.owner != Val(cli_sys.geteuid())) {
+        return Err(invalid_store(dir.path, "use a directory you own that other users cannot write to"))
+    }
+}
+
+// Jet's own store directories (`jet`, `home`, and below) forbid group and
+// world write access.
+check_store_directory: fn(dir: cli_files.Directory) -[FS, Env]> IOError! {
+    info: dir.stat()!
+    if !info.is_dir || info.mode & 0o022 != 0 || (!cli_sys.is_windows() && info.owner != Val(cli_sys.geteuid())) {
+        return Err(invalid_store(dir.path, "use a directory you own that other users cannot write to"))
+    }
+}
+
+priv open_or_create_child: fn(parent: cli_files.Directory, name: String, create: Bool) -[FS]> cli_files.Directory IOError! {
+    parent.open_directory(name) !! {
+        if !create || !(err == .NotFound(_)) { return Err(err) }
+        if parent.create_directory(name, mode: Val(0o700)) == .Err(error) {
+            if !(error == .AlreadyExists(_)) { return Err(error) }
+        }
+        parent.open_directory(name)!
+    }
+}
+
+priv store_base_child: fn(parent: cli_files.Directory, name: String, create: Bool) -[FS, Env]> cli_files.Directory IOError! {
+    child: open_or_create_child(parent, name, create)!
+    check_base_directory(child)!
+    Ok(child)
+}
+
+priv store_child: fn(parent: cli_files.Directory, name: String, create: Bool) -[FS, Env]> cli_files.Directory IOError! {
+    child: open_or_create_child(parent, name, create)!
+    check_store_directory(child)!
+    Ok(child)
+}
+
+// Resolve only the user-selected base. For a missing base the nearest
+// existing parent must be ours before creating anything beneath it.
+priv store_base: fn(path: String, create: Bool) -[FS, Env]> cli_files.Directory IOError! {
+    clean: normalize_abs_dir(path)
+    canonical: cli_files.canonicalize(clean) !! {
+        if !create || !(err == .NotFound(_)) { return Err(err) }
+        parent: normalize_abs_dir(cli_files.dirname(clean))
+        if parent == clean || !cli_files.is_absolute(parent) { return Err(err) }
+        held: store_base(parent, true)!
+        return store_base_child(held, cli_files.basename(clean), true)!
+    }
+    if cli_sys.is_windows() {
+        held: cli_files.open_directory(canonical)!
+        check_base_directory(held)!
+        return Ok(held)
+    }
+    ^held: cli_files.open_directory("/")!
+    loop part in canonical.split("/") {
+        if part != "" { held = held.open_directory(part)! }
+    }
+    check_base_directory(held)!
+    Ok(held)
+}
+
+// The held walk never follows links below the selected cache base.
+rooted_store_root: fn(root: String, parts: [String], create: Bool) -[FS, Env]> String IOError! {
+    if parts.len() == 0 || parts[0] != ".jet" { return Ok(root.copy()) }
+    if matching_home(root) == None { return Ok(root.copy()) }
+    folder: user_directory(.Cache, [String]{"home"}, create) !! return Err(invalid_store(root, err.fix))
+    if !create && !cli_files.is_dir(folder) { return Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(folder.copy()), os_code: None, cause: None})) }
+    Ok(folder)
+}
+
+#Test("absolute user paths normalize trailing slashes and dot segments") {
+    assert_eq(normalize_abs_dir("/"), "/")
+    assert_eq(normalize_abs_dir("///"), "/")
+    assert_eq(normalize_abs_dir("/."), "/")
+    assert_eq(normalize_abs_dir("/./"), "/")
+    assert_eq(normalize_abs_dir("/user/"), "/user")
+    assert_eq(normalize_abs_dir("/user//"), "/user")
+    assert_eq(normalize_abs_dir("/user/."), "/user")
+    assert_eq(normalize_abs_dir("/user/./"), "/user")
+    assert_eq(normalize_abs_dir("/user//././/"), "/user")
+    assert_eq(normalize_abs_dir("/user/.dot"), "/user/.dot")
+    assert_eq(normalize_abs_dir("/user/.."), "/user/..")
+}
+
+#Test("XDG bases ignore relative and empty overrides and normalize absolute ones") {
+    assert_eq(xdg_base(Val("cache"), Val("/user/"), ".cache"), Val("/user/.cache"))
+    assert_eq(xdg_base(Val(""), Val("/user//."), ".config"), Val("/user/.config"))
+    assert_eq(xdg_base(Val("/chosen//"), None, ".cache"), Val("/chosen"))
+    assert_eq(xdg_base(Val("/chosen/./"), None, ".cache"), Val("/chosen"))
+    assert_eq(xdg_base(None, Val("/"), ".cache"), Val("/.cache"))
+    assert_eq(xdg_base(None, None, ".config"), None)
+    assert_eq(xdg_base(Val("relative"), Val("relative"), ".cache"), None)
 }
 
 #Test("the home folder keeps its .jet store in the user cache") {
-    // Reads only: the home of whoever runs the tests stays as it is.
     root: "{cli_sys.temp_dir()}/jet-state-{cli_process.current_pid()}"
-    assert_eq(state_root(root), root)
-    home: cli_sys.home_dir() ?? panic("no home folder")
-    assert_eq(state_root("{home}/project"), "{home}/project")
-    assert_eq(rooted_store_root(home, [String]{"other"}, false), home)
-    kept: state_root(home)
-    if cli_files.exists("{home}/package.jet") {
-        assert_eq(kept, home)
-    } else {
-        assert(kept != home && kept.ends_with("/jet/home"))
-        assert(rooted_store_root(home, [String]{".jet", "records"}, false).ends_with("/jet/home"))
-    }
+    assert_eq(state_root(root) !! panic(err.message()), root)
+    home: home_dir() ?? return
+    assert_eq(state_root("{home}/project") !! panic(err.message()), "{home}/project")
+    assert_eq(rooted_store_root(home, [String]{"other"}, false) !! panic("{err}"), home)
+    kept: state_root(home) !! panic(err.message())
+    assert_eq(state_root("{home}/") !! panic(err.message()), kept)
+    assert_eq(state_root("{home}//") !! panic(err.message()), kept)
+    assert_eq(state_root("{home}/.") !! panic(err.message()), kept)
+    assert_eq(project_path_root(home, "package.jet") !! panic(err.message()), home)
+    assert_eq(project_path_root(home, ".jet/generated/x.jet") !! panic(err.message()), kept)
+    assert(kept != home && kept.ends_with("/jet/home"))
+}
+
+#Test("the cache walk allows a group-writable base and checks jet and home strictly") {
+    scratch: cli_files.temp_dir("home-cache") !! panic("{err}")
+    cli_files.set_mode(scratch.path, 0o775) !! panic("{err}")
+    base: store_base("{scratch.path}//", false) !! panic("{err}")
+    assert_eq(base.path, scratch.path)
+    dot_cache: store_base_child(base, ".cache", true) !! panic("{err}")
+    cli_files.set_mode(dot_cache.path, 0o775) !! panic("{err}")
+    assert((store_base_child(base, ".cache", false)) == .Ok(_))
+    cache: store_child(dot_cache, "jet", true) !! panic("{err}")
+    kept: store_child(cache, "home", true) !! panic("{err}")
+    assert_eq((kept.stat() !! panic("{err}")).mode & 0o777, 0o700)
+    // Missing base with trailing slash or "/." creates cleanly under an owned base.
+    missing: store_base("{scratch.path}/fresh/sub//./", true) !! panic("{err}")
+    assert_eq(missing.path, "{scratch.path}/fresh/sub")
+    // Symlink below the base is refused; symlink above the base is followed.
+    cli_files.symlink(kept.path, "{cache.path}/link") !! panic("{err}")
+    assert(store_child(cache, "link", true) == .Err(_))
+    cli_files.symlink(cache.path, "{base.path}/alias") !! panic("{err}")
+    assert_eq((store_base("{base.path}/alias/", false) !! panic("{err}")).path, cache.path)
+    // Group-writable jet or home is refused; world-writable base is refused.
+    cli_files.set_mode(kept.path, 0o775) !! panic("{err}")
+    assert(store_child(cache, "home", false) == .Err(_))
+    cli_files.set_mode(kept.path, 0o777) !! panic("{err}")
+    assert(store_child(cache, "home", false) == .Err(_))
+    cli_files.set_mode(cache.path, 0o775) !! panic("{err}")
+    assert(store_child(dot_cache, "jet", true) == .Err(_))
+    cli_files.set_mode(dot_cache.path, 0o777) !! panic("{err}")
+    assert(store_base_child(base, ".cache", false) == .Err(_))
 }

@@ -4,6 +4,7 @@
 // snapshot load, and non-TTY callers receive the compact status summary
 // rendered from one synchronous read-only snapshot.
 use {
+    state_home: jet_foundation.state_root
     files: core.files
     sys: core.sys
     time: core.time
@@ -83,6 +84,7 @@ DashboardFrame: enum {
 }
 
 DashboardLoadResult: enum {
+    Unavailable(state_home.UserFolderError),
     Ready(DashboardSnapshot),
     Busy,
     Retry,
@@ -324,16 +326,16 @@ cli_dashboard_stale_snapshot: fn(frame: DashboardFrame) -> DashboardSnapshot? {
 cli_dashboard_load_snapshot: fn(verification: seal_record.StoreVerification) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardLoadResult {
     // Each background refresh is its own discovery session; no cross-task memo.
     ^cache: authority.WorkspaceDeclarationCache.new()
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return DashboardLoadResult.Unavailable(err)
     lock_path: files.join(files.join(roots.root, ".locks"), "hangar.lock")
     state: project_lock.env_lock_state(lock_path) !! project_lock.RuntimeLockState.Absent
     if state == project_lock.RuntimeLockState.Held { return DashboardLoadResult.Busy }
     DashboardLoadResult.Ready(cli_dashboard_collect_snapshot_from(verification, ^cache, roots, hangar_listing.store_list_read_only(roots)))
 }
 
-cli_dashboard_collect_snapshot: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot {
-    roots: hangar_roots.pkg_resolve_roots()
-    cli_dashboard_collect_snapshot_from(verification, ^cache, roots, hangar_listing.store_list_read_only(roots))
+cli_dashboard_collect_snapshot: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot state_home.UserFolderError! {
+    roots: hangar_roots.pkg_resolve_roots()!
+    Ok(cli_dashboard_collect_snapshot_from(verification, ^cache, roots, hangar_listing.store_list_read_only(roots)))
 }
 
 cli_dashboard_collect_snapshot_from: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, roots: store_model.HangarRoots, listed: [hangar_roots.StoreEntry]) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> DashboardSnapshot {

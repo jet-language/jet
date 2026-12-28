@@ -64,8 +64,8 @@ act_section: fn(name: String, type_name: String, act: Act, exit_code: Int, extra
 
 // The API snapshots the package's `.jet/cache/api` holds after a publish, by
 // file name: each is one row of the `api` section.
-act_api_snapshots: fn(root: String) -[FS]> [canonical_json.JSONField] {
-    directory: shared5.rooted_join(root, ".jet/cache/api")
+act_api_snapshots: fn(root: String) -[FS, Env]> [canonical_json.JSONField] {
+    directory: shared5.rooted_join((shared5.state_root(root, "cache/api") !! return [canonical_json.JSONField]{}), ".jet/cache/api")
     entries: act_files.list_dir(directory) !! return [canonical_json.JSONField]{}
     ^rows: [canonical_json.JSONField]{}
     loop entry in entries {
@@ -77,7 +77,7 @@ act_api_snapshots: fn(root: String) -[FS]> [canonical_json.JSONField] {
 }
 
 // The sections `act` reports for an act that exited with `exit_code`.
-act_sections: fn(act: Act, root: String, exit_code: Int) -[FS]> [run_receipt.Section] status_read.ReadError! {
+act_sections: fn(act: Act, root: String, exit_code: Int) -[FS, Env]> [run_receipt.Section] status_read.ReadError! {
     if act.act == "test" {
         ^sections: [run_receipt.Section]{act_section("test", "TestResult", act, exit_code, [canonical_json.JSONField]{})!}
         if act.golden { sections.push(act_section("golden", "GoldenResult", act, exit_code, [canonical_json.JSONField]{})!) }
@@ -106,7 +106,7 @@ act_record: fn(act: Act, args: [String], output: verbs.VerbOutput) -[FS, Env, Ti
     if !shared5.receipt_regular(target) { return Ok(None) }
     ^cache: shared5_mod.WorkspaceDeclarationCache.new()
     root: project_root.receipt_project_root(^cache, act.start)
-    ran: if act_files.stat(shared5.rooted_join(root, ".jet")) == {
+    ran: if act_files.stat(shared5.rooted_join((shared5.state_root(root) !! return Err(status_read.read_error(err.message()))), ".jet")) == {
         .Ok(info) -> info.is_dir
         .Err(_) -> false
     }

@@ -278,7 +278,8 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             // View value below, and a `Pin<T>` (`mem.pin(place)`) the
             // place's address.
             if local.address_lifetime == None && local.persist_key == None {
-                if shared3.body_node_borrow_inner(p, b, init) == .Val(borrowed) && foundation.type_is_none(shared3.pin_target2(m, p, shared3.ty2(^m, p, b, init))) {
+                node_ty: shared3.ty2(^m, p, b, init)
+                if shared3.body_node_borrow_inner(p, b, init) == .Val(borrowed) && foundation.type_is_none(shared3.pin_target2(m, p, node_ty)) {
                     if local.deref || !shared3.body_node_is_slice(p, b, borrowed) {
                         return bind_pin(^m, p, ^b, local, init, span)
                     }
@@ -800,7 +801,8 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
                     return shared3.lines_walk(^m, p, ^b, label, variable, variable_two, source, step, kind == .LinesStdin, kind == .LinesProcessStream, body, span)
                 }
             }
-            if !foundation.type_is_none(shared3.iter_element(m, p, shared3.ty2(^m, p, b, collection))) {
+            node_ty3: shared3.ty2(^m, p, b, collection)
+            if !foundation.type_is_none(shared3.iter_element(m, p, node_ty3)) {
                 return shared3.lazy_walk(^m, p, ^b, label, variable, variable_two, collection, step, body, span)
             }
             // A walk over lines or words cuts each item in its step
@@ -808,7 +810,8 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             // where the text holds it (ir_text_bytes_walk), instead of
             // walking the List of every line or byte.
             if step == None && shared3.body_node2(p, b, collection).kind == .BuiltinMethod(text, operation, args) {
-                if args.len() == 0 && shared3.text_walk_receiver(^m, p, b, text) && shared3.type_view2(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, collection))) == .List(_) {
+                node_ty4: shared3.ty2(^m, p, b, collection)
+                if args.len() == 0 && shared3.text_walk_receiver(^m, p, b, text) && shared3.type_view2(m, p, shared3.untag2(m, p, node_ty4)) == .List(_) {
                     if operation == .Lines {
                         return shared3.text_walk(^m, p, ^b, label, variable, variable_two, text, -1, false, body, span)
                     }
@@ -976,7 +979,8 @@ text_byte_slice_view: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     }
     bounds: slice_range_bounds(^m, p, ^b, range_expr, span)
     if shared3.failed2(b) || bounds.len() != 3 { return -1 }
-    view: shared3.temp2(m, ^b, shared3.string_row2(^m))
+    made: shared3.string_row2(^m)
+    view: shared3.temp2(m, ^b, made)
     shared3.emit2(^b.f, shared3.Op2.StackAddress, view, 24, 8, -1, b.line)
     ^call: [Int]{view, text}
     loop bound in bounds { call.push(bound) }
@@ -1262,7 +1266,11 @@ pin_place_in_storage: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Buil
     }
     if kind == {
         .Index(_, _, idx_kind, _, _, _) -> return idx_kind == .List || idx_kind == .FixedListProof || idx_kind == .Map
-        .Field(receiver, _) -> return shared3.body_node_is_local(p, b, receiver) || !foundation.type_is_none(shared3.pin_target2(m, p, shared3.ty2(^m, p, b, receiver))) || pin_place_in_storage(^m, p, b, receiver)
+        .Field(receiver, _) -> {
+            if shared3.body_node_is_local(p, b, receiver) { return true }
+            node_ty: shared3.ty2(^m, p, b, receiver)
+            return !foundation.type_is_none(shared3.pin_target2(m, p, node_ty)) || pin_place_in_storage(^m, p, b, receiver)
+        }
         .PoolSlot(_, _, _, _, _, _) | .SharedGuardValue(_) -> return true
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
     }
@@ -1817,7 +1825,8 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
         if shared3.rows_field_assign(^m, p, ^b, receiver, field.name, op, value, span) {
             return
         }
-        if shared3.default_err(m, p, shared3.ty2(^m, p, b, receiver)) {
+        node_ty: shared3.ty2(^m, p, b, receiver)
+        if shared3.default_err(m, p, node_ty) {
             err_field_ty: shared3.fact2(^m, p, ^b, field.ty, span)
             return default_err_assign(^m, p, ^b, receiver, field.name, err_field_ty, op, value, value_ty, span)
         }
@@ -1963,7 +1972,8 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
         } else {
             if gap_key == .Val(gk) { ^_: shared3.gap_clear(^b, gk.root, gk.path) }
             if member.boxed {
-                retired = shared3.temp2(m, ^b, shared3.pointer_row2(^m))
+                made: shared3.pointer_row2(^m)
+                retired = shared3.temp2(m, ^b, made)
                 shared3.emit2(^b.f, shared3.Op2.Load, retired, base, member.offset, -1, b.line)
             } else {
                 shared3.close_overwritten(^m, p, ^b, base, member, span)
@@ -2282,6 +2292,8 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
     // of the line before the loop or the body's last.
     stmt_line(m, p, ^b, span)
     head: b.line
+    mark: b.settled.len()
+    shared3.ir_settle_list(^m, p, ^b, if step == .Val(stride) { [Int]{start, end, stride} } else { [Int]{start, end} })
     first: shared3.expr2(^m, p, ^b, start)
     if shared3.failed2(b) {
         return
@@ -2333,6 +2345,7 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
         by = shared3.temp_like(m, ^b, first)
         shared3.emit2(^b.f, shared3.Op2.Const, by, 1, -1, -1, b.line)
     }
+    loop b.settled.len() > mark { _: b.settled.pop() }
     shared3.unguard_operands(^b, [Int]{first_guard, last_guard})
     shared3.scope_open(^b)
     if first >= 0 && b.fresh[first] {
@@ -2519,7 +2532,11 @@ condition2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cond
             bound: b.bindings.len()
             second: condition2(^m, p, ^b, right, span)
             if shared3.failed2(b) { return -1 }
-            if right == .Plain(value) && shared3.never_type(m, p, shared3.ty2(^m, p, b, value)) {
+            right_never: if right == .Plain(value) {
+                node_ty: shared3.ty2(^m, p, b, value)
+                shared3.never_type(m, p, node_ty)
+            } else { false }
+            if right_never {
                 end_stopped_test(^b, before, bound)
                 return result
             }
@@ -2748,6 +2765,7 @@ priv expr_slot_tree: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
 }
 
 expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, expression: Int, node_kind: foundation.NodeKind, span: foundation.Span) -> Int {
+    shared3.ir_settle_operands(^m, p, ^b, node_kind)
     expression_ty: shared3.ty2(^m, p, b, expression)
     if shared3.failed2(b) { return -1 }
     if node_kind == {
@@ -2919,10 +2937,12 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             }
             concrete: shared3.facts2(^m, p, ^b, type_args, span)
             if shared3.failed2(b) { return -1 }
-            if shared3.trait_receiver(m, p, shared3.ty2(^m, p, b, receiver), method) {
+            node_ty: shared3.ty2(^m, p, b, receiver)
+            if shared3.trait_receiver(m, p, node_ty, method) {
                 return shared3.trait_call(^m, p, ^b, receiver, method, concrete, args, expression_ty, span)
             }
-            key: shared3.method_key2(m, p, shared3.ty2(^m, p, b, receiver), method)
+            node_ty2: shared3.ty2(^m, p, b, receiver)
+            key: shared3.method_key2(m, p, node_ty2, method)
             if concrete.len() > 0 && shared3.function_row2(p, key) == None {
                 return shared3.fail_slot(^b, span, "generic method call outside the checked program")
             }
@@ -3163,7 +3183,8 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             if shared3.type_token(m, p, rec_ty) {
                 return comptime_input_unreachable(^m, p, ^b, expression_ty, "Type.{field.name}")
             }
-            if shared3.default_err(m, p, shared3.ty2(^m, p, b, receiver)) {
+            node_ty3: shared3.ty2(^m, p, b, receiver)
+            if shared3.default_err(m, p, node_ty3) {
                 return default_err_field(^m, p, ^b, expression_ty, receiver, field.name, span)
             }
             // A field through a `Pin<T>` is read in the pinned storage.
@@ -3317,7 +3338,8 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
                 if method.starts_with(checked_mod.FAILURE_INTO_ERR_METHOD) {
                     return failure_into_err(^m, p, ^b, receiver, method.slice(checked_mod.FAILURE_INTO_ERR_METHOD.len(), method.len()), span)
                 }
-                if args.len() == 0 && shared3.default_err(m, p, shared3.ty2(^m, p, b, receiver)) {
+                node_ty4: shared3.ty2(^m, p, b, receiver)
+                if args.len() == 0 && shared3.default_err(m, p, node_ty4) {
                     if method == "as" {
                         return err_as(^m, p, ^b, expression_ty, receiver, span)
                     }
@@ -3377,10 +3399,12 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
                         return shared3.shared_try_replace(^m, p, ^b, expression_ty, receiver, args, span)
                     }
                 }
-                if method == "value" && args.len() == 0 && shared3.shared_snapshot_args(m, p, shared3.ty2(^m, p, b, receiver)) != None {
+                node_ty5: shared3.ty2(^m, p, b, receiver)
+                if method == "value" && args.len() == 0 && shared3.shared_snapshot_args(m, p, node_ty5) != None {
                     return shared3.shared_snapshot_value(^m, p, ^b, receiver, span)
                 }
-                if shared3.shared_weak(m, p, shared3.ty2(^m, p, b, receiver)) && method == "upgrade" && args.len() == 0 {
+                node_ty6: shared3.ty2(^m, p, b, receiver)
+                if shared3.shared_weak(m, p, node_ty6) && method == "upgrade" && args.len() == 0 {
                     return shared3.shared_upgrade(^m, p, ^b, expression_ty, receiver, span)
                 }
                 host_receiver_ty: shared3.ty2(^m, p, b, receiver)
@@ -3457,7 +3481,8 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
         .NumberParam(param) -> {
             // The instance binds the number parameter to its Type.Measure
             // argument; a body built outside any instance has no number.
-            number: types.number_argument_value(shared3.tid_syntax(m, p, shared3.fact2(^m, p, ^b, param, span))) ?? return shared3.fail_slot(^b, span, "number parameter {shared3.type_name2(m, p, param)} has no number in this instance")
+            made: shared3.fact2(^m, p, ^b, param, span)
+            number: types.number_argument_value(shared3.tid_syntax(m, p, made)) ?? return shared3.fail_slot(^b, span, "number parameter {shared3.type_name2(m, p, param)} has no number in this instance")
             ty: shared3.value_type2(^m, p, expression_ty) ?? return shared3.type_fail(m, p, ^b, span, expression_ty)
             return shared3.int_constant(p, ^m, ^b, ty, number)
         }
@@ -3672,7 +3697,8 @@ shift_count_node: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder,
     if node.span != span { return rhs }
     if node.kind == .NumericMethod(receiver, operation) {
         if operation == .FixedNarrow(.Stop, _) || operation == .CastAs(_) {
-            if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, receiver))) == .IntN(_, _) { return receiver }
+            node_ty: shared3.ty2(^m, p, b, receiver)
+            if shared3.type_view2(m, p, shared3.untag2(m, p, node_ty)) == .IntN(_, _) { return receiver }
         }
     }
     rhs
@@ -3754,7 +3780,8 @@ option_unwrap: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, i
 // it; the pointee's owner keeps it, so a consumer takes its own copy.
 raw_deref: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, value: Int, span: foundation.Span) -> Int {
     row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
-    if shared3.allocator_view_type(m, p, shared3.ty2(^m, p, b, value)) {
+    node_ty: shared3.ty2(^m, p, b, value)
+    if shared3.allocator_view_type(m, p, node_ty) {
         storage: shared3.view_address(^m, p, ^b, value, span)
         if shared3.failed2(b) || storage < 0 { return -1 }
         return shared3.load_at2(m, ^b, storage, 0, row)
@@ -3781,7 +3808,8 @@ raw_address_of: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     }
     ^address: -1
     if shared3.body_node2(p, b, value).kind == .Deref(pointer) {
-        address = if shared3.allocator_view_type(m, p, shared3.ty2(^m, p, b, pointer)) { shared3.view_address(^m, p, ^b, pointer, span) } else { shared3.expr2(^m, p, ^b, pointer) }
+        pointer_ty: shared3.ty2(^m, p, b, pointer)
+        address = if shared3.allocator_view_type(m, p, pointer_ty) { shared3.view_address(^m, p, ^b, pointer, span) } else { shared3.expr2(^m, p, ^b, pointer) }
     } else {
         ^backs: [shared3.WriteBack]{}
         address = shared3.place_address(^m, p, ^b, value, ^backs, span)
@@ -3946,7 +3974,8 @@ close_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
         if shared3.failed2(b) { return -1 }
         if glue < 0 {
             if !shared3.has_drop2(m, b, slot) { return -1 }
-            held: shared3.type_name2(m, p, shared3.ty2(^m, p, b, value))
+            node_ty: shared3.ty2(^m, p, b, value)
+            held: shared3.type_name2(m, p, node_ty)
             return shared3.fail_slot(^b, span, "close of a held {held}, which only its owner's drop closes")
         }
         shared3.close_call(^b, glue, slot)
@@ -4100,7 +4129,8 @@ handle_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     if route.symbol == "jet_dyn_remove" {
         return shared3.fail_slot(^b, span, "handle method {route.symbol}")
     }
-    special: shared3.nominal_name(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, receiver))) ?? ""
+    node_ty: shared3.ty2(^m, p, b, receiver)
+    special: shared3.nominal_name(m, p, shared3.untag2(m, p, node_ty)) ?? ""
     if special == "Task" || special == "Sender" || special == "Receiver" {
         return shared3.fail_slot(^b, span, "{special} handle method {route.symbol}")
     }
@@ -4315,7 +4345,8 @@ plugin_invoke_words: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     if words == 0 { words = 1 }
     out: shared3.out_slot(p, ^m, ^b, words)
     room: shared3.word_const(^m, ^b, words)
-    spelled: shared3.temp2(m, ^b, shared3.string_row2(^m))
+    made: shared3.string_row2(^m)
+    spelled: shared3.temp2(m, ^b, made)
     shared3.emit2(^b.f, shared3.Op2.ConstText, spelled, shared3.intern_text(^m, "T({kinds.join(",")})"), -1, -1, b.line)
     word_row: shared3.word_row2(^m)
     held: shared3.ir_guard_pending(^m, p, ^b, plugin, span)
@@ -5067,7 +5098,8 @@ short_link: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, is_a
     right: short_link(^m, p, ^b, is_and, links, at + 1)
     if shared3.failed2(b) { return -1 }
     // The rest never yields exactly when its first operand never does.
-    if shared3.never_type(m, p, shared3.ty2(^m, p, b, links[at + 1])) {
+    node_ty: shared3.ty2(^m, p, b, links[at + 1])
+    if shared3.never_type(m, p, node_ty) {
         end_stopped_test(^b, before, before.bindings.len())
         return result
     }
@@ -6113,7 +6145,8 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         if binding.indirect >= 0 && shared3.kind_of(m, b, binding.slot) == .Word {
             // `loop ^item in list` binds a scalar's address as the word it
             // computed; whoever takes the place takes a pointer.
-            address: shared3.temp2(m, ^b, shared3.pointer_row2(^m))
+            addr_ptr_row: shared3.pointer_row2(^m)
+            address: shared3.temp2(m, ^b, addr_ptr_row)
             shared3.emit2(^b.f, shared3.Op2.Offset, address, binding.slot, 0, -1, b.line)
             return address
         }
@@ -6256,7 +6289,8 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     if node_kind == .Deref(pointer) {
         row: shared3.value_type2(^m, p, place_ty) ?? return shared3.type_fail(m, p, ^b, span, place_ty)
         ^target: -1
-        if shared3.allocator_view_type(m, p, shared3.ty2(^m, p, b, pointer)) {
+        node_ty: shared3.ty2(^m, p, b, pointer)
+        if shared3.allocator_view_type(m, p, node_ty) {
             target = shared3.view_address(^m, p, ^b, pointer, span)
         } else {
             raw: shared3.expr2(^m, p, ^b, pointer)
@@ -6508,7 +6542,8 @@ default_err_assign: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
 // getter writes its payload to an out slot and reports presence, and the
 // value gets a new box.
 default_err_field: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, receiver: Int, name: String, span: foundation.Span) -> Int {
-    if shared3.default_err_drift(m, p, shared3.ty2(^m, p, b, receiver)) == .Val(drift) {
+    node_ty: shared3.ty2(^m, p, b, receiver)
+    if shared3.default_err_drift(m, p, node_ty) == .Val(drift) {
         return shared3.fail_slot(^b, span, "the default Err declaration against the native JetErr: {drift}")
     }
     if name != "message" && name != "code" && name != "cause" {
@@ -7138,7 +7173,8 @@ binary_pattern_rows: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
                 a = shared3.word_const(^m, ^b, bits)
                 c = shared3.word_const(^m, ^b, if big_endian { 0 } else { 1 })
                 if destination >= 0 {
-                    stored: m.types[shared3.value_type2(^m, p, ty) ?? 0].bits
+                    stored_row: shared3.value_type2(^m, p, ty) ?? 0
+                    stored: m.types[stored_row].bits
                     width = if stored <= 8 { 1 } else if stored <= 16 { 2 } else if stored <= 32 { 4 } else { 8 }
                     storage = 0
                 }
@@ -7815,7 +7851,8 @@ json_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         list_id: shared3.type_make2(^m, p, foundation.TypeView.List{element: pair_ty})
         value = shared3.node2(^m, p, ^b, list_id, foundation.NodeKind.ListLit{values: pairs}, span)
     }
-    if variant == "Object" && shared3.type_view2(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, value))) == .Map(_, _, _) {
+    node_ty: shared3.ty2(^m, p, b, value)
+    if variant == "Object" && shared3.type_view2(m, p, shared3.untag2(m, p, node_ty)) == .Map(_, _, _) {
         return shared3.dyn_object_encode(^m, p, ^b, ty, value, span)
     }
     value_type: shared3.ty2(^m, p, b, value)
@@ -8692,7 +8729,8 @@ priv shape_returns_local: fn(m: shared3.Module, p: shared3.Program, b: shared3.B
 // function's tail `process.fail(…)` is an Int), so its callee's declared
 // return is the fact that it stops.
 returns_never: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, node: Int) -> Bool {
-    if never_result(m, p, shared3.ty2(^m, p, b, node)) { return true }
+    node_ty: shared3.ty2(^m, p, b, node)
+    if never_result(m, p, node_ty) { return true }
     kind: shared3.body_node2(p, b, node).kind
     if kind == .Ok(value) { return returns_never(^m, p, b, value) }
     if kind == .Try(value, _, _) { return returns_never(^m, p, b, value) }
@@ -9416,7 +9454,10 @@ priv never_ends: fn(m: shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
 // Whether the `??` fallback `fallback` never reaches what follows the `??`:
 // a return, panic, break or next, or a value of type Never.
 fallback_leaves2: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, fallback: body_mod.OrFallback2) -> Bool {
-    if fallback == .Value(alternative) { return shared3.never_type(m, p, shared3.ty2(^m, p, b, alternative)) }
+    if fallback == .Value(alternative) {
+        node_ty: shared3.ty2(^m, p, b, alternative)
+        return shared3.never_type(m, p, node_ty)
+    }
     true
 }
 
@@ -10156,7 +10197,8 @@ slice2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foun
     base_ty: shared3.ty2(^m, p, b, base)
     ^receiver: base
     if shared3.body_node2(p, b, base).kind == .Clone(inner, _) { receiver = inner }
-    if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, receiver))) == .Apply(name, view_args) {
+    node_ty: shared3.ty2(^m, p, b, receiver)
+    if shared3.type_view2(m, p, shared3.untag2(m, p, node_ty)) == .Apply(name, view_args) {
         if (name == "View" || name == "ViewMut") && view_args.len() == 1 {
             // A declared view's subrange reborrows its owner.
             args: if range == .Val(range_expr) { [Int]{range_expr} } else { [Int]{start, end} }
@@ -10384,7 +10426,8 @@ borrow2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: fou
     }
     if access == .Write {
         if shared3.body_node2(p, b, value).kind == .Slice(base, start, end, range, location) {
-            if shared3.type_view2(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, base))) == .List(element) {
+            node_ty: shared3.ty2(^m, p, b, base)
+            if shared3.type_view2(m, p, shared3.untag2(m, p, node_ty)) == .List(element) {
                 view_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "View", args: [foundation.TypeID]{element}})
                 view_row: shared3.value_type2(^m, p, view_ty) ?? return shared3.type_fail(m, p, ^b, span, view_ty)
                 return write_window(^m, p, ^b, view_row, base, start, end, range, location, span)
@@ -11964,7 +12007,8 @@ stmts_leave: fn(m: ^Module, p: Program, b: Builder, body: [Int]) -> Bool {
 // a `Never` node such as an exhaustive switch's `no else arm` typed to its
 // expected type, a diverging inline block, or a diverging `IfExpr`).
 node_leaves: fn(m: ^Module, p: Program, b: Builder, value: Int) -> Bool {
-    if never_type(m, p, ty2(^m, p, b, value)) { return true }
+    node_ty: ty2(^m, p, b, value)
+    if never_type(m, p, node_ty) { return true }
     node: body_node2(p, b, value)
     if node.kind == .Never(_, _) { return true }
     if node.kind == .InlineBlock(body) { return stmts_leave(^m, p, b, body) }
@@ -12252,8 +12296,14 @@ expr2: fn(m: ^Module, p: Program, b: ^Builder, expression: Int) -> Int {
     outer: b.split_armed
     first: b.f.code_line.len()
     b.split_armed = false
-    slot: expr_slot(^m, p, ^b, expression)
+    early: b.settled.len() > 0 && b.settled.contains(expression)
+    mark: b.settled.len()
+    ^slot: expr_slot(^m, p, ^b, expression)
+    loop b.settled.len() > mark { _: b.settled.pop() }
     b.split_armed = outer
+    if early && slot >= 0 && !failed2(b) && !b.fresh[slot] && ir_plain_value(^m, p, b.f.slot_type[slot]) {
+        slot = copy_value(^m, p, ^b, slot, body_node_span(p, b, expression))
+    }
     fix_expr(m, p, ^b, expression, slot)
     span: body_node_span(p, b, expression)
     call_sites_mark(m, p, ^b, first, span)
@@ -12262,6 +12312,202 @@ expr2: fn(m: ^Module, p: Program, b: ^Builder, expression: Int) -> Int {
         assert_capture_record(^m, p, ^b, expression, slot)
     }
     slot
+}
+
+// The operands of a call or a literal are read left to right. One that names a
+// variable has the variable's own slot, so it is copied when a later operand
+// changes that variable (`two(n, bump(^n))`): `b.settled` holds it until the
+// expression is built, and expr2 copies a plain value (ir_plain_value). A
+// text, a List and any other whole binding stay with their variable. The
+// checker settles an operator's operands and a text's parts itself.
+priv(package) ir_settle_operands: fn(m: ^Module, p: Program, b: ^Builder, kind: foundation.NodeKind) {
+    if kind == .Local(_) || kind == .Binary(_, _, _, _, _) || kind == .CompareChain(_, _, _) || kind == .StrLit(_) || kind == .InlineBlock(_) || kind == .IfExpr(_, _, _, _, _) || kind == .Lambda(_) || kind == .CoreClosureCall(_) || kind == .SharedGuardWait(_, _, _) || kind == .FnValue(_) {
+        return
+    }
+    ir_settle_operands_in(^m, p, ^b, builder_body(p, b.row)[0].tree, kind)
+}
+
+priv ir_settle_operands_in: fn(m: ^Module, p: Program, b: ^Builder, tree: foundation.Tree, kind: foundation.NodeKind) {
+    // This closure holds the list alone: one that read `p` or `b` would copy
+    // the whole program at every expression.
+    ^operands: [Int]{}
+    body_mod.each_node_kind_child(tree, kind, fn(^operands, child: Int) { operands.push(child) })
+    ir_settle_list(^m, p, ^b, operands)
+}
+
+// The same for the operands of a statement: a loop's bounds and step.
+priv(package) ir_settle_list: fn(m: ^Module, p: Program, b: ^Builder, operands: [Int]) {
+    // Most expressions have no variable before an operand that can run code.
+    ^named: false
+    ^wanted: false
+    loop child in operands {
+        if named && !ir_operand_reads(p, b, child) { wanted = true }
+        if !named && ir_operand_variable(p, b, child) != None { named = true }
+    }
+    if !wanted { return }
+    loop (index, operand) in operands {
+        variable: ir_operand_variable(p, b, operand) ?? skip
+        ^changed: false
+        loop later in index + 1..<operands.len() { ir_note_change(^m, p, b, operands[later], variable, ^changed) }
+        if changed { b.settled.push(operand) }
+    }
+}
+
+// The variable the operand `id` names or names a part of, if it can be
+// written: a struct in a field or an element is lent where it lies.
+priv ir_operand_variable: fn(p: Program, b: Builder, id: Int) -> foundation.SymbolID? {
+    ^at: id
+    loop {
+        step: if at <= FIRST_NODE_ID { ir_tree_place_step(b.made, at) } else { ir_tree_place_step(builder_body(p, b.row)[0].tree, at) }
+        if step == {
+            .Variable(symbol) -> return Val(symbol)
+            .Part(base) -> at = base
+            .Other -> return None
+        }
+    }
+}
+
+priv IRPlaceStep: enum {
+    Variable(symbol: foundation.SymbolID),
+    Part(base: Int),
+    Other,
+}
+
+priv ir_tree_place_step: fn(tree: foundation.Tree, id: Int) -> IRPlaceStep {
+    // Distinct construction and extraction reuse the argument's slot.
+    // Both are inline, unlike the local, field and index nodes below.
+    row: ir_probe_node_row(tree, id)
+    if tree.nodes[row].kind == .DistinctCtor(base) { return IRPlaceStep.Part{base: base} }
+    if tree.nodes[row].kind == .DistinctRaw(base) { return IRPlaceStep.Part{base: base} }
+    slot: if tree.nodes[row].kind == .Wide(at) { at } else { return IRPlaceStep.Other }
+    if tree.wide_nodes[slot] == .Local(local) {
+        if local.mutable || local.deref {
+            if local.symbol_id == .Val(symbol) { return IRPlaceStep.Variable{symbol: symbol} }
+        }
+        return IRPlaceStep.Other
+    }
+    if tree.wide_nodes[slot] == .Field(base, _) { return IRPlaceStep.Part{base: base} }
+    if tree.wide_nodes[slot] == .Index(base, _, _, _, _, _) { return IRPlaceStep.Part{base: base} }
+    IRPlaceStep.Other
+}
+
+// Whether the operand `id` is a name or a literal, which changes nothing.
+priv ir_operand_reads: fn(p: Program, b: Builder, id: Int) -> Bool {
+    if id <= FIRST_NODE_ID { return ir_tree_reads(b.made, id) }
+    ir_tree_reads(builder_body(p, b.row)[0].tree, id)
+}
+
+priv ir_tree_reads: fn(tree: foundation.Tree, id: Int) -> Bool {
+    row: ir_probe_node_row(tree, id)
+    if tree.nodes[row].kind == .Wide(slot) { return tree.wide_nodes[slot] == .Local(_) }
+    tree.nodes[row].kind == .IntLit(_, _) || tree.nodes[row].kind == .BoolLit(_) || tree.nodes[row].kind == .FloatLit(_) || tree.nodes[row].kind == .CharLit(_)
+}
+
+// Notes in `found` whether running the expression `id` can change `variable`:
+// it lends it or a part of it to write, calls a method on it, or holds
+// statements or a closure, which may assign it.
+priv ir_note_change: fn(m: ^Module, p: Program, b: Builder, id: Int, variable: foundation.SymbolID, found: ^Bool) {
+    if found || ir_operand_reads(p, b, id) { return }
+    node: body_node2(p, b, id)
+    // A named closure lowers to an indirect call. Its write captures are
+    // hidden in the environment, outside the explicit argument list.
+    if node.kind == .IndirectCall(_, _, _, _) || node.kind == .ClosureMethod(_, _, _) || node.kind == .InlineBlock(_) || node.kind == .IfExpr(_, _, _, _, _) || node.kind == .Lambda(_) {
+        found = true
+        return
+    }
+    if node.kind == .Borrow(place, access) {
+        if access == foundation.AccessConvention.Write && ir_operand_roots(p, b, place, variable) { found = true }
+    }
+    if node.kind == .Call(_, _, args) { ir_note_lent(^m, p, b, args, variable, ^found) }
+    if node.kind == .StaticCall(_, _, _, _, args) { ir_note_lent(^m, p, b, args, variable, ^found) }
+    if node.kind == .AllocNew(_, args) { ir_note_lent(^m, p, b, args, variable, ^found) }
+    if node.kind == .MethodCall(receiver, _, _, args) {
+        if ir_operand_roots(p, b, receiver, variable) { found = true }
+        ir_note_lent(^m, p, b, args, variable, ^found)
+    }
+    if node.kind == .BuiltinMethod(receiver, _, _) {
+        if ir_operand_roots(p, b, receiver, variable) { found = true }
+    }
+    if node.kind == .HandleMethod(receiver, _, _) {
+        if ir_operand_roots(p, b, receiver, variable) { found = true }
+    }
+    if node.kind == .OptMethodCall(receiver, _, _, _) {
+        if ir_operand_roots(p, b, receiver, variable) { found = true }
+    }
+    if node.kind == .HostCall(call) {
+        if call == .Method(receiver, _, _) {
+            if ir_operand_roots(p, b, receiver, variable) { found = true }
+        }
+    }
+    if found { return }
+    ^operands: [Int]{}
+    body_mod.each_expr_child(builder_body(p, b.row)[0].tree, node, fn(^operands, child: Int) { operands.push(child) })
+    loop operand in operands { ir_note_change(^m, p, b, operand, variable, ^found) }
+}
+
+priv ir_note_lent: fn(m: ^Module, p: Program, b: Builder, args: [foundation.CallArg2], variable: foundation.SymbolID, found: ^Bool) {
+    loop arg in args {
+        if arg.mut_borrow && ir_operand_roots(p, b, arg.value, variable) { found = true }
+        // A direct call can run a forwarded writer just as an indirect call can.
+        ty: ty2(^m, p, b, arg.value)
+        if type_view2(m, p, ty) == .Fn(_, _, _, _, _, _) { found = true }
+    }
+}
+
+// Whether the place `id` is `variable` or lies in it.
+priv ir_operand_roots: fn(p: Program, b: Builder, id: Int, variable: foundation.SymbolID) -> Bool {
+    node: body_node2(p, b, id)
+    if node.kind == .Local(local) {
+        if local.symbol_id == .Val(named) { return named == variable }
+        return false
+    }
+    if node.kind == .DistinctCtor(base) { return ir_operand_roots(p, b, base, variable) }
+    if node.kind == .DistinctRaw(base) { return ir_operand_roots(p, b, base, variable) }
+    if node.kind == .Field(base, _) { return ir_operand_roots(p, b, base, variable) }
+    if node.kind == .Borrow(base, _) { return ir_operand_roots(p, b, base, variable) }
+    if node.kind == .Index(base, _, _, _, _, _) { return ir_operand_roots(p, b, base, variable) }
+    if node.kind == .Deref(base) { return ir_operand_roots(p, b, base, variable) }
+    if node.kind == .SharedGuardValue(base) { return ir_operand_roots(p, b, base, variable) }
+    false
+}
+
+// Whether a value of type row `row` holds no owned part at any depth: the
+// checker's holds_no_owned_part, which lets such an operand be changed later.
+priv ir_plain_value: fn(m: ^Module, p: Program, row: Int) -> Bool {
+    ^path: [Int]{}
+    ir_plain_walk(^m, p, row, ^path)
+}
+
+// `path` holds the rows the walk is inside: one that reaches itself keeps that
+// part in a box of its own.
+priv ir_plain_walk: fn(m: ^Module, p: Program, row: Int, path: ^[Int]) -> Bool {
+    if m.types[row].kind == .Int { return true }
+    ty: untag2(m, p, row_ty2(m, p, row))
+    if type_view2(m, p, ty) == .FixedList(elem, _) {
+        elem_row: value_type2(^m, p, elem) ?? return false
+        return ir_plain_walk(^m, p, elem_row, ^path)
+    }
+    if path.contains(row) { return false }
+    depth: path.len()
+    if type_view2(m, p, ty) == .Option(_) || type_view2(m, p, ty) == .Result(_, _) || enum_has_storage(m, p, row) {
+        shapes: box_shapes(^m, p, row) ?? return false
+        path.push(row)
+        loop shape in shapes {
+            loop member in shape.members {
+                if member.boxed || !ir_plain_walk(^m, p, member.ty, ^path) { return false }
+            }
+        }
+        loop path.len() > depth { _: path.pop() }
+        return true
+    }
+    if m.types[row].kind != .Aggregate { return m.types[row].kind != .Pointer && m.types[row].drop.id == U32{0} }
+    members: inline_members(^m, p, row) ?? return m.types[row].drop.id == U32{0} && !copy_needs(^m, p, row)
+    path.push(row)
+    loop member in members {
+        if member.boxed || !ir_plain_walk(^m, p, member.ty, ^path) { return false }
+    }
+    loop path.len() > depth { _: path.pop() }
+    true
 }
 
 // Project only the operands and source metadata needed across builder
@@ -12281,7 +12527,8 @@ priv(package) ir_binary_level: fn(p: Program, b: Builder, id: Int) -> IRBinaryLe
 // the operator, not a layout value, a short circuit or a tag/absence test.
 binary_chain_level: fn(m: ^Module, p: Program, b: Builder, expression: Int) -> Bool {
     if ir_binary_level(p, b, expression) == .Binary(op, _, _, _, _, _) {
-        return op != .And && op != .Or && op != .Eq && op != .Ne && !layout_value_type(m, p, ty2(^m, p, b, expression))
+        node_ty: ty2(^m, p, b, expression)
+        return op != .And && op != .Or && op != .Eq && op != .Ne && !layout_value_type(m, p, node_ty)
     }
     false
 }
@@ -12511,7 +12758,8 @@ sink_call: fn(p: Program, m: ^Module, b: ^Builder, symbol: String, args: [Int], 
 
 // Whether `value` is an empty List literal (`[T]{}`).
 empty_list_literal: fn(m: ^Module, p: Program, b: Builder, value: Int) -> Bool {
-    if type_view2(m, p, untag2(m, p, ty2(^m, p, b, value))) == {
+    node_ty: ty2(^m, p, b, value)
+    if type_view2(m, p, untag2(m, p, node_ty)) == {
         .List(_) -> {}
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
             return false
@@ -12820,7 +13068,8 @@ write_base: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundation
 }
 
 write_base_with: fn(m: ^Module, p: Program, b: ^Builder, place: Int, backs: ^[WriteBack], span: foundation.Span) -> Int {
-    if !foundation.type_is_none(pin_target2(m, p, ty2(^m, p, b, place))) { return pin_window(^m, p, ^b, place, span) }
+    node_ty: ty2(^m, p, b, place)
+    if !foundation.type_is_none(pin_target2(m, p, node_ty)) { return pin_window(^m, p, ^b, place, span) }
     if !place_needs_address(^m, p, b, place) { return expr2(^m, p, ^b, place) }
     address: place_address(^m, p, ^b, place, ^backs, span)
     if failed2(b) || address < 0 || kind_of(m, b, address) == .Aggregate { return address }
@@ -13890,7 +14139,8 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
     ^params: [foundation.Type]{}
     ^returned: foundation.Type?{None}
     ^metadata: foundation.FunctionCallMetadata?{None}
-    fact: untag2(m, p, fact2(^m, p, ^b, signature, span))
+    made: fact2(^m, p, ^b, signature, span)
+    fact: untag2(m, p, made)
     if type_view2(m, p, fact) == .Fn(fn_params, fn_ret, _, _, fn_metadata, _) {
         params = [loop each_type in fn_params { tid_syntax(m, p, each_type) }]
         returned = if foundation.type_is_none(fn_ret) { foundation.Type?{None} } else { Val(tid_syntax(m, p, fn_ret)) }
@@ -13972,7 +14222,9 @@ indirect_call: fn(m: ^Module, p: Program, b: ^Builder, callee: Int, args: [found
     code_row: code_row2(^m, p, fact)
     ^result_row: -1
     if returned == .Val(ret) {
-        if !unit_type(m, p, intern_tid(^m, p, ret)) && !never_type(m, p, intern_tid(^m, p, ret)) {
+        made2: intern_tid(^m, p, ret)
+        ret_ty: intern_tid(^m, p, ret)
+        if !unit_type(m, p, made2) && !never_type(m, p, ret_ty) {
             ret_id: intern_tid(^m, p, ret)
             ret_id2: intern_tid(^m, p, ret)
             result_row = value_type2(^m, p, ret_id) ?? {
@@ -14071,7 +14323,10 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         ^value_rows: [Int]{}
         loop (index, param) in params {
             param_id: intern_tid(^m, p, param)
-            value_row: value_type2(^m, p, param_id) ?? return fail_slot(^b, span, "named function value parameter type {type_name2(m, p, intern_tid(^m, p, param))}")
+            value_row: value_type2(^m, p, param_id) ?? {
+                interned: intern_tid(^m, p, param)
+                return fail_slot(^b, span, "named function value parameter type {type_name2(m, p, interned)}")
+            }
             writes: p.functions[function_row].params[index].convention == .Write
             value_rows.push(if writes && m.types[value_row].kind != .Aggregate { pointer_row2(^m) } else { value_row })
         }
@@ -14082,7 +14337,9 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         }
         ^result_row: -1
         if returned == .Val(ret) {
-            if !unit_type(m, p, intern_tid(^m, p, ret)) && !never_type(m, p, intern_tid(^m, p, ret)) {
+            made: intern_tid(^m, p, ret)
+            ret_ty: intern_tid(^m, p, ret)
+            if !unit_type(m, p, made) && !never_type(m, p, ret_ty) {
                 ret_id: intern_tid(^m, p, ret)
                 ret_id2: intern_tid(^m, p, ret)
                 ret_row: value_type2(^m, p, ret_id) ?? return type_fail(m, p, ^b, span, ret_id2)

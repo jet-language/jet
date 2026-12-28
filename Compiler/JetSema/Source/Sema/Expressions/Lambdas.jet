@@ -2315,7 +2315,7 @@ expression_lambda_keep_waits: fn(source: shared3.CheckContext, target: ^shared3.
             target.name_references.push(source.name_references[index].copy())
         }
     }
-    if source.comptime_requests.len() > comptime_start || source.comptime_body_sources.len() > body_source_start {
+    if source.fault != None || source.comptime_requests.len() > comptime_start || source.comptime_body_sources.len() > body_source_start {
         expression_lambda_merge_comptime_and_names(source, ^target, comptime_start, body_source_start)
     }
 }
@@ -2323,11 +2323,14 @@ expression_lambda_keep_waits: fn(source: shared3.CheckContext, target: ^shared3.
 // The snapshot already contains the parent's prefix. Append only new work
 // and keep the names its source tables may refer to.
 expression_lambda_merge_comptime_and_names: fn(source: shared3.CheckContext, target: ^shared3.CheckContext, comptime_start: Int, body_source_start: Int) {
+    if source.fault == .Val(reason) && target.fault == None {
+        shared3.check_fault(^target, reason)
+    }
     loop index in comptime_start..<source.comptime_requests.len() {
         target.comptime_requests.push(source.comptime_requests[index].copy())
     }
     loop index in body_source_start..<source.comptime_body_sources.len() {
-        shared3.comptime_body_source_append(^target, source.comptime_body_sources[index])
+        shared3.comptime_body_source_merge(^target, source.comptime_body_sources[index])
     }
     if source.type_delta.len() > 0 && source.type_delta[0].names.texts.len() > 1 {
         if target.type_delta.len() == 0 {
@@ -2393,7 +2396,8 @@ expression_lambda_diverging_tail: fn(type_table: foundation.Interner, type_delta
 expression_lambda_expects_http_handler: fn(type_delta: ^[foundation.InternerDelta], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     wanted: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(wanted) { return false }
-    if foundation.types_view(program.registration_graph.interner, type_delta, shared3.call_resolved_type(^type_delta, wanted, environment, program)) == {
+    hoisted_val_3: shared3.call_resolved_type(^type_delta, wanted, environment, program)
+    if foundation.types_view(program.registration_graph.interner, type_delta, hoisted_val_3) == {
         .Never -> core_modules.core_identity_is("Never", "core.http.server", "HTTPHandler")
         .Named(name) -> core_modules.core_identity_is(name, "core.http.server", "HTTPHandler")
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -2618,7 +2622,9 @@ expression_lambda_install_loop_label: fn(ast_names: names_mod.NameTable, tables:
 // that supplied it) and a body's bare `[Name]` name the same declaration.
 expression_lambda_return_fits: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     if shared3.type_assignable(program.registration_graph.interner, type_delta, required, offered) { return true }
-    shared3.type_assignable(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, required, environment, program), shared3.expr_expected_type(^type_delta, offered, environment, program))
+    expected_ty: shared3.expr_expected_type(^type_delta, required, environment, program)
+    expected_ty_2: shared3.expr_expected_type(^type_delta, offered, environment, program)
+    shared3.type_assignable(program.registration_graph.interner, type_delta, expected_ty, expected_ty_2)
 }
 
 // A lambda body is checked against the whole expected return: an
@@ -2727,7 +2733,8 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
     slot_result_open: expected_ret == None
     if lambda.result == .Val(written) {
         written_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
-        expected_ret = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.scope_resolve_type(^type_delta, written_id, environment, check.scopes, program)))
+        hoisted_val_2: shared3.scope_resolve_type(^type_delta, written_id, environment, check.scopes, program)
+        expected_ret = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, hoisted_val_2))
     }
     // A slot whose callable type gives back nothing (`fn(Int)`) takes no
     // record from a body that ends in one.
@@ -2941,7 +2948,10 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                 // is E0403.
                 ^carrier_source: body_expected.copy()
                 if expected_ret == .Val(.Result(_, _)) { carrier_source = expected_ret.copy() }
-                infers: expected_ret != (Val(foundation.type_syntax(program.registration_graph.interner, foundation.TYPE_ID_UNIT))) && !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, if expected_ret == .Val(written2) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { foundation.TYPE_ID_UNIT })
+                infers: if expected_ret != (Val(foundation.type_syntax(program.registration_graph.interner, foundation.TYPE_ID_UNIT))) {
+                    expected_ret_id: if expected_ret == .Val(written2) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { foundation.TYPE_ID_UNIT }
+                    !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, expected_ret_id)
+                } else { false }
                 carrier_ty: if carrier_source == .Val(written7) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written7) } else { foundation.TYPE_ID_UNIT }
     check.scopes.failure_carrier = if infers { None } else { Val(shared3.expression_failure_carrier(program.registration_graph.interner, type_delta, carrier_ty)) }
                 lambda_context.failure_inference = infers
@@ -2999,11 +3009,13 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
             shared3.ownership_keep_mutations(^check.state, lambda_state)
             checked: checked_value ?? {
                 expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start, comptime_request_start, body_source_start)
-                if !inline_loop && expected_ret == .Val(required) && !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, required)) {
-                    shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                if !inline_loop && expected_ret == .Val(required) {
                     required_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, required)
-                    expression_lambda_return_replace_mismatch(^type_delta, tables, required_id, value, lambda.span, body_start, program, environment, ^check)
-                    shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                    if !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, required_id) {
+                        shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                        expression_lambda_return_replace_mismatch(^type_delta, tables, required_id, value, lambda.span, body_start, program, environment, ^check)
+                        shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                    }
                 }
                 return None
             }
@@ -3100,11 +3112,13 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                     // return mismatch on the lambda, as an expression body does.
                     checked_tail: checked_tail_value ?? {
                         expression_lambda_keep_waits(lambda_context, ^check.context, name_reference_start, comptime_request_start, body_source_start)
-                        if !inline_loop && statements.len() == 1 && expected_ret == .Val(required) && !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, required)) {
-                            shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                        if !inline_loop && statements.len() == 1 && expected_ret == .Val(required) {
                             required_id2: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, required)
-                            expression_lambda_return_replace_mismatch(^type_delta, tables, required_id2, tail, lambda.span, tail_start, program, environment, ^check)
-                            shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                            if !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, required_id2) {
+                                shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                                expression_lambda_return_replace_mismatch(^type_delta, tables, required_id2, tail, lambda.span, tail_start, program, environment, ^check)
+                                shared3.body_check_swap(^check, ^lambda_state, ^lambda_context)
+                            }
                         }
                         return None
                     }
@@ -3639,7 +3653,11 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
     // A failure-open slot's row, and a written plain result (`fn(n: Int) -> Int`,
     // as on a named function), name the success of an inferred carrier.
     ^fit_ty: ret_ty
-    if (failure_open || (lambda.result != None && !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, if expected_ret == .Val(written3) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written3) } else { foundation.TYPE_ID_UNIT }))) && lambda_work.meta.fallible_propagation && foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) == .Result(success, _) {
+    plain_result: failure_open || (if lambda.result != None {
+        written_ret_id: if expected_ret == .Val(written3) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written3) } else { foundation.TYPE_ID_UNIT }
+        !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, written_ret_id)
+    } else { false })
+    if plain_result && lambda_work.meta.fallible_propagation && foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) == .Result(success, _) {
         fit_ty = success
     }
     expected_ret_id5: if expected_ret == .Val(written4) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written4) } else { foundation.type_none() }
@@ -4370,7 +4388,8 @@ expression_lambda: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
 expression_optional_fn_slot: fn(type_delta: ^[foundation.InternerDelta], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.TypeID {
     wanted: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(wanted) { return foundation.type_none() }
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, call_resolved_type(^type_delta, wanted, environment, program))) == .Option(inner) {
+    hoisted_val: call_resolved_type(^type_delta, wanted, environment, program)
+    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, hoisted_val)) == .Option(inner) {
         slot: call_resolved_type(^type_delta, inner, environment, program)
         if foundation.types_view(program.registration_graph.interner, type_delta, slot) == .Fn(_, _, _, _, _, _) { return slot }
     }

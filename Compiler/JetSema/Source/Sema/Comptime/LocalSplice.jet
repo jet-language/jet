@@ -59,6 +59,7 @@
 // round (`demand_round`, sema_core_demand_waves), after the landing, as the
 // full recheck does.
 use body_mod: jet_foundation.body
+use body_requests.[reflection_root_names]
 use {
     body_remap: jet_foundation.body_remap
     diagnostic_mod: jet_foundation.diagnostic
@@ -975,27 +976,6 @@ priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.Grap
     }
 }
 
-// The initial body check already retained the keyed contribution of each
-// function. Project only selected rows, in their original order, for the
-// same checked merge as a demand pass. Never infer ownership from adjacency.
-priv landed_contributions: fn(m: Int, result: shared3.GraphModuleResult, keys: [String]) -> shared3.ModuleBodyRows {
-    ^owners: names_mod.name_table_sized(keys.len() + 1)
-    loop key in keys { ^_: names_mod.name_intern(^owners, key) }
-    shared3.ModuleBodyRows{
-        module_index: m,
-        functions: [loop body in result.functions if names_mod.name_find(owners, body.key) != None { body.copy() }],
-        call_facts: [loop fact in result.call_facts if names_mod.name_find(owners, fact.caller_key) != None { fact.copy() }],
-        name_references: [loop fact in result.name_references if names_mod.name_find(owners, fact.body) != None { fact.copy() }],
-        comptime_body_sources: [loop source in result.comptime_body_sources if names_mod.name_find(owners, source.function_key) != None { source.copy() }],
-        generic_crossing_facts: [loop fact in result.generic_crossing_facts if names_mod.name_find(owners, fact.function_key) != None { fact.copy() }],
-        failure_facts: [loop fact in result.failure_facts if names_mod.name_find(owners, fact.function_key) != None { fact.copy() }],
-        recorded_calls: [loop fact in result.recorded_calls if names_mod.name_find(owners, fact.function_key) != None { fact.copy() }],
-        complete: true, exact_int_reachable: false, comptime_requests: [shared3.ComptimeRequest]{},
-        copy_events: [shared3.Event]{}, eval_answers: [shared3.Answer]{}, diagnostics: [foundation.Diagnostic]{},
-        incomplete_reasons: [String]{}, injected_function_keys: [String]{}, tests: [test_artifacts.TTestFact]{},
-    }
-}
-
 // With no owner key, even a missing row in the new check might mean
 // removal. Replay just the old owners to isolate those contributions.
 priv landed_keyed: fn(result: shared3.GraphModuleResult) -> Bool {
@@ -1213,11 +1193,10 @@ recheck_landed_owners: fn(
             loop (row, m) in exact {
                 selected_keys: owners[positions[row]]
                 if cursor < replay.len() && replay[cursor] == m {
-                    if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before[cursor], ^after[row]) { merged[m] = true }
+                    if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before, cursor, ^after[row]) { merged[m] = true }
                     cursor += 1
                 } else {
-                    projected: landed_contributions(m, bodies.modules[m], selected_keys)
-                    if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, projected, ^after[row]) { merged[m] = true }
+                    if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before, -1, ^after[row]) { merged[m] = true }
                 }
             }
         }
@@ -1237,7 +1216,11 @@ recheck_landed_owners: fn(
         }
         if fallback.len() == 0 { break }
         ^rechecked: [shared3.GraphModuleResult]{}
-        graph = shared3.check_modules(^type_delta, ^^graph, values, bodies.checked_types, fallback, true, host_hooks, ^core_cache, threads, "sema.bodies.dirty", trace_sink, ^bodies.carried, ^rechecked)!
+        // The full-module fallback opens another graph pass. Its workers
+        // share names within that pass only, just like the owner checks.
+        #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
+            graph = shared3.check_modules(^type_delta, ^^graph, values, bodies.checked_types, fallback, true, host_hooks, ^core_cache, threads, "sema.bodies.dirty", trace_sink, ^bodies.carried, ^rechecked)!
+        }
         ^signatures: names_mod.name_table_sized(16)
         loop (row, m) in fallback {
             checked: replace(^rechecked[row], shared3.graph_module_result_empty())
@@ -1410,6 +1393,9 @@ priv local_splice_check_pass: fn(
     values_unchanged: Bool{false},
 ) -> shared3.RegistrationGraph Err! {
     trace_functions: if trace_sink == .Val(sink) { sink.functions() } else { false }
+    // One frozen graph per wave. The workers inherit the same nominal
+    // rows, including misses, and a new graph starts with none of them.
+    #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
     if trace_functions || threads_mod.compiler_threads_limit(threads) <= 1 || owner_modules.len() < 2 {
         return shared3.check_modules(^type_delta, ^^graph, values, checked_types, owner_modules, true, host_hooks, ^core_cache, threads, phase, trace_sink, ^facts, ^modules)!
     }
@@ -1484,7 +1470,8 @@ priv local_splice_check_pass: fn(
     ^out_graph: shared3.pass_close(pass, phase, trace_sink, ^facts)
     shared3.merge_module_type_deltas(^out_graph, ^modules, threads)
     if type_delta.len() > 0 { ^_: type_delta.pop() }
-    out_graph.move()
+    return out_graph.move()
+    }
 }
 
 // Checks the owner functions of the landed sites (`landed`, by module and

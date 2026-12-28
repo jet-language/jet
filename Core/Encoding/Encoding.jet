@@ -747,10 +747,14 @@ priv __DecodeSource: trait {
     skip: fn(^self) -[]>,
     // The value at the cursor as its typed-decode tree.
     capture: fn(^self) -[]> Dyn,
-    read_int: fn(^self) -[]> Int [FieldError]!,
-    read_bool: fn(^self) -[]> Bool [FieldError]!,
-    read_float: fn(^self) -[]> Float [FieldError]!,
-    read_string: fn(^self) -[]> String [FieldError]!,
+    // Consume only an integer that fits every intermediate conversion
+    // (including i128). Leave other tokens for the destination's codec.
+    take_integer: fn(^self, result: ^Int) -[]> Bool,
+    read_int: fn(^self, errors: ^[FieldError]) -[]> Int,
+    read_bool: fn(^self, errors: ^[FieldError]) -[]> Bool,
+    read_float: fn(^self, errors: ^[FieldError]) -[]> Float,
+    read_f32: fn(^self, errors: ^[FieldError]) -[]> F32,
+    read_string: fn(^self, errors: ^[FieldError]) -[]> String,
 }
 
 // Typed decode from a `__DecodeSource`, in
@@ -767,8 +771,176 @@ priv __Decoding: struct {
         Ok(value)
     }
 
-    // __decode_list, item by item: a failing item's errors are framed under
-    // `[index]`. Any value but an Array decodes as a tree, for its error.
+    // JetIR selects a scalar appender or the derived record's validated
+    // append method. Custom decoders keep the ordinary read below.
+    append_item: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source, out: ^[Item]) -> [FieldError] {
+        value: __Decoding.read<Item, Source>(^reader) !! return err.copy()
+        out.push(value)
+        [FieldError]{}
+    }
+
+    append_f32: fn<Source: __DecodeSource>(reader: ^Source, out: ^[F32]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: reader.read_f32(^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    // A short integer fits i128. If it failed the destination range check,
+    // the tree codec sees the same integer. For all other tokens it gets
+    // the original value, including its exact spelling and source context.
+    integer_fallback: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source, taken: Bool, number: Int, errors: ^[FieldError], *, zero: Item) -> Item {
+        tree: if taken { Dyn.Int(number) } else { reader.capture() }
+        value: tree.decode<Item>() !! {
+            errors = err.copy()
+            return zero.copy()
+        }
+        value
+    }
+
+    scalar_i8: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> I8 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= -128 && number <= 127 { return I8{number} }
+        __Decoding.integer_fallback<I8, Source>(^reader, taken, number, ^errors, zero: I8{0})
+    }
+
+    append_i8: fn<Source: __DecodeSource>(reader: ^Source, out: ^[I8]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_i8<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_i16: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> I16 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= -32768 && number <= 32767 { return I16{number} }
+        __Decoding.integer_fallback<I16, Source>(^reader, taken, number, ^errors, zero: I16{0})
+    }
+
+    append_i16: fn<Source: __DecodeSource>(reader: ^Source, out: ^[I16]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_i16<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_i32: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> I32 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= -2147483648 && number <= 2147483647 { return I32{number} }
+        __Decoding.integer_fallback<I32, Source>(^reader, taken, number, ^errors, zero: I32{0})
+    }
+
+    append_i32: fn<Source: __DecodeSource>(reader: ^Source, out: ^[I32]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_i32<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_i64: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> I64 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        // Every unscaled 18-digit coefficient fits. Only a scaled value
+        // can require the full checked conversion (and its boxed option).
+        if taken && number >= -999999999999999999 && number <= 999999999999999999 { return I64{number} }
+        if taken && checked(I64{number}) == .Val(value) { return value }
+        __Decoding.integer_fallback<I64, Source>(^reader, taken, number, ^errors, zero: I64{0})
+    }
+
+    append_i64: fn<Source: __DecodeSource>(reader: ^Source, out: ^[I64]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_i64<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_u8: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> U8 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= 0 && number <= 255 { return U8{number} }
+        __Decoding.integer_fallback<U8, Source>(^reader, taken, number, ^errors, zero: U8{0})
+    }
+
+    append_u8: fn<Source: __DecodeSource>(reader: ^Source, out: ^[U8]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_u8<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_u16: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> U16 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= 0 && number <= 65535 { return U16{number} }
+        __Decoding.integer_fallback<U16, Source>(^reader, taken, number, ^errors, zero: U16{0})
+    }
+
+    append_u16: fn<Source: __DecodeSource>(reader: ^Source, out: ^[U16]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_u16<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_u32: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> U32 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= 0 && number <= 4294967295 { return U32{number} }
+        __Decoding.integer_fallback<U32, Source>(^reader, taken, number, ^errors, zero: U32{0})
+    }
+
+    append_u32: fn<Source: __DecodeSource>(reader: ^Source, out: ^[U32]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_u32<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    scalar_u64: fn<Source: __DecodeSource>(reader: ^Source, errors: ^[FieldError]) -> U64 {
+        ^number: 0
+        taken: reader.take_integer(^number)
+        if taken && number >= 0 && number <= 18446744073709551615 { return U64{number} }
+        __Decoding.integer_fallback<U64, Source>(^reader, taken, number, ^errors, zero: U64{0})
+    }
+
+    append_u64: fn<Source: __DecodeSource>(reader: ^Source, out: ^[U64]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: __Decoding.scalar_u64<Source>(^reader, ^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    append_int: fn<Source: __DecodeSource>(reader: ^Source, out: ^[Int]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: reader.read_int(^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    append_float: fn<Source: __DecodeSource>(reader: ^Source, out: ^[Float]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: reader.read_float(^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    append_bool: fn<Source: __DecodeSource>(reader: ^Source, out: ^[Bool]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: reader.read_bool(^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
+    append_string: fn<Source: __DecodeSource>(reader: ^Source, out: ^[String]) -> [FieldError] {
+        ^errors: [FieldError]{}
+        value: reader.read_string(^errors)
+        if errors.is_empty() { out.push(value) }
+        errors
+    }
+
     read_list: fn<Item: Decode, Source: __DecodeSource>(reader: ^Source) -> [Item] [FieldError]! {
         if !reader.begin_array() {
             listed: reader.capture().decode<[Item]>() !! return Err(err)
@@ -778,14 +950,9 @@ priv __Decoding: struct {
         ^failures: [FieldError]{}
         ^index: 0
         loop reader.next_item() {
-            at: index
+            errors: __Decoding.append_item<Item, Source>(^reader, ^values)
+            loop error in errors { failures.push(decode_under("[{index}]", error)) }
             index += 1
-            // `??` hands each read item over; a match would copy it out.
-            value: __Decoding.read<Item, Source>(^reader) !! {
-                loop error in err { failures.push(decode_under("[{at}]", error)) }
-                skip
-            }
-            values.push(value)
         }
         if failures.len() > 0 { return Err(failures) }
         Ok(values)
@@ -873,18 +1040,36 @@ priv __Decoding: struct {
         }
     }
 
-    read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! { reader.read_int()! }
+    under_key: fn(key: String, errors: [FieldError]) -> [FieldError] {
+        [loop error in errors { decode_under(key, error) }]
+    }
+
+    read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! {
+        ^errors: [FieldError]{}
+        value: reader.read_int(^errors)
+        if !errors.is_empty() { return Err(errors) }
+        Ok(value)
+    }
 
     read_bool: fn<Source: __DecodeSource>(reader: ^Source) -> Bool [FieldError]! {
-        reader.read_bool()!
+        ^errors: [FieldError]{}
+        value: reader.read_bool(^errors)
+        if !errors.is_empty() { return Err(errors) }
+        Ok(value)
     }
 
     read_float: fn<Source: __DecodeSource>(reader: ^Source) -> Float [FieldError]! {
-        reader.read_float()!
+        ^errors: [FieldError]{}
+        value: reader.read_float(^errors)
+        if !errors.is_empty() { return Err(errors) }
+        Ok(value)
     }
 
     read_string: fn<Source: __DecodeSource>(reader: ^Source) -> String [FieldError]! {
-        reader.read_string()!
+        ^errors: [FieldError]{}
+        value: reader.read_string(^errors)
+        if !errors.is_empty() { return Err(errors) }
+        Ok(value)
     }
 }
 
@@ -987,24 +1172,46 @@ priv __DecodeTree: struct {
             value
         }
 
-        read_int: fn(^self) -> Int [FieldError]! {
-            value: self.pending.decode<Int>() !! return Err(err)
-            Ok(value)
+        take_integer: fn(^self, _result: ^Int) -> Bool { false }
+
+        read_int: fn(^self, errors: ^[FieldError]) -> Int {
+            value: self.pending.decode<Int>() !! {
+                errors = err.copy()
+                return 0
+            }
+            value
         }
 
-        read_bool: fn(^self) -> Bool [FieldError]! {
-            value: self.pending.decode<Bool>() !! return Err(err)
-            Ok(value)
+        read_bool: fn(^self, errors: ^[FieldError]) -> Bool {
+            value: self.pending.decode<Bool>() !! {
+                errors = err.copy()
+                return false
+            }
+            value
         }
 
-        read_float: fn(^self) -> Float [FieldError]! {
-            value: self.pending.decode<Float>() !! return Err(err)
-            Ok(value)
+        read_f32: fn(^self, errors: ^[FieldError]) -> F32 {
+            value: self.capture().decode<F32>() !! {
+                errors = err.copy()
+                return F32{0.0}
+            }
+            value
         }
 
-        read_string: fn(^self) -> String [FieldError]! {
-            value: self.pending.decode<String>() !! return Err(err)
-            Ok(value)
+        read_float: fn(^self, errors: ^[FieldError]) -> Float {
+            value: self.pending.decode<Float>() !! {
+                errors = err.copy()
+                return 0.0
+            }
+            value
+        }
+
+        read_string: fn(^self, errors: ^[FieldError]) -> String {
+            value: self.pending.decode<String>() !! {
+                errors = err.copy()
+                return ""
+            }
+            value
         }
     }
 }

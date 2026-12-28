@@ -4,6 +4,7 @@
 // a generic Store API; every mutation is compare-and-swap protected by the
 // root's etag.
 use {
+    cli_error: "../CLIError.jet"
     sys: core.sys
     time: core.time
     env_names: jet_environment_names
@@ -45,7 +46,7 @@ cli_hangar_register_external_root: fn(verification: seal_record.StoreVerificatio
         }
         expires_at = Val(now + seconds)
     }
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     closure_size: external_roots.store_external_root_closure_size(verification, roots, reference) !! return cli_external_root_error(theme, parsed, err)
     principal: cli_external_root_principal()
     expected_etag: flags.cli_flag_value(parsed, "--if-etag")
@@ -89,7 +90,8 @@ cli_hangar_register_external_root: fn(verification: seal_record.StoreVerificatio
 }
 
 cli_hangar_list_external_roots: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
-    views: external_roots.store_list_external_roots(verification, hangar_roots.pkg_resolve_roots(), cli_external_root_principal()) !! return cli_external_root_error(theme, parsed, err)
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    views: external_roots.store_list_external_roots(verification, user_roots, cli_external_root_principal()) !! return cli_external_root_error(theme, parsed, err)
     if parsed.flags.json {
         ^machine_roots: [Dyn]{}
         loop view in views {
@@ -140,7 +142,8 @@ cli_hangar_unregister_external_root: fn(verification: seal_record.StoreVerificat
     if !(status_errors.cli_hangar_confirm_apply(theme, parsed, "unregister-external-root") !! return status_errors.cli_status_encoding_error(err)) {
         return exit_codes.EXIT_OK
     }
-    external_roots.store_unregister_external_root_at(verification, hangar_roots.pkg_resolve_roots(), cli_external_root_principal(), label, etag, cli_unix_now()) !! return cli_external_root_error(theme, parsed, err)
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    external_roots.store_unregister_external_root_at(verification, user_roots, cli_external_root_principal(), label, etag, cli_unix_now()) !! return cli_external_root_error(theme, parsed, err)
     if parsed.flags.json {
         status_errors.cli_hangar_status_json("unregister-external-root", report.StatusFields.new().with("label", Dyn.Text(label))) !! return status_errors.cli_status_encoding_error(err)
     } else { theme.status("Removed external root `{label}`.") }

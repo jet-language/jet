@@ -42,6 +42,7 @@
 // rewrites them.
 use {
     files: core.files
+    names: core.text.names
     process: core.process
 }
 
@@ -151,12 +152,12 @@ DECLARATION_KINDS: #run { [String]{"fn", "struct", "enum", "trait", "union", "di
 MAP_FOUNDATION_MODULES: #run { [String]{"core", "core.prelude", "core.mem", "core.collections.map", "jet_builtins"} }
 
 #Error
-CoreRowsError: struct {
+RowsError: struct {
     message: String,
 }
 
-rows_fail: fn(message: String) -> CoreRowsError {
-    CoreRowsError{message: "core rows: {message}"}
+rows_fail: fn(message: String) -> RowsError {
+    RowsError{message: "core rows: {message}"}
 }
 
 space_byte: fn(code: Int) -> Bool {
@@ -823,7 +824,7 @@ CoreSkeleton: struct {
     tail: [String],
 }
 
-skeleton_rows: fn(text: String) -> CoreSkeleton CoreRowsError! {
+skeleton_rows: fn(text: String) -> CoreSkeleton RowsError! {
     ^skeleton: CoreSkeleton{units: [CoreUnit]{}, head: [String]{}, tail: [String]{}}
     loop line in text.split("\n").to_list() {
         if {
@@ -939,7 +940,7 @@ ModuleRows: struct {
 
 // Core.rows as the declarations in `texts` (each source path's text) and the
 // authored skeleton and intrinsics give it.
-core_rows_text: fn(skeleton: CoreSkeleton, intrinsics: [String:ModuleIntrinsics], parts: CoreParts, texts: [String:String]) -> String CoreRowsError! {
+render_rows: fn(skeleton: CoreSkeleton, intrinsics: [String:ModuleIntrinsics], parts: CoreParts, texts: [String:String]) -> String RowsError! {
     ^declared: [String:Bool]{}
     loop unit in skeleton.units { declared[unit.name.copy()] = true }
     loop name in intrinsics.keys().to_list() {
@@ -1163,7 +1164,7 @@ declared_types: fn(rows: String) -> [String:Bool] {
 // CoreTraits.rows as the sources in `texts` give it: each type the Core.rows
 // text `rows` declares that implements Display, and each `precise_types`
 // entry of the Intrinsics.rows text `intrinsics`.
-core_traits_text: fn(texts: [String:String], intrinsics: String, rows: String) -> String CoreRowsError! {
+core_traits_text: fn(texts: [String:String], intrinsics: String, rows: String) -> String RowsError! {
     facts: type_traits(texts)
     ^names: declared_types(rows).keys().to_list()
     names.sort()
@@ -1203,20 +1204,7 @@ core_traits_text: fn(texts: [String:String], intrinsics: String, rows: String) -
 // a lower-case one or a digit, and at the last capital of an acronym
 // (`CPUTime` is CPU_TIME, `InvalidURL` INVALID_URL).
 upper_snake: fn(name: String) -> String {
-    bytes: name.bytes()
-    ^out: [U8]{}
-    loop (at, byte) in bytes {
-        code: Int{byte}
-        if at > 0 && upper_byte(code) {
-            before: code_at(bytes, at - 1)
-            acronym_end: upper_byte(before) && at + 1 < bytes.len() && lower_byte(code_at(bytes, at + 1))
-            if lower_byte(before) || (before >= 48 && before <= 57) || acronym_end {
-                out.push(U8{95})
-            }
-        }
-        out.push(byte)
-    }
-    (String.from_bytes(out) !! panic("upper_snake: inserting ASCII `_` keeps UTF-8 valid")).to_upper()
+    names.split_words(name).join("_").to_upper()
 }
 
 // Whether `payload` (white space dropped) is one slot a carrier holds: no
@@ -1447,7 +1435,7 @@ core_module_line: fn(rows: String, module_name: String) -> String? {
     None
 }
 
-core_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
+run_rows: fn(args: [String]) -[FS]> String RowsError! {
     mode: if args.len() == 0 { "--check" } else { args[0].copy() }
     if args.len() > 1 || (mode != "--check" && mode != "--write") {
         return Err(rows_fail("usage: jet Tools/Agent/CoreRows.jet [--check|--write]"))
@@ -1464,7 +1452,7 @@ core_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
             texts[path.copy()] = files.read(path) !! return Err(rows_fail("cannot read {path}, a source of {unit.name}: {err:Debug}"))
         }
     }
-    rows: core_rows_text(skeleton, intrinsic_rows(intrinsics_text), parts, texts) !! return Err(err)
+    rows: render_rows(skeleton, intrinsic_rows(intrinsics_text), parts, texts) !! return Err(err)
     undeclared: intrinsic_type_problems(intrinsics_text, rows)
     if undeclared.len() > 0 { return Err(rows_fail(undeclared.join("\n"))) }
     ordinals: ordinal_text(ORDINAL_ENUMS, texts)
@@ -1497,7 +1485,7 @@ core_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
     Ok("core rows check passed ({skeleton.units.len()} modules from {texts.len()} Core sources, {ORDINAL_ENUMS.len()} enum ordinal sets)")
 }
 
-run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)) }
+run: fn() { print(run_rows(process.args()) !! process.fail(1, err.message)) }
 
 #Test("a source's declarations are its column-0 names with their attributes") {
     text: "// Mode: enum {{ Wrong }}\n#Error\n/// doc\npub Mode: enum {{\n    Fast,\n}}\npriv helper: fn() {{}}\n#Test(faults: [FS.Read]) probe: fn() {{}}\n#[Codable, Error]\nWire: struct<T, U> {{}}\nI8: Signed<8>\nRNG: random.RNG\nlimit: Int{{3}}\n    inner: fn() {{}}\nuse {{\n}}\npackage: {{\n}}\n"
@@ -1561,7 +1549,7 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
     texts["Core/Demo/Demo.jet"] = "use {{\n    files: core.files\n    core.other.[x]\n}}\n#Error\nMode: enum {{\n    Fast,\n    Slow,\n}}\npriv hidden: fn() {{}}\nrun: fn() {{}}\nTyped: struct {{}}\n"
     texts["Core/Demo/Part.jet"] = "use core.demo\nKind: enum {{\n    One,\n}}\n"
     texts["Core/Files/Files.jet"] = "use __core_demo_part\nWire: enum {{\n    On,\n}}\n"
-    rows: core_rows_text(skeleton, intrinsics, parts, texts) !! panic(err.message)
+    rows: render_rows(skeleton, intrinsics, parts, texts) !! panic(err.message)
     assert(rows.contains("\nbootstrap Syntax depends_on []\n"))
     assert(rows.contains("\nerror_types {{ Mode }}\n"))
     assert(rows.contains("\nmodule core.demo exports {{ Mode, run, go }} types {{ Mode:plain(Fast|Slow), Kind:plain(One), Wire:plain }} depends_on [core.files, core.other]\nsource_module core.demo path Core/Demo/Demo.jet alias demo owns {{ run }} types {{ Mode }}\n"))
@@ -1645,7 +1633,7 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
     texts["Core/Grammar/Grammar.jet"] = "Grammar: struct {{}}\n"
     texts["Core/Grammar/Part.jet"] = "priv seen: fn() -> [Int:Bool] {{ [Int:Bool]{{}} }}\n"
     texts["Core/Plain/Plain.jet"] = "Plain: struct {{ items: [{{key: String, value: Int}}], }}\n"
-    rows: core_rows_text(skeleton, intrinsics, parts, texts) !! panic(err.message)
+    rows: render_rows(skeleton, intrinsics, parts, texts) !! panic(err.message)
     assert(rows.contains("module core.collections.map exports {{ Map }} types {{ Map:generic(2) }} depends_on []\n"))
     assert(rows.contains("module core.mem exports {{ m }} depends_on []\n"))
     assert(rows.contains("module core.effects exports {{ Provider }} types {{ Provider:plain }} depends_on [core.collections.map]\n"))
@@ -1654,6 +1642,6 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
 }
 
 #Test("Core.rows and CoreEnumABI.jet are what the Core declarations give") {
-    passed: core_rows_main([String]{"--check"}) !! panic(err.message)
+    passed: run_rows([String]{"--check"}) !! panic(err.message)
     assert(passed.starts_with("core rows check passed"))
 }

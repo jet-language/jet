@@ -33,6 +33,7 @@ DERIVE_JOB_BYTES: 4096
 BodyPart: struct {
     scopes: shared3.ScopeTable,
     bodies: [shared3.ClaimedBody],
+    queued: [QueuedClaim]{[QueuedClaim]{}},
     // Private to the worker across modules. Never publish this fork as
     // a checked body's delta.
     preparation: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
@@ -239,6 +240,7 @@ check_body_part_claims: fn(type_delta: ^[foundation.InternerDelta], shared_env: 
         claim: check_body_claim(pass.plan, pass.queue, trace_sink)
         if claim.position < 0 { break }
         check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, pass.module_index, pass.services)
+        queue_claim(^part)
     }
 }
 
@@ -255,6 +257,7 @@ priv check_body_batch: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_p
         // The frozen program gives every claim the same fork marks.
         if scratch.len() > 0 { body_delta_reset(^scratch[0]) }
         ^_: check_body_claimed(^scratch, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, pass.module_index, pass.services)
+        queue_claim(^part)
     }
     part.preparation = scratch.move()
 }
@@ -772,8 +775,22 @@ priv stream_prepare: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Com
     stream_release(queue, work, made.method_jobs, prepared, start)
 }
 
-priv check_body_slot: fn() -> shared3.ParallelBody {
-    shared3.ParallelBody{job_index: -1, checked: None, diagnostics: [foundation.Diagnostic]{}, call_facts: [shared3.CallSiteFact]{}, comptime_requests: [shared3.ComptimeRequest]{}, name_references: [shared3.NameReferenceFact]{}, method_input: None}
+priv check_body_slot: fn() -> shared3.QueuedBody {
+    shared3.QueuedBody{job_index: -1}
+}
+
+QueuedClaim: struct {
+    position: Int,
+    body: shared3.QueuedBody,
+    delta: foundation.InternerDelta?,
+}
+
+// Finish a claim before the worker takes another job or locks a stream slot.
+// A non-function job leaves no packet. Stop recovery uses the same queue.
+priv queue_claim: fn(part: ^BodyPart) {
+    if part.bodies.pop() == .Val(claim) {
+        part.queued.push(QueuedClaim{position: claim.position, body: shared3.queue_body(claim.body.move()), delta: claim.delta.move()})
+    }
 }
 
 // Keep the worker's scratch and disposable interner fork across modules;
@@ -794,7 +811,7 @@ priv stream_light: fn(program: Shared<shared3.SemaBodyProgramShared>, light: Sha
 
 // The reverse stacks are consumed by sema_check_take_body. An invalid
 // top-level item leaves a -1 slot, discarded together with its empty delta.
-priv stream_publish: fn(active: ^StreamActive, scopes: ^^shared3.ScopeTable, rows: ^[shared3.ClaimedBody]) {
+priv stream_publish: fn(active: ^StreamActive, scopes: ^^shared3.ScopeTable, rows: ^[QueuedClaim]) {
     if rows.pop() == .Val(packet) {
         ^claimed: packet.move()
         tops: active.bodies.bodies.len()
@@ -826,8 +843,9 @@ priv stream_check: fn(shared: Shared<StreamSharedInputs>, slot: Shared<StreamSlo
     }
     swap(^scope, ^part.scopes)
     swap(^scope.scratch, ^part.scopes.scratch)
+    queue_claim(^part)
     ^guard: slot.guard_edit()
-    stream_publish(^guard.value.active[0], ^^scope, ^part.bodies)
+    stream_publish(^guard.value.active[0], ^^scope, ^part.queued)
     if guard.value.active[0].remaining == 0 {
         return foundation.compiler_take_rows<StreamActive>(^guard.value.active)
     }
@@ -1040,7 +1058,7 @@ check_body_progress: fn(trace_sink: trace.CompilerTraceSink?, rank: Int, count: 
 
 // Method job `job` at body ordinal `ordinal`; `declaration` is its method
 // row's declaration (sema_check_apply_method_job).
-check_apply_method_declared: fn(tables: foundation.ASTTables, module_index_value: Int, memory_plan: shared3.Plan, job: shared3.MethodJob, declaration: foundation.Func, ordinal: Int, ready: ^[shared3.ParallelBody], ready_deltas: ^[foundation.InternerDelta?], scopes: ^shared3.ScopeTable, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[shared3.PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[shared3.CallSiteFact], comptime_requests: ^[shared3.ComptimeRequest], name_references: ^[shared3.NameReferenceFact], comptime_body_sources: ^[shared3.ComptimeBodySource], generic_crossing_facts: ^[shared3.GenericCrossingFacts], failure_facts: ^[shared3.FunctionFailureFacts], recorded_calls: ^[shared3.RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[shared3.Event], eval_answers: ^[shared3.Answer], core_bodies: ^[shared3.CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
+check_apply_method_declared: fn(tables: foundation.ASTTables, module_index_value: Int, memory_plan: shared3.Plan, job: shared3.MethodJob, declaration: foundation.Func, ordinal: Int, ready: ^[shared3.QueuedBody], ready_deltas: ^[foundation.InternerDelta?], scopes: ^shared3.ScopeTable, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[shared3.PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[shared3.CallSiteFact], comptime_requests: ^[shared3.ComptimeRequest], name_references: ^[shared3.NameReferenceFact], comptime_body_sources: ^[shared3.ComptimeBodySource], generic_crossing_facts: ^[shared3.GenericCrossingFacts], failure_facts: ^[shared3.FunctionFailureFacts], recorded_calls: ^[shared3.RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[shared3.Event], eval_answers: ^[shared3.Answer], core_bodies: ^[shared3.CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
     author_span: shared3.check_generated_method_author_span(job, module_index_value, environment, program)
     if author_span == .Val(span) {
         ^generated_diagnostics: [foundation.Diagnostic]{}
@@ -1084,13 +1102,13 @@ check_body_scope_back: fn(environment: ^shared3.ScopeEnvironment) -> shared3.Sco
 }
 
 // Moves a thread's bodies into `placed`, each at its job position.
-check_body_part_place: fn(part: ^^BodyPart, placed: ^[shared3.ParallelBody?], placed_deltas: ^[foundation.InternerDelta?]) {
+check_body_part_place: fn(part: ^^BodyPart, placed: ^[shared3.QueuedBody?], placed_deltas: ^[foundation.InternerDelta?]) {
     ^taken: part
-    rows: replace(^taken.bodies, [shared3.ClaimedBody]{})
+    rows: replace(^taken.queued, [QueuedClaim]{})
     check_body_rows_place(^^rows, ^placed, ^placed_deltas)
 }
 
-priv check_body_rows_place: fn(bodies: ^^[shared3.ClaimedBody], placed: ^[shared3.ParallelBody?], placed_deltas: ^[foundation.InternerDelta?]) {
+priv check_body_rows_place: fn(bodies: ^^[QueuedClaim], placed: ^[shared3.QueuedBody?], placed_deltas: ^[foundation.InternerDelta?]) {
     ^rows: bodies.move()
     loop {
         claimed: rows.pop() ?? break
@@ -1103,7 +1121,7 @@ priv check_body_rows_place: fn(bodies: ^^[shared3.ClaimedBody], placed: ^[shared
 // Run each worker under a task join, including the last one: the join
 // carries a stop to the caller. Only a lead with a trace sink has to
 // claim on this thread; it keeps the per-item join instead.
-check_body_parts: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, pass: BodyPass, from: Int, workers: Int, trace_sink: trace.CompilerTraceSink?, placed: ^[shared3.ParallelBody?], placed_deltas: ^[foundation.InternerDelta?]) Err! {
+check_body_parts: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, pass: BodyPass, from: Int, workers: Int, trace_sink: trace.CompilerTraceSink?, placed: ^[shared3.QueuedBody?], placed_deltas: ^[foundation.InternerDelta?]) Err! {
     if from >= workers - 1 {
         if trace_sink != None {
             check_body_part_place(check_body_part(shared_env, shared_prog, pass, trace_sink), ^placed, ^placed_deltas)
@@ -1639,12 +1657,12 @@ ParallelBody: struct {
 // bodies, each list last first, so the body loop pops them in its order.
 PreparedBodies: struct {
     scopes: [ScopeTable],
-    bodies: [ParallelBody],
+    bodies: [QueuedBody],
     body_deltas: [foundation.InternerDelta?]{[foundation.InternerDelta?]{}},
     // A body stream's checks of the module's parallel method jobs
     // (sema_check_registered_parallel_method_jobs), last first like `bodies`;
     // `methods_prepared` when the stream selected those jobs.
-    methods: [ParallelBody]{[ParallelBody]{}},
+    methods: [QueuedBody]{[QueuedBody]{}},
     method_deltas: [foundation.InternerDelta?]{[foundation.InternerDelta?]{}},
     methods_prepared: Bool{false},
     // The stream's complete method selection, including serial-only jobs.
@@ -1657,13 +1675,13 @@ PreparedBodies: struct {
 }
 
 check_prepared_none: fn() -> PreparedBodies {
-    PreparedBodies{scopes: [ScopeTable]{}, bodies: [ParallelBody]{}}
+    PreparedBodies{scopes: [ScopeTable]{}, bodies: [QueuedBody]{}}
 }
 
 // Consume a body's prepared check in canonical source order. A changed
 // top-level return-view scope requires the same check inline; none of that
 // provisional result's reports or facts are published.
-check_take_body: fn(ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], job_index: Int, out_delta: ^[foundation.InternerDelta]) -> ParallelBody? {
+check_take_body: fn(ready: ^[QueuedBody], ready_deltas: ^[foundation.InternerDelta?], job_index: Int, out_delta: ^[foundation.InternerDelta]) -> QueuedBody? {
     loop ready.len() > 0 && ready[ready.len() - 1].job_index < job_index {
         ^_: ready.pop()
         if ready_deltas.len() > 0 { ^_: ready_deltas.pop() }
@@ -1703,9 +1721,10 @@ check_body_demand_replay: fn(program: ProgramTables, body: ParallelBody) {
 }
 
 // `declaration`: the function `job` checks (sema_function_check_registered).
-check_module_function: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], job_index: Int, scopes_changed: Bool, job: BodyJob, declaration: foundation.Func, module_index_value: Int, memory_plan: Plan, memory_position: Int?, owner_id: foundation.SymbolID, function_kind: foundation.TFuncKind, raw_protocol_return: Bool, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices, diagnostics: ^[foundation.Diagnostic], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], count_work: Bool, functions_checked: ^Int) -> FunctionResult {
-    if check_take_body(^ready, ^ready_deltas, job_index, ^scopes.type_delta) == .Val(body) {
+check_module_function: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, ready: ^[QueuedBody], ready_deltas: ^[foundation.InternerDelta?], job_index: Int, scopes_changed: Bool, job: BodyJob, declaration: foundation.Func, module_index_value: Int, memory_plan: Plan, memory_position: Int?, owner_id: foundation.SymbolID, function_kind: foundation.TFuncKind, raw_protocol_return: Bool, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, host_hooks: HostServices, diagnostics: ^[foundation.Diagnostic], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], count_work: Bool, functions_checked: ^Int) -> FunctionResult {
+    if check_take_body(^ready, ^ready_deltas, job_index, ^scopes.type_delta) == .Val(queued) {
         if !scopes_changed {
+            body: open_queued_body(^^queued)
             // Preserve the original method side effect.
             if function_kind != foundation.TFuncKind.TopLevel {
                 function_check_registered_name(program.registration_graph.interner.names, declaration, memory_plan, memory_position, ^environment)
@@ -1985,7 +2004,7 @@ check_generated_codec_method: fn(method: MethodJob, module_index_value: Int, pro
     false
 }
 
-check_apply_method_job: fn(tables: foundation.ASTTables, module_index_value: Int, memory_plan: Plan, job: MethodJob, ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], scopes: ^ScopeTable, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], comptime_body_sources: ^[ComptimeBodySource], generic_crossing_facts: ^[GenericCrossingFacts], failure_facts: ^[FunctionFailureFacts], recorded_calls: ^[RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[Event], eval_answers: ^[Answer], core_bodies: ^[CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
+check_apply_method_job: fn(tables: foundation.ASTTables, module_index_value: Int, memory_plan: Plan, job: MethodJob, ready: ^[QueuedBody], ready_deltas: ^[foundation.InternerDelta?], scopes: ^ScopeTable, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], comptime_body_sources: ^[ComptimeBodySource], generic_crossing_facts: ^[GenericCrossingFacts], failure_facts: ^[FunctionFailureFacts], recorded_calls: ^[RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[Event], eval_answers: ^[Answer], core_bodies: ^[CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
     graph: program.registration_graph
     ordinal: job.ordinal
     owner: job.owner
@@ -2044,7 +2063,7 @@ check_module_summary_scopes: fn(type_delta: ^[foundation.InternerDelta], environ
 // position, last first, as the body loop pops them. The threads reach the
 // host services `host_hooks` reaches, lent to them (sema_host_services).
 check_bodies_parallel: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: HostServices, memory_plan: Plan, body_program: ^Shared<SemaBodyProgramShared>?, module_index_value: Int, scopes: ^^ScopeTable, jobs: ^^[BodyJob], weights: [Int], workers: Int, trace_sink: trace.CompilerTraceSink?) -> PreparedBodies Err! {
-    ^prepared: PreparedBodies{scopes: [ScopeTable]{}, bodies: [ParallelBody]{}}
+    ^prepared: PreparedBodies{scopes: [ScopeTable]{}, bodies: [QueuedBody]{}}
     job_count: jobs.len()
     if weights.len() != job_count { panic("body admission weights do not match the jobs") }
     ^light: check_body_light_template(program.registration_graph.interner, ^type_delta, scopes)
@@ -2059,7 +2078,7 @@ check_bodies_parallel: fn(type_delta: ^[foundation.InternerDelta], environment: 
     if body_program == None {
         body_program = Val(Shared{SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}})
     }
-    ^placed: [ParallelBody?]{}
+    ^placed: [QueuedBody?]{}
     ^placed_deltas: [foundation.InternerDelta?]{}
     placed.try_reserve(job_count) !! ()
     placed_deltas.try_reserve(job_count) !! ()

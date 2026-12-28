@@ -5,6 +5,7 @@
 // is one `doctor` status line whose `checks` carry every row and whose L2101
 // advisory is its report.
 use {
+    state_home: jet_foundation.state_root
     doctor_files: core.files
     doctor_process: core.process
     doctor_sys: core.sys
@@ -58,8 +59,14 @@ problem2: fn(section: String, label: String, detail: String, fix: String, auto_f
 // Every check in report order.
 run6: fn(online: Bool, cross_target: String?) -[FS, Env, Exec, Time, Time.Wait, Rand]> [Check] {
     ^out: [Check]{}
-    out.push(cache_dir("ffi cache", shared5.foreign_cache()))
-    out.push(cache_dir("package store", source_store.pkg_source_store_dir()))
+    if shared5.foreign_cache() == {
+        .Val(folder) -> out.push(cache_dir("ffi cache", folder))
+        .None -> out.push(problem2("cache", "ffi cache", "no user cache folder", state_home.CACHE_FIX, false))
+    }
+    if source_store.pkg_source_store_dir() == {
+        .Ok(folder) -> out.push(cache_dir("package store", folder))
+        .Err(err) -> out.push(problem2("cache", "package store", "no user cache folder", err.fix, false))
+    }
     out.push(check_path())
     out.push(check_lsp())
     if online { out.push(check_registry()) } else {
@@ -209,7 +216,11 @@ check_ffi: fn() -[FS, Env, Exec, Time.Wait]> [Check] {
         }
     }
     // The user-owned C-library store, inspected without following a final link.
-    hangar: hangar_roots.pkg_resolve_roots().hangar_dir()
+    roots: hangar_roots.pkg_resolve_roots() !! {
+        out.push(problem2("c-ffi", "hangar", "no user hangar folder", err.fix, false))
+        return out
+    }
+    hangar: roots.hangar_dir()
     if doctor_files.stat(hangar) == {
         .Ok(metadata) -> {
             if {

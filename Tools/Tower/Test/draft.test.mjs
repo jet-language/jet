@@ -10,7 +10,7 @@ import { DEFAULTS } from '../App/config.mjs';
 import { writeJSON } from '../App/paths.mjs';
 import { serve } from '../App/server.mjs';
 import { ownerDecisions, ownerVerifyQueue } from '../App/UI/board-state.js';
-import { renderNowReports } from '../App/UI/now.js';
+import { renderNotifications } from '../App/UI/now.js';
 
 const reviewPasses = {
   adversarial: 'Author model family: family-a. Adversarial model family: family-b. Fresh agent: reader-2.',
@@ -29,6 +29,7 @@ test('owner projections hide drafts, associated activity/questions and Now links
   s.questions.push({ id: 'q-draft', cardId: card.id, decisionId: 'D-DRAFT', status: 'open' });
   const links = [{ decision: 'D-DRAFT', label: 'Unreviewed choice' }, { decision: 'D-READY' }];
   db.postBriefing(s, { title: 'Progress', body: 'Work continues.', by: 'agent', sections: [{ title: 'Choices', body: 'Review pending.', links }] });
+  db.postNotification(s, { title: 'Choices', by: 'agent', links });
   db.postStatus(s, { by: 'agent', snapshot: {
     milestones: [{ title: 'Shipping', state: 'Active', progress: {}, links }],
     workstreams: [{ title: 'Implementation', state: 'Active', workers: ['agent'], blockers: [], links }],
@@ -42,8 +43,12 @@ test('owner projections hide drafts, associated activity/questions and Now links
     assert.equal(p.events.some(e => e.ref === 'D-DRAFT'), false);
   }
   const index = db.projectBoard(s);
-  assert.doesNotMatch(renderNowReports(index), /D-DRAFT|Unreviewed choice/);
-  assert.match(renderNowReports(index), /D-READY/);
+  for (const report of [index.briefings[0].sections[0], index.statusSnapshot.milestones[0], index.statusSnapshot.workstreams[0]]) {
+    assert.deepEqual(report.links.map(link => link.decision), ['D-READY']);
+  }
+  const html = renderNotifications(index.notifications);
+  assert.doesNotMatch(html, /D-DRAFT|Unreviewed choice/);
+  assert.match(html, /D-READY/);
   assert.deepEqual(db.projectCard(s, card.id).decisions.map(d => d.id), ['D-READY']);
   assert.equal(db.projectCard(s, card.id).clearance.total, 1);
   assert.equal(JSON.stringify(s), before, 'owner projections never modify the stored ballot');

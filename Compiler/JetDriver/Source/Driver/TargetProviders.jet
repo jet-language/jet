@@ -8,6 +8,7 @@
 use {
     terminators: jet_lexer.terminators
     foundation: jet_foundation.common
+    items_mod: jet_foundation.items
     entry: jet_parser.entry
     shared4_mod: jet_pkg_model.shared4
 }
@@ -332,6 +333,23 @@ parse_test_fault_context: fn(ast_names: ^names.NameTable, program: ^foundation.P
     fields
 }
 
+FaultBinding: struct {
+    program: foundation.Program,
+    prefix: String,
+    import_added: Bool,
+    providers: [String]{[String]{}},
+}
+
+bind_fault_test: fn(binding: ^FaultBinding, ast_names: ^names.NameTable, test: ^foundation.TestDef, _full: String) {
+    pairs: test_fault_pairs(ast_names, binding.program.tables, test, binding.prefix, ^binding.providers)
+    if pairs.len() == 0 { return }
+    fields: parse_test_fault_context(^ast_names, ^binding.program, pairs, !binding.import_added)
+    if fields.len() == 0 { return }
+    binding.import_added = true
+    original: replace(^test.body, [foundation.StmtNode]{})
+    test.body = [foundation.StmtNode]{views.ast_add_stmt_marked(^binding.program.tables, None, foundation.MarkedKind.ContextBlock{fields: fields.move()}, ^^original, test.span)}
+}
+
 shared4: module {
 // The `targets:` field's value, read by the canonical Package reader: the
 // profile identity its `machine` target selects, or "" when it has none.
@@ -420,46 +438,13 @@ target_provider_spell: fn(words: ^UnitWords, bound_fields: [String]) {
 // runtime fault schedule. Returns the bound provider struct names.
 bind_test_fault_providers: fn(ast_names: ^names.NameTable, program: ^foundation.Program, module_name: String) -> [String] {
     prefix: if module_name == "core.effects" { "" } else { "__jet_fault_effects." }
-    ^has_fault_test: false
-    loop item in program.items {
-        if item == .Test(test) {
-            ^probe: [String]{}
-            if test_fault_pairs(ast_names, program.tables, test, prefix, ^probe).len() > 0 {
-                has_fault_test = true
-                break
-            }
-        }
-    }
-    if !has_fault_test { return [String]{} }
-    ^providers: [String]{}
-    ^import_added: module_name == "core.effects"
-    old_items: program.items.move()
+    ^items: program.items.move()
     program.items = [foundation.Item]{}
-    ^rebuilt: [foundation.Item]{}
-    loop item in old_items.move() {
-        rebuilt.push(if item == {
-            .Test(original) -> {
-                pairs: test_fault_pairs(ast_names, program.tables, original, prefix, ^providers)
-                fields: if pairs.len() > 0 {
-                    parse_test_fault_context(^ast_names, ^program, pairs, !import_added)
-                } else {
-                    [foundation.ContextField]{}
-                }
-                if fields.len() > 0 {
-                    import_added = true
-                    ^wrapped: original.move()
-                    orig_body: wrapped.body.move()
-                    wrapped.body = [foundation.StmtNode]{views.ast_add_stmt_marked(^program.tables, None, foundation.MarkedKind.ContextBlock{fields: fields.move()}, ^^orig_body, wrapped.span)}
-                    foundation.Item.Test{value: wrapped.move()}
-                } else {
-                    foundation.Item.Test{value: original.move()}
-                }
-            }
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Module(_) | .Comptime(_) -> item.move()
-        })
-    }
-    program.items = rebuilt.move()
-    providers
+    ^binding: FaultBinding{program: replace(^program, items_mod.ast_program()), prefix: prefix, import_added: module_name == "core.effects"}
+    items_mod.ast_visit_tests(^ast_names, ^items, "", ^binding, bind_fault_test)
+    program = binding.program.move()
+    program.items = items.move()
+    binding.providers.move()
 }
 
 // The unit's spellings gain the `core.effects` failing provider struct names

@@ -1,0 +1,2189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Where Jet spends its time | Compiler research, 16 December 2026</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #e8eefc;
+        --ice: #0b101d;
+        --surface: #131b2e;
+        --surface-2: #1a2540;
+        --scope-bg: #111f3f;
+        --scope-track: #0c1630;
+        --bar-ink: #0b101d;
+        --blue: #6b9cff;
+        --blue-strong: #2b5be0;
+        --mint: #5de4c7;
+        --gold: #ffc44d;
+        --coral: #ff8c79;
+        --line: #273657;
+        --soft: #96abcf;
+        --type: 'Atkinson Hyperlegible Next', 'Avenir Next', system-ui, sans-serif;
+        --mono: 'JetBrainsMono Nerd Font Mono', Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-padding-top: 1rem;
+      }
+      body {
+        margin: 0;
+        background: var(--ice);
+        color: var(--ink);
+        font: 18px/1.46 var(--type);
+        font-variant-numeric: tabular-nums;
+      }
+      main,
+      header,
+      footer {
+        width: min(1240px, 92%);
+        margin: auto;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+        accent-color: var(--blue);
+        cursor: pointer;
+      }
+      button {
+        background: none;
+        border: 0;
+        padding: 0;
+        line-height: 1.22;
+      }
+      button,
+      select {
+        font-weight: 650;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      a:focus-visible,
+      input:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid var(--coral);
+        outline-offset: 3px;
+        z-index: 4;
+      }
+      a {
+        color: inherit;
+        text-underline-offset: 4px;
+      }
+      a:hover,
+      summary:hover {
+        color: var(--blue);
+      }
+      p {
+        max-width: 72ch;
+        margin: 0 0 1em;
+      }
+      h1,
+      h2,
+      h3 {
+        margin: 0;
+        line-height: 1.04;
+        text-wrap: balance;
+      }
+      h1 {
+        font-weight: 820;
+        font-size: clamp(56px, 6.55vw, 98px);
+        line-height: 0.92;
+        letter-spacing: -0.065em;
+      }
+      h2 {
+        font-size: clamp(38px, 4.4vw, 64px);
+        letter-spacing: -0.048em;
+        margin-bottom: 22px;
+      }
+      h3 {
+        font-size: 1.5rem;
+        letter-spacing: -0.023em;
+        margin-bottom: 12px;
+      }
+      code {
+        font: 0.85em/1.5 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      small,
+      .note,
+      summary {
+        font-size: 0.93rem;
+        line-height: 1.45;
+        color: var(--soft);
+      }
+      .note {
+        max-width: 82ch;
+      }
+      .src {
+        display: block;
+        font-size: 0.8rem;
+        margin-top: 10px;
+        color: var(--soft);
+      }
+      summary {
+        font-weight: 700;
+        cursor: pointer;
+      }
+      details[open] summary {
+        margin-bottom: 12px;
+      }
+      header,
+      .flex,
+      nav,
+      .brand,
+      .switch,
+      .metrics,
+      .control {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+      }
+      header,
+      .flex {
+        justify-content: space-between;
+      }
+      header {
+        padding: 24px 0 19px;
+        border-bottom: 2px solid var(--ink);
+        font-size: 1rem;
+      }
+      .brand {
+        font-size: 1.23rem;
+        line-height: 1;
+        letter-spacing: -0.04em;
+        gap: 9px;
+        font-weight: 800;
+      }
+      .brand svg {
+        color: var(--blue);
+        width: 39px;
+      }
+      nav {
+        gap: 26px;
+      }
+      nav a {
+        text-decoration: none;
+        font-weight: 600;
+      }
+      time {
+        color: var(--soft);
+      }
+      .intro {
+        display: grid;
+        grid-template-columns: 1.28fr 1fr;
+        align-items: end;
+        gap: 6%;
+        margin: 52px 0 42px;
+      }
+      .intro p {
+        margin: 0 0 3px;
+        max-width: 39ch;
+        font-size: clamp(19px, 1.65vw, 24px);
+        line-height: 1.33;
+        letter-spacing: -0.018em;
+      }
+      .section {
+        margin: 96px 0 0;
+      }
+      .lead {
+        font-size: 1.25rem;
+        max-width: 68ch;
+      }
+      .switch {
+        gap: 4px;
+        padding: 4px;
+        background: var(--surface-2);
+        border-radius: 11px;
+        width: fit-content;
+        max-width: 100%;
+      }
+      .switch button {
+        padding: 10px 16px;
+        border-radius: 8px;
+        font-size: 1rem;
+      }
+      .switch button[aria-pressed='true'] {
+        background: var(--blue-strong);
+        color: #ffffff;
+      }
+      .switch button:hover {
+        box-shadow: inset 0 0 0 2px var(--blue);
+      }
+      .scope {
+        background: var(--scope-bg);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        padding: 26px 32px 22px;
+        border-radius: 22px 22px 0 0;
+      }
+      .scope .switch {
+        background: #0a1329;
+      }
+      .scope .switch button[aria-pressed='true'] {
+        background: var(--blue-strong);
+        color: #ffffff;
+      }
+      .scope .switch button:hover {
+        box-shadow: inset 0 0 0 2px var(--mint);
+      }
+      #runMeta {
+        font-size: 0.99rem;
+        text-align: right;
+      }
+      .chart {
+        position: relative;
+        margin: 26px 0 0;
+        isolation: isolate;
+      }
+      .chart svg {
+        display: block;
+        width: 100%;
+        height: 143px;
+      }
+      .axis,
+      .ruler,
+      .legend {
+        font-size: 0.885rem;
+        font-weight: 550;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+      }
+      .axis {
+        margin-bottom: 8px;
+        flex-wrap: wrap;
+      }
+      .ruler {
+        position: relative;
+        height: 32px;
+      }
+      .ruler span {
+        position: absolute;
+        transform: translateX(-50%);
+      }
+      .ruler span:first-child {
+        transform: none;
+      }
+      .ruler span:last-child {
+        transform: translateX(-100%);
+      }
+      .legend {
+        margin: 10px 0 0;
+        gap: 10px 21px;
+        justify-content: start;
+        flex-wrap: wrap;
+      }
+      .legend i {
+        width: 12px;
+        height: 12px;
+        display: inline-block;
+        margin: 0 7px -1px 0;
+        background: var(--color);
+      }
+      .track {
+        height: 49px;
+        margin-top: 4px;
+        position: relative;
+        background: var(--scope-track);
+      }
+      .track + .track {
+        height: 36px;
+      }
+      .bar,
+      .unknown {
+        position: absolute;
+        inset-block: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        font-size: 0.94rem;
+        font-weight: 750;
+        color: var(--bar-ink);
+        background: var(--color);
+        border-right: 2px solid var(--scope-bg);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 1px;
+      }
+      .track + .track .bar {
+        font-size: 0.86rem;
+      }
+      .unknown {
+        background: repeating-linear-gradient(-55deg, #ffffff18 0 2px, transparent 2px 8px);
+        color: white;
+        font-size: 0.9rem;
+      }
+      .bar:hover,
+      .bar[aria-pressed='true'] {
+        box-shadow: inset 0 0 0 3px white;
+        z-index: 2;
+      }
+      .marker {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        border-left: 2px dashed #fff9;
+        pointer-events: none;
+      }
+      .scope input {
+        width: 100%;
+        height: 21px;
+        margin: 0;
+        accent-color: white;
+      }
+      .metrics {
+        gap: 8px 24px;
+        flex-wrap: wrap;
+        border-top: 1px solid #ffffff55;
+        margin-top: 20px;
+        padding-top: 16px;
+        font-size: 1rem;
+      }
+      .metrics strong {
+        font-size: 1.25rem;
+      }
+      .threads {
+        display: inline-flex;
+        gap: 4px;
+        height: 20px;
+        vertical-align: middle;
+        margin-left: 6px;
+      }
+      .threads i {
+        width: 9px;
+        display: block;
+        background: #ffffff3b;
+      }
+      .threads b {
+        display: block;
+        height: 100%;
+        background: var(--mint);
+      }
+      .rack {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-top: 0;
+        border-radius: 0 0 22px 22px;
+        padding: 28px 32px 25px;
+      }
+      .split {
+        display: grid;
+        grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+        gap: 5%;
+      }
+      .pick {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .pick select {
+        width: 52%;
+        padding: 6px;
+        background: var(--surface-2);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        font-size: 0.95rem;
+      }
+      .pick h3 {
+        margin: 0;
+      }
+      .rows {
+        height: 297px;
+        overflow: auto;
+        scrollbar-color: var(--line) transparent;
+        scrollbar-width: thin;
+        padding: 4px;
+      }
+      .row {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 82px;
+        text-align: left;
+        width: 100%;
+        padding: 10px 7px;
+        gap: 5px;
+        border-bottom: 1px solid var(--line);
+        font-size: 1rem;
+      }
+      .row span,
+      .row strong {
+        position: relative;
+        overflow-wrap: anywhere;
+      }
+      .row strong {
+        text-align: right;
+        font-weight: 600;
+      }
+      .row i {
+        position: absolute;
+        inset-block: 4px;
+        opacity: 0.47;
+        border-radius: 3px;
+        background: var(--color);
+        min-width: 1px;
+      }
+      .row:hover,
+      .row[aria-pressed='true'] {
+        background: #1c2c52;
+        color: #ffffff;
+      }
+      .row[aria-pressed='true'] {
+        box-shadow: inset 4px 0 var(--blue);
+      }
+      .row[aria-pressed='true'] i {
+        opacity: 0.8;
+      }
+      .inspector {
+        align-self: start;
+        overflow-wrap: anywhere;
+      }
+      .inspector h3 {
+        font-size: clamp(23px, 2.1vw, 31px);
+        color: var(--blue);
+      }
+      .inspector p {
+        font-size: 1.04rem;
+        margin: 10px 0;
+      }
+      .numbers {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+        font-size: 0.88rem;
+        color: var(--soft);
+        margin: 17px 0 12px;
+      }
+      .numbers b {
+        display: block;
+        font-size: 1.19rem;
+        color: var(--ink);
+      }
+      .call {
+        color: var(--coral);
+        font-weight: 700;
+      }
+      .rack > .note {
+        border-top: 1px solid var(--line);
+        margin: 16px 0 0;
+        padding-top: 14px;
+        max-width: none;
+      }
+      .explain {
+        margin: 16px 2%;
+      }
+      .explain p {
+        font-size: 1rem;
+      }
+      .take {
+        margin-top: 40px;
+        align-items: baseline;
+      }
+      .take h3 {
+        font-size: 2rem;
+        max-width: 24ch;
+      }
+      .take p {
+        margin: 0;
+      }
+      .belt {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 3px;
+        margin-top: 32px;
+      }
+      .belt button {
+        position: relative;
+        text-align: left;
+        display: flex;
+        flex-direction: column;
+        padding: 14px 8px;
+        gap: 6px;
+        border-bottom: 4px solid var(--line);
+        font-size: 1rem;
+      }
+      .belt button:hover {
+        background: var(--surface-2);
+      }
+      .belt button[aria-pressed='true'] {
+        background: var(--blue-strong);
+        color: #ffffff;
+        border-radius: 10px 10px 0 0;
+        border-color: var(--gold);
+      }
+      .belt svg {
+        width: 52px;
+        height: 52px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        margin-bottom: 9px;
+      }
+      .belt b {
+        min-height: 2.6em;
+      }
+      .belt span {
+        font-weight: 450;
+        font-size: 0.88rem;
+      }
+      .belt button:not(:last-child)::after {
+        content: '';
+        position: absolute;
+        width: 9px;
+        height: 9px;
+        transform: rotate(45deg);
+        border: solid currentColor;
+        border-width: 2px 2px 0 0;
+        right: 10px;
+        top: 34px;
+      }
+      .inspectStage {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        padding: 31px;
+        min-height: 240px;
+      }
+      .inspectStage .note {
+        margin: 0;
+      }
+      .inspectStage b {
+        color: var(--blue);
+      }
+      .tablebox {
+        margin: 28px 0 16px;
+      }
+      table {
+        width: 100%;
+        border-spacing: 0;
+        text-align: right;
+        font-size: 1.09rem;
+      }
+      th,
+      td {
+        padding: 14px 12px;
+        border-bottom: 1px solid var(--line);
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+        padding-left: 0;
+      }
+      td:first-child {
+        font-weight: 650;
+      }
+      td small {
+        display: block;
+        font-weight: 400;
+      }
+      th {
+        font-size: 0.94rem;
+        color: var(--soft);
+      }
+      td:nth-child(4) {
+        background: #18284a;
+        font-weight: 750;
+        color: var(--mint);
+      }
+      td:last-child {
+        font-weight: 700;
+      }
+      .gateGrid {
+        margin: 36px 0 18px;
+        display: grid;
+        grid-template-columns: 36% 1fr;
+        gap: 5%;
+      }
+      .steps {
+        display: grid;
+      }
+      .steps button {
+        position: relative;
+        text-align: left;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 15px 8px;
+      }
+      .steps button:hover,
+      .steps button[aria-pressed='true'] {
+        color: var(--blue);
+      }
+      .steps button:before {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 26px;
+        border-left: 2px solid var(--line);
+      }
+      .steps button:first-child:before {
+        top: 50%;
+      }
+      .steps button:last-child:before {
+        bottom: 50%;
+      }
+      .steps b {
+        position: relative;
+        display: grid;
+        place-items: center;
+        flex: none;
+        background: var(--ice);
+        border: 2px solid var(--line);
+        height: 38px;
+        width: 38px;
+        border-radius: 50%;
+      }
+      .steps button[aria-pressed='true'] b {
+        background: var(--blue-strong);
+        border-color: var(--blue);
+        color: #ffffff;
+      }
+      .gateText {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 7px 24px 24px 7px;
+        padding: 30px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .gateText h3 {
+        color: var(--blue);
+      }
+      .control {
+        margin-top: 22px;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .action {
+        background: var(--blue-strong);
+        color: #ffffff;
+        padding: 11px 16px;
+        border-radius: 7px;
+        font-size: 1rem;
+      }
+      .action:hover {
+        background: var(--blue);
+      }
+      .link {
+        color: var(--blue);
+        text-decoration: underline;
+        text-underline-offset: 4px;
+        font-size: 1rem;
+      }
+      .target {
+        margin-top: 28px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 36px;
+      }
+      .target h3 {
+        color: var(--blue);
+      }
+      .target ol {
+        margin: 0;
+        padding-left: 22px;
+      }
+      .target li {
+        padding-left: 4px;
+      }
+      .target li + li {
+        margin-top: 6px;
+      }
+      .sim {
+        grid-template-columns: minmax(0, 1.34fr) minmax(0, 1fr);
+        align-items: start;
+        margin-top: 32px;
+      }
+      .sim h3 {
+        margin: 28px 0 14px;
+      }
+      .sim h3:first-child {
+        margin-top: 0;
+      }
+      .fix {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 12px;
+        padding: 16px 0 14px;
+        border-top: 1px solid var(--line);
+        cursor: pointer;
+      }
+      .fix input {
+        width: 21px;
+        height: 21px;
+        margin: 3px 0;
+      }
+      .fix b {
+        display: block;
+        line-height: 1.2;
+      }
+      .fix small {
+        display: block;
+        margin-top: 6px;
+      }
+      .fix em {
+        font-style: normal;
+        font-weight: 750;
+        color: var(--blue);
+        font-size: 1rem;
+      }
+      .fix:has(:checked) b {
+        color: var(--blue);
+      }
+      .simout {
+        position: sticky;
+        top: 20px;
+        background: #080d18;
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 26px;
+      }
+      .simout input[type='range'] {
+        width: 100%;
+        accent-color: var(--gold);
+        margin: 14px 0;
+      }
+      .simout .link {
+        color: white;
+      }
+      .simout small {
+        color: var(--soft);
+      }
+      .simout p {
+        font-size: 1rem;
+        margin: 0.6em 0;
+      }
+      .simout output {
+        font-weight: 750;
+        color: var(--gold);
+      }
+      .simout .flex {
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .simout strong {
+        font-size: 1.45rem;
+      }
+      .gauge {
+        height: 11px;
+        background: #233355;
+        margin: 5px 0;
+      }
+      .gauge i {
+        display: block;
+        height: 100%;
+        background: var(--mint);
+        transition: width 0.25s;
+      }
+      .project {
+        margin-top: 20px;
+      }
+      .project small {
+        display: block;
+      }
+      .simout .control {
+        padding-top: 15px;
+        border-top: 1px solid #ffffff52;
+      }
+      .math {
+        margin-top: 18px;
+      }
+      footer {
+        margin: 90px auto 22px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        font-size: 0.95rem;
+      }
+      footer p {
+        max-width: 86ch;
+      }
+      footer a {
+        display: block;
+        font-weight: 700;
+        margin-top: 14px;
+      }
+      @media (max-width: 940px) {
+        .intro {
+          gap: 4%;
+          grid-template-columns: 1fr 1fr;
+        }
+        .intro p {
+          font-size: 1.1rem;
+        }
+        .belt {
+          grid-template-columns: repeat(4, 1fr);
+        }
+        .belt b {
+          min-height: 1.4em;
+        }
+        .scope,
+        .rack {
+          padding: 20px;
+        }
+        .split {
+          gap: 3%;
+        }
+        .sim {
+          grid-template-columns: 1fr 1fr;
+        }
+        .numbers {
+          grid-template-columns: 1fr 1fr;
+        }
+        .scope > .flex {
+          align-items: start;
+          flex-direction: column;
+          gap: 8px;
+        }
+        #runMeta {
+          text-align: left;
+        }
+        .row {
+          font-size: 0.9rem;
+        }
+        .simout {
+          position: static;
+        }
+        .take h3 {
+          font-size: 1.7rem;
+        }
+        nav {
+          gap: 14px;
+        }
+        time {
+          display: none;
+        }
+      }
+      @media (max-width: 720px) {
+        body {
+          font-size: 17px;
+        }
+        main,
+        header,
+        footer {
+          width: 92%;
+        }
+        header {
+          display: block;
+          padding: 16px 0 12px;
+        }
+        nav {
+          margin-top: 16px;
+          font-size: 0.89rem;
+          justify-content: space-between;
+          gap: 4px;
+          flex-wrap: wrap;
+        }
+        .intro,
+        .split,
+        .gateGrid,
+        .target {
+          display: flex;
+          flex-direction: column;
+          gap: 20px;
+        }
+        .intro {
+          margin: 32px 0 26px;
+          align-items: start;
+        }
+        .intro p {
+          font-size: 1.12rem;
+        }
+        .scope,
+        .rack,
+        .inspectStage,
+        .gateText,
+        .simout {
+          padding: 16px;
+        }
+        .scope .switch {
+          width: 100%;
+        }
+        .switch button {
+          padding: 9px 6px;
+          font-size: 0.9rem;
+          flex: 1;
+        }
+        .axis {
+          align-items: baseline;
+          font-size: 0.8rem;
+        }
+        .chart {
+          margin-top: 18px;
+        }
+        .metrics {
+          gap: 6px 14px;
+        }
+        .metrics strong {
+          font-size: 1.08rem;
+        }
+        .metrics,
+        .legend,
+        #runMeta {
+          font-size: 0.85rem;
+        }
+        .bar,
+        .unknown,
+        .track + .track .bar {
+          font-size: 0.8rem;
+        }
+        .track {
+          height: 40px;
+        }
+        .chart svg {
+          height: 105px;
+        }
+        .inspector {
+          width: 100%;
+        }
+        .numbers {
+          grid-template-columns: repeat(3, 1fr);
+          font-size: 0.8rem;
+        }
+        .numbers b {
+          font-size: 1rem;
+        }
+        .rows {
+          height: 200px;
+        }
+        .pick h3 {
+          font-size: 1.25rem;
+        }
+        .pick select {
+          font-size: 0.84rem;
+        }
+        .section {
+          margin-top: 64px;
+        }
+        .belt {
+          grid-template-columns: 1fr 1fr;
+        }
+        .belt button {
+          padding: 10px;
+        }
+        .belt svg {
+          width: 38px;
+          height: 38px;
+          margin-bottom: 2px;
+        }
+        .belt button:not(:last-child)::after {
+          top: 22px;
+        }
+        .belt b {
+          min-height: auto;
+        }
+        .tablebox tr {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          border-bottom: 1px solid var(--line);
+        }
+        .tablebox td:first-child {
+          grid-column: 1/-1;
+          text-align: left;
+          padding: 12px 0 4px;
+          font-size: 1.05rem;
+        }
+        .tablebox th:first-child {
+          display: none;
+        }
+        .tablebox th,
+        .tablebox td {
+          font-size: 0.95rem;
+          border: none;
+          padding: 8px 3px;
+          text-align: center;
+        }
+        .tablebox th {
+          font-size: 0.84rem;
+        }
+        .gateGrid {
+          margin-top: 15px;
+        }
+        .steps button {
+          padding: 7px 8px;
+        }
+        .steps b {
+          height: 32px;
+          width: 32px;
+        }
+        .steps button:before {
+          left: 23px;
+        }
+        .target {
+          gap: 24px;
+        }
+        .simout {
+          order: -1;
+          width: 100%;
+          position: sticky;
+          top: 0;
+          border-radius: 0;
+          z-index: 6;
+        }
+        .simout h3,
+        .simout p {
+          display: none;
+        }
+        .simout .control {
+          margin-top: 10px;
+          padding-top: 8px;
+        }
+        .simout .action,
+        .simout .link {
+          font-size: 0.88rem;
+          padding: 5px;
+        }
+        .projects {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 10px;
+        }
+        .project {
+          margin-top: 0;
+          font-size: 0.85rem;
+        }
+        .project small {
+          display: none;
+        }
+        .project strong {
+          font-size: 1.1rem;
+        }
+        .simout input[type='range'] {
+          margin: 9px 0;
+        }
+        .simout > small {
+          display: none;
+        }
+        .fix input {
+          scroll-margin-top: 250px;
+        }
+        .simout .flex {
+          gap: 2px;
+        }
+        .sim {
+          align-items: stretch;
+        }
+        .simout label {
+          font-size: 0.99rem;
+        }
+        .lead {
+          font-size: 1.12rem;
+        }
+      }
+      h1 {
+        font-size: clamp(42px, 6vw, 85px);
+        letter-spacing: -0.037em;
+        line-height: 0.99;
+      }
+      .intro {
+        grid-template-columns: 1.28fr 1fr;
+        gap: 4%;
+      }
+      .bar span {
+        flex: none;
+      }
+      .row[aria-pressed='true'] i {
+        opacity: 0.58;
+      }
+      .scope input {
+        cursor: ew-resize;
+      }
+      @media (max-width: 720px) {
+        h1 {
+          font-size: clamp(36px, 12.25vw, 66px);
+        }
+        .ruler span:nth-child(2),
+        .ruler span:nth-child(5) {
+          display: none;
+        }
+        .bar {
+          border-right-width: 1px;
+        }
+        .intro {
+          gap: 18px;
+        }
+        .rack .split {
+          gap: 25px;
+        }
+        .steps button {
+          min-height: 48px;
+        }
+        .simout > small {
+          display: block;
+          font-size: 0.8rem;
+          margin-bottom: 8px;
+        }
+      }
+      @media (max-height: 540px) {
+        .simout {
+          position: static;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body id="top">
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 48 32" fill="currentColor" aria-hidden="true">
+          <path d="M0 2h46L32 30H20L30 11H6ZM0 16h21l-7 14H3l3-6Z" /></svg
+        >Jet compiler research
+      </div>
+      <nav aria-label="Sections">
+        <a href="#trace">Traces</a><a href="#pipeline">Pipeline</a><a href="#cache">Incremental</a
+        ><a href="#fixes">Simulator</a>
+      </nav>
+      <time datetime="2026-12-16">16 December 2026</time>
+    </header>
+    <main>
+      <div class="intro">
+        <h1>Where Jet<br />spends its time</h1>
+        <p>
+          Jet checks 1,604 modules, runs code during compilation, then checks all 1,604 again. Twice. Those two return
+          trips cost <strong>241.202 seconds</strong> in a build that took 15 minutes and 35 seconds.
+        </p>
+      </div>
+      <section id="trace" aria-label="Interactive compiler traces">
+        <div class="scope">
+          <div class="flex">
+            <div class="switch" role="group" aria-label="Select run">
+              <button data-run="0">JetCLI full build (935.2s)</button
+              ><button data-run="1">Hello.jet warm check (7.1s)</button>
+            </div>
+            <div id="runMeta"></div>
+          </div>
+          <div class="chart">
+            <div class="axis"><b id="memory"></b><span id="peak"></span></div>
+            <div style="position: relative">
+              <svg
+                id="curve"
+                role="img"
+                viewBox="0 0 1000 150"
+                preserveAspectRatio="none"
+                aria-label="Sampled resident memory and cumulative peak over time"
+              ></svg>
+              <div id="bands"></div>
+              <div class="marker" id="cursor"></div>
+            </div>
+            <div id="ruler" class="ruler"></div>
+            <input
+              id="scrub"
+              type="range"
+              min="0"
+              step="1"
+              value="0"
+              aria-label="Read the most recent memory sample; use arrow keys to step between samples"
+            />
+          </div>
+          <div class="legend" id="legend"></div>
+          <div id="totals" class="metrics"></div>
+        </div>
+        <div class="rack">
+          <div class="split">
+            <div>
+              <div class="pick">
+                <h3>Inspect a phase</h3>
+                <select id="order" aria-label="Phase list order">
+                  <option value="rank">Longest first</option>
+                  <option value="time">Timeline + nested</option>
+                  <option value="child">Inside selection</option>
+                </select>
+              </div>
+              <div class="rows" id="rows" tabindex="0" aria-label="Scrollable phase list"></div>
+            </div>
+            <div class="inspector" id="info" aria-live="polite"></div>
+          </div>
+          <p id="coverage" class="note"></p>
+        </div>
+        <details class="explain">
+          <summary>How to read the bands, CPU clocks and memory samples</summary>
+          <p>
+            Read left to right. The upper band shows outer phases. The lower band opens up their longest children.
+            Select a segment or a row; use the timeline for short spans and deeper calls. Child time is
+            <strong>inside</strong> the parent. Dark gaps have no selected span. Durations come from closing records,
+            not rounded timestamp differences. A printed 0.000s is below the display precision or zero.
+          </p>
+          <p>
+            Wall time is how long you waited. The summary CPU clock adds up the process’s work across threads. Each
+            phase’s CPU clock covers the reporting task, not all its workers. Only the printed <code>cores</code> field
+            uses process CPU divided by elapsed time for an outer phase. Low occupancy can mean serial work, waiting or
+            imbalance; it doesn’t identify a lock.
+          </p>
+          <p>
+            The solid profile joins sampled resident memory (RSS, RAM held by the process); the dashed line tracks the
+            high-water mark. Drag the slider for exact samples. A phase’s peak is cumulative at close, not memory
+            allocated by that phase. The logger divides KB by 1,024 and calls the result MB. Missing fields stay
+            unreported.
+          </p>
+          <code class="src">Compiler/JetCLI/Source/CLI/Request.jet:4380–4386,4456–4462,4650–4656</code>
+        </details>
+        <div class="split take">
+          <h3 id="finding"></h3>
+          <p id="why"></p>
+        </div>
+      </section>
+      <section class="section" id="pipeline">
+        <h2>What happens when you press <code>jet build</code>?</h2>
+        <p class="lead">
+          Think of a workshop that turns a set of plans into a working machine. Jet can run little programs to change
+          the plans themselves. When that happens the inspectors have to come back.
+        </p>
+        <div class="belt" id="belt" role="group" aria-label="Compilation stages"></div>
+        <div class="split inspectStage" id="stage" aria-live="polite"></div>
+        <p class="note" style="margin-top: 15px">
+          Each station shows its outer spans, not its position on a clock. Compile-time work recurs between checks. The
+          early JetCLI log is missing. “Not run” means a check stops before production code generation.
+        </p>
+      </section>
+      <section class="section" id="cache">
+        <h2>Why does a no-edit check still take seven seconds?</h2>
+        <p class="lead">
+          A saved parse tree is like a bookmark. It tells Jet how to read a file again. A saved check result is a signed
+          receipt for the whole job. Only the receipt lets Jet skip the inspection.
+        </p>
+        <div class="tablebox">
+          <table aria-label="Elapsed times in seconds for eight threads, seed jet at a0.0.47">
+            <thead>
+              <tr>
+                <th>Command</th>
+                <th>Cold</th>
+                <th>Populate</th>
+                <th>Warm</th>
+                <th>Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>check --bootstrap-builtin-core Compiler/JetParser</code></td>
+                <td>145.28s</td>
+                <td>148.07s</td>
+                <td>139.88s</td>
+                <td>−3.7%</td>
+              </tr>
+              <tr>
+                <td><code>check Tools/Gauntlet/Kit</code><small>Embedded Core, 27 errors</small></td>
+                <td>30.09s</td>
+                <td>30.15s</td>
+                <td>29.21s</td>
+                <td>−2.9%</td>
+              </tr>
+              <tr>
+                <td><code>check Hello.jet</code><small>Standalone, embedded Core, no errors</small></td>
+                <td>7.44s</td>
+                <td>7.17s</td>
+                <td>7.14s</td>
+                <td>−4.1%</td>
+              </tr>
+              <tr>
+                <td><code>build -O0 Hello.jet</code><small>Standalone, embedded Core, no errors</small></td>
+                <td>8.10s</td>
+                <td>8.41s</td>
+                <td>8.22s</td>
+                <td class="call">+1.6%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">
+          Eight threads, <code>seed/jet</code> (<code>jet@a0.0.47</code>). Populate is the first
+          <code>--incremental</code> run. Warm repeats it unchanged. Percentages are reported warm versus cold, not
+          recomputed from rounded times. These single observations don’t establish a small speedup or slowdown. Only the
+          clean check is a direct test of a clean Hello receipt.
+        </p>
+        <h3 style="margin-top: 44px">Follow the receipt through the driver</h3>
+        <div class="gateGrid">
+          <div class="steps" id="steps" role="group" aria-label="Cache gates"></div>
+          <div class="gateText">
+            <div id="gate" aria-live="polite"></div>
+            <div class="control">
+              <button id="prev" class="link">Previous gate</button><button id="next" class="action">Next gate</button>
+            </div>
+          </div>
+        </div>
+        <p>
+          <strong>What the evidence supports:</strong> the sampled cache had <code>parse/</code>, <code>sema/</code> and
+          <code>x64/</code>, but no <code>check/</code>. The trace shows <code>keepgoing.final</code> and
+          <code>keepgoing.report</code> with zero rows and neither a check hit nor a miss counter. The seed’s debug
+          symbols include <code>jet_driver_layer0_eligible</code> but not the newer save helper. That fits the earlier
+          keep-going bypass. The trace does not log the rejected predicate or pin the seed to a source revision.
+        </p>
+        <details>
+          <summary>What about the 5.58s startup estimate and 0.037s backend?</summary>
+          <p>
+            The accompanying build figures put about 6.93s in the frontend and 0.037s in IR, x64 and linking. Even
+            eliminating all of that backend would save only 37ms there. The supplied Hello trace is a <em>check</em>,
+            with no production backend, so it cannot independently verify that split or the 5.58s fixed-cost estimate.
+          </p>
+          <p>
+            What it does show: Hello parses for 0.002s and closes at 0.005s, before most of the work. The six outer
+            phases from load through finalization total 5.696s and finish at 5.771s. They mix user and library work.
+            Treating 5.58s as measured Core-only time before user code starts would misread this trace.
+          </p>
+        </details>
+        <div class="target">
+          <div>
+            <h3>No edit: target &lt;20ms</h3>
+            <ol>
+              <li>Recognize an eligible check and validate the compiler, configuration and input snapshot.</li>
+              <li>
+                Revalidate recorded file and glob dependencies. Return the matching receipt, including diagnostics,
+                before loading modules.
+              </li>
+              <li>Measure the entire command. Key construction, validation and process startup all count.</li>
+            </ol>
+          </div>
+          <div>
+            <h3>One file: target &lt;150ms</h3>
+            <ol>
+              <li>A changed source invalidates the receipt. Restore a verified Core baseline and parse the edit.</li>
+              <li>
+                Recheck the changed body. Follow dependency edges if its public types, generated items or compile-time
+                inputs change.
+              </li>
+              <li>
+                Refresh the receipt only on a clean result. Fall back to wider checks whenever the dependency proof is
+                incomplete.
+              </li>
+            </ol>
+          </div>
+        </div>
+        <p class="note" style="margin-top: 20px">
+          Design targets for a clean repeat and a local edit, not measured results or limits for interface changes. See
+          <code>Docs/Spec/Reference/compiler-speed.md:51–81</code>.
+        </p>
+      </section>
+      <section class="section" id="fixes">
+        <h2>Which fix buys back the most time?</h2>
+        <p class="lead">
+          Try removing a fraction of the time spent in each candidate. The order follows measured wall time within each
+          workload. A phase’s duration sets an upper bound, not a promise that the work can disappear.
+        </p>
+        <div class="split sim">
+          <div id="fixList"></div>
+          <aside class="simout">
+            <h3>What-if times</h3>
+            <label for="fraction">Share removed per selected cost: <output id="ratio"></output></label
+            ><input type="range" min="0" max="100" step="1" value="50" id="fraction" /><small
+              >Hypothesis, not a benchmark. A receipt hit uses the 20ms budget instead of the slider.</small
+            >
+            <div id="projects" class="projects" aria-live="polite"></div>
+            <div class="control">
+              <button id="all" class="action">Select all</button><button class="link" id="reset">Reset</button>
+            </div>
+          </aside>
+        </div>
+        <details class="math" open>
+          <summary>Assumptions and limits of this model</summary>
+          <p>
+            Warm starts at the external 7.140s. There is no edit trace: the one-file estimate starts at the same 7.140s
+            as a proxy, not a measured edit time. A valid receipt replaces the entire warm path with a hypothetical 20ms
+            budget boundary; it never applies to an edit or a build. No savings stack on that hit.
+          </p>
+          <p>
+            Without a hit, subtract the slider fraction of selected, disjoint outer costs from the Hello baseline, using
+            the 6.800s trace as a cost proxy. Even removing both Hello frontend groups leaves 1.830s. Closing the rest
+            requires measuring remaining work and startup. The JetCLI model subtracts only selected non-overlapping
+            spans from 935.175s. The two rechecks and two runs are siblings. Initial finalization is separate. Unseen
+            time stays charged. Neither model prices new validation, cache I/O or scheduling overhead.
+          </p>
+        </details>
+      </section>
+    </main>
+    <footer>
+      <p>
+        <strong>Evidence, 16 December 2026.</strong> Python extraction from <code>g1g4-stage1.log</code> and
+        <code>hello-inc-warm.trace</code>. Phase locations refer to the reviewed development sources, not a claim that
+        the timed binaries contain every later change. No compiler was run to produce the projections.
+      </p>
+      <a href="#top">Back to the traces</a>
+    </footer>
+    <script>
+      'use strict';
+      const traces = [{"cores":2.1,"rss":9099,"peak":33525,"wall":935175,"cpu":1951054,"phases":9692,"rows":[{"cores":1.6,"items":9843,"rss":11156,"peak":12837,"name":"comptime","d":0,"start":159340,"end":192967,"wall":33627,"cpu":22705},{"items":3756,"rss":9548,"peak":10994,"name":"comptime.prefetch","d":1,"start":178892,"end":181572,"wall":2680,"cpu":2025},{"cores":2.4,"items":1604,"rss":15102,"peak":17875,"name":"sema.finalize","d":0,"start":193053,"end":320202,"wall":127148,"cpu":98916},{"items":48700,"rss":14703,"peak":16348,"name":"sema.bodies","d":1,"start":193111,"end":225125,"wall":32013,"cpu":11004},{"items":9843,"rss":11198,"peak":12837,"name":"sema.pass_open","d":2,"start":193111,"end":195339,"wall":2227,"cpu":2108},{"items":404,"rss":15203,"peak":17202,"name":"sema.codecs","d":1,"start":232236,"end":239411,"wall":7174,"cpu":5471},{"items":9843,"rss":14741,"peak":16348,"name":"sema.pass_open","d":2,"start":232239,"end":234484,"wall":2245,"cpu":2220},{"items":22,"rss":15417,"peak":17202,"name":"sema.derives","d":1,"start":241247,"end":246355,"wall":5108,"cpu":4990},{"items":9843,"rss":15116,"peak":17202,"name":"sema.pass_open","d":2,"start":241247,"end":243445,"wall":2197,"cpu":2165},{"items":7,"rss":15426,"peak":17202,"name":"sema.derives","d":1,"start":248150,"end":250701,"wall":2550,"cpu":2533},{"items":9843,"rss":15412,"peak":17202,"name":"sema.pass_open","d":2,"start":248150,"end":250338,"wall":2187,"cpu":2172},{"items":19,"rss":15629,"peak":17267,"name":"sema.derives","d":1,"start":250739,"end":255806,"wall":5066,"cpu":4990},{"items":9843,"rss":15420,"peak":17202,"name":"sema.pass_open","d":2,"start":250739,"end":252924,"wall":2184,"cpu":2170},{"items":9843,"rss":15634,"peak":17267,"name":"sema.pass_open","d":1,"start":258142,"end":260447,"wall":2304,"cpu":2268},{"items":7418,"rss":15734,"peak":17379,"name":"sema.core_demand","d":1,"start":260449,"end":267032,"wall":6582,"cpu":4125},{"items":1198,"rss":15755,"peak":17401,"name":"sema.core_demand","d":1,"start":269147,"end":272370,"wall":3222,"cpu":3030},{"items":205,"rss":16057,"peak":17694,"name":"sema.core_demand","d":1,"start":274347,"end":277359,"wall":3011,"cpu":2925},{"items":50,"rss":16240,"peak":17875,"name":"sema.core_demand","d":1,"start":279149,"end":282027,"wall":2878,"cpu":2847},{"items":13,"rss":15902,"peak":17875,"name":"sema.core_demand","d":1,"start":283745,"end":286692,"wall":2947,"cpu":2891},{"items":2,"rss":15895,"peak":17875,"name":"sema.core_demand","d":1,"start":286692,"end":287146,"wall":454,"cpu":451},{"items":2,"rss":15895,"peak":17875,"name":"sema.core_demand","d":1,"start":287147,"end":287611,"wall":464,"cpu":462},{"items":2,"rss":15895,"peak":17875,"name":"sema.core_demand","d":1,"start":287611,"end":288077,"wall":465,"cpu":463},{"items":37,"rss":15376,"peak":17875,"name":"sema.derives","d":1,"start":288112,"end":293533,"wall":5420,"cpu":5320},{"items":9843,"rss":15554,"peak":17875,"name":"sema.pass_open","d":2,"start":288112,"end":290550,"wall":2437,"cpu":2407},{"items":1604,"rss":15175,"peak":17875,"name":"sema.effects","d":1,"start":296649,"end":311207,"wall":14557,"cpu":13498},{"rss":15321,"peak":17875,"name":"sema.effects.nodes","d":2,"start":301175,"end":310102,"wall":8926,"cpu":8855},{"items":0,"rss":15186,"peak":17875,"name":"sema.facts","d":1,"start":316719,"end":319658,"wall":2939,"cpu":2929},{"cores":2.0,"items":10940,"rss":17674,"peak":20441,"name":"comptime.bodies","d":0,"start":324587,"end":679647,"wall":355059,"cpu":291821},{"items":704,"name":"comptime.body.run","d":1,"start":325756,"end":394691,"wall":68934,"cpu":53441},{"items":704,"rss":15771,"peak":17875,"name":"comptime.precheck","d":2,"start":328814,"end":340382,"wall":11567,"cpu":11522},{"items":2326,"rss":15082,"peak":17875,"name":"comptime.prefetch","d":2,"start":340382,"end":350356,"wall":9974,"cpu":4330},{"items":1450,"name":"comptime.build","d":2,"start":364387,"end":370720,"wall":6332,"cpu":649},{"items":1,"name":"comptime.load","d":2,"start":370720,"end":377329,"wall":6609,"cpu":3537},{"items":1,"name":"comptime.eval","d":2,"start":378812,"end":387603,"wall":8791,"cpu":8606,"label":"StaticRoutes.lower"},{"items":1604,"name":"comptime.body.recheck","d":1,"start":397085,"end":520240,"wall":123154,"cpu":99224},{"items":48700,"rss":15114,"peak":17875,"name":"sema.bodies","d":2,"start":402712,"end":432077,"wall":29364,"cpu":12615},{"items":10810,"rss":14001,"peak":17875,"name":"sema.pass_open","d":3,"start":402712,"end":405278,"wall":2565,"cpu":2434},{"items":404,"rss":15133,"peak":17875,"name":"sema.codecs","d":2,"start":437608,"end":445447,"wall":7838,"cpu":6250},{"items":10810,"rss":15058,"peak":17875,"name":"sema.pass_open","d":3,"start":437609,"end":440064,"wall":2455,"cpu":2437},{"items":22,"rss":14995,"peak":17875,"name":"sema.derives","d":2,"start":445486,"end":450880,"wall":5393,"cpu":5308},{"items":10810,"rss":14993,"peak":17875,"name":"sema.pass_open","d":3,"start":445486,"end":447795,"wall":2309,"cpu":2289},{"items":7,"rss":14985,"peak":17875,"name":"sema.derives","d":2,"start":450918,"end":453722,"wall":2803,"cpu":2786},{"items":10810,"rss":14972,"peak":17875,"name":"sema.pass_open","d":3,"start":450918,"end":453250,"wall":2331,"cpu":2316},{"items":19,"rss":14790,"peak":17875,"name":"sema.derives","d":2,"start":453762,"end":459241,"wall":5479,"cpu":5428},{"items":10810,"rss":14965,"peak":17875,"name":"sema.pass_open","d":3,"start":453762,"end":456108,"wall":2346,"cpu":2331},{"items":10810,"rss":14765,"peak":17875,"name":"sema.pass_open","d":2,"start":459498,"end":461918,"wall":2420,"cpu":2402},{"items":7601,"rss":14893,"peak":17875,"name":"sema.core_demand","d":2,"start":461923,"end":468805,"wall":6882,"cpu":4833},{"items":1149,"rss":15264,"peak":17875,"name":"sema.core_demand","d":2,"start":471101,"end":475473,"wall":4371,"cpu":4248},{"items":199,"rss":15587,"peak":17875,"name":"sema.core_demand","d":2,"start":475482,"end":478994,"wall":3512,"cpu":3430},{"items":50,"rss":15588,"peak":17875,"name":"sema.core_demand","d":2,"start":478997,"end":482420,"wall":3423,"cpu":3391},{"items":13,"rss":15588,"peak":17875,"name":"sema.core_demand","d":2,"start":482421,"end":485679,"wall":3257,"cpu":3218},{"items":2,"rss":15590,"peak":17875,"name":"sema.core_demand","d":2,"start":485679,"end":486277,"wall":597,"cpu":594},{"items":2,"rss":15590,"peak":17875,"name":"sema.core_demand","d":2,"start":486277,"end":486879,"wall":602,"cpu":599},{"items":2,"rss":15591,"peak":17875,"name":"sema.core_demand","d":2,"start":486880,"end":487486,"wall":605,"cpu":602},{"items":39,"rss":15599,"peak":17875,"name":"sema.derives","d":2,"start":487535,"end":493195,"wall":5659,"cpu":5582},{"items":10810,"rss":15552,"peak":17875,"name":"sema.pass_open","d":3,"start":487535,"end":490057,"wall":2521,"cpu":2505},{"items":1604,"rss":15263,"peak":17875,"name":"sema.effects","d":2,"start":494780,"end":510082,"wall":15302,"cpu":14217},{"rss":15577,"peak":17875,"name":"sema.effects.nodes","d":3,"start":499587,"end":508927,"wall":9339,"cpu":9268},{"items":359094,"rss":15217,"peak":17875,"name":"sema.facts","d":2,"start":515645,"end":518764,"wall":3119,"cpu":3086},{"items":15,"name":"comptime.body.run","d":1,"start":527355,"end":548832,"wall":21476,"cpu":20580},{"items":1604,"name":"comptime.body.recheck","d":1,"start":551921,"end":669970,"wall":118048,"cpu":95458},{"items":48700,"rss":17556,"peak":19981,"name":"sema.bodies","d":2,"start":555640,"end":584600,"wall":28959,"cpu":13039},{"items":10940,"rss":16874,"peak":19981,"name":"sema.pass_open","d":3,"start":555640,"end":558253,"wall":2613,"cpu":2465},{"items":404,"rss":17465,"peak":19981,"name":"sema.codecs","d":2,"start":589747,"end":597031,"wall":7283,"cpu":5850},{"items":10940,"rss":17430,"peak":19981,"name":"sema.pass_open","d":3,"start":589750,"end":592258,"wall":2507,"cpu":2488},{"items":22,"rss":17472,"peak":19981,"name":"sema.derives","d":2,"start":597072,"end":602846,"wall":5774,"cpu":5692},{"items":10940,"rss":17460,"peak":19981,"name":"sema.pass_open","d":3,"start":597072,"end":599610,"wall":2538,"cpu":2519},{"items":7,"rss":17478,"peak":19981,"name":"sema.derives","d":2,"start":602894,"end":606186,"wall":3291,"cpu":3272},{"items":10940,"rss":17465,"peak":19981,"name":"sema.pass_open","d":3,"start":602894,"end":605472,"wall":2578,"cpu":2562},{"items":19,"rss":17484,"peak":19981,"name":"sema.derives","d":2,"start":606248,"end":611975,"wall":5726,"cpu":5684},{"items":10940,"rss":17472,"peak":19981,"name":"sema.pass_open","d":3,"start":606248,"end":608776,"wall":2528,"cpu":2512},{"items":10940,"rss":17483,"peak":19981,"name":"sema.pass_open","d":2,"start":612244,"end":614925,"wall":2681,"cpu":2664},{"items":7605,"rss":17610,"peak":19981,"name":"sema.core_demand","d":2,"start":614930,"end":621492,"wall":6562,"cpu":4737},{"items":1145,"rss":17628,"peak":19981,"name":"sema.core_demand","d":2,"start":621525,"end":625390,"wall":3865,"cpu":3745},{"items":199,"rss":17633,"peak":19981,"name":"sema.core_demand","d":2,"start":625400,"end":629102,"wall":3702,"cpu":3620},{"items":50,"rss":17634,"peak":19981,"name":"sema.core_demand","d":2,"start":629105,"end":632303,"wall":3198,"cpu":3164},{"items":13,"rss":17634,"peak":19981,"name":"sema.core_demand","d":2,"start":632304,"end":635657,"wall":3352,"cpu":3314},{"items":2,"rss":17638,"peak":19981,"name":"sema.core_demand","d":2,"start":635658,"end":636166,"wall":507,"cpu":505},{"items":2,"rss":17638,"peak":19981,"name":"sema.core_demand","d":2,"start":636166,"end":636676,"wall":509,"cpu":507},{"items":2,"rss":17638,"peak":19981,"name":"sema.core_demand","d":2,"start":636676,"end":637183,"wall":506,"cpu":503},{"items":39,"rss":17647,"peak":19981,"name":"sema.derives","d":2,"start":637232,"end":642882,"wall":5650,"cpu":5576},{"items":10940,"rss":17633,"peak":19981,"name":"sema.pass_open","d":3,"start":637232,"end":639722,"wall":2489,"cpu":2474},{"items":1604,"rss":17137,"peak":19981,"name":"sema.effects","d":2,"start":644470,"end":659674,"wall":15204,"cpu":14102},{"rss":17487,"peak":19981,"name":"sema.effects.nodes","d":3,"start":649414,"end":658505,"wall":9091,"cpu":9016},{"items":359094,"rss":16637,"peak":19981,"name":"sema.facts","d":2,"start":665208,"end":668323,"wall":3115,"cpu":3091},{"cores":1.0,"items":10940,"rss":17797,"peak":20441,"name":"comptime.validate","d":0,"start":679677,"end":679990,"wall":313,"cpu":312},{"cores":1.6,"items":12058,"rss":26337,"peak":33525,"name":"comptime.settled","d":0,"start":680227,"end":833811,"wall":153583,"cpu":130553},{"items":6,"rss":24902,"peak":24902,"name":"comptime.precheck","d":1,"start":701102,"end":758443,"wall":57340,"cpu":57131},{"items":347,"rss":24940,"peak":24975,"name":"comptime.prefetch","d":1,"start":758443,"end":762441,"wall":3998,"cpu":3726},{"items":619,"name":"comptime.build","d":1,"start":776232,"end":788264,"wall":12031,"cpu":2343},{"items":1,"name":"comptime.load","d":1,"start":788264,"end":808087,"wall":19823,"cpu":8483},{"cores":1.0,"items":6375,"rss":26237,"peak":33525,"name":"driver.prelower.merge","d":0,"start":833830,"end":834131,"wall":301,"cpu":294},{"cores":1.1,"items":58328,"rss":26035,"peak":33525,"name":"driver.prelower.owners","d":0,"start":834131,"end":836986,"wall":2854,"cpu":1968},{"cores":4.7,"items":58328,"rss":26041,"peak":33525,"name":"driver.tidy","d":0,"start":836986,"end":837321,"wall":335,"cpu":89},{"items":0,"rss":26062,"peak":33525,"name":"driver.prelower.registration","d":0,"start":837323,"end":837413,"wall":89,"cpu":85},{"cores":3.8,"items":52183,"rss":26146,"peak":33525,"name":"lower","d":0,"start":837413,"end":837866,"wall":452,"cpu":392},{"rss":26149,"peak":33525,"name":"driver.preassemble.entry","d":0,"start":837866,"end":837907,"wall":41,"cpu":41},{"cores":1.3,"items":140,"rss":26095,"peak":33525,"name":"driver.result","d":0,"start":837907,"end":841426,"wall":3519,"cpu":2742},{"items":30,"rss":26066,"peak":33525,"name":"driver.result.budget","d":1,"start":837910,"end":841319,"wall":3409,"cpu":2641},{"cores":3.9,"rss":25634,"peak":33525,"name":"driver.release","d":0,"start":841427,"end":841587,"wall":160,"cpu":72},{"items":0,"rss":25632,"peak":33525,"name":"keepgoing.final","d":0,"start":841594,"end":841594,"wall":0,"cpu":0},{"items":0,"rss":25578,"peak":33525,"name":"keepgoing.report","d":0,"start":841609,"end":841614,"wall":5,"cpu":0},{"items":0,"rss":25383,"peak":33525,"name":"cli.diagnostics","d":0,"start":845116,"end":845117,"wall":0,"cpu":0},{"items":54,"rss":25383,"peak":33525,"name":"cli.authority","d":0,"start":845117,"end":845118,"wall":1,"cpu":0},{"rss":25400,"peak":33525,"name":"native.sources","d":0,"start":847033,"end":847052,"wall":19,"cpu":3},{"cores":4.7,"items":87848,"rss":26493,"peak":33525,"name":"ir.build","d":0,"start":847121,"end":855119,"wall":7997,"cpu":2729},{"items":45069,"rss":27484,"peak":33525,"name":"ir.build.parts","d":1,"start":848335,"end":853230,"wall":4895,"cpu":80},{"cores":2.7,"items":87848,"rss":17402,"peak":33525,"name":"ir.opt","d":0,"start":857037,"end":904127,"wall":47089,"cpu":35044,"label":"O1"},{"cores":1.1,"items":87848,"rss":15657,"peak":33525,"name":"ir.lint","d":0,"start":904127,"end":912057,"wall":7930,"cpu":7756},{"cores":4.8,"items":88107,"rss":14374,"peak":33525,"name":"ir.x64","d":0,"start":912352,"end":924008,"wall":11655,"cpu":4180},{"items":88107,"rss":14675,"peak":33525,"name":"ir.x64.select","d":1,"start":914130,"end":922879,"wall":8748,"cpu":1487},{"cores":2.4,"items":87852,"rss":10978,"peak":33525,"name":"ir.object","d":0,"start":924008,"end":929326,"wall":5317,"cpu":4274},{"items":0,"rss":10978,"peak":33525,"name":"native.foreign","d":0,"start":929329,"end":929329,"wall":0,"cpu":0},{"cores":1.3,"items":2,"rss":9880,"peak":33525,"name":"native.link","d":0,"start":929330,"end":933113,"wall":3783,"cpu":3531},{"cores":0.9,"items":442898344,"rss":9714,"peak":33525,"name":"native.write","d":0,"start":933523,"end":933737,"wall":214,"cpu":201},{"cores":0.2,"rss":9099,"peak":33525,"name":"cli.lock","d":0,"start":934971,"end":935175,"wall":203,"cpu":46}],"mem":[[169893,9601,10994],[169989,9602,10994],[170051,9603,10994],[170110,9605,10994],[170354,9618,10994],[170409,9619,10994],[170493,9623,10994],[170545,9625,10994],[170595,9626,10994],[170860,9623,10994],[170926,9624,10994],[173573,9782,10994],[173771,9784,10994],[174052,9785,10994],[174228,9789,10994],[175523,9764,10994],[175807,9765,10994],[176732,9637,10994],[176895,9639,10994],[177004,9640,10994],[178358,9497,10994],[178441,9478,10994],[178892,9480,10994],[181572,9548,10994],[182160,9562,10994],[182375,9564,10994],[182694,9562,10994],[184005,9575,10994],[185282,9577,10994],[185336,9578,10994],[185411,9579,10994],[185590,9580,10994],[186230,9581,10994],[186341,9580,10994],[187112,9578,10994],[187427,9577,10994],[188965,9586,10994],[192967,11156,12837],[193215,11165,12837],[195339,11198,12837],[198690,13278,13287],[199889,13405,13405],[200215,13432,13432],[201060,13531,13531],[201491,13557,13557],[201919,13598,13598],[202535,13665,13665],[203138,13709,13709],[203647,13772,13772],[204381,13841,13841],[205001,13909,13909],[205574,13967,13967],[206125,14033,14033],[206668,14091,14091],[207131,14158,14158],[207607,14232,14232],[208142,14284,14284],[208732,14363,14363],[209247,14441,14441],[209733,14509,14509],[210092,14559,14559],[210610,14627,14627],[211062,14684,14684],[211523,14749,14749],[211848,14795,14795],[212281,14852,14852],[212758,14909,14909],[213233,14985,14985],[213738,15033,15033],[214164,15108,15108],[214533,15183,15183],[214946,15220,15220],[215394,15275,15275],[215725,15372,15372],[216061,15400,15400],[216389,15439,15439],[216692,15534,15534],[216987,15591,15591],[217253,15607,15607],[217486,15743,15743],[217487,15744,15744],[217596,15750,15750],[217682,15840,15840],[217700,15860,15860],[217701,15862,15862],[217702,15863,15863],[217703,15860,15860],[217766,15906,15909],[217774,15914,15914],[217788,15928,15928],[217819,15954,15954],[217825,15960,15960],[217837,15974,15974],[217846,16000,16000],[217920,16053,16053],[217947,16059,16059],[217956,16062,16062],[218298,16209,16245],[218300,16210,16245],[218351,16211,16245],[218414,16212,16245],[218498,16213,16245],[218550,16214,16245],[218560,16215,16245],[218564,16214,16245],[218565,16213,16245],[218567,16214,16245],[219136,16316,16316],[219348,16317,16317],[221674,16348,16348],[225125,14703,16348],[234484,14741,16348],[236945,17169,17202],[238222,16984,17202],[239411,15203,17202],[243445,15116,17202],[245373,17058,17202],[246355,15417,17202],[250338,15412,17202],[250701,15426,17202],[252924,15420,17202],[254792,17269,17269],[255806,15629,17267],[257993,15601,17267],[258142,15608,17267],[260447,15634,17267],[262523,17294,17294],[262754,17315,17315],[263215,17346,17346],[263473,17354,17354],[263717,17359,17359],[264023,17366,17366],[264604,17372,17372],[265515,17377,17377],[267032,15734,17379],[271157,17393,17393],[271379,17404,17404],[272370,15755,17401],[276370,17699,17699],[277359,16057,17694],[281039,17875,17875],[282027,16240,17875],[285630,17800,17875],[286692,15902,17875],[287146,15895,17875],[290550,15554,17875],[292500,17127,17875],[293533,15376,17875],[295870,15231,17875],[296649,15335,17875],[299837,16817,17875],[300662,16860,17875],[300955,16385,17875],[301175,15986,17875],[310102,15321,17875],[310414,15340,17875],[310973,15361,17875],[311207,15175,17875],[311334,15176,17875],[319658,15186,17875],[319708,15187,17875],[320202,15102,17875],[325146,15656,17875],[340382,15771,17875],[350356,15082,17875],[350608,15084,17875],[350733,15088,17875],[352122,15089,17875],[352671,15090,17875],[352727,15091,17875],[352946,15092,17875],[353190,15093,17875],[353406,15092,17875],[353457,15091,17875],[388042,12791,17875],[388086,12799,17875],[388291,12814,17875],[388366,12819,17875],[389669,12864,17875],[402822,13930,17875],[405278,14001,17875],[409149,15990,17875],[410492,16082,17875],[411301,16092,17875],[411793,16108,17875],[412355,16126,17875],[412999,16154,17875],[413532,16168,17875],[414118,16192,17875],[414888,16217,17875],[415464,16243,17875],[415927,16263,17875],[416431,16280,17875],[417094,16306,17875],[417534,16327,17875],[418062,16346,17875],[418520,16360,17875],[419186,16392,17875],[419783,16417,17875],[420202,16436,17875],[420536,16449,17875],[421065,16468,17875],[421478,16486,17875],[421904,16504,17875],[422287,16517,17875],[422653,16534,17875],[423083,16548,17875],[423518,16563,17875],[423902,16576,17875],[424162,16587,17875],[424468,16599,17875],[424791,16612,17875],[425046,16623,17875],[425273,16634,17875],[425526,16647,17875],[425759,16656,17875],[425980,16670,17875],[426283,16695,17875],[426291,16696,17875],[426305,16698,17875],[426313,16699,17875],[426324,16700,17875],[426330,16701,17875],[426334,16702,17875],[426345,16706,17875],[426359,16707,17875],[426396,16708,17875],[426403,16709,17875],[426409,16710,17875],[426417,16713,17875],[426424,16717,17875],[426434,16722,17875],[426442,16724,17875],[426459,16727,17875],[426466,16728,17875],[426477,16729,17875],[426482,16731,17875],[426485,16732,17875],[426488,16733,17875],[426494,16734,17875],[426496,16738,17875],[426504,16739,17875],[426512,16741,17875],[426515,16743,17875],[426519,16744,17875],[426541,16750,17875],[426545,16753,17875],[426548,16754,17875],[426552,16755,17875],[426561,16759,17875],[426569,16761,17875],[426577,16764,17875],[426584,16765,17875],[426588,16767,17875],[426605,16773,17875],[426612,16776,17875],[426615,16781,17875],[426620,16782,17875],[426647,16789,17875],[426693,16790,17875],[426709,16801,17875],[426712,16803,17875],[426716,16805,17875],[426739,16814,17875],[426744,16819,17875],[426745,16821,17875],[426749,16831,17875],[426752,16838,17875],[426756,16818,17875],[426758,16820,17875],[426759,16822,17875],[426795,16851,17875],[426808,16860,17875],[426840,16851,17875],[426851,16793,17875],[427024,16791,17875],[427032,16792,17875],[427058,16793,17875],[427074,16794,17875],[427085,16793,17875],[427091,16794,17875],[427093,16793,17875],[427097,16794,17875],[427115,16795,17875],[427946,16796,17875],[432077,15114,17875],[440064,15058,17875],[443067,16888,17875],[444151,16894,17875],[445447,15133,17875],[447795,14993,17875],[449796,16691,17875],[450880,14995,17875],[453250,14972,17875],[453722,14985,17875],[456108,14965,17875],[458146,16573,17875],[459241,14790,17875],[459338,14751,17875],[459497,14759,17875],[461918,14765,17875],[464125,16478,17875],[464393,16502,17875],[464821,16536,17875],[465130,16550,17875],[465375,16560,17875],[465993,16580,17875],[466968,16581,17875],[468805,14893,17875],[474204,16950,17875],[474273,16955,17875],[475473,15264,17875],[477885,17275,17875],[478994,15587,17875],[481253,17271,17875],[482420,15588,17875],[484556,17269,17875],[485679,15588,17875],[486277,15590,17875],[487486,15591,17875],[490057,15552,17875],[492109,17297,17875],[493195,15599,17875],[493296,15560,17875],[494780,15733,17875],[498189,17312,17875],[499054,17269,17875],[499360,16839,17875],[499587,16441,17875],[508927,15577,17875],[509226,15586,17875],[509856,15465,17875],[510082,15263,17875],[510207,15264,17875],[518764,15217,17875],[519716,15227,17875],[527333,17390,19981],[530429,17515,19981],[530853,17465,19981],[531144,17452,19981],[531256,17453,19981],[531275,17454,19981],[531426,17456,19981],[533030,17385,19981],[533338,17352,19981],[544613,17413,19981],[555747,16840,19981],[558253,16874,19981],[562557,18779,19981],[563542,18823,19981],[563977,18832,19981],[564635,18852,19981],[565169,18781,19981],[565646,18749,19981],[566421,18719,19981],[567005,18742,19981],[567748,18768,19981],[568284,18780,19981],[568867,18772,19981],[569406,18786,19981],[569924,18804,19981],[570446,18826,19981],[570943,18821,19981],[571413,18842,19981],[572070,18872,19981],[572537,18892,19981],[573004,18913,19981],[573391,18927,19981],[573868,18947,19981],[574264,18964,19981],[574730,18980,19981],[575153,18995,19981],[575493,19010,19981],[575938,19024,19981],[576341,19041,19981],[576664,19053,19981],[576962,19054,19981],[577242,19067,19981],[577609,19082,19981],[577811,19090,19981],[578038,19104,19981],[578346,19115,19981],[578574,19126,19981],[578916,19149,19981],[579019,19159,19981],[579036,19162,19981],[579049,19163,19981],[579056,19164,19981],[579062,19165,19981],[579067,19167,19981],[579075,19168,19981],[579087,19169,19981],[579136,19173,19981],[579155,19174,19981],[579157,19175,19981],[579169,19178,19981],[579192,19196,19981],[579197,19197,19981],[579207,19201,19981],[579229,19202,19981],[579231,19205,19981],[579236,19204,19981],[579248,19205,19981],[579249,19206,19981],[579253,19207,19981],[579260,19208,19981],[579270,19211,19981],[579273,19212,19981],[579274,19214,19981],[579287,19216,19981],[579292,19217,19981],[579304,19221,19981],[579311,19222,19981],[579320,19226,19981],[579322,19227,19981],[579337,19243,19981],[579344,19229,19981],[579353,19230,19981],[579375,19234,19981],[579378,19235,19981],[579382,19237,19981],[579391,19243,19981],[579406,19244,19981],[579422,19245,19981],[579461,19255,19981],[579474,19262,19981],[579522,19276,19981],[579524,19277,19981],[579540,19283,19981],[579578,19308,19981],[579579,19309,19981],[579580,19310,19981],[579586,19315,19981],[579589,19318,19981],[579594,19322,19981],[579612,19332,19981],[579619,19337,19981],[579641,19250,19981],[579839,19252,19981],[579849,19253,19981],[579854,19252,19981],[579857,19253,19981],[579893,19254,19981],[579925,19255,19981],[579961,19256,19981],[580024,19258,19981],[580033,19257,19981],[580049,19258,19981],[580066,19259,19981],[580073,19260,19981],[580076,19259,19981],[580130,19258,19981],[580219,19260,19981],[584600,17556,19981],[592258,17430,19981],[595724,19163,19981],[597031,17465,19981],[599610,17460,19981],[601755,19170,19981],[602846,17472,19981],[605472,17465,19981],[606186,17478,19981],[608776,17472,19981],[610886,19181,19981],[611975,17484,19981],[612082,17445,19981],[612244,17452,19981],[614925,17483,19981],[617020,19196,19981],[617255,19218,19981],[617618,19244,19981],[618006,19271,19981],[618285,19282,19981],[618537,19291,19981],[618857,19303,19981],[619450,19302,19981],[621492,17610,19981],[624018,19330,19981],[624191,19336,19981],[625390,17628,19981],[627906,19335,19981],[629102,17633,19981],[631206,19330,19981],[632303,17634,19981],[634535,19328,19981],[635657,17634,19981],[636166,17638,19981],[639722,17633,19981],[641788,19347,19981],[642882,17647,19981],[642976,17608,19981],[644470,17774,19981],[648007,19349,19981],[648867,19300,19981],[649182,18826,19981],[649414,18452,19981],[658505,17487,19981],[658815,17492,19981],[659436,17364,19981],[659674,17137,19981],[668323,16637,19981],[669410,16522,19981],[678411,17415,20441],[679647,17674,20441],[679990,17797,20441],[758443,24902,24902],[762441,24940,24975],[773869,24951,24975],[774044,24954,24975],[775578,24954,24988],[775870,24955,24988],[815216,26148,33525],[833811,26337,33525],[834131,26237,33525],[836986,26035,33525],[837321,26041,33525],[837413,26062,33525],[837498,26087,33525],[837716,26088,33525],[837866,26146,33525],[837907,26149,33525],[841319,26066,33525],[841390,26049,33525],[841426,26095,33525],[841587,25634,33525],[841594,25632,33525],[841614,25578,33525],[845117,25383,33525],[847052,25400,33525],[848332,25409,33525],[853230,27484,33525],[853809,27674,33525],[853974,27558,33525],[854334,27126,33525],[854415,27134,33525],[855017,26901,33525],[855119,26493,33525],[904127,17402,33525],[912057,15657,33525],[914034,15115,33525],[914130,15130,33525],[922879,14675,33525],[924006,14376,33525],[924008,14374,33525],[929326,10978,33525],[933113,9880,33525],[933737,9714,33525],[935175,9099,33525]],"file":"g1g4-stage1.log"},{"cores":1.8,"rss":516,"peak":660,"wall":6800,"cpu":12558,"phases":379,"rows":[{"items":1,"rss":68,"peak":194,"name":"sources","d":0,"start":0,"end":1,"wall":1,"cpu":1},{"cores":1.8,"items":60,"rss":161,"peak":194,"name":"load","d":0,"start":1,"end":540,"wall":538,"cpu":452},{"items":1,"name":"parse","d":1,"start":2,"end":5,"wall":2,"cpu":0,"label":"Hello.jet"},{"items":512,"name":"parse","d":1,"start":78,"end":154,"wall":75,"cpu":61,"label":"Core/Math/Math.jet"},{"items":70,"name":"parse","d":1,"start":184,"end":249,"wall":64,"cpu":61,"label":"Core/Math/TrigTables.jet"},{"cores":2.1,"items":3,"rss":406,"peak":513,"name":"expand_items","d":0,"start":559,"end":2598,"wall":2039,"cpu":1124},{"items":25,"rss":229,"peak":250,"name":"register","d":1,"start":578,"end":1200,"wall":621,"cpu":197},{"items":25,"rss":252,"peak":260,"name":"sema.check","d":1,"start":1200,"end":1262,"wall":62,"cpu":56},{"items":35,"rss":453,"peak":513,"name":"comptime","d":1,"start":1263,"end":2560,"wall":1297,"cpu":813},{"items":208,"rss":288,"peak":288,"name":"comptime.prefetch","d":2,"start":1298,"end":1426,"wall":127,"cpu":20},{"items":247,"name":"comptime.closure","d":2,"start":1426,"end":1545,"wall":118,"cpu":92,"label":"CivilDate"},{"items":265,"name":"comptime.closure","d":2,"start":1560,"end":1639,"wall":78,"cpu":78,"label":"Timestamp"},{"items":1,"name":"comptime.load","d":2,"start":1695,"end":1786,"wall":90,"cpu":45},{"items":66,"name":"comptime.closure","d":2,"start":1803,"end":1858,"wall":54,"cpu":31,"label":"__jet_expand_items__Timestamp"},{"items":1,"name":"comptime.load","d":2,"start":1916,"end":1986,"wall":70,"cpu":44},{"items":1,"name":"comptime.load","d":2,"start":2034,"end":2091,"wall":56,"cpu":38},{"items":1,"name":"comptime.load","d":2,"start":2153,"end":2214,"wall":61,"cpu":40},{"items":1,"name":"comptime.load","d":2,"start":2261,"end":2323,"wall":62,"cpu":40},{"items":1,"name":"comptime.load","d":2,"start":2389,"end":2461,"wall":71,"cpu":47},{"cores":2.1,"items":62,"rss":476,"peak":538,"name":"register","d":0,"start":2649,"end":3803,"wall":1154,"cpu":849},{"cores":1.5,"items":62,"rss":520,"peak":548,"name":"sema.check","d":0,"start":3804,"end":3976,"wall":171,"cpu":157},{"cores":2.0,"items":277,"rss":530,"peak":562,"name":"comptime","d":0,"start":3976,"end":4192,"wall":215,"cpu":179},{"cores":2.0,"items":62,"rss":610,"peak":660,"name":"sema.finalize","d":0,"start":4192,"end":5771,"wall":1579,"cpu":1323},{"items":700,"rss":549,"peak":584,"name":"sema.bodies","d":1,"start":4245,"end":4573,"wall":327,"cpu":264},{"items":277,"rss":532,"peak":562,"name":"sema.pass_open","d":2,"start":4245,"end":4307,"wall":62,"cpu":59},{"items":204,"name":"sema.module","d":2,"start":4341,"end":4404,"wall":63,"cpu":45,"label":"core.math"},{"items":277,"rss":551,"peak":584,"name":"sema.pass_open","d":1,"start":4646,"end":4706,"wall":60,"cpu":60},{"items":596,"rss":575,"peak":614,"name":"sema.core_demand","d":1,"start":4706,"end":4968,"wall":261,"cpu":164},{"items":98,"rss":588,"peak":623,"name":"sema.core_demand","d":1,"start":4997,"end":5099,"wall":101,"cpu":89},{"items":56,"rss":592,"peak":628,"name":"sema.core_demand","d":1,"start":5125,"end":5228,"wall":102,"cpu":77},{"items":24,"rss":599,"peak":631,"name":"sema.core_demand","d":1,"start":5255,"end":5342,"wall":87,"cpu":67},{"items":11,"rss":599,"peak":631,"name":"sema.core_demand","d":1,"start":5366,"end":5388,"wall":21,"cpu":21},{"items":7,"rss":599,"peak":631,"name":"sema.core_demand","d":1,"start":5388,"end":5397,"wall":9,"cpu":9},{"items":3,"rss":599,"peak":631,"name":"sema.core_demand","d":1,"start":5398,"end":5410,"wall":12,"cpu":12},{"items":2,"rss":599,"peak":631,"name":"sema.core_demand","d":1,"start":5410,"end":5413,"wall":3,"cpu":3},{"items":5,"rss":599,"peak":631,"name":"sema.derives","d":1,"start":5414,"end":5485,"wall":71,"cpu":70},{"items":277,"rss":599,"peak":631,"name":"sema.pass_open","d":2,"start":5414,"end":5474,"wall":59,"cpu":59},{"items":62,"rss":655,"peak":655,"name":"sema.effects","d":1,"start":5566,"end":5673,"wall":107,"cpu":94},{"cores":1.0,"items":278,"rss":580,"peak":660,"name":"comptime.bodies","d":0,"start":5808,"end":6212,"wall":404,"cpu":374},{"items":1,"name":"comptime.body.run","d":1,"start":5808,"end":6144,"wall":335,"cpu":306,"label":"ExpiryChecked.check"},{"items":278,"rss":580,"peak":660,"name":"comptime.validate","d":0,"start":6212,"end":6213,"wall":0,"cpu":0},{"items":0,"rss":580,"peak":660,"name":"comptime.settled","d":0,"start":6214,"end":6214,"wall":0,"cpu":0},{"items":6,"rss":580,"peak":660,"name":"driver.prelower.merge","d":0,"start":6214,"end":6214,"wall":0,"cpu":0},{"items":1503,"rss":584,"peak":660,"name":"driver.prelower.owners","d":0,"start":6214,"end":6226,"wall":11,"cpu":11},{"items":1503,"rss":584,"peak":660,"name":"driver.tidy","d":0,"start":6226,"end":6227,"wall":0,"cpu":0},{"rss":584,"peak":660,"name":"driver.check.entry","d":0,"start":6227,"end":6227,"wall":0,"cpu":0},{"rss":584,"peak":660,"name":"driver.check.facts","d":0,"start":6227,"end":6228,"wall":0,"cpu":0},{"items":0,"rss":570,"peak":660,"name":"keepgoing.final","d":0,"start":6461,"end":6461,"wall":0,"cpu":0},{"items":0,"rss":570,"peak":660,"name":"keepgoing.report","d":0,"start":6566,"end":6566,"wall":0,"cpu":0}],"mem":[[1,68,194],[540,161,194],[1200,229,250],[1262,252,260],[1426,288,288],[1560,307,307],[1644,313,313],[1795,414,482],[1864,418,482],[2096,438,508],[2330,441,513],[2560,453,513],[2598,406,513],[3803,476,538],[3976,520,548],[4089,523,550],[4109,527,550],[4192,530,562],[4248,531,562],[4307,532,562],[4334,536,562],[4405,581,581],[4406,582,582],[4407,583,583],[4490,585,585],[4492,586,586],[4530,587,587],[4573,549,584],[4641,550,584],[4706,551,584],[4864,612,612],[4926,614,614],[4968,575,614],[5073,627,627],[5099,588,623],[5203,630,630],[5228,592,628],[5318,634,634],[5342,599,631],[5544,601,631],[5635,655,655],[5685,614,660],[5771,610,660],[5808,571,660],[5905,573,660],[6021,577,660],[6208,580,660],[6226,584,660],[6461,570,660],[6800,516,660]],"file":"hello-inc-warm.trace"}];
+      const refs = {
+ "comptime.build": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:4456",
+  "jet_driver_comptime_flush"
+ ],
+ "comptime.load": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:4524",
+  "jet_driver_comptime_flush"
+ ],
+ "comptime.eval": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:4617",
+  "jet_driver_comptime_flush_items"
+ ],
+ "comptime.precheck": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:5347",
+  "jet_driver_comptime_run"
+ ],
+ "comptime.prefetch": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:5356",
+  "jet_driver_comptime_run"
+ ],
+ "comptime.closure": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:5642",
+  "jet_driver_comptime_run"
+ ],
+ "load": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:7878",
+  "jet_driver_compile_stages"
+ ],
+ "expand_items": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:7987",
+  "jet_driver_comptime_expansions"
+ ],
+ "register": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:8700",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "sema.check": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:8857",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "comptime": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:8894",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "sema.finalize": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:8975",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "comptime.bodies": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9102",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "comptime.validate": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9158",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "comptime.settled": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9209",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.prelower.merge": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9295",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.prelower.owners": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9391",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.check.entry": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9518",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.check.facts": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9594",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.prelower.registration": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9676",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "lower": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9732",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.preassemble.entry": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9752",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.result": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9780",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.result.budget": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:9796",
+  "jet_driver_compile_loaded_stages"
+ ],
+ "driver.release": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:11151",
+  "jet_driver_trace_result_built"
+ ],
+ "keepgoing.final": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:11171",
+  "jet_driver_trace_keep_going_begin"
+ ],
+ "driver.tidy": [
+  "Compiler/JetDriver/Source/Driver/Pipeline.jet:11249",
+  "jet_driver_run_tidy_lints"
+ ],
+ "comptime.body.run": [
+  "Compiler/JetDriver/Source/Driver/BodyComptime.jet:547",
+  "jet_driver_comptime_body_pass"
+ ],
+ "comptime.body.recheck": [
+  "Compiler/JetDriver/Source/Driver/BodyComptime.jet:951",
+  "jet_driver_recheck_comptime_bodies"
+ ],
+ "native.foreign": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:1436",
+  "jet_cli_native_executable"
+ ],
+ "native.link": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:1480,1591",
+  "jet_cli_native_executable"
+ ],
+ "ir.build": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2196",
+  "jet_cli_native_program"
+ ],
+ "ir.opt": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2347",
+  "jet_cli_native_optimize"
+ ],
+ "ir.lint": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2358",
+  "jet_cli_native_optimize"
+ ],
+ "ir.x64": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2451",
+  "jet_cli_native_object"
+ ],
+ "ir.object": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2462",
+  "jet_cli_native_object"
+ ],
+ "native.sources": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2523",
+  "jet_cli_build_native"
+ ],
+ "native.write": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2742",
+  "jet_cli_build_binary"
+ ],
+ "cli.authority": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2780",
+  "jet_cli_traced_authority"
+ ],
+ "cli.diagnostics": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2884",
+  "jet_cli_build_result"
+ ],
+ "cli.lock": [
+  "Compiler/JetCLI/Source/CLI/Host.jet:2984",
+  "jet_cli_build_result"
+ ],
+ "keepgoing.report": [
+  "Compiler/JetCLI/Source/CLI/Request.jet:139",
+  "jet_cli_compile_request"
+ ],
+ "sources": [
+  "Compiler/JetCLI/Source/CLI/Request.jet:3343",
+  "jet_cli_compile_executable_file"
+ ],
+ "sema.pass_open": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:471",
+  "sema_finalize_pass_open"
+ ],
+ "sema.codecs": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:591",
+  "sema_codec_waves"
+ ],
+ "sema.derives": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:629",
+  "sema_derive_waves"
+ ],
+ "sema.bodies": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:717",
+  "sema_finalize_bodies"
+ ],
+ "sema.effects": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:900",
+  "sema_finalize_program"
+ ],
+ "sema.facts": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:1086",
+  "sema_finalize_program"
+ ],
+ "sema.module": [
+  "Compiler/JetSema/Source/Sema/BodyPasses.jet:1247",
+  "sema_check_module_span_begin"
+ ],
+ "ir.x64.select": [
+  "Compiler/JetIR/Source/X64Module.jet:986",
+  "ir_x64_compile_module_logged"
+ ],
+ "ir.build.parts": [
+  "Compiler/JetIR/Source/BuildWaves.jet:148",
+  "ir_build_waves_parted"
+ ],
+ "parse": [
+  "Compiler/JetDriver/Source/Driver/Loader/ParseWaves.jet:538",
+  "jet_driver_parse_stream_take"
+ ],
+ "sema.core_demand": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:736",
+  "sema_finalize_demand"
+ ],
+ "sema.effects.nodes": [
+  "Compiler/JetSema/Source/Sema/Finalize.jet:900",
+  "sema_finalize_program"
+ ]
+};
+      const $ = (id) => document.getElementById(id);
+      const seconds = (n) => (n / 1000).toFixed(3) + 's';
+      const count = (n) => n.toLocaleString('en-US');
+      const pc = (n, total) => ((100 * n) / total).toFixed(1) + '%';
+      const D = 'Compiler/JetDriver/Source/Driver/',
+        C = 'Compiler/JetCLI/Source/CLI/',
+        S = 'Compiler/JetSema/Source/Sema/',
+        I = 'Compiler/JetIR/Source/';
+      const P = D + 'Pipeline.jet:',
+        A = D + 'IncrementalCache.jet:';
+      const src = (lines) => lines.map((line) => `<code class="src">${line}</code>`).join('');
+      const descriptions = {
+        sources: 'Collect the source inputs for this command.',
+        load: 'Find imported modules, read sources and turn them into structured trees. The tiny Hello input still loads 60 modules.',
+        parse: 'Turn file text into a tree of declarations and expressions. This is a child of loading.',
+        expand_items:
+          'Run generators that add declarations. Here Jet first registers 25 modules (0.621s), checks them (0.062s) and runs 1.297s of compile-time work, including date and time generators. The regular registration still follows.',
+        register:
+          'Build a name index so references can find declarations. Hello registers 62 modules at the outer level, not just one file.',
+        'sema.check': 'Resolve names and check declaration types before running code that depends on them.',
+        'sema.finalize':
+          'Finish checking function bodies and the rules that span functions. This includes Core library work discovered as the checker follows calls.',
+        'sema.bodies':
+          'Check the inside of functions against their declarations. In JetCLI this span counts 48,700 items on each of three passes.',
+        'sema.pass_open': 'Prepare the working state for a checking pass over the graph of modules.',
+        'sema.core_demand':
+          'Check another wave of Core library bodies reached by earlier work. A checked function can reveal the next dependency.',
+        'sema.module': 'Check one module within a wider pass.',
+        'sema.codecs': 'Check generated routines that convert data to and from encoded forms.',
+        'sema.derives': 'Check methods that the compiler generated from type declarations.',
+        'sema.effects': 'Follow calls to verify what operations a function can perform.',
+        'sema.effects.nodes': 'Process the functions in the graph used for effect checking.',
+        'sema.facts': 'Collect the facts established by semantic analysis for later stages.',
+        comptime:
+          'Run expressions whose results are needed while compiling. This can happen inside expansion and again after ordinary registration.',
+        'comptime.bodies':
+          'When checking function bodies reveals more compile-time work, Jet runs it and incorporates its answers. New values can send the checker back through the graph.',
+        'comptime.body.run':
+          'Evaluate a batch of pending expressions inside function bodies. Incorporating their answers and rechecking are separate spans.',
+        'comptime.body.recheck':
+          'Feed the new answers to sema_finalize_graph. Both JetCLI passes report 1,604 modules, even after the second batch shrinks to 15 items.',
+        'comptime.validate': 'Validate the results of compile-time evaluation before accepting them.',
+        'comptime.settled':
+          'After checking, run hooks that inspect the completed program and return findings. On JetCLI the precheck alone takes 57.340s for six items.',
+        'comptime.precheck':
+          'Check the expressions that will run at compile time. In the settled round, task CPU is 57.131s against 57.340s wall. That task is busy; the trace does not report total worker usage for this child.',
+        'comptime.build': 'Build the program fragment used to evaluate compile-time expressions.',
+        'comptime.load':
+          'Load the evaluation code so the compiler can execute it. This is not final executable linking.',
+        'comptime.eval': 'Execute an expression during compilation to obtain a value.',
+        'comptime.prefetch': 'Prepare information needed by upcoming compile-time work.',
+        'comptime.closure': 'Gather dependencies needed to run a compile-time expression.',
+        'driver.prelower.merge': 'Combine the facts needed before translating the checked program.',
+        'driver.prelower.owners': 'Resolve who owns program data before translation.',
+        'driver.prelower.registration': 'Prepare the declaration index for translation.',
+        'driver.tidy': 'Run the driver’s additional lint checks.',
+        'driver.check.entry': 'Check the requested entry point before finishing a check.',
+        'driver.check.facts': 'Finish assembling check-specific facts.',
+        'driver.preassemble.entry': 'Prepare entry-point information before packaging the result.',
+        'driver.result': 'Assemble what the driver returns to the command line.',
+        'driver.result.budget': 'Account for the requested budgets while constructing the result.',
+        'driver.release': 'Release driver resources after assembling the result.',
+        'keepgoing.final':
+          'Collect remaining failures from the run that continued after errors. Zero rows does not mean that this mode was off.',
+        'keepgoing.report':
+          'Write the collected failure report. Seeing this marker identifies the keep-going CLI path.',
+        'cli.authority': 'Process the program’s authority information at the command line.',
+        'cli.diagnostics': 'Report compiler warnings and errors.',
+        'cli.lock': 'Handle the build’s lock information.',
+        lower: 'Translate checked language constructs into simpler operations for code generation.',
+        'ir.build':
+          'Build intermediate representation (IR): a machine-independent list of operations for each function.',
+        'ir.build.parts': 'Construct pieces of the intermediate representation before merging them.',
+        'ir.opt':
+          'Rewrite instructions to do less work without changing the answer. This O1 pass covers 87,848 functions.',
+        'ir.lint': 'Check that the intermediate instructions obey compiler invariants before machine-code generation.',
+        'ir.x64':
+          'Turn the intermediate instructions into x64 machine code. At 4.8 cores this is more parallel than most of the frontend.',
+        'ir.x64.select': 'Select machine instructions for the intermediate operations.',
+        'ir.object': 'Package generated machine code and its references in an object file.',
+        'native.sources': 'Prepare native build inputs.',
+        'native.foreign': 'Handle additional foreign-code inputs.',
+        'native.link': 'Join object code with the runtime and resolve references between them.',
+        'native.write': 'Write the finished binary.',
+      };
+      const names = {
+        load: 'Load',
+        register: 'Register',
+        expand_items: 'Expand items',
+        'sema.finalize': 'Finalize',
+        'comptime.bodies': 'Body compile time',
+        'comptime.settled': 'Settled hooks',
+        'comptime.body.run': 'Run',
+        'comptime.body.recheck': 'Recheck',
+        'comptime.precheck': 'Precheck',
+        'ir.opt': 'O1',
+        'sema.bodies': 'Bodies',
+        comptime: 'Evaluate',
+      };
+      const colors = ['#5de4c7', '#ffc44d', '#ff8c79', '#8cb4ff', '#c9d7f5'];
+      function color(r) {
+        return colors[
+          r.name === 'comptime.body.recheck'
+            ? 2
+            : r.name.startsWith('sema.') || r.name === 'register'
+              ? 0
+              : r.name.startsWith('comptime') || r.name === 'expand_items'
+                ? 1
+                : /^(ir\.|native\.|lower)/.test(r.name)
+                  ? 3
+                  : 4
+        ];
+      }
+      let index = 0,
+        run,
+        selected;
+      const outer = (t, n) => t.rows.find((x) => !x.d && x.name === n);
+      const topCost = (t, names) => names.reduce((sum, n) => sum + (outer(t, n)?.wall || 0), 0);
+      const within = (a, b) => a.start >= b.start && a.end <= b.end && a.d > b.d;
+      function choose(r) {
+        selected = r;
+        const [path, fn] = refs[r.name];
+        const cores = r.cores === undefined ? 'Not logged' : r.cores.toFixed(1) + ' / 8';
+        const mem = (n) => (n === undefined ? 'Not logged' : count(n) + ' MB');
+        const pairs = [
+          ['Wall time', seconds(r.wall)],
+          ['Task CPU', seconds(r.cpu)],
+          ['Avg. cores', cores],
+          ['Peak to date', mem(r.peak)],
+          ['RSS at close', mem(r.rss)],
+          ['Of total time', pc(r.wall, run.wall)],
+        ];
+        const parent = run.rows.find((x) => !x.d && within(r, x));
+        $('info').innerHTML =
+          `<h3>${r.name}</h3><small>${r.label ? r.label + ' · ' : ''}${seconds(r.start)} to ${seconds(r.end)}${r.items === undefined ? '' : ' &nbsp;|&nbsp; ' + count(r.items) + ' items'}${parent ? ' inside ' + parent.name : ''}</small><div class="numbers">${pairs.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('')}</div><p>${r.cores <= 2.1 ? '<span class="call">Low parallelism. </span>' : ''}${descriptions[r.name]}</p>${src([path + '<br>' + fn])}`;
+        document.querySelectorAll('[data-id]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.id === r.id));
+        sample(r.end);
+      }
+      function sample(t) {
+        const m = run.mem.findLast((p) => p[0] <= t);
+        $('cursor').style.left = (100 * t) / run.wall + '%';
+        $('scrub').value = t;
+        $('memory').textContent = m ? `RSS ${count(m[1])} MB at ${seconds(m[0])}` : `No RSS sample by ${seconds(t)}`;
+        $('scrub').setAttribute(
+          'aria-valuetext',
+          $('memory').textContent + (m ? `, peak to date ${count(m[2])} MB` : ''),
+        );
+      }
+      $('scrub').oninput = (e) => sample(+e.target.value);
+      $('scrub').onkeydown = (e) => {
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        const t = +e.target.value,
+          forward = e.key === 'ArrowRight' || e.key === 'ArrowUp';
+        const m = forward ? run.mem.find((p) => p[0] > t) : run.mem.findLast((p) => p[0] < t);
+        sample(m ? m[0] : forward ? run.wall : 0);
+      };
+      function plot() {
+        const x = (t) => ((1000 * t) / run.wall).toFixed(2),
+          y = (n) => (147 - (139 * n) / run.peak).toFixed(2);
+        const line = (i) => run.mem.map((m) => x(m[0]) + ',' + y(m[i])).join(' ');
+        const peak = run.mem.find((m) => m[2] === run.peak);
+        $('peak').textContent = `Peak ${count(run.peak)} MB first reported at ${seconds(peak[0])}`;
+        const axis = [0, 0.2, 0.4, 0.6, 0.8, 1];
+        $('curve').innerHTML =
+          axis.map((f) => `<path d="M${f * 1000},0v150" stroke="#fff" opacity=".25"/>`).join('') +
+          `<polygon points="${x(run.mem[0][0])},150 ${line(1)} 1000,150" fill="#a6caff" opacity=".4"/><polyline points="${line(1)}" stroke="white" stroke-width="2" vector-effect="non-scaling-stroke" fill="none"/><polyline points="${line(2)}" fill="none" stroke="#ffce76" stroke-width="2" stroke-dasharray="6 5" vector-effect="non-scaling-stroke"/><path d="M${x(peak[0])},2l6,6 -6,6 -6,-6Z" fill="#ffce76"/>`;
+        $('ruler').innerHTML = axis
+          .map((f) => `<span style="left:${f * 100}%">${+((f * run.wall) / 1000).toFixed(index ? 2 : 1)}s</span>`)
+          .join('');
+        $('scrub').max = run.wall;
+        $('legend').innerHTML = [
+          'Checking & names',
+          'Compile-time work',
+          'Rechecks',
+          'Code generation',
+          'Load & driver',
+        ]
+          .map((s, i) => `<span><i style="--color:${colors[i]}"></i>${s}</span>`)
+          .join('');
+        const labels = ['A', 'B'];
+        $('bands').innerHTML = [0, 1]
+          .map((d) => {
+            const gap =
+              !index && !d
+                ? `<span class="unknown" style="width:${(100 * run.rows[0].start) / run.wall}%">No spans</span>`
+                : '';
+            return `<div class="track">${gap}${run.rows
+              .filter((r) => r.d === d && r.wall / run.wall > 0.004)
+              .map((r) => {
+                let text = names[r.name] || r.name;
+                if (r.name === 'comptime.body.recheck') text += ' ' + labels.shift();
+                const w = (100 * r.wall) / run.wall;
+                return `<button class="bar" data-id="${r.id}" style="left:${(100 * r.start) / run.wall}%;width:${w}%;--color:${color(r)}" title="${r.name} ${seconds(r.wall)}" aria-label="Inspect ${r.name} ${seconds(r.wall)}"><span>${text}</span></button>`;
+              })
+              .join('')}</div>`;
+          })
+          .join('');
+        fit();
+        const busy = Array.from(
+          { length: 8 },
+          (_, i) => `<i><b style="width:${Math.min(100, Math.max(0, 100 * (run.cores - i)))}%"></b></i>`,
+        ).join('');
+        $('totals').innerHTML =
+          `<span><strong>${seconds(run.wall)}</strong> traced wall</span><span><strong>${seconds(run.cpu)}</strong> process CPU</span><span><strong>${run.cores}</strong> of 8 cores <span class="threads" aria-hidden="true">${busy}</span></span><span>${pc(run.cpu, run.wall * 8)} of CPU capacity</span>`;
+      }
+      function fit() {
+        document.querySelectorAll('.bar span').forEach((s) => {
+          s.style.visibility = s.scrollWidth + 8 > s.parentElement.clientWidth ? 'hidden' : 'visible';
+        });
+        document.querySelectorAll('.unknown').forEach((s) => (s.textContent = s.clientWidth < 84 ? '?' : 'No spans'));
+      }
+      window.addEventListener('resize', fit);
+      function list() {
+        const mode = $('order').value;
+        const parent = selected.d ? run.rows.find((x) => !x.d && within(selected, x)) : selected;
+        const items =
+          mode === 'rank'
+            ? run.rows.filter((x) => !x.d).sort((a, b) => b.wall - a.wall)
+            : mode === 'child'
+              ? run.rows.filter((x) => x === parent || within(x, parent))
+              : run.rows;
+        $('rows').innerHTML = items
+          .map(
+            (r) =>
+              `<button class="row" data-id="${r.id}" aria-pressed="${r === selected}"><i style="--color:${color(r)};left:${mode === 'rank' ? 0 : (r.start * 100) / run.wall}%;width:${(100 * r.wall) / run.wall}%"></i><span style="padding-left:${r.d * 0.65}em">${r.d ? '↳ ' : ''}${r.name}${r.label ? ' ' + r.label : ''}</span><strong>${seconds(r.wall)}</strong></button>`,
+          )
+          .join('');
+        $('rows').scrollTop = 0;
+      }
+      $('order').onchange = list;
+      function reveal() {
+        const b = $('rows').querySelector('[aria-pressed=true]');
+        if (b) $('rows').scrollTop += b.getBoundingClientRect().top - $('rows').getBoundingClientRect().top - 5;
+      }
+      $('trace').addEventListener('click', (e) => {
+        const phase = e.target.closest('[data-id]'),
+          toggle = e.target.closest('[data-run]');
+        if (toggle) return setRun(+toggle.dataset.run);
+        if (!phase) return;
+        const r = run.rows[+phase.dataset.id];
+        choose(r);
+        if (phase.classList.contains('bar')) {
+          if (r.d) $('order').value = 'child';
+          list();
+          reveal();
+        }
+      });
+      function setRun(k) {
+        index = k;
+        run = traces[k];
+        run.rows.forEach((r, i) => (r.id = i));
+        document.querySelectorAll('[data-run]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.run === k));
+        $('runMeta').textContent = k
+          ? '3 lines, warm --incremental, 7.14s external timing'
+          : 'Compiler/JetCLI at -O1, 87,848 IR functions';
+        const rest = run.wall - run.rows.reduce((s, r) => s + (r.d ? 0 : r.wall), 0);
+        $('coverage').innerHTML =
+          `<code>${run.file}</code> reports ${count(run.phases)} phases. All surviving outer spans plus children ≥ ${k ? '50ms' : '2s'}, all Core demand rounds${k ? ' and Hello’s parse' : ''}. ${seconds(rest)} outside recorded outer durations. ` +
+          (k
+            ? 'The 6.800s trace clock and the external warm measurement are separate observations.'
+            : 'Hatching marks the unassigned first ≈159.340s. The first intact sample is at 169.893s; the first outer start is inferred from its close and duration. The other ≈14.141s are gaps and rounding.');
+        $('finding').textContent = k
+          ? 'Three lines trigger 4.772s in just three phases.'
+          : 'Three phases take 635.790s, or 68.0% of the full build.';
+        $('why').textContent = k
+          ? 'Expansion, finalization and registration take 70.2% of the traced check. Even after loading embedded Core and Prelude, Jet still has to interpret declarations and follow library calls. Eight Core demand rounds alone take 0.596s inside finalization.'
+          : 'Initial finalization takes 127.148s. Body compile time takes 355.059s, including both rechecks. Settled hooks take 153.583s and coincide with the memory peak. By comparison, selecting and emitting x64 code takes 11.655s.';
+        $('order').value = 'rank';
+        plot();
+        choose(outer(run, k ? 'expand_items' : 'comptime.bodies'));
+        list();
+      }
+      setRun(0);
+      const stages = [
+        [
+          'Load',
+          ['sources', 'load'],
+          'M8 14h12l5 5h15v20H8z M12 10h25v5 M14 25h20 M14 31h13',
+          'Gather the plans',
+          'Jet reads source files and follows their imports. Parsing turns text into a tree the checker can walk. Embedded Core saves a trip to find library files, but doesn’t give Jet a finished check result.',
+          'Hello’s own parse takes 0.002s. The outer load spans 60 modules.',
+          'Loader/ParseWaves.jet:538',
+        ],
+        [
+          'Expand & comptime',
+          ['expand_items', 'comptime', 'comptime.bodies', 'comptime.validate', 'comptime.settled'],
+          'M5 14h13v20H5z M31 6h12v13H31z M31 29h12v13H31z M18 24h6V12h7 M24 24v12h7 M9 20l5 4-5 4',
+          'Let the plans generate more plans',
+          'Comptime means running code during compilation. Jet can generate declarations, evaluate constants, discover expressions hidden inside functions and run final inspections called settled hooks. These steps alternate with checking.',
+          'JetCLI runs 704 items in 68.934s, then rechecks for 123.154s. Even 15 more items (21.476s) lead to a second 118.048s recheck. Both include another 48,700-item body pass.',
+          'BodyComptime.jet:547–563,939–956',
+        ],
+        [
+          'Register',
+          ['register'],
+          'M7 7h34v34H7z M7 18h34 M7 30h34 M17 7v34 M23 12h12 M23 24h7 M23 36h9',
+          'Make a searchable index',
+          'Before using a name, Jet needs to know where it was declared. It organizes declarations by module so later passes can resolve a reference without reading the source again.',
+          'Hello registers 62 modules here, after a separate 25-module registration inside expansion. Only the outer span is in this station.',
+          'Pipeline.jet:8700',
+        ],
+        [
+          'Sema check & finalize',
+          ['sema.check', 'sema.finalize'],
+          'M8 6h25v12 M8 6v35h18 M14 13h12 M14 20h8 M38 36l6 7 M25 28l4 4 7-8 M40 28a10 10 0 1 1-20 0 10 10 0 1 1 20 0',
+          'Inspect how the pieces fit',
+          'Semantic analysis, or sema, checks meaning. Do argument types match? Can a function perform the operations it requests? Finalization checks bodies, follows newly reached Core functions and combines information across files.',
+          'On JetCLI the first body pass takes 32.013s. The later two take 29.364s and 28.959s, already charged to the rechecks under comptime.',
+          'Pipeline.jet:8857,8975',
+        ],
+        [
+          'IR build',
+          ['lower', 'ir.build'],
+          'M17 5h14v10H17z M5 33h14v10H5z M29 33h14v10H29z M24 15v9 M12 33v-9h24v9',
+          'Translate into simple operations',
+          'Intermediate representation is a common instruction language inside the compiler. Jet simplifies the checked program, then builds instructions and branches for each function.',
+          'The compiler builds IR for 87,848 functions at 4.7 average cores. Lowering is shown separately below.',
+          'Pipeline.jet:9732',
+        ],
+        [
+          'IR optimize',
+          ['ir.opt', 'ir.lint'],
+          'M4 6h12v8H4z M4 20h12v8H4z M4 34h12v8H4z M16 10h4l7 14-7 14h-4 M16 24h17 M28 19l5 5-5 5 M36 18h9v12h-9z',
+          'Shorten the instructions',
+          'An optimizer removes work while preserving behavior. The lint pass checks the compiler’s internal rules. It protects the backend against malformed instructions.',
+          'The O1 optimizer averages 2.7 cores, while lint averages just 1.1. Optimizing this pair alone leaves the repeated frontend work untouched.',
+          '',
+        ],
+        [
+          'x64 & link',
+          ['ir.x64', 'ir.object', 'native.foreign', 'native.link', 'native.write'],
+          'M10 10h28v28H10z M16 16h16v16H16z M16 5v5 M24 5v5 M32 5v5 M16 38v5 M24 38v5 M32 38v5 M5 16h5 M5 24h5 M5 32h5 M38 16h5 M38 24h5 M38 32h5',
+          'Produce the executable',
+          'The backend picks processor instructions, packages them as object code and links references with the runtime. Finally Jet writes a runnable file.',
+          'Instruction selection takes 8.748s inside x64 generation. A check does not produce this executable, so an object-cache hit cannot accelerate its frontend.',
+          '',
+        ],
+      ];
+      function stationTotal(k, j) {
+        const phases = stages[k][1],
+          t = traces[j];
+        if (j && k > 3) return 'Not run';
+        const n = topCost(t, phases);
+        return n === 0 ? 'Not logged' : (phases.every((p) => outer(t, p)) ? '' : '≥ ') + seconds(n);
+      }
+      $('belt').innerHTML = stages
+        .map(
+          ([name, _, path], i) =>
+            `<button data-stage="${i}"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="${path}"/></svg><b>${name}</b><span>Hello: ${stationTotal(i, 1)}</span><span>CLI: ${stationTotal(i, 0)}</span></button>`,
+        )
+        .join('');
+      function station(i) {
+        const [, phases, , title, body, example, file] = stages[i];
+        document
+          .querySelectorAll('[data-stage]')
+          .forEach((b) => b.setAttribute('aria-pressed', +b.dataset.stage === i));
+        const detail = (j) =>
+          phases
+            .map((n) => {
+              const r = outer(traces[j], n);
+              return `${n} ${r ? seconds(r.wall) : j ? 'not run' : 'unknown'}`;
+            })
+            .join(', ');
+        $('stage').innerHTML =
+          `<div><h3>${title}</h3><p>${body}</p><div class="note">${example}</div></div><div><p><b>Hello.jet</b><br>${detail(1)}</p><p><b>JetCLI</b><br>${detail(0)}</p>${src([file ? D + file : refs[phases[0]][0], ...(i === 4 ? [I + 'Build.jet:2637'] : i === 5 ? [I + 'Opt.jet:224, Lint.jet:413'] : i === 6 ? [I + 'X64Module.jet:936', C + 'Host.jet:1480'] : [])])}</div>`;
+      }
+      $('belt').onclick = (e) => {
+        const b = e.target.closest('button');
+        if (b) station(+b.dataset.stage);
+      };
+      station(1);
+      const gates = [
+        [
+          'Open the cache',
+          'Is incremental enabled?',
+          'The CLI needs the opt-in flag or an explicit directory, plus a compiler identity. If identity is missing it returns an empty cache directory. A directory only enables attempts at reuse; it does not guarantee a hit.',
+          [C + 'Incremental.jet:92–129 | jet_cli_incremental_session, jet_cli_incremental_session_dir'],
+        ],
+        [
+          'Choose the check path',
+          'The earlier driver skips the receipt',
+          'The CLI chooses <code>jet_driver_compile_keep_going</code> when keep-going is enabled. In the earlier implementation <code>kg.enabled</code> fails <code>jet_driver_layer0_eligible</code>, even if no errors occur. The keep-going wrapper calls the stages directly without the save path. On that code there is neither a lookup nor a save. The observed trace matches this route.',
+          [C + 'Request.jet:130–143 | jet_cli_compile_request', 'Revision 28032c79336: ' + P + '7588–7601,7780–7811'],
+        ],
+        [
+          'Test eligibility today',
+          'Newer code permits an empty skip list',
+          'After revision <code>e85144c9bc7</code> the keep-going wrapper also handles Layer 0. A nonempty <code>kg.skip</code> still blocks it. Both the passed-in and request <code>preloaded</code> lists must be empty. These are staged loads, not a synonym for embedded Core. A build, special projection, recheck or event capture can also bypass the gate. The trace doesn’t report the lists.',
+          [P + '7599–7613 | jet_driver_layer0_eligible', P + '7642–7668,7807–7842 | jet_driver_compile_keep_going'],
+        ],
+        [
+          'Match a receipt',
+          'Can Jet trust a previous answer?',
+          'For an eligible check, Jet needs a nonempty key covering compiler, host, target, settings, source snapshot and Core identity. It decodes the matching <code>check/</code> entry and revalidates recorded compile-time inputs. A hit can return before loading. A miss opens an input log and continues through the compiler.',
+          [A + '1977–2194 | jet_inc_check_key', A + '2684–2699 | jet_inc_check_try_load'],
+        ],
+        [
+          'Pay for a miss',
+          'Small caches leave big jobs in place',
+          'A parse hit can recover a syntax tree. The ordinary incremental module-body planner skips Core and runs after registration. It cannot skip initial loading, expansion or indexing. Hello still shows 0.538s load, 2.039s expansion, 1.154s registration, 0.171s initial checks, 0.215s evaluation and 1.579s finalization. This is mixed frontend work, not a Core-only timer.',
+          [P + '7878,7987,8700,9034', A + '468,1260–1314 | jet_inc_prepare_sema_modules'],
+        ],
+        [
+          'Vet the result',
+          'No errors is only one condition',
+          'The driver marks <code>inc_check_tainted</code> for impure compile-time sources or an observed network fetch. In <code>jet_driver_finalize_program</code> it scans <code>comptime_body_sources</code> for <code>bs.impure</code>. Having body sources by itself is fine. Neither impurity nor preloading is established by this trace. Never bypass those safety checks for speed.',
+          [P + '5265–5268,5970,8523–8533,8919', A + '1803–1839 | inc_ct_plan.any_fetch'],
+        ],
+        [
+          'Save or start over',
+          'Only a replayable answer gets a receipt',
+          'The newer save gate rejects taint, incomplete results, keep-going rows, errors including co-root errors, failures, early exits, compile-time output, debug text, typed goals and deferred entries. It encodes an eligible result with the logged inputs and writes it atomically if encoding succeeds. Confirm on a fresh run with a miss, an entry, a hit, then a forced miss after an input change.',
+          [P + '7615–7624,7836–7842 | jet_driver_layer0_save_eligible', A + '2700–2708 | jet_inc_check_try_save'],
+        ],
+        [
+          'Separate native builds',
+          'Object reuse happens too late',
+          'A build is not a Layer 0 check. The package object path looks for a dependency package or at least four root package modules. A standalone file is not such a package. This path also bypasses O1, O2, release and hardened builds. The separate x64 cache can save code generation, not earlier frontend work.',
+          [
+            C +
+              'IncrementalPackages.jet:121,196–205,1234–1260 | jet_cli_inc_pkg_has_candidates, jet_cli_inc_pkg_prepare',
+            C + 'Incremental.jet:117–129 | jet_cli_x64_incremental',
+          ],
+        ],
+      ];
+      $('steps').innerHTML = gates.map(([s], i) => `<button data-step="${i}"><b>${i + 1}</b>${s}</button>`).join('');
+      let gateIndex;
+      function gate(i) {
+        gateIndex = i;
+        const [, title, reason, files] = gates[i];
+        document.querySelectorAll('[data-step]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.step === i));
+        $('gate').innerHTML = `<h3>${title}</h3><p>${reason}</p>${src(files)}`;
+        $('next').textContent = i === gates.length - 1 ? 'Restart walkthrough' : 'Next gate';
+        $('prev').disabled = !i;
+        $('prev').style.visibility = i ? 'visible' : 'hidden';
+      }
+      $('steps').onclick = (e) => {
+        const b = e.target.closest('button');
+        if (b) gate(+b.dataset.step);
+      };
+      $('prev').onclick = () => gate(gateIndex - 1);
+      $('next').onclick = () => gate((gateIndex + 1) % gates.length);
+      gate(1);
+      const [cli, hello] = traces,
+        base = 7140;
+      const children = (n) => cli.rows.filter((r) => r.name === n && r.d === 1).reduce((s, r) => s + r.wall, 0);
+      const fixes = [
+        [
+          'Limit the two rechecks',
+          children('comptime.body.recheck'),
+          'Keep validated facts for unaffected modules when new values land. Compare the dependent set with a full recheck, including diagnostics. Two 1,604-module passes cost 123.154s and 118.048s.',
+          D + 'BodyComptime.jet:939–956',
+          S + 'Finalize.jet:650',
+        ],
+        [
+          'Reuse settled-hook preparation',
+          outer(cli, 'comptime.settled').wall,
+          'Six items take 57.340s just to precheck. Building and loading add 12.031s and 19.823s. Share immutable inputs across hooks and revalidate their dependencies. Measure peak RSS as well as time.',
+          D + 'SettledHooks.jet:201',
+          S + 'ComptimePrecheck.jet:853',
+        ],
+        [
+          'Reduce initial finalization work',
+          outer(cli, 'sema.finalize').wall,
+          'Start with the 32.013s body pass and repeated Core demand waves. Carry unchanged facts between waves and schedule independent checks together. Preserve the checks and deterministic reports.',
+          S + 'Finalize.jet:650–751',
+          S + 'CoreDemand.jet:631',
+        ],
+        [
+          'Reuse pure body evaluation',
+          children('comptime.body.run'),
+          'Cache verified pure answers and reuse preparation across batches. Invalidate changed inputs. Count only the 68.934s and 21.476s run spans, never their later rechecks.',
+          D + 'BodyComptime.jet:547–563',
+          A + '1548,1803–1839',
+        ],
+        [
+          'Balance O1 optimization',
+          outer(cli, 'ir.opt').wall,
+          'Profile the scheduled and serial portions across 87,848 functions. Balance independent work by instruction cost; retain validation and output quality. At 2.7 cores the trace suggests room, not a proven scheduling cause.',
+          I + 'Opt.jet:224,267–282',
+        ],
+        [
+          'Restore whole-check replay',
+          base,
+          'Test the newer keep-going path first. Log the exact veto, validate keys and dynamic inputs, and verify safe repeat hits. A 20ms budget replaces the entire warm job, never an edit.',
+          P + '7599–7668,7807–7842',
+          A + '2684–2708',
+        ],
+        [
+          'Restore a verified Core snapshot',
+          topCost(hello, ['load', 'expand_items', 'register']),
+          'Load (0.538s), expansion (2.039s) and registration (1.154s) mix library and user work. Reuse only stable trees, generated items and indexes keyed by their actual inputs. The full 3.731s is exposure, not all recoverable.',
+          P + '7878,7987,8700',
+          A + '1260–1314',
+        ],
+        [
+          'Recheck only affected bodies',
+          outer(hello, 'sema.finalize').wall,
+          'Carry verified body facts across checks, including reached Core bodies. Invalidate downstream uses after public changes. Measure a local edit and an interface change separately.',
+          S + 'Finalize.jet:683,736',
+          A + '1260–1314',
+        ],
+      ];
+      $('fixList').innerHTML = fixes
+        .map(([title, n, why, ...files], i) => {
+          const total = i < 5 ? cli.wall : i === 5 ? base : hello.wall;
+          return (
+            (i === 0 ? '<h3>JetCLI full rebuild</h3>' : i === 5 ? '<h3>Hello repeat and edit</h3>' : '') +
+            `<label class="fix"><input type="checkbox" value="${i}"><span><b>${title}</b><em>${seconds(n)} / ${pc(n, total)} of ${i === 5 ? 'external warm time' : 'trace'}</em><small>${why}</small>${src(files)}</span></label>`
+          );
+        })
+        .join('');
+      const boxes = [...$('fixList').querySelectorAll('input')];
+      function calculate() {
+        const fraction = +$('fraction').value / 100;
+        $('ratio').textContent = Math.round(100 * fraction) + '%';
+        const save = (a, b) =>
+          boxes.slice(a, b).reduce((sum, box) => sum + (box.checked ? fixes[+box.value][1] * fraction : 0), 0);
+        const edit = base - save(6),
+          warm = boxes[5].checked ? 20 : edit,
+          build = cli.wall - save(0, 5);
+        const results = [
+          ['Warm check', base, warm, boxes[5].checked ? '20ms budget, not a timing' : 'Target <20ms'],
+          ['Edit proxy', base, edit, 'Target <150ms'],
+          ['JetCLI', cli.wall, build, 'Full rebuild'],
+        ];
+        $('projects').innerHTML = results
+          .map(
+            ([name, orig, now, goal]) =>
+              `<div class="project"><div class="flex"><span>${name}</span><strong>${now === 20 ? '20ms' : seconds(now)}</strong></div><div class="gauge"><i style="width:${(now * 100) / orig}%"></i></div><small>From ${seconds(orig)} · ${goal}</small></div>`,
+          )
+          .join('');
+      }
+      $('fixList').onchange = calculate;
+      $('fraction').oninput = calculate;
+      $('all').onclick = () => {
+        boxes.forEach((b) => (b.checked = true));
+        calculate();
+      };
+      $('reset').onclick = () => {
+        boxes.forEach((b) => (b.checked = false));
+        $('fraction').value = 50;
+        calculate();
+      };
+      calculate();
+    </script>
+  </body>
+</html>

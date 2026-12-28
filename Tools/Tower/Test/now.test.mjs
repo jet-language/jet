@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as db from '../App/store.mjs';
 import { DEFAULTS } from '../App/config.mjs';
 import { serve } from '../App/server.mjs';
-import { renderNowReports, relativeTime } from '../App/UI/now.js';
+import { renderNotifications, relativeTime } from '../App/UI/now.js';
 
 const towerRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 // Exercise this checkout's CLI; tower.mjs intentionally redirects worktrees to main.
@@ -85,55 +85,17 @@ test('invalid report structures and progress fail without modifying reports', ()
   invalid(() => db.normalize(corrupt));
 });
 
-test('Now renders only briefing and status reports, with safe markdown, links, metrics and workers', () => {
+test('Now notifications fold to the unread count, latest title and time', () => {
   const { s } = board();
-  db.postBriefing(s, { title: 'Old', body: 'History body', by: 'Pip' });
-  db.postBriefing(s, { title: '<script>Morning</script>', body: '# Progress\n\n**Verified**\n\n<script>alert(1)</script>', by: 'Pip',
-    sections: [{ title: 'Next', body: '- Integrate', links: [{ card: '#1' }] }] });
-  const p = snapshot();
-  p.milestones[0].links = [{ decision: 'D-OPEN' }];
-  db.postStatus(s, { snapshot: p, by: 'Pip' });
-  const html = renderNowReports(db.projectBoard(s));
-  assert.ok(html.indexOf('Latest Briefing') < html.indexOf('Status Board'));
-  assert.equal((html.match(/<details class="report /g) || []).length, 2);
-  assert.doesNotMatch(html, /Owner action needed|data-report="actions"|data-report-action-done|Vote:|Visual check:/);
-  assert.match(html, /&lt;script&gt;Morning/);
-  assert.match(html, /<h1 class="md__h md__h1">Progress<\/h1>/);
-  assert.match(html, /<strong>Verified<\/strong>/);
-  assert.doesNotMatch(html, /<script>/);
-  assert.match(html, /<details class="report__history" data-report="briefing-history"><summary>Briefing History · 1/);
-  assert.match(html, /<details class="report__past" data-report="briefing:[^"]+"><summary>Old/);
-  assert.doesNotMatch(html, /History body/, 'a folded past briefing renders no body');
-  const shown = renderNowReports(db.projectBoard(s), { isOpen: (key, fallback) => key.startsWith('briefing') || fallback });
-  assert.match(shown, /data-report="briefing:[^"]+" open><summary>Old[^]*?<div class="report__body"><p class="md__p">History body/);
-  assert.match(html, /<progress max="100" value="75"/);
-  assert.match(html, /Active Workers:<\/b> Pip/);
-  assert.match(html, /Waiting for integration/);
-  assert.match(html, /data-report-decision="D-OPEN"/);
-  assert.match(html, /data-report-card="c/);
-  assert.doesNotMatch(html, /D-DRAFT|D-DONE/);
-  const empty = renderNowReports({ decisions: s.decisions });
-  assert.match(empty, /No briefing posted yet/);
-  assert.match(empty, /No status snapshot posted yet/);
-  assert.doesNotMatch(empty, /Owner action needed|data-report="actions"|Vote:|Visual check:/);
-});
-
-test('Now reports fold to a one-line summary with title and update time, honoring saved choices', () => {
-  const { s } = board();
-  db.postBriefing(s, { title: 'Morning', body: 'Shipped.', by: 'Pip' });
-  db.postStatus(s, { snapshot: { ...snapshot(), summary: 'Port is 80% done' }, by: 'Pip' });
-  const projected = db.projectBoard(s);
-  const open = renderNowReports(projected);
-  for (const key of ['briefing', 'status']) assert.match(open, new RegExp(`<details class="report [^"]*" data-report="${key}" open>`));
-  const folded = renderNowReports(projected, { isOpen: (key) => key !== 'status' });
-  assert.match(folded, /data-report="status">\s*<summary class="report__summary">/, 'status folds when the owner closed it');
-  const summary = /data-report="status">\s*<summary class="report__summary">([\s\S]*?)<\/summary>/.exec(folded)[1];
-  assert.match(summary, /Status Board/);
-  assert.match(summary, /Port is 80% done/);
-  assert.match(summary, /Updated <time datetime="[^"]+"[^>]*data-rel>just now<\/time>/);
-  const briefSummary = /data-report="briefing" open>\s*<summary class="report__summary">([\s\S]*?)<\/summary>/.exec(folded)[1];
-  assert.match(briefSummary, /Morning/);
-  assert.match(briefSummary, /<time datetime=/);
+  db.postNotification(s, { title: 'Morning', by: 'Pip' });
+  const { notifications } = db.projectBoard(s);
+  assert.match(renderNotifications(notifications), /data-report="notifications" open>/);
+  const folded = renderNotifications(notifications, { isOpen: key => key !== 'notifications' });
+  assert.match(folded, /data-report="notifications">\s*<summary class="report__summary">/);
+  const summary = folded.split('</summary>')[0];
+  assert.match(summary, /1 unread/);
+  assert.match(summary, /Morning/);
+  assert.match(summary, /<time datetime="[^"]+"[^>]*data-rel>just now<\/time>/);
 });
 
 test('relative report times', () => {
@@ -186,7 +148,8 @@ test('CLI posts persist with history/list/show, rev guards, help and live HTTP/S
   assert.equal(state.statusSnapshot.id, status.id);
   assert.equal(state.briefings[0].id, posted.id);
   const ui = await (await fetch(`${url}/now.js`)).text();
-  assert.match(ui, /renderNowReports/);
+  assert.match(ui, /renderNotifications/);
+  assert.doesNotMatch(ui, /Latest Briefing|Briefing History|Status Board/);
   const controller = new AbortController();
   const stream = await fetch(`${url}/api/stream`, { signal: controller.signal });
   const reader = stream.body.getReader();

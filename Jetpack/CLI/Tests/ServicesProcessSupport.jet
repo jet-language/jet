@@ -69,9 +69,14 @@ pid=$(cat "$state/$unit.pid")
 if [ "$operation" = active ]; then
     for stat in /proc/[0-9]*/stat; do
         [ -r "$stat" ] || continue
-        line=$(cat "$stat") || continue
+        # Forking cat for every host PID can exhaust the lifecycle wait.
+        # A command name can contain newlines. Its closing parenthesis
+        # and all fields after it are on the last line.
+        line=
+        while IFS= read -r part; do line=$part; done < "$stat" || continue
         rest=${line##*)}
         set -- $rest
+        [ "$#" -ge 3 ] || continue
         state_code=$1
         process_group=$3
         if [ "$process_group" = "$pid" ] && [ "$state_code" != Z ]; then

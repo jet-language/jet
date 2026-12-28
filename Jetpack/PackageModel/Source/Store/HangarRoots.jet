@@ -3,6 +3,7 @@
 // Realization, verification, leasing, GC, and quarantine stay in the Store
 // area, which builds on these names instead of re-homing them.
 use {
+    state_home: jet_foundation.state_root
     jet_environment_names.[ENV_JETPACK_SHARED_CAS]
     authority: jet_foundation.authority
     syntax_registry: jetpack_foundation.syntax_registry
@@ -23,7 +24,7 @@ HANGAR_MAX_STORE_META_BYTES: 1048576
 // One machine root per Hangar: a candidate whose Hangar is already listed
 // (the default root's cache Hangar seen again as a discovered directory)
 // adds nothing.
-pkg_hangar_add_machine_root: fn(roots: ^[shared6.HangarRoots], candidate: shared6.HangarRoots) -[Env]> {
+pkg_hangar_add_machine_root: fn(roots: ^[shared6.HangarRoots], candidate: shared6.HangarRoots) -[FS, Env]> {
     loop root in roots {
         if root.hangar_dir() == candidate.hangar_dir() {
             return
@@ -42,13 +43,17 @@ pkg_hangar_real_directory: fn(path: String) -[FS]> Bool {
 pkg_managed_dir: fn(project: String) -> String { files.join(project, syntax_registry.SOURCE_ROOT_DIR) }
 
 // The single unified lockfile path for `project` (`.jet/lock`, U2).
-pkg_lock_path: fn(project: String) -> String { files.join(pkg_managed_dir(project), "lock") }
+pkg_lock_path: fn(project: String) -> String { shared5.pkg_lock_file_path(project) }
 
 // Resolve the Jetpack root: `JETPACK_ROOT` when set, else the default user
 // root (foundation_hangar_dir names the same Hangar).
-pkg_resolve_roots: fn() -[Env]> shared6.HangarRoots {
-    explicit: hangar_root.foundation_explicit_jetpack_root() ?? return shared6.HangarRoots{root: hangar_root.foundation_user_store_root(), dev_mode: true}
-    shared6.HangarRoots{root: explicit, dev_mode: false}
+pkg_resolve_roots: fn() -[FS, Env]> shared6.HangarRoots state_home.UserFolderError! {
+    if hangar_root.foundation_explicit_jetpack_root() == .Val(explicit) {
+        return Ok(shared6.HangarRoots{root: explicit, dev_mode: false})
+    }
+    store: hangar_root.foundation_user_store_root()!
+    _: hangar_root.foundation_user_hangar_dir()!
+    Ok(shared6.HangarRoots{root: store, dev_mode: true})
 }
 
 // JP0 cache identity. Legacy records have empty fields and can never hit.
@@ -376,8 +381,12 @@ HangarRoots: struct {
     // The global content-addressed store (hangar) under this root. The
     // default user root keeps its replaceable payloads in the user cache
     // home, apart from its durable records.
-    hangar_dir: fn(self) -[Env]> String {
-        if self.dev_mode && self.root == hangar_root.foundation_user_store_root() { return hangar_root.foundation_user_hangar_dir() }
+    hangar_dir: fn(self) -[FS, Env]> String {
+        if self.dev_mode {
+            if hangar_root.foundation_user_store_root() == .Ok(user_store) && self.root == user_store {
+                if hangar_root.foundation_user_hangar_dir() == .Ok(user_hangar) { return user_hangar }
+            }
+        }
         leaf: if self.dev_mode { hangar_root.foundation_hangar_subdir() } else { hangar_root.HANGAR_SUBDIR }
         files.join(self.root, leaf)
     }
@@ -385,7 +394,7 @@ HangarRoots: struct {
     // Where the record of what is still in use lives. The default user root
     // keeps it out of the cache home on Linux, so a cache cleanup can't make
     // Jet forget what an installed tool or a project needs.
-    records_dir: fn(self) -[Env]> String {
+    records_dir: fn(self) -[FS, Env]> String {
         hangar: self.hangar_dir()
         if files.dirname(hangar) != self.root { return self.root.copy() }
         hangar
@@ -393,9 +402,12 @@ HangarRoots: struct {
 
     // The immutable payload pool this root shares: the machine-wide pool for
     // the default user root or an explicit JETPACK_SHARED_CAS, else its own.
-    shared_cas_dir: fn(self) -[Env]> String {
-        if self.root == hangar_root.foundation_user_store_root() || hangar_root.foundation_environment_path(HANGAR_SHARED_CAS_ENV) != None {
-            return shared6.pkg_shared_cas_dir()
+    shared_cas_dir: fn(self) -[FS, Env]> String {
+        if hangar_root.foundation_environment_path(HANGAR_SHARED_CAS_ENV) == .Val(explicit) {
+            return explicit
+        }
+        if hangar_root.foundation_user_store_root() == .Ok(user_store) && self.root == user_store {
+            if shared6.pkg_shared_cas_dir() == .Ok(cas) { return cas }
         }
         files.join(self.hangar_dir(), "cas")
     }
@@ -404,17 +416,16 @@ HangarRoots: struct {
     // bounded to known parents; it never walks an arbitrary tree.
     machine_roots: fn() -[FS, Env]> [HangarRoots] {
         ^roots: [HangarRoots]{}
-        candidates: [HangarRoots]{
-            pkg_resolve_roots(),
-            {root: hangar_root.foundation_user_store_root(), dev_mode: true},
+        if pkg_resolve_roots() == .Ok(resolved) { pkg_hangar_add_machine_root(^roots, resolved) }
+        if hangar_root.foundation_user_store_root() == .Ok(user_store) {
+            pkg_hangar_add_machine_root(^roots, HangarRoots{root: user_store, dev_mode: true})
         }
-        loop candidate in candidates { pkg_hangar_add_machine_root(^roots, candidate) }
         ^parents: [String]{}
         loop root in roots {
             if root.root != "/" && root.root != "" { parents.push(files.dirname(root.root)) }
         }
         if hangar_root.foundation_environment_path("LOCALAPPDATA") == .Val(parent) { parents.push(parent) }
-        parents.push(hangar_root.foundation_xdg_dir("XDG_CACHE_HOME", ".cache"))
+        if state_home.cache_base() == .Val(cache) { parents.push(cache.copy()) }
         loop parent in authority.holds2(parents) {
             entries: files.list_dir(parent) !! skip
             loop entry in entries {
@@ -432,8 +443,8 @@ HangarRoots: struct {
 }
 
 // The machine/user shared immutable payload pool.
-pkg_shared_cas_dir: fn() -[Env]> String {
-    explicit: hangar_root.foundation_environment_path(HANGAR_SHARED_CAS_ENV) ?? return files.join(hangar_root.foundation_user_hangar_dir(), "cas")
-    explicit
+pkg_shared_cas_dir: fn() -[FS, Env]> String state_home.UserFolderError! {
+    if hangar_root.foundation_environment_path(HANGAR_SHARED_CAS_ENV) == .Val(explicit) { return Ok(explicit) }
+    Ok(files.join(hangar_root.foundation_user_hangar_dir()!, "cas"))
 }
 }

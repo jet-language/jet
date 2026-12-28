@@ -756,13 +756,13 @@ priv json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, m
 // values. This cursor only locates boundaries. It never decides whether the
 // input is JSON. The generated reader owns field order, defaults and errors.
 priv JSONSource: struct {
-    bytes: [U8],
+    text: String,
     at: Int,
     key: QuotedSpan,
     max_depth: Int,
 
     space: fn(^self) {
-        loop self.at < self.bytes.len() && self.bytes[self.at] <= (U8{32}) { self.at += 1 }
+        loop self.at < self.text.count_bytes() && stream.byte_at(self.text, self.at) <= (U8{32}) { self.at += 1 }
     }
 
     // Move past a validated quoted token, including any escaped quotes.
@@ -770,8 +770,8 @@ priv JSONSource: struct {
         start: self.at
         ^escaped: false
         self.at += 1
-        loop self.bytes[self.at] != (U8{34}) {
-            if self.bytes[self.at] == (U8{92}) {
+        loop stream.byte_at(self.text, self.at) != (U8{34}) {
+            if stream.byte_at(self.text, self.at) == (U8{92}) {
                 escaped = true
                 self.at += 1
             }
@@ -782,16 +782,25 @@ priv JSONSource: struct {
     }
 
     string_value: fn(^self) -> String {
-        start: self.at
-        _: self.quoted()
-        unescape_json_span(self.bytes, start, self.at, [String]{}) !! panic("validated JSON string: {err.reason}")
+        span: self.quoted()
+        self.quoted_text(span)
+    }
+
+    // Admission checked the complete UTF-8 document. Only escapes change
+    // the bytes between the two ASCII quote boundaries.
+    quoted_text: fn(self, span: QuotedSpan) -> String {
+        if !span.escaped {
+            return self.text.byte_slice((span.start + 1)..<(span.end - 1))
+        }
+        token: self.text.byte_slice(span.start..<span.end)
+        unescape_json_span(token.bytes(), 0, token.count_bytes(), [String]{}) !! panic("validated JSON string: {err.reason}")
     }
 
     // One complete scalar or nested container. Braces in text are data.
     advance: fn(^self) {
         ^depth: 0
-        loop self.at < self.bytes.len() {
-            b: Int{self.bytes[self.at]}
+        loop self.at < self.text.count_bytes() {
+            b: Int{stream.byte_at(self.text, self.at)}
             if b == 34 {
                 _: self.quoted()
                 if depth == 0 { return }
@@ -808,7 +817,7 @@ priv JSONSource: struct {
     }
 
     enter: fn(^self, token: U8) -> Bool {
-        if self.bytes[self.at] != token { return false }
+        if stream.byte_at(self.text, self.at) != token { return false }
         self.at += 1
         true
     }
@@ -817,6 +826,48 @@ priv JSONSource: struct {
         self.space()
         if self.enter(end) { return false }
         if self.enter(U8{44}) { self.space() }
+        true
+    }
+
+    // The grammar has validated the token. Read a short decimal as
+    // coefficient * 10^(-places) without owning a substring or moving
+    // the cursor. The caller commits the end only after exact conversion.
+    short_decimal: fn(self, limit: Int, coefficient: ^Int, places: ^Int, end: ^Int) -> Bool {
+        ^pos: self.at
+        if stream.byte_at(self.text, pos) == (U8{45}) { pos += 1 }
+        ^digits: 0
+        ^fraction: false
+        loop pos < self.text.count_bytes() {
+            byte: Int{stream.byte_at(self.text, pos)}
+            if byte == 46 {
+                fraction = true
+                pos += 1
+                skip
+            }
+            if byte < 48 || byte > 57 { break }
+            if digits == limit { return false }
+            coefficient = coefficient * 10 + (byte - 48)
+            if fraction { places += 1 }
+            digits += 1
+            pos += 1
+        }
+        if digits == 0 { return false }
+        if pos < self.text.count_bytes() && (stream.byte_at(self.text, pos) == (U8{69}) || stream.byte_at(self.text, pos) == (U8{101})) {
+            pos += 1
+            minus: stream.byte_at(self.text, pos) == (U8{45})
+            if minus || stream.byte_at(self.text, pos) == (U8{43}) { pos += 1 }
+            ^exponent: 0
+            loop pos < self.text.count_bytes() {
+                digit: Int{stream.byte_at(self.text, pos)} - 48
+                if digit < 0 || digit > 9 { break }
+                exponent = exponent * 10 + digit
+                // Larger exponents cannot leave a scale in either fast range.
+                if exponent > limit + 22 { return false }
+                pos += 1
+            }
+            places += if minus { exponent } else { 0 - exponent }
+        }
+        end = pos
         true
     }
 
@@ -841,13 +892,13 @@ priv JSONSource: struct {
             size: self.key.end - self.key.start - 2
             if size != name.count_bytes() { return false }
             loop i in 0..<size {
-                if self.bytes[self.key.start + 1 + i] != stream.byte_at(name, i) { return false }
+                if stream.byte_at(self.text, self.key.start + 1 + i) != stream.byte_at(name, i) { return false }
             }
             true
         }
 
         key_text: fn(self) -> String {
-            unescape_json_span(self.bytes, self.key.start, self.key.end, [String]{}) !! panic("validated JSON key: {err.reason}")
+            self.quoted_text(self.key)
         }
 
         key_near: fn(self, name: String) -> Bool { __Decoding.respells(self.key_text(), name) }
@@ -857,7 +908,7 @@ priv JSONSource: struct {
         next_item: fn(^self) -> Bool { self.more(U8{93}) }
 
         take_null: fn(^self) -> Bool {
-            if self.bytes[self.at] != (U8{110}) { return false }
+            if stream.byte_at(self.text, self.at) != (U8{110}) { return false }
             self.at += 4
             true
         }
@@ -868,10 +919,10 @@ priv JSONSource: struct {
         // Never copy or parse the whole remaining suffix of a list.
         capture: fn(^self) -> Dyn {
             start: self.at
-            if self.bytes[start] == (U8{34}) { return Dyn.Text(self.string_value()) }
+            if stream.byte_at(self.text, start) == (U8{34}) { return Dyn.Text(self.string_value()) }
             self.advance()
-            text: stream.text_from_bytes(self.bytes[start..<self.at]) !! panic("validated JSON bytes")
-            b: Int{self.bytes[start]}
+            text: self.text.byte_slice(start..<self.at)
+            b: Int{stream.byte_at(self.text, start)}
             if b == 123 || b == 91 {
                 return json_parse_into(text, false, self.max_depth, 0) !! panic("validated JSON value: {err.reason}")
             }
@@ -880,69 +931,120 @@ priv JSONSource: struct {
             stream.typed_number(text)
         }
 
-        read_int: fn(^self) -> Int [FieldError]! {
-            start: self.at
-            negative: self.bytes[start] == (U8{45})
-            digits: if negative { start + 1 } else { start }
-            ^end: digits
+        take_integer: fn(^self, result: ^Int) -> Bool {
             ^number: 0
-            loop end < self.bytes.len() && end - digits < 18 {
-                digit: Int{self.bytes[end]} - 48
-                if digit < 0 || digit > 9 { break }
-                number = number * 10 + digit
-                end += 1
+            ^places: 0
+            ^end: self.at
+            if !self.short_decimal(18, ^number, ^places, ^end) { return false }
+            // At most 36 digits after scaling, within the fixed-width
+            // codec's i128 intermediate. Let it diagnose nonintegral values.
+            if places < -18 || places > 18 { return false }
+            loop places > 0 {
+                if number % 10 != 0 { return false }
+                number = number /% 10
+                places -= 1
             }
-            // Long, decimal and exponent tokens go through the exact codec
-            // before constructing an Int, including its digit and scale limits.
-            next: if end < self.bytes.len() { Int{self.bytes[end]} } else { 0 }
-            if end > digits && (next <= 32 || next == 44 || next == 93 || next == 125) {
-                self.at = end
-                return Ok(if negative { 0 - number } else { number })
+            loop places < 0 {
+                number *= 10
+                places += 1
             }
-            value: self.capture().decode<Int>() !! return Err(err)
-            Ok(value)
+            result = if stream.byte_at(self.text, self.at) == (U8{45}) { 0 - number } else { number }
+            self.at = end
+            true
         }
 
-        read_bool: fn(^self) -> Bool [FieldError]! {
-            b: Int{self.bytes[self.at]}
+        read_int: fn(^self, errors: ^[FieldError]) -> Int {
+            ^number: 0
+            if self.take_integer(^number) { return number }
+            value: self.capture().decode<Int>() !! {
+                errors = err.copy()
+                return 0
+            }
+            value
+        }
+
+        read_bool: fn(^self, errors: ^[FieldError]) -> Bool {
+            b: Int{stream.byte_at(self.text, self.at)}
             if b == 116 || b == 102 {
                 self.at += if b == 116 { 4 } else { 5 }
-                return Ok(b == 116)
+                return b == 116
             }
-            value: self.capture().decode<Bool>() !! return Err(err)
-            Ok(value)
+            value: self.capture().decode<Bool>() !! {
+                errors = err.copy()
+                return false
+            }
+            value
         }
 
-        read_float: fn(^self) -> Float [FieldError]! {
+        read_f32: fn(^self, errors: ^[FieldError]) -> F32 {
+            value: self.read_float(^errors)
+            if !errors.is_empty() { return F32{0.0} }
+            // A finite Float within the binary32 range narrows directly.
+            // The destination codec still owns the boundary diagnostic.
+            if value >= -3.4028234663852886e38 && value <= 3.4028234663852886e38 { return F32{value} }
+            single: Dyn.Float(value).decode<F32>() !! {
+                errors = err.copy()
+                return F32{0.0}
+            }
+            single
+        }
+
+        read_float: fn(^self, errors: ^[FieldError]) -> Float {
             start: self.at
-            b: Int{self.bytes[start]}
+            b: Int{stream.byte_at(self.text, start)}
             if b == 45 || (b >= 48 && b <= 57) {
+                // These operands are exact binary64 values. A single
+                // multiply or divide rounds once, including at half ties.
+                ^whole: 0
+                ^places: 0
+                ^end: start
+                if self.short_decimal(15, ^whole, ^places, ^end) && places >= -22 && places <= 22 {
+                    self.at = end
+                    ^scale: 1.0
+                    magnitude: if places < 0 { 0 - places } else { places }
+                    loop _ in 0..<magnitude { scale *= 10.0 }
+                    number: if places < 0 { Float{whole} * scale } else { Float{whole} / scale }
+                    // Apply the sign last to preserve negative zero.
+                    return if b == 45 { -number } else { number }
+                }
                 self.advance()
-                text: stream.text_from_bytes(self.bytes[start..<self.at]) !! panic("validated JSON number")
-                if Float.parse(text) == .Ok(number) && math.is_finite(number) { return Ok(number) }
+                text: self.text.byte_slice(start..<self.at)
+                if Float.parse(text) == .Ok(number) && math.is_finite(number) { return number }
                 // The destination codec owns the exact error on overflow.
                 self.at = start
             }
-            value: self.capture().decode<Float>() !! return Err(err)
-            Ok(value)
+            value: self.capture().decode<Float>() !! {
+                errors = err.copy()
+                return 0.0
+            }
+            value
         }
 
-        read_string: fn(^self) -> String [FieldError]! {
-            if self.bytes[self.at] == (U8{34}) { return Ok(self.string_value()) }
-            value: self.capture().decode<String>() !! return Err(err)
-            Ok(value)
+        read_string: fn(^self, errors: ^[FieldError]) -> String {
+            if stream.byte_at(self.text, self.at) == (U8{34}) { return self.string_value() }
+            value: self.capture().decode<String>() !! {
+                errors = err.copy()
+                return ""
+            }
+            value
         }
     }
 }
 
-json_read: fn<Target: Decode>(text: String, max_depth: Int, first_line: Int) -> Target [FieldError]! {
+// Drop the grammar sink and its byte buffer before the typed cursor owns
+// its text. The two passes need only one document-sized buffer at a time.
+priv admit_typed: fn(text: String, max_depth: Int, first_line: Int) [FieldError]! {
     ^sink: new_sink(text, false, max_depth, 0, true)
     parse_document(text, ^sink) !! {
         line: if err.line == .Val(at_value) { at_value + first_line - 1 } else { 0 }
         return Err([FieldError]{FieldError{path: "", reason: "invalid JSON (line {line}): {err.reason}"}})
     }
+}
+
+json_read: fn<Target: Decode>(text: String, max_depth: Int, first_line: Int) -> Target [FieldError]! {
+    admit_typed(text, max_depth, first_line)!
     ^source: JSONSource{
-        bytes: sink.bytes.move(),
+        text: text.copy(),
         at: 0,
         key: QuotedSpan{start: 0, end: 0, escaped: false},
         max_depth: max_depth,

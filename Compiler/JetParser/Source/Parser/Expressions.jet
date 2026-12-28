@@ -2492,7 +2492,8 @@ parse_prefix: fn(state: ^State, depth: Int, allow_struct_lit: Bool, stop_before_
     // A lower-case `.member` is the implicit-receiver
     // member shorthand; the postfix loop reads the rest of `.member.m(x)`.
     if kind == lexer.TOKEN_DOT && kind_at(^state, 1) == lexer.TOKEN_IDENT {
-        first_byte: decoded_first_byte(state, lookahead(^state, 1))
+        next_tok: lookahead(^state, 1)
+        first_byte: decoded_first_byte(state, next_tok)
         if first_byte >= 97 && first_byte <= 122 {
             bump(^state)
             member: bump(^state)
@@ -2966,16 +2967,19 @@ parse_postfix: fn(state: ^State, initial: ^^ParsedExpr, depth: Int, allow_struct
             }
             index: parse_expression(^state, 1, depth + 1)
             // `m[key, or: start]` is no longer Jet (map_start_habit).
-            if current_kind(^state) == lexer.TOKEN_COMMA && kind_at(^state, 1) == lexer.TOKEN_IDENT && kind_at(^state, 2) == lexer.TOKEN_COLON && value2(state, lookahead(^state, 1)) == "or" {
-                bump(^state)
-                bump(^state)
-                bump(^state)
-                start: parse_expression(^state, 1, depth + 1)
-                slot_close: expect(^state, lexer.TOKEN_RBRACKET, "`]` after the index")
-                map_start_habit(^state, expression.span, index.span, start.span, slot_close.span)
-                slot_id: node_id(^state)
-                expression = ParsedExpr{expr: views.ast_add_expr_index(^state.ast[0], expression.expr.move(), index.expr.move(), cover(open.span, slot_close.span), foundation.IndexKind.Unknown, slot_id), span: cover(expression.span, slot_close.span)}
-                skip
+            if current_kind(^state) == lexer.TOKEN_COMMA && kind_at(^state, 1) == lexer.TOKEN_IDENT && kind_at(^state, 2) == lexer.TOKEN_COLON {
+                or_tok: lookahead(^state, 1)
+                if value2(state, or_tok) == "or" {
+                    bump(^state)
+                    bump(^state)
+                    bump(^state)
+                    start: parse_expression(^state, 1, depth + 1)
+                    slot_close: expect(^state, lexer.TOKEN_RBRACKET, "`]` after the index")
+                    map_start_habit(^state, expression.span, index.span, start.span, slot_close.span)
+                    slot_id: node_id(^state)
+                    expression = ParsedExpr{expr: views.ast_add_expr_index(^state.ast[0], expression.expr.move(), index.expr.move(), cover(open.span, slot_close.span), foundation.IndexKind.Unknown, slot_id), span: cover(expression.span, slot_close.span)}
+                    skip
+                }
             }
             close: expect(^state, lexer.TOKEN_RBRACKET, "`]` after the index")
             span: cover(expression.span, close.span)

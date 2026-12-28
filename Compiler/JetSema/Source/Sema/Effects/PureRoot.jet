@@ -36,77 +36,93 @@ expr5: fn(root: String, modules: [shared3.GraphModuleResult], decls: types.DeclT
     if !pure_builtin && shared3.effect_is_call(node.kind) {
         // The call fact is read in place from its module (the call index
         // keeps positions in the same order as `call_facts`).
-        fact: shared3.effect_find_fact(calls, modules[module_index].call_facts, shared3.effect_caller_slot(calls, module_index, owner.key), node.span)
-        ^callee_at_opt: Int?{None}
-        ^has_fact_callee: false
-        if fact == .Val(at) {
-            if modules[module_index].call_facts[at].callee == .Val(callee) {
-                if !types.symbol_is_none(callee) {
-                    has_fact_callee = true
-                    if !types.symbol_is_local(callee) {
-                        callee_at_opt = shared3.effect_node_index_symbol(calls.node_by_key, callee)
-                    } else {
-                        callee_at_opt = shared3.effect_node_index(calls.node_by_key, types.symbol_key(symbols, owner.tree.symbols, callee))
+        caller: shared3.effect_caller_slot(calls, module_index, owner.key)
+        expected: shared3.effect_node_callee(calls, owner.tree, node)
+        module_facts: modules[module_index].call_facts
+        ^exact_at: if caller.slot < 0 { -1 } else { shared3.effect_exact_slot_at(calls.modules[caller.module_index], module_facts, caller.slot, node.span, expected) }
+        first_callee: if exact_at >= 0 { module_facts[calls.modules[caller.module_index].positions[exact_at]].callee.copy() } else { None }
+        ^done: false
+        loop !done {
+            fact: if exact_at >= 0 {
+                pos: calls.modules[caller.module_index].positions[exact_at]
+                exact_at = shared3.effect_next_exact_slot(calls.modules[caller.module_index], module_facts, caller.slot, node.span, expected, first_callee, exact_at + 1)
+                if exact_at < 0 { done = true }
+                Val(pos)
+            } else {
+                done = true
+                shared3.effect_find_enclosing_fact(calls, module_facts, caller, node.span, expected)
+            }
+            ^callee_at_opt: Int?{None}
+            ^has_fact_callee: false
+            if fact == .Val(at) {
+                if modules[module_index].call_facts[at].callee == .Val(callee) {
+                    if !types.symbol_is_none(callee) {
+                        has_fact_callee = true
+                        if !types.symbol_is_local(callee) {
+                            callee_at_opt = shared3.effect_node_index_symbol(calls.node_by_key, callee)
+                        } else {
+                            callee_at_opt = shared3.effect_node_index(calls.node_by_key, types.symbol_key(symbols, owner.tree.symbols, callee))
+                        }
                     }
                 }
             }
-        }
-        if !has_fact_callee && node.kind == .Call(callee, _, _) {
-            callee_at_opt = shared3.effect_node_index(calls.node_by_key, types.decl_table_key(decls, symbols, callee))
-        }
-        if callee_at_opt == .Val(callee_at) {
-            position: places[callee_at]
-            callee_body: modules[position.module_index].functions[position.function_index]
-            if !shallow {
-                found: function5(root, modules, decls, symbols, places, calls, callee_body, callee_at, true, shallow, ^visited, ^path)
-                if found != None { return found }
+            if !has_fact_callee && node.kind == .Call(callee, _, _) {
+                callee_at_opt = shared3.effect_node_index(calls.node_by_key, types.decl_table_key(decls, symbols, callee))
+            }
+            if callee_at_opt == .Val(callee_at) {
+                position: places[callee_at]
+                callee_body: modules[position.module_index].functions[position.function_index]
+                if !shallow {
+                    found: function5(root, modules, decls, symbols, places, calls, callee_body, callee_at, true, shallow, ^visited, ^path)
+                    if found != None { return found }
+                } else {
+                    // A callee outside the checked modules (a Core body or
+                    // method) has no stamped row; its call fact carries its
+                    // declared one.
+                    ^impure: impure2(callee_body.effects.solved, shallow)
+                    if !impure && fact == .Val(at) {
+                        if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
+                            names: [loop entry in row { entry.name.copy() }]
+                            impure = impure2(names, shallow)
+                        }
+                    }
+                    call: if node.kind == {
+                        .Call(_, _, _) -> shared3.effect_decl_label(calls.node_by_key.keys[callee_at])
+                        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.effect_node_call_api(decls, symbols, node.kind)
+                    }
+                    if impure { return Val(shared3.diagnostic4(root, call, ^path, node.span)) }
+                }
             } else {
-                // A callee outside the checked modules (a Core body or
-                // method) has no stamped row; its call fact carries its
-                // declared one.
-                ^impure: impure2(callee_body.effects.solved, shallow)
-                if !impure && fact == .Val(at) {
+                ^denied: false
+                if fact == .Val(at) {
                     if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
                         names: [loop entry in row { entry.name.copy() }]
-                        impure = impure2(names, shallow)
+                        denied = impure2(names, shallow)
+                    } else {
+                        // A written lambda's call is its body, walked where the
+                        // lambda is written; a pass-through callback or trait-value
+                        // call inside a helper whose own solved row is pure has its
+                        // concrete effects charged to its caller.
+                        pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && !impure2(owner.effects.solved, shallow)
+                        denied = !shared3.effect_is_compiler_intrinsic(node.kind) && !shared3.effect_local_lambda_call(owner.tree, node.kind) && !pass_pure
                     }
-                }
-                call: if node.kind == {
-                    .Call(_, _, _) -> shared3.effect_decl_label(calls.node_by_key.keys[callee_at])
-                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.effect_node_call_api(decls, symbols, node.kind)
-                }
-                if impure { return Val(shared3.diagnostic4(root, call, ^path, node.span)) }
-            }
-        } else {
-            ^denied: false
-            if fact == .Val(at) {
-                if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
-                    names: [loop entry in row { entry.name.copy() }]
-                    denied = impure2(names, shallow)
                 } else {
-                    // A written lambda's call is its body, walked where the
-                    // lambda is written; a pass-through callback or trait-value
-                    // call inside a helper whose own solved row is pure has its
-                    // concrete effects charged to its caller.
-                    pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && !impure2(owner.effects.solved, shallow)
-                    denied = !shared3.effect_is_compiler_intrinsic(node.kind) && !shared3.effect_local_lambda_call(owner.tree, node.kind) && !pass_pure
-                }
-            } else {
-                // Use the source witnesses already published by the one effect
-                // solver, rather than maintaining another builtin-effect list.
-                loop witness in owner.effects.direct_spans {
-                    if foundation.template_within(owner.tree.templates, node.span, witness.span) && impure2([String]{witness.name.copy()}, shallow) {
-                        denied = true
-                        break
+                    // Use the source witnesses already published by the one effect
+                    // solver, rather than maintaining another builtin-effect list.
+                    loop witness in owner.effects.direct_spans {
+                        if foundation.template_within(owner.tree.templates, node.span, witness.span) && impure2([String]{witness.name.copy()}, shallow) {
+                            denied = true
+                            break
+                        }
                     }
                 }
-            }
-            if denied {
-                call: if node.kind == {
-                    .Print(_) -> "print"
-                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.effect_node_call_api(decls, symbols, node.kind)
+                if denied {
+                    call: if node.kind == {
+                        .Print(_) -> "print"
+                        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> shared3.effect_node_call_api(decls, symbols, node.kind)
+                    }
+                    return Val(shared3.diagnostic4(root, call, ^path, node.span))
                 }
-                return Val(shared3.diagnostic4(root, call, ^path, node.span))
             }
         }
     }
@@ -204,7 +220,7 @@ find2: fn(entry_key: String, modules: [GraphModuleResult], decls: types.DeclTabl
     }
     node_by_key: effect_node_key_table_built(^^keys, node_symbols, ^^key_hashes)
     // One call index serves every module; each lookup names its module.
-    calls: EffectCallIndex{modules: [loop module_row in modules { effect_module_calls(module_row.call_facts) }], node_by_key: node_by_key}
+    calls: EffectCallIndex{modules: [loop module_row in modules { effect_module_calls(module_row.call_facts) }], node_by_key: node_by_key, decl_symbols: decls.rows.symbol}
     at: effect_node_index(calls.node_by_key, entry_key) ?? return None
     root: modules[places[at].module_index].functions[places[at].function_index]
     ^visited: [loop _ in places { false }]

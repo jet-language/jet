@@ -660,6 +660,7 @@ priv compile_result_finish: fn(
         build_nodes: if complete { load.build_nodes.copy() } else { None },
         run_member_paths: run_member_paths.move(),
         typed_goals: load.typed_goals,
+        test_sites: load.test_sites.copy(),
         allocator: allocator.move(),
         log_filter: log_filter.move(),
         harden: harden,
@@ -676,6 +677,35 @@ has_typed_goals: fn(modules: [shared3.GraphModuleResult]) -> Bool {
         }
     }
     false
+}
+
+// Settled `#Test` labels and source byte offsets from `graph` after
+// `settle_test_labels`, for `jet prove` site matching.
+check_test_sites: fn(graph: shared3.RegistrationGraph) -> [shared4.TestSite] {
+    ^sites: [shared4.TestSite]{}
+    loop source_module in graph.modules {
+        loop item in source_module.program.items {
+            if item == .Test(test) {
+                name: if test.name != names_mod.name_empty() { names_mod.ast_name_text(graph.interner.names, test.name) } else { "" }
+                if shared3.source_location_at(source_module.source_segments, test.span) == .Val(loc) {
+                    if loc.origin == shared3.SourceOrigin.CompilerGenerated { skip }
+                    site_span: shared3.source_site(source_module.source_segments, test.span)
+                    sites.push(shared4.TestSite{
+                        name: name,
+                        source_path: loc.source_path.copy(),
+                        offset: site_span.start + loc.source_start - loc.aggregate_start,
+                    })
+                } else if source_module.source_file != "" {
+                    sites.push(shared4.TestSite{
+                        name: name,
+                        source_path: source_module.source_file.copy(),
+                        offset: test.span.start,
+                    })
+                }
+            }
+        }
+    }
+    sites
 }
 
 // E0744: a WebAssembly target leaves the machine instructions to the engine
@@ -2461,7 +2491,7 @@ priv comptime_queue_once: fn(queue: ^[Int], seen: ^[Int:Bool], id: Int) {
 // Foreign bodies, missing nodes, obligations and unknown purity require
 // the ordered walk. Immutable settled rows can be walked on the workers.
 priv comptime_ready_rows: fn(symbols: types_mod.SymbolTable, index: ComptimeRunIndex, request: shared3.ComptimeItemRequest, source: shared3.ComptimeItemSource, refs: [ComptimeFunctionRef]) -> [Int]? {
-    module_value: source.module_value || source.local_value
+    module_value: source.module_value || source.local_value || source.test_name
     if comptime_seed_impurity(request, module_value, source.local_value) != None { return None }
     ^queue: [Int]{}
     ^seen: [Int:Bool]{}
@@ -3371,10 +3401,10 @@ priv comptime_seed_rows: fn(program: shared3.ProgramTables, pending: [shared3.Co
                 // it before closure checking. The turn still owns the report.
                 source: pending[at]
                 if at < prepared.len() && (prepared[at].value != None || prepared[at].settled != None) { skip }
-                if source.module_value || source.local_value {
+                if source.module_value || source.local_value || source.test_name {
                     if module_value_check_refusal(program, check, source.local_value) != None { skip }
                 }
-                if source.local_value && comptime_seed_impurity(request, true, true) != None { skip }
+                if (source.module_value || source.local_value || source.test_name) && comptime_seed_impurity(request, true, source.local_value) != None { skip }
                 if shared4.comptime_literal_input(request.expression) != None { skip }
                 if source.ahead && local_values.comptime_local_value_unstorable(graph.interner, [foundation.InternerDelta]{}, comptime_expr_type_in(program, request.expression)) { skip }
                 ready.push(at)
@@ -3837,6 +3867,36 @@ comptime_dependency_cycle: fn(rows: [ComptimeWaitRow]) -> [ComptimeWaitRow] {
 
 priv fn_body_empty: fn() -> foundation.FnBody {
     core_records.comptime_item_shell(names_mod.module_none(), "", "", "", foundation.Span{start: 0, end: 0}, foundation.type_none())
+}
+
+// Lowering has no consumer for the rejected partition. Compact in place
+// after whole-graph reachability, dropping dead trees before result facts
+// and handing the original allocation directly to the lowering input.
+priv drain_lowering_rows: fn(rows: ^^[foundation.FnBody], mask: [Bool]) -> [foundation.FnBody] {
+    ^functions: rows.move()
+    ^write: 0
+    loop read in 0..<functions.len() {
+        if !mask[read] { skip }
+        if write != read {
+            kept: replace(^functions[read], fn_body_empty())
+            functions[write] = kept.move()
+        }
+        write += 1
+    }
+    loop functions.len() > write { ^_: functions.pop() }
+    functions.move()
+}
+
+#Test("lowering drains pruned bodies in source order across gaps and tails") {
+    ^rows: [foundation.FnBody]{fn_body_empty(), fn_body_empty(), fn_body_empty(), fn_body_empty(), fn_body_empty()}
+    rows[1].key = "first"
+    rows[3].key = "second"
+    kept: drain_lowering_rows(^^rows, [Bool]{false, true, false, true, false})
+    assert(kept.len() == 2 && kept[0].key == "first" && kept[1].key == "second")
+    all_kept: drain_lowering_rows(^^kept, [Bool]{true, true})
+    assert(all_kept.len() == 2 && all_kept[0].key == "first" && all_kept[1].key == "second")
+    empty: drain_lowering_rows(^^all_kept, [Bool]{false, false})
+    assert(empty.len() == 0)
 }
 
 // Moves the rows of `functions` flagged in `mask` onto `kept` and the others
@@ -4575,6 +4635,7 @@ comptime_any_available: fn(available: shared3.ComptimeAvailableConstants, keys: 
 // build is evaluated one entry at a time. Other items must land at their
 // turn, but an independent last entry need not build a separate image.
 comptime_batchable: fn(source: shared3.ComptimeItemSource) -> Bool {
+    if source.test_name { return true }
     if source.kind == shared3.ComptimeItemKind.DSL { return true }
     if source.kind == shared3.ComptimeItemKind.FieldDefault { return !source.baked_default }
     if source.kind == shared3.ComptimeItemKind.BodyExpression { return source.dsl.len() == 0 }
@@ -5434,10 +5495,15 @@ comptime_flush_items: fn(
             flushed.stop = Val(shared4.comptime_run_result(values, checked_functions, trace, false, false))
             return flushed
         }
-        // An attempted local fold never contributes output to the build.
+        // An attempted local fold or failed test-name eval never contributes output.
         if source.local_value {
             if comptime_local_value_eval_reason(eval_result) == .Val(reason) {
                 comptime_local_value_runs(^values, source, reason)
+                flushed.progressed = true
+                skip
+            }
+        } else if source.test_name {
+            if comptime_local_value_eval_reason(eval_result) != None {
                 flushed.progressed = true
                 skip
             }
@@ -5997,8 +6063,9 @@ comptime_run2: fn(
         pending = ct_prep.pending.move()
     }
     // A run whose own values aren't kept still tells which of them read a file.
-    if request.incremental_dir != "" && inc_ct_plan.cache_dir == "" {
-        inc_ct_plan = shared4.jet_inc_comptime_plan_watching(request.incremental_dir, programs[0].registration_graph.modules.len())
+    watch_dir: if request.receipt_dir != "" { request.receipt_dir.copy() } else { request.incremental_dir.copy() }
+    if watch_dir != "" && inc_ct_plan.cache_dir == "" {
+        inc_ct_plan = shared4.jet_inc_comptime_plan_watching(watch_dir, programs[0].registration_graph.modules.len())
     }
     // A settled-hook run walks the carried functions again. Their local
     // values are already in this generation, including run-time refusals.
@@ -6251,7 +6318,7 @@ comptime_run2: fn(
                 }
                 // A settled check that waits on a batch key waits below. A
                 // pending failure-solve obligation does not unsettle it.
-                if batch.entries.len() > 0 && !comptime_settled(source.local_value, first_blocking_error_since(checked_item.diagnostics, 0) != None, checked_item.complete, checked_item.waiting_dependencies) {
+                if batch.entries.len() > 0 && !comptime_settled(source.local_value || source.test_name, first_blocking_error_since(checked_item.diagnostics, 0) != None, checked_item.complete, checked_item.waiting_dependencies) {
                     flushed: comptime_staged_flush(request, ^batch, ^values, ^checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan, "check", source.key)!
                     batch = comptime_batch_new()
                     batch_has_awaited_dsl = false
@@ -6285,7 +6352,7 @@ comptime_run2: fn(
                 // (jet_driver_module_value_refused). A local value's are
                 // withdrawn too: its owner body's check reports for it.
                 had_item_diagnostics: checked_item.diagnostics.len() > 0
-                if !source.module_value && !source.local_value {
+                if !source.module_value && !source.local_value && !source.test_name {
                     // A comptime item's checker reports against its own module's
                     // source, so each carries that module's location.
                     loop diagnostic in foundation.compiler_take_rows<foundation.Diagnostic>(^checked_item.diagnostics) {
@@ -6342,6 +6409,12 @@ comptime_run2: fn(
                         if !source.ahead || comptime_checked_whole(checked_item) {
                             comptime_local_value_runs(^values, source, reason)
                         }
+                        made_progress = true
+                        skip
+                    }
+                }
+                if source.test_name {
+                    if module_value_check_refusal(programs[0], checked_item, false) != None || !checked_item.complete {
                         made_progress = true
                         skip
                     }
@@ -6513,7 +6586,7 @@ comptime_run2: fn(
                 ^closure: if plan.settled == .Val(ready) {
                     ComptimeFunctionClosure{functions: [foundation.FnBody]{}, rows: ready, complete: true, waiting_dependencies: [String]{}}
                 } else {
-                    comptime_function_closure(^environments[0], ^programs[0], ^comptime_scopes, available, ^run_index, ^memory_plan, values, ^checked_functions, prior_count, ^initial_functions, comptime_request, replace(^plan.refs, None), source.module_value || source.local_value, source.local_value, source.ahead, ^diagnostics, item_diagnostic_start, rejected_dsl, request.host_hooks, ^core_cache, request.compiler_threads)!
+                    comptime_function_closure(^environments[0], ^programs[0], ^comptime_scopes, available, ^run_index, ^memory_plan, values, ^checked_functions, prior_count, ^initial_functions, comptime_request, replace(^plan.refs, None), source.module_value || source.local_value || source.test_name, source.local_value, source.ahead, ^diagnostics, item_diagnostic_start, rejected_dsl, request.host_hooks, ^core_cache, request.compiler_threads)!
                 }
                 shared4.trace_step_end(request.trace_sink, "comptime.closure", closure.rows.len())
                 // A value computed ahead whose closure checked a function
@@ -6536,7 +6609,7 @@ comptime_run2: fn(
                     loop diagnostics.len() > closure_diagnostic_start { ^_: diagnostics.pop() }
                 }
                 // A settled closure that waits on a batch key waits below.
-                if batch.entries.len() > 0 && !comptime_settled(source.local_value, has_errors_since(diagnostics, item_diagnostic_start), closure.complete, closure.waiting_dependencies) {
+                if batch.entries.len() > 0 && !comptime_settled(source.local_value || source.test_name, has_errors_since(diagnostics, item_diagnostic_start), closure.complete, closure.waiting_dependencies) {
                     loop diagnostics.len() > item_diagnostic_start { ^_: diagnostics.pop() }
                     comptime_forget_functions(^checked_functions, ^run_index, checked_mark)
                     flushed: comptime_staged_flush(request, ^batch, ^values, ^checked_functions, ^trace, ^programs, ^staging, ^counters, ^diagnostics, ^totality, ^inc_ct_plan, "closure", source.key)!
@@ -6571,6 +6644,14 @@ comptime_run2: fn(
                         if local_reason == .Val(reason) {
                             comptime_local_value_runs(^values, source, reason)
                         }
+                        made_progress = true
+                        skip
+                    }
+                }
+                if source.test_name {
+                    closure_failed: has_errors_since(diagnostics, closure_diagnostic_start) || (!closure.complete && closure.waiting_dependencies.len() == 0)
+                    loop diagnostics.len() > closure_diagnostic_start { ^_: diagnostics.pop() }
+                    if closure.waiting_dependencies.len() == 0 && (closure_failed || closure.impurity != None || closure.lowered_call != None) {
                         made_progress = true
                         skip
                     }
@@ -6848,12 +6929,14 @@ comptime_run2: fn(
                         comptime_local_value_runs(^values, waiting, "it waits on a value compiling never computes")
                     }
                     made_progress = true
+                } else if waiting.test_name {
+                    made_progress = true
                 }
             }
             ^pending_index: next_pending.len()
             loop pending_index > 0 {
                 pending_index -= 1
-                if next_pending[pending_index].local_value {
+                if next_pending[pending_index].local_value || next_pending[pending_index].test_name {
                     ^_: next_pending.remove(pending_index, .Slot)
                 }
             }
@@ -7278,11 +7361,12 @@ runnable_test_count: fn(graph: shared3.RegistrationGraph) -> Int {
     ^count: 0
     loop module_index_value in 0..<graph.modules.len() {
         source_module: graph.modules[module_index_value]
+        if !graph.test_module_ids.has_key(source_module.module_identity.id) { skip }
         loop item in source_module.program.items {
             if item == .Test(test) {
                 if test.name != names_mod.name_empty() { count += 1 }
             }
-            if source_module.module_identity == graph.entry_module_identity && item == .Const(constant) {
+            if item == .Const(constant) {
                 if constant.resolved_output == .Val(output) {
                     if output.selected && output.kind == items_2.OutputKind.Check { count += 1 }
                 }
@@ -7419,6 +7503,53 @@ deep_check_module: fn(names: ^[name_facts.NameModule], alias: String, identity: 
         }
     }
     names.push(name_facts.NameModule{alias: alias.copy(), path: alias.copy(), package: identity.copy()})
+}
+
+// Keep one occurrence per directly written claim, before expansion can
+// remove inline module bodies. Templates acquire identities on expansion.
+priv written_test_site: fn(identity: names_mod.ModuleID, span: foundation.Span) -> String {
+    "{identity.id}@{span.start}..{span.end}"
+}
+
+priv record_written_test: fn(sites: ^[foundation.Span], _names: ^names_mod.NameTable, test: ^foundation.TestDef, _full: String) {
+    sites.push(test.span)
+}
+
+// Reconcile written sites with registrations, then every expanded key
+// with the plan, before any user filter. Retain all losses for keep-going.
+priv test_plan_problems: fn(registration: shared3.RegistrationGraph, names: names_mod.NameTable, written: [String], tests: [test_artifacts.TTestFact]) -> [String] {
+    ^problems: [String]{}
+    ^sites: names_mod.name_column_table(written.len())
+    ^registered: names_mod.name_column(written.len())
+    ^keys: names_mod.name_column_table(tests.len())
+    ^planned: names_mod.name_column(tests.len())
+    loop test in tests {
+        if names_mod.name_column_get(keys, planned, test.key) != None { problems.push("test planned twice: {test.key}") }
+        names_mod.name_column_set(^keys, ^planned, test.key, 1)
+    }
+    loop row in registration.modules {
+        if !registration.test_module_ids.has_key(row.module_identity.id) { skip }
+        module_text: names_mod.module_text(registration.module_table, row.module_identity)
+        loop item in row.program.items {
+            if item == .Test(test) {
+                site: written_test_site(row.module_identity, test.span)
+                count: names_mod.name_column_get(sites, registered, site) ?? 0
+                names_mod.name_column_set(^sites, ^registered, site, count + 1)
+                key: test_artifacts.checked_test_artifact_key(names, module_text, test)
+                if names_mod.name_column_get(keys, planned, key) == None {
+                    problems.push("registered test missing from the test plan: {key}")
+                } else {
+                    names_mod.name_column_set(^keys, ^planned, key, -1)
+                }
+            }
+        }
+    }
+    loop site in written {
+        remaining: names_mod.name_column_get(sites, registered, site) ?? 0
+        if remaining == 0 { problems.push("written test missing from registration: {site}") } else { names_mod.name_column_set(^sites, ^registered, site, remaining - 1) }
+    }
+    if planned.contains(1) { problems.push("the test plan contains an unregistered test") }
+    problems
 }
 
 // The native Test harness plan over the checked functions `functions`: the
@@ -8242,7 +8373,7 @@ budget_projection: fn(owned_request: ^^shared4.CompileRequest) -> shared4.Checke
 }
 
 priv layer0_eligible: fn(request: shared4.CompileRequest, kg: KeepGoingLog, checked_projection: Bool, capture: shared4.CheckedProjectionCapture) -> Bool {
-    if request.incremental_dir == "" || request.mode != shared4.CompileMode.Check { return false }
+    if request.receipt_dir == "" || request.mode != shared4.CompileMode.Check { return false }
     if request.eval_ask != None || request.every_core_body || request.core_seal || request.core_tests != "" || request.rooted_source != "" || request.recheck_verify {
         return false
     }
@@ -8304,13 +8435,13 @@ compile2: fn(owned_request: ^^shared4.CompileRequest) -> shared4.CompileResult E
         l0_inputs: layer0_drain_inputs(l0_rx, orig_log)
         request.comptime_input_log = orig_log.move()
         if layer0_save_eligible(result, capture) {
-            shared4.jet_inc_check_try_save(request.incremental_dir, layer0_key, result, l0_inputs)
+            shared4.jet_inc_check_try_save(request.receipt_dir, layer0_key, result, l0_inputs)
         } else if request.trace_sink == .Val(sink) {
             sink.progress("counters.inc.check_skip_save", 1, -1)
         }
         return result
     }
-    if request.incremental_dir != "" && request.mode == shared4.CompileMode.Check {
+    if request.receipt_dir != "" && request.mode == shared4.CompileMode.Check {
         if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_skip", 1, -1) }
     }
     compile_stages(request, ^preloaded, ^kg, false, ^capture, true)!
@@ -8447,13 +8578,13 @@ compile_keep_going: fn(owned_request: ^^shared4.CompileRequest, options: shared4
         result.keep_going_rows = kg.rows.move()
         trace_keep_going_end(request.trace_sink, result.keep_going_rows.len())
         if layer0_save_eligible(result, capture) {
-            shared4.jet_inc_check_try_save(request.incremental_dir, layer0_key, result, l0_inputs)
+            shared4.jet_inc_check_try_save(request.receipt_dir, layer0_key, result, l0_inputs)
         } else if request.trace_sink == .Val(sink) {
             sink.progress("counters.inc.check_skip_save", 1, -1)
         }
         return result
     }
-    if request.incremental_dir != "" && request.mode == shared4.CompileMode.Check {
+    if request.receipt_dir != "" && request.mode == shared4.CompileMode.Check {
         if request.trace_sink == .Val(sink) { sink.progress("counters.inc.check_skip", 1, -1) }
     }
     ^result: compile_stages(request, ^preloaded, ^kg, false, ^capture, true)!
@@ -8472,7 +8603,7 @@ compile_keep_going: fn(owned_request: ^^shared4.CompileRequest, options: shared4
 }
 
 compile_stages: fn(request: shared4.CompileRequest, preloaded: ^[shared4.Preloaded], kg: ^KeepGoingLog, checked_projection: Bool, capture: ^shared4.CheckedProjectionCapture, layer0_checked: Bool{false}) -> shared4.CompileResult Err! {
-    if !layer0_checked && request.incremental_dir != "" && request.mode == shared4.CompileMode.Check {
+    if !layer0_checked && request.receipt_dir != "" && request.mode == shared4.CompileMode.Check {
         if layer0_eligible(request, kg, checked_projection, capture) {
             layer0_key: shared4.jet_inc_check_key(request)
             if layer0_key != "" {
@@ -8844,6 +8975,7 @@ comptime_expand_load: fn(load: shared4.LoadResult, waits: [ExpandWait]) -> share
         compilation_names: batch_names,
         spells_program: load.spells_program,
         typed_goals: load.typed_goals,
+        test_sites: load.test_sites.copy(),
     }
 }
 
@@ -10936,7 +11068,7 @@ entry_selection: fn(load: LoadResult) -> PackageEntry? {
 
 // The function name the entry package's manifest starts at; "" when it names none.
 entry_selection_name: fn(load: LoadResult) -> String {
-    ^entry: entry_selection(load) ?? return ""
+    entry: entry_selection(load) ?? return ""
     entry.function_name.move()
 }
 
@@ -11713,6 +11845,10 @@ CheckedProjectionCapture: struct {
     // `jet_driver_lowering_inputs`: stop right before IR lowering and keep its inputs.
     stop_before_lowering: Bool{false},
     lowering_inputs: LoweringInputs?{None},
+    // Cold observation only. Neither the answers nor the packet fingerprints
+    // authorize reuse. Only compare observations from complete compiles.
+    observe_bodies: Bool{false},
+    body_observation: BodyObservation?{None},
     // Set when an impure comptime item or network fetch ran during checking,
     // so no whole answer (a clean check, a finished build) is stored.
     inc_check_tainted: Bool{false},
@@ -12389,10 +12525,9 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     registration_inputs.push(canonical_effect_module)
     registration_module_count: registration_inputs.len()
     package_policies: registration_package_policies(request, load)
-    plugins: plugin_facts2(load.compilation_names, request, registration_inputs, load.package_identity)
     ^eval_probes: shared3.EvalProbes?{None}
     if !comptime_batch { eval_probes = eval_probes2(^load.compilation_names, request.eval_ask, registration_inputs) }
-    loaded_names: load.compilation_names.move()
+    ^loaded_names: load.compilation_names.move()
     load.compilation_names = empty_compilation_names()
     if request.preserve_rule_edits && request.requested_lints.len() > 0 {
         load.preserve_rule_edits = request.requested_lints.copy()
@@ -12406,6 +12541,18 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         build_facts.package_marker_tables = [foundation.ASTTables]{}
     }
     ^td_reg: [foundation.InternerDelta]{}
+    ^written_tests: [String]{}
+    ^selected_tests: [U32:Bool]{}
+    if request.mode == CompileMode.Test && !comptime_batch {
+        selected_tests = test_modules2(load, request.core_tests)
+        loop index in 0..<registration_inputs.len() {
+            identity: registration_inputs[index].module_identity
+            if !selected_tests.has_key(identity.id) { skip }
+            ^sites: [foundation.Span]{}
+            items_2.ast_visit_tests(^loaded_names, ^registration_inputs[index].program.items, "", ^sites, record_written_test)
+            loop span in sites { written_tests.push(written_test_site(identity, span)) }
+        }
+    }
     ^registration_graph: items_mod.registration_prepare_graph_with_hooks(
         registration_inputs,
         load.imports,
@@ -12470,9 +12617,10 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // is a test of that type (TraitLaws.jet).
     if request.mode == CompileMode.Test && !comptime_batch {
         registration_graph.test_mode = true
-        registration_graph.test_module_ids = test_modules2(load, request.core_tests)
+        registration_graph.test_module_ids = selected_tests.move()
         trait_laws.add5(^td_reg, ^registration_graph)
     }
+    plugins: plugin_facts2(request, registration_graph, load.package_identity)
     registration_graph.plugin_facts = plugins.facts.move()
     registration_graph.comptime_host_packages = comptime_host_packages(package_policies, load.package_identity)
     if request.mode == CompileMode.Check && !comptime_batch {
@@ -12546,7 +12694,21 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // `registration_graph` moves through the declaration pass, comptime run
     // and finalization on a single trail-backed instance and returns at
     // `finalized.graph.move()`; nothing reads this local in between.
+    observing: capture.observe_bodies && request.incremental_dir == "" && !loop_probe && !comptime_batch && request.eval_ask == None
+    if observing {
+        registration_graph.asked = Val(Shared{[foundation.AskedRow]{}})
+        registration_graph.inc_capture_modules = [loop _ in registration_graph.modules { true }]
+    }
     ^comptime_stage: comptime_items.collect_comptime_declarations(^td_reg, ^^registration_graph, package_policies, request.compiler_threads, request.trace_sink)!
+    // Count at the phase boundary, after the workers joined. The value
+    // phase flag alone cannot distinguish collection from finalization.
+    ^declaration_reads: 0
+    if observing && comptime_stage.graph == .Val(collected) {
+        if collected.asked == .Val(log) {
+            guard: log.guard_read()
+            declaration_reads = guard.value.len()
+        }
+    }
     if request.trace_sink == .Val(sink) { sink.end("sema.check", comptime_stage.modules.len()) }
     // Every stage graph shares one counter set (SemaLookupCounters).
     ^check_lookups: register_lookups
@@ -12682,6 +12844,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         run_graph = Val(restored.move())
     }
     ^finalize_graph: run_graph.move() ?? return compile_internal_result(^load, trace, "the staged comptime environment lost its registration graph")
+    shared3.settle_test_labels(^finalize_graph, comptime_run.values)
     // The name facts are built once, over the modules the checked-text merge
     // below completes; finalization leaves them out. Keep user, generated
     // and demanded bodies unstamped while landing their values and rules.
@@ -12717,9 +12880,14 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     printed_debug_trace: trace.debug_trace.len()
     printed_soft_stop: trace.soft_stop
     printed_exit_code: trace.exit_code
-    inc_sema_plan: if request.incremental_dir != "" && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_sema_modules(request, ^finalize_graph, ^core_cache, comptime_run.values, unbound_core_digest) } else { IncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}} }
+    inc_sema_plan: if (request.incremental_dir != "" || request.target_body_dir != "") && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_sema_modules(request, ^finalize_graph, ^core_cache, comptime_run.values, unbound_core_digest) } else { IncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}} }
     inc_core_plan: if request.incremental_dir != "" && !loop_probe && !comptime_batch && request.eval_ask == None { jet_inc_prepare_core_bodies(request, ^finalize_graph, unbound_core_digest) } else { jet_inc_core_bodies_plan_empty() }
     inc_core_save_plan: IncCoreBodiesPlan{cache_dir: inc_core_plan.cache_dir.copy(), key: inc_core_plan.key.copy(), capture: inc_core_plan.capture, loaded: None}
+    ^before_finalize: 0
+    if observing && finalize_graph.asked == .Val(log) {
+        guard: log.guard_read()
+        before_finalize = guard.value.len()
+    }
     ^landed_diagnostics: [foundation.Diagnostic]{}
     ^finalized: finalize_program(finalize_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^comptime_run.carried_staging, ^core_cache, ^capture.inc_check_tainted, ^landed_diagnostics, inc_core_plan.loaded.move())!
     if finalized.result.core_stand_in_rerun != "" {
@@ -12730,6 +12898,11 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         start: rerun_start.move() ?? return compile_internal_result(^load, trace, "the Core stand-in finalization lost the demand it started from")
         comptime_precheck.graph_trail_undo_to(^rerun_graph, ^trail, finalize_mark)
         ^_: shared3.demand_swap(^rerun_graph, start)
+        // Discard reads of the abandoned stand-in pass with its packets.
+        if observing && rerun_graph.asked == .Val(log) {
+            ^guard: log.guard_edit()
+            loop guard.value.len() > before_finalize { ^_: guard.value.pop() }
+        }
         rerun_graph.core_seal_pending = false
         rerun_graph.core_stand_ins = None
         loop comptime_run.values.len() > staged_values { ^_: comptime_run.values.pop() }
@@ -12763,6 +12936,17 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
             result.internal_problem = Val("semantic finalization did not return every registered module")
         }
         return doc_failure(result, request.mode, doc_graph_facts(request.mode, Val(finalized.graph.move())))
+    }
+    if observing && checked_graph.complete && finalized.graph.asked == .Val(log) {
+        ^guard: log.guard_edit()
+        reads: replace(^guard.value, [foundation.AskedRow]{})
+        capture.body_observation = Val(BodyObservation{
+            declaration_reads: declaration_reads,
+            before_finalize: before_finalize,
+            reads: reads.move(),
+            packets: body_packet_digests(finalized.graph, checked_graph.modules),
+            relative_packets: body_packet_digests(finalized.graph, checked_graph.modules, true),
+        })
     }
     // Finalization returns the same graph; undo the staged edits before
     // subsequent passes read the registration facts.
@@ -13004,6 +13188,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // each goal card from a Doc projection.
     if request.mode == CompileMode.Check {
         load.typed_goals = has_typed_goals(checked_graph.modules)
+        load.test_sites = check_test_sites(registration_graph)
     }
     if timing_target_refusal(load, checked_graph.modules, registration_graph.target_machine) == .Val(refusal) {
         load.diagnostics.push(refusal)
@@ -13176,7 +13361,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     trace_step_end(request.trace_sink, "driver.prelower.owners", checked_row)
     // E0601 only when neither named tests nor selected Check Outputs exist,
     // and the compile doesn't make tests optional.
-    if request.mode == CompileMode.Test && !request.tests_optional && runnable_test_count(registration_graph) == 0 {
+    if request.mode == CompileMode.Test && !request.tests_optional && written_tests.len() == 0 && runnable_test_count(registration_graph) == 0 {
         load.diagnostics.push(diagnostic_without_span("E0601", "no `#Test` blocks found to run", "add at least one top-level block: #Test(\"describes what this checks\") {{ ... }}", "use `assert` and `assert_eq` inside the block to check results"))
     }
     deep_kept: deep_checks(load, checked_functions, request.deep_checks)
@@ -13459,9 +13644,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // #3980: lower only the Core source bodies the program reaches.
     if request.trace_sink == .Val(sink) { sink.begin("lower", "", -1, -1) }
     lowering_rows: core_reach.reachable_core_rows(checked_functions, decls, symbols, interner, lowering_candidates, prunable_modules, entry_roots, value_function_keys(comptime_values), request.compiler_threads, request.trace_sink)!
-    ^sema_functions: [foundation.FnBody]{}
-    ^unlowered_functions: [foundation.FnBody]{}
-    partition_checked_functions(^checked_functions, lowering_rows, ^sema_functions, ^unlowered_functions)
+    ^sema_functions: drain_lowering_rows(^^checked_functions, lowering_rows)
     if kg.enabled {
         keep_going_diagnostics(^kg, "sema", load.diagnostics)
         if kg.skip.len() > 0 { keep_going_trap_lowering(^kg, ^sema_functions) }
@@ -13483,7 +13666,19 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     ^tests: [test_artifacts.TTestFact]{}
     ^output_checks: [test_artifacts.TOutputCheckFact]{}
     if request.mode == CompileMode.Test {
-        test_plan(test_modules2(load, request.core_tests), checked_graph, registration_graph.module_table, sema_functions, ^tests, ^output_checks, ^entry_diagnostics)
+        test_plan(registration_graph.test_module_ids, checked_graph, registration_graph.module_table, sema_functions, ^tests, ^output_checks, ^entry_diagnostics)
+        if registration_graph.test_mode {
+            problems: test_plan_problems(registration_graph, interner.names, written_tests, tests)
+            if problems.len() > 0 {
+                if !has_errors2(entry_diagnostics) && kg.rows.len() == 0 {
+                    return compile_internal_result(^load, trace, problems.join("\n"))
+                }
+                // A rejected body may have no checked function. Preserve the
+                // original user error and name every missing claim in the census.
+                loop problem in problems { keep_going_row2(^kg, "test.plan", "-", "INCOMPLETE", problem, "-") }
+                keep_going_flush(^kg, request.trace_sink)
+            }
+        }
     } else if request.mode == CompileMode.Eval || request.mode == CompileMode.RootRun {
         // An evaluation runs the entry module's selected function, never
         // the package's executable entry.
@@ -13601,7 +13796,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
                 load: load.move(),
                 registration: registration_graph.move(),
                 checked: checked_graph.move(),
-                functions: unlowered_functions.move(),
+                functions: [foundation.FnBody]{},
                 // The lowering inputs took the checked modules.
                 modules: [shared3.GraphModuleResult]{},
                 values: comptime_values.move(),

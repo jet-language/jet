@@ -155,7 +155,8 @@ expression_try_union_conversion: fn(type_delta: ^[foundation.InternerDelta], tar
             }
             resolved: shared3.expr_expected_type(^type_delta, source, environment, program)
             loop (index, member) in members {
-                if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, member), foundation.types_syntax(program.registration_graph.interner, type_delta, source)) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, member, environment, program)), foundation.types_syntax(program.registration_graph.interner, type_delta, resolved)) {
+                member_expected: shared3.expr_expected_type(^type_delta, member, environment, program)
+                if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, member), foundation.types_syntax(program.registration_graph.interner, type_delta, source)) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, member_expected), foundation.types_syntax(program.registration_graph.interner, type_delta, resolved)) {
                     return Val(foundation.TTryConvert.WidenUnion{enum_name: enum_name.copy(), tag: tags[index].copy()})
                 }
             }
@@ -383,7 +384,8 @@ failure_call_provenance: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                 definition = failure_definition_location(environment, program, symbol) ?? fallback
                 if shared3.scope_resolve_declaration(environment, program, symbol.id) == .Val(item) {
                     if item == .Func(func) {
-                        contract = shared3.failure_contract_source2(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() })
+                        interned_ty_2: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+                        contract = shared3.failure_contract_source2(program.registration_graph.interner, type_delta, interned_ty_2)
                     }
                 }
             }
@@ -514,7 +516,9 @@ failure_callee_inferable: fn(type_delta: ^[foundation.InternerDelta], environmen
 }
 
 failure_function_inferable: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], func: foundation.Func) -> Bool {
-    func.inline_foreign == None && shared3.failure_contract_is_default(type_table, type_delta, if func.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() })
+    if func.inline_foreign != None { return false }
+    ret_ty_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
+    shared3.failure_contract_is_default(type_table, type_delta, ret_ty_id)
 }
 
 failure_written_return_fails: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
@@ -2590,12 +2594,14 @@ priv expression_type_table_walk: fn(type_delta: ^[foundation.InternerDelta], tab
         if !foundation.type_is_none(expected) {
             declared: foundation.TypeID{id: expected.id}
             actuals_id: [loop each_type in actuals { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            substituted_expected = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id)))
+            subst_ty_2: shared3.inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id)
+            substituted_expected = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, subst_ty_2))
         }
         if !foundation.type_is_none(mark.return_type) {
             declared: mark.return_type
             actuals_id2: [loop each_type in actuals { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            substituted_return = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id2)))
+            subst_ty: shared3.inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id2)
+            substituted_return = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, subst_ty))
         }
         // After the mark, so the rollback below puts the rebound rows back.
         shared3.stmt_type_switch_rebind(program.registration_graph.interner, ^type_delta, ^check.scopes, param, arm_type)
@@ -3021,7 +3027,10 @@ expression_result_payload: fn(type_delta: ^[foundation.InternerDelta], tables: f
     }
     default_message: !success && !expression_default_err_struct(tables, check.tables_own, value) && !expression_err_payload_is_err(^type_delta, tables, value, program, environment, ^check)
     expected_err_id2: if expected_err == .Val(written2) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { foundation.type_none() }
-    message_payload: default_message && (expected_err == (Val(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})))) || call_default_err_message_into_open_union(^type_delta, tables, value, foundation.type_or(expected_err_id2, foundation.TYPE_ID_NEVER), program, environment, ^check))
+    message_payload: if default_message {
+        err_named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
+        expected_err == (Val(foundation.types_syntax(program.registration_graph.interner, type_delta, err_named_id))) || call_default_err_message_into_open_union(^type_delta, tables, value, foundation.type_or(expected_err_id2, foundation.TYPE_ID_NEVER), program, environment, ^check)
+    } else { false }
     if message_payload {
         named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
         expected_err_id: if expected_err == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.type_none() }
@@ -3278,10 +3287,14 @@ failure_source_declares_failure: fn(type_delta: ^[foundation.InternerDelta], tab
             site: scope_declaration_site(environment, program, symbol.id) ?? return true
             if site == .Function(module_index, row) {
                 graph: program.registration_graph
-                return failure_written_return_fails(program.registration_graph.interner, type_delta, if graph.modules[module_index].functions[row].declaration.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() })
+                interned_ty: if graph.modules[module_index].functions[row].declaration.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+                return failure_written_return_fails(program.registration_graph.interner, type_delta, interned_ty)
             }
             item: scope_resolve_declaration(environment, program, symbol.id) ?? return true
-            if item == .Func(func) { return failure_written_return_fails(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }) }
+            if item == .Func(func) {
+                func_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+                return failure_written_return_fails(program.registration_graph.interner, type_delta, func_ret_id)
+            }
             true
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> true
@@ -3444,7 +3457,9 @@ expression_propagation_conversion: fn(type_delta: ^[foundation.InternerDelta], t
             // A callee may publish its failure by the declared spelling
             // (`NetError`) while the caller's contract carries the canonical
             // identity; both name one nominal type in this module.
-            if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error), foundation.types_syntax(program.registration_graph.interner, type_delta, target)) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, expr_expected_type(^type_delta, error, environment, program)), foundation.types_syntax(program.registration_graph.interner, type_delta, expr_expected_type(^type_delta, target, environment, program))) {
+            error_expected: expr_expected_type(^type_delta, error, environment, program)
+            target_expected: expr_expected_type(^type_delta, target, environment, program)
+            if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error), foundation.types_syntax(program.registration_graph.interner, type_delta, target)) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error_expected), foundation.types_syntax(program.registration_graph.interner, type_delta, target_expected)) {
                 return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
             }
             if foundation.types_view(program.registration_graph.interner, type_delta, normalized_target) == (foundation.TypeView.Named{name: "Err"}) && expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == foundation.TYPE_ID_STRING {
@@ -4398,7 +4413,7 @@ expression_compare_chain: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         check.diagnostics.push(error2("E0109", span, "a comparison chain needs one operator between each pair of operands", "each comparison joins two neighboring values", "write a complete comparison expression"))
         return None
     }
-    checked: [loop operand in operands {
+    ^checked: [loop operand in operands {
         value: check_expression(^type_delta, tables, operand, foundation.type_none(), program, environment, ^check) ?? return None
         value
     }]
@@ -4408,6 +4423,8 @@ expression_compare_chain: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             check.diagnostics.push(error2("E0109", overlay.ast_over_expr_span(tables, check.tables_own, operands[index + 1]), "this operator cannot join a comparison chain", "a chain combines ordered or equality comparisons", "use a separate boolean expression"))
             return None
         }
+        writes: ownership_part_writes(^type_delta, tables, operands[index + 1], program, environment, ^check)
+        if writes.len() > 0 && !ownership_settle_slot(^type_delta, tables, operands[index], ^checked[index], writes, program, environment, ^check) { return None }
         pair: check_binary(^type_delta, tables, op, checked[index], checked[index + 1], overlay.ast_over_expr_span(tables, check.tables_own, operands[index + 1]), line, program, environment, ^check)
         if {
             pair.handled -> {

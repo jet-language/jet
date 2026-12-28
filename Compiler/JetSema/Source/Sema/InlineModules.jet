@@ -347,6 +347,18 @@ inline_is_local: fn(rewrite: shared3.InlineRewrite, name: String) -> Bool {
     false
 }
 
+// Calls and first-class reads share one lexical function binding.
+inline_function_name: fn(rewrite: shared3.InlineRewrite, name: String) -> String? {
+    if inline_is_local(rewrite, name) { return None }
+    if names_mod.name_find(rewrite.siblings, name) != None {
+        return Val(shared3.inline_member_name(rewrite.sibling_module, name))
+    }
+    if shared3.inline_binding_of(rewrite.imported, name) == .Val(binding) {
+        return Val(binding.semantic_name.copy())
+    }
+    None
+}
+
 // `alias.Type` as a value's base (`internal.Failure.Missing`) names the
 // hoisted member type, as a type position spelling `alias.Type` does, and
 // is refused as it is outside the module when the type is `priv`.
@@ -629,7 +641,7 @@ inline_shorthand_member_type: fn(ast_names: names_mod.NameTable, tables: foundat
         return false
     }
     name: names_mod.ast_name_text(ast_names, ident_view.name)
-    if inline_is_local(rewrite, name) || shared3.inline_value_of(rewrite.values, name) != None || names_mod.name_find(rewrite.siblings, name) != None {
+    if inline_is_local(rewrite, name) || shared3.inline_value_of(rewrite.values, name) != None || inline_function_name(rewrite, name) != None {
         return false
     }
     if shared3.inline_type_of(rewrite.types, name) == .Val(.Named(hoisted)) { return hoisted != name }
@@ -1516,7 +1528,8 @@ inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                 inline_rewrite_const(^ast_names, ^tables, ^visible, ^mapped)
                 kept_rewritten.push(foundation.Item.Const{value: mapped})
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
+            .Test(_) -> { kept_rewritten.push(shared3.inline_rewrite_item(^ast_names, ^tables, ^visible, inner)) }
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Module(_) | .Comptime(_) -> {
                 kept_rewritten.push(inner)
             }
         }
@@ -2144,21 +2157,46 @@ inline_bind_constants: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
     }
 }
 
-inline_lift_constant: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, constant: foundation.ConstDef, path: String, owners: ^shared3.InlineAliases) -> foundation.Item {
+inline_lift_constant: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, constant: foundation.ConstDef, path: String) -> foundation.Item {
     ^member: constant
     interned_name_3430_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(path, names_mod.ast_name_text(ast_names, constant.name)))
     member.name = interned_name_3430_0
-    shared3.inline_alias_put(^owners, names_mod.ast_name_text(ast_names, member.name), path.copy())
     member.value = shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, constant.value)
     member.ty = shared3.inline_rewrite_optional_type(rewrite, constant.ty)
     foundation.Item.Const{value: member}
 }
 
-// Lifts the functions and constants of every module nested in `body` (module
+// Tests enter the same file-level registration pass as functions. Keep the
+// source path in the claim so listing, filtering and reporting see one name.
+inline_lift_members: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.Item], path: String, rewrite: ^shared3.InlineRewrite, lifted: ^[foundation.Item], owners: ^[String]) {
+    loop inner in body {
+        if inner == {
+            .Func(function) -> {
+                ^member: shared3.inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)
+                lifted_name: names_mod.name_intern(^ast_names, shared3.inline_member_name(path, names_mod.ast_name_text(ast_names, function.name)))
+                member.name = lifted_name
+                owners.push(path.copy())
+                lifted.push(foundation.Item.Func{value: member})
+            }
+            .Const(constant) -> {
+                owners.push(path.copy())
+                lifted.push(inline_lift_constant(^ast_names, ^tables, ^rewrite, constant, path))
+            }
+            .Test(test) -> {
+                member: shared3.inline_rewrite_test(^ast_names, ^tables, ^rewrite, test)
+                owners.push(path.copy())
+                lifted.push(foundation.Item.Test{value: member})
+            }
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// Lifts the members of every module nested in `body` (module
 // `parent`) under their member identities, each body rewritten with the
 // bindings sema_inline_collect_nested made for its module; `owners` maps each
 // lifted member to its module's path.
-inline_lift_nested: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.Item], parent: String, nested: [shared3.InlineModuleSurface], bindings: [shared3.InlineRewrite], lifted: ^[foundation.Item], owners: ^shared3.InlineAliases, diagnostics: ^[foundation.Diagnostic]) {
+inline_lift_nested: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.Item], parent: String, nested: [shared3.InlineModuleSurface], bindings: [shared3.InlineRewrite], lifted: ^[foundation.Item], owners: ^[String], diagnostics: ^[foundation.Diagnostic]) {
     loop item in body {
         if item == .Module(child) && items_mod.ast_module_is_code(child) {
             child_body: child.body ?? skip
@@ -2172,31 +2210,15 @@ inline_lift_nested: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTT
             ^rewrite: bindings[row].copy()
             rewrite.modules = inline_scope_surfaces(nested, path)
             inline_bind_constants(^ast_names, ^tables, child_body, path, ^rewrite)
-            loop inner in child_body {
-                if inner == {
-                    .Func(function) -> {
-                        ^member: shared3.inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)
-                        interned_name_3458_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(path, names_mod.ast_name_text(ast_names, function.name)))
-                        member.name = interned_name_3458_0
-                        shared3.inline_alias_put(^owners, names_mod.ast_name_text(ast_names, member.name), path.copy())
-                        lifted.push(foundation.Item.Func{value: member})
-                    }
-                    .Const(constant) -> {
-                        lifted.push(inline_lift_constant(^ast_names, ^tables, ^rewrite, constant, path, ^owners))
-                    }
-                    .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-                }
-            }
+            inline_lift_members(^ast_names, ^tables, child_body, path, ^rewrite, ^lifted, ^owners)
             loop diagnostic in rewrite.diagnostics { diagnostics.push(diagnostic) }
             inline_lift_nested(^ast_names, ^tables, child_body, path, nested, bindings, ^lifted, ^owners, ^diagnostics)
         }
     }
 }
 
-// Every module's functions and constants are lifted (top-level ones in
-// sema_inline_modules_lower, nested ones by sema_inline_lift_nested), and a
-// module test is never registered: functions, constants and tests leave the
-// lowered program.
+// Remove the original declarations once their lifted copies are registered
+// as file items. Retain the module structure for the remaining declarations.
 inline_strip_members: fn(body: [foundation.Item]) -> [foundation.Item] {
     ^kept: [foundation.Item]{}
     loop item in body {
@@ -3076,11 +3098,9 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, name)) && inline_value_of(rewrite.values, names_mod.ast_name_text(ast_names, name)) == .Val(value) {
                 return inline_value_at(ast_names, ^tables, value, span)
             }
-            // A sibling function read as a value names its member identity.
-            // A local or parameter of the same name shadows the sibling.
-            if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, name)) && names_mod.name_find(rewrite.siblings, names_mod.ast_name_text(ast_names, name)) != None {
-                interned_name_1526_0: names_mod.name_intern(^ast_names, inline_member_name(rewrite.sibling_module, names_mod.ast_name_text(ast_names, name)))
-                return foundation.ast_add_expr_ident(^tables, interned_name_1526_0, span, node)
+            if inline_function_name(rewrite, names_mod.ast_name_text(ast_names, name)) == .Val(target_name) {
+                resolved: names_mod.name_intern(^ast_names, target_name)
+                return foundation.ast_add_expr_ident(^tables, resolved, span, node)
             }
             if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, name)) {
                 if inline_target_of(rewrite.qualified, names_mod.ast_name_text(ast_names, name)) == .Val(target) {
@@ -3130,22 +3150,14 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             call_view: foundation.ast_expr_call(tables, expression)
             call: call_view.call
             node: call_view.id
-            if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, call.name)) && names_mod.name_find(rewrite.siblings, names_mod.ast_name_text(ast_names, call.name)) == None {
-                if inline_target_of(rewrite.qualified, names_mod.ast_name_text(ast_names, call.name)) == .Val(target) {
+            ^updated: call.copy()
+            local_name: names_mod.ast_name_text(ast_names, call.name)
+            if inline_function_name(rewrite, local_name) == .Val(target_name) {
+                updated.name = names_mod.name_intern(^ast_names, target_name)
+            } else if !inline_is_local(rewrite, local_name) {
+                if inline_target_of(rewrite.qualified, local_name) == .Val(target) {
                     return inline_qualified_call(^ast_names, ^tables, ^rewrite, target, call.name_span, call.type_args, call.args)
                 }
-            }
-            ^updated: call.copy()
-            if {
-                !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, call.name)) && names_mod.name_find(rewrite.siblings, names_mod.ast_name_text(ast_names, call.name)) != None -> {
-                    interned_name_1573_0: names_mod.name_intern(^ast_names, inline_member_name(rewrite.sibling_module, names_mod.ast_name_text(ast_names, call.name)))
-                    updated.name = interned_name_1573_0
-                }
-                !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, call.name)) && inline_binding_of(rewrite.imported, names_mod.ast_name_text(ast_names, call.name)) == .Val(binding) -> {
-                    interned_name_1597_0: names_mod.name_intern(^ast_names, binding.semantic_name)
-                    updated.name = interned_name_1597_0
-                }
-                else -> {}
             }
             if !inline_is_local(rewrite, names_mod.ast_name_text(ast_names, call.name)) {
                 if names_mod.name_column_get(rewrite.variadic_keys, rewrite.variadic, names_mod.ast_name_text(ast_names, call.name)) == .Val(fixed) {
@@ -3735,6 +3747,21 @@ check_imports: fn(graph: ^RegistrationGraph, module_index: Int) {
     }
 }
 
+inline_rewrite_test: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, definition: foundation.TestDef) -> foundation.TestDef {
+    ^updated: definition.copy()
+    inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^updated.markers)
+    updated.name_expr = inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.name_expr)
+    updated.faults_expr = inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.faults_expr)
+    updated.expected_fail_expr = inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.expected_fail_expr)
+    updated.reruns_expr = inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.reruns_expr)
+    saved: rewrite.locals.len()
+    inline_rewrite_params(^ast_names, ^tables, ^rewrite, ^updated.params)
+    inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^updated.pre)
+    updated.body = inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.body)
+    inline_restore_locals(^rewrite, saved)
+    updated
+}
+
 inline_rewrite_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^InlineRewrite, item: foundation.Item) -> foundation.Item {
     if item == {
         .Func(function) -> foundation.Item.Func{value: inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)}
@@ -3751,15 +3778,7 @@ inline_rewrite_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             inline_rewrite_const(^ast_names, ^tables, ^rewrite, ^updated)
             foundation.Item.Const{value: updated}
         }
-        .Test(definition) -> {
-            ^updated: definition.copy()
-            saved: rewrite.locals.len()
-            inline_rewrite_params(^ast_names, ^tables, ^rewrite, ^updated.params)
-            inline_rewrite_clauses(^ast_names, ^tables, ^rewrite, ^updated.pre)
-            updated.body = inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.body)
-            inline_restore_locals(^rewrite, saved)
-            foundation.Item.Test{value: updated}
-        }
+        .Test(definition) -> foundation.Item.Test{value: inline_rewrite_test(^ast_names, ^tables, ^rewrite, definition)}
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so an unchanged item kind is copied into the rebuilt program, while the
         // caller's program keeps the original.
@@ -3927,6 +3946,9 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
 lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagnostics: ^[foundation.Diagnostic], peers: [InlinePeer]{[InlinePeer]{}}, own: names_mod.ModuleID{names_mod.module_none()}) -> InlinePreparedBindings {
     if !any_body(program.items) { return InlinePreparedBindings{} }
 
+    ^claims: TestLabels{}
+    items_mod.ast_visit_tests(^ast_names, ^program.items, "", ^claims, label_test)
+
     // 0. A module body declares each name once, at every depth.
     loop index in 0..<program.items.len() {
         ^refused: foundation.Item?{None}
@@ -4024,7 +4046,8 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
     ^lowered_items: [foundation.Item]{}
     // Each lifted member's module path: the file pass rewrites its
     // body as that module's, so its `priv` reads stay inside.
-    ^owners: InlineAliases{}
+    // Labels can equal generated function names. Only position carries rights.
+    ^owners: [String]{}
     loop item_index in 0..<program.items.len() {
         item: program.items[item_index]
         if item == .Module(definition) && items_mod.ast_module_is_code(definition) {
@@ -4045,25 +4068,12 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
                     updated_surface.module_reexports = inline_pub_module_reexports(ast_names, definition, names_mod.ast_name_text(ast_names, definition.name), program.imports)
                     surfaces[surface_index] = updated_surface
                 }
+                owners.push("") // stripped module
                 ^lifted: [foundation.Item]{}
                 module_path: names_mod.ast_name_text(ast_names, definition.name)
                 inline_peer_constants(^ast_names, ^program.tables, module_path, peers, own, ^siblings)
                 inline_bind_constants(^ast_names, ^program.tables, body, module_path, ^siblings)
-                loop inner in body {
-                    if inner == {
-                        .Func(function) -> {
-                            ^member: inline_rewrite_func(^ast_names, ^program.tables, ^siblings, function)
-                            interned_name_3675_0: names_mod.name_intern(^ast_names, inline_member_name(names_mod.ast_name_text(ast_names, definition.name), names_mod.ast_name_text(ast_names, function.name)))
-                            member.name = interned_name_3675_0
-                            inline_alias_put(^owners, names_mod.ast_name_text(ast_names, member.name), names_mod.ast_name_text(ast_names, definition.name.copy()))
-                            lifted.push(foundation.Item.Func{value: member})
-                        }
-                        .Const(constant) -> {
-                            lifted.push(inline_lift_constant(^ast_names, ^program.tables, ^siblings, constant, module_path, ^owners))
-                        }
-                        .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-                    }
-                }
+                inline_lift_members(^ast_names, ^program.tables, body, module_path, ^siblings, ^lifted, ^owners)
                 loop diagnostic in siblings.diagnostics { diagnostics.push(diagnostic) }
                 inline_lift_nested(^ast_names, ^program.tables, body, names_mod.ast_name_text(ast_names, definition.name), nested, nested_bindings, ^lifted, ^owners, ^diagnostics)
                 ^module_item: definition.copy()
@@ -4080,9 +4090,13 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
                 skip
             }
         }
+        owners.push("")
         lowered_items.push(item.copy())
     }
-    loop declaration in hoist.declarations { lowered_items.push(declaration) }
+    loop declaration in hoist.declarations {
+        owners.push("")
+        lowered_items.push(declaration)
+    }
 
     // 3. Qualified calls and `use` bindings, in every body of the file.
     ^calls: inline_rewrite_empty()
@@ -4092,13 +4106,8 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
     loop surface in nested { surfaces.push(surface) }
     calls.modules = surfaces.move()
     ^rewritten: [foundation.Item]{}
-    loop item in lowered_items {
-        calls.sibling_module = ""
-        if item == .Func(function) {
-            calls.sibling_module = inline_alias_of(owners, names_mod.ast_name_text(ast_names, function.name)) ?? ""
-        } else if item == .Const(constant) {
-            calls.sibling_module = inline_alias_of(owners, names_mod.ast_name_text(ast_names, constant.name)) ?? ""
-        }
+    loop (index, item) in lowered_items {
+        calls.sibling_module = owners[index].copy()
         rewritten.push(inline_rewrite_item(^ast_names, ^program.tables, ^calls, item))
     }
     program.items = rewritten.move()

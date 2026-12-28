@@ -5,10 +5,12 @@ use foundation: jet_foundation.common
 use {
     checked_mod: jet_foundation.checked_mod
     core_heads
+    core_modules: jet_foundation.core_modules
     names: jet_foundation.names
     plugin_interfaces
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+    walk: jet_foundation.walk
 }
 
 loaded_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], interface: plugin_interfaces.PluginInterface) -> foundation.TypeID {
@@ -330,9 +332,155 @@ trait_interface_by_identity: fn(type_delta: ^[foundation.InternerDelta], graph: 
     trait_interface_from_row(^type_delta, graph, program, environment, check, row, foundation.Span{start: 0, end: 0}, ^ignored, false)
 }
 
+priv plugin_symbol_is_load: fn(graph: shared3.RegistrationGraph, symbol: types.Symbol) -> Bool {
+    symbol.kind == types.SymbolKind.Function && shared3.core_symbol_role(graph, symbol) == shared3.CORE_ROLE_PLUGIN_LOAD
+}
+
+priv plugin_resolved_is_load: fn(graph: shared3.RegistrationGraph, resolved: shared3.RegistrationResolvedSymbol) -> Bool {
+    shared3.resolved_kind2(graph, resolved) == types.SymbolKind.Function && shared3.core_symbol_role(graph, shared3.resolved_symbol2(graph, resolved)) == shared3.CORE_ROLE_PLUGIN_LOAD
+}
+
+priv plugin_core_module_row: fn(graph: shared3.RegistrationGraph, module_name: String) -> Int? {
+    loop index in 0..<graph.modules.len() {
+        if graph.modules[index].module_name == module_name && names.module_is_core(graph.modules[index].module_identity) {
+            return Val(index)
+        }
+    }
+    None
+}
+
+priv plugin_unwrap_paren: fn(tables: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
+    ^current: expr
+    loop foundation.ast_expr_kind(tables, current) == .Paren {
+        current = foundation.ast_expr_paren(tables, current).value
+    }
+    current
+}
+
+priv plugin_qualified_is_load: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String) -> Bool {
+    target: plugin_unwrap_paren(tables, receiver)
+    path: shared3.expr_core_module_receiver_path(graph.interner.names, tables, tables, target) ?? return false
+    if path.leaves.len() == 0 {
+        if shared3.registration_lookup_qualified_at(^type_delta, graph, module_index, path.alias, method) == .Val(resolved) {
+            return plugin_resolved_is_load(graph, resolved)
+        }
+        return false
+    }
+    if shared3.core_registration_import(graph.interner.names, graph.modules[module_index], graph.module_table, path.alias) == .Val(imported) {
+        ^module_name: imported.module_name.copy()
+        if shared3.registration_module_index_text(graph, imported.module_name) == .Val(target_index) {
+            module_name = graph.modules[target_index].module_name.copy()
+        }
+        ^valid: true
+        loop leaf in path.leaves {
+            module_name = "{module_name}.{leaf}"
+            if core_modules.core_module_export(module_name) == None {
+                valid = false
+                break
+            }
+        }
+        if valid {
+            if plugin_core_module_row(graph, module_name) == .Val(core_index) {
+                if shared3.registration_resolve_export(^type_delta, graph, core_index, method, graph.modules[module_index].module_identity, graph.modules[module_index].package_identity) == .Val(export) {
+                    return plugin_symbol_is_load(graph, shared3.registration_export_symbol(graph, export))
+                }
+            }
+        }
+    }
+    ^selected: method.copy()
+    ^cursor: path.leaves.len() - 1
+    loop cursor >= 0 {
+        selected = shared3.inline_member_name(path.leaves[cursor], selected)
+        cursor -= 1
+    }
+    if shared3.registration_lookup_qualified_at(^type_delta, graph, module_index, path.alias, selected) == .Val(resolved) {
+        return plugin_resolved_is_load(graph, resolved)
+    }
+    false
+}
+
+priv plugin_literal_string: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    target: plugin_unwrap_paren(tables, expr)
+    if foundation.ast_expr_kind(tables, target) != .Str { return None }
+    str_view: foundation.ast_expr_str(tables, target)
+    parts: str_view.parts
+    ^text: ""
+    loop part in parts {
+        if part == .Lit(value) { text = "{text}{names.ast_name_text(ast_names, value)}" } else {
+            return None
+        }
+    }
+    if text == "" { return None }
+    Val(text)
+}
+
+priv plugin_note_artifact: fn(artifacts: ^[String], ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) {
+    text: plugin_literal_string(ast_names, tables, expr) ?? return
+    if !artifacts.contains(text) { artifacts.push(text) }
+}
+
+priv plugin_call_is_literal_load: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, tables: foundation.ASTTables, expression: foundation.ExprNode) -> Bool {
+    target: plugin_unwrap_paren(tables, expression)
+    if foundation.ast_expr_kind(tables, target) == {
+        .Call -> {
+            call: foundation.ast_expr_call(tables, target).call
+            if call.type_args.len() > 0 { return false }
+            callee: names.ast_name_text(graph.interner.names, call.name)
+            resolved: shared3.registration_lookup_name_at(graph, module_index, graph.modules[module_index].module_identity, callee) ?? return false
+            return plugin_resolved_is_load(graph, resolved)
+        }
+        .MethodCall -> {
+            call: foundation.ast_expr_method_call(tables, target)
+            if call.type_args.len() > 0 { return false }
+            method: names.ast_name_text(graph.interner.names, call.method)
+            return plugin_qualified_is_load(^type_delta, graph, module_index, tables, call.receiver, method)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+priv plugin_note_expr_artifact: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, tables: foundation.ASTTables, artifacts: ^[String], expression: foundation.ExprNode) {
+    if foundation.ast_expr_kind(tables, expression) == {
+        .Call -> {
+            call: foundation.ast_expr_call(tables, expression).call
+            if call.args.len() == 0 || !plugin_call_is_literal_load(^type_delta, graph, module_index, tables, expression) { return }
+            plugin_note_artifact(^artifacts, graph.interner.names, tables, call.args[0].expr)
+        }
+        .MethodCall -> {
+            call: foundation.ast_expr_method_call(tables, expression)
+            if call.args.len() == 0 || !plugin_call_is_literal_load(^type_delta, graph, module_index, tables, expression) { return }
+            plugin_note_artifact(^artifacts, graph.interner.names, tables, call.args[0].expr)
+        }
+        .Pipe -> {
+            pipe: foundation.ast_expr_pipe(tables, expression)
+            if pipe.steps.len() > 0 && plugin_call_is_literal_load(^type_delta, graph, module_index, tables, pipe.steps[0].value) {
+                plugin_note_artifact(^artifacts, graph.interner.names, tables, pipe.head)
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .TypeValue -> {}
+    }
+}
+
 shared3: module {
 // The role of the Core function that loads a plugin.
 CORE_ROLE_PLUGIN_LOAD: "InlinePluginLoad"
+
+// Literal artifact paths passed to any call in `package_identity` whose
+// resolved callee fills `CORE_ROLE_PLUGIN_LOAD`, once each in sorted order.
+plugin_literal_artifacts: fn(graph: RegistrationGraph, package_identity: String) -> [String] {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^artifacts: [String]{}
+    loop module_index in 0..<graph.modules.len() {
+        if graph.modules[module_index].package_identity != package_identity { skip }
+        ^exprs: [foundation.ExprNode]{}
+        walk.ast_visit_program(graph.modules[module_index].program, fn(^exprs, expression: foundation.ExprNode) { exprs.push(expression) }, true)
+        loop expression in exprs {
+            plugin_note_expr_artifact(^type_delta, graph, module_index, graph.modules[module_index].program.tables, ^artifacts, expression)
+        }
+    }
+    artifacts.sort()
+    artifacts
+}
 
 // The type of `value`, a checked call of Core function `target`, when
 // `target` loads a plugin (SEMA_CORE_ROLE_PLUGIN_LOAD):
@@ -494,9 +642,9 @@ call_try_plugin_method: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     ^values: [TExpr]{}
     loop slot in 0..<params.len() {
         ^found: false
-        loop index in 0..<typed.values.len() {
+        loop index in 0..<typed.rows.len() {
             if typed.slots[index] == slot {
-                values.push(typed.values[index].copy())
+                values.push(typed.rows[index].value.copy())
                 found = true
                 break
             }

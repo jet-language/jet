@@ -4562,6 +4562,9 @@ Builder: struct {
     // (BuildMask.jet ir_fixed_types; empty when none is): a scalar slot of
     // such a type is marked fixed (IRFunction.slot_fixed).
     fixed_ids: [U32:Bool]{[U32:Bool]{}},
+    // The operands of the open expressions that are read before a later one
+    // changes the variable they name (ir_settle_operands).
+    settled: [Int]{[Int]{}},
     // The `#Impure` blocks open around the code being built: a build host
     // call made inside one may touch the ambient world (ir_host_method).
     impure: Int{0},
@@ -8661,8 +8664,11 @@ result_rebox: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, row: Int, span:
     }
     // A view Result's Ok is its allocator's: no other box takes it, and a
     // view Result holds no other Ok; only an Err moves between them.
-    if (view_result(m, p, have_raw) || view_result(m, p, want_raw)) && !never_type(m, p, intern_tid(^m, p, from[0])) {
-        return fail_slot(^b, span, "a value of {type_name2(m, p, have_raw)} where {type_name2(m, p, want_raw)} is expected")
+    if view_result(m, p, have_raw) || view_result(m, p, want_raw) {
+        from0_id: intern_tid(^m, p, from[0])
+        if !never_type(m, p, from0_id) {
+            return fail_slot(^b, span, "a value of {type_name2(m, p, have_raw)} where {type_name2(m, p, want_raw)} is expected")
+        }
     }
     // Keep only the source live across adaptation. Construct a complete
     // target on the selected side, never an empty Ok with a live drop.
@@ -8672,11 +8678,11 @@ result_rebox: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, row: Int, span:
     loop side in 0..<2 {
         if side == 1 { else2(^b.f, b.line) }
         // A `Never` side (an `Err(e)` literal's Ok) is never selected.
-        if never_type(m, p, intern_tid(^m, p, from[side])) {
+        side_id: intern_tid(^m, p, from[side])
+        if never_type(m, p, side_id) {
             emit2(^b.f, Op2.Unreachable, -1, -1, -1, -1, b.line)
             skip
         }
-        side_id: intern_tid(^m, p, from[side])
         side_id3: intern_tid(^m, p, from[side])
         from_row: value_type2(^m, p, side_id) ?? return type_fail(m, p, ^b, span, side_id3)
         side_id2: intern_tid(^m, p, to[side])
@@ -8684,7 +8690,7 @@ result_rebox: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, row: Int, span:
         to_row: value_type2(^m, p, side_id2) ?? return type_fail(m, p, ^b, span, side_id4)
         payload: load_at2(m, ^b, slot, 8, from_row)
         if payload < 0 && m.types[to_row].kind != .Unit {
-            return fail_slot(^b, span, "a Unit payload where {type_name2(m, p, intern_tid(^m, p, to[side]))} is expected")
+            return fail_slot(^b, span, "a Unit payload where {type_name2(m, p, side_id4)} is expected")
         }
         guard: ir_guard_pending(^m, p, ^b, slot, span)
         moved: if payload < 0 || from_row == to_row { payload } else { adapt(^m, p, ^b, payload, to_row, span) }

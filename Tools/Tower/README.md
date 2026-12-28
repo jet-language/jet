@@ -128,7 +128,7 @@ Migrating from a v3-era board: `node <tower-dir>/tower.mjs import old-tower.json
   `ratified`. An edit to a reviewed or rejected draft returns it to `drafted`.
   `tower ballots [--json]` lists every stage with the cards and criteria
   waiting on each ballot. Unposted ballots are hidden from owner lists, card
-  panels, activity, counts, and Now report links. Agents can inspect them with
+  panels, activity, counts, and notification links. Agents can inspect them with
   `tower decision list --open --drafts` or `tower decision show D-ID`.
   Ratification and `tower verdict --supersedes D-ID` refuse a draft with
   `E_DRAFT`. A card with an open posted decision surfaces as **Decide** no
@@ -144,14 +144,13 @@ Migrating from a v3-era board: `node <tower-dir>/tower.mjs import old-tower.json
 - **Questions** — owner ⇄ agent threads on a card.
 - **Ideas** — capture bay; promote to a card when real.
 - **Events** — append-only audit trail of every mutation, with `--by` attribution.
-- **Now reports** — `tower publish --title "…" --file report.md --by me` posts
+- **CLI reports** — `tower publish --title "…" --file report.md --by me` posts
   a briefing, commits the board, pushes the board branch and exits non-zero
   unless `origin` then holds that commit. `tower status post --file
   snapshot.json --by me` posts the
   latest status snapshot with milestone progress, workstreams, workers,
-  blockers, and optional card/decision links. Briefings and the status board
-  provide context; ballots, owner verification, messages, and card closures
-  remain their own authoritative surfaces. Snapshots containing the removed
+  blockers, and optional card/decision links. Read these with `tower briefing
+  show` and `tower status show`; neither appears on Now. Snapshots containing the removed
   `ownerActions` field are rejected with `E_INVALID`; omit that field.
 - **Plans** — `tower apply --file plan.json --by me` runs many card, criterion,
   epoch and milestone edits as one all-or-nothing write (one revision, one
@@ -312,7 +311,8 @@ Black & red, pure dark, phone-friendly. Red is reserved for what needs the
 **beacon** on the left edge carries one lit segment per owner-blocking item
 and goes dark as you clear them. Two views:
 
-- **Now** — everything blocked on you in one queue: cards needing your visual
+- **Now** — unread notifications with individual and bulk clear controls,
+  followed by everything blocked on you in one queue: cards needing your visual
   review, and decisions (opens focus mode: ←/→ move, 1–9 pick, Enter
   record). Focus Mode shows the ballot's review summaries in order: the
   orange adversarial pass for current ballots, and the stored passes of
@@ -333,7 +333,7 @@ and goes dark as you clear them. Two views:
   table of that epoch's active cards (+ its sidequests). Adds to Board/Now,
   changes neither.
 
-Durable collapse state on the board; sort choices and Now report folds are
+Durable collapse state on the board; sort choices and the Notifications fold are
 kept per browser in localStorage. No framework, mobile bottom tabs.
 
 ## Plugin skills

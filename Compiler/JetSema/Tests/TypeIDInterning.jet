@@ -9,13 +9,17 @@ use {
     threads_mod: jet_foundation.threads
 }
 use {
+    comptime_items: jet_sema.comptime_items
     effect_vocabulary: jet_foundation.effect_vocabulary
     foundation: jet_foundation.common
+    finalize: jet_sema.finalize
     items: jet_sema.items
     names_mod: jet_foundation.names
     pipeline: jet_driver.pipeline
+    sha256: jet_foundation.sha256
     target_machine: jet_foundation.target_machine
     type_i_ds: jet_foundation.type_i_ds
+    types_mod: jet_foundation.types
 }
 
 // `source` parsed, its names interned in the compilation's `names` as the
@@ -73,7 +77,17 @@ type_id_test_graph: fn(names: [String], sources: [String], threads: threads_mod.
                 core_source_alias: "",
                 module_path: "{names[index]}.jet",
                 source_file: "{names[index]}.jet",
-                source_segments: [shared3.SourceSegment]{},
+                // Arithmetic needs a source line. Without a segment the
+                // checker can only capture an incomplete, bodyless packet.
+                source_segments: [shared3.SourceSegment]{
+                    shared3.SourceSegment{
+                        generated: foundation.Span{start: 0, end: source.count_bytes()},
+                        source_file: "{names[index]}.jet",
+                        source_start: 0,
+                        line_starts: parser.line_starts2(source.bytes()),
+                        origin: shared3.SourceOrigin.Snapshot,
+                    },
+                },
                 source_origin: shared3.SourceOrigin.Snapshot,
                 program: program,
                 foreign_handles: [shared3.RegistrationForeignHandleFacts]{},
@@ -81,7 +95,7 @@ type_id_test_graph: fn(names: [String], sources: [String], threads: threads_mod.
             },
         )
     }
-    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module failed")
+    canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module failed")
     effect_identity: canonical.module_identity
     inputs.push(canonical)
     main_pkg: "pkg-{names[0]}"
@@ -408,4 +422,250 @@ id_shadow: fn<Shadow>(x: Shadow) -> Shadow {
         }
     }
     assert(saw_wrapped && saw_shadow, "missing expected function signatures in canonicalization test")
+}
+
+AskedTestRun: struct {
+    rows: [String],
+    // The kept packet of each function's check, as a digest, by its owner.
+    packets: [String:String],
+}
+
+// Every question the body checks of the program asked (AskedRow), sorted, as
+// "owner|before or after|facet|asked|answer", and the packets they made.
+// `landed` is the value of the constant SIZE, which the driver's compile-time
+// run works out and no check does; None leaves it out.
+asked_test_rows: fn(main_source: String, alpha_source: String, threads: threads_mod.CompilerThreads, landed: Int?{None}) -> AskedTestRun Err! {
+    ^graph: type_id_test_graph([String]{"main", "alpha"}, [String]{main_source.copy(), alpha_source.copy()}, threads)!
+    log: Shared{[foundation.AskedRow]{}}
+    graph.asked = Val(log.copy())
+    graph.inc_capture_modules = [loop _ in 0..<graph.modules.len() { true }]
+    ^type_delta: [foundation.InternerDelta]{}
+    ^stage: comptime_items.collect_comptime_declarations(^type_delta, graph, [shared3.RegistrationPackagePolicy]{}, threads, None) !! panic("declaration check failed: {err:Debug}")
+    declared: stage.graph.move()
+    stage.graph = None
+    ^ready: declared.move() ?? panic("declaration pass lost graph")
+    hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
+    ^core_cache: shared3.CoreBodiesCache{}
+    ^trail: shared3.graph_trail_init()
+    ^values: [shared3.ComptimeItemValue]{}
+    if landed == .Val(size) {
+        loop constant in ready.modules[0].constants {
+            if constant.symbol.name != "SIZE" { skip }
+            key: types_mod.symbol_table_key(ready.symbols, constant.symbol.id)
+            values.push(shared3.ComptimeItemValue{module_identity: ready.modules[0].module_identity, key: key.copy(), destination_key: key, kind: shared3.ComptimeItemKind.Constant, value: foundation.TComptimeValue.Int{value: size}, ty: foundation.TYPE_ID_INT})
+        }
+        shared3.comptime_graph_apply_values(^ready, values, ^trail)
+    }
+    finalized: finalize.graph2(^type_delta, ^^ready, ^trail, stage, values, [shared3.ComptimeFunctionResult]{}, hooks, ^core_cache, threads, true, None)!
+    if shared3.has_error_since(finalized.result.diagnostics, 0) { panic("bodies failed: {finalized.result.diagnostics:Debug}") }
+    guard: log.guard_read()
+    ^rows: [loop row in guard.value {
+        stage_name: if row.after_values { "after" } else { "before" }
+        "{row.owner}|{stage_name}|{row.facet:Debug}|{row.asked}|{row.answer}"
+    }]
+    rows.sort()
+    ^packets: [String:String]{}
+    loop module_row in finalized.result.modules {
+        loop body in module_row.core_bodies {
+            tys: [loop ty in body.types { foundation.type_name(foundation.type_syntax(finalized.graph.interner, ty)) }]
+            held: packets.get(body.key) ?? ""
+            packets[body.key.copy()] = sha256.hex2("{held}{body.bytes:Debug}{body.symbols:Debug}{body.decls:Debug}{body.modules:Debug}{body.strings:Debug}{tys:Debug}")
+        }
+    }
+    AskedTestRun{rows: rows.move(), packets: packets.move()}
+}
+
+// The functions whose packet differs between two runs though every answer
+// `before` recorded for them is the same in `after`: what a reuse by these
+// rows would get wrong. An edited function is among them, for its own text is
+// no question.
+asked_test_unexplained: fn(before: AskedTestRun, after: AskedTestRun) -> [String] {
+    ^wrong: [String]{}
+    loop (owner, packet) in before.packets {
+        if after.packets.get(owner) == .Val(other) && other == packet { skip }
+        if !asked_test_stale(before.rows, after.rows, owner) { wrong.push(owner.copy()) }
+    }
+    wrong.sort()
+    wrong
+}
+
+// Whether a reader of `rows` checks `owner` again: an answer changed, or one
+// was never known.
+asked_test_stale: fn(rows: [String], others: [String], owner: String) -> Bool {
+    loop row in rows {
+        if row.starts_with("{owner}|") && (row.ends_with("|") || !others.contains(row)) { return true }
+    }
+    false
+}
+
+// The questions of `wanted`, each "owner|facet|asked" by the ends of the keys,
+// that no row of `rows` answers with a known answer.
+asked_test_missing: fn(rows: [String], wanted: [String]) -> [String] {
+    ^missing: [String]{}
+    loop want in wanted {
+        ends: want.split("|").to_list()
+        ^found: false
+        loop row in rows {
+            parts: row.split("|").to_list()
+            if parts[0].ends_with(ends[0]) && parts[2] == ends[1] && parts[3].ends_with(ends[2]) && parts[4] != "" { found = true }
+        }
+        if !found { missing.push(want.copy()) }
+    }
+    missing
+}
+
+// The rows of `rows` that `others` does not hold, without their answers.
+asked_test_changed: fn(rows: [String], others: [String]) -> [String] {
+    ^changed: [String]{}
+    loop row in rows {
+        if !others.contains(row) {
+            parts: row.split("|").to_list()
+            changed.push("{parts[0]}|{parts[1]}|{parts[2]}|{parts[3]}")
+        }
+    }
+    changed
+}
+
+#Test("asked_rows_of_bodies") {
+    main_source: `use a: alpha
+
+LIMIT: 3
+SIZE: #run a.twice(4)
+
+helper: fn(n: Int) -> Int { n + LIMIT }
+
+sized: fn(n: Int) -> Int { n + SIZE }
+
+run: fn(p: a.Point) -> Int {
+    q: a.Point{x: helper(p.x)}
+    q.doubled() + a.add_one(q.x)
+}
+`
+    alpha_source: `
+Point: struct {
+    x: Int,
+    doubled: fn(self) -> Int { self.x * 2 }
+}
+
+twice: fn(n: Int) -> Int { n * 2 }
+
+add_one: fn(n: Int) -> Int { n + 1 }
+`
+    one_thread: threads_mod.compiler_threads_single()
+    first: asked_test_rows(main_source, alpha_source, one_thread)!
+    four: asked_test_rows(main_source, alpha_source, threads_mod.CompilerThreads{cap: Val(4), cores: 4, memory_available: None})!
+    one: first.rows
+    loop row in one { print("ROW {row}") }
+    assert_eq(one, four.rows)
+    assert(first.packets.len() >= 6, "packets are missing: {first.packets:Debug}")
+    assert_eq(asked_test_unexplained(first, four), [String]{})
+    wanted: [String]{
+        "helper|ModuleCard|main", "helper|Head|LIMIT", "helper|ConstantValue|LIMIT",
+        "sized|Head|SIZE",
+        "run|ModuleCard|main", "run|Head|helper", "run|Head|Point", "run|Head|doubled", "run|Head|add_one",
+        "add_one|ModuleCard|alpha",
+    }
+    assert_eq(asked_test_missing(one, wanted), [String]{})
+    // No check works out `#run`: until the driver hands its value in, the
+    // answer is unknown, and a reader checks its body again even when nothing
+    // changed. Once it is handed in, it is an answer like any other.
+    assert_eq(asked_test_missing(one, [String]{"sized|ConstantValue|SIZE"}), [String]{"sized|ConstantValue|SIZE"})
+    unknown: [loop row in one if row.ends_with("|") { row.copy() }]
+    print("UNKNOWN {unknown:Debug}")
+    assert(unknown.len() == 1 && asked_test_stale(one, one, unknown[0].split("|").to_list()[0]), "unknown answers: {unknown:Debug}")
+    landed_run: asked_test_rows(main_source, alpha_source, one_thread, Val(8))!
+    landed_other: asked_test_rows(main_source, alpha_source, one_thread, Val(9))!
+    assert_eq(asked_test_missing(landed_run.rows, [String]{"sized|ConstantValue|SIZE"}), [String]{})
+    landed_changed: asked_test_changed(landed_run.rows, landed_other.rows)
+    print("LANDED {landed_changed:Debug}")
+    assert(landed_changed.len() == 1 && landed_changed[0].contains("|ConstantValue|") && landed_changed[0].ends_with("SIZE"), "not the value: {landed_changed:Debug}")
+    // A question left out of the record is found missing.
+    withheld: [loop row in one if !(row.contains("|ConstantValue|") && row.contains("LIMIT")) { row.copy() }]
+    assert_eq(asked_test_missing(withheld, wanted), [String]{"helper|ConstantValue|LIMIT"})
+    // Another body of a function a body calls: no answer changes. Its
+    // heading, a constant's text, a value the build works out: only theirs.
+    body_run: asked_test_rows(main_source, alpha_source.replace("n + 1", "n + 9"), one_thread)!
+    head_run: asked_test_rows(main_source, alpha_source.replace("add_one: fn(n: Int)", "add_one: fn(n: Int, m: Int{{0}})"), one_thread)!
+    limit_run: asked_test_rows(main_source.replace("LIMIT: 3", "LIMIT: 5"), alpha_source, one_thread)!
+    size_run: asked_test_rows(main_source, alpha_source.replace("n * 2", "n * 3"), one_thread)!
+    other_body: asked_test_changed(one, body_run.rows)
+    other_head: asked_test_changed(one, head_run.rows)
+    other_limit: asked_test_changed(one, limit_run.rows)
+    other_size: asked_test_changed(one, size_run.rows)
+    print("BODY {other_body:Debug}")
+    print("HEAD {other_head:Debug}")
+    print("LIMIT {other_limit:Debug}")
+    print("SIZE {other_size:Debug}")
+    assert_eq(other_body, [String]{})
+    assert(other_head.len() > 0 && other_limit.len() > 0, "a changed answer went unseen")
+    loop row in other_head { assert(row.contains("|Head|") && row.ends_with("add_one"), "not the heading: {row}") }
+    assert(other_limit.len() == 1 && other_limit[0].contains("|ConstantValue|") && other_limit[0].ends_with("LIMIT"), "expected only the constant value: {other_limit:Debug}")
+    assert_eq(other_size, [String]{})
+    // A packet that changed is explained by a changed answer, but for the
+    // edited function's own.
+    body_wrong: asked_test_unexplained(first, body_run)
+    head_wrong: asked_test_unexplained(first, head_run)
+    limit_wrong: asked_test_unexplained(first, limit_run)
+    size_wrong: asked_test_unexplained(first, size_run)
+    print("PACKETS {body_wrong:Debug} {head_wrong:Debug} {limit_wrong:Debug} {size_wrong:Debug}")
+    assert(body_wrong.len() == 1 && body_wrong[0].ends_with("add_one"), "body: {body_wrong:Debug}")
+    assert(head_wrong.len() == 1 && head_wrong[0].ends_with("add_one"), "heading: {head_wrong:Debug}")
+    assert_eq(limit_wrong, [String]{})
+    assert(size_wrong.len() == 1 && size_wrong[0].ends_with("twice"), "value: {size_wrong:Debug}")
+    // The heading's row left out of the record: its caller's packet is caught.
+    omitted: AskedTestRun{rows: [loop row in one if !(row.contains("|Head|") && row.contains("add_one")) { row.copy() }], packets: first.packets.copy()}
+    omitted_wrong: asked_test_unexplained(omitted, head_run)
+    assert(omitted_wrong.len() == 2 && (loop owner in omitted_wrong { if owner.ends_with("run") { break true } } ?? false), "the planted omission went unseen: {omitted_wrong:Debug}")
+}
+
+// Every form of call leaves the heading it was checked against.
+#Test("asked_rows_of_call_forms") {
+    main_source: `use a: alpha
+
+Sum: struct {
+    n: Int,
+    times: fn(self) -> Int { self.n }
+    impl Add {
+        add: fn(self, rhs: Sum) -> Sum { Sum{n: self.n + rhs.n} }
+    }
+}
+
+one: fn(n: Int) -> Int { n }
+
+pick: fn<T>(x: T, n: Int) -> Int { n }
+
+plain: fn(n: Int) -> Int { one(n) }
+
+method: fn(s: Sum) -> Int { s.times() }
+
+generic: fn(n: Int) -> Int { pick(n, 1) }
+
+operator: fn(l: Sum, r: Sum) -> Sum { l + r }
+
+derived: fn(l: Sum, r: Sum) -> Bool { l == r }
+
+ordered: fn(l: Sum, r: Sum) -> Bool { l < r }
+
+nested: fn(ns: [Int]) -> [Int] { [loop n in ns { one(n) }] }
+`
+    alpha_source: `
+other: fn(n: Int) -> Int { n }
+`
+    run: asked_test_rows(main_source, alpha_source, threads_mod.compiler_threads_single())!
+    loop row in run.rows { print("FORM {row}") }
+    wanted: [String]{
+        "plain|Head|one", "method|Head|times", "generic|Head|pick", "operator|Head|add",
+        "derived|Head|equal", "ordered|Head|compare", "nested|Head|one",
+    }
+    assert_eq(asked_test_missing(run.rows, wanted), [String]{})
+    // A generated method has no written heading. Its answer must still
+    // distinguish a replacement declared on the same type under the same key.
+    written_source: main_source.replace("    impl Add", `    impl Equatable {
+        equal: fn(self, rhs: Sum) -> Bool { self.n == rhs.n }
+    }
+    impl Add`)
+    written: asked_test_rows(written_source, alpha_source, threads_mod.compiler_threads_single())!
+    assert_eq(asked_test_missing(written.rows, [String]{"derived|Head|equal"}), [String]{})
+    changed: asked_test_changed(run.rows, written.rows)
+    assert(loop row in changed { if row.contains(".derived|before|Head|") && row.ends_with(".equal") { break true } } ?? false, "authored equality went unseen: {changed:Debug}")
 }

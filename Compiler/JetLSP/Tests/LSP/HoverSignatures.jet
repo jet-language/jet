@@ -50,15 +50,15 @@ test_hover_at: fn(server: ^lsp.Server, uri: String, line: Int, character: Int) -
 
 // A checker that attaches a NameLedger containing both the user's module and
 // unimported public Core declarations sharing leaf names (`parse`, `Meter`),
-// plus a sibling module in the same package namespace (`Span.jet`).
+// plus a sibling module outside the lexical scope (`Span.jet`).
 HoverLedgerChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
-            ^checked: fixture.FixtureChecker{}.check(entry, overlays)
+            ^checked: fixture.DocumentChecker{}.check(entry, overlays)
             ^modules: [name_facts.NameModule]{}
             ^declarations: [name_facts.NameDeclaration]{}
             loop (position, doc_module) in checked.modules {
-                modules.push(name_facts.NameModule{alias: "{doc_module.alias}", path: "{doc_module.path}", package: "app", namespace: Val("app")})
+                modules.push(name_facts.NameModule{alias: "{doc_module.alias}", path: "{doc_module.path}", package: "app", namespace: None})
                 checked.modules[position].name_module_index = position
             }
             core_index: modules.len()
@@ -95,11 +95,11 @@ HoverLedgerChecker: struct {
         }
 
         stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
-            fixture.FixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+            fixture.DocumentChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
         sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
-            fixture.FixtureChecker{}.sources(root)
+            fixture.DocumentChecker{}.sources(root)
         }
     }
 }
@@ -124,7 +124,7 @@ HoverLedgerChecker: struct {
     assert(lsp.member2(copy_hover, "range") != None, "copy hover carries the token range")
 }
 
-#Test("hover resolves type annotations declared in same-namespace sibling modules") {
+#Test("hover resolves sibling type annotations only through an import") {
     ^server: lsp.server2(HoverLedgerChecker{})
     fixture.test_open(
         ^server,
@@ -143,5 +143,12 @@ HoverLedgerChecker: struct {
 }
 `,
     )
-    assert(test_hover_at(^server, "file:///w/probe.jet", 0, 23).contains("Span: struct"), "same-namespace sibling type hovers with its struct signature")
+    assert_eq(fixture.test_result(^server, "textDocument/hover", fixture.test_at("file:///w/probe.jet", 0, 23)), .Null)
+    fixture.test_open(^server, "file:///w/other.jet", "Span: enum {{ First, Second }}")
+    fixture.test_open(^server, "file:///w/probe.jet", `use span
+probe_width: fn(value: span.Span) -> Int {
+    value.end - value.start
+}
+`)
+    assert(test_hover_at(^server, "file:///w/probe.jet", 1, 29).contains("Span: struct"), "the qualified type resolves in the imported file")
 }

@@ -17,6 +17,7 @@ use {
     checked_mod: jet_foundation.checked_mod
     declarations_mod: jet_foundation.declarations_mod
     lint: jet_ir.lint
+    map_fixture: "MapKeyStopOwnership.jet"
     names: jet_foundation.names
     shared3: jet_ir.shared3
     source_file: jet_foundation.source_file
@@ -248,20 +249,32 @@ priv pa_build_assert_eq: fn(composite: Bool) -> shared3.Result2 {
     entry_key: "function:demo.run"
     entry_sym: types_mod.symbol_intern(^symbols, entry_key)
     ^_: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Function, name: "run", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+    ^functions: [foundation.FnBody]{}
+    if composite {
+        functions.extend(map_fixture.map_diff_roles(^types, span))
+        loop role in functions {
+            id: types_mod.symbol_intern(^symbols, role.key)
+            _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: id, kind: types_mod.SymbolKind.Function, name: role.name.copy(), module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+        }
+    }
     types_mod.decl_table_index(^decls)
 
     int_list_ty: foundation.Type.List{element: foundation.Type.Int}
     str_int_map_ty: foundation.Type.Map{key: foundation.Type.String, key_span: span, value: foundation.Type.Int}
-    order_ty: foundation.Type.Named{name: "Order"}
+    // Bare Order names Core's memory-order enum. Checked program types
+    // use their declaration keys, including in this synthetic body.
+    order_key: "type:demo.Order"
+    order_ty: foundation.Type.Named{name: order_key.copy()}
     int_list_tid: foundation.type_intern_syntax(^types, int_list_ty)
     map_tid: foundation.type_intern_syntax(^types, str_int_map_ty)
     order_tid: foundation.type_intern_syntax(^types, order_ty)
 
     ^type_defs: [foundation.TTypeDef]{}
     if composite {
+        type_defs.extend(map_fixture.map_key_stop_table_defs(^types))
         type_defs.push(foundation.TTypeDef{
             module_identity: names.module_none(),
-            key: "type:demo.Order",
+            key: order_key.copy(),
             name: "Order",
             span: span,
             public: true,
@@ -332,7 +345,8 @@ priv pa_build_assert_eq: fn(composite: Bool) -> shared3.Result2 {
 
     entry_fn: pa_fn_body("run", entry_key, [body_mod.Parameter]{}, stmts, ^^tree)
     sources: build_mod.source_texts([source_file.SourceFile{id: source_file.ID{value: U64{0}}, path: "demo.jet", source: "run: fn() {{\n    assert_eq(left, right)\n}}\n"}])
-    build_mod.program2([foundation.FnBody]{entry_fn}, decls, ^^symbols, ^^types, ^^type_defs, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
+    functions.push(entry_fn)
+    build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, [foundation.TImplDef]{}, ^^sources, [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{}, entry_key, pa_checks(), threads.compiler_threads_single(), None)
 }
 
 priv pa_find_fn: fn(m: shared3.Module, key: String) -> Int? {
@@ -559,7 +573,7 @@ priv pa_build_text_fallback_assert: fn() -> shared3.Result2 {
 
     loop level in ([Int]{0, 1, 2}) {
         built: pa_build_assert_eq(true)
-        assert_eq(built.failures.len(), 0)
+        assert(built.failures.len() == 0, "structural diff lowering: {map_fixture.map_key_stop_failure_text(built.failures)}")
         ^m: built.program.move()
         run_id: pa_find_fn(m, "function:demo.run") ?? panic("expected function:demo.run")
         assert(pa_module_has_text(m, "diff:\n"))

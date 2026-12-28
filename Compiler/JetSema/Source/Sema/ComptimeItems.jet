@@ -209,7 +209,7 @@ comptime_codec_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
                     skip
                 }
                 loop method in implementation.methods {
-                    want_method: (want_encode && method.symbol.name == "encode") || (want_decode && (method.symbol.name == "decode" || method.symbol.name == "__read"))
+                    want_method: (want_encode && method.symbol.name == "encode") || (want_decode && (method.symbol.name == "decode" || method.symbol.name == "__read" || method.symbol.name == "__read_append"))
                     if !want_method { skip }
                     found.push({module_identity: graph.modules[reference.module_index].module_identity, key: types.symbol_table_key(graph.symbols, method.symbol.id)})
                 }
@@ -1033,7 +1033,268 @@ comptime_nominal_position: fn(source_module: shared3.RegistrationModule, name: S
     None
 }
 
-comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], sources: ^ComptimeSourceList, graph: shared3.RegistrationGraph, source_module: shared3.RegistrationModule, item: foundation.Item) {
+// Compile time is explicit: a test label expression is evaluated when it is
+// written from literals, constants, interpolation, selectors, arithmetic,
+// field/index/slice/if/typed-literal operations, never a bare function or
+// method call (matching `MarkerRules.explicit_constant`).
+priv test_name_constant_expr: fn(tables: foundation.ASTTables, expression: foundation.ExprNode) -> Bool {
+    if foundation.ast_expr_kind(tables, expression) == {
+        .Int | .Float | .Bool | .Unit | .Char | .Absent | .UnitLit | .ComptimeName | .Ident | .NoElse -> true
+        .Str -> {
+            str_view: foundation.ast_expr_str(tables, expression)
+            loop part in str_view.parts {
+                if part == .Interp(inner, _) {
+                    if !test_name_constant_expr(tables, inner) { return false }
+                }
+            }
+            true
+        }
+        .Paren -> test_name_constant_expr(tables, foundation.ast_expr_paren(tables, expression).value)
+        .Unary -> test_name_constant_expr(tables, foundation.ast_expr_unary(tables, expression).operand)
+        .Present -> test_name_constant_expr(tables, foundation.ast_expr_present(tables, expression).value)
+        .Copy -> test_name_constant_expr(tables, foundation.ast_expr_copy(tables, expression).value)
+        .Binary -> {
+            binary_view: foundation.ast_expr_binary(tables, expression)
+            test_name_constant_expr(tables, binary_view.left) && test_name_constant_expr(tables, binary_view.right)
+        }
+        .CompareChain -> {
+            chain_view: foundation.ast_expr_compare_chain(tables, expression)
+            loop operand in chain_view.operands {
+                if !test_name_constant_expr(tables, operand) { return false }
+            }
+            true
+        }
+        .Field -> test_name_constant_expr(tables, foundation.ast_expr_field(tables, expression).base)
+        .OptField -> test_name_constant_expr(tables, foundation.ast_expr_opt_field(tables, expression).base)
+        .Index -> {
+            index_view: foundation.ast_expr_index(tables, expression)
+            test_name_constant_expr(tables, index_view.base) && test_name_constant_expr(tables, index_view.index)
+        }
+        .Slice -> {
+            slice_view: foundation.ast_expr_slice(tables, expression)
+            if !test_name_constant_expr(tables, slice_view.base) || !test_name_constant_expr(tables, slice_view.start) || !test_name_constant_expr(tables, slice_view.end) { return false }
+            if slice_view.range == .Val(range_expr) { return test_name_constant_expr(tables, range_expr) }
+            true
+        }
+        .Range -> {
+            range_view: foundation.ast_expr_range(tables, expression)
+            test_name_constant_expr(tables, range_view.start) && test_name_constant_expr(tables, range_view.end)
+        }
+        .ListLit -> {
+            list_view: foundation.ast_expr_list_lit(tables, expression)
+            loop element in list_view.elements {
+                if !test_name_constant_expr(tables, element) { return false }
+            }
+            true
+        }
+        .TupleLit -> {
+            tuple_view: foundation.ast_expr_tuple_lit(tables, expression)
+            loop field in tuple_view.fields {
+                if !test_name_constant_expr(tables, field.value) { return false }
+            }
+            true
+        }
+        .MapLit -> {
+            map_view: foundation.ast_expr_map_lit(tables, expression)
+            loop entry in map_view.entries {
+                if !test_name_constant_expr(tables, entry.key) || !test_name_constant_expr(tables, entry.value) { return false }
+            }
+            true
+        }
+        .StructLit -> {
+            struct_view: foundation.ast_expr_struct_lit(tables, expression)
+            loop field in struct_view.fields {
+                if !test_name_constant_expr(tables, field.value) { return false }
+            }
+            true
+        }
+        .TypedLit -> {
+            typed_view: foundation.ast_expr_typed_lit(tables, expression)
+            if typed_view.body == {
+                .Fields(fields) -> {
+                    loop field in fields {
+                        if !test_name_constant_expr(tables, field.value) { return false }
+                    }
+                    true
+                }
+                .Elements(elements) -> {
+                    loop element in elements {
+                        if !test_name_constant_expr(tables, element) { return false }
+                    }
+                    true
+                }
+                .Entries(entries) -> {
+                    loop entry in entries {
+                        if !test_name_constant_expr(tables, entry.key) || !test_name_constant_expr(tables, entry.value) { return false }
+                    }
+                    true
+                }
+                .Value(value) -> test_name_constant_expr(tables, value)
+                .ByteText(_) | .Empty -> true
+            }
+        }
+        .EnumLit -> {
+            enum_view: foundation.ast_expr_enum_lit(tables, expression)
+            loop arg in enum_view.args {
+                inner: if arg == {
+                    .Positional(value) -> value
+                    .Named(_, value) -> value
+                }
+                if !test_name_constant_expr(tables, inner) { return false }
+            }
+            true
+        }
+        .If -> {
+            if_view: foundation.ast_expr_if(tables, expression)
+            if !test_name_constant_expr(tables, if_view.cond) { return false }
+            loop stmt in if_view.then_body {
+                if !test_name_constant_stmt(tables, stmt) { return false }
+            }
+            if !test_name_constant_expr(tables, if_view.then_value) { return false }
+            loop stmt in if_view.else_body {
+                if !test_name_constant_stmt(tables, stmt) { return false }
+            }
+            test_name_constant_expr(tables, if_view.else_value)
+        }
+        .PatternTest -> {
+            pattern_view: foundation.ast_expr_pattern_test(tables, expression)
+            test_name_constant_expr(tables, pattern_view.subject) && test_name_constant_pattern(tables, pattern_view.pattern)
+        }
+        .Ok -> test_name_constant_expr(tables, foundation.ast_expr_ok(tables, expression).value)
+        .Err -> test_name_constant_expr(tables, foundation.ast_expr_err(tables, expression).value)
+        .OrFallback -> {
+            or_view: foundation.ast_expr_or_fallback(tables, expression)
+            test_name_constant_expr(tables, or_view.value) && test_name_constant_fallback(tables, or_view.fallback)
+        }
+        .StrMatchLit | .BinMatchLit | .MemberSpread | .Spread | .Call | .Deref | .RawOf | .Place | .MethodCall | .OptMethodCall | .Tainted | .Todo | .Try | .Lambda | .CallValue | .PtrFromAddr | .Pipe | .TypeValue -> false
+    }
+}
+
+priv test_name_constant_fallback: fn(tables: foundation.ASTTables, fallback: foundation.OrFallback) -> Bool {
+    if fallback == {
+        .Value(other) -> test_name_constant_expr(tables, other)
+        .Block(body, value, _) -> {
+            loop stmt in body {
+                if !test_name_constant_stmt(tables, stmt) { return false }
+            }
+            if value == .Val(inner) { test_name_constant_expr(tables, inner) } else { true }
+        }
+        .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
+    }
+}
+
+priv test_name_constant_slot: fn(tables: foundation.ASTTables, slot: foundation.PatSlot) -> Bool {
+    if slot == {
+        .Value(value) -> test_name_constant_expr(tables, value)
+        .Nested(nested) -> test_name_constant_pattern(tables, nested)
+        .Named(_, _, inner) -> test_name_constant_slot(tables, inner)
+        .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> true
+    }
+}
+
+priv test_name_constant_pattern: fn(tables: foundation.ASTTables, pattern: foundation.PatternNode) -> Bool {
+    if foundation.ast_pattern_kind(tables, pattern) == {
+        .Variant -> {
+            variant_view: foundation.ast_pattern_variant(tables, pattern)
+            loop slot in variant_view.bindings {
+                if !test_name_constant_slot(tables, slot) { return false }
+            }
+            true
+        }
+        .Present -> {
+            if foundation.ast_pattern_present(tables, pattern).inner == .Val(nested) {
+                return test_name_constant_pattern(tables, nested)
+            }
+            true
+        }
+        .Ok -> {
+            if foundation.ast_pattern_ok(tables, pattern).inner == .Val(nested) {
+                return test_name_constant_pattern(tables, nested)
+            }
+            true
+        }
+        .Err -> {
+            if foundation.ast_pattern_err(tables, pattern).inner == .Val(nested) {
+                return test_name_constant_pattern(tables, nested)
+            }
+            true
+        }
+        .Or -> {
+            or_view: foundation.ast_pattern_or(tables, pattern)
+            loop alternative in or_view.alternatives {
+                if !test_name_constant_pattern(tables, alternative) { return false }
+            }
+            true
+        }
+        .Struct -> {
+            struct_view: foundation.ast_pattern_struct(tables, pattern)
+            loop field in struct_view.fields {
+                if field == {
+                    .Value(_, _, value) -> {
+                        if !test_name_constant_expr(tables, value) { return false }
+                    }
+                    .Nested(_, _, nested) -> {
+                        if !test_name_constant_pattern(tables, nested) { return false }
+                    }
+                    .Bind(_, _, _, _) -> {}
+                }
+            }
+            true
+        }
+        .List -> {
+            list_view: foundation.ast_pattern_list(tables, pattern)
+            loop item in list_view.items {
+                if !test_name_constant_slot(tables, item) { return false }
+            }
+            true
+        }
+        .Map -> {
+            map_view: foundation.ast_pattern_map(tables, pattern)
+            loop entry in map_view.entries {
+                if !test_name_constant_expr(tables, entry.key) || !test_name_constant_slot(tables, entry.slot) { return false }
+            }
+            true
+        }
+        .Absent | .Range | .StrMatch | .BinMatch -> true
+    }
+}
+
+priv test_name_constant_stmt: fn(tables: foundation.ASTTables, stmt: foundation.StmtNode) -> Bool {
+    if foundation.ast_stmt_kind(tables, stmt) == {
+        .Expr -> test_name_constant_expr(tables, foundation.ast_stmt_expr(tables, stmt).expr)
+        .Val -> {
+            binding: foundation.ast_stmt_val(tables, stmt).binding
+            if !test_name_constant_expr(tables, binding.init) { return false }
+            if binding.pattern == .Val(.Refutable(pattern, fallback, _, _)) {
+                return test_name_constant_pattern(tables, pattern) && test_name_constant_fallback(tables, fallback)
+            }
+            true
+        }
+        .Assign -> {
+            assign_view: foundation.ast_stmt_assign(tables, stmt)
+            test_name_constant_expr(tables, assign_view.place) && test_name_constant_expr(tables, assign_view.value)
+        }
+        .Switch -> {
+            switch_view: foundation.ast_stmt_switch(tables, stmt)
+            if !test_name_constant_expr(tables, switch_view.subject) { return false }
+            loop arm in switch_view.arms {
+                if !test_name_constant_expr(tables, arm.cond) { return false }
+                loop body_stmt in arm.body {
+                    if !test_name_constant_stmt(tables, body_stmt) { return false }
+                }
+            }
+            if switch_view.else_body == .Val(else_stmts) {
+                loop else_stmt in else_stmts {
+                    if !test_name_constant_stmt(tables, else_stmt) { return false }
+                }
+            }
+            true
+        }
+        .Return | .Jump | .Loop | .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> false
+    }
+}
+
+comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], sources: ^ComptimeSourceList, graph: shared3.RegistrationGraph, source_module: shared3.RegistrationModule, item: foundation.Item, item_index: Int) {
     if item == {
         .Func(function) -> {
             if !comptime_function_has_sources(function) {
@@ -1164,7 +1425,17 @@ comptime_add_module_item_sources: fn(type_delta: ^[foundation.InternerDelta], so
                 comptime_add_marker_source(^type_delta, ^sources, graph, source_module.module_identity, owner_key, marker, foundation.type_none())
             }
         }
-        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        .Test(test) -> {
+            if test.name == names_mod.name_empty() && test.name_expr == .Val(expression) && test_name_constant_expr(source_module.program.tables, expression) {
+                destination_key: shared3.test_name_destination_key(item_index, test.span)
+                key: "{names_mod.module_text(graph.module_table, source_module.module_identity)}.{destination_key}"
+                comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "test name", shared3.ComptimeItemKind.MarkerArgument, expression, foundation.TYPE_ID_STRING)
+                if sources.items.len() > 0 && sources.items[sources.items.len() - 1].key == key {
+                    sources.items[sources.items.len() - 1].test_name = true
+                }
+            }
+        }
+        .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Module(_) | .Comptime(_) -> {}
     }
 }
 
@@ -2256,8 +2527,8 @@ comptime_collect_module_sources: fn(type_delta: ^[foundation.InternerDelta], gra
             }
         }
     }
-    loop item in source_module.program.items {
-        comptime_add_module_item_sources(^type_delta, ^sources, graph, source_module, item)
+    loop (item_index, item) in source_module.program.items {
+        comptime_add_module_item_sources(^type_delta, ^sources, graph, source_module, item, item_index)
     }
     items: sources.items.move()
     sources.items = [ComptimeItemSource]{}

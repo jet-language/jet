@@ -6,6 +6,7 @@
 // shared-store broker (SharedStoreCommand.jet), and `vendor`/`audit`
 // (Commands/VendorAuditCommands.jet).
 use {
+    cli_error: "../CLIError.jet"
     files: core.files
     exit_codes: jet_foundation.exit_codes
     envelope: jet_pkg_model.envelope
@@ -75,7 +76,7 @@ cli_cmd_hangar: fn(verification: seal_record.StoreVerification, theme: terminal.
 
 // `jetpack hangar list` — show realized store entries.
 cli_cmd_list: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time.Wait, State]> Int {
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     entries: hangar_listing.store_list_read_only_checked(roots) !! {
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "could not read the Hangar", err.message(), "repair the Hangar journal, then retry listing.")
     }
@@ -114,7 +115,8 @@ cli_cmd_list: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, 
 }
 
 cli_hangar_path: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
-    path: hangar_roots.pkg_resolve_roots().hangar_dir()
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    path: user_roots.hangar_dir()
     if parsed.flags.json {
         status_errors.cli_hangar_status_json("path", reporting.StatusFields.new().with("path", Dyn.Text(path))) !! return status_errors.cli_status_encoding_error(err)
     } else { print(path) }
@@ -165,7 +167,8 @@ cli_hangar_du_all: fn(theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, 
 // `jetpack hangar du` — honest root-inclusive closure disk usage (U22 /
 // ). Source-built objects are counted like any other.
 cli_hangar_du: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
-    report: disk_usage.store_du(verification, hangar_roots.pkg_resolve_roots()) !! {
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    report: disk_usage.store_du(verification, user_roots) !! {
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "could not read Hangar disk usage", err.message(), "run `jetpack hangar recover`, repair the reported state, then retry.")
     }
     if parsed.flags.json {
@@ -217,7 +220,8 @@ cli_hangar_du: fn(verification: seal_record.StoreVerification, theme: terminal.T
 // `jetpack hangar recover` — sweep crashed Hangar/build staging and
 // `.partial` objects.
 cli_hangar_recover: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, Rand, State]> Int {
-    if hangar_listing.store_recover_hangar(verification, hangar_roots.pkg_resolve_roots()) == {
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    if hangar_listing.store_recover_hangar(verification, user_roots) == {
         .Ok(count) -> {
             if parsed.flags.json {
                 status_errors.cli_hangar_status_json("recover", reporting.StatusFields.new().with("recovered", Dyn.Int(count))) !! return status_errors.cli_status_encoding_error(err)
@@ -278,7 +282,7 @@ cli_hangar_ingest: fn(verification: seal_record.StoreVerification, theme: termin
         provenance: provenance,
         platform_artifact_kind: platform_artifact_kind,
     }
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     if tree_ingest.store_ingest_tree(verification, roots, request) == {
         .Ok(ingested) -> {
             if last_used_at == .Val(ts) {
@@ -311,7 +315,8 @@ cli_hangar_doctor: fn(verification: seal_record.StoreVerification, theme: termin
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "`hangar doctor` takes no arguments", "doctor scans the complete Hangar and has no object selector.", "run `jetpack hangar doctor` or `jetpack hangar doctor --repair`.")
     }
     repair: parsed.flags.hangar_repair
-    report: hangar_doctor.store_hangar_doctor(verification, hangar_roots.pkg_resolve_roots(), repair, parsed.flags.offline) !! {
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    report: hangar_doctor.store_hangar_doctor(verification, user_roots, repair, parsed.flags.offline) !! {
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "could not inspect the Hangar", err.message(), "repair the Hangar root or journal, then retry doctor.")
     }
     remaining: report.remaining_count()
@@ -356,7 +361,7 @@ cli_hangar_doctor: fn(verification: seal_record.StoreVerification, theme: termin
 // `jetpack hangar verify [<digest-or-id-or-archive>]` — with no target,
 // verify every object.
 cli_hangar_verify: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, Rand, State]> Int {
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     key: parsed.flags.archive_key
     entries: hangar_listing.store_list_for_full_audit(roots) !! {
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "could not read the Hangar", err.message(), "repair the Hangar journal, then retry verification.")
@@ -403,7 +408,8 @@ cli_hangar_referrers: fn(verification: seal_record.StoreVerification, theme: ter
     digest: flags.cli_positional_path_after(parsed, "referrers") ?? {
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "`hangar referrers` needs an output digest", "referrers lists objects that declare a dependency on this digest.", "run `jetpack hangar referrers sha256-…`.")
     }
-    referrers: closure_graph.store_referrers_of(verification, hangar_roots.pkg_resolve_roots(), digest) !! {
+    user_roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
+    referrers: closure_graph.store_referrers_of(verification, user_roots, digest) !! {
         return status_errors.cli_hangar_report_error(theme, parsed, "E1340", "could not read the hangar closure graph", err.message(), "run `jetpack hangar verify` before querying referrers.")
     }
     if parsed.flags.json {
@@ -425,7 +431,7 @@ cli_hangar_referrers: fn(verification: seal_record.StoreVerification, theme: ter
 // what the clean did, is one `clean` status line; without `--yes` it is the
 // plan with `applied: false`.
 cli_cmd_clean: fn(verification: seal_record.StoreVerification, theme: terminal.Theme, parsed: flags.CLIParsed) -[IO, FS, Env, Time, Time.Wait, Context.Read, State]> Int {
-    roots: hangar_roots.pkg_resolve_roots()
+    roots: hangar_roots.pkg_resolve_roots() !! return cli_error.cli_user_folder_error(theme, err)
     plan: garbage_collection.store_clean_plan(verification, roots) !! {
         theme.error("could not plan the hangar clean", err.message(), "check permissions on the hangar root.")
         return exit_codes.EXIT_USER_ERROR

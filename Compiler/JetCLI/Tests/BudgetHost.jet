@@ -8,7 +8,7 @@ use {
 }
 
 // Whether `provider` records `value` under `key`.
-budget_host_is: fn(provider: canonical_json.CanonicalJSON, key: String, value: canonical_json.CanonicalJSON) -> Bool {
+has_field: fn(provider: canonical_json.CanonicalJSON, key: String, value: canonical_json.CanonicalJSON) -> Bool {
     if provider == .Object(fields) {
         loop field in fields {
             if field.key == key { return field.value == value }
@@ -18,10 +18,10 @@ budget_host_is: fn(provider: canonical_json.CanonicalJSON, key: String, value: c
 }
 
 // Whether both providers record one fingerprint, as comparable history needs.
-budget_host_same: fn(left: canonical_json.CanonicalJSON, right: canonical_json.CanonicalJSON) -> Bool {
+same_fingerprint: fn(left: canonical_json.CanonicalJSON, right: canonical_json.CanonicalJSON) -> Bool {
     if left == .Object(fields) {
         loop field in fields {
-            if field.key == "hardware_fingerprint" { return budget_host_is(right, field.key, field.value) }
+            if field.key == "hardware_fingerprint" { return has_field(right, field.key, field.value) }
         }
     }
     false
@@ -32,14 +32,14 @@ budget_host_same: fn(left: canonical_json.CanonicalJSON, right: canonical_json.C
     root: scratch.path
     bare: budget_measure.budget_provider("CompilerFacts", root) !! panic("no machine file: {err.message}")
     loop key in [String]{"cpu_model", "kernel", "memory_bytes", "power_governor"} {
-        assert(budget_host_is(bare, key, canonical_json.CanonicalJSON.String("unknown")), "{key} is unknown")
+        assert(has_field(bare, key, canonical_json.CanonicalJSON.String("unknown")), "{key} is unknown")
     }
     budget_report.perf_validate_provider(bare) !! panic("a report takes unknown facts: {err.message}")
     assert_eq(budget_measure.budget_unknown_note(bare), "Note: processor model, kernel version, memory size, power setting unknown on this machine\n")
 
     // The same machine twice is one identity.
     again: budget_measure.budget_provider("CompilerFacts", root) !! panic("read again: {err.message}")
-    assert(budget_host_same(again, bare), "unknown equals unknown")
+    assert(same_fingerprint(again, bare), "unknown equals unknown")
 
     // Every file but the power governor's, as on a virtual machine.
     cli_files.create_dir_all("{root}/proc/sys/kernel") !! panic("proc")
@@ -47,10 +47,10 @@ budget_host_same: fn(left: canonical_json.CanonicalJSON, right: canonical_json.C
     cli_files.write("{root}/proc/meminfo", "MemTotal:       2048 kB\nMemFree: 1 kB\n") !! panic("meminfo")
     cli_files.write("{root}/proc/sys/kernel/osrelease", "7.0.0\n") !! panic("osrelease")
     virtual: budget_measure.budget_provider("CompilerFacts", root) !! panic("no governor: {err.message}")
-    assert(budget_host_is(virtual, "cpu_model", canonical_json.CanonicalJSON.String("Fixture CPU")), "processor model")
-    assert(budget_host_is(virtual, "kernel", canonical_json.CanonicalJSON.String("7.0.0")), "kernel version")
-    assert(budget_host_is(virtual, "memory_bytes", canonical_json.CanonicalJSON.Integer("2097152")), "memory size")
-    assert(budget_host_is(virtual, "power_governor", canonical_json.CanonicalJSON.String("unknown")), "power setting")
+    assert(has_field(virtual, "cpu_model", canonical_json.CanonicalJSON.String("Fixture CPU")), "processor model")
+    assert(has_field(virtual, "kernel", canonical_json.CanonicalJSON.String("7.0.0")), "kernel version")
+    assert(has_field(virtual, "memory_bytes", canonical_json.CanonicalJSON.Integer("2097152")), "memory size")
+    assert(has_field(virtual, "power_governor", canonical_json.CanonicalJSON.String("unknown")), "power setting")
     budget_report.perf_validate_provider(virtual) !! panic("a report takes an unknown governor: {err.message}")
     assert_eq(budget_measure.budget_unknown_note(virtual), "Note: power setting unknown on this machine\n")
 
@@ -59,7 +59,7 @@ budget_host_same: fn(left: canonical_json.CanonicalJSON, right: canonical_json.C
     cli_files.create_dir_all(governor) !! panic("sys")
     cli_files.write("{governor}/scaling_governor", "performance\n") !! panic("governor")
     known: budget_measure.budget_provider("CompilerFacts", root) !! panic("every file: {err.message}")
-    assert(budget_host_is(known, "power_governor", canonical_json.CanonicalJSON.String("performance")), "power setting is read")
-    assert(!budget_host_same(known, virtual), "unknown differs from a known setting")
+    assert(has_field(known, "power_governor", canonical_json.CanonicalJSON.String("performance")), "power setting is read")
+    assert(!same_fingerprint(known, virtual), "unknown differs from a known setting")
     assert_eq(budget_measure.budget_unknown_note(known), "")
 }

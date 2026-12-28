@@ -4,6 +4,7 @@
 // before the held transaction (SourceTransaction.jet) publishes anything. Every
 // refusal is one E2105 report after whatever the plan already printed.
 use {
+    state_home: jet_foundation.state_root
     textparse: core.text.parse
     cli_files: core.files
     codemod_hex: core.encoding.hex
@@ -1883,13 +1884,20 @@ replay_project: fn(path: String) -[FS, Env]> String status_read.ReadError! {
         return Err(error3("replay log must be directly beneath <project>/.jet/codemods"))
     }
     project: shared5.parent2(dot_jet ?? "") ?? return Err(error3("replay log has no project parent"))
-    Ok(cli_files.realpath(project) !! return Err(error3("could not canonicalize replay project: {shared5.io_error_text(err)}")))
+    canonical: cli_files.realpath(project) !! return Err(error3("could not canonicalize replay project: {shared5.io_error_text(err)}"))
+    if state_home.home_dir() == .Val(home) {
+        if canonical == (shared5.state_root(home) !! return Err(status_read.read_error(err.message()))) {
+            return Ok(cli_files.realpath(home) !! return Err(error3("could not canonicalize replay home: {shared5.io_error_text(err)}")))
+        }
+    }
+    Ok(canonical)
 }
 
 // read_replay_log: the reason only; the caller wraps it.
 read_replay_log: fn(project: String, path: String) -[FS, Env]> String status_read.ReadError! {
     canonical: canonical_project2(project)!
-    dot_jet: shared5.rooted_join(canonical, ".jet")
+    kept: state_home.rooted_store_root(canonical, [String]{".jet"}, false) !! return Err(error3(shared5.io_error_text(err)))
+    dot_jet: shared5.rooted_join(kept, ".jet")
     info: cli_files.stat(dot_jet) !! return Err(error3(shared5.io_error_text(err)))
     if info.is_symlink || !info.is_dir {
         return Err(error3(".jet is not a real directory"))
@@ -1899,7 +1907,8 @@ read_replay_log: fn(project: String, path: String) -[FS, Env]> String status_rea
     if codemods_info.is_symlink || !codemods_info.is_dir {
         return Err(error3("codemods is not a real directory"))
     }
-    if shared5.parent2(path) != Val(codemods) {
+    parent: shared5.parent2(path) ?? return Err(error3("replay log has no parent"))
+    if (cli_files.realpath(parent) !! return Err(error3(shared5.io_error_text(err)))) != codemods {
         return Err(error3("replay log is not directly beneath the opened project codemod directory"))
     }
     log_info: cli_files.stat(path) !! return Err(error3(shared5.io_error_text(err)))

@@ -2,6 +2,7 @@
 // jetpack::CLI::dashboard. Every line is sanitized and fitted to the
 // terminal width; colored lines are cut with their SGR state intact.
 use {
+    cli_error: "../CLIError.jet"
     sys: core.sys
     term: core.term
     exit_codes: jet_foundation.exit_codes
@@ -337,8 +338,7 @@ cli_run_dashboard: fn(verification: seal_record.StoreVerification) -[IO, FS, Env
     choice: if stdout_tty { terminal_mod.ColorChoice.Auto } else { terminal_mod.ColorChoice.Never }
     theme: terminal_mod.Theme.resolve_for(choice, stdout_tty)
     if !snapshots.cli_dashboard_interactive_mode(term.stdin().is_terminal(), stdout_tty) {
-        cli_dashboard_print_status_summary(verification, ^cache, theme)
-        return exit_codes.EXIT_OK
+        return cli_dashboard_print_status_summary(verification, ^cache, theme)
     }
     // Core has no raw-mode or signal API (#5935): keys arrive
     // cooked, and an interrupt ends the process before the screen guard runs.
@@ -388,6 +388,7 @@ cli_dashboard_run_loop: fn(verification: seal_record.StoreVerification, reader: 
                     retry_delay = snapshots.cli_dashboard_backoff(retry_delay)
                     snapshots.DashboardFrame.Busy(stale)
                 }
+                .Unavailable(error) -> return cli_error.cli_user_folder_error(theme, error)
                 .Retry -> {
                     next_retry = current + retry_delay
                     retry_delay = snapshots.cli_dashboard_backoff(retry_delay)
@@ -407,8 +408,9 @@ cli_dashboard_run_loop: fn(verification: seal_record.StoreVerification, reader: 
     exit_codes.EXIT_OK
 }
 
-cli_dashboard_print_status_summary: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, theme: terminal_mod.Theme) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> {
-    snapshot: snapshots.cli_dashboard_collect_snapshot(verification, ^cache)
+cli_dashboard_print_status_summary: fn(verification: seal_record.StoreVerification, cache: ^authority.WorkspaceDeclarationCache, theme: terminal_mod.Theme) -[IO, FS, Env, Exec, Net, Time, Time.Wait, State]> Int {
+    snapshot: snapshots.cli_dashboard_collect_snapshot(verification, ^cache) !! return cli_error.cli_user_folder_error(theme, err)
     ^stdout_handle: term.stdout()
     stdout_handle.write(cli_dashboard_render_status_summary(snapshot, theme)).drop("a closed stdout cannot take the status summary")
+    exit_codes.EXIT_OK
 }

@@ -41,9 +41,9 @@ ARMS: [String]{"O0", "O1", "Rust"}
 // spawnSync's maxBuffer for the build steps (16 MiB) and the timed runs (1 MiB).
 STEP_OUTPUT: 16777216
 
-RUN_OUTPUT: 1048576
+OUTPUT_LIMIT: 1048576
 
-RUN_TIMEOUT_SECONDS: 300
+TIMEOUT_SECONDS: 300
 
 // The Linux signal names by number, as node names a stopped child's signal.
 SIGNALS: [String]{"", "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGSTKFLT", "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS"}
@@ -222,7 +222,7 @@ run: fn() -> Never Err! {
         loop j in 0..<ARMS.len() {
             k: (round + j) %% ARMS.len()
             started: time.instant()
-            ended: spawn(process.cmd([arms[k].binary.copy()]).cpu_affinity(parse_cpus(cpu)).output_limit(RUN_OUTPUT).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)), arms[k].binary)
+            ended: spawn(process.cmd([arms[k].binary.copy()]).cpu_affinity(parse_cpus(cpu)).output_limit(OUTPUT_LIMIT).timeout(time.duration_seconds(TIMEOUT_SECONDS)), arms[k].binary)
             elapsed: started.elapsed().ns
             ok: ended.rc == Val(0) && ended.output == EXPECTED && ended.errors == ""
             files.append_all(samples, "{json.stringify(Sample{arm: arms[k].name.copy(), round: round + 1, cpu: cpu.copy(), wall_ns: "{elapsed}", rc: ended.rc.encode(), signal: ended.signal.encode(), stdout: ended.output.copy(), stderr: ended.errors.copy(), error: ended.error.copy(), verdict: if ok { "PASS" } else { "WRONG" }}, 0)}\n")!  // copy: the arm and the run keep their text
@@ -233,11 +233,11 @@ run: fn() -> Never Err! {
     }
     ^measured: [Measured]{}
     loop arm in arms {
-        ^sorted: arm.samples
+        ^sorted: arm.samples.move()
         sorted.sort()
         // The median, least and most, when every round printed the expected checksum.
         bounds: if arm.verdict == "PASS" && sorted.len() == ROUNDS { [Float?]{Val(sorted[3]), Val(sorted[0]), Val(sorted[6])} } else { [Float?]{None, None, None} }
-        measured.push(Measured{binary: arm.binary, sha256: arm.sha256, verdict: arm.verdict, samples: sorted, median_ms: bounds[0].copy(), min_ms: bounds[1].copy(), max_ms: bounds[2].copy()})
+        measured.push(Measured{binary: arm.binary.move(), sha256: arm.sha256.move(), verdict: arm.verdict.move(), samples: sorted, median_ms: bounds[0].copy(), min_ms: bounds[1].copy(), max_ms: bounds[2].copy()})
     }
     correct: measured.all(fn(arm) { arm.median_ms != None })
     result: Result{
@@ -261,7 +261,7 @@ hash: fn(path: String) -[FS]> String Err! { crypto.sha256(files.read_bytes(path)
 step: fn(steps: ^[Step], out: String, tree: String, name: String, argv: [String]) -[Exec, FS, IO, Time.Wait]> Bool Err! {
     ended: spawn(process.cmd(argv).cwd(tree).output_limit(STEP_OUTPUT), argv[0])
     files.write(files.join(out, "{name}.log"), "{ended.output}{ended.errors}")!
-    steps.push(Step{name: name.copy(), rc: ended.rc.encode(), signal: ended.signal.encode(), error: ended.error})
+    steps.push(Step{name: name.copy(), rc: ended.rc.encode(), signal: ended.signal.encode(), error: ended.error.move()})
     Ok(ended.rc == Val(0))
 }
 
@@ -282,12 +282,12 @@ parse_cpus: fn(text: String) -> [Int] {
 spawn: fn(spec: ProcessSpec, program: String) -[Exec, Time.Wait]> Ended {
     receipt: spec.run() !! return Ended{rc: None, signal: None, error: Val("spawnSync {program} {error_code(err)}"), output: "", errors: ""}
     if receipt.timed_out {
-        return Ended{rc: None, signal: Val("SIGTERM"), error: Val("spawnSync {program} ETIMEDOUT"), output: receipt.output, errors: receipt.errors}
+        return Ended{rc: None, signal: Val("SIGTERM"), error: Val("spawnSync {program} ETIMEDOUT"), output: receipt.output.move(), errors: receipt.errors.move()}
     }
     if receipt.signal == .Val(number) {
-        return Ended{rc: None, signal: Val(SIGNALS.get(number) ?? "SIG{number}"), error: None, output: receipt.output, errors: receipt.errors}
+        return Ended{rc: None, signal: Val(SIGNALS.get(number) ?? "SIG{number}"), error: None, output: receipt.output.move(), errors: receipt.errors.move()}
     }
-    Ended{rc: Val(receipt.code), signal: None, error: None, output: receipt.output, errors: receipt.errors}
+    Ended{rc: Val(receipt.code), signal: None, error: None, output: receipt.output.move(), errors: receipt.errors.move()}
 }
 
 // The code node names a failed spawn by.

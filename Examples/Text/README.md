@@ -26,6 +26,7 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [Regex](Regex.jet) — One Unicode VM and Regex/Match surface for free calls and methods, numbered expansion, explicit flags, and character-index spans.
 - [RegexSyntax](RegexSyntax.jet)
 - [SliceRange](SliceRange.jet)
+- [SplitWords](SplitWords.jet) — `core.text.names` (`split_words`, `foreign_words`, `type_name`) splits Jet and foreign identifiers and formats type names through the one naming module.
 - [StreamLines](StreamLines.jet)
 - [StringAffixPad](StringAffixPad.jet) — `remove_prefix`/`remove_suffix` drop one exact edge (else the text is unchanged); `pad_start`/`pad_end` pad to a width with whole fill units.
 - [StringBuilder](StringBuilder.jet) — A changeable String is the one owner of its text: `String.with_capacity(n)`, `push_str`, `push_byte` (U+FFFD for 128 and up) and `clear()` build it in place on every tier and at compile time, and a `trim`/`after`/`before` slice of a local handed back past it needs `.copy()`.

@@ -28,7 +28,7 @@ package: {
 use {
     files: core.files
     jet_build_system_project.[SYSTEM, write_project]
-    jet_gauntlet_kit.[BUILD_SYSTEM_RECEIPT_SCHEMA, build_system_contract_issues, dyn_at, int_at, items_at, number_at, text_or_empty, texts_at]
+    jet_gauntlet_kit.[RECEIPT_SCHEMA, build_contract_issues, dyn_at, int_at, items_at, number_at, text_or_empty, texts_at]
     json: core.encoding.json
     math: core.math
     process: core.process
@@ -145,16 +145,16 @@ count: fn(flag: String, value: String?) -> Int {
 }
 
 // `spec` run with a 30-minute limit, timed.
-run_step: fn(spec: ^^ProcessSpec) -> Step {
+execute_step: fn(spec: ^^ProcessSpec) -> Step {
     started: time.instant()
     done: spec.timeout(1800s).run() !! return Step{code: None, output: "", errors: "{err:Debug}", wall_ns: started.elapsed().ns}
-    Step{code: if done.timed_out || done.signal != None { None } else { Val(done.code) }, output: done.output, errors: done.errors, wall_ns: started.elapsed().ns}
+    Step{code: if done.timed_out || done.signal != None { None } else { Val(done.code) }, output: done.output.move(), errors: done.errors.move(), wall_ns: started.elapsed().ns}
 }
 
 // The step `spec` runs, which must exit 0; `what` and `argv` name it in the
 // failure, with the last three lines of its stderr.
 checked: fn(what: String, argv: [String], spec: ^^ProcessSpec) -> Step Err! {
-    done: run_step(spec)
+    done: execute_step(spec)
     if done.code == Val(0) { return Ok(done) }
     ended: if done.code == .Val(code) { "exited {code}" } else { "did not exit" }
     lines: done.errors.trim().split("\n").to_list()
@@ -171,7 +171,7 @@ machine: fn() -> Machine {
     model: (files.read("/proc/cpuinfo") !! "").split("\n").to_list().find(fn(line) { line.starts_with("model name") })
     total: (files.read("/proc/meminfo") !! "").split("\n").to_list().find(fn(line) { line.starts_with("MemTotal:") })
     kilobytes: Int.parse(total.map(fn(line) { line.remove_prefix("MemTotal:").remove_suffix("kB").trim() }) ?? "") !! 0  // machine facts are best-effort: no readable MemTotal reports 0
-    Machine{cpu_model: model.map(fn(line) { line.partition(":").tail.trim() }) ?? "unknown", threads: sys.cpu_count(), memory_bytes: kilobytes * 1024, kernel: sys.release(), nix: run_step(process.cmd(["nix", "--version"])).output.trim()}
+    Machine{cpu_model: model.map(fn(line) { line.partition(":").tail.trim() }) ?? "unknown", threads: sys.cpu_count(), memory_bytes: kilobytes * 1024, kernel: sys.release(), nix: execute_step(process.cmd(["nix", "--version"])).output.trim()}
 }
 
 // The samples `values` summarized; the median of an even count is the mean
@@ -286,7 +286,7 @@ Workspace: struct {
                 // The substituter holds the current build; the private store does not.
                 must("populate the binary cache", ["nix", "copy", "--to", self.nix_cache.copy(), self.nix_out.copy()])!
                 // An output the private store never held has nothing to delete.
-                deleted: run_step(process.cmd(["nix", "store", "delete", "--store", self.nix_store.copy(), self.nix_out.copy()]))
+                deleted: execute_step(process.cmd(["nix", "store", "delete", "--store", self.nix_store.copy(), self.nix_out.copy()]))
                 if files.exists("{self.nix_store_root}{self.nix_out}") {
                     return Err("could not delete {self.nix_out} from the private store: {deleted.errors.trim()}")
                 }
@@ -364,11 +364,11 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
     warmups: options.warmups ?? (int_at(axis, "warmups") ?? 0)
     started_at: time.now().format_rfc3339()
     found: machine()
-    version: run_step(process.cmd([options.jet.copy(), "--version"])).output.trim()
+    version: execute_step(process.cmd([options.jet.copy(), "--version"])).output.trim()
     cells: items_at(axis, "cells")
     ^space: open_workspace(work_dir, options.jet, repo, cells)!
     ^failures: [String]{}
-    if space.rounds(cells, samples, warmups) == .Err(error) { failures.push(error.message) }
+    if space.rounds(cells, samples, warmups) == .Err(error) { failures.push(error.message.move()) }
     ^measured: [CellReceipt]{}
     loop row in space.rows {
         complete: row.jet.len() == samples && row.nix.len() == samples
@@ -376,15 +376,15 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
         nix: summary(row.nix)
         ratio: if complete && jet == .Val(left) && nix == .Val(right) { Val(four_places(Float.from_int(left.median_ns) / Float.from_int(right.median_ns))) } else { Float?{None} }
         verdict: if ratio == .Val(value) { verdict_of(row.target, value) } else { "unmeasured" }
-        measured.push(CellReceipt{id: row.id, target: row.target, status: if complete { "measured" } else { "unmeasured" }, jet: jet, nix: nix, ratio: ratio, verdict: verdict})
+        measured.push(CellReceipt{id: row.id.move(), target: row.target.move(), status: if complete { "measured" } else { "unmeasured" }, jet: jet, nix: nix, ratio: ratio, verdict: verdict})
     }
     passed: failures.len() == 0 && measured.all(fn(cell) { cell.verdict == "win" })
     Ok(
         Receipt{
-            schema: BUILD_SYSTEM_RECEIPT_SCHEMA,
+            schema: RECEIPT_SCHEMA,
             started_at: started_at,
             machine: found,
-            jet: JetBinary{path: space.jet, version: version},
+            jet: JetBinary{path: space.jet.move(), version: version},
             samples: samples,
             warmups: warmups,
             cells: measured,
@@ -398,7 +398,7 @@ measure_build_system: fn(axis: Dyn, options: Options, work_dir: String, repo: St
 table: fn(receipt: Receipt) -> String {
     ^lines: ["cell\tjet_ms\tnix_ms\tjet/nix\ttarget\tverdict"]
     loop cell in receipt.cells {
-        bound: if number_at(cell.target, "ratio_max") == .Val(max) { "<= {max:Fixed(2)}" } else { "< {(number_at(cell.target, "ratio_lt") ?? 0.0):Fixed(2)}" }
+        bound: if number_at(cell.target, "ratio_max") == .Val(upper_bound) { "<= {upper_bound:Fixed(2)}" } else { "< {(number_at(cell.target, "ratio_lt") ?? 0.0):Fixed(2)}" }
         ratio: if cell.ratio == .Val(value) { "{value}" } else { "-" }
         lines.push("{cell.id}\t{milliseconds(cell.jet)}\t{milliseconds(cell.nix)}\t{ratio}\t{bound}\t{cell.verdict}")
     }
@@ -407,7 +407,7 @@ table: fn(receipt: Receipt) -> String {
 }
 
 milliseconds: fn(found: Summary?) -> String {
-    if found == .Val(summary) { return "{(Float.from_int(summary.median_ns) / 1000000.0):Fixed(1)}" }
+    if found == .Val(sample_summary) { return "{(Float.from_int(sample_summary.median_ns) / 1000000.0):Fixed(1)}" }
     "-"
 }
 
@@ -418,7 +418,7 @@ measure_from_manifest: fn(options: Options) -> Receipt Err! {
     repo: files.absolute(files.join(files.dirname(sys.executable()), "../../../.."))!
     manifest: json.parse(files.read(files.join(repo, "Tools/Gauntlet/measurement-manifest.json"))!)!
     axis: dyn_at(manifest, "axes/build_system")
-    issues: build_system_contract_issues(axis)
+    issues: build_contract_issues(axis)
     if issues.len() > 0 { return Err(issues.join("; ")) }
     receipt: measure_build_system(axis, options, options.work_dir ?? files.mkdtemp("jet-build-system-")!, repo)!
     if options.receipt == .Val(path) {

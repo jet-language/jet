@@ -310,7 +310,10 @@ status5: fn(status_args: [String], color: Bool, json: Bool) -[FS, Env, Time.Wait
     if explicit == None {
         here: cli_files.realpath(cwd) !! cwd
         if shared5.workspace_source(here, color) == {
-            .Index(index_path) -> return shared5.with_notices(notices, shared5.workspace2(here, index_path, color, json, ^notices))
+            .Index(index_path) -> {
+                plan: shared5.workspace2(here, index_path, color, json, ^notices)
+                return shared5.with_notices(notices, plan)
+            }
             .Failed(plan) -> return plan
             .Absent | .Authority(_) -> {}
         }
@@ -619,12 +622,27 @@ check_workspace_plan: fn(directory: String, color: Bool, quiet: Bool, threads: I
     Val(shared5.Plan4.CheckWorkspace{files: files, sources: sources, color: color, quiet: quiet, threads: threads.copy(), notice: notice, json: json, settings: [build_options.BuildSettingOverride]{}, profile: "", style: false, severity: ""})
 }
 
+// Explicit files bypass directory entry selection. They still compile
+// against the catalog of the enclosing package.
+entry_name_refusal: fn(file: String, color: Bool) -[FS]> shared5.Plan4? {
+    canonical: cli_files.realpath(file) !! return None
+    choice: shared5.resolve_source_root(canonical)
+    if choice.problem == .Val(report) {
+        return Val(shared5.fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
+    }
+    if !choice.loose && shared5.package_name_problem(choice.path) == .Val(report) {
+        return Val(shared5.fail2(report.code, report.what, report.why, report.fix, color, verbs.EXIT_USER_ERROR2))
+    }
+    None
+}
+
 // Read the entry `jet_cli_check` chose (`run_native_execution` source read): an
 // unreadable stock `run.jet` inside a project teaches how to create it; any
 // other unreadable file is E2105. `notice` precedes the report on stderr;
 // `json` carries `--json` to the check outcome and `verbose` its explicit-file
 // scope and proof rows.
 read_entry: fn(file: String, command: String, color: Bool, quiet: Bool, threads: Int?, project: Bool, notice: String, json: Bool, verbose: Bool) -[FS, Env]> shared5.Plan4 {
+    if entry_name_refusal(file, color) == .Val(plan) { return plan }
     source: cli_files.read(file) !! {
         parent: shared5.parent2(file) ?? "."
         default_entry: file == "run.jet" || file.ends_with("/run.jet")
@@ -1719,6 +1737,7 @@ test_file: fn(jet_argv: [String], file: String, color: Bool, verbose: Bool, thre
     if !inherited && !quiet {
         options.status = "{options.status}{shared5.test_settings_notice(settings)}"
     }
+    if entry_name_refusal(file, color) == .Val(plan) { return plan }
     source: cli_files.read(file) !! {
         return shared5.report_done(options.status, "E2105", "couldn't read `{file}`: {err:Debug}", shared5.why3("E2105"), "correct the named problem, then run the command again", color, verbs.EXIT_USER_ERROR2)
     }
@@ -1885,6 +1904,7 @@ lint2: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, json: Bo
             }
         }
     }
+    if entry_name_refusal(file, color) == .Val(plan) { return plan }
     source: cli_files.read(file) !! return shared5.report_done(notice, "E2105", "can't find the file `{file}`", shared5.why3("E2105"), "check the spelling, or run jet from the folder that contains it", color, verbs.EXIT_USER_ERROR2)
     category: if {
         a11y -> "a11y"
@@ -1974,6 +1994,7 @@ emit2: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, json: Bo
         }
     }
     file: args[1]
+    if entry_name_refusal(file, color) == .Val(plan) { return plan }
     source: cli_files.read(file) !! return shared5.fail2("E2105", "can't find the file `{file}`", shared5.why3("E2105"), "check the spelling, or run jet from the folder that contains it", color, verbs.EXIT_USER_ERROR2)
     ^options: build_options.options_stock("build")
     if tier == "asm" {
@@ -3358,6 +3379,11 @@ jet_script: fn(path: String) -[FS]> Bool {
 // `jet {command} <file>` of a file whose extension the command doesn't
 // handle (E2116), naming the extensions it does; never read as Jet source.
 unhandled_extension: fn(file: String, extension: String, command: String, color: Bool) -> Plan4 {
+    // A reserved Jet filename with capitals in its extension reaches
+    // this diagnostic before source discovery can see the directory.
+    if shared4.reserved_file_problem(file_name2(file)) == .Val(problem) {
+        return fail2(problem.code, problem.what, problem.why, problem.fix, color, verbs.EXIT_USER_ERROR2)
+    }
     ^accepted: [String]{}
     loop row in source_languages.KIT_SOURCE_LANGUAGES {
         if row.language == "jet" || command == "run" || command == "build" {

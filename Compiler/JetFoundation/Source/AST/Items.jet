@@ -139,6 +139,34 @@ ast_module_is_code: fn(declared: common.ModuleDef) -> Bool {
     declared.params.len() == 0 && !ast_module_is_instance(declared) && declared.config == None && declared.foreign == None
 }
 
+ast_test_path: fn(ast_names: names_mod.NameTable, path: String, name: names_mod.Name) -> String {
+    part: names_mod.ast_name_text(ast_names, name)
+    if path == "" || name == names_mod.name_empty() { return part }
+    "{path}.{part}"
+}
+
+// Walk written tests in declaration order, before inline bodies disappear,
+// passing each test's enclosing dotted inline-module path ("" at the root).
+// The visitor may edit the declaration, but only lowering stores the full
+// label or saved prefix. A raw parse must remain safe to lower without a second prefix.
+ast_visit_tests: fn<T>(ast_names: ^names_mod.NameTable, items: ^[common.Item], path: String, state: ^T, visit: fn(^T, ^names_mod.NameTable, ^common.TestDef, String)) {
+    loop index in 0..<items.len() {
+        if items[index].in_place() == {
+            .Test(test) -> {
+                visit(^state, ^ast_names, ^test, path)
+            }
+            .Module(declared) -> {
+                if !ast_module_is_code(declared) { skip }
+                child: ast_test_path(ast_names, path, declared.name)
+                if declared.body.in_place() == .Val(body) {
+                    ast_visit_tests(^ast_names, ^body, child, ^state, visit)
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
 // A module template: it declares comptime parameters.
 ast_module_is_template: fn(declared: common.ModuleDef) -> Bool { declared.params.len() > 0 }
 

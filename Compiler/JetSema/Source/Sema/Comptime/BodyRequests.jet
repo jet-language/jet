@@ -63,20 +63,16 @@ comptime_body_source_place_key: fn(index: ^shared3.ComptimePlaceRows, source: sh
     comptime_place_key(^index, source.function_key, source.span, source.site_span)
 }
 
-// The key of body source `source` in `index` (sema_comptime_place_find).
-comptime_body_source_place_find: fn(index: shared3.ComptimePlaceRows, source: shared3.ComptimeBodySource) -> shared3.ComptimePlaceKey? {
-    if source.site_owner == .Val(owner) {
-        return shared3.comptime_place_find(index, owner, source.span, source.site_span)
-    }
-    shared3.comptime_place_find(index, source.function_key, source.span, source.site_span)
-}
-
-comptime_body_source_index: fn(context: ^shared3.CheckContext, row: Int) {
-    slot: comptime_place_module_slot(^context.comptime_body_source_modules, ^context.comptime_body_source_rows, context.comptime_body_sources[row].module_identity)
-    key: comptime_body_source_place_key(^context.comptime_body_source_rows[slot], context.comptime_body_sources[row])
+// A lambda can merge into an index that has interned other names in
+// the meantime. Bind the source's symbolic key in the receiving index.
+comptime_body_source_bind: fn(context: ^shared3.CheckContext, source: shared3.ComptimeBodySource, payload: Shared<shared3.ComptimeBodySource?>, held: Bool) {
+    slot: comptime_place_module_slot(^context.comptime_body_source_modules, ^context.comptime_body_source_rows, source.module_identity)
+    key: comptime_body_source_place_key(^context.comptime_body_source_rows[slot], source)
+    row: context.comptime_body_sources.len()
     if (context.comptime_body_source_rows[slot].rows.get(key) ?? -1) < 0 {
         context.comptime_body_source_rows[slot].rows[key] = row
     }
+    context.comptime_body_sources.push(shared3.StagedBodyRow{slot: slot, key: key, payload: payload.copy(), held: held})
 }
 
 // Appends newly published body values directly into the owned facts table.
@@ -246,7 +242,10 @@ comptime_body_capture_site: fn(type_delta: ^[foundation.InternerDelta], type_tab
 ) -> shared3.ComptimeBodySource {
     function_key: shared3.scope_function_owner_key(scopes)
     if shared3.comptime_body_source_row(context, environment.module_identity, function_key, source_span, site_span) == .Val(row) {
-        return context.comptime_body_sources[row].copy()
+        if shared3.comptime_body_source_read(context.comptime_body_sources[row]) == .Val(existing) {
+            return existing
+        }
+        shared3.check_fault(^context, "missing staged comptime body source for `{function_key}`")
     }
     destination_key: shared3.comptime_body_destination_key(function_key, source_span, site_span)
     key: "{environment.module_identity.id}.{destination_key}"
@@ -287,7 +286,7 @@ comptime_body_prepared_locals: fn(scopes: shared3.ScopeTable) -> [shared3.Compti
         if shared3.scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
         value: shared3.binding_prepared(binding) ?? skip
         if foundation.type_is_none(binding.symbol.ty) { skip }
-        shared3.ComptimePreparedLocal{name: binding.symbol.name.copy(), ty: binding.symbol.ty, value: value.move(), span: binding.symbol.span.copy(), function_source: shared3.binding_function_source(binding)}
+        shared3.ComptimePreparedLocal{name: binding.symbol.name.copy(), ty: binding.symbol.ty, value: value.move(), span: binding.symbol.span, function_source: shared3.binding_function_source(binding)}
     }]
     prepared
 }
@@ -926,12 +925,44 @@ comptime_key_set_key: fn(set: ComptimeKeySet, pair: Int) -> String {
     names_mod.name_text(set.slots[set.pair_slots[pair]].keys, names_mod.Name{id: U32{set.pair_keys[pair]}})
 }
 
-comptime_body_sources_index: fn(context: ^CheckContext) {
-    context.comptime_body_source_modules = [Int]{}
-    context.comptime_body_source_rows = [ComptimePlaceRows]{}
-    loop row in 0..<context.comptime_body_sources.len() {
-        comptime_body_source_index(^context, row)
+// Publication consumes the last reference. A still-live snapshot or
+// saved mark must continue to see its own row after the caller publishes.
+staged_take: fn<T>(payload: ^^Shared<T?>, fault: ^String?) -> T? {
+    if payload.strong_count() == 1 {
+        ^held: payload.guard_edit()
+        taken: replace(^held.value, None)
+        if taken == None && fault == None { fault = Val("staged row already published") }
+        return taken
     }
+    held: payload.guard_read()
+    copied: held.value.copy()
+    if copied == None && fault == None { fault = Val("missing staged row") }
+    copied
+}
+
+comptime_body_source_read: fn(row: StagedBodyRow) -> ComptimeBodySource? {
+    held: row.payload.guard_read()
+    ^source: held.value.copy() ?? return None
+    source.rule_held = row.held
+    Val(source)
+}
+
+comptime_body_source_merge: fn(context: ^CheckContext, row: StagedBodyRow) {
+    held: row.payload.guard_read()
+    if held.value == {
+        .Val(source) -> comptime_body_source_bind(^context, source, row.payload, row.held)
+        .None -> check_fault(^context, "missing staged comptime body source during merge")
+    }
+}
+
+comptime_body_sources_finish: fn(rows: ^^[StagedBodyRow], fault: ^String?) -> [ComptimeBodySource] {
+    ^out: [ComptimeBodySource]{}
+    loop row in rows.move() {
+        ^source: staged_take<ComptimeBodySource>(row.payload.move(), ^fault) ?? skip
+        source.rule_held = row.held
+        out.push(^^source)
+    }
+    out
 }
 
 // The first source row staged at the place `owner`, `source`, `site` of
@@ -954,8 +985,14 @@ comptime_body_source_append: fn(context: ^CheckContext, source: ComptimeBodySour
 // sema_comptime_body_source_append of a row the caller hands over, which is
 // moved in, not copied: a rule stages one row per heard call.
 comptime_body_source_push: fn(context: ^CheckContext, source: ^^ComptimeBodySource) {
-    context.comptime_body_sources.push(^^source)
-    comptime_body_source_index(^context, context.comptime_body_sources.len() - 1)
+    slot: comptime_place_module_slot(^context.comptime_body_source_modules, ^context.comptime_body_source_rows, source.module_identity)
+    key: comptime_body_source_place_key(^context.comptime_body_source_rows[slot], source)
+    held: source.rule_held
+    row: context.comptime_body_sources.len()
+    if (context.comptime_body_source_rows[slot].rows.get(key) ?? -1) < 0 {
+        context.comptime_body_source_rows[slot].rows[key] = row
+    }
+    context.comptime_body_sources.push(StagedBodyRow{slot: slot, key: key, payload: Shared<ComptimeBodySource?>{Val(source.move())}, held: held})
 }
 
 // Drops the source rows from `length` on, and each index entry that points at
@@ -964,12 +1001,10 @@ comptime_body_source_push: fn(context: ^CheckContext, source: ^^ComptimeBodySour
 comptime_body_sources_truncate: fn(context: ^CheckContext, length: Int) {
     loop context.comptime_body_sources.len() > length {
         row: context.comptime_body_sources.len() - 1
-        if comptime_module_slot(context.comptime_body_source_modules, context.comptime_body_sources[row].module_identity) == .Val(slot) {
-            if comptime_body_source_place_find(context.comptime_body_source_rows[slot], context.comptime_body_sources[row]) == .Val(key) {
-                if (context.comptime_body_source_rows[slot].rows.get(key) ?? -1) == row {
-                    context.comptime_body_source_rows[slot].rows[key] = -1
-                }
-            }
+        slot: context.comptime_body_sources[row].slot
+        key: context.comptime_body_sources[row].key
+        if (context.comptime_body_source_rows[slot].rows.get(key) ?? -1) == row {
+            context.comptime_body_source_rows[slot].rows[key] = -1
         }
         ^_: context.comptime_body_sources.pop()
     }
@@ -1408,7 +1443,7 @@ comptime_generic_site_params: fn(type_delta: [foundation.InternerDelta], type_ta
 comptime_generic_site_read: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, name: String, expression: foundation.ExprNode, ty: foundation.TypeID, params: [foundation.TypeID], source_span: foundation.Span, site_span: foundation.Span) -> TExpr {
     source: comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
     owner: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: body.COMPTIME_SITE_TRAIT, args: params.copy()})
-    node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.TraitConst{owner: owner, trait_name: body.COMPTIME_SITE_TRAIT, name: source.key.copy()}, source_span)
+    node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.TraitConst{owner: owner, trait_name: body.COMPTIME_SITE_TRAIT, name: source.key.move()}, source_span)
 }
 
 // The copy of generic site `site` that one instance stages: its key and
@@ -1425,12 +1460,11 @@ comptime_generic_site_instance: fn(type_table: foundation.Interner, type_delta: 
         prepared.push(ComptimePreparedLocal{name: comptime_reflect_local(params[index]), ty: fact_named(type_table, ^type_delta, "TypeInfo"), value: info.copy(), span: site.span})
     }
     loop index in 1..<site.prepared.len() { prepared.push(site.prepared[index].copy()) }
-    owner: site.site_owner.copy() ?? site.function_key.copy()
     ComptimeBodySource{
         module_identity: site.module_identity,
         eval_module: if site.eval_module == .Val(m) { Val(names_mod.ModuleID{id: m.id}) } else { None },
         function_key: "{site.function_key}",
-        site_owner: Val("{owner}#{identity}"),
+        site_owner: if site.site_owner == .Val(owner) { Val("{owner}#{identity}") } else { Val("{site.function_key}#{identity}") },
         source_file: "{site.source_file}",
         key: "{site.key}#{identity}",
         destination_key: "{site.destination_key}#{identity}",

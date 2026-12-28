@@ -421,7 +421,7 @@ leading_number: fn(name: String) -> Int {
 
 // The next migration version: one past every version in `Migrations/` and in
 // every migration receipt, removed ones too, so no number is used twice.
-next_version: fn(root: String) -[FS]> Int status_read.ReadError! {
+next_version: fn(root: String) -[FS, Env]> Int status_read.ReadError! {
     ^highest: 0
     if cli_files.is_dir("{root}/Migrations") {
         names: cli_files.listdir("{root}/Migrations") !! return Err(status_read.read_error("couldn't list `Migrations/`: {err:Debug}"))
@@ -430,11 +430,12 @@ next_version: fn(root: String) -[FS]> Int status_read.ReadError! {
             if number > highest { highest = number }
         }
     }
-    if cli_files.is_dir("{root}/.jet/generated") {
-        names: cli_files.listdir("{root}/.jet/generated") !! return Err(status_read.read_error("couldn't list `.jet/generated/`: {err:Debug}"))
+    kept_root: shared5.state_root(root, "generated") !! return Err(status_read.read_error(err.message()))
+    if cli_files.is_dir("{kept_root}/.jet/generated") {
+        names: cli_files.listdir("{kept_root}/.jet/generated") !! return Err(status_read.read_error("couldn't list `.jet/generated/`: {err:Debug}"))
         loop name in names {
             if !name.starts_with("migration-") || !name.ends_with(".receipt") { skip }
-            receipt: read_receipt("{root}/.jet/generated/{name}", ".jet/generated/{name}") !! return Err(err)
+            receipt: read_receipt("{kept_root}/.jet/generated/{name}", ".jet/generated/{name}") !! return Err(err)
             if receipt.version > highest { highest = receipt.version }
         }
     }
@@ -472,7 +473,7 @@ command2: fn(request: shared5.NewApp) -> String {
 // `--remove`: every listed file still there must hold the text it was
 // written with; then each is deleted and the receipt kept as `removed`, with
 // its version. A listed file already gone is skipped.
-remove3: fn(request: shared5.NewApp, root: String, key: String, receipt_relative: String, receipt: Receipt2) -[FS]> verbs.VerbOutput {
+remove3: fn(request: shared5.NewApp, root: String, key: String, receipt_relative: String, receipt: Receipt2) -[FS, Env]> verbs.VerbOutput {
     color: request.color
     fix_io: "correct the named problem, then run the command again"
     command: command2(request)
@@ -504,7 +505,8 @@ remove3: fn(request: shared5.NewApp, root: String, key: String, receipt_relative
         cli_files.remove("{root}/{path}") !! return shared5.new_failed("E2105", "couldn't remove `{path}`: {err:Debug}", fix_io, color)
     }
     kept: receipt_text2(request, key, receipt.version, "removed", receipt.files)
-    cli_files.write("{root}/{receipt_relative}", kept) !! return shared5.new_failed("E2105", "couldn't write `{receipt_relative}`: {err:Debug}", fix_io, color)
+    kept_root: shared5.state_root(root, "generated") !! return shared5.new_failed("E2105", err.what, err.fix, color)
+    cli_files.write("{kept_root}/{receipt_relative}", kept) !! return shared5.new_failed("E2105", "couldn't write `{receipt_relative}`: {err:Debug}", fix_io, color)
     ^status: ""
     loop path in present { status = "{status}Removed {path}\n" }
     status = "{status}Recorded {receipt_relative} as removed\n"
@@ -612,7 +614,8 @@ run11: fn(request: NewApp) -[Env, Exec, Exec.Args, FFI, FS, IO, Net, Time, Rand,
     root: manifest_root(here) ?? return new_failed("E2105", "`jet new {request.kind}` writes into an app package, and no `package.jet` is at or above `{here}`", "run it inside the app package, or create one with `jet new <name> --template web`", color)
     key: key2(request)
     receipt_relative: ".jet/generated/{request.kind}-{key}.receipt"
-    receipt_path: "{root}/{receipt_relative}"
+    kept_root: state_root(root, "generated") !! return new_failed("E2105", err.what, err.fix, color)
+    receipt_path: "{kept_root}/{receipt_relative}"
     // No receipt reads as one with no state.
     ^previous: Receipt2{state: "", version: 0, files: [Entry3]{}}
     if cli_files.exists(receipt_path) {
@@ -679,7 +682,7 @@ run11: fn(request: NewApp) -[Env, Exec, Exec.Args, FFI, FS, IO, Net, Time, Rand,
         cli_files.create_dir_all(parent2(path) ?? root) !! return new_failed("E2105", "couldn't create the folder of `{file.path}`: {err:Debug}", fix_io, color)
         cli_files.write(path, file.text) !! return new_failed("E2105", "couldn't write `{file.path}`: {err:Debug}", fix_io, color)
     }
-    cli_files.create_dir_all("{root}/.jet/generated") !! return new_failed("E2105", "couldn't create `.jet/generated/`: {err:Debug}", fix_io, color)
+    cli_files.create_dir_all("{kept_root}/.jet/generated") !! return new_failed("E2105", "couldn't create `.jet/generated/`: {err:Debug}", fix_io, color)
     cli_files.write(receipt_path, receipt_text) !! return new_failed("E2105", "couldn't write `{receipt_relative}`: {err:Debug}", fix_io, color)
     ^status: ""
     loop file in files { status = "{status}Created {file.path}\n" }

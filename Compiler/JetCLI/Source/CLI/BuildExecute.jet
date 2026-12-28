@@ -5,6 +5,7 @@
 // is checked and every probe run before anything runs. Each run records the
 // graph it built and how long each part took under `.jet/build`.
 use {
+    state_home: jet_foundation.state_root
     cli_files: core.files
     cli_process: core.process
     build_crypto: core.crypto
@@ -370,12 +371,12 @@ build_target_apart: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, roo
     if node.kind == .Target && build_target_command(row.kind) == "" { return true }
     if row.sources.len() == 0 { return steps.len() == 0 }
     project: cli_files.realpath(root) !! root.copy()
-    path: shared5.join(project, row.sources[0])
+    path: shared5.join((state_home.project_path_root(project, row.sources[0]) !! return false), row.sources[0])
     script: shared5.entry_is_script(path, [source_documents.SourceDocument]{})
     tree: shared5.source_root2(cli_files.realpath(path) !! path)
     loop step in steps {
         loop output in graph.actions[step].outputs {
-            written: shared5.join(project, output)
+            written: shared5.join((state_home.project_path_root(project, output) !! return false), output)
             if script && written == path { return false }
             if !script && (written == tree || written.starts_with("{tree}/")) { return false }
         }
@@ -392,14 +393,14 @@ build_target_apart: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, roo
 // stderr; the build goes on untraced there).
 BUILD_STEP_TRACES: ".jet/build/step-traces"
 
-build_step_traces: fn(root: String, trace_sink: shared5.TraceSink?) -[FS]> String? {
+build_step_traces: fn(root: String, trace_sink: shared5.TraceSink?) -[IO, FS, Env]> String? {
     sink: trace_sink.copy() ?? return None
     if sink.human { return None }
-    folder: shared5.join(root, BUILD_STEP_TRACES)
+    folder: shared5.join((shared5.state_root(root, "build") !! return None), BUILD_STEP_TRACES)
     // An earlier build's leftovers are no part of this one.
     cli_files.remove_all(folder).drop("a folder that isn't there has nothing to clear; one that can't be cleared fails the create below")
     if cli_files.create_dir_all(folder) == .Err(error) {
-        _: shared5.trace_append(shared5.TRACE_STDERR, "jet: the build's trace can't take its steps' processes: couldn't create `{folder}`: {error:Debug}\n")
+        _: shared5.report_stderr("jet: the build's trace can't take its steps' processes: couldn't create `{folder}`: {error:Debug}\n")
         return None
     }
     Val(folder)
@@ -408,7 +409,7 @@ build_step_traces: fn(root: String, trace_sink: shared5.TraceSink?) -[FS]> Strin
 // Splices each trace a step of the batch that just ran left in `folder`
 // (`<action id>-<file>`) into the build's trace as its own process, named by
 // its step (Request.jet jet_cli_trace_splice), and removes the file.
-build_splice_traces: fn(sink: shared5.TraceSink, folder: String, graph: graph_mod.BuildPlanExecution) -[FS, State.Replace]> {
+build_splice_traces: fn(sink: shared5.TraceSink, folder: String, graph: graph_mod.BuildPlanExecution) -[IO, FS, State.Replace]> {
     ^entries: cli_files.list_dir(folder) !! return
     entries.sort_by(fn(left, right) { left.name <=> right.name })
     loop entry in entries {
@@ -449,7 +450,7 @@ build_record: fn(root: String, receipt: BuildGraph, made: [shared3.BuildSessionG
     loop index in 0..<graph.actions.len() {
         if finished_steps.contains(graph.actions[index].id) { graph.actions[index].cache_hit = Val(false) }
     }
-    directory: shared5.join(shared5.state_root(root), ".jet/build")
+    directory: shared5.join((shared5.state_root(root, "build") !! return Val(shared5.build_failed(err.what, err.why, err.fix, color))), ".jet/build")
     fix: "make `{directory}` writable"
     cli_files.create_dir_all(directory) !! return Val(shared5.build_failed("couldn't create `{directory}` for the build's records: {err:Debug}", shared5.why3("E2105"), fix, color))
     receipt_path: cli_files.join(directory, "receipt.json")
@@ -464,12 +465,12 @@ build_record: fn(root: String, receipt: BuildGraph, made: [shared3.BuildSessionG
 // The digest of each output the graph keeps in git, for the receipt: the
 // bytes on disk for a step that finished this run (`finished_steps`), the
 // last build's (`last_kept`) for one that didn't run.
-build_kept: fn(root: String, graph: graph_mod.BuildPlanExecution, finished_steps: [Int], last_kept: [String:String]) -[FS]> [build_reports.BuildKept] {
+build_kept: fn(root: String, graph: graph_mod.BuildPlanExecution, finished_steps: [Int], last_kept: [String:String]) -[FS, Env]> [build_reports.BuildKept] {
     ^kept: [build_reports.BuildKept]{}
     loop (id, action) in graph.actions {
         loop path in action.kept {
             ^digest: last_kept.get(path)
-            if finished_steps.contains(id) && cli_files.read_bytes(shared5.join(root, path)) == .Ok(bytes) {
+            if finished_steps.contains(id) && cli_files.read_bytes(shared5.join((state_home.project_path_root(root, path) !! skip), path)) == .Ok(bytes) {
                 digest = Val(build_types.ContentDigest.from_bytes(bytes).as_str())
             }
             if digest.move() == .Val(held) {
@@ -494,10 +495,10 @@ BuildLast: struct {
 // last build's receipt lists as a step's output (`made`), one the step
 // keeps in git, or one in a package's build tree (jet_cli_build_tree_output).
 // None when no step would.
-build_overwrite: fn(root: String, graph: graph_mod.BuildPlanExecution, steps: [Int], made: [String]) -[FS]> String? {
+build_overwrite: fn(root: String, graph: graph_mod.BuildPlanExecution, steps: [Int], made: [String]) -[FS, Env]> String? {
     loop step in steps {
         loop output in graph.actions[step].outputs {
-            path: shared5.join(root, output)
+            path: shared5.join((state_home.project_path_root(root, output) !! return Val(err.message())), output)
             if made.contains(output) || graph.actions[step].kept.contains(output) || !(cli_files.exists(path) || cli_files.is_symlink(path)) {
                 skip
             }
@@ -549,13 +550,13 @@ build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, need
     // A module generated `into` another output is none of this one's sources.
     generated: shared4.generated_of(every.copy(), target)
     if node.kind == .Library {
-        source_path: shared5.join(root, row.sources[0])
+        source_path: shared5.join((state_home.project_path_root(root, row.sources[0]) !! return shared5.build_failed(err.what, err.why, err.fix, color)), row.sources[0])
         source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_library`", color)
         return shared5.check_library(source_path, source, row.sources, generated, color, threads, trace_sink)!
     }
-    source_path: shared5.join(root, row.sources[0])
+    source_path: shared5.join((state_home.project_path_root(root, row.sources[0]) !! return shared5.build_failed(err.what, err.why, err.fix, color)), row.sources[0])
     source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_executable`", color)
-    host_dir: shared5.join(root, declarations.BUILD_SESSION_HOST_DIR)
+    host_dir: shared5.join((shared5.state_root(root, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)), declarations.BUILD_SESSION_HOST_DIR)
     // The host copy is the same output, so it keeps the output's profile and
     // settings.
     ^host_options: shared5.build_options_set(shared5.build_output_options(row, options), "output_dir", host_dir)
@@ -574,8 +575,8 @@ build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, need
         return shared5.compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)!
     }
     if trace_sink == .Val(sink) { sink.begin("build.image", row.name, -1, -1) }
-    image: build_target_image(source_path, row.name, target_options, root)
-    copies_dir: shared5.join(root, declarations.BUILD_SESSION_IMAGE_DIR)
+    image: build_target_image(source_path, row.name, target_options, root) !! return shared5.build_failed(err.what, err.why, err.fix, color)
+    copies_dir: shared5.join((shared5.state_root(root, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)), declarations.BUILD_SESSION_IMAGE_DIR)
     refused: if needs.images.contains(target) { build_step_image(image, row.name, copies_dir) } else { None }
     if trace_sink == .Val(sink) { sink.end("build.image", -1) }
     if refused == .Val(problem) {
@@ -625,7 +626,7 @@ build_finishes_target: fn(row: shared3.BuildSessionTarget) -> Bool {
 build_finish_target: fn(row: shared3.BuildSessionTarget, root: String, threads: Int?, color: Bool) -> verbs.VerbOutput {
     ^failures: [verbs.VerbOutput]{}
     loop source in row.sources {
-        if cli_files.exists(shared5.join(root, source)) { skip }
+        if cli_files.exists(shared5.join((state_home.project_path_root(root, source) !! return shared5.build_failed(err.what, err.why, err.fix, color)), source)) { skip }
         failures.push(shared5.build_failed("the source `{source}` of the {row.kind} target `{row.name}` doesn't exist", shared5.why3("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color))
     }
     command: build_target_command(row.kind)
@@ -661,7 +662,7 @@ build_run_jet: fn(row: shared3.BuildSessionTarget, argv: [String], root: String,
 // Where target `name`'s image from `source_path` was written under
 // `options`: under the source's root (its package, else its folder) unless
 // `output_dir` is absolute.
-build_target_image: fn(source_path: String, name: String, options: build_options.BuildOptions, root: String) -> String {
+build_target_image: fn(source_path: String, name: String, options: build_options.BuildOptions, root: String) -> String state_home.UserFolderError! {
     source_dir: shared5.parent2(cli_files.realpath(source_path) !! source_path) ?? root.copy()
     ^cache: shared5_mod.WorkspaceDeclarationCache.new()
     ^source_root: source_dir.copy()
@@ -670,7 +671,7 @@ build_target_image: fn(source_path: String, name: String, options: build_options
     }
     written: build_options.options_value(options, "output_dir")
     image_dir: if {
-        written == "" -> "{shared5.state_root(source_root)}/.jet/build"
+        written == "" -> "{shared5.state_root(source_root, "build")!}/.jet/build"
         written.starts_with("/") -> written
         else -> "{source_root}/{written}"
     }
@@ -1253,7 +1254,7 @@ build_steps_granted: fn(plan: jetpack_build_mod.HermeticBuildPlan, graph: graph_
     loop file in graph.files {
         if file.kind == "folder" { skip }
         from: file.from ?? skip
-        to: join(root, file.path)
+        to: join((state_home.project_path_root(root, file.path) !! return BuildGranted.Refused{output: build_failed(err.what, err.why, err.fix, color)}), file.path)
         folder: parent2(to) ?? root.copy()
         cli_files.create_dir_all(folder) !! return BuildGranted.Refused{output: build_failed("couldn't create `{folder}` for the package files steps read: {err:Debug}", why3("E2105"), "make `{folder}` writable", color)}
         cli_files.copy2(from, to) !! return BuildGranted.Refused{output: build_failed("couldn't copy the package file `{from}` a step reads: {err:Debug}", why3("E2105"), "correct the path given to `.file(path)` on `b.dependency(name)`", color)}
@@ -1263,7 +1264,7 @@ build_steps_granted: fn(plan: jetpack_build_mod.HermeticBuildPlan, graph: graph_
 
 build_last: fn(root: String) -[FS, Env]> BuildLast {
     ^last: BuildLast{made: [String]{}, kept: [String:String]{}}
-    receipt_text: cli_files.read(join(state_root(root), ".jet/build/receipt.json")) !! ""
+    receipt_text: cli_files.read(join((state_root(root, "build") !! return last), ".jet/build/receipt.json")) !! ""
     if status_value_parse(receipt_text) == .Ok(receipt) {
         actions: status_read.status_list(status_read.status_get(receipt, "actions")) ?? [status.Value2]{}
         loop action in actions {

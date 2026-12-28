@@ -132,7 +132,8 @@ expression_path_segments: fn(type_table: foundation.Interner, type_delta: ^[foun
         .TypeValue -> {
             type_value_view: foundation.ast_over_expr_type_value(tables, own, expression)
             ty: type_value_view.ty
-            if foundation.types_view(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty)) == .Apply(name, _) { Val([String]{name}) } else { None }
+            interned_ty_2: foundation.types_intern_syntax(type_table, ^type_delta, ty)
+            if foundation.types_view(type_table, type_delta, interned_ty_2) == .Apply(name, _) { Val([String]{name}) } else { None }
         }
         // A `$` member reads a compiler fact (`Event.$layout.size`): the
         // chain names a fact, not a variant or module path.
@@ -221,7 +222,8 @@ expression_struct_type: fn(type_delta: ^[foundation.InternerDelta], type_name_va
             diagnostics.push(shared3.error2("E0119", span, "an inferred struct literal needs an expected type", "the `{{ ... }}` form uses the surrounding type to choose its fields", "write the struct name before the braces, like `Point{{ x: 1 }}`"))
             return None
         }
-        normalized: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, expected_ty, environment, program))
+        expected_ty_4: shared3.expr_expected_type(^type_delta, expected_ty, environment, program)
+        normalized: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty_4)
         if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == {
             .Named(_) | .Never -> {
                 name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, normalized))
@@ -578,7 +580,8 @@ expression_core_record_literal: fn(type_delta: ^[foundation.InternerDelta], tabl
         loop row in declared {
             if row.name != shared3.name_text2(program, check.context, source.name) { skip }
             ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.ty)
-            field: foundation.TypeTupleField{name: row.name.copy(), ty: foundation.types_syntax(program.registration_graph.interner, type_delta, shared3.expr_core_row_type(^type_delta, ty_id, environment, program))}
+            hoisted_val: shared3.expr_core_row_type(^type_delta, ty_id, environment, program)
+            field: foundation.TypeTupleField{name: row.name.copy(), ty: foundation.types_syntax(program.registration_graph.interner, type_delta, hoisted_val)}
             checked: expression_core_record_field_value(^type_delta, tables, owner_name, field, source.value, program, environment, ^check) ?? return None
             values.push(checked)
             break
@@ -635,7 +638,10 @@ priv expression_struct_literal_checked: fn(type_delta: ^[foundation.InternerDelt
     // the base: a record base builds a record (expression_record_update).
     if inferred && struct_name == "" && spread_index >= 0 {
         spread: fields[spread_index]
-        expected_record: as_trait == None && !foundation.type_is_none(expected) && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, expected, environment, program))) == .Tuple(_)
+        expected_record: if as_trait == None && !foundation.type_is_none(expected) {
+            exp_resolved: shared3.expr_expected_type(^type_delta, expected, environment, program)
+            foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, exp_resolved)) == .Tuple(_)
+        } else { false }
         if foundation.type_is_none(expected) || expected_record {
             base_expected: if expected_record { expected } else { foundation.type_none() }
             checked_base: expression_update_base(^type_delta, tables, spread, base_expected, program, environment, ^check) ?? return None
@@ -700,7 +706,8 @@ priv expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], t
         }
         if base_checked_opt == .Val(base_checked) {
             if inferring {
-                base_resolved: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, base_checked.ty, environment, program))
+                expected_ty_3: shared3.expr_expected_type(^type_delta, base_checked.ty, environment, program)
+                base_resolved: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty_3)
                 if foundation.types_view(program.registration_graph.interner, type_delta, base_resolved) == .Apply(_, base_args) && base_args.len() == names.len() {
                     args = base_args
                     head: if foundation.types_view(program.registration_graph.interner, type_delta, result_ty) == {
@@ -2877,7 +2884,8 @@ expression_typed_literal_distinct_mismatch: fn(type_delta: ^[foundation.Interner
     // conversion is (`from_int`, `from_u8`).
     method: shared3.call_distinct_base_method(program.registration_graph.interner, type_delta, value.ty)
     // The source spelling of the destination, never its resolved symbol identity.
-    shown: shared3.type_nominal_leaf(program.registration_graph.interner, type_delta, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: facts.name.copy()}))
+    made_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: facts.name.copy()})
+    shown: shared3.type_nominal_leaf(program.registration_graph.interner, type_delta, made_ty)
     check.diagnostics.push(shared3.error2("E0753", value.span, "a `{offered}` can't be used where a `{shown}` is expected", "`{shown}` and `{offered}` are different types — even though `{shown}` is built on `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, facts.base))}`, one is never accepted in place of the other", "convert explicitly: `{shown}.{method}(expr)`"))
     true
 }
@@ -3250,7 +3258,8 @@ expression_path_type_args: fn(type_table: foundation.Interner, type_delta: ^[fou
     if foundation.ast_over_expr_kind(tables, own, expression) == .TypeValue {
         type_value_view: foundation.ast_over_expr_type_value(tables, own, expression)
         ty: type_value_view.ty
-        if foundation.types_view(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty)) == .Apply(_, args) { return args }
+        interned_ty: foundation.types_intern_syntax(type_table, ^type_delta, ty)
+        if foundation.types_view(type_table, type_delta, interned_ty) == .Apply(_, args) { return args }
     }
     [foundation.TypeID]{}
 }
@@ -3445,7 +3454,8 @@ expression_brace_record: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     }
     expected_ty: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(expected_ty) { return true }
-    foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, expr_expected_type(^type_delta, expected_ty, environment, program))) == .Tuple(_)
+    expected_ty_2: expr_expected_type(^type_delta, expected_ty, environment, program)
+    foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty_2)) == .Tuple(_)
 }
 
 expression_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, type_name_value: String, type_args: [foundation.TypeID], variant: String, args: [foundation.EnumLitArg], leading_dot: Bool, variant_span: foundation.Span?, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {

@@ -59,9 +59,7 @@ rooted_open_root: fn(root: String) -[FS]> cli_files.Directory status_read.ReadEr
 
 shared5: module {
 // The folder that keeps a project's `.jet`, as JetFoundation's StateRoot decides it.
-state_root: fn(root: String) -[FS, Env]> String { state_home.state_root(root) }
-
-rooted_store_root: fn(root: String, parts: [String], create: Bool) -[FS, Env]> String { state_home.rooted_store_root(root, parts, create) }
+state_root: fn(root: String, directory: String{""}) -[FS, Env]> String state_home.UserFolderError! { state_home.state_root(root, directory)! }
 
 // One directory held below a canonical store root. `path` is display text;
 // every operation goes through the held handle. `durable` is the store's
@@ -86,8 +84,10 @@ RootedDirectory: struct {
         if !root.starts_with("/") {
             return Err(status_read.read_error("store root must be absolute: {root}"))
         }
-        ^path: shared5.rooted_store_root(root, parts, create)
+        ^path: state_home.rooted_store_root(root, parts, create) !! return Err(status_read.read_error(shared5.io_error_text(err)))
+        redirected: path != root
         ^handle: rooted_open_root(path)!
+        if redirected { state_home.check_store_directory(handle) !! return Err(status_read.read_error(shared5.io_error_text(err))) }
         loop part in parts {
             shared5.rooted_validate_name(part)!
             shown: shared5.rooted_join(path, part)
@@ -121,6 +121,7 @@ RootedDirectory: struct {
                 }
             }
             handle = handle.open_directory(part) !! return Err(status_read.read_error("could not open store directory `{shown}`: {shared5.io_error_text(err)}"))
+            if redirected { state_home.check_store_directory(handle) !! return Err(status_read.read_error(shared5.io_error_text(err))) }
             held: handle.stat() !! return Err(status_read.read_error("could not inspect store directory `{shown}`: {shared5.io_error_text(err)}"))
             if !held.is_dir {
                 return Err(status_read.read_error("store directory is not a directory: {shown}"))
@@ -144,9 +145,13 @@ RootedDirectory: struct {
         if !root.starts_with("/") {
             return Err(status_read.read_error("store root must be absolute: {root}"))
         }
-        ^path: shared5.rooted_store_root(root, parts, false)
-        if path != root && !cli_files.exists(path) { return Ok(false) }
+        ^path: state_home.rooted_store_root(root, parts, false) !! {
+            if shared5.rooted_missing(err) { return Ok(false) }
+            return Err(status_read.read_error(shared5.io_error_text(err)))
+        }
+        redirected: path != root
         ^handle: rooted_open_root(path)!
+        if redirected { state_home.check_store_directory(handle) !! return Err(status_read.read_error(shared5.io_error_text(err))) }
         loop part in parts {
             shared5.rooted_validate_name(part)!
             shown: shared5.rooted_join(path, part)
@@ -161,6 +166,7 @@ RootedDirectory: struct {
                 return Err(status_read.read_error("store directory is not a directory: {shown}"))
             }
             handle = handle.open_directory(part) !! return Err(status_read.read_error("could not open store directory `{shown}`: {shared5.io_error_text(err)}"))
+            if redirected { state_home.check_store_directory(handle) !! return Err(status_read.read_error(shared5.io_error_text(err))) }
             path = shown
         }
         Ok(true)
@@ -407,12 +413,17 @@ RootedDirectory: struct {
 
     // Open descendants from this retained root, never by reopening display
     // text. An empty path means the caller should borrow this root itself.
-    descendant: fn(self, parts: [String], create: Bool) -[FS]> RootedDirectory status_read.ReadError! {
+    descendant: fn(self, parts: [String], create: Bool) -[FS, Env]> RootedDirectory status_read.ReadError! {
         if parts.len() == 0 {
             return Err(status_read.read_error("descendant requires at least one directory part"))
         }
         loop part in parts { shared5.rooted_validate_name(part)! }
         first: parts[0]
+        // A project held at HOME keeps its transaction journal in the
+        // same redirected store as an independently opened receipt.
+        if first == ".jet" && (shared5.state_root(self.path) !! return Err(status_read.read_error(err.message()))) != self.path {
+            return RootedDirectory.open(self.path, parts, create)!
+        }
         if create && self.handle.entry_stat(first) == .Err(error) {
             if !shared5.rooted_missing(error) {
                 return Err(status_read.read_error("could not inspect directory: {shared5.io_error_text(error)}"))

@@ -3,7 +3,7 @@
 // step: the canonical keyword table (JetLexer/Data/Lexer/Keywords.jet)
 // projected onto the Syntax literals (the JetFoundation/Data/Syntax folder)
 // as borrowed byte checks, written whole to JetLexer/Source/Lexer/KeywordSpans.jet
-// with the table's spellings as one list (LEXER_KEYWORD_SPELLINGS), which
+// with the table's spellings as one list (KEYWORD_SPELLINGS), which
 // `jet inspect reserved` prints.
 // Spellings remain Jet Syntax constants; Tokens.jet TOKEN_* kinds are the
 // single source of truth for every token kind number. The step keeps the file
@@ -34,7 +34,7 @@ LINE_COMMENT: Regex{//[^\n]*}
 // The KEYWORDS body: from its opening line to the first line that
 // starts with `}`. Matched against the text after a leading newline, so a
 // newline marks every line start.
-KEYWORD_TABLE: Regex{\nLEXER_KEYWORDS: \[KeywordEntry\]\{([\s\S]*?)\n\}}
+KEYWORD_TABLE: Regex{\nKEYWORDS: \[KeywordEntry\]\{([\s\S]*?)\n\}}
 
 KEYWORD_ARM: Regex{^(?:KeywordEntry)?\{constant: \x22(\w+)\x22, kind: \x22(Kw\w+)\x22, tag: \x22(TOKEN_\w+)\x22\},$}
 
@@ -91,7 +91,7 @@ token_bare: fn(token_name: String) -> String {
     token_name.remove_prefix("TOKEN_").remove_prefix("KW_")
 }
 
-keyword_rows: fn(mapping: String, syntax: String, tokens: String) -> [KeywordRow] KeywordRowsError! {
+keyword_rows: fn(mapping: String, syntax: String, tokens: String, owners: [String:String]{[String:String]{}}) -> [KeywordRow] KeywordRowsError! {
     table: KEYWORD_TABLE.match("\n{LINE_COMMENT.replace(mapping, "")}") ?? return Err(rows_fail("unrecognized KEYWORDS table"))
     ^constants: [String:[String]]{}
     loop line in syntax.split("\n") {
@@ -158,7 +158,8 @@ keyword_rows: fn(mapping: String, syntax: String, tokens: String) -> [KeywordRow
             return Err(rows_fail("duplicate keyword spelling/kind {constant}/{kind}"))
         }
         if !has_list { return Err(rows_fail("no JET_KEYWORD_LIST in the Syntax folder")) }
-        if !listed.contains(constant) {
+        owner: owners.get(constant) ?? ""
+        if !listed.contains(constant) && (owner == "" || !listed.contains("{owner}.{constant}")) {
             return Err(rows_fail("keyword {constant} is missing from JET_KEYWORD_LIST"))
         }
         spellings.push(spelling.copy())
@@ -186,12 +187,19 @@ read_keyword_rows: fn(syntax_dir: String) -[FS]> [KeywordRow] KeywordRowsError! 
     }
     names.sort()
     ^parts: [String]{}
+    ^owners: [String:String]{}
     loop name in names {
-        parts.push(files.read("{syntax_dir}/{name}") !! return Err(rows_fail("cannot read {syntax_dir}/{name}: {err:Debug}")))
+        text: files.read("{syntax_dir}/{name}") !! return Err(rows_fail("cannot read {syntax_dir}/{name}: {err:Debug}"))
+        owner: WORD_BREAK.replace(files.stem(name), "$1_$2").to_lower()
+        loop line in text.split("\n") {
+            row: SYNTAX_CONSTANT.match(line) ?? skip
+            owners[row.groups[0].copy()] = owner.copy()
+        }
+        parts.push(^^text)
     }
     mapping: files.read(KEYWORDS_PATH) !! return Err(rows_fail("cannot read the keyword table {KEYWORDS_PATH}: {err:Debug}"))
     tokens: files.read(TOKENS_PATH) !! return Err(rows_fail("cannot read the token kinds {TOKENS_PATH}: {err:Debug}"))
-    keyword_rows(mapping, parts.join("\n"), tokens)!
+    keyword_rows(mapping, parts.join("\n"), tokens, owners)!
 }
 
 // The value that tells `rows` apart from byte `offset` on, its lines at
@@ -230,7 +238,7 @@ arm: fn(rows: [KeywordRow], key: String, offset: Int, indent: String) -> String 
 
 // The table's spellings as one generated list, in table order, one per line.
 spelling_list: fn(rows: [KeywordRow]) -> String {
-    ^out: "LEXER_KEYWORD_SPELLINGS: [String]{{\n"
+    ^out: "KEYWORD_SPELLINGS: [String]{{\n"
     loop row in rows { out = "{out}    \"{row.spelling}\",\n" }
     "{out}}}\n"
 }
@@ -253,7 +261,7 @@ render_keyword_spans: fn(rows: [KeywordRow]) -> String {
         out = "{out}{arm(group, "{length}", 0, "        ")}"
     }
     words: "{out}        else -> TOKEN_IDENT\n    }}\n    // Only exact in becomes a member after a postfix dot.\n    if kind == TOKEN_KW_IN && (previous_kind == TOKEN_DOT || previous_kind == TOKEN_QUESTION_DOT) {{ return TOKEN_IDENT }}\n    kind\n}}\n"
-    "{words}\n// Every word `word_kind` reads as a keyword, so no identifier may be one.\n{spelling_list(rows)}"
+    "// Every word `word_kind` reads as a keyword, so no identifier may be one.\n{spelling_list(rows)}\nshared: module {{\n{words}}}\n"
 }
 
 keyword_rows_main: fn(args: [String]) -[FS]> String KeywordRowsError! {
@@ -295,16 +303,20 @@ keyword_rows_error: fn(mapping: String, syntax: String, tokens: String) -> Strin
     syntax: "KW_FN: \"fn\"\nKW_FOR: \"for\"\nJET_KEYWORD_LIST: [String]{{\n    KW_FN,\n    KW_FOR, // loops\n}}"
     tokens: "TOKEN_KW_FN: 57\nTOKEN_KW_FOR: 58\n"
     rows: keyword_rows(mapping, syntax, tokens) !! panic("the minimal table did not parse: {err.message}")
+    qualified: syntax.replace("    KW_FN,", "    syntax_unit.KW_FN,")
+    assert(keyword_rows(mapping, qualified, tokens, [String:String]{"KW_FN": "syntax_unit"}) == .Ok(_))
+    assert(keyword_rows(mapping, qualified, tokens, [String:String]{"KW_FN": "other"}) == .Err(_))
     assert_eq(rows[0].spelling, "fn")
     generated: render_keyword_spans(rows)
-    assert(generated.starts_with(SPANS_HEADER))
+    assert(generated.contains("\nshared: module {{\n{SPANS_HEADER}"))
+    assert(generated.ends_with("\n}}\n}}\n"))
     assert(!generated.contains("slice_text") && !generated.contains(".bytes(") && !generated.contains("String.from_bytes") && !generated.contains("[U8]{{"))
     loop row in rows {
         assert_eq(generated.split("// Syntax.{row.constant}\n").to_list().len() - 1, 1)
         assert(generated.contains(row.tag))
     }
     assert(generated.contains("        // Syntax.KW_FN\n        2 -> if byte_at(source, start + 0) == 102 && byte_at(source, start + 1) == 110 {{ TOKEN_KW_FN }} else {{ TOKEN_IDENT }}\n"))
-    assert(generated.ends_with("\nLEXER_KEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n    \"for\",\n}}\n"))
+    assert(generated.contains("\nKEYWORD_SPELLINGS: [String]{{\n    \"fn\",\n    \"for\",\n}}\n"))
     assert(keyword_rows_error(mapping.replace("\n}}", "\n    invalid row,\n}}"), syntax, tokens).contains("unparsed keyword row"))
     assert(keyword_rows_error("KEYWORDS: [KeywordEntry]{{\n}}", syntax, tokens).contains("incomplete"))
     assert(keyword_rows_error(mapping.replace("KwFn", "KwNew"), syntax, tokens).contains("unresolved token kind"))

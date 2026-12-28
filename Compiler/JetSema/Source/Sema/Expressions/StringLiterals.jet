@@ -80,6 +80,24 @@ expr_tag_name_end: fn(byte: U8) -> Bool {
     byte == (U8{62}) || byte == (U8{47}) || byte == (U8{32}) || byte == (U8{9}) || byte == (U8{10}) || byte == (U8{13})
 }
 
+// A text's part that stands in it as it is: its place among the checked
+// parts, and the expression written.
+ExprStandingPart: struct {
+    part: Int,
+    slot: Int,
+    debug: Bool,
+    value: foundation.ExprNode,
+}
+
+// Whether a text writes a value of `ty` straight from where it lies, once
+// every part is ready. A list's or a carrier's text is made at its own turn.
+expr_part_stands: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .List | .FixedList | .Map | .Option | .Result | .Tuple | .Union | .Shared | .Fn | .Never | .TraitObject -> false
+        .Int | .Float | .Bool | .Float32 | .IntN | .Quantity | .Tagged | .InlineRange | .Apply | .String | .Char | .Named | .Case | .Measure -> true
+    }
+}
+
 shared3: module {
 // `written` is false for a literal the compiler built (a DSL literal's raw
 // body handed to its `parse`), which no author can wrap in `HTML{…}`.
@@ -89,6 +107,11 @@ expr_check_string: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     ^indent_state: State2{indent: "", leading_ws: true}
     ^tree_parts: [TStrPart]{}
     ^failed: false
+    // The parts so far that stand in the text as they are, with their place
+    // in `tree_parts`: a String or a scalar is written out only once every
+    // part is ready. Any other value's text is made at its own turn.
+    ^standing: [ExprStandingPart]{}
+    ^interp_values: [TExpr]{}
     ^index: 0
     loop index < parts.len() {
         if parts[index] == {
@@ -121,10 +144,33 @@ expr_check_string: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
                     skip
                 }
                 checked: checked_value
+                writes: if standing.len() == 0 { [OwnershipNestedCheck]{} } else { ownership_part_writes(^type_delta, tables, value, program, environment, ^check) }
+                loop earlier in standing {
+                    if writes.len() == 0 { break }
+                    if !ownership_settle_slot(^type_delta, tables, earlier.value, ^interp_values[earlier.slot], writes, program, environment, ^check) { return None }
+                }
                 if format == .Val(selector) {
                     selected: expr_check_selected(^type_delta, tables, value, checked, selector, parts, index + 1, program, environment, ^check) ?? return None
-                    emitted: if triple && indent_state.indent != "" { expr_indent_selected_parts(^type_delta, program.registration_graph.interner, selected.copy(), indent_state.indent, span, index, ^check.context) } else { selected }
-                    loop part in emitted { tree_parts.push(part) }
+                    ^emitted: if triple && indent_state.indent != "" { expr_indent_selected_parts(^type_delta, program.registration_graph.interner, selected.copy(), indent_state.indent, span, index, ^check.context) } else { selected }
+                    // A selector can leave a scalar for the final text
+                    // builder. Other selected parts already produce text.
+                    type_table: program.registration_graph.interner
+                    emitted.reverse()
+                    loop emitted.len() > 0 {
+                        part: emitted.pop() ?? break
+                        if part.move() == {
+                            .Literal(text) -> tree_parts.push(TStrPart.Literal{text: text})
+                            .Interpolation(rendered, debug) -> {
+                                if call_is_scalar(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, rendered.ty)) {
+                                    standing.push(ExprStandingPart{part: tree_parts.len(), slot: interp_values.len(), debug: debug, value: value})
+                                    interp_values.push(rendered)
+                                    tree_parts.push(TStrPart.Literal{text: ""})
+                                } else {
+                                    tree_parts.push(TStrPart.Interpolation{value: rendered, debug: debug})
+                                }
+                            }
+                        }
+                    }
                     index += 1 + taken
                     skip
                 }
@@ -133,12 +179,23 @@ expr_check_string: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
                 formatted: if expr_measurement_type(program.registration_graph.interner, type_delta, checked.ty) { expression_measurement_source_call(^type_delta, "MeasurementShow", [TExpr]{checked.copy()}, foundation.TYPE_ID_STRING, shown_span, program, environment, ^check) ?? return None } else { checked }
                 if triple && indent_state.indent != "" {
                     tree_parts.push(expr_indent_plain_part(^type_delta, program.registration_graph.interner, formatted, indent_state.indent, shown_span, index, ^check.context))
-                } else { tree_parts.push(TStrPart.Interpolation{value: formatted, debug: false}) }
+                } else if expr_part_stands(program.registration_graph.interner, type_delta, formatted.ty) {
+                    standing.push(ExprStandingPart{part: tree_parts.len(), slot: interp_values.len(), debug: false, value: value})
+                    interp_values.push(formatted)
+                    tree_parts.push(TStrPart.Literal{text: ""})
+                } else {
+                    tree_parts.push(TStrPart.Interpolation{value: formatted, debug: false})
+                }
             }
         }
         index += 1
     }
     if failed { return None }
+    loop earlier in standing {
+        dummy_interp: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_UNIT, TExprKind.Flat{index: 0}, span)
+        settled: replace(^interp_values[earlier.slot], ^^dummy_interp)
+        tree_parts[earlier.part] = TStrPart.Interpolation{value: settled, debug: earlier.debug}
+    }
     expr_expected_owned(^type_delta, tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.StrLit{parts: tree_parts}, span), expected, environment, program, ^check.diagnostics)
 }
 }

@@ -6,6 +6,7 @@ use {
     files: core.files
     process: core.process
     crypto: core.crypto
+    project_paths: jet_foundation.state_root
 }
 use {
     hangar_root
@@ -47,21 +48,22 @@ foundation_linux_sandbox_policies: fn() -> [String] {
 }
 
 // `<config home>/sandbox-policy`.
-env_sandbox_policy_path: fn() -[Env]> String {
-    files.join(hangar_root.foundation_user_config_root(), FILE)
+env_sandbox_policy_path: fn() -[FS, Env]> String project_paths.UserFolderError! {
+    Ok(files.join(hangar_root.foundation_user_config_root()!, FILE))
 }
 
 // `Require` only when the policy file says exactly `require`; anything else,
 // including a missing or unreadable file, allows the fallback.
 env_read_sandbox_policy: fn() -[FS, Env]> SandboxPolicy {
-    text: files.read(env_sandbox_policy_path()) !! return SandboxPolicy.AllowFallback
+    path: env_sandbox_policy_path() !! return SandboxPolicy.AllowFallback
+    text: files.read(path) !! return SandboxPolicy.AllowFallback
     if text.trim() == syntax_registry.CONFIG_SANDBOX_VERB_REQUIRE { return SandboxPolicy.Require }
     SandboxPolicy.AllowFallback
 }
 
 // Persist `policy` and return the policy file path.
 env_write_sandbox_policy: fn(policy: SandboxPolicy) -[FS, Env]> String IOError! {
-    path: env_sandbox_policy_path()
+    path: env_sandbox_policy_path() !! return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: None, os_code: None, cause: Val(err.fix.copy())}))
     parent: files.dirname(path)
     if parent != "" { files.create_dir_all(parent)! }
     files.write(path, "{policy.verb()}\n")!

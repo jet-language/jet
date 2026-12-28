@@ -1093,7 +1093,8 @@ text_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     cursor: temp2(m, ^b, pointer_row)
     emit2(^b.f, Op2.StackAddress, cursor, 8, 8, -1, b.line)
     emit2(^b.f, Op2.Store, -1, cursor, 0, zero, b.line)
-    item: temp2(m, ^b, string_row2(^m))
+    item_str_row: string_row2(^m)
+    item: temp2(m, ^b, item_str_row)
     emit2(^b.f, Op2.StackAddress, item, 24, 8, -1, b.line)
     b.fresh[item] = false
     scope_stop: defer_open_loop_scope(^m, p, ^b, label, body)
@@ -1485,8 +1486,11 @@ lazy_symbol: fn(m: Module, p: Program, symbol: String, source_ty: foundation.Typ
 lazy_fused: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, operation: foundation.TBuiltinOp, args: [Int], span: foundation.Span) -> Int? {
     if (operation == .IterToList || operation == .IterCollect) && args.len() == 0 && body_node2(p, b, receiver).kind == .BuiltinMethod(cycled, cycle_operation, cycle_args) {
         if cycle_operation == .IterCycle && cycle_args.len() == 1 && body_node2(p, b, cycled).kind == .BuiltinMethod(source_list, source_operation, _) {
-            if source_operation == .ListLazy && type_view2(m, p, untag2(m, p, ty2(^m, p, b, source_list))) == .List(item) && type_view2(m, p, untag2(m, p, ty)) == .List(_) && lazy_scalar(^m, p, item) {
-                return Val(lazy_cycle_list(^m, p, ^b, source_list, cycle_args[0], item, ty, span))
+            if source_operation == .ListLazy {
+                src_ty: ty2(^m, p, b, source_list)
+                if type_view2(m, p, untag2(m, p, src_ty)) == .List(item) && type_view2(m, p, untag2(m, p, ty)) == .List(_) && lazy_scalar(^m, p, item) {
+                    return Val(lazy_cycle_list(^m, p, ^b, source_list, cycle_args[0], item, ty, span))
+                }
             }
         }
     }
@@ -1699,7 +1703,10 @@ lazy_closure_method: fn(m: ^Module, p: Program, b: ^Builder, checked_ty: foundat
     closure_ty: ty2(^m, p, b, closure_expr)
     ^closure_ret: foundation.Type?{None}
     if type_view2(m, p, untag2(m, p, closure_ty)) == .Fn(_, fn_ret, _, _, _, _) { closure_ret = if foundation.type_is_none(fn_ret) { foundation.Type?{None} } else { Val(tid_syntax(m, p, fn_ret)) } }
-    carried_ret: if closure_ret == .Val(ret) { never_carrier_success(m, p, intern_tid(^m, p, ret)) } else { foundation.type_none() }
+    carried_ret: if closure_ret == .Val(ret) {
+        ret_id: intern_tid(^m, p, ret)
+        never_carrier_success(m, p, ret_id)
+    } else { foundation.type_none() }
     carried: !foundation.type_is_none(carried_ret)
     result_row: value_type2(^m, p, result_ty) ?? return type_fail(m, p, ^b, span, result_ty)
     pointer_row: pointer_row2(^m)

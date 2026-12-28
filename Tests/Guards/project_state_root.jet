@@ -1,0 +1,147 @@
+// Project-scoped `.jet/...` stores must route through `state_root` so a
+// project at $HOME does not create `$HOME/.jet`. A command may still ask about
+// a project on disk, the home-directory exception belongs to StateRoot.
+use {
+    state_files: core.files
+    state_process: core.process
+    repo_root
+}
+
+priv is_ident_name: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return false }
+    loop byte in bytes {
+        code: Int{byte}
+        ok: (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code == 95
+        if !ok { return false }
+    }
+    true
+}
+
+priv uses_state_root_call: fn(text: String) -> Bool {
+    text.contains("state_root(") || text.contains("rooted_store_root(") || text.contains("project_path_root(")
+}
+
+priv base_ident_from_line: fn(code: String) -> String? {
+    if code.contains("join(") {
+        marker: if code.contains(", \".jet/") { ", \".jet/" } else { ", \".jet\"" }
+        before: code.partition(marker).head
+        open: before.rfind("(") ?? return None
+        candidate: before.slice((open + 1)..<before.len()).trim()
+        if is_ident_name(candidate) { return Val(candidate) }
+    }
+    if code.contains("}}/.jet/") || code.contains("}}/.jet\"") {
+        marker: if code.contains("}}/.jet/") { "}}/.jet/" } else { "}}/.jet\"" }
+        before: code.partition(marker).head
+        open: before.rfind("{{") ?? return None
+        candidate: before.slice((open + 1)..<before.len()).trim()
+        if is_ident_name(candidate) { return Val(candidate) }
+    }
+    None
+}
+
+priv bound_from_state_root: fn(lines: [String], index: Int, name: String) -> Bool {
+    ^cursor: index - 1
+    loop cursor >= 0 {
+        raw: lines[cursor]
+        trimmed: raw.trim()
+        if raw.len() > 0 && !raw.starts_with(" ") && !raw.starts_with("\t") { return false }
+        if trimmed.contains(": fn(") { return false }
+        if trimmed.starts_with("{name}:") || trimmed.starts_with("^{name}:") || trimmed.starts_with("{name} =") || trimmed.starts_with("{name}=") {
+            return uses_state_root_call(trimmed.copy())
+        }
+        cursor -= 1
+    }
+    false
+}
+
+project_state_bypass_in: fn(lines: [String], index: Int) -> Bool {
+    code: lines[index].trim()
+    if code.starts_with("//") || code.starts_with("assert") { return false }
+    if code.contains(".get(\"XDG_CACHE_HOME\")") || code.contains(".get(\"XDG_CONFIG_HOME\")") || code.contains("/tmp/.cache/jet") { return true }
+    if uses_state_root_call(code) { return false }
+    // These compare source paths against excluded directories.
+    if code.starts_with("if path.ends_with(") || code.starts_with("if !path.starts_with(") { return false }
+    hit: code.contains("}}/.jet/") || code.contains("}}/.jet\"") ||
+        (code.contains("join(") && (code.contains(", \".jet/") || code.contains(", \".jet\"")))
+    if !hit { return false }
+    if base_ident_from_line(code) == .Val(name) && bound_from_state_root(lines, index, name) { return false }
+    true
+}
+
+project_state_bypass: fn(line: String) -> Bool {
+    project_state_bypass_in([String]{line}, 0)
+}
+
+#Test("project state guard catches direct and multi-line bypasses and accepts state-root bindings") {
+    assert(project_state_bypass("sys.get(\"XDG_CONFIG_HOME\") ?? home"))
+    assert(project_state_bypass("path ?? \"/tmp/.cache/jet\""))
+    assert(project_state_bypass("files.join(project, \".jet/build\")"))
+    assert(project_state_bypass("bundle: \"{{root}}/.jet/ice-report\""))
+    assert(!project_state_bypass("files.join(state_root(project), \".jet/build\")"))
+    assert(!project_state_bypass("relative: \".jet/records\""))
+    safe_join: [String]{
+        "f: fn(project: String) {{",
+        "    root: shared5.rooted_store_root(project, [String]{{\".jet\", \"codemods\"}}, false)!",
+        "    codemods: cli_files.realpath(shared5.join(root, \".jet/codemods\"))!",
+        "}}",
+    }
+    assert(!project_state_bypass_in(safe_join, 2))
+    safe_interp: [String]{
+        "f: fn(project: String) {{",
+        "    root: state_root(project)",
+        "    bundle: \"{{root}}/.jet/ice-report\"",
+        "}}",
+    }
+    assert(!project_state_bypass_in(safe_interp, 2))
+    unsafe_alias: [String]{
+        "f: fn(project: String) {{",
+        "    root: project.copy()",
+        "    codemods: shared5.join(root, \".jet/codemods\")",
+        "}}",
+    }
+    assert(project_state_bypass_in(unsafe_alias, 2))
+    reassigned: [String]{
+        "f: fn(project: String) {{",
+        "    ^root: state_root(project)",
+        "    root = project.copy()",
+        "    codemods: shared5.join(root, \".jet/codemods\")",
+        "}}",
+    }
+    assert(project_state_bypass_in(reassigned, 3))
+    other_fn: [String]{
+        "a: fn(project: String) {{",
+        "    root: state_root(project)",
+        "}}",
+        "b: fn(root: String) {{",
+        "    codemods: shared5.join(root, \".jet/codemods\")",
+        "}}",
+    }
+    assert(project_state_bypass_in(other_fn, 4))
+}
+
+#Test("project stores use the shared state root") {
+    repo_root.guards_enter_root()
+    argv: [String]{"git", "grep", "-n", "-E", "XDG_(CACHE|CONFIG)_HOME|/tmp/[.]cache/jet|[/]?[.]jet[/]|[.]jet\"", "--", ":(glob)Compiler/*/Source/**/*.jet", ":(glob)Jetpack/*/Source/**/*.jet"}
+    listed: state_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run git grep: {err}")
+    assert_eq(listed.code, 0)
+    ^found: [String]{}
+    ^cache: [String:[String]]{}
+    loop line in state_process.stdout_lines(listed) {
+        file: line.partition(":")
+        rest: file.tail.partition(":")
+        code: rest.tail
+        // Platform-specific user homes and files created by test fixtures.
+        if file.head == "Compiler/JetFoundation/Source/Facts/StateRoot.jet" { skip }
+        if file.head == "Compiler/JetDebug/Source/NativeDump.jet" && code.contains("crash-1.jetdump") { skip }
+        if file.head == "Compiler/JetCLI/Source/CLI/RecordIndex.jet" && code.contains("tear the index") { skip }
+        if file.head == "Compiler/JetTestKit/Source/Exec.jet" && code.contains("kit_exec_copy_tree") { skip }
+        if !cache.contains_key(file.head) {
+            source: state_files.read(file.head) !! panic("read {file.head}: {err}")
+            cache[file.head.copy()] = source.split("\n").to_list()
+        }
+        line_no: Int.parse(rest.head) !! panic("line number {rest.head}")
+        if project_state_bypass_in(cache[file.head], line_no - 1) { found.push(line) }
+    }
+    assert_eq(found.join("\n"), "")
+}

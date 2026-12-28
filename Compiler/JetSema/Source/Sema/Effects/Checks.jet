@@ -6384,6 +6384,56 @@ effect_nodes_by_decl: fn(node_by_key: shared3.EffectNodeKeys, node_decls: [Int],
     assert_eq(calls.positions, [Int]{2, 3, 0, 1, 4, 5})
 }
 
+#Test("effect lookup disambiguates calls sharing one span by callee") {
+    shared_span: foundation.Span{start: 100, end: 112}
+    outer_span: foundation.Span{start: 90, end: 120}
+    unnamed_span: foundation.Span{start: 200, end: 215}
+    exact_none_span: foundation.Span{start: 300, end: 320}
+    nested_same_span: foundation.Span{start: 304, end: 316}
+    sym_first: foundation.SymbolID{id: U32{11}}
+    sym_second: foundation.SymbolID{id: U32{22}}
+    sym_third: foundation.SymbolID{id: U32{33}}
+    sym_missing: foundation.SymbolID{id: U32{44}}
+    facts: [shared3.CallSiteFact]{
+        shared3.CallSiteFact{span: shared_span, caller_key: "dispatch", callee: Val(sym_first), facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+        shared3.CallSiteFact{span: shared_span, caller_key: "dispatch", callee: Val(sym_second), facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+        shared3.CallSiteFact{span: shared_span, caller_key: "dispatch", callee: Val(sym_third), facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+        shared3.CallSiteFact{span: exact_none_span, caller_key: "dispatch", callee: None, facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+        shared3.CallSiteFact{span: nested_same_span, caller_key: "dispatch", callee: Val(sym_second), facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+        shared3.CallSiteFact{span: unnamed_span, caller_key: "dispatch", callee: None, facts: shared3.CallSiteFacts{effect_bound: Val([foundation.EffectRowEntry]{})}, discarded: false},
+        shared3.CallSiteFact{span: unnamed_span, caller_key: "dispatch", callee: None, facts: shared3.CallSiteFacts{effect_bound: Val([foundation.EffectRowEntry]{foundation.EffectRowEntry{name: "Exec", span: unnamed_span}})}, discarded: false},
+    }
+    ^decls: types_mod.DeclTable{}
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: sym_first, kind: types_mod.SymbolKind.Function, name: "first", module_identity: names_mod.module_none(), owner: None, span: shared_span, visibility: 2})
+    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: sym_second, kind: types_mod.SymbolKind.Function, name: "second", module_identity: names_mod.module_none(), owner: None, span: shared_span, visibility: 2})
+    decl_third: types_mod.decl_table_add(^decls, types_mod.Symbol{id: sym_third, kind: types_mod.SymbolKind.Function, name: "third", module_identity: names_mod.module_none(), owner: None, span: shared_span, visibility: 2})
+    index: shared3.EffectCallIndex{
+        modules: [shared3.EffectModuleCalls]{shared3.effect_module_calls(facts)},
+        node_by_key: shared3.EffectNodeKeys{},
+        decl_symbols: decls.rows.symbol,
+    }
+    caller: shared3.EffectCaller{module_index: 0, slot: 0}
+    // Exact span lookup disambiguates each callee by symbol and keeps first-fact fallback for None.
+    assert_eq(shared3.effect_find_fact(index, facts, caller, shared_span, None), Val(0))
+    assert_eq(shared3.effect_find_fact(index, facts, caller, shared_span, Val(sym_first)), Val(0))
+    assert_eq(shared3.effect_find_fact(index, facts, caller, shared_span, Val(sym_second)), Val(1))
+    assert_eq(shared3.effect_find_fact(index, facts, caller, shared_span, Val(sym_third)), Val(2))
+    // Enclosing call span also matches the specific callee inside the span.
+    assert_eq(shared3.effect_find_fact(index, facts, caller, outer_span, Val(sym_second)), Val(1))
+    assert_eq(shared3.effect_find_fact(index, facts, caller, outer_span, Val(sym_third)), Val(2))
+    // A known callee matching no fact never steals another callee's fact (unresolved).
+    assert_eq(effect_find_exact_fact(index, facts, caller, shared_span, Val(sym_missing)), None)
+    assert_eq(shared3.effect_find_fact(index, facts, caller, shared_span, Val(sym_missing)), None)
+    assert_eq(shared3.effect_find_fact(index, facts, caller, outer_span, Val(sym_missing)), None)
+    // Exact-span callee-None fact still matches a known callee and beats a nested same-callee fact.
+    assert_eq(shared3.effect_find_fact(index, facts, caller, exact_none_span, Val(sym_missing)), Val(3))
+    assert_eq(shared3.effect_find_fact(index, facts, caller, exact_none_span, Val(sym_second)), Val(3))
+    // Multiple unnamed facts at one template span are all returned so their rights union.
+    assert_eq(shared3.effect_matching_facts(index, facts, caller, unnamed_span, None), [Int]{5, 6})
+    // Direct call nodes resolve their DeclID via decl_symbols.
+    assert_eq(shared3.effect_decl_symbol(index, decl_third), Val(sym_third))
+}
+
 // Where caller `slot`'s facts start in `positions`.
 effect_caller_from: fn(calls: shared3.EffectModuleCalls, slot: Int) -> Int {
     if slot == 0 { 0 } else { calls.caller_ends[slot - 1] }
@@ -6403,19 +6453,17 @@ effect_caller_start_at: fn(calls: shared3.EffectModuleCalls, module_facts: [shar
     low
 }
 
-effect_find_exact_fact: fn(index: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller: shared3.EffectCaller, span: foundation.Span) -> Int? {
+effect_find_exact_fact: fn(index: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller: shared3.EffectCaller, span: foundation.Span, expected_callee: foundation.SymbolID?{None}) -> Int? {
     if caller.slot < 0 { return None }
-    effect_exact_position(index.modules[caller.module_index], module_facts, caller.slot, span)
+    effect_exact_position(index.modules[caller.module_index], module_facts, caller.slot, span, expected_callee)
 }
 
-// The first of caller `slot`'s facts whose span is exactly `span`.
-effect_exact_position: fn(calls: shared3.EffectModuleCalls, module_facts: [shared3.CallSiteFact], slot: Int, span: foundation.Span) -> Int? {
-    ^at: effect_caller_start_at(calls, module_facts, slot, span.start)
-    loop at < calls.caller_ends[slot] && module_facts[calls.positions[at]].span.start == span.start {
-        if module_facts[calls.positions[at]].span.end == span.end { return Val(calls.positions[at]) }
-        at += 1
-    }
-    None
+// The first of caller `slot`'s facts whose span is exactly `span`, preferring
+// `expected_callee` when given, then `callee == None`, and never returning a
+// fact naming a different callee.
+effect_exact_position: fn(calls: shared3.EffectModuleCalls, module_facts: [shared3.CallSiteFact], slot: Int, span: foundation.Span, expected_callee: foundation.SymbolID?{None}) -> Int? {
+    at: shared3.effect_exact_slot_at(calls, module_facts, slot, span, expected_callee)
+    if at < 0 { None } else { Val(calls.positions[at]) }
 }
 
 // Resolve a lambda, borrow or immutable binding to its side slot in this
@@ -7327,7 +7375,7 @@ effect_record_lambda_bound: fn(type_table: foundation.Interner, type_delta: ^[fo
 // and a trait method's through its dispatch.
 effect_record_lambda_call_row: fn(nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, node_index: Int, node: body_mod.Node) {
     if effect_in_assume_det(nodes[node_index], node.span) { return }
-    position: shared3.effect_find_fact(facts, module_facts, caller, node.span) ?? return
+    position: shared3.effect_find_fact(facts, module_facts, caller, node.span, shared3.effect_node_callee(facts, tree, node)) ?? return
     fact: module_facts[position]
     if !shared3.effect_span_contains(node.span, fact.span) || fact.facts.local_lambda != None { return }
     if fact.detail == .Val(detail) && detail.foreign_effect_root != None { return }
@@ -10050,7 +10098,8 @@ effect_type_reflections: fn(type_table: foundation.Interner, type_delta: ^[found
         cursor += 1
         if nodes[at].rare == .Val(rare) {
             loop read in rare.type_reads {
-                concrete: shared3.expr_unwrap_tag(type_table, type_delta, shared3.inference_substitute_type(type_table, ^type_delta, read.owner, nodes[at].type_params, queue[current].args))
+                subst_ty_2: shared3.inference_substitute_type(type_table, ^type_delta, read.owner, nodes[at].type_params, queue[current].args)
+                concrete: shared3.expr_unwrap_tag(type_table, type_delta, subst_ty_2)
                 key: if {
                     read.site != "" -> body_mod.comptime_site_constant_key(type_table, type_delta, read.site, concrete)
                     read.type_id -> body_mod.type_id_constant_key(type_table, type_delta, concrete)
@@ -10092,7 +10141,8 @@ effect_type_reflections: fn(type_table: foundation.Interner, type_delta: ^[found
 effect_instance_guards: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], outer: [shared3.TypeReflectionGuard], written: [EffectGuard], params: [String], args: [foundation.TypeID]) -> [shared3.TypeReflectionGuard] {
     ^guards: outer
     loop guard in written {
-        concrete: shared3.expr_unwrap_tag(type_table, type_delta, shared3.inference_substitute_type(type_table, ^type_delta, guard.owner, params, args))
+        subst_ty: shared3.inference_substitute_type(type_table, ^type_delta, guard.owner, params, args)
+        concrete: shared3.expr_unwrap_tag(type_table, type_delta, subst_ty)
         guards.push(shared3.TypeReflectionGuard{key: body_mod.comptime_site_constant_key(type_table, type_delta, guard.site, concrete), holds: guard.holds})
     }
     guards
@@ -10254,31 +10304,41 @@ effect_walk_expr: fn(type_delta: ^[foundation.InternerDelta], type_table: founda
     }
 }
 
+priv effect_walk_apply_call_fact: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, node: body_mod.Node, facts: shared3.EffectCallIndex, value: shared3.CallSiteFact, diagnostics: ^[foundation.Diagnostic], reported_nondet: ^Bool) {
+    nondeterministic: effect_nondeterministic_core(nodes[node_index], node, value, effect_callee_module(facts, node), tree, facts.symbols)
+    if nondeterministic == .Val(api) {
+        // The call's effects are not recorded, so the pure function
+        // reports E3403 instead of E3401.
+        if !reported_nondet {
+            reported_nondet = true
+            nodes[node_index].nondeterministic_call = true
+            diagnostics.push(shared3.error2("E3403", node.span, "`{api}` is non-deterministic and cannot appear in a pure evaluation.", "Pure evaluation must produce the same result on every machine.", "remove this call, or remove the enclosing function's explicit empty effect bound."))
+        }
+    } else {
+        if !effect_record_static_dispatch(type_table, type_delta, ^nodes, facts, node_index, tree, node, value) {
+            effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
+            effect_record_scope(^nodes, facts, node_index, tree, node, value)
+            effect_record_dispatch(type_table, type_delta, ^nodes, facts, node_index, tree, node, value)
+            effect_record_instantiation(^type_delta, ^nodes, node_index, tree, node, value, facts.symbols, type_table)
+        }
+    }
+}
+
 effect_walk_record_call_node: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, node: body_mod.Node, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller) -> Bool {
-    found: shared3.effect_find_fact(facts, module_facts, caller, node.span)
-    if found == {
-        .Val(position) -> {
-            value: module_facts[position]
-            nondeterministic: effect_nondeterministic_core(nodes[node_index], node, value, effect_callee_module(facts, node), tree, facts.symbols)
-            if nondeterministic == .Val(api) {
-                // The call's effects are not recorded, so the pure function
-                // reports E3403 instead of E3401.
-                nodes[node_index].nondeterministic_call = true
-                diagnostics.push(shared3.error2("E3403", node.span, "`{api}` is non-deterministic and cannot appear in a pure evaluation.", "Pure evaluation must produce the same result on every machine.", "remove this call, or remove the enclosing function's explicit empty effect bound."))
-            } else {
-                if !effect_record_static_dispatch(type_table, type_delta, ^nodes, facts, node_index, tree, node, value) {
-                    effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
-                    effect_record_scope(^nodes, facts, node_index, tree, node, value)
-                    effect_record_dispatch(type_table, type_delta, ^nodes, facts, node_index, tree, node, value)
-                    effect_record_instantiation(^type_delta, ^nodes, node_index, tree, node, value, facts.symbols, type_table)
-                }
-            }
+    expected: shared3.effect_node_callee(facts, tree, node)
+    ^reported_nondet: false
+    ^exact_at: if caller.slot < 0 { -1 } else { shared3.effect_exact_slot_at(facts.modules[caller.module_index], module_facts, caller.slot, node.span, expected) }
+    if exact_at >= 0 {
+        calls: facts.modules[caller.module_index]
+        first_callee: module_facts[calls.positions[exact_at]].callee
+        loop exact_at >= 0 {
+            effect_walk_apply_call_fact(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts[calls.positions[exact_at]], ^diagnostics, ^reported_nondet)
+            exact_at = shared3.effect_next_exact_slot(calls, module_facts, caller.slot, node.span, expected, first_callee, exact_at + 1)
         }
-        .None -> {
-            if !shared3.effect_is_compiler_intrinsic(node.kind) {
-                effect_record_unresolved_call(type_table, type_delta, ^nodes, facts, tree, node_index, node)
-            }
-        }
+    } else if shared3.effect_find_enclosing_fact(facts, module_facts, caller, node.span, expected) == .Val(position) {
+        effect_walk_apply_call_fact(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts[position], ^diagnostics, ^reported_nondet)
+    } else if !shared3.effect_is_compiler_intrinsic(node.kind) {
+        effect_record_unresolved_call(type_table, type_delta, ^nodes, facts, tree, node_index, node)
     }
     false
 }
@@ -10290,17 +10350,21 @@ effect_walk_record_exact_fact: fn(type_table: foundation.Interner, nodes: ^[shar
     if effect_in_assume_det(nodes[node_index], node.span) {
         return
     }
-    found: effect_find_exact_fact(facts, module_facts, caller, node.span)
-    if found == .Val(position) {
-        value: module_facts[position]
+    calls: facts.modules[caller.module_index]
+    expected: if node.kind == .ConstRef(symbol) && !types_mod.symbol_is_none(symbol) { Val(symbol) } else { None }
+    ^exact_at: shared3.effect_exact_slot_at(calls, module_facts, caller.slot, node.span, expected)
+    if exact_at < 0 { return }
+    first_callee: module_facts[calls.positions[exact_at]].callee
+    loop exact_at >= 0 {
+        value: module_facts[calls.positions[exact_at]]
         // A call replaced in place by a compile-time constant literal
         // (`StrLit` / `CtLit` from `sema_fact_prepared_expr`) no longer runs at
         // runtime, matching `IntLit`/`BoolLit`; intrinsic facts (`callee == None`)
         // still apply.
-        if value.callee != None && (node.kind == .StrLit(_) || node.kind == .CtLit(_)) {
-            return
+        if !(value.callee != None && (node.kind == .StrLit(_) || node.kind == .CtLit(_))) {
+            effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
         }
-        effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
+        exact_at = shared3.effect_next_exact_slot(calls, module_facts, caller.slot, node.span, expected, first_callee, exact_at + 1)
     }
 }
 
@@ -10398,7 +10462,7 @@ effect_walk_expr_enter: fn(type_table: foundation.Interner, type_delta: ^[founda
             result: body_mod.type(type_table, tree, expression)
             allocator: shared3.call_memory_allocator_name(type_table, type_delta, result) ?? ""
             if effect_byte_allocator_ctor(allocator) == .Val(ctor) {
-                if shared3.effect_find_fact(facts, module_facts, caller, node.span) == .Val(position) {
+                if shared3.effect_find_fact(facts, module_facts, caller, node.span, shared3.effect_decl_symbol(facts, callee)) == .Val(position) {
                     if module_facts[position].callee == .Val(callee_sym) {
                         callee_key: types_mod.symbol_key(facts.symbols, tree.symbols, callee_sym)
                         if (callee_key.starts_with("function:<corelib>/core.mem.") || callee_key.starts_with("method:<corelib>/core.mem.")) && callee_key.ends_with(".{ctor}") {
@@ -10430,14 +10494,23 @@ effect_walk_expr_enter: fn(type_table: foundation.Interner, type_delta: ^[founda
             ^pass_trait_handled: false
             if !effect_in_assume_det(nodes[node_index], node.span) {
                 if method.trait_owner == .Val(trait_owner) {
-                    ^fact_bound: [foundation.EffectRowEntry]?{None}
-                    if shared3.effect_find_fact(facts, module_facts, caller, node.span) == .Val(pos) {
-                        fact_bound = module_facts[pos].facts.effect_bound.copy()
+                    matched_bounds: shared3.effect_matching_facts(facts, module_facts, caller, node.span, shared3.effect_node_callee(facts, tree, node))
+                    ^has_bound: matched_bounds.len() > 0
+                    ^all_deny_panic: has_bound
+                    loop pos in matched_bounds {
+                        bound: module_facts[pos].facts.effect_bound
+                        if bound == None {
+                            has_bound = false
+                            all_deny_panic = false
+                            break
+                        }
+                        if !shared3.ownership_effects_deny_panic(bound) {
+                            all_deny_panic = false
+                        }
                     }
-                    has_bound: fact_bound != None
                     pass_trait_handled = shared3.effect_pass_record_trait_call(type_table, type_delta, ^nodes, facts, node_index, tree, receiver, method.name, trait_owner, node.span, has_bound)
                     cap_denies_panic: if facts.trait_caps.get(trait_owner.id) == .Val(found) { shared3.ownership_effects_deny_panic(Val(found.cap.cap.entries.copy())) } else { false }
-                    if !pass_trait_handled && has_bound && !shared3.ownership_effects_deny_panic(fact_bound) && !cap_denies_panic {
+                    if !pass_trait_handled && has_bound && !all_deny_panic && !cap_denies_panic {
                         receiver_view: foundation.types_view(type_table, type_delta, body_mod.type(type_table, tree, receiver))
                         trait_leaf: foundation.symbol_key_leaf(types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner))
                         is_abstract: if {
@@ -10731,8 +10804,8 @@ effect_check_unsafe_expr: fn(type_table: foundation.Interner, type_delta: ^[foun
     }
 }
 
-effect_check_unsafe_call_site: fn(facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller: shared3.EffectCaller, span: foundation.Span, audited: Bool, diagnostics: ^[foundation.Diagnostic]) {
-    found: shared3.effect_find_fact(facts, module_facts, caller, span)
+effect_check_unsafe_call_site: fn(facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller: shared3.EffectCaller, span: foundation.Span, audited: Bool, diagnostics: ^[foundation.Diagnostic], expected_callee: foundation.SymbolID?{None}) {
+    found: shared3.effect_find_fact(facts, module_facts, caller, span, expected_callee)
     if found == .Val(position) {
         // A `mem.<operation>(…)` call sema already reported as E3101
         // (`audited_operation`) is not reported again as E3103.
@@ -10771,7 +10844,7 @@ effect_check_unsafe_enter: fn(type_table: foundation.Interner, type_delta: ^[fou
             return false
         }
         .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .HostCall(_) | .AllocNew(_, _) | .HandleMethod(_, _, _) | .SharedGuardWait(_, _, _) -> {
-            effect_check_unsafe_call_site(facts, module_facts, caller, node.span, audited, ^diagnostics)
+            effect_check_unsafe_call_site(facts, module_facts, caller, node.span, audited, ^diagnostics, shared3.effect_node_callee(facts, tree, node))
         }
         .Lambda(value) -> {
             if value.executable == {
@@ -15190,22 +15263,36 @@ effect_walk_enter: fn(type_table: foundation.Interner, type_delta: ^[foundation.
                             is_type_param: param_name != ""
                             if {
                                 is_trait_obj || is_type_param -> {
-                                    ^fact_bound: [foundation.EffectRowEntry]?{None}
-                                    if shared3.effect_find_fact(facts, module_facts, caller, node.span) == .Val(pos) {
+                                    matched_bounds: shared3.effect_matching_facts(facts, module_facts, caller, node.span, shared3.effect_node_callee(facts, tree, node))
+                                    ^contained_bounds: [Int]{}
+                                    ^all_bounded: true
+                                    loop pos in matched_bounds {
                                         if shared3.effect_span_contains(node.span, module_facts[pos].span) {
-                                            fact_bound = module_facts[pos].facts.effect_bound.copy()
+                                            contained_bounds.push(pos)
+                                            if module_facts[pos].facts.effect_bound == None {
+                                                all_bounded = false
+                                            }
                                         }
                                     }
                                     cap_denies_panic: if facts.trait_caps.get(trait_owner.id) == .Val(found) { shared3.ownership_effects_deny_panic(Val(found.cap.cap.entries.copy())) } else { false }
                                     if {
-                                        fact_bound == .Val(row) -> {
-                                            loop entry in row {
-                                                if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
-                                                if shared3.effect_parse_name(entry.name) == .Val(effect_name) {
-                                                    shared3.effect_node_add_direct(^nodes, node_index, effect_name, node.span)
+                                        contained_bounds.len() > 0 && all_bounded -> {
+                                            ^all_deny_panic: true
+                                            loop pos in contained_bounds {
+                                                bound: module_facts[pos].facts.effect_bound
+                                                if bound == .Val(row) {
+                                                    loop entry in row {
+                                                        if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
+                                                        if shared3.effect_parse_name(entry.name) == .Val(effect_name) {
+                                                            shared3.effect_node_add_direct(^nodes, node_index, effect_name, node.span)
+                                                        }
+                                                    }
+                                                }
+                                                if !shared3.ownership_effects_deny_panic(bound) {
+                                                    all_deny_panic = false
                                                 }
                                             }
-                                            if !shared3.ownership_effects_deny_panic(fact_bound) && !cap_denies_panic {
+                                            if !all_deny_panic && !cap_denies_panic {
                                                 shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
                                             }
                                         }
@@ -19067,6 +19154,9 @@ EffectCallIndex: struct {
     // The node of each registered declaration with a body, by DeclID row
     // (-1: none), so a direct call finds its callee's node without its key.
     node_by_decl: [Int]{[Int]{}},
+    // The symbol of each registered declaration, by DeclID row, so a direct
+    // call can disambiguate multiple call facts sharing one span.
+    decl_symbols: [foundation.SymbolID]{[foundation.SymbolID]{}},
     // The run's symbol table: the key of a fact's or a body node's id (a
     // walk reads a body's own ids from its tree).
     symbols: types_mod.SymbolTable{types_mod.symbol_table()},
@@ -19092,6 +19182,33 @@ effect_decl_node: fn(facts: EffectCallIndex, callee: foundation.DeclID) -> Int {
     index: callee.row.index()
     if index >= facts.node_by_decl.len() { return -1 }
     facts.node_by_decl[index]
+}
+
+// The symbol of the declaration `callee`, or None when not indexed.
+effect_decl_symbol: fn(facts: EffectCallIndex, callee: foundation.DeclID) -> foundation.SymbolID? {
+    index: callee.row.index()
+    if index < 0 || index >= facts.decl_symbols.len() { return None }
+    symbol: facts.decl_symbols[index]
+    if types_mod.symbol_is_none(symbol) { None } else { Val(symbol) }
+}
+
+// The concrete callee symbol a call node already names, when it has one.
+// Used to disambiguate multiple call facts that share one source span (such
+// as iterations unrolled from a template `#loop`).
+effect_node_callee: fn(facts: EffectCallIndex, tree: foundation.Tree, node: body_mod.Node) -> foundation.SymbolID? {
+    if node.kind == .Call(callee, _, _) { return effect_decl_symbol(facts, callee) }
+    if node.kind == .MethodCall(_, method, _, _) {
+        return if types_mod.symbol_is_none(method.symbol) { None } else { Val(method.symbol) }
+    }
+    if node.kind == .StaticCall(_, _, method, _, _) {
+        return if types_mod.symbol_is_none(method.symbol) { None } else { Val(method.symbol) }
+    }
+    if node.kind == .IndirectCall(callee, _, _, _) {
+        if foundation.node2(tree, callee).kind == .ConstRef(symbol) && !types_mod.symbol_is_none(symbol) {
+            return Val(symbol)
+        }
+    }
+    None
 }
 
 // The caller a walk reads its call facts under: its module's row in the call
@@ -19181,14 +19298,58 @@ effect_caller_slot: fn(index: EffectCallIndex, module_index: Int, key: String) -
     EffectCaller{module_index: module_index, slot: names_mod.name_column_get(index.modules[module_index].caller_names, index.modules[module_index].caller_slots, key) ?? -1}
 }
 
-// The position, in the caller's module facts, of the narrowest fact of the
-// caller whose span contains or is contained by `span` (the first in source
-// order of equal widths); the caller reads the fact in place.
-effect_find_fact: fn(index: EffectCallIndex, module_facts: [CallSiteFact], caller: EffectCaller, span: foundation.Span) -> Int? {
+// The slot index in `calls.positions` of the first fact of caller `slot`
+// whose span is exactly `span`, or -1 when none matches. A known
+// `expected_callee` prefers a matching callee, then `callee == None`, and
+// never matches a fact naming a different callee. When `expected_callee` is
+// None, prefers `callee == None` if one exists at `span`, else the first fact
+// at `span`.
+effect_exact_slot_at: fn(calls: EffectModuleCalls, module_facts: [CallSiteFact], slot: Int, span: foundation.Span, expected_callee: foundation.SymbolID?{None}) -> Int {
+    ^at: effect_caller_start_at(calls, module_facts, slot, span.start)
+    ^fallback: -1
+    loop at < calls.caller_ends[slot] && module_facts[calls.positions[at]].span.start == span.start {
+        position: calls.positions[at]
+        if module_facts[position].span.end == span.end {
+            fact_callee: module_facts[position].callee
+            if expected_callee == None {
+                if fact_callee == None { return at }
+                if fallback < 0 { fallback = at }
+            } else {
+                if fact_callee == expected_callee { return at }
+                if fact_callee == None && fallback < 0 { fallback = at }
+            }
+        }
+        at += 1
+    }
+    fallback
+}
+
+// The next slot index in `calls.positions` at or after `start_at` at the same
+// exact `span` in the same matching tier as `first_callee`, or -1 when none
+// remains.
+effect_next_exact_slot: fn(calls: EffectModuleCalls, module_facts: [CallSiteFact], slot: Int, span: foundation.Span, expected_callee: foundation.SymbolID?, first_callee: foundation.SymbolID?, start_at: Int) -> Int {
+    ^at: start_at
+    all_at_span: expected_callee == None && first_callee != None
+    loop at < calls.caller_ends[slot] && module_facts[calls.positions[at]].span.start == span.start {
+        position: calls.positions[at]
+        if module_facts[position].span.end == span.end {
+            if all_at_span || module_facts[position].callee == first_callee {
+                return at
+            }
+        }
+        at += 1
+    }
+    -1
+}
+
+// The narrowest fact of caller `caller` whose span contains or is contained by
+// `span`, respecting `expected_callee`: a known callee matches itself or a
+// `None`-callee fact, never a fact naming a different callee.
+effect_find_enclosing_fact: fn(index: EffectCallIndex, module_facts: [CallSiteFact], caller: EffectCaller, span: foundation.Span, expected_callee: foundation.SymbolID?{None}) -> Int? {
     if caller.slot < 0 { return None }
     calls: index.modules[caller.module_index]
-    exact: effect_exact_position(calls, module_facts, caller.slot, span)
-    if exact != None { return exact }
+    ^best_matched: -1
+    ^best_matched_width: 2147483647
     ^best: -1
     ^best_width: 2147483647
     loop at in effect_caller_from(calls, caller.slot)..<calls.caller_ends[caller.slot] {
@@ -19196,14 +19357,67 @@ effect_find_fact: fn(index: EffectCallIndex, module_facts: [CallSiteFact], calle
         fact_span: module_facts[position].span
         if fact_span.start > span.end { break }
         if effect_span_contains(fact_span, span) || effect_span_contains(span, fact_span) {
+            fact_callee: module_facts[position].callee
             width: fact_span.end - fact_span.start
-            if width < best_width || (width == best_width && position < best) {
-                best_width = width
-                best = position
+            if expected_callee == None {
+                if fact_callee == None {
+                    if width < best_matched_width || (width == best_matched_width && position < best_matched) {
+                        best_matched_width = width
+                        best_matched = position
+                    }
+                } else if width < best_width || (width == best_width && position < best) {
+                    best_width = width
+                    best = position
+                }
+            } else if fact_callee == expected_callee {
+                if width < best_matched_width || (width == best_matched_width && position < best_matched) {
+                    best_matched_width = width
+                    best_matched = position
+                }
+            } else if fact_callee == None {
+                if width < best_width || (width == best_width && position < best) {
+                    best_width = width
+                    best = position
+                }
             }
         }
     }
+    if best_matched >= 0 { return Val(best_matched) }
     if best < 0 { None } else { Val(best) }
+}
+
+// The position, in the caller's module facts, of the best matching fact for
+// `(span, expected_callee)`. Prefers an exact-span match over any nested or
+// enclosing span, and never matches a fact naming a different callee than a
+// known `expected_callee`.
+effect_find_fact: fn(index: EffectCallIndex, module_facts: [CallSiteFact], caller: EffectCaller, span: foundation.Span, expected_callee: foundation.SymbolID?{None}) -> Int? {
+    if caller.slot < 0 { return None }
+    calls: index.modules[caller.module_index]
+    exact_at: effect_exact_slot_at(calls, module_facts, caller.slot, span, expected_callee)
+    if exact_at >= 0 { return Val(calls.positions[exact_at]) }
+    effect_find_enclosing_fact(index, module_facts, caller, span, expected_callee)
+}
+
+// All matching fact positions for `(span, expected_callee)`: every exact-span
+// fact in the winning tier when one exists, else the single narrowest
+// enclosing/nested match.
+effect_matching_facts: fn(index: EffectCallIndex, module_facts: [CallSiteFact], caller: EffectCaller, span: foundation.Span, expected_callee: foundation.SymbolID?{None}) -> [Int] {
+    if caller.slot < 0 { return [Int]{} }
+    calls: index.modules[caller.module_index]
+    ^exact_at: effect_exact_slot_at(calls, module_facts, caller.slot, span, expected_callee)
+    if exact_at >= 0 {
+        ^out: [Int]{}
+        first_callee: module_facts[calls.positions[exact_at]].callee
+        loop exact_at >= 0 {
+            out.push(calls.positions[exact_at])
+            exact_at = effect_next_exact_slot(calls, module_facts, caller.slot, span, expected_callee, first_callee, exact_at + 1)
+        }
+        return out
+    }
+    if effect_find_enclosing_fact(index, module_facts, caller, span, expected_callee) == .Val(position) {
+        return [Int]{position}
+    }
+    [Int]{}
 }
 
 effect_is_call: fn(kind: foundation.NodeKind) -> Bool {
@@ -19458,7 +19672,7 @@ effect_call_callee_key: fn(facts: EffectCallIndex, module_facts: [CallSiteFact],
     if target_idx >= 0 && target_idx < facts.node_by_key.keys.len() {
         return facts.node_by_key.keys[target_idx].copy()
     }
-    if effect_find_fact(facts, module_facts, caller, span) == .Val(pos) {
+    if effect_find_fact(facts, module_facts, caller, span, effect_decl_symbol(facts, callee)) == .Val(pos) {
         if module_facts[pos].callee == .Val(sym) {
             return types_mod.symbol_key(facts.symbols, tree.symbols, sym)
         }
@@ -19635,7 +19849,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     published_rows: columns.published_rows.move()
     published_texts: columns.published.move()
     node_by_decl: effect_nodes_by_decl(node_by_key, owned_prepared.node_decls, decls.rows.len())
-    calls: EffectCallIndex{modules: owned_prepared.calls.move(), node_by_key: node_by_key.move(), impls: impls.move(), trait_caps: trait_caps.copy(), type_caps: type_caps.move(), close_method_names: close_method_names.move(), close_method_rows: close_method_rows.move(), close_method_lists: close_method_lists.move(), unsafe_rows: unsafe_rows.move(), unsafe_name_texts: unsafe_name_texts.move(), node_by_decl: node_by_decl.move(), node_modules: columns.modules.move(), function_bases: bases.move(), published_rows: published_rows.move(), published_texts: published_texts.move(), symbols: symbols.move()}
+    calls: EffectCallIndex{modules: owned_prepared.calls.move(), node_by_key: node_by_key.move(), impls: impls.move(), trait_caps: trait_caps.copy(), type_caps: type_caps.move(), close_method_names: close_method_names.move(), close_method_rows: close_method_rows.move(), close_method_lists: close_method_lists.move(), unsafe_rows: unsafe_rows.move(), unsafe_name_texts: unsafe_name_texts.move(), node_by_decl: node_by_decl.move(), decl_symbols: decls.rows.symbol.copy(), node_modules: columns.modules.move(), function_bases: bases.move(), published_rows: published_rows.move(), published_texts: published_texts.move(), symbols: symbols.move()}
     effect_trace_step(trace_sink, "sema.effects.tables", "sema.effects.collect")
     layout: effect_collect_layout(modules, inputs, calls, threads)
     function_nodes: layout.rows.move()

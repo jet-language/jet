@@ -1,0 +1,40 @@
+use {
+    foundation: jet_foundation.common
+    body: jet_foundation.body
+    expressions: jet_foundation.expressions
+    names: jet_foundation.names
+    type_ids: jet_foundation.type_i_ds
+    sema: jet_sema.shared3
+    codec: jet_codec.shared
+    body_codec: jet_codec.body_codec
+    body_codec_rows: jet_codec.body_codec_rows
+}
+
+#Test("argument rows pin written values before defaults in stable order") {
+    span: foundation.Span{start: 0, end: 1}
+    sources: [Int]{2, -1, 0, 1, -1}
+    args: [loop source in sources {
+        ^flags: expressions.AST_EMPTY_CALL_ARG_FLAGS
+        if source >= 0 { flags.source_index = Val(source) }
+        foundation.CallArg{convention: foundation.AccessConvention.Read, expr: foundation.ExprNode{id: U32{0}}, span: span, flags: flags.move(), label: None, spread: false}
+    }]
+    assert_eq(sema.call_pin_order(args), [Int]{2, 3, 0, 1, 4})
+}
+
+#Test("the argument row keeps its columns when published and recorded") {
+    value: sema.TExpr{ty: foundation.TYPE_ID_INT, type_id: foundation.TYPE_ID_INT, id: 7, kind: sema.TExprKind.IntLit{value: 19, width: None}, span: foundation.Span{start: 1, end: 3}}
+    ^row: sema.call_argument_row(^^value)
+    row.borrow = true
+    row.label = Val("limit")
+    ^flat: sema.BodyFlat{tree: body.tree_new(), arena: body.tree_new(), into_arena: false}
+    rows: sema.body_flat_list_call_arg(type_ids.interner_empty(), [foundation.InternerDelta]{}, [sema.TCallArg]{row.move()}, ^flat)
+    assert_eq(flat.tree.nodes.len(), 1)
+    ^out: body_codec_rows.body_codec_out()
+    body_codec.put_bodycallarg(^out, rows[0])
+    ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}, types: out.types.copy()}
+    read: body_codec.get_bodycallarg(out.bytes, ^input)
+    assert(!input.failed && input.at == input.end)
+    assert_eq(read.value, 7)
+    assert(read.borrow && !read.mut_borrow && !read.spread)
+    assert_eq(read.label, Val("limit"))
+}

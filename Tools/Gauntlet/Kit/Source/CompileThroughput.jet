@@ -8,24 +8,24 @@ use {
     files: core.files
     json: core.encoding.json
     process: core.process
-    axis.[AxisRun, ContractRule, Publication, contract_issues]
+    axis.[RunContext, ContractRule, Publication, contract_issues]
     tree.[dyn_at, ids_at, int_at, is_true, items_at, member, put_present, read_json, text_at, text_or_empty, texts_at, value_at]
 }
 
-COMPILE_THROUGHPUT_SCHEMA: "gauntlet-axis-compile-throughput-v1"
+THROUGHPUT_SCHEMA: "gauntlet-axis-compile-throughput-v1"
 
-COMPILE_THROUGHPUT_HARNESS: "Tools/Perf/CompileThroughput/Throughput.jet"
+THROUGHPUT_HARNESS: "Tools/Perf/CompileThroughput/Throughput.jet"
 
 // Why `axis` (the manifest's axes.compile_throughput, null when it is
 // missing) is not the cell this adapter runs.
-compile_throughput_contract_issues: fn(axis: Dyn) -> [String] {
+throughput_contract_issues: fn(axis: Dyn) -> [String] {
     if axis == Dyn.Null { return ["compile_throughput axis is missing"] }
     contract_issues(
         [ContractRule]{
             {holds: text_at(axis, "status") == Val("required"), issue: "compile_throughput must be required"},
-            {holds: text_at(axis, "schema") == Val(COMPILE_THROUGHPUT_SCHEMA), issue: "compile_throughput schema must be {COMPILE_THROUGHPUT_SCHEMA}"},
+            {holds: text_at(axis, "schema") == Val(THROUGHPUT_SCHEMA), issue: "compile_throughput schema must be {THROUGHPUT_SCHEMA}"},
             {holds: text_at(axis, "metric") == Val("clean_build_wall_ns"), issue: "compile_throughput metric must be clean_build_wall_ns"},
-            {holds: text_at(axis, "harness") == Val(COMPILE_THROUGHPUT_HARNESS), issue: "compile_throughput harness must be {COMPILE_THROUGHPUT_HARNESS}"},
+            {holds: text_at(axis, "harness") == Val(THROUGHPUT_HARNESS), issue: "compile_throughput harness must be {THROUGHPUT_HARNESS}"},
             {holds: ids_at(axis, "programs") == ["bench300k", "selfhost"], issue: "compile_throughput programs must be bench300k and selfhost"},
             {holds: ids_at(axis, "arms") == ["default", "single"], issue: "compile_throughput arms must be default and single"},
             {holds: int_at(axis, "samples") == Val(5) && int_at(axis, "warmups") == Val(1), issue: "compile_throughput takes 5 samples after 1 warmup"},
@@ -35,7 +35,7 @@ compile_throughput_contract_issues: fn(axis: Dyn) -> [String] {
 
 // The axis report the gauntlet publishes.
 #Codable
-CompileThroughputReport: struct {
+ThroughputReport: struct {
     id: String,
     required: Bool,
     status: String,
@@ -54,7 +54,7 @@ CompileThroughputReport: struct {
 // publish when the receipt passed. A harness that left no receipt blocks
 // publication with its exit code. The gauntlet checks the contract first, so
 // the axis names its harness and whole sample counts.
-run_compile_throughput_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> CompileThroughputReport IOError! {
+run_compile_throughput_adapter: fn(axis: Dyn, run: RunContext) -[FS, Exec]> ThroughputReport IOError! {
     axis_dir: files.join(run.run_dir, "axes/compile_throughput")
     files.create_dir_all(axis_dir)!
     receipt_path: files.join(axis_dir, "receipt.json")
@@ -79,7 +79,7 @@ run_compile_throughput_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> Compile
         }
     }
     Ok(
-        CompileThroughputReport{
+        ThroughputReport{
             id: "compile_throughput",
             required: text_at(axis, "status") == Val("required"),
             status: if complete { "complete" } else { "incomplete" },
@@ -100,10 +100,10 @@ test_axis: fn() -> Dyn {
 }
 
 #Test("the manifest's cell has no contract issues, and a missing axis or each wrong field is one") {
-    assert_eq(compile_throughput_contract_issues(test_axis()).len(), 0)
-    assert_eq(compile_throughput_contract_issues(Dyn.Null), ["compile_throughput axis is missing"])
+    assert_eq(throughput_contract_issues(test_axis()).len(), 0)
+    assert_eq(throughput_contract_issues(Dyn.Null), ["compile_throughput axis is missing"])
     wrong: json.parse("{{\"status\":\"optional\",\"programs\":[{{\"id\":\"selfhost\"}}],\"arms\":[],\"samples\":5}}")!
-    issues: compile_throughput_contract_issues(wrong)
+    issues: throughput_contract_issues(wrong)
     assert_eq(issues.len(), 7)
     assert_eq(issues[0], "compile_throughput must be required")
     assert_eq(issues[6], "compile_throughput takes 5 samples after 1 warmup")
@@ -115,7 +115,7 @@ test_axis: fn() -> Dyn {
     files.create_dir_all(files.dirname(receipt))!
     passing: "{{\"passed\":true,\"failures\":[],\"compiler\":{{\"sha256\":\"c\"}},\"gates\":{{\"memory\":\"pass\"}},\"programs\":[{{\"id\":\"bench300k\",\"arms\":[{{\"id\":\"default\",\"summary\":{{\"wall_ns\":7,\"peak_rss_bytes\":9}}}},{{\"id\":\"single\",\"summary\":{{\"wall_ns\":8}}}}]}},{{\"id\":\"selfhost\",\"arms\":[{{\"id\":\"default\",\"summary\":{{\"wall_ns\":1}}}},{{\"id\":\"single\",\"summary\":{{\"wall_ns\":2}}}}]}}]}}"
     files.write(receipt, passing)!
-    run: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "true", repo_dir: dir.copy()}
+    run: RunContext{run_dir: files.join(dir, "run"), jet_bin: "true", repo_dir: dir.copy()}
     ready: run_compile_throughput_adapter(test_axis(), run)!
     assert(ready.status == "complete" && ready.publication.status == "ready" && ready.publication.blockers.len() == 0)
     assert_eq(json.stringify(ready.metrics), "{{\"bench300k.default\":{{\"clean_build_wall_ns\":7,\"peak_rss_bytes\":9}},\"bench300k.single\":{{\"clean_build_wall_ns\":8}},\"selfhost.default\":{{\"clean_build_wall_ns\":1}},\"selfhost.single\":{{\"clean_build_wall_ns\":2}}}}")
@@ -123,7 +123,7 @@ test_axis: fn() -> Dyn {
     blocked: run_compile_throughput_adapter(test_axis(), run)!
     assert(blocked.status == "incomplete" && blocked.publication.status == "blocked" && blocked.publication.blockers == ["gate"])
     files.remove(receipt)!
-    failing: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "false", repo_dir: dir.copy()}
+    failing: RunContext{run_dir: files.join(dir, "run"), jet_bin: "false", repo_dir: dir.copy()}
     missing: run_compile_throughput_adapter(test_axis(), failing)!
     assert_eq(missing.publication.blockers, ["Throughput.jet exited 1 without a receipt"])
     assert(missing.compiler == Dyn.Null && missing.gates == Dyn.Null)

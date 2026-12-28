@@ -1,0 +1,84 @@
+package: {
+    name: "core.text.names"
+    version: "0.0.1"
+    edition: "2026"
+    description: "core.text.names core library."
+    license: "MIT"
+    outputs: {
+        names: .Library{ entry: names }
+    }
+}
+
+use naming: core.text.naming
+
+// core.text.names: public word splitting and type naming over `core.text.naming`.
+//
+// Outside packages and standalone scripts call `split_words`, `foreign_words`
+// and `type_name` here so they share the one set of naming rules with the
+// compiler, Core and Jetpack.
+
+/// The words of `name` in lowercase. Non-word separators (`_`, `-`, `.`, `:`,
+/// spaces) and camel/Pascal/acronym boundaries split words, while fixed
+/// spellings (`IPv4`, `IPv6`, `MacOS`) and capital plurals (`userURLs`) stay
+/// whole.
+///
+/// ```jet
+/// assert_eq(split_words("user_id"), ["user", "id"])
+/// assert_eq(split_words("HTTPHeader"), ["http", "header"])
+/// assert_eq(split_words("userURLs"), ["user", "urls"])
+/// ```
+split_words: fn(name: String) -[]> [String] {
+    naming.split_words(name)
+}
+
+/// The words of a name another language wrote, in lowercase. Every character
+/// that is no letter or digit separates words, and a run of capitals stays one
+/// word: `XOpenDisplay` is `xopen` and `display`. A capital after a digit
+/// starts a word only with `after_digit`, so `create2D` stays whole.
+///
+/// ```jet
+/// assert_eq(foreign_words("XOpenDisplay"), ["xopen", "display"])
+/// assert_eq(foreign_words("create2D"), ["create2d"])
+/// assert_eq(foreign_words("create2D", after_digit: true), ["create2", "d"])
+/// ```
+foreign_words: fn(name: String, after_digit: Bool{false}) -[]> [String] {
+    naming.foreign_words(name, after_digit: after_digit)
+}
+
+/// `name` as a Jet type name: `http_client` is `HTTPClient` and `db_instance`
+/// is `DBInstance`. Existing capitals stay as written, and words from the
+/// shared acronym list are capitalized.
+///
+/// ```jet
+/// assert_eq(type_name("http_client"), "HTTPClient")
+/// assert_eq(type_name("db_instance"), "DBInstance")
+/// assert_eq(type_name("SDL_Window"), "SDLWindow")
+/// ```
+type_name: fn(name: String) -[]> String {
+    naming.type_name(name)
+}
+
+#Test("naming/projection_names_split_words: core.text.names.split_words delegates to core.text.naming") {
+    assert_eq(split_words("userID"), [String]{"user", "id"})
+    assert_eq(split_words("HTTP2Server"), [String]{"http2", "server"})
+    assert_eq(split_words("IPv6Only"), [String]{"ipv6", "only"})
+    assert_eq(split_words("sqlite3_open::v2()"), [String]{"sqlite3", "open", "v2"})
+}
+
+#Test("naming/projection_names_foreign_words: core.text.names.foreign_words delegates to core.text.naming") {
+    assert_eq(foreign_words("XOpenDisplay").join("_"), "xopen_display")
+    assert_eq(foreign_words("glTexImage2D").join("_"), "gl_tex_image2d")
+    assert_eq(foreign_words("create2D").join("_"), "create2d")
+    assert_eq(foreign_words("XMLParser").join("_"), "xmlparser")
+    assert_eq(foreign_words("create2D", after_digit: true).join("_"), "create2_d")
+}
+
+#Test("naming/projection_names_type_name: core.text.names.type_name delegates to core.text.naming") {
+    assert_eq(type_name("SDL_Window"), "SDLWindow")
+    assert_eq(type_name("EVP_MD_CTX"), "EVPMDCTX")
+    assert_eq(type_name("FILE"), "FILE")
+    assert_eq(type_name("id"), "ID")
+    assert_eq(type_name("uuid"), "UUID")
+    assert_eq(type_name("db_instance"), "DBInstance")
+    assert_eq(type_name("api_key"), "APIKey")
+}

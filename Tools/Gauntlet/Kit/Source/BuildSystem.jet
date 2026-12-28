@@ -6,29 +6,29 @@ use {
     files: core.files
     json: core.encoding.json
     process: core.process
-    axis.[AxisRun, ContractRule, Publication, contract_issues]
+    axis.[RunContext, ContractRule, Publication, contract_issues]
     tree.[dyn_at, ids_at, is_true, items_at, member, number_at, read_json, text_at, text_or_empty, texts_at]
 }
 
-BUILD_SYSTEM_SCHEMA: "gauntlet-axis-build-system-v1"
+SCHEMA: "gauntlet-axis-build-system-v1"
 
-BUILD_SYSTEM_RECEIPT_SCHEMA: "gauntlet-build-system-receipt-v1"
+RECEIPT_SCHEMA: "gauntlet-build-system-receipt-v1"
 
-BUILD_SYSTEM_CELLS: ["eval", "noop", "incremental", "cold_cache", "scratch"]
+CELLS: ["eval", "noop", "incremental", "cold_cache", "scratch"]
 
-BUILD_SYSTEM_HARNESS: "Tools/Gauntlet/Harness/BuildSystem.mjs"
+HARNESS: "Tools/Gauntlet/Harness/BuildSystem.mjs"
 
 // Why `axis` (the manifest's axes.build_system, null when it is missing) is
 // not the axis the harness measures.
-build_system_contract_issues: fn(axis: Dyn) -> [String] {
+build_contract_issues: fn(axis: Dyn) -> [String] {
     if axis == Dyn.Null { return ["build_system axis is missing"] }
     ^rules: [ContractRule]{
         {holds: text_at(axis, "status") == Val("required"), issue: "build_system must be required"},
-        {holds: text_at(axis, "schema") == Val(BUILD_SYSTEM_SCHEMA), issue: "build_system schema must be {BUILD_SYSTEM_SCHEMA}"},
+        {holds: text_at(axis, "schema") == Val(SCHEMA), issue: "build_system schema must be {SCHEMA}"},
         {holds: text_at(axis, "metric") == Val("wall_ns"), issue: "build_system metric must be wall_ns"},
-        {holds: text_at(axis, "harness") == Val(BUILD_SYSTEM_HARNESS), issue: "build_system harness must be {BUILD_SYSTEM_HARNESS}"},
+        {holds: text_at(axis, "harness") == Val(HARNESS), issue: "build_system harness must be {HARNESS}"},
         {holds: ids_at(axis, "peers") == ["jet", "nix"] && items_at(axis, "peers").all(fn(peer) { is_true(peer, "required") }), issue: "build_system peers must be jet and nix, both required"},
-        {holds: ids_at(axis, "cells") == BUILD_SYSTEM_CELLS, issue: "build_system cells must be {BUILD_SYSTEM_CELLS.join(", ")}"},
+        {holds: ids_at(axis, "cells") == CELLS, issue: "build_system cells must be {CELLS.join(", ")}"},
     }
     rules.extend(items_at(axis, "cells").flat_map(fn(cell) { cell_rules(cell) }))
     rules.push(ContractRule{holds: (number_at(axis, "samples") ?? 0.0) >= 1.0 && (number_at(axis, "warmups") ?? -1.0) >= 0.0, issue: "build_system needs samples and warmups"})
@@ -49,7 +49,7 @@ cell_rules: fn(cell: Dyn) -> [ContractRule] {
 
 // The axis report the gauntlet publishes.
 #Codable
-BuildSystemReport: struct {
+BuildReport: struct {
     id: String,
     required: Bool,
     status: String,
@@ -69,7 +69,7 @@ BuildSystemReport: struct {
 // passed. Each failure and each cell that did not win blocks publication; a
 // harness that left no receipt blocks it with its exit code. The gauntlet
 // checks the contract first, so the axis names its harness.
-run_build_system_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> BuildSystemReport IOError! {
+run_build_system_adapter: fn(axis: Dyn, run: RunContext) -[FS, Exec]> BuildReport IOError! {
     axis_dir: files.join(run.run_dir, "axes/build_system")
     files.create_dir_all(axis_dir)!
     receipt_path: files.join(axis_dir, "receipt.json")
@@ -100,7 +100,7 @@ run_build_system_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> BuildSystemRe
         else -> "loss"
     }
     Ok(
-        BuildSystemReport{
+        BuildReport{
             id: "build_system",
             required: text_at(axis, "status") == Val("required"),
             status: if complete { "complete" } else { "incomplete" },
@@ -117,27 +117,27 @@ run_build_system_adapter: fn(axis: Dyn, run: AxisRun) -[FS, Exec]> BuildSystemRe
 }
 
 test_build_axis: fn() -> Dyn {
-    cells: BUILD_SYSTEM_CELLS.map(fn(id) { "{{\"id\":\"{id}\",\"jet\":[\"{{jet}}\",\"build\"],\"nix\":[\"nix\",\"build\"],\"target\":{{\"ratio_max\":0.25}}}}" }).join(",")
+    cells: CELLS.map(fn(id) { "{{\"id\":\"{id}\",\"jet\":[\"{{jet}}\",\"build\"],\"nix\":[\"nix\",\"build\"],\"target\":{{\"ratio_max\":0.25}}}}" }).join(",")
     json.parse("{{\"status\":\"required\",\"schema\":\"gauntlet-axis-build-system-v1\",\"metric\":\"wall_ns\",\"harness\":\"Tools/Gauntlet/Harness/BuildSystem.mjs\",\"peers\":[{{\"id\":\"jet\",\"required\":true}},{{\"id\":\"nix\",\"required\":true}}],\"cells\":[{cells}],\"samples\":5,\"warmups\":1}}") !! panic("axis: {err:Debug}")
 }
 
 #Test("the manifest's axis has no contract issues, and a missing axis or each wrong field is one") {
-    assert_eq(build_system_contract_issues(test_build_axis()).len(), 0)
-    assert_eq(build_system_contract_issues(Dyn.Null), ["build_system axis is missing"])
+    assert_eq(build_contract_issues(test_build_axis()).len(), 0)
+    assert_eq(build_contract_issues(Dyn.Null), ["build_system axis is missing"])
     wrong: json.parse("{{\"peers\":[{{\"id\":\"jet\",\"required\":true}}],\"cells\":[{{\"id\":\"eval\",\"jet\":[],\"nix\":[\"nix\"],\"target\":{{\"ratio_lt\":1.5}}}}],\"samples\":0}}")!
-    assert_eq(build_system_contract_issues(wrong), ["build_system must be required", "build_system schema must be gauntlet-axis-build-system-v1", "build_system metric must be wall_ns", "build_system harness must be Tools/Gauntlet/Harness/BuildSystem.mjs", "build_system peers must be jet and nix, both required", "build_system cells must be eval, noop, incremental, cold_cache, scratch", "eval: both peers need a command", "eval: target must bound jet/nix at or below 1.00", "build_system needs samples and warmups"])
+    assert_eq(build_contract_issues(wrong), ["build_system must be required", "build_system schema must be gauntlet-axis-build-system-v1", "build_system metric must be wall_ns", "build_system harness must be Tools/Gauntlet/Harness/BuildSystem.mjs", "build_system peers must be jet and nix, both required", "build_system cells must be eval, noop, incremental, cold_cache, scratch", "eval: both peers need a command", "eval: target must bound jet/nix at or below 1.00", "build_system needs samples and warmups"])
 }
 
 #Test("a receipt of won cells is complete and ready; a lost cell blocks; no receipt names the exit code") {
     dir: files.mktemp("build-system-")
     receipt: files.join(dir, "run/axes/build_system/receipt.json")
     files.create_dir_all(files.dirname(receipt))!
-    harness: files.join(dir, BUILD_SYSTEM_HARNESS)
+    harness: files.join(dir, HARNESS)
     files.create_dir_all(files.dirname(harness))!
     files.write(harness, "")!
-    won: BUILD_SYSTEM_CELLS.map(fn(id) { "{{\"id\":\"{id}\",\"target\":{{\"ratio_max\":0.25}},\"status\":\"measured\",\"jet\":{{\"median_ns\":1}},\"nix\":{{\"median_ns\":10}},\"ratio\":0.1,\"verdict\":\"win\"}}" }).join(",")
+    won: CELLS.map(fn(id) { "{{\"id\":\"{id}\",\"target\":{{\"ratio_max\":0.25}},\"status\":\"measured\",\"jet\":{{\"median_ns\":1}},\"nix\":{{\"median_ns\":10}},\"ratio\":0.1,\"verdict\":\"win\"}}" }).join(",")
     files.write(receipt, "{{\"passed\":true,\"failures\":[],\"cells\":[{won}]}}")!
-    run: AxisRun{run_dir: files.join(dir, "run"), jet_bin: "jet", repo_dir: dir.copy()}
+    run: RunContext{run_dir: files.join(dir, "run"), jet_bin: "jet", repo_dir: dir.copy()}
     ready: run_build_system_adapter(test_build_axis(), run)!
     assert(ready.status == "complete" && ready.publication.status == "ready" && ready.publication.blockers.len() == 0)
     assert_eq(json.stringify(ready.verdicts), "{{\"nix\":\"win\"}}")

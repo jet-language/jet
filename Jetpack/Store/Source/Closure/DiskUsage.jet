@@ -155,18 +155,20 @@ store_du_checked_add: fn(total: Int, bytes: Int, message: String) -> Int StoreEr
 // counted once.
 store_du_all: fn() -> MachineDuReport StoreError! {
     ^seen: [FileID:Bool]{}
-    shared_cas_path: pkg_shared_cas_dir()
-    shared_cas: if files.stat(shared_cas_path) == {
-        .Ok(metadata) -> {
-            if metadata.is_symlink || !metadata.is_dir {
-                return Err(StoreError.InvalidData("shared CAS pool is not a real directory: {shared_cas_path}"))
+    shared_cas: if pkg_shared_cas_dir() == {
+        .Ok(shared_cas_path) -> if files.stat(shared_cas_path) == {
+            .Ok(metadata) -> {
+                if metadata.is_symlink || !metadata.is_dir {
+                    return Err(StoreError.InvalidData("shared CAS pool is not a real directory: {shared_cas_path}"))
+                }
+                Val(MachineDuPool{path: shared_cas_path.copy(), bytes: store_measure_machine_tree(shared_cas_path, ^seen)!})
             }
-            Val(MachineDuPool{path: shared_cas_path.copy(), bytes: store_measure_machine_tree(shared_cas_path, ^seen)!})
+            .Err(error) -> {
+                if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
+                None
+            }
         }
-        .Err(error) -> {
-            if !StoreError.IO(error.copy()).is_not_found() { return Err(StoreError.IO(error)) }
-            None
-        }
+        .Err(_) -> None
     }
     ^total: 0
     if shared_cas == {

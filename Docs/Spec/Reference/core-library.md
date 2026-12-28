@@ -646,7 +646,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.plist`
 - `core.encoding.quoted_printable` — RFC 2045 quoted-printable over bytes: `encode`, `decode`, an incremental `decoder` and a streaming `reader`
 - `core.encoding.validate` — `Validate` trait, `FieldChecks<T>` builder (`FieldChecks.over(value).check(holds, at: .steps[i].title, reason: "…").finish()`), and `ValidationError<T>` (`errors_at`, `has_error_at`, `form_errors`) keyed by `FieldPath<T>` (see [`Examples/Data/Validate.jet`](../../../Examples/Data/Validate.jet))
-- `core.effects` — `#Effect` provider traits, host defaults (`default:`), per-operation leaf bounds on `FS`, `Env`, and `DB`, and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, `Exec`, and `Secret`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet) and [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet))
+- `core.effects` — `#Effect` provider traits, host defaults (`default:`), per-operation leaf bounds on `FS`, `Env`, and `DB`, and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, `Exec`, and `Secret` (provider trait `SecretProvider`), swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet) and [`Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet`](../../../Examples/ErrorsAndEffects/Effects/ServiceEffectProviders.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
 - `core.encoding.jsonc`
@@ -715,6 +715,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.text.fmt`
 - `core.text.html`
 - `core.text.wrap`
+- `core.text.names` — splits Jet or foreign identifiers into lowercase words (`split_words`, `foreign_words`) and formats acronym-aware Jet type names (`type_name`) through the shared naming module
 - `core.text.naming`
 - `core.text.parse`
 - `core.text.template` — bounded data templates: `parse_html` (escaped `{{name}}`, raw `{{{name}}}`) and `parse_text`, then `Template.render` over any `Encode` value; sections, comments, missing-field spans, and depth, output and step limits as `TemplateError`
@@ -3895,13 +3896,26 @@ LF is a change and so is a last newline that goes. In each changed place the
 deleted lines come before the inserted ones. `apply(old, unified(lines(old,
 new)))` is `new` for every pair of texts.
 
+### `core.text.names`
+
+Splits identifiers into lowercase words and formats Jet type names using the
+rules owned by `core.text.naming`.
+
+```text
+split_words: fn(name: String) -[]> [String]
+foreign_words: fn(name: String, after_digit: Bool{false}) -[]> [String]
+type_name: fn(name: String) -[]> String
+```
+
 ### `core.text.naming`
 
-The toolchain's own: a program changes an outside name with `#Rename`.
+The toolchain's own: outside packages reach only `core.text.names`,
+and a program changes an outside name with `#Rename`.
 
 ```text
 words: fn(name: String) -[]> [String]
 foreign_words: fn(name: String, after_digit: Bool{false}) -[]> [String]
+split_words: fn(name: String) -[]> [String]
 capitalized: fn(word: String) -[]> String
 snake: fn(name: String) -[]> String
 screaming: fn(name: String) -[]> String

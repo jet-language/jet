@@ -201,7 +201,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.net.dtls` | Mixed | `Core/Net/DTLS.jet` runs `core.net.tls`'s DTLS 1.2 engine (`Core/Net/TLS/DTLSEngine.jet`: framing, flights, handshakes, cookies and replay protection) over `core.net` UDP and the monotonic clock. |
 | `core.net.ip` | Jet | `Core/Net/IP.jet` owns IPv4 and IPv6 addresses and CIDR networks. |
 | `core.net.ws` | Mixed | `Core/Net/Ws.jet` owns the URL, the opening handshake, the frame codec and the live hub over a `core.net` TCP or `core.net.tls` stream. |
-| `core.package` | Jet | `Core/Package/Package.jet` owns SPDX license expressions: the one parser, checker and writer, over the SPDX License List rows in `Core/Package/SpdxCatalog.jet`. |
+| `core.package` | Jet | `Core/Package/License.jet` owns SPDX license expressions: the one parser, checker and writer, over the SPDX License List rows in `Core/Package/SpdxCatalog.jet`. |
 | `core.plugin` | Intrinsic | `Core/Plugin/Plugin.jet` is the WASM Component boundary; the compiler attaches the component interface and `load` is the native route. |
 | `core.predicate` | Jet | `Core/Predicate/Predicate.jet` owns `Predicate<T>`, the one rule value: its compiled `holds` and the node arena its readers translate. |
 | `core.prelude` | Intrinsic | `Core/Prelude/Prelude.jet`: `keep` is the compiler's use-site barrier; the other helpers are plain Jet. |
@@ -213,6 +213,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.tasks` | Mixed | `Core/Tasks/Tasks.jet` owns task state transitions; timers and the scheduler's identity are host cells. |
 | `core.tasks.protocol` | Jet | `Core/Tasks/Protocol.jet` expands a `Protocol{…}` exchange into its two typestate handles, message structs and link. |
 | `core.text.diff` | Jet | `Core/Text/Diff.jet` owns the one line diff, the unified patch format and the edit distance of names. |
+| `core.text.names` | Jet | `Core/Text/Names.jet` exposes the public `split_words`, `foreign_words` and `type_name` helpers over `core.text.naming`. |
 | `core.text.naming` | Jet | `Core/Text/Naming.jet`, `priv(toolchain)`: the one owner of word splitting, the acronym list and how a name is spelled in data keys, environment variables, flags, SQL and headers. |
 | `core.text.html` | Jet | `Core/Text/HTML.jet` owns XML-safe escaping and bounded entity decoding. |
 | `core.text.parse` | Jet | `Core/Text/Parse.jet` owns scanning, splitting and number parsing. |

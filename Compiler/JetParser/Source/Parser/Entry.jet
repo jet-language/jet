@@ -156,8 +156,10 @@ parse_lexed: fn(lexed: ^^lexer.Lexed) -> foundation.ParseResult {
 
 // Parse just the supplied token slice with its aggregate source available for
 // canonical source-dependent diagnostics. REPL turns never reparse old tokens.
-parse_lexed_with_source: fn(lexed: ^^lexer.Lexed, source: [U8], line_starts: [Int]) -> foundation.ParseResult {
-    parse_lexed_lines(lexed, source, line_starts, false, true)
+// When `source` holds a shifted slice starting at `source_offset` (as in
+// synthetic template spans), pass `source_offset` and shifted `line_starts`.
+parse_lexed_with_source: fn(lexed: ^^lexer.Lexed, source: [U8], line_starts: [Int], source_offset: Int{0}) -> foundation.ParseResult {
+    parse_lexed_lines(lexed, source, line_starts, false, true, false, source_offset)
 }
 
 // parse_lexed_with_source on the admitted compiler threads: a large source
@@ -230,13 +232,13 @@ collect_late_names: fn(tok_tables: lexer.TokenTables) -> {base: Int, names: [Str
 // so no token list is copied on the way). One thread: this entry spawns
 // nothing, so it stays infallible for the `Never!` callers of the parse
 // entry points above.
-parse_lexed_lines: fn(input: ^^lexer.Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool, join_effects: Bool{true}, declares_hooks: Bool{false}) -> foundation.ParseResult {
+parse_lexed_lines: fn(input: ^^lexer.Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool, join_effects: Bool{true}, declares_hooks: Bool{false}, source_offset: Int{0}) -> foundation.ParseResult {
     ^lexed: input.move()
-    source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
+    source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { source_offset }
     tokens: lexed.tokens.move()
     lexed.tokens = [lexer.Token]{}
     prepared: shared.prepare_tokens(tokens, ^lexed.tables)
-    shared.parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move(), join_effects, declares_hooks)
+    shared.parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move(), join_effects, declares_hooks, source_offset)
 }
 
 // Parallel source-to-AST parse: lexes into per-chunk `LexedChunk`s directly
@@ -401,7 +403,7 @@ parse_tokens: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> foundation
     shared.parse_prepared(prepared, [foundation.Diagnostic]{}, source_end, [Int]{}, [U8]{}, false, owned_tables, true)
 }
 
-priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: ^[Int], source: ^[U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool, declares_hooks: Bool) -> foundation.ParseResult {
+priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: ^[Int], source: ^[U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool, declares_hooks: Bool, source_offset: Int{0}) -> foundation.ParseResult {
     ^prepared: input.move()
     if prepared.diagnostics.len() > 0 {
         ^diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }])
@@ -411,7 +413,7 @@ priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: 
     tokens: prepared.tokens.move()
     prepared.tokens = [lexer.Token]{}
     word_ids: shared.word_ids_for(tables)
-    ^state: shared.State{tokens: tokens.move(), tables: [lexer.TokenTables]{tables.move()}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: replace(^line_starts, [Int]{}), sources: [[U8]]{replace(^source, [U8]{})}, allow_environment_reads: allow_environment_reads, words: word_ids}
+    ^state: shared.State{tokens: tokens.move(), tables: [lexer.TokenTables]{tables.move()}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: replace(^line_starts, [Int]{}), sources: [[U8]]{replace(^source, [U8]{})}, source_offset: source_offset, allow_environment_reads: allow_environment_reads, words: word_ids}
     if !declares_hooks { state.marker_scopes = shared.marker_scopes2(state.tokens, state.tables[0]) }
     state.bound_size_rows = shared.bound_size_rows(state.tokens, state.tables[0])
     ^program: parse_program(^state)
@@ -432,7 +434,7 @@ priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: 
     if join_effects { join_effect_impls_with_tables(^state.tables[0], ^program, ^state.diagnostics) }
     source = state.sources.pop() ?? panic("parser lost its source buffer")
     line_starts = state.line_starts.move()
-    program.debug_sites = debug_trace_sites(state.tokens, state.tables[0], source)
+    program.debug_sites = debug_trace_sites_at(state.tokens, state.tables[0], source, source_offset)
     program.tables.call_closes = call_closes2(state.tokens, state.tables[0])
     final_tables: state.tables.pop() ?? lexer.token_tables()
     late: collect_late_names(final_tables)
@@ -2372,10 +2374,10 @@ line_starts2: fn(source: [U8]) -> [Int] {
 
 // Fence expansion runs before parsing. A fence error stops the
 // parse like any token-level rejection: no partially expanded AST is built.
-parse_prepared: fn(input: ^^FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool{true}, declares_hooks: Bool{false}) -> foundation.ParseResult {
+parse_prepared: fn(input: ^^FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool{true}, declares_hooks: Bool{false}, source_offset: Int{0}) -> foundation.ParseResult {
     ^bytes: source.copy()
     ^starts: line_starts.copy()
-    parse_prepared_unit(^^input, lexer_diagnostics, source_end, ^starts, ^bytes, allow_environment_reads, ^^tables, join_effects, declares_hooks)
+    parse_prepared_unit(^^input, lexer_diagnostics, source_end, ^starts, ^bytes, allow_environment_reads, ^^tables, join_effects, declares_hooks, source_offset)
 }
 
 // Just past one marker head or bracketed marker list (relative to the

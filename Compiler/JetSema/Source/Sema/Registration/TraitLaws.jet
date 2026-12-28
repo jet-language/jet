@@ -14,13 +14,13 @@ use {
     core.collections.[Row, Rows]
     foundation: jet_foundation.common
     entry: jet_parser.entry
+    parser: jet_parser.shared
 }
 use {
     lexer: jet_lexer.shared
     marker_names: jet_foundation.marker_names
     names: jet_foundation.names
     nodes: jet_foundation.nodes
-    parser: jet_parser.shared
     remap: jet_foundation.remap
     test_artifacts: jet_foundation.test_artifacts
     types: jet_foundation.types
@@ -76,8 +76,12 @@ add5: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGr
                 ^_: names.name_intern(^declared.names, shared3.graph_name_text(graph, definition.name))
                 first: declared.law_rows.len()
                 loop law in definition.laws {
-                    if law.span.start < 0 || law.span.end > bytes.len() { skip }
-                    source: String.from_bytes(bytes.slice(law.span.start, law.span.end)) !! skip
+                    // An unavailable source must reach the ordinary law
+                    // parse-fault path, never disappear from the law table.
+                    ^source: ""
+                    if law.span.start >= 0 && law.span.end >= law.span.start && law.span.end <= bytes.len() {
+                        source = String.from_bytes(bytes.slice(law.span.start, law.span.end)) !! ""
+                    }
                     declared.law_rows.push(declared.laws.add(TraitLaw{name: shared3.graph_name_text(graph, law.name), source: source}))
                 }
                 declared.group_rows.push(declared.groups.add(TraitLawGroup{first: first, count: declared.law_rows.len() - first}))
@@ -93,11 +97,8 @@ add5: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGr
         loop written in trait_law_impls(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.items) {
             laws: of2(written.trait_name, declared)
             loop (index, law) in laws {
-                // Each law parses as its own unit, numbered from a byte of
-                // the impl past the one its trait defaults take.
-                offset: written.at.start + 2 + index
-                if offset >= written.end { break }
-                tests.push(trait_law_test(^type_delta, ^graph, module_index, written, law, offset, ^faults))
+                fallback: written.at.start + 2 + index
+                tests.push(trait_law_test(^type_delta, ^graph, module_index, written, law, fallback, ^faults))
             }
         }
         if tests.len() == 0 { skip }
@@ -173,32 +174,65 @@ trait_law_blocks: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
     }
 }
 
+priv trait_law_source_end: fn(segments: [shared3.SourceSegment], fallback_len: Int) -> Int {
+    ^end: fallback_len
+    loop segment in segments {
+        if segment.generated.end > end { end = segment.generated.end }
+    }
+    end
+}
+
+// Allocate synthetic template positions mapped back to `written.at` so every
+// AST span inside the generated law maps cleanly into the module's source.
+priv trait_law_take_offset: fn(graph: ^shared3.RegistrationGraph, module_index: Int, written: TraitLawImpl, fallback: Int, source_len: Int) -> Int {
+    if graph.modules[module_index].source_segments.len() > 0 {
+        source_end: trait_law_source_end(graph.modules[module_index].source_segments, graph.modules[module_index].source.count_bytes())
+        if foundation.template_take(^graph.modules[module_index].source_segments[0].templates, written.at, source_len + 1, source_end) == .Val(position) {
+            return position
+        }
+    }
+    fallback
+}
+
+priv trait_law_stop_source: fn(fault: String) -> String {
+    report: trait_law_literal("internal compiler error: {fault}")
+    "#Test(\"law\") {{\n    panic(\"{report}\")\n}}\n"
+}
+
 // The test of `law` for the impl `written` in the module row
-// `module_index`, parsed from `offset`: the property itself, or a skipped
-// test whose name says why the law is not checked. Pushes onto `faults` why
-// the compiler could not make the test (sema_trait_law_stopped), else None.
-trait_law_test: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, module_index: Int, written: TraitLawImpl, law: TraitLaw, offset: Int, faults: ^[String?]) -> foundation.TestDef {
+// `module_index`, allocated via template spans mapped to `written.at`: the
+// property itself, or a skipped test whose name says why the law is not
+// checked. Pushes onto `faults` why the compiler could not make the test
+// (sema_trait_law_stopped), else None.
+trait_law_test: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, module_index: Int, written: TraitLawImpl, law: TraitLaw, fallback: Int, faults: ^[String?]) -> foundation.TestDef {
     trait_name: trait_law_leaf(written.trait_name)
     name: "{trait_name}.{law.name} for {written.type_name}"
     if trait_law_waiver(graph.interner.names, graph.modules[module_index].program.tables, written.markers, law.name) == .Val(reason) {
+        offset: trait_law_take_offset(^graph, module_index, written, fallback, TRAIT_LAW_SKIP.count_bytes())
         return trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, "{name}, waived: {reason}", ^faults)
     }
     if !foundation.type_is_none(written.rhs) {
         rhs: written.rhs
         if foundation.types_view(graph.interner, type_delta, rhs) != (foundation.TypeView.Named{name: written.type_name.copy()}) {
+            offset: trait_law_take_offset(^graph, module_index, written, fallback, TRAIT_LAW_SKIP.count_bytes())
             return trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, "{name}, not checked: the impl compares with `{foundation.type_name(foundation.types_syntax(graph.interner, type_delta, rhs))}`", ^faults)
         }
     }
     // The law already parsed in its trait, and `Self` becomes a type name:
     // text that does not parse now is the compiler's fault, not the law's.
-    ^test: trait_law_parse(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, trait_law_self(law.source, written.type_name)) !! {
-        return trait_law_stopped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, name, "the law `{law.name}` of `{trait_name}` for `{written.type_name}` does not reparse: {err.message}", ^faults)
+    law_source: trait_law_self(law.source, written.type_name)
+    law_offset: trait_law_take_offset(^graph, module_index, written, fallback, law_source.count_bytes())
+    ^test: trait_law_parse(^graph.interner.names, ^graph.modules[module_index].program.tables, law_offset, law_source) !! {
+        fault: "the law `{law.name}` of `{trait_name}` for `{written.type_name}` does not reparse: {err.message}"
+        stop_offset: trait_law_take_offset(^graph, module_index, written, fallback, trait_law_stop_source(fault).count_bytes())
+        return trait_law_stopped(^graph.interner.names, ^graph.modules[module_index].program.tables, stop_offset, name, fault, ^faults)
     }
     loop parameter in test.params {
         ^seen: [Int]{}
         ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
         reason: shared3.property_param_ungeneratable(^type_delta, graph, module_index, ty_id, ^seen) ?? skip
-        return trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, offset, "{name}, not checked: {reason}", ^faults)
+        skip_offset: trait_law_take_offset(^graph, module_index, written, fallback, TRAIT_LAW_SKIP.count_bytes())
+        return trait_law_skipped(^graph.interner.names, ^graph.modules[module_index].program.tables, skip_offset, "{name}, not checked: {reason}", ^faults)
     }
     test.name = names.name_intern(^graph.interner.names, name)
     faults.push(None)
@@ -247,8 +281,7 @@ trait_law_skipped: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables
 // fault, which `faults` records. `jet test` runs every other test, then ends
 // as an internal compiler error (exit 101).
 trait_law_stopped: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, offset: Int, name: String, fault: String, faults: ^[String?]) -> foundation.TestDef {
-    report: trait_law_literal("internal compiler error: {fault}")
-    ^test: trait_law_parse(^ast_names, ^tables, offset, "#Test(\"law\") {{\n    panic(\"{report}\")\n}}\n") !! trait_law_empty(offset)
+    ^test: trait_law_parse(^ast_names, ^tables, offset, trait_law_stop_source(fault)) !! trait_law_empty(offset)
     test.name = names.name_intern(^ast_names, name)
     test.name_expr = None
     faults.push(Val(fault.copy()))
@@ -287,17 +320,20 @@ trait_law_literal: fn(text: String) -> String {
     String.from_bytes(out) !! "a law's test could not be made"
 }
 
-// The one test `source` declares, parsed as if it began at byte `offset`;
-// else what the parser found instead.
+// The one test `source` declares, lexed without padded bytes, shifted to
+// start at `offset`, and parsed with `source` at `source_offset: offset` so
+// balanced DSL literals (`dsl_source_slice`) and `;` line checks work.
 trait_law_parse: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, offset: Int, source: String) -> foundation.TestDef Err! {
-    ^bytes: [U8]{}
-    loop _ in 0..<offset { bytes.push(32) }
-    loop byte in source.bytes() { bytes.push(byte) }
+    bytes: source.bytes()
     ^lexed: terminators.lex_generated(bytes)
+    loop token_index in 0..<lexed.tokens.len() {
+        lexer.token_shift_spans(^lexed.tokens[token_index], offset, ^lexed.tables.literals)
+    }
     ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
     names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
     lexer.lexed_sweep_names(^lexed, resolved.remap)
-    parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed_with_source(^^lexed, bytes, parser.line_starts2(bytes)))
+    line_starts: [loop start in parser.line_starts2(bytes) { start + offset }]
+    parsed: remap.ast_merge_late_names(^ast_names, entry.parse_lexed_with_source(^^lexed, bytes, line_starts, source_offset: offset))
     if parsed.diagnostics.len() > 0 { return Err("{parsed.diagnostics[0].what}") }
     if parsed.program.items.len() != 1 {
         return Err("it declares {parsed.program.items.len()} items, not one test")
@@ -381,6 +417,49 @@ trait_law_name_byte: fn(byte: U8) -> Bool {
     assert_eq(faults[1], None)
     assert_eq(names.ast_name_text(test_names, tests[1].name), "Equatable.law1 for Price")
     assert_eq(tests[1].params.len(), 1)
+}
+
+#Test("trait laws allocate distinct template spans that map back to the impl without padding") {
+    ^test_names: names.name_table_compilation()
+    ^tables: nodes.ast_tables()
+    ^rows: [foundation.TemplateSpan]{}
+    impl_at: foundation.Span{start: 20, end: 23}
+    ^previous_end: 0
+    loop index in 0..<6 {
+        source: "#Test law{index}: fn(a: Price) {{\n    assert(a == a)\n}}\n"
+        offset: foundation.template_take(^rows, impl_at, source.count_bytes() + 1, 30) ?? panic("no template span room")
+        assert(offset >= foundation.TEMPLATE_SPAN_BASE)
+        assert(offset >= previous_end)
+        test: trait_law_parse(^test_names, ^tables, offset, source) !! panic("law{index}: {err.message}")
+        assert(test.span.start >= offset)
+        assert(test.span.end <= offset + source.count_bytes() + 1)
+        assert_eq(foundation.template_origin(rows, test.span), impl_at)
+        previous_end = test.span.end
+    }
+    assert_eq(rows.len(), 6)
+}
+
+#Test("trait laws keep unpadded sources at template offsets for DSL literals and arm semicolons") {
+    ^test_names: names.name_table_compilation()
+    ^tables: nodes.ast_tables()
+    ^rows: [foundation.TemplateSpan]{}
+    impl_at: foundation.Span{start: 20, end: 23}
+    dsl_source: "#Test dsl: fn(a: Price) {{\n    re: Regex{{^[a-z]+$}}\n    assert(a == a)\n}}\n"
+    dsl_offset: foundation.template_take(^rows, impl_at, dsl_source.count_bytes() + 1, 30) ?? panic("no template span room")
+    dsl_test: trait_law_parse(^test_names, ^tables, dsl_offset, dsl_source) !! panic("dsl law: {err.message}")
+    assert_eq(dsl_test.body.len(), 2)
+    binding: foundation.ast_stmt_val(tables, dsl_test.body[0]).binding
+    typed_view: foundation.ast_expr_typed_lit(tables, binding.init)
+    dsl_text: if typed_view.body == .ByteText(parts) && parts.len() == 1 && parts[0] == .DSL(raw, _, _) {
+        names.ast_name_text(test_names, raw)
+    } else {
+        ""
+    }
+    assert_eq(dsl_text, "^[a-z]+$")
+    semi_source: "#Test semi: fn(a: Price) {{\n    if {{\n        a == a -> assert(true);\n        else -> assert(true)\n    }}\n}}\n"
+    semi_offset: foundation.template_take(^rows, impl_at, semi_source.count_bytes() + 1, 30) ?? panic("no template span room")
+    semi_test: trait_law_parse(^test_names, ^tables, semi_offset, semi_source) !! panic("semi law: {err.message}")
+    assert_eq(semi_test.body.len(), 1)
 }
 
 shared3: module {

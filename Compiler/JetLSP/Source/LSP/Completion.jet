@@ -187,7 +187,7 @@ prefix_start: fn(lexed: lexer.Lexed, offset: Int) -> Int {
 // written right after a receiver word, or a `.` after anything else.
 After: enum {
     Plain,
-    Receiver(token: lexer.Token),
+    Receiver(token: lexer.Token, chained: Bool),
     Stray,
 }
 
@@ -204,7 +204,7 @@ after2: fn(lexed: lexer.Lexed, start: Int) -> After {
     if receiver.span.end != lexed.tokens[dot].span.start || !word_token(receiver) {
         return After.Stray
     }
-    After.Receiver{token: receiver}
+    After.Receiver{token: receiver, chained: dot >= 2 && lexed.tokens[dot - 2].kind == lexer.TOKEN_DOT}
 }
 
 // What `receiver.` completes against.
@@ -347,9 +347,22 @@ local_ast_owner: fn(view: shared.View2, def: types.SemDef) -> String? {
     items_find_local_owner(view.checked.modules[module_index].ast_names, view.checked.modules[module_index].tables, view.checked.modules[module_index].items, def.def_span)
 }
 
-member_scope: fn(view: shared.View2, receiver_end: Int) -> MemberScope? {
+member_scope: fn(view: shared.View2, receiver_end: Int, receiver: String, chained: Bool) -> MemberScope? {
     index: view.checked.index ?? return None
-    target: shared.target_at(view, receiver_end) ?? return None
+    // A trailing dot can leave no expression in the recovered syntax tree.
+    // Use the written import only if no other visible binding shadows it.
+    resolved: shared.target_at(view, receiver_end)
+    if resolved == None {
+        if chained { return None }
+        path: view.module_path ?? return None
+        doc: view.checked.modules[shared.module_index2(view.checked, path) ?? return None]
+        imported: symbols.symbol_imported_module(view.checked.modules, doc, doc.imports, receiver) ?? return None
+        loop symbol in view.checked.symbols {
+            if symbol.name == receiver && symbol.kind != symbols.SemSymbolKind.Module && scope_candidate(symbol, view.module_path, receiver_end) { return None }
+        }
+        return Val(MemberScope.Module{path: imported})
+    }
+    target: resolved
     def: shared.definition_at(index, target) ?? return None
     if def.kind == {
         .Local(_, ty) -> {
@@ -540,10 +553,11 @@ response2: fn(server: Server, params: Dyn?, id: Dyn) -> String {
     after: after2(view.lexed, start)
     if after == {
         .Plain -> {}
-        .Receiver(token) -> {
-            if member_scope(view, token.span.end - 1) == {
+        .Receiver(token, chained) -> {
+            if member_scope(view, token.span.end - 1, lexer.token_text(view.lexed.tables, token), chained) == {
                 .Val(scope) -> member = Val(scope)
                 .None -> {
+                    if chained { return response4(id, "{{\"isIncomplete\":false,\"items\":[]}}") }
                     packages: package_items(server, view, lexer.token_text(view.lexed.tables, token), prefix)
                     return response4(id, "{{\"isIncomplete\":false,\"items\":[{packages.join(",")}]}}")
                 }

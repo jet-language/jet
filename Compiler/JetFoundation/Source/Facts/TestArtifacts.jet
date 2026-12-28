@@ -41,6 +41,8 @@ TTestFact: struct {
     // The written `reruns: N` count of a unit test; 0 when the test asks for
     // no reruns, so `--reruns` and the profile's count leave it alone.
     reruns: Int{0},
+    // Whether the test body contains a `.measure { … }` region (`jet test --measure`).
+    measured: Bool{false},
 }
 
 // A property test's law (#6015 c5), each part as its source text: the `#Requires`
@@ -255,6 +257,18 @@ checked_test_law: fn(names: names_mod.NameTable, tables: common.ASTTables, test:
     TTestLawFact{precondition: precondition, partitions: partitions, relation: visitor.relation.copy(), surfaces: visitor.surfaces.copy()}
 }
 
+// Whether `test` contains a `.measure { … }` region (`jet test --measure`).
+checked_test_measured: fn(names: names_mod.NameTable, tables: common.ASTTables, test: common.TestDef) -> Bool {
+    loop statement in test.body {
+        if common.ast_stmt_kind(tables, statement) == .ScopeMember {
+            if names_mod.ast_name_text(names, common.ast_stmt_scope_member(tables, statement).name) == "measure" {
+                return true
+            }
+        }
+    }
+    false
+}
+
 // The checked fact of `test` in the module `module_identity`, whose identity
 // text is `module_text`, whose source text is `source` and whose AST tables
 // are `tables`.
@@ -294,6 +308,7 @@ checked_test_artifact_fact: fn(type_table: common.Interner, type_delta: ^[common
         generation_unavailable_reason: None,
         law: if test.params.len() == 0 { None } else { Val(checked_test_law(names, tables, test, source)) },
         reruns: checked_test_reruns(tables, test),
+        measured: checked_test_measured(names, tables, test),
     }
 }
 
