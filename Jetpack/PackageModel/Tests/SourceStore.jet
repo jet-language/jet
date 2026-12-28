@@ -1,6 +1,7 @@
 // Source-store contracts; all filesystem fixtures have explicit held scratch
 // parents, so these tests do not alter the user's default source store.
 use {
+    ownership: jet_pkg_model.ownership
     source_store: jet_pkg_model.source_store
     tree_hash: jetpack_foundation.tree_hash
     files: core.files
@@ -145,4 +146,51 @@ pkg_source_store_test_root: fn(label: String) -[FS, Env]> String {
         .Ok(_) -> panic("a tampered entry must fail verification")
     }
     files.remove_all(root) !! panic("fixture cleanup")
+}
+
+#Test("owned file publication preserves unrelated files") {
+    dst: pkg_source_store_test_root("owned-file")
+    owner: ownership.pkg_owner("demo", "source")
+    pin: files.join(dst, "demo.sha256")
+    files.write(pin, "user") !! panic("pin")
+    assert(ownership.pkg_write_owned(pin, "new".bytes(), owner) == .Err(_))
+    assert_eq(files.read(pin) !! panic("local pin"), "user")
+    tool: files.join(dst, "executable")
+    ownership.pkg_write_owned(tool, "v1".bytes(), owner) !! panic("install")
+    ownership.pkg_write_owned(tool, "v2".bytes(), owner) !! panic("update: {err}")
+    ownership.pkg_remove_owned(tool, owner) !! panic("uninstall")
+    assert(!files.lexists(tool))
+    files.write(tool, "user") !! panic("new tool")
+    assert(ownership.pkg_remove_owned(tool, owner) == .Err(_))
+    assert_eq(files.read(tool) !! panic("user tool"), "user")
+}
+
+#Test("publication resumes with private siblings") {
+    root: pkg_source_store_test_root("resume")
+    path: files.join(root, "current")
+    owner: ownership.pkg_owner("profile", "current")
+    ownership.pkg_write_owned(path, "old".bytes(), owner) !! panic("initial")
+    previous: files.join(root, ".jetpack-stage-previous")
+    files.write(previous, "new") !! panic("stage")
+    ownership.pkg_publish_owned(previous, path, owner, retain: true) !! panic("swap")
+    local: files.join(root, ".jetpack-stage-local")
+    files.write(local, "keep") !! panic("private file")
+    ownership.pkg_write_owned(path, "next".bytes(), owner) !! panic("resume")
+    assert_eq(files.read(path) !! panic("pointer"), "next")
+    assert(!files.lexists(previous))
+    assert_eq(files.read(local) !! panic("local"), "keep")
+}
+
+#Test("publication follows a change of tool source") {
+    root: pkg_source_store_test_root("transition")
+    path: files.join(root, "tool")
+    old: ownership.pkg_owner("tool", "first")
+    next: ownership.pkg_owner("tool", "second")
+    ownership.pkg_write_owned(path, "first".bytes(), old) !! panic("initial")
+    stage: ownership.pkg_owned_stage_path(path) !! panic("staging")
+    files.write(stage, "second") !! panic("write")
+    assert(ownership.pkg_publish_owned(stage, path, next) == .Err(_))
+    ownership.pkg_publish_owned(stage, path, next, previous: Val(old)) !! panic("publish")
+    ownership.pkg_require_owned(path, next) !! panic("receipt")
+    assert_eq(files.read(path) !! panic("read"), "second")
 }

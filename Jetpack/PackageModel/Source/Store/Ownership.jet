@@ -1,0 +1,206 @@
+// One receipt per published identity. It lives beside the entry so it never
+// changes a package digest. The receipt is durable before the rename. A
+// stopped writer can leave private staging, never a gap at the public name.
+use {
+    files: core.files
+    tree_hash: jetpack_foundation.tree_hash
+    digest
+}
+
+pkg_owner: fn(package: String, source: String) -> String {
+    "{package.len()}:{package}{source.len()}:{source}"
+}
+
+pkg_owned_error: fn(path: String) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("Jetpack cannot verify ownership or unchanged contents of `{path}`. Move it aside or choose another destination, then retry.")})
+}
+
+// Walk from an anchor. Every operation on the leaf uses the retained parent.
+pkg_owned_parent: fn(path: String) -[FS]> Directory IOError! {
+    leaf: files.basename(path)
+    if leaf == "" || leaf == "." || leaf == ".." || path.ends_with("/") || path.contains("\\") { return Err(pkg_owned_error(path)) }
+    ^parent: files.open_directory(if path.starts_with("/") { "/" } else { "." })!
+    loop part in files.dirname(path).split("/") {
+        if part == "" || part == "." { skip }
+        if part == ".." { return Err(pkg_owned_error(path)) }
+        parent = parent.open_directory(part)!
+    }
+    Ok(parent)
+}
+
+// Include the identity, mode and bytes of every member, including hidden
+// entries and empty directories. Link text is data, never a traversal.
+pkg_owned_digest: fn(parent: Directory, name: String, depth: Int) -[FS, Time.Wait]> String IOError! {
+    if depth > 256 { return Err(pkg_owned_error(name)) }
+    info: parent.entry_stat(name)!
+    ^hash: tree_hash.StreamingSHA256.new()
+    hash.update("{info.id.device}:{info.id.inode}:{info.mode}:".bytes())
+    if {
+        info.is_symlink -> hash.update(parent.read_link(name)!.bytes())
+        info.is_dir -> {
+            child: parent.open_directory(name)!
+            if child.stat()!.id != info.id { return Err(pkg_owned_error(name)) }
+            ^names: tree_hash.foundation_held_tree_names(child)!
+            names.sort()
+            loop item in names {
+                key: pkg_owned_digest(child, item, depth + 1)!
+                hash.update("{item.len()}:{item}{key}".bytes())
+            }
+        }
+        info.is_file -> {
+            ^reader: parent.open(name)!
+            if reader.stat()!.id != info.id { return Err(pkg_owned_error(name)) }
+            ^read: 0
+            loop {
+                chunk: reader.read_bytes(65536)!
+                if chunk.len() == 0 { break }
+                read += chunk.len()
+                if read > info.size { return Err(pkg_owned_error(name)) }
+                hash.update(chunk)
+            }
+            if read != info.size { return Err(pkg_owned_error(name)) }
+        }
+        else -> return Err(pkg_owned_error(name))
+    }
+    if !tree_hash.foundation_same_file_identity(info, parent.entry_stat(name)!) { return Err(pkg_owned_error(name)) }
+    Ok(hash.finalize_hex())
+}
+
+OwnedReceipt: struct {
+    name: String,
+    bytes: [U8],
+    identity: FileID,
+}
+
+pkg_owned_receipt: fn(parent: Directory, name: String, logical: String, owner: String) -[FS, Time.Wait]> OwnedReceipt IOError! {
+    id: parent.entry_stat(name)!.id
+    root: parent.stat()!.id
+    key: digest.pkg_sha256_hex("{root.device}:{root.inode}:{id.device}:{id.inode}:{logical}".bytes())
+    hash: pkg_owned_digest(parent, name, 0)!
+    if parent.entry_stat(name)!.id != id { return Err(pkg_owned_error(name)) }
+    Ok(OwnedReceipt{name: ".jetpack-owned-{key}", bytes: "jetpack 1\n{key}\n{owner}\n{hash}\n".bytes(), identity: id})
+}
+
+pkg_owned_verify: fn(parent: Directory, name: String, path: String, owner: String) -[FS, Time.Wait]> OwnedReceipt IOError! {
+    receipt: pkg_owned_receipt(parent, name, files.basename(path), owner) !! return Err(pkg_owned_error(path))
+    info: parent.entry_stat(receipt.name) !! return Err(pkg_owned_error(path))
+    if !info.is_file || info.is_symlink || info.links != 1 || info.size != receipt.bytes.len() { return Err(pkg_owned_error(path)) }
+    ^reader: parent.open(receipt.name) !! return Err(pkg_owned_error(path))
+    if reader.stat()!.id != info.id || tree_hash.foundation_read_handle_bounded(^reader, info.size, pkg_owned_error(path))! != receipt.bytes { return Err(pkg_owned_error(path)) }
+    Ok(receipt)
+}
+
+pkg_require_owned: fn(path: String, owner: String) -[FS, Time.Wait]> IOError! {
+    parent: pkg_owned_parent(path)!
+    _: pkg_owned_verify(parent, files.basename(path), path, owner)!
+}
+
+pkg_owned_discard: fn(parent: Directory, name: String, path: String, owner: String) -[FS, Time.Wait]> IOError! {
+    receipt: pkg_owned_verify(parent, name, path, owner)!
+    if parent.entry_stat(name)!.id != receipt.identity { return Err(pkg_owned_error(path)) }
+    tree_hash.foundation_remove_held_tree(parent, name)!
+    parent.remove(receipt.name)!
+    parent.fsync()!
+}
+
+pkg_remove_owned: fn(path: String, owner: String) -[FS, Time.Wait]> IOError! {
+    parent: pkg_owned_parent(path)!
+    pkg_owned_discard(parent, files.basename(path), path, owner)!
+}
+
+// The versioned tool pointer is itself a receipt once the generation
+// and its witness have been verified. Never replace an existing receipt.
+pkg_recognize_current: fn(path: String, canonical: String) -[FS, Time.Wait]> IOError! {
+    if files.basename(path) != "current" || !canonical.starts_with("jet-profile-current-v1\n") { return Err(pkg_owned_error(path)) }
+    parent: pkg_owned_parent(path)!
+    owner: pkg_owner("profile", "current")
+    receipt: pkg_owned_receipt(parent, "current", "current", owner)!
+    info: parent.entry_stat("current")!
+    if !info.is_file || info.is_symlink || info.links != 1 || info.size != canonical.len() || info.id != receipt.identity { return Err(pkg_owned_error(path)) }
+    ^reader: parent.open("current")!
+    if reader.stat()!.id != info.id || tree_hash.foundation_read_handle_bounded(^reader, info.size, pkg_owned_error(path))! != canonical.bytes() { return Err(pkg_owned_error(path)) }
+    ^writer: parent.create_new(receipt.name, mode: Val(0o600))!
+    writer.write_bytes(receipt.bytes)!
+    writer.fsync()!
+    parent.fsync()!
+    pkg_require_owned(path, owner)!
+}
+
+
+// Writers hold the destination lock. Only a complete sibling with a
+// receipt for this public name and owner can be retired on retry.
+pkg_recover_owned: fn(path: String, owner: String) -[FS, Time.Wait]> IOError! {
+    parent: pkg_owned_parent(path)!
+    loop name in tree_hash.foundation_held_tree_names(parent)! {
+        if !name.starts_with(".jetpack-stage-") && !name.starts_with(".jet-vendor-") && !name.starts_with(".jet-dep-view-") { skip }
+        if name == files.basename(path) { skip }
+        if pkg_owned_verify(parent, name, path, owner) == .Ok(_) {
+            pkg_owned_discard(parent, name, path, owner)!
+        }
+    }
+}
+
+pkg_owned_stage_path: fn(path: String) -[FS]> String IOError! {
+    parent: pkg_owned_parent(path)!
+    key: digest.pkg_sha256_hex(path.bytes())
+    ^attempt: 0
+    loop {
+        name: ".jetpack-stage-{key}-{attempt}"
+        if parent.entry_stat(name) == .Err(error) {
+            if error == .NotFound(_) { return Ok(files.join(files.dirname(path), name)) }
+            return Err(error)
+        }
+        attempt += 1
+    }
+}
+
+
+// The caller exclusively created stage and completed all writes. A retained
+// old entry is a rollback copy. Its receipt stays bound to the public name.
+pkg_publish_owned: fn(stage: String, path: String, owner: String, create_only: Bool{false}, retain: Bool{false}, previous: String?{None}) -[FS, Time.Wait]> IOError! {
+    parent: pkg_owned_parent(path)!
+    name: files.basename(path)
+    staged: files.basename(stage)
+    if name == staged || pkg_owned_parent(stage)!.stat()!.id != parent.stat()!.id { return Err(pkg_owned_error(path)) }
+    prior: previous.copy() ?? owner.copy()
+    existing: if parent.entry_stat(name) == {
+        .Ok(_) -> {
+            if create_only { return Err(pkg_owned_error(path)) }
+            Val(pkg_owned_verify(parent, name, path, prior)!)
+        }
+        .Err(error) -> {
+            if !(error == .NotFound(_)) { return Err(error) }
+            None
+        }
+    }
+    next: pkg_owned_receipt(parent, staged, name, owner)!
+    ^writer: parent.create_new(next.name, mode: Val(0o600))!
+    writer.write_bytes(next.bytes)!
+    writer.fsync()!
+    parent.fsync()!
+    if parent.entry_stat(staged)!.id != next.identity { return Err(pkg_owned_error(path)) }
+    if existing == {
+        .None -> parent.rename(staged, name, if_exists: .Refuse)!
+        .Val(old) -> {
+            if parent.entry_stat(name)!.id != old.identity { return Err(pkg_owned_error(path)) }
+            parent.rename(staged, name, if_exists: .Swap)!
+            if parent.entry_stat(staged)!.id != old.identity {
+                parent.rename(staged, name, if_exists: .Swap)!
+                return Err(pkg_owned_error(path))
+            }
+            if !retain { pkg_owned_discard(parent, staged, path, prior)! }
+        }
+    }
+    parent.fsync()!
+}
+
+pkg_write_owned: fn(path: String, bytes: [U8], owner: String) -[FS, Time.Wait]> IOError! {
+    parent: pkg_owned_parent(path)!
+    if files.lexists(path) { pkg_require_owned(path, owner)! }
+    pkg_recover_owned(path, owner)!
+    temp: files.basename(pkg_owned_stage_path(path)!)
+    ^writer: parent.create_new(temp, mode: Val(0o600))!
+    writer.write_bytes(bytes)!
+    writer.fsync()!
+    pkg_publish_owned(files.join(files.dirname(path), temp), path, owner)!
+}
