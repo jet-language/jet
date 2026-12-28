@@ -258,19 +258,29 @@ priv starts_list: fn(line: String) -> Bool {
 }
 
 // A timestamp's internal colons are not YAML mapping separators.
-priv is_map_entry: fn(text: String) -> Bool {
+// A quoted key can itself contain colons and escaped quotes. The same
+// separator identifies the map and splits its records.
+priv map_separator: fn(text: String) -> Int? {
     raw: text.bytes()
     ^quote: 0
-    loop i in 0..<raw.len() {
+    ^i: 0
+    loop i < raw.len() {
         n: raw[i]
+        if quote == 34 && n == 92 {
+            i += 2
+            skip
+        }
         if quote != 0 {
             if n == quote { quote = 0 }
-        } else if n == 34 || n == 39 { quote = n } else if n == 58 {
-            if i + 1 == raw.len() || raw[i + 1] == (U8{32}) || raw[i + 1] == (U8{9}) { return true }
+        } else if (n == 34 || n == 39) && i == 0 { quote = n } else if n == 58 {
+            if i + 1 == raw.len() || raw[i + 1] == 32 || raw[i + 1] == 9 { return Val(i) }
         }
+        i += 1
     }
-    false
+    None
 }
+
+priv is_map_entry: fn(text: String) -> Bool { map_separator(lstrip(text)) != None }
 
 priv parse_block_scalar: fn(rows: [String], start: Int, parent_indent: Int, folded: Bool) -> {value: String, next: Int} {
     ^lines: [String]{}
@@ -344,16 +354,16 @@ priv parse_map: fn(rows: [String], places: [YAMLPlace], indent: Int, allow_dupli
         place: row_place(places[i], line)
         if pad > indent { return Err(yaml_error(place, "", "unexpected indentation in YAML map")) }
         body: lstrip(line)
-        cut: split_once(body, 58)
-        if cut.before == body { return Err(yaml_error(place, "", "YAML map entry needs ':'")) }
-        key: trim_yaml(cut.before)
-        if key.len() == 0 { return Err(yaml_error(place, "", "YAML map key is empty")) }
+        cut: map_separator(body) ?? return Err(yaml_error(place, "", "YAML map entry needs ':'"))
+        token: trim_yaml(body.byte_slice(0..<cut))
+        if token.len() == 0 { return Err(yaml_error(place, "", "YAML map key is empty")) }
+        key: unquote(token)
         at: seen.get(key) ?? -1
         if at >= 0 && !allow_duplicates {
             first: firsts[at]
             return Err(yaml_error(place, key, "duplicate key `{key}` (first at line {first.line}, column {first.column})"))
         }
-        rest: trim_yaml(strip_inline_comment(cut.after))
+        rest: trim_yaml(strip_inline_comment(drop_prefix(body, cut + 1)))
         i += 1
         ^value: Dyn.Null
         if rest == "|" || rest == ">" {
@@ -384,8 +394,8 @@ priv parse_map: fn(rows: [String], places: [YAMLPlace], indent: Int, allow_dupli
             }
             value = parse_block(child_rows, child_places, allow_duplicates)!
         } else {
-            after_pad: cut.after.count_bytes() - lstrip(cut.after).count_bytes()
-            rest_place: shifted(place, cut.before.count_bytes() + 1 + after_pad)
+            after_pad: drop_prefix(body, cut + 1).count_bytes() - lstrip(drop_prefix(body, cut + 1)).count_bytes()
+            rest_place: shifted(place, cut + 1 + after_pad)
             value = parse_scalar(rest, rest_place, allow_duplicates)!
         }
         // parse_allow_duplicates: the later value, at the first key's position.
@@ -632,10 +642,10 @@ priv render_yaml_object: fn(value: Dyn, indent: Int) -> String {
 }
 
 priv yaml_key: fn(key: String) -> String {
-    if key == "" || key.contains(":") || key.contains(" ") || key.contains("#") {
-        return "{key:Debug}"
+    if key.contains(":") || key.contains(" ") || key.contains("#") || key.contains("\"") || key.contains("'") {
+        return yaml_quoted(key)
     }
-    key.copy()
+    yaml_scalar(key)
 }
 
 priv yaml_leaf: fn(value: Dyn) -> String {
@@ -716,6 +726,10 @@ priv strip_inline_comment: fn(text: String) -> String {
     text.copy()
 }
 
+priv yaml_quoted: fn(text: String) -> String {
+    (json.to_string(Dyn.Text(text.copy())) !! panic("text is a JSON string")).replace("\u{7f}", "\\u007f")
+}
+
 priv yaml_scalar: fn(text: String) -> String {
     ^needs: text == "" || text == "null" || text == "Null" || text == "NULL" || text == "~" || text == "true" || text == "True" || text == "TRUE" || text == "false" || text == "False" || text == "FALSE"
     if text.starts_with(" ") || text.ends_with(" ") || text.contains(": ") || text.contains(" #") || text.contains("\n") || parses_as_number(text) {
@@ -727,7 +741,16 @@ priv yaml_scalar: fn(text: String) -> String {
             if raw[0] == b { needs = true }
         }
     }
-    if needs { "{text:Debug}" } else { text.copy() }
+    lower: text.to_lower()
+    // A plain scalar can resolve as a date, timestamp, radix integer,
+    // sexagesimal number or special Float even outside Jet's own grammar.
+    if text == "..." || lower == ".inf" || lower == ".nan" || lower == "+.inf" { needs = true }
+    if raw.len() > 0 && ((raw[0] >= 48 && raw[0] <= 57) || raw[0] == 43) { needs = true }
+    if lower == "yes" || lower == "no" || lower == "on" || lower == "off" { needs = true }
+    loop b in raw {
+        if b < 32 || b == 127 { needs = true }
+    }
+    if needs { yaml_quoted(text) } else { text.copy() }
 }
 
 priv parses_as_number: fn(text: String) -> Bool {
@@ -784,20 +807,6 @@ priv is_blank_or_comment: fn(line: String) -> Bool {
     s.bytes()[0] == (U8{35})
 }
 
-priv split_once: fn(text: String, sep: U8) -> {after: String, before: String} {
-    raw: text.bytes()
-    loop i in 0..<raw.len() {
-        if raw[i] == sep {
-            ^before: ""
-            if i > 0 { before = String.from_bytes(raw[0..i - 1]) !! panic("core.encoding.yaml.split_once: Core-built text is not UTF-8: {err:Debug}") }
-            ^after: ""
-            if i + 1 < raw.len() { after = String.from_bytes(raw[i + 1..raw.len() - 1]) !! panic("core.encoding.yaml.split_once: Core-built text is not UTF-8: {err:Debug}") }
-            return {before: before, after: after}
-        }
-    }
-    {before: text.copy(), after: ""}
-}
-
 priv drop_prefix: fn(text: String, n: Int) -> String {
     raw: text.bytes()
     if raw.len() <= n { return "" }
@@ -825,6 +834,7 @@ priv unquote: fn(text: String) -> String {
     if (raw[0] != (U8{34}) && raw[0] != (U8{39})) || raw[raw.len() - 1] != raw[0] {
         return text.copy()
     }
+    if raw[0] == 34 && json.parse(text) == .Ok(.Text(decoded)) { return decoded.copy() }
     ^out: [U8]{}
     ^i: 1
     loop i < raw.len() - 1 {
