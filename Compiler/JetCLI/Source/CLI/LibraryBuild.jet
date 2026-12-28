@@ -522,7 +522,7 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
     }
     explicit_name: build_options.options_value(owned, "output_name")
     ^name: if explicit_name != "" { explicit_name } else { library_name(file, source) }
-    if name == "" || name.contains("/") || name.contains("\\") {
+    if output_name_invalid(name) {
         return report_output("", "E1341", "the Library name `{name}` can't name a file", why3("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, verbs.EXIT_USER_ERROR2)
     }
     if library_binding_refusal(file, source, color) == .Val(refused) {
@@ -578,6 +578,9 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
             directory: output_dir_path(snapshot, owned) !! finish3(build_failed(err.what, err.why, err.fix, color), trace_sink)
             renamed: build_options.options_value(owned, "output_name")
             if renamed != "" { name = renamed }
+            if output_name_invalid(name) {
+                finish3(report_output("", "E1341", "the Library name `{name}` can't name a file", why3("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, verbs.EXIT_USER_ERROR2), trace_sink)
+            }
             ^rows: library_export_rows(checked)
             if rows.len() == 0 {
                 finish3(report_output("", "E1341", "`{file}` exports no function, so its Library would be empty", why3("E1341"), "mark the functions a C host calls with `#Export(c)`", color, verbs.EXIT_USER_ERROR2), trace_sink)
@@ -601,6 +604,12 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
                 if core.exit_code != verbs.EXIT_OK2 { finish3(core, trace_sink) }
             }
             loadable: library_loadable(file, source)
+            output_inputs: build_input_set(file, owned, result, snapshot)
+            ^planned_outputs: [String]{"{directory}/lib{name}.a", "{directory}/{name}.h"}
+            if loadable { planned_outputs.push("{directory}/{name}.jetlib") }
+            if build_outputs_check(planned_outputs, output_inputs, color) == .Val(refused) {
+                finish3(refused, trace_sink)
+            }
             signatures: library_signatures(checked.interner, ^rows, checked.functions, loadable)
             built: library_ir(checked, rows, [String]{}, opt, false, compiler_threads, trace_sink)!
             if built.issues.len() > 0 {
