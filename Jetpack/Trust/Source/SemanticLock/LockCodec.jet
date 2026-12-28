@@ -177,6 +177,7 @@ SemanticLockReader: struct {
     in_input: Bool,
     source_map: PartialSourceMap,
     in_source_map: Bool,
+    incomplete: Bool,
 
     new: fn() -> SemanticLockReader {
         SemanticLockReader{
@@ -189,6 +190,7 @@ SemanticLockReader: struct {
             in_input: false,
             source_map: PartialSourceMap{pattern: None, sources: [String]{}},
             in_source_map: false,
+            incomplete: false,
         }
     }
 
@@ -204,7 +206,7 @@ SemanticLockReader: struct {
         if self.in_record {
             if self.record.finish() == {
                 .Val(record) -> { self.lock.records.push(record) }
-                .None -> {}
+                .None -> self.incomplete = true
             }
             self.in_record = false
             self.record = PartialSemanticRecord.empty()
@@ -212,7 +214,7 @@ SemanticLockReader: struct {
         if self.in_input {
             if self.input.finish() == {
                 .Val(input) -> { self.lock.inputs.push(input) }
-                .None -> {}
+                .None -> self.incomplete = true
             }
             self.in_input = false
             self.input = PartialLockInput{name: None, url: None, follows: ""}
@@ -220,7 +222,7 @@ SemanticLockReader: struct {
         if self.in_source_map {
             if self.source_map.finish() == {
                 .Val(map) -> { self.lock.source_maps.push(map) }
-                .None -> {}
+                .None -> self.incomplete = true
             }
             self.in_source_map = false
             self.source_map = PartialSourceMap{pattern: None, sources: [String]{}}
@@ -230,6 +232,7 @@ SemanticLockReader: struct {
     open: fn(^self, section: SemanticLockSection) {
         if section == {
             .Rationale -> {
+                if !self.in_record { self.incomplete = true }
                 self.flush_rationale()
                 self.in_rationale = true
             }
@@ -264,6 +267,10 @@ SemanticLockReader: struct {
 // Blank and `#` lines are skipped, unknown lines ignored, and incomplete blocks
 // dropped.
 trust_parse_semantic_lock: fn(raw: String) -> lock_record.SemanticLockFile {
+    trust_read_semantic_blocks(raw).lock
+}
+
+trust_read_semantic_blocks: fn(raw: String) -> SemanticLockReader {
     ^reader: SemanticLockReader.new()
     loop raw_line in trust_text.text_lines(raw) {
         line: raw_line.trim()
@@ -282,7 +289,7 @@ trust_parse_semantic_lock: fn(raw: String) -> lock_record.SemanticLockFile {
         reader.field(key, value)
     }
     reader.flush_blocks()
-    reader.lock.copy()
+    reader
 }
 
 trust_write_semantic_lock: fn(lock: lock_record.SemanticLockFile) -> String {

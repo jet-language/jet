@@ -3,9 +3,9 @@
 // first and splices the semantic text after the machine half under the
 // project lock, so machine `pkg_lock_parse`/`pkg_lock_write` keep their bytes.
 use {
+    lock_reader: jet_pkg_model.record
     shared5: jet_pkg_model.shared5
     project_lock: jetpack_foundation.project_lock
-    files: core.files
 }
 use {
     hangar_roots: jet_pkg_model.hangar_roots
@@ -20,11 +20,18 @@ SEMANTIC_LOCK_SCOPE: "semantic-lock"
 // The project's `.jet/lock`.
 trust_semantic_lock_live_path: fn(project: String) -> String { hangar_roots.pkg_lock_path(project) }
 
-// The semantic sections of the live lock, or None when the lock cannot be read.
-// A lock without semantic content reads as an empty semantic lock.
-trust_semantic_lock_load: fn(project: String) -[FS]> lock_record.SemanticLockFile? {
-    raw: files.read(trust_semantic_lock_live_path(project)) !! return None
-    Val(lock_codec.trust_parse_semantic_lock(raw))
+// An absent lock is optional. An unreadable lock stops the operation.
+trust_semantic_lock_checked: fn(project: String) -[FS]> {raw: String, lock: lock_record.SemanticLockFile}? common.TrustError! {
+    read: lock_reader.pkg_lock_load_checked(project) !! return Err(trust_error.trust_lock_error(err))
+    loaded: read ?? return Ok(None)
+    parsed: lock_codec.trust_read_semantic_blocks(loaded.lock.semantic_text)
+    if parsed.incomplete { return Err(common.TrustError.IO("incomplete semantic records in `{trust_semantic_lock_live_path(project)}`")) }
+    Ok(Val({raw: loaded.raw.move(), lock: parsed.lock.move()}))
+}
+
+trust_semantic_lock_load: fn(project: String) -[FS]> lock_record.SemanticLockFile? common.TrustError! {
+    existing: trust_semantic_lock_checked(project)! ?? return Ok(None)
+    Ok(Val(existing.lock.move()))
 }
 
 // Revalidate, then splice the semantic sections into `.jet/lock` atomically
@@ -32,9 +39,10 @@ trust_semantic_lock_load: fn(project: String) -[FS]> lock_record.SemanticLockFil
 // stamp first.
 trust_semantic_lock_atomic_commit: fn(project: String, lock: lock_record.SemanticLockFile) -[FS, Env, Exec, Time, Time.Wait]> common.TrustError! {
     lock_validation.trust_revalidate_semantic_lock(lock)!
-    path: trust_semantic_lock_live_path(project)
+
     _guard: project_lock.env_runtime_project_lock(project, SEMANTIC_LOCK_SCOPE)!
-    existing: files.read(path) !! ""
+    current: trust_semantic_lock_checked(project)!
+    existing: if current == .Val(found) { found.raw } else { "" }
     stripped: lock_codec.trust_strip_semantic_sections(existing)
     ^machine: stripped.copy()
     if {

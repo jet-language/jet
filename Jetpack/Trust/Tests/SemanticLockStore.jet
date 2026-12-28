@@ -56,7 +56,7 @@ dependencies = ["app"]
     machine: shared5.pkg_lock_parse(raw) !! panic("machine lock parse")
     assert_eq(machine.packages.len(), 1)
     assert_eq(machine.packages[0].name, "app")
-    loaded: lock_store.trust_semantic_lock_load(root) ?? panic("semantic load")
+    loaded: (lock_store.trust_semantic_lock_load(root) !! panic("read lock")) ?? panic("semantic load")
     assert_eq(loaded.records.len(), 1)
     assert_eq(loaded.inputs.len(), 2)
     assert_eq(loaded.source_maps.len(), 1)
@@ -88,7 +88,7 @@ dependencies = ["app"]
     assert(rewritten.ends_with("\n\n{tail}"), "the semantic tail is byte-identical")
     assert_eq(rewritten.split("[[semantic_record]]").to_list().len(), 2)
     assert_eq((shared5.pkg_lock_parse(rewritten) !! panic("rewritten lock parses")).semantic_text, tail)
-    assert_eq(lock_codec.trust_write_semantic_lock(lock_store.trust_semantic_lock_load(root) ?? panic("semantic load")), tail)
+    assert_eq(lock_codec.trust_write_semantic_lock((lock_store.trust_semantic_lock_load(root) !! panic("read lock")) ?? panic("semantic load")), tail)
 }
 
 #Test("merge revalidate commit rejects conflicts before write") {
@@ -112,7 +112,7 @@ dependencies = ["app"]
     right: lock_record.SemanticLockFile.with_records([lock_record.SemanticRecord]{semantic_lock.trust_test_pkg("app", "core.http", "2.0.0", "sha256-http")})
     merged: lock_store.trust_semantic_lock_merge_revalidate_commit(root, lock_record.SemanticLockFile.empty(), left, right) !! panic("clean merge commits")
     assert_eq(merged.records.len(), 2)
-    loaded: lock_store.trust_semantic_lock_load(root) ?? panic("semantic load")
+    loaded: (lock_store.trust_semantic_lock_load(root) !! panic("read lock")) ?? panic("semantic load")
     assert_eq(loaded.records.len(), 2)
     raw: files.read(lock_store.trust_semantic_lock_live_path(root)) !! panic("read lock")
     machine: lock_codec.trust_strip_semantic_sections(raw)
@@ -190,4 +190,24 @@ dependencies = ["app"]
         }
     }
     assert(stale, "a changed module is a stale composition")
+}
+
+#Test("semantic commit requires a readable project lock") {
+    root: trust_test_project("existing-lock")
+    path: lock_store.trust_semantic_lock_live_path(root)
+    original: [U8]{255, 254}
+    files.write_bytes(path, original) !! panic("seed")
+    assert(lock_store.trust_semantic_lock_atomic_commit(root, lock_record.SemanticLockFile.empty()) == .Err(_))
+    assert_eq(files.read_bytes(path) !! panic("read back"), original)
+}
+
+#Test("live lock refuses empty files and incomplete semantic records") {
+    root: trust_test_project("incomplete")
+    path: lock_store.trust_semantic_lock_live_path(root)
+    loop raw in ["", "version = 1\n[[semantic_record]]\nkind = \"pkg\"\n", "version = 1\n[[lock_input]]\n", "version = 1\n[[source_map]]\n"] {
+        files.write(path, raw) !! panic("seed")
+        assert(lock_store.trust_semantic_lock_load(root) == .Err(_))
+        assert(lock_store.trust_semantic_lock_atomic_commit(root, lock_record.SemanticLockFile.empty()) == .Err(_))
+        assert_eq(files.read(path) !! panic("read"), raw)
+    }
 }
