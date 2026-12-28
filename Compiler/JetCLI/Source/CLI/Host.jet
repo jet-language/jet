@@ -3862,19 +3862,6 @@ fmt_is_library_source: fn(origin: String) -> Bool {
 
 FMT_LIBRARY_DIRECTORIES: [String]{"Core", "Compiler/Prelude"}
 
-// One `git` query's `.jet` names joined onto the repository root (`collect_changed_files`).
-fmt_git_changed: fn(args: [String], toplevel: String, found: ^[String]) {
-    receipt: hardened_git.foundation_repo_git_run(toplevel, args) !! return
-    if !receipt.success {
-        return
-    }
-    loop line in hardened_git.foundation_git_nul_entries(receipt.output) {
-        if !line.ends_with(".jet") { skip }
-        path: if toplevel.ends_with("/") { "{toplevel}{line}" } else { "{toplevel}/{line}" }
-        if cli_files.is_file(path) && !found.contains(path) { found.push(path) }
-    }
-}
-
 // `external_formatter_program`: the formatter package's name (no `@source`, no
 // `#selector`, the last `/` or `:` segment), trimmed.
 external_formatter_program: fn(package: String) -> String? {
@@ -3916,24 +3903,24 @@ external_fmt_path_less: fn(left: String, right: String) -> Bool {
     left_parts.len() < right_parts.len()
 }
 
-// `walk_external_fmt_files`: sorted, recursive, the ignored directories
-// skipped, symbolic links never followed.
-external_fmt_walk: fn(directory: String, language: String, files: ^[String]) {
-    ^names: cli_files.listdir(directory) !! return
+// Both formatters preflight the entire tree before writing. A failed
+// listing or stat must not turn an incomplete selection into success.
+fmt_walk_inputs: fn(directory: String, language: String?, files: ^[String]) -> String? {
+    ^names: cli_files.listdir(directory) !! return Val("{directory}: {shared5.io_error_text(err)}")
     names.sort()
     loop name in names {
-        path: shared5.authority_path(directory, name)
-        stat: cli_files.stat(path) !! skip
+        path: if directory.ends_with("/") { "{directory}{name}" } else { "{directory}/{name}" }
+        if language == None && fmt_skip_walk_path(path) { skip }
+        stat: cli_files.stat(path) !! return Val("{path}: {shared5.io_error_text(err)}")
         if stat.is_symlink { skip }
-        if {
-            stat.is_dir -> {
-                if !fmt_skips_folder(name) {
-                    external_fmt_walk(path, language, ^files)
-                }
-            }
-            stat.is_file && external_fmt_matches(path, language) -> { files.push(path) }
+        if stat.is_dir {
+            if !fmt_skips_folder(name) && fmt_walk_inputs(path, language, ^files) == .Val(problem) { return Val(problem) }
+        } else if stat.is_file {
+            matches: if language == .Val(named) { external_fmt_matches(path, named) } else { name.ends_with(".jet") && name != "pkg.jet" }
+            if matches { files.push(path) }
         }
     }
+    None
 }
 
 // `collect_external_fmt_files`: the environment root's files for `language`, or
@@ -3941,13 +3928,17 @@ external_fmt_walk: fn(directory: String, language: String, files: ^[String]) {
 // when an explicit path cannot be inspected.
 external_fmt_collect: fn(cwd: String, project_dir: String, explicit_paths: [String], language: String, files: ^[String]) -> String? {
     ^found: [String]{}
-    if explicit_paths.len() == 0 { external_fmt_walk(project_dir, language, ^found) } else {
+    if explicit_paths.len() == 0 {
+        if fmt_walk_inputs(project_dir, Val(language), ^found) == .Val(problem) { return Val(problem) }
+    } else {
         loop raw in explicit_paths {
             path: if raw.starts_with("/") { raw.copy() } else { shared5.authority_path(cwd, raw) }
             stat: cli_files.stat(path) !! return Val("{path}: {shared5.io_error_text(err)}")
             if stat.is_symlink { skip }
             if {
-                stat.is_dir -> external_fmt_walk(path, language, ^found)
+                stat.is_dir -> {
+                    if fmt_walk_inputs(path, Val(language), ^found) == .Val(problem) { return Val(problem) }
+                }
                 stat.is_file && external_fmt_matches(path, language) -> { found.push(path) }
             }
         }
@@ -3971,23 +3962,26 @@ external_fmt_collect: fn(cwd: String, project_dir: String, explicit_paths: [Stri
     None
 }
 
-// `external_fmt_changed_files`: root-relative files Git reports changed against
-// HEAD, staged, or untracked. Returns the problem text when Git cannot answer a
-// `diff`.
-external_fmt_changed: fn(root: String, changed: ^[String]) -> String? {
-    queries: [[String]]{
-        [String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD", "--"},
-        [String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--cached", "--"},
-        [String]{"ls-files", "-z", "--others", "--exclude-standard", "--"},
-    }
+// Request unquoted, NUL-separated names relative to the same directory
+// used to open them. A failed query invalidates the entire selection.
+fmt_git_changed: fn(root: String, external: Bool, changed: ^[String]) -> String? {
+    ^queries: [[String]]{[String]{"diff", "--relative", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD", "--"}, [String]{"diff", "--relative", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--cached", "--"}}
+    if external { queries.push([String]{"ls-files", "-z", "--others", "--exclude-standard", "--", "."}) }
     loop query in queries {
         receipt: hardened_git.foundation_repo_git_run(root, query) !! return Val(shared5.io_error_text(err))
-        if !receipt.success && query[0] == "diff" { return Val(receipt.errors.trim()) }
-        loop line in hardened_git.foundation_git_nul_entries(receipt.output) {
-            relative: line.copy()
-            if relative != "" && cli_files.is_file(shared5.authority_path(root, relative)) && !changed.contains(relative) {
-                changed.push(relative)
+        if !receipt.success { return Val("git {query[0]}: {receipt.errors.trim()}") }
+        loop relative in hardened_git.foundation_git_nul_entries(receipt.output) {
+            if !external && !relative.ends_with(".jet") { skip }
+            path: shared5.authority_path(root, relative)
+            stat: cli_files.stat(path) !! {
+                if err == .NotFound(_) { skip }
+                // Git still lists d/f.jet when a file has replaced d (ENOTDIR).
+                if err == .Other(context) && context.os_code == Val(20) { skip }
+                return Val("{path}: {shared5.io_error_text(err)}")
             }
+            if !stat.is_file { skip }
+            selected: if external { relative.copy() } else { path.copy() }
+            if !changed.contains(selected) { changed.push(selected) }
         }
     }
     None
@@ -4109,7 +4103,7 @@ external_fmt2: fn(raw: [String], color: Bool) -> verbs.VerbOutput {
     }
     if changed_only {
         ^changed: [String]{}
-        if external_fmt_changed(project_dir, ^changed) == .Val(problem) {
+        if fmt_git_changed(project_dir, true, ^changed) == .Val(problem) {
             return shared5.external_fmt_fail("E1340", "--changed needs a readable Git worktree", problem, "run inside a Git worktree or remove --changed", color, verbs.EXIT_USAGE2)
         }
         ^kept: [String]{}
@@ -7199,24 +7193,8 @@ fmt_rejected: fn(diagnostics: [foundation.Diagnostic]) -> FmtSource {
 
 // `walk_jet_files`: sorted, recursive, IGNORED_DIRS and the retired `pkg.jet`
 // skipped.
-fmt_walk: fn(directory: String, files: ^[String]) {
-    ^names: cli_files.listdir(directory) !! return
-    names.sort()
-    loop name in names {
-        path: if directory.ends_with("/") { "{directory}{name}" } else { "{directory}/{name}" }
-        // A symlink is not followed: a link back to `.` or `..` would walk forever.
-        if cli_files.is_symlink(path) { skip }
-        if {
-            cli_files.is_dir(path) -> {
-                if !fmt_skips_folder(name) && !fmt_skip_walk_path(path) {
-                    fmt_walk(path, ^files)
-                }
-            }
-            name.ends_with(".jet") && name != "pkg.jet" && !fmt_skip_walk_path(path) -> {
-                files.push(path)
-            }
-        }
-    }
+fmt_walk: fn(directory: String, files: ^[String]) -> String? {
+    fmt_walk_inputs(directory, None, ^files)
 }
 
 // `is_package_manifest_file` the one reserved Package root filename; its
@@ -7285,19 +7263,19 @@ fmt_one: fn(path: String, source: String, request: FmtRequest, hooks: ^ToolStage
     }
 }
 
-// `collect_changed_files`: the `.jet` files git reports changed against HEAD or
-// staged; None outside a git worktree.
-fmt_changed_files: fn() -> [String]? {
-    cwd: cli_files.cwd() !! "."
-    probe: hardened_git.foundation_repo_git_run(cwd, [String]{"rev-parse", "--show-toplevel"}) !! return None
-    if !probe.success { return None }
-    toplevel: probe.output.trim()
-    if toplevel == "" { return None }
-    ^found: [String]{}
-    fmt_git_changed([String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD", "--"}, toplevel, ^found)
-    fmt_git_changed([String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--cached", "--"}, toplevel, ^found)
+// Git's top level, not the invocation directory, owns diff paths.
+fmt_changed_files: fn(found: ^[String]) -> String? {
+    cwd: cli_files.cwd() !! return Val(shared5.io_error_text(err))
+    probe: hardened_git.foundation_repo_git_run(cwd, [String]{"rev-parse", "--show-toplevel"}) !! {
+        if err == .NotFound(_) { return Val("`--changed` requires a git repository") }
+        return Val(shared5.io_error_text(err))
+    }
+    if !probe.success { return Val("git rev-parse: {probe.errors.trim()}") }
+    root: probe.output.removesuffix("\n")
+    if root == "" { return Val("`--changed` requires a git repository") }
+    if fmt_git_changed(root, false, ^found) == .Val(problem) { return Val(problem) }
     found.sort()
-    Val(found)
+    None
 }
 
 // `path` relative to `display_root` when it lies below it, else the path as

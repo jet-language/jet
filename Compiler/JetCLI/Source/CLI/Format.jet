@@ -68,12 +68,19 @@ run7: fn(request: FmtRequest, json: Bool) -> verbs.VerbOutput Err! {
     ^files: [String]{}
     if {
         request.changed -> {
-            files = fmt_changed_files() ?? return report_output("", "E2104", "`--changed` requires a git repository", "`jet fmt --changed` uses git to find modified .jet files", "run from inside a git repository, or format specific files with `jet fmt <path>`", color, verbs.EXIT_USAGE2)
+            if fmt_changed_files(^files) == .Val(problem) {
+                return report_output("", "E2104", problem, "`jet fmt --changed` uses git to find modified .jet files", "check that git can read the repository and HEAD, or format specific files with `jet fmt <path>`", color, verbs.EXIT_USAGE2)
+            }
         }
-        request.paths.len() == 0 -> { fmt_walk(manifest_root(cwd) ?? cwd, ^files) }
         else -> {
-            loop raw in request.paths {
-                if cli_files.is_dir(raw) { fmt_walk(raw, ^files) } else {
+            paths: if request.paths.len() == 0 { [String]{manifest_root(cwd) ?? cwd} } else { request.paths.copy() }
+            loop raw in paths {
+                if cli_files.is_dir(raw) {
+                    if fmt_walk(raw, ^files) == .Val(problem) {
+                        stderr: if json { io_error(raw, problem) } else { report10("E2105", problem, why3("E2105"), "correct the named problem, then run the command again", color) }
+                        return verbs.VerbOutput{stdout: "", stderr: stderr, exit_code: if request.check { verbs.EXIT_USER_ERROR2 } else { verbs.EXIT_USAGE2 }}
+                    }
+                } else {
                     files.push(raw.copy())
                 }
             }
