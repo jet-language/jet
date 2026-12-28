@@ -28,3 +28,53 @@ files_below: fn(folder: String) -[FS]> [String] IOError! {
     found: files_below(root) !! panic("{err}")
     assert_eq([loop file in found { file.removeprefix("{root}/") }], [String]{"Tests/Cases/a.jet", "build/a.jet", "vendor/a.jet"})
 }
+
+// Ordinary command-line edits follow the same link as the read. Only a
+// genuinely absent leaf may be created. A dangling link must stay a link.
+// Transactions holding a directory handle publish through that handle.
+save_source: fn(path: String, bytes: [U8]) -[FS]> IOError! {
+    target: source_io.canonicalize(path) !! {
+        if !(err == .NotFound(_)) { return Err(err) }
+        if source_io.lstat(path) == {
+            .Ok(_) -> return Err(err)
+            .Err(reason) -> if !(reason == .NotFound(_)) { return Err(reason) }
+        }
+        source_io.canonicalize(path, missing_last: true)!
+    }
+    if source_io.exists(target) && !source_io.can_write(target) {
+        return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(target), os_code: None, cause: Val("the source is not writable")}))
+    }
+    source_io.write_atomic(target, bytes)!
+}
+
+#Test("saving through a link keeps the link and replaces its target") {
+    scratch: source_io.temp_dir("source-link") !! panic("{err:Debug}")
+    file: "{scratch.path}/source.jet"
+    link: "{scratch.path}/edit.jet"
+    source_io.write(file, "original") !! panic("{err}")
+    source_io.symlink(file, link) !! panic("{err}")
+    save_source(link, "changed".bytes()) !! panic("{err}")
+    assert(source_io.is_symlink(link))
+    assert_eq(source_io.read(file) !! panic("{err}"), "changed")
+}
+
+#Test("a source replacement needs permission on the file itself") {
+    scratch: source_io.temp_dir("read-only-source") !! panic("{err:Debug}")
+    path: "{scratch.path}/main.jet"
+    source_io.write(path, "original") !! panic("{err:Debug}")
+    source_io.set_mode(path, 0o444) !! panic("{err:Debug}")
+    if !source_io.can_write(path) {
+        assert(save_source(path, "changed".bytes()) == .Err(.PermissionDenied(_)))
+        assert_eq(source_io.read(path) !! panic("{err:Debug}"), "original")
+    }
+}
+
+#Test("saving through a dangling link leaves both names alone") {
+    scratch: source_io.temp_dir("source-dangling") !! panic("{err:Debug}")
+    missing: "{scratch.path}/missing.jet"
+    link: "{scratch.path}/edit.jet"
+    source_io.symlink(missing, link) !! panic("{err}")
+    assert(save_source(link, "changed".bytes()) == .Err(.NotFound(_)))
+    assert(source_io.is_symlink(link))
+    assert(!source_io.exists(missing))
+}
