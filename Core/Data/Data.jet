@@ -2035,7 +2035,7 @@ KeyedStream: struct<K: Equatable, T> {
                         break
                     }
                 }
-                if key_index == keys.len() { keys.push(keyed.key) }
+                if key_index == keys.len() { keys.push(keyed.key.move()) }
                 start_ns: event_ns /% width_ns * width_ns
                 ^position: pending.len()
                 ^joined: false
@@ -2050,15 +2050,26 @@ KeyedStream: struct<K: Equatable, T> {
                         break
                     }
                 }
-                if joined { pending[position].events.push(keyed.event) } else {
-                    pending.insert(position, PendingWindow<T>{key_index: key_index, start_ns: start_ns, events: [StreamEvent<T>]{keyed.event}})
+                if joined { pending[position].events.push(keyed.event.move()) } else {
+                    pending.insert(position, PendingWindow<T>{key_index: key_index, start_ns: start_ns, events: [StreamEvent<T>]{keyed.event.move()}})
                 }
             }
-            loop ready in stream_windows_ready<K, T>(keys, ^pending, width_ns, mark, false) {
-                emit(ready)
+            // Each event belongs to one emitted or pending window.
+            active: pending.move()
+            pending = [PendingWindow<T>]{}
+            loop open in active.move() {
+                end_ns: open.start_ns + width_ns
+                if end_ns <= mark {
+                    emit(stream_finish_window<K, T>(keys, ^^open, end_ns))
+                } else {
+                    pending.push(^^open)
+                }
             }
         }
-        loop ready in stream_windows_ready<K, T>(keys, ^pending, width_ns, mark, true) { emit(ready) }
+        loop open in pending.move() {
+            end_ns: open.start_ns + width_ns
+            emit(stream_finish_window<K, T>(keys, ^^open, end_ns))
+        }
     }
 }
 
@@ -2115,16 +2126,55 @@ priv stream_event_ns: fn(at: DateTime) -> Int {
     at.to_unix_ns() !! panic("stream event time {at} is outside the Unix nanosecond range")
 }
 
-priv stream_windows_ready: fn<K, T>(keys: [K], pending: ^[PendingWindow<T>], width_ns: Int, watermark_ns: Int, flush: Bool) -> [Window<K, T>] {
-    ^ready: [Window<K, T>]{}
-    ^kept: [PendingWindow<T>]{}
-    loop open in pending {
-        if flush || open.start_ns + width_ns <= watermark_ns {
-            ready.push(Window<K, T>{key: keys[open.key_index].copy(), start: time.from_unix_nanoseconds(open.start_ns), end: time.from_unix_nanoseconds(open.start_ns + width_ns), events: open.events.copy()})
-        } else { kept.push(open.copy()) }
+priv stream_finish_window: fn<K, T>(keys: [K], open: ^^PendingWindow<T>, end_ns: Int) -> Window<K, T> {
+    Window<K, T>{
+        key: keys[open.key_index].copy(),
+        start: time.from_unix_nanoseconds(open.start_ns),
+        end: time.from_unix_nanoseconds(end_ns),
+        events: open.events.move(),
     }
-    pending = kept
-    ready
+}
+
+priv WindowTestEvent: struct {
+    key: Int,
+    at: Int,
+    closed: Shared<Int>,
+
+    impl Close {
+        close: fn(^^self) {
+            ^guard: self.closed.guard_edit()
+            guard.value += 1
+        }
+    }
+}
+
+priv window_test_events: fn(closed: Shared<Int>) -> Stream<WindowTestEvent> {
+    emit(WindowTestEvent{key: 2, at: 13, closed: closed.copy()})
+    emit(WindowTestEvent{key: 1, at: 8, closed: closed.copy()}) // exactly at the watermark
+    emit(WindowTestEvent{key: 2, at: 9, closed: closed.copy()})
+    emit(WindowTestEvent{key: 2, at: 15, closed: closed.copy()}) // closes both windows ending at 10
+    emit(WindowTestEvent{key: 3, at: 9, closed: closed.copy()}) // now late
+    emit(WindowTestEvent{key: 1, at: 11, closed: closed.copy()})
+}
+
+#Test("event-time windows retain owned events across a partial flush and close each once") {
+    closed: Shared{0}
+    windows: window_test_events(closed.copy())
+        .with_event_time(fn(event: WindowTestEvent) { event.at })
+        .key_by(fn(event: WindowTestEvent) { event.key })
+        .window(10s, watermark: 5s, late: .Drop)
+    ^keys: [Int]{}
+    ^sizes: [Int]{}
+    ^times: [Int]{}
+    loop w in windows {
+        keys.push(w.key)
+        sizes.push(w.events.len())
+        loop event in w.events { times.push(event.value.at) }
+    }
+    assert_eq(keys, [Int]{2, 1, 2, 1})
+    assert_eq(sizes, [Int]{1, 1, 2, 1})
+    assert_eq(times, [Int]{9, 8, 13, 15, 11})
+    assert_eq(closed.guard_read().value, 6)
 }
 
 // `data.query(tracked)` and `tracked.query()`: a reusable scan of the
