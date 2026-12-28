@@ -3273,3 +3273,34 @@ priv vo_husk: fn(m: ^shared3.Module, t: VOTypes, tail: Int, heads: [Int], tails:
         if mode < 2 || mode == 4 { assert_eq(findings.len(), 0) } else { assert(vo_has_rule(findings, if mode != 3 { verify_own.DOUBLE_DROP } else { shared3.LEAK })) }
     }
 }
+
+// A call in a Loop that its stop poll interrupts made nothing in that turn, and
+// what the turn before made is forgotten with it: a drop on the stop edge ends
+// a value never made, not one already dead.
+#Test("verify_own_names_a_drop_of_a_stopped_call_in_a_loop_uninitialized") {
+    loop planted in [Bool]{false, true} {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "stopped_in_loop")
+        again: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, -1, 10)
+        made: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 11)
+        poll: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 11)
+        _: shared3.open2(^f, shared3.Op2.Loop, 12)
+        _: shared3.emit2(^f, shared3.Op2.Call, made, t.make_handle, 0, 0, 13)
+        _: shared3.emit2(^f, shared3.Op2.Call, poll, t.stop_poll, 0, 0, 13)
+        _: shared3.open_if(^f, poll, 13)
+        if planted { _: shared3.emit2(^f, shared3.Op2.Drop, -1, made, -1, -1, 13) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 13)
+        shared3.end2(^f, 13)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, made, -1, -1, 14)
+        _: shared3.emit2(^f, shared3.Op2.BrIf, -1, again, 0, -1, 15)
+        shared3.end2(^f, 16)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 17)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        assert_eq(findings.len(), if planted { 1 } else { 0 })
+        if planted {
+            assert_eq(findings[0].rule, verify_own.DOUBLE_DROP)
+            assert_eq(findings[0].message, "at 4 drop: temp s1 dropped or closed before initialization")
+        }
+    }
+}
