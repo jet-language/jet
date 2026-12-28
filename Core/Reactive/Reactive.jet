@@ -1242,6 +1242,23 @@ priv rt_scoped_effect_helper: fn(sig: Signal<Int>, log: Shared<[Int]>) {
     assert_eq(inner.version(), 1)
 }
 
+#Test("a computed refreshed inside a batch stays fresh when effects flush") {
+    source: signal(1)
+    doubled: computed(fn() -> Int { source.get() * 2 })
+    seen: Shared{[Int]{}}
+    eff: autorun(fn() { rt_push_int(seen, doubled.get()) })
+    version: reactive_batch<Int>(fn() -> Int {
+        source.set(4)
+        assert_eq(doubled.get(), 8)
+        assert_eq(seen.guard_read().value.len(), 1)
+        doubled.version()
+    })
+    assert_eq(seen.guard_read().value.len(), 2)
+    assert_eq(seen.guard_read().value[1], 8)
+    assert_eq(doubled.version(), version)
+    eff.unsubscribe()
+}
+
 #Test("pure-Jet reactive_batch coalesces writes, nests cleanly, and keeps mid-batch computed reads fresh") {
     a: signal(1)
     b: signal(10)

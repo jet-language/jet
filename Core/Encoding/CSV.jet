@@ -1921,6 +1921,33 @@ priv rows_error: fn(text: String) -> EncodingError {
     }
 }
 
+#Codable
+priv CSVPassed: struct {
+    b: Int,
+    d: Float{0.5},
+}
+
+#Codable(unknown: .Deny)
+priv CSVStrict: struct { b: Int }
+
+priv failed_rows: fn<Row: Decode>(text: String) -> [String] {
+    _: decode<Row>(text) !! return [loop error in err { error.path.copy() }]
+    []
+}
+
+#Test("typed CSV passes by columns its type has no field for, wherever they stand") {
+    rows: decode<CSVPassed>("a,b,c,d,e\n1,2,x,1.5,\"q\"\"\"\n,3,,2.5,\n9,4,\"m\nn\",3.5,z\n") !! panic("{err:Debug}")
+    assert_eq([loop row in rows { row.b }], [Int]{2, 3, 4})
+    assert_eq([loop row in rows { row.d }], [Float]{1.5, 2.5, 3.5})
+    // A repeated name keeps its first column; a missing one its default.
+    twice: decode<CSVPassed>("b,x,b\n1,2,3\n4,5,6\n7,8,nine\n") !! panic("{err:Debug}")
+    assert_eq([loop row in twice { row.b }], [Int]{1, 4, 7})
+    assert_eq(twice[2].d, 0.5)
+    // Every failed row is reported, before the first good one and after it.
+    assert_eq(failed_rows<CSVPassed>("a,b\n1,x\n2,3\n4,y\n5,6,7\n"), ["row 1.b", "row 3.b", "row 4"])
+    assert_eq(failed_rows<CSVStrict>("a,b\n1,2\n3,4\n"), ["row 1.a", "row 2.a"])
+}
+
 #Test("eager CSV rows share the reader's errors, blank records and header") {
     bare: rows_error("a\rb")
     assert_eq("{bare.reason} {bare.line ?? 0}:{bare.column ?? 0} {bare.path}", "bare CR is not a record ending 1:2 $[0][0]")
