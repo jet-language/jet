@@ -5003,13 +5003,7 @@ priv split_path_env: fn(text: String) -> [String] {
     ^out: [String]{}
     ^start: 0
     ^i: 0
-    ^sep: 58
-    loop b in raw {
-        if b == (U8{59}) {
-            sep = 59
-            break
-        }
-    }
+    sep: if sys.is_windows() { 59 } else { 58 }
     loop i <= raw.len() {
         ^n: 0
         if i < raw.len() { n = raw[i] }
@@ -5022,24 +5016,25 @@ priv split_path_env: fn(text: String) -> [String] {
     out
 }
 
-/// The first file named `name` in the PATH directories, or `name` itself
-/// when it is an absolute path to a file; None when there is none.
+/// The first executable regular file named `name` in a nonempty PATH entry.
+/// Check explicit paths directly, including relative paths with a separator.
+/// Return None for an empty name or a bare name without a matching PATH entry.
 ///
 /// ```jet
 /// (which("sh") ?? "").ends_with("/sh") // => true
 /// which("/nonexistent/doc-example-tool") == None // => true
 /// ```
 which: fn(name: String) -[FS, Env]> String? {
-    if is_abs_impl(name) {
-        if is_file_impl(name) { return Val(name.copy()) }
+    if name == "" { return None }
+    if is_abs_impl(name) || name.contains("/") || name.contains("\\") {
+        if is_file_impl(name) && can_execute(name) { return Val(name.copy()) }
         return None
     }
     path_var: sys.get("PATH") ?? ""
     loop dir in split_path_env(path_var) {
-        ^base: dir
-        if base.bytes().len() == 0 { base = "." }
-        cand: join_impl(base, name)
-        if is_file_impl(cand) { return Val(cand) }
+        if dir.bytes().len() == 0 { skip }
+        cand: join_impl(dir, name)
+        if is_file_impl(cand) && can_execute(cand) { return Val(cand) }
     }
     None
 }
