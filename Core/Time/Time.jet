@@ -1290,17 +1290,11 @@ LocalDate: struct {
     /// ```
     period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
-        months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
-        anchor: self.add_months(months)
-        residual: Float{end.diff_days(anchor)}
         if unit == {
             "day" | "days" | "d" -> return Float{end.diff_days(self)}
             "week" | "weeks" | "w" -> return Float{end.diff_days(self)} / 7.0
-            "month" | "months" -> return Float{months} + residual / Float{anchor.days_in_month()}
-            "year" | "years" | "y" -> {
-                year_days: Float{if anchor.is_leap_year() { 366 } else { 365 }}
-                return Float{months} / 12.0 + residual / year_days
-            }
+            "month" | "months" -> return civil_month_total(self, end)
+            "year" | "years" | "y" -> return civil_month_total(self, end) / 12.0
             else -> {}
         }
         0.0
@@ -2014,20 +2008,12 @@ DateTime: struct {
     /// dt.period_total(period(days: 1), "fortnight") // => 0.0
     /// ```
     period_total: fn(self, value: Period, unit: String) -> Float {
-        end: self.add_period(value)
-        months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
-        date: self.date().add_months(months)
-        anchor: __datetime_literal(date.date_y, date.date_m, date.date_d, self.hour(), self.minute(), self.second(), self.nanos)
-        residual: Float{civil_datetime_ns(end) - civil_datetime_ns(anchor)}
         if unit == {
-            "month" | "months" -> return Float{months} + residual / (Float{date.days_in_month()} * 86400000000000.0)
-            "year" | "years" | "y" -> {
-                year_days: Float{if date.is_leap_year() { 366 } else { 365 }}
-                return Float{months} / 12.0 + residual / (year_days * 86400000000000.0)
-            }
+            "month" | "months" | "year" | "years" | "y" -> return self.date().period_total(value, unit)
             else -> {}
         }
         scale: civil_unit_ns(unit) ?? return 0.0
+        end: self.add_period(value)
         Float{civil_datetime_ns(end) - civil_datetime_ns(self)} / Float{scale}
     }
 
@@ -2396,15 +2382,17 @@ Zone: struct {
     /// ```
     next_transition: fn(self, utc_seconds: Int) -> Int? {
         loop transition in self.data.transitions {
-            if transition.at > utc_seconds { return Val(transition.at) }
+            if transition.at > utc_seconds && civil_offset_changes(self, transition.at) { return Val(transition.at) }
         }
         // Past the table, the footer rule's shifts follow.
         rule: self.data.rule ?? return None
-        year: civil_rule_year(utc_seconds, rule.standard.offset)
+        count: self.data.transitions.len()
+        cutoff: if count == 0 { utc_seconds } else { max(utc_seconds, self.data.transitions[count - 1].at) }
+        year: civil_rule_year(cutoff, rule.standard.offset)
         ^soonest: Int?{None}
         loop y in year..<(year + 2) {
             loop shift in civil_rule_shifts(rule, y) {
-                if shift.at <= utc_seconds { skip }
+                if shift.at <= cutoff || shift.before == shift.after { skip }
                 if soonest == .Val(earliest) && earliest <= shift.at { skip }
                 soonest = Val(shift.at)
             }
@@ -2426,7 +2414,7 @@ Zone: struct {
             ^latest: Int?{None}
             loop y in (year - 1)..<(year + 1) {
                 loop shift in civil_rule_shifts(rule, y) {
-                    if shift.at >= utc_seconds || !civil_rule_holds(self, shift.at - 1) { skip }
+                    if shift.before == shift.after || shift.at >= utc_seconds || !civil_rule_holds(self, shift.at - 1) { skip }
                     if latest == .Val(found) && found >= shift.at { skip }
                     latest = Val(shift.at)
                 }
@@ -2436,7 +2424,8 @@ Zone: struct {
         ^i: self.data.transitions.len()
         loop i > 0 {
             i -= 1
-            if self.data.transitions[i].at < utc_seconds { return Val(self.data.transitions[i].at) }
+            at: self.data.transitions[i].at
+            if at < utc_seconds && civil_offset_changes(self, at) { return Val(at) }
         }
         None
     }
@@ -3044,6 +3033,17 @@ priv civil_signed_pad: fn(value: Int, width: Int) -> String {
 new: fn(year: Int, month: Int, day: Int) -> LocalDate {
     m: civil_clamp(month, 1, 12)
     LocalDate{date_y: year, date_m: m, date_d: civil_clamp(day, 1, days_in_month(year, m))}
+}
+
+// Interpolate between adjacent monthly anniversaries of the original
+// date. Re-anchoring at a clamped February would lose the original day.
+priv civil_month_total: fn(origin: LocalDate, end: LocalDate) -> Float {
+    months: (end.date_y - origin.date_y) * 12 + end.date_m - origin.date_m
+    anchor: origin.add_months(months)
+    days: end.diff_days(anchor)
+    if days == 0 { return Float{months} }
+    neighbor: origin.add_months(months + civil_sign(days))
+    Float{months} + Float{days} / Float{civil_abs(neighbor.diff_days(anchor))}
 }
 
 priv civil_month_offset: fn(year: Int, month: Int) -> Int {
@@ -3858,6 +3858,11 @@ priv civil_rule_info: fn(rule: ZoneRule, seconds: Int) -> ZoneInfo {
 priv civil_rule_holds: fn(value: Zone, seconds: Int) -> Bool {
     count: value.data.transitions.len()
     count == 0 || seconds >= value.data.transitions[count - 1].at
+}
+
+// TZif can record a change of abbreviation or DST flag alone.
+priv civil_offset_changes: fn(value: Zone, at: Int) -> Bool {
+    civil_zone_info(value, at - 1).offset != civil_zone_info(value, at).offset
 }
 
 priv civil_zone_info: fn(value: Zone, seconds: Int) -> ZoneInfo {
