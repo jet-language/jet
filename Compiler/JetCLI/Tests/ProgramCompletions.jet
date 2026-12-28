@@ -11,21 +11,21 @@ program_completion_require: fn(ok: Bool, label: String) {
 #Test("program_completions") {
     ^schema: schema_mod.CLICommandSchema{entry_type: "Args", description: None, inputs: [schema_mod.CLIInputSchema]{}, commands: [schema_mod.CLISubcommandSchema]{}, jobs: [schema_mod.JobFact]{}, standard: false, version: None}
     bash: program_completions.program_completions("bash", "greeter", schema) ?? panic("bash supported")
-    program_completion_require(bash == "# bash completion from JetCommandSchema v8\n__jet_program_completion() {{\n    local cur\n    COMPREPLY=()\n    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n    COMPREPLY=( $(compgen -W '--help' -- \"$cur\") )\n}}\ncomplete -F __jet_program_completion -- 'greeter'\n", "plain bash exact captured bytes")
+    program_completion_require(bash == "# bash completion from JetCommandSchema v8\n__jet_program_completion() {{\n    local cur word\n    local -a words=('--help')\n    COMPREPLY=()\n    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n    for word in \"${{words[@]}}\"; do\n        if [[ \"$word\" == \"$cur\"* ]]; then\n            COMPREPLY+=(\"$word\")\n        fi\n    done\n}}\ncomplete -F __jet_program_completion -- 'greeter'\n", "plain bash exact captured bytes")
     zsh: program_completions.program_completions("zsh", "greeter", schema) ?? panic("zsh supported")
-    program_completion_require(zsh == "#compdef 'greeter'\n# zsh completion from JetCommandSchema v8\n_arguments \\\n    '--help[show help]'\n", "plain zsh exact captured bytes")
+    program_completion_require(zsh == "#compdef greeter\n# zsh completion from JetCommandSchema v8\n_arguments \\\n    '--help[show help]'\n", "plain zsh exact captured bytes")
     program_completion_require(program_completions.program_completions("unknown", "greeter", schema) == None, "unsupported shell")
     input: schema_mod.CLIInputSchema{field: "name", flag: "name", short: None, env: None, help: "person to greet", metavar: Val("NAME"), shape: schema_mod.CLIInputShape.Value{kind: .String, optional: false, default: None}, positional: Val(U16{0})}
     schema.inputs = [schema_mod.CLIInputSchema]{input}
     input_zsh: program_completions.program_completions("zsh", "greeter", schema) ?? panic("input zsh supported")
-    program_completion_require(input_zsh.contains("':name:person to greet'") && input_zsh.contains("'--name[person to greet]:name:'"), "canonical lowercase metavars for positional and flag inputs")
+    program_completion_require(input_zsh.contains("':name - person to greet:'") && input_zsh.contains("'--name[person to greet]:name:'"), "canonical lowercase metavars and empty zsh action slots")
     fish: program_completions.program_completions("fish", "greeter'odd", schema) ?? panic("fish supported")
-    program_completion_require(fish == "# fish completion from JetCommandSchema v8\ncomplete -c 'greeter'\\''odd' -l help -d 'show help'\ncomplete -c 'greeter'\\''odd' -l name -d 'person to greet' -r\n", "quoted fish and value marker")
+    program_completion_require(fish == "# fish completion from JetCommandSchema v8\ncomplete -c 'greeter\\'odd' -l help -d 'show help'\ncomplete -c 'greeter\\'odd' -l name -d 'person to greet' -r\n", "Fish-native quoting and value marker")
     schema.standard = true
     schema.version = Val("1.2.3")
     schema.commands = [schema_mod.CLISubcommandSchema]{schema_mod.CLISubcommandSchema{name: "serve", description: None, inputs: [schema_mod.CLIInputSchema]{}}}
     standard_zsh: program_completions.program_completions("zsh", "greeter", schema) ?? panic("standard zsh supported")
-    program_completion_require(standard_zsh.contains("'(-v --verbose){{-v,--verbose}}[print extra detail]'") && standard_zsh.contains("'(-q --quiet){{-q,--quiet}}[suppress normal output]'"), "standard zsh groups preserve literal shell braces")
+    program_completion_require(standard_zsh.contains("'(-v --verbose){{-v,--verbose}}[print extra detail]'") && standard_zsh.contains("'(-q --quiet){{-q,--quiet}}[suppress normal output]'") && standard_zsh.contains("compadd -- \"${{__jet_cmds[@]}}\""), "standard zsh groups and data-only compadd subcommands")
     shell: program_completions.program_completions("powershell", "greeter", schema) ?? panic("PowerShell supported")
     program_completion_require(shell.contains("'--verbose','-v','--quiet','-q','--color','--version'") && shell.contains("'serve' = @('--help')") && shell.contains("$commandFlags.ContainsKey($selected)"), "standard and command inputs use canonical carrier")
     program_completion_require(shared5.program_completion_name("build/greeter/.") == (Val("greeter")), "basename components")
@@ -34,4 +34,37 @@ program_completion_require: fn(ok: Bool, label: String) {
     if shared5.program_completion_error("épreuve\n", "bad metadata") == .Done(output) {
         program_completion_require(output.stdout == "" && output.exit_code == 1 && output.stderr.contains("`\\u{{e9}}preuve\\n`"), "Rust escape_default, stderr and status")
     } else { panic("metadata error must be direct diagnostic") }
+}
+
+#Test("program_completions isolates hostile strings as pure data across bash, zsh, and fish") {
+    hostile_input: schema_mod.CLIInputSchema{field: "x", flag: "x]:$(pwn)", short: Val("s:p"), env: None, help: "foo\\' ; touch /tmp/pwn # $(pwn)", metavar: Val("M:';pwn"), shape: schema_mod.CLIInputShape.Value{kind: .String, optional: false, default: None}, positional: Val(U16{0})}
+    hostile_schema: schema_mod.CLICommandSchema{
+        entry_type: "Args",
+        description: None,
+        inputs: [schema_mod.CLIInputSchema]{hostile_input},
+        commands: [schema_mod.CLISubcommandSchema]{
+            schema_mod.CLISubcommandSchema{name: "sub';pwn", description: None, inputs: [schema_mod.CLIInputSchema]{}},
+            schema_mod.CLISubcommandSchema{name: "sub;touch /tmp/pwn", description: None, inputs: [schema_mod.CLIInputSchema]{}},
+            schema_mod.CLISubcommandSchema{name: "bad):cmd", description: None, inputs: [schema_mod.CLIInputSchema]{}},
+        },
+        jobs: [schema_mod.JobFact]{},
+        standard: false,
+        version: None,
+    }
+    bash: program_completions.program_completions("bash", "tool", hostile_schema) ?? panic("bash")
+    program_completion_require(!bash.contains("compgen -W"), "bash never passes foreign words to compgen -W")
+    program_completion_require(bash.contains("local -a root=("), "bash fills literal word array")
+    fish: program_completions.program_completions("fish", "foo\\' ; pwn", hostile_schema) ?? panic("fish")
+    program_completion_require(fish.contains("-c 'foo\\\\\\' ; pwn'"), "fish uses Fish-native backslash+quote escaping for -c")
+    program_completion_require(fish.contains("-d 'foo\\\\\\' ; touch /tmp/pwn # $(pwn)'"), "fish uses Fish-native escaping for -d")
+    program_completion_require(fish.contains("-n '__fish_seen_subcommand_from -- \\'sub\\\\\\';pwn\\''"), "fish double-quotes subcommand with quote and semicolon inside -n")
+    program_completion_require(fish.contains("-n '__fish_seen_subcommand_from -- \\'sub;touch /tmp/pwn\\''"), "fish isolates semicolon command inside -n")
+    zsh: program_completions.program_completions("zsh", "tool", hostile_schema) ?? panic("zsh")
+    program_completion_require(zsh.starts_with("#compdef tool\n"), "zsh compdef uses unquoted safe command name")
+    program_completion_require(zsh.contains("':m\\:'\\'';pwn - foo\\\\'\\'' ; touch /tmp/pwn # $(pwn):'"), "zsh positional places help in message slot with empty action slot")
+    program_completion_require(zsh.contains("'(-s\\:p --x\\]\\:\\$\\(pwn\\)){{-s\\:p,--x\\]\\:\\$\\(pwn\\)}}["), "zsh escapes brackets, colons, and parens in option names")
+    program_completion_require(zsh.contains("compadd -- \"${{__jet_cmds[@]}}\""), "zsh passes subcommands through data array + compadd")
+    program_completion_require(program_completions.program_completions("zsh", "bad name", hostile_schema) == None, "zsh refuses whitespace in compdef name")
+    program_completion_require(program_completions.program_completions("zsh", "a=b", hostile_schema) == None, "zsh refuses = in compdef name")
+    program_completion_require(program_completions.program_completions("zsh", "-p", hostile_schema) == None, "zsh refuses leading dash in compdef name")
 }

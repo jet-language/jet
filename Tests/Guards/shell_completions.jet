@@ -1,0 +1,86 @@
+// Every shell completion script in Compiler and Jetpack is emitted exclusively
+// by Compiler/JetCLI/Source/CLI/CompletionWriters.jet (one writer per shell:
+// Bash, Zsh, Fish, PowerShell). No other source file builds completion lines
+// by hand, Bash never passes foreign words to `compgen -W`, Fish never uses
+// POSIX single-quote escaping, `#compdef`/function names stay in `[A-Za-z0-9._-]`,
+// and Zsh `_arguments` never places free text in its action slot.
+use {
+    sc_files: core.files
+}
+use {
+    repo_root
+}
+
+SC_WRITER_PATH: "Compiler/JetCLI/Source/CLI/CompletionWriters.jet"
+
+SC_FORBIDDEN_NEEDLES: [String]{
+    "#compdef ",
+    "compgen -W",
+    "complete -c ",
+    "complete -F ",
+    "Register-ArgumentCompleter",
+}
+
+sc_walk_jet_sources: fn(dir: String, found: ^[String]) {
+    entries: sc_files.list_dir(dir) !! panic("cannot list {dir}: {err:Debug}")
+    loop entry in entries {
+        if entry.name == ".git" || entry.name == ".jet" || entry.name == "Tests" { skip }
+        if sc_files.is_dir(entry.path) {
+            sc_walk_jet_sources(entry.path, ^found)
+        } else if entry.path.ends_with(".jet") {
+            found.push(entry.path.copy())
+        }
+    }
+}
+
+sc_check_file: fn(path: String, hits: ^[String]) {
+    if path == SC_WRITER_PATH { return }
+    text: sc_files.read(path) !! panic("cannot read {path}: {err:Debug}")
+    ^line_no: 0
+    loop raw in text.lines() {
+        line_no += 1
+        trimmed: raw.trim()
+        if trimmed.starts_with("#Test(") { break }
+        if trimmed.starts_with("//") { skip }
+        loop needle in SC_FORBIDDEN_NEEDLES {
+            if raw.contains(needle) {
+                hits.push("{path}:{line_no}: builds shell completion syntax `{needle}` outside {SC_WRITER_PATH}")
+                break
+            }
+        }
+    }
+}
+
+#Test("only CompletionWriters emits shell completion scripts") {
+    repo_root.guards_enter_root()
+    ^paths: [String]{}
+    sc_walk_jet_sources("Compiler", ^paths)
+    sc_walk_jet_sources("Jetpack", ^paths)
+    paths.sort()
+    ^hits: [String]{}
+    loop path in paths { sc_check_file(path, ^hits) }
+    assert_eq(hits.join("\n"), "")
+}
+
+#Test("CompletionWriters enforces per-shell quoting and data-only positions") {
+    repo_root.guards_enter_root()
+    text: sc_files.read(SC_WRITER_PATH) !! panic("read {SC_WRITER_PATH}")
+    ^code_lines: [String]{}
+    loop line in text.lines() {
+        if !line.trim().starts_with("//") { code_lines.push(line.copy()) }
+    }
+    code: code_lines.join("\n")
+    assert(!code.contains("compgen -W"), "CompletionWriters must never use compgen -W")
+    assert(code.contains("completion_safe_shell_ident"), "CompletionWriters must validate shell identifiers")
+    assert(code.contains("fish_quote"), "CompletionWriters must define Fish-native quoting")
+    assert(code.contains("bash_quote"), "CompletionWriters must define Bash quoting")
+    assert(code.contains("zsh_quote"), "CompletionWriters must define Zsh quoting")
+    assert(code.contains("zsh_arg_opt_name"), "CompletionWriters must escape Zsh option spec names")
+    assert(code.contains("compadd --"), "CompletionWriters must pass Zsh subcommands as data via compadd")
+    // Verify the Fish section never references bash_quote or POSIX `'\\''` quoting.
+    fish_section: text.partition("// ----------------------------------------------------------------------- Fish").tail.partition("// ------------------------------------------------------------------------ Zsh").head
+    assert(fish_section.len() > 0, "missing Fish writer section")
+    assert(!fish_section.contains("bash_quote"), "Fish writer must not use bash_quote")
+    assert(!fish_section.contains("zsh_quote"), "Fish writer must not use zsh_quote")
+    assert(!fish_section.contains("'\\\\''"), "Fish writer must not use POSIX single-quote escaping")
+}
