@@ -257,5 +257,37 @@ priv build_one: fn(entry: String, flag_words: [String], out_name: String, work: 
         assert(res_miss.err.contains("ghostlib"), "missing error must name ghostlib: {res_miss.err}")
     }
 
+    // Bundled C source folder with space, comma, single quote, and umlaut.
+    src_proj: "{work}/bundled_special"
+    src_dir: "{src_proj}/lib one,two'three Grün"
+    cli_files.create_dir_all(src_dir) !! panic("mkdir src_dir: {err:Debug}")
+    cli_files.write("{src_dir}/helper.c", "#include <stdint.h>\nint64_t helper_val(void) {{ return 42; }}\n") !! panic("write helper.c")
+    cli_files.write("{src_proj}/package.jet", "name: \"special_bundled\"\nversion: \"0.1.0\"\nauthority: {{ allow: [FFI(\"helper\"), IO] }}\ndeps: {{ helper: c@\"./lib one,two'three Grün\" }}\n") !! panic("write package.jet")
+    cli_files.write("{src_proj}/main.jet", "use h: c.helper\n#Import c.helper: module {{\n    helper_val: fn() -> Int = \"helper_val\"\n}}\nrun: fn() {{ print(\"{{h.helper_val()}}\") }}\n") !! panic("write main.jet")
+
+    special_static: build_one("{src_proj}/main.jet", [String]{}, "bundled_special_static", work, runtime_dir)!
+    assert(special_static.ok, "bundled special static failed: {special_static.err}")
+    r_bs: cli_process.cmd([String]{special_static.path.copy()}).run() !! panic("run bundled static")
+    assert(r_bs.success)
+    assert_eq(r_bs.output, "42\n")
+
+    special_dyn: build_one("{src_proj}/main.jet", [String]{"--link-parts", "helper=dynamic"}, "bundled_special_dyn", work, runtime_dir)!
+    assert(special_dyn.ok, "bundled special dynamic failed: {special_dyn.err}")
+    r_bd: cli_process.cmd([String]{special_dyn.path.copy()}).run() !! panic("run bundled dyn")
+    assert(r_bd.success, "run bundled dyn failed: {r_bd.errors}")
+    assert_eq(r_bd.output, "42\n")
+
+    native_res: build_one("{root}/Examples/Interop/FFI/NativeC/run.jet", [String]{}, "native_c_ex", work, runtime_dir)!
+    assert(native_res.ok, "NativeC failed: {native_res.err}")
+    native_run: cli_process.cmd([String]{native_res.path.copy()}).run() !! panic("run NativeC")
+    assert(native_run.success, "NativeC run failed: {native_run.errors}")
+    assert_eq(native_run.output, "native-c-ok\n")
+
+    inline_res: build_one("{root}/Examples/Interop/FFI/InlineC.jet", [String]{}, "inline_c_ex", work, runtime_dir)!
+    assert(inline_res.ok, "InlineC failed: {inline_res.err}")
+    inline_run: cli_process.cmd([String]{inline_res.path.copy()}).run() !! panic("run InlineC")
+    assert(inline_run.success, "InlineC run failed: {inline_run.errors}")
+    assert_eq(inline_run.output, "42\n")
+
     cli_files.remove_all(work).drop("cleanup e2e scratch")
 }
