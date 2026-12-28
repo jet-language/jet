@@ -3,6 +3,7 @@
 // synchronized runtime representation.
 use names: jet_foundation.names
 use {
+    core_modules: jet_foundation.core_modules
     foundation: jet_foundation.common
     marker_names: jet_foundation.marker_names
     types: jet_foundation.types
@@ -36,7 +37,10 @@ note_upgrade: fn(type_delta: [foundation.InternerDelta], type_table: foundation.
 shared3: module {
 handle_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> name == "Signal" || name == "Derived" || name == "Computed"
+        .Apply(name, _) -> (name == "Signal" || name == "Derived" || name == "Computed" ||
+            core_modules.core_identity_is(name, "core.reactive", "Signal") ||
+            core_modules.core_identity_is(name, "core.reactive", "Derived") ||
+            core_modules.core_identity_is(name, "core.reactive", "Computed"))
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -93,4 +97,19 @@ note_task_lambda: fn(type_delta: [foundation.InternerDelta], type_table: foundat
         note_upgrade(type_delta, type_table, ^context, capture.source, capture.ty, crossing)
     }
 }
+}
+
+#Test("reactive crossings distinguish Core handles from unrelated types with the same leaf") {
+    table: foundation.interner()
+    ^delta: [foundation.InternerDelta]{}
+    loop leaf in [String]{"Signal", "Derived", "Computed"} {
+        loop head in [String]{leaf.copy(), "<corelib>/core.reactive.{leaf}"} {
+            ty: foundation.types_make(table, ^delta, foundation.TypeView.Apply{name: head.copy(), args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
+            assert(shared3.handle_type(table, delta, ty))
+        }
+    }
+    loop head in [String]{"module:3:app:src/main.jet.Signal", "<corelib>/core.web.store.Derived", "<corelib>/core.reactive.Other"} {
+        ty: foundation.types_make(table, ^delta, foundation.TypeView.Apply{name: head.copy(), args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
+        assert(!shared3.handle_type(table, delta, ty))
+    }
 }

@@ -88,10 +88,10 @@ priv outer_take_diagnostic: fn(name: String, defer_span: foundation.Span, outer_
     diagnostic.with_label(diag, outer_span, "outer `#Defer` using `{name}` runs after this one")
 }
 
-// Whether type name `name` is one of `leaves`, bare or module-qualified.
+// Match the declaration, not the suffix of an unrelated user type.
 type_named2: fn(name: String, leaves: [String]) -> Bool {
     loop leaf in leaves {
-        if name == leaf || name.ends_with(".{leaf}") { return true }
+        if foundation.type_nominal_heads_equal(name, leaf) { return true }
     }
     false
 }
@@ -587,4 +587,15 @@ stmt_check_defer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     }
     Val(TStmt.Defer{spec: spec, body: nested.value.move(), span: span})
 }
+}
+
+#Test("deferred handover distinguishes real guards and views from owned namesakes") {
+    table: foundation.interner()
+    ^delta: [foundation.InternerDelta]{}
+    loop leaf in [String]{"SharedGuard", "View"} {
+        carrier: foundation.types_make(table, ^delta, foundation.TypeView.Apply{name: leaf.copy(), args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
+        assert(type_unmovable_reason(table, delta, carrier) != None)
+        owned: foundation.types_make(table, ^delta, foundation.TypeView.Apply{name: "module:3:app:src/main.jet.{leaf}", args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
+        assert_eq(type_unmovable_reason(table, delta, owned), None)
+    }
 }

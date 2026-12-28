@@ -919,8 +919,7 @@ call_reflection_one_pass: fn(type_table: foundation.Interner, type_delta: [found
         .Apply(_, _) -> collections.sema_collection_is_iter(type_table, type_delta, ty)
         .Named(_) | .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
-            leaf: call_reflection_leaf_name(name)
-            foundation.core_identity_in_module(name, "core.http") && (leaf == "Body" || leaf == "HTTPBodyChunks")
+            core_modules.core_identity_is(name, "core.http", "Body") || core_modules.core_identity_is(name, "core.http", "HTTPBodyChunks")
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -1129,4 +1128,17 @@ call_try_reflection_handle_method: fn(type_delta: ^[foundation.InternerDelta], t
     value: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: operation, args: [TExpr]{}}, span)
     MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
+}
+
+#Test("only the HTTP module's body and chunk reader are one-pass by name") {
+    table: foundation.interner()
+    ^delta: [foundation.InternerDelta]{}
+    loop leaf in [String]{"Body", "HTTPBodyChunks"} {
+        ty: foundation.types_make(table, ^delta, foundation.TypeView.Named{name: "<corelib>/core.http.{leaf}"})
+        assert(shared3.call_reflection_one_pass(table, delta, ty))
+        loop other in [String]{leaf.copy(), "<corelib>/core.http.client.{leaf}", "module:3:app:src/main.jet.{leaf}"} {
+            unrelated: foundation.types_make(table, ^delta, foundation.TypeView.Named{name: other.copy()})
+            assert(!shared3.call_reflection_one_pass(table, delta, unrelated))
+        }
+    }
 }

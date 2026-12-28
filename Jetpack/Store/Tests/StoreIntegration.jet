@@ -188,3 +188,52 @@ store_test_remote_expectation: fn() -> CacheExpectation {
     assert_eq(failure.why(), "The cached artifact failed content digest verification. Jetpack quarantined it instead of using or silently repairing it.")
     assert_eq(failure.fix(), "Re-run `jet store fetch` after `jet clean`. If the problem persists, audit the source before rebuilding.")
 }
+
+// Compatibility fixtures for the existing readable IDs. These are byte
+// lengths in stored data, independent of the host's directory entry limit.
+store_test_id_boundary: fn(name: String, version: String, size: Int) {
+    reference: "pkg@nixpkgs"
+    digest: "sha256-{store_test_repeat("a", 64)}"
+    stem: if version == "" { name.copy() } else { "{name}-{version}" }
+    // Fixed prefixes from the original local and content-addressed encodings.
+    local_id: "{stem}-8053cdaf4556"
+    content_id: "{stem}-d0ba3c39c532"
+    assert_eq(local_id.bytes().len(), size)
+    assert_eq(content_id.bytes().len(), size)
+    assert_eq(store_entry_id(name, version, reference, "/o"), local_id)
+    assert_eq(store_expected_record_id(name, version, reference, "/o", "", digest), local_id)
+    assert_eq(store_expected_record_id(name, version, reference, "/other", "", digest), "{stem}-0c89f5b1d2b2")
+    producer: store_test_producer_record().encode()
+    assert_eq(store_content_addressed_entry_id(name, version, reference, digest), content_id)
+    loop path in [String]{"/o", "/other"} {
+        assert_eq(store_expected_record_id(name, version, reference, path, producer, digest), content_id)
+    }
+    // Feed existing spellings into the readers even if the writer changes.
+    roots: HangarRoots{root: "fixture", dev_mode: true}
+    loop id in [String]{local_id, content_id} {
+        store_archive_validate_id(id) !! panic("archive rejected {size} bytes")
+        loop kind in [String]{"delta", "snapshot"} {
+            body: "jet-closure-journal-v1\nkind\t{kind}\ndelete\t{store_hex_text(id)}\n"
+            entry: store_parse_journal_entry(store_test_checked(body)) !! panic("journal parse")
+            ^graph: ClosureGraph.empty()
+            store_apply_entry(^graph, entry) !! panic("journal apply")
+            store_validate_applied_entry(roots, graph, entry, false) !! panic("journal validation")
+            assert_eq(graph.deleted_records, [String]{id.copy()})
+        }
+    }
+}
+
+#Test("store readable ids preserve existing 128 and 129 byte records") {
+    store_test_id_boundary("n".repeat(111), "1.0", 128)
+    store_test_id_boundary("n".repeat(112), "1.0", 129)
+    store_test_id_boundary("n".repeat(115), "", 128)
+    store_test_id_boundary("é".repeat(58), "", 129)
+}
+
+#Test("store readable ids preserve existing 255 and 256 byte records in memory") {
+    // Each field fits in 128 bytes. The two separators and digest add 14.
+    store_test_id_boundary("n".repeat(128), "1".repeat(113), 255)
+    store_test_id_boundary("n".repeat(128), "1".repeat(114), 256)
+    store_test_id_boundary("é".repeat(64), "1".repeat(113), 255)
+    store_test_id_boundary("é".repeat(64), "1".repeat(114), 256)
+}

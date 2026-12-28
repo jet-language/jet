@@ -85,6 +85,9 @@ kit_test_golden_scratch: fn(label: String) -> String {
     assert_eq(path, "{mirror}:{plain}")
     assert(!files.exists(files.join(mirror, "lldb")))
     assert_eq(files.canonicalize(files.join(mirror, "cc")) !! "", files.canonicalize(files.join(tools, "cc")) !! "missing")
+    assert_eq(exec.kit_exec_path_without(":{plain}::{plain}:", [String]{"lldb"}, scratch), "{plain}:{plain}")
+    assert_eq(exec.kit_exec_path_without("::", [String]{"lldb"}, scratch), "/dev/null")
+    assert_eq(exec.kit_exec_path_without("", [String]{"lldb"}, scratch), "/dev/null")
     // A second child of the case reuses the mirror.
     assert_eq(exec.kit_exec_path_without("{tools}:{plain}", [String]{"lldb", "gdb"}, files.join(scratch, "case")), path)
     files.remove_all(scratch) !! panic("remove hidden tools scratch")
@@ -232,6 +235,14 @@ kit_test_golden_step: fn(argv: [String], action: String) -> common.Step {
     loop outcome in common.kit_golden_run_suite(entry, context)! {
         assert_eq(outcome.verdict.status, "PASS")
     }
+    // A tier can supply the whole expectation without a shared file.
+    files.remove(files.join(root, "{entry.expected}.out")) !! panic("remove shared output")
+    tier_only: common.kit_golden_run_suite(entry, context)!
+    assert_eq(tier_only.len(), 2)
+    assert_eq(tier_only[0].verdict.status, "FAIL")
+    assert(tier_only[0].verdict.detail.contains("missing expected stream"))
+    assert_eq(tier_only[1].verdict.status, "PASS")
+    common.kit_exec_write(files.join(root, "{entry.expected}.out"), "hello\n")
     // A rejected build fails until a `.err.out` expects the rejection.
     common.kit_exec_write(files.join(root, "{entry.expected}.case"), "env: JET_TESTKIT_REJECT=1\n")
     loop outcome in common.kit_golden_run_suite(entry, context)! {
@@ -241,6 +252,12 @@ kit_test_golden_step: fn(argv: [String], action: String) -> common.Step {
     rejected: common.kit_golden_run_suite(entry, context)!
     assert_eq(rejected[0].verdict.status, "PASS")
     assert_eq(rejected[1].verdict.status, "FAIL")
+    files.remove(files.join(root, "{entry.expected}.out")) !! panic("remove shared output for rejection")
+    tier_errors: common.kit_golden_run_suite(entry, context)!
+    assert_eq(tier_errors.len(), 2)
+    assert_eq(tier_errors[0].verdict.status, "PASS")
+    assert_eq(tier_errors[1].verdict.status, "FAIL")
+    common.kit_exec_write(files.join(root, "{entry.expected}.out"), "hello\n")
     common.kit_exec_write(files.join(root, "{entry.expected}.o1.err.out"), "Error: Jet.StrayCharacter: other\n")
     assert_eq(common.kit_golden_run_suite(entry, context)![0].verdict.status, "FAIL")
     files.remove_all(root) !! panic("remove tier-expected scratch")

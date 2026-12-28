@@ -68,6 +68,20 @@ data_equatable_value: fn(leaf: String) -> Bool {
     leaf == "DataFreshness" || leaf == "DataFormat" || leaf == "DataLoaderKind" || leaf == "DataInvalidationCause" || leaf == "JetDataPlotMark" || leaf == "JetDataPlotValue" || leaf == "JetDataPlotRenderFormat"
 }
 
+// The vault handle carries no value of its type argument. An unrelated
+// declaration with the same leaf must still satisfy the ordinary checks.
+priv comparability_vault_key_ref: fn(name: String) -> Bool {
+    name == "KeyRef" || core_modules.core_identity_is(name, "core.crypto.vault", "KeyRef")
+}
+
+#Test("only the vault handle skips comparison of its phantom argument") {
+    assert(comparability_vault_key_ref("KeyRef"))
+    assert(comparability_vault_key_ref("<corelib>/core.crypto.vault.KeyRef"))
+    assert(!comparability_vault_key_ref("module:3:app:src/main.jet.KeyRef"))
+    assert(!comparability_vault_key_ref("<corelib>/core.other.KeyRef"))
+    assert(!comparability_vault_key_ref("<corelib>/core.crypto.vault.Other"))
+}
+
 sealed_crypto_plan: fn(leaf: String) -> Bool {
     leaf == "MutationPlan" || leaf == "VaultWrite" || leaf == "Rotation"
 }
@@ -377,7 +391,7 @@ structural2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
         .Apply -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
             leaf: foundation.symbol_key_leaf(name)
-            if leaf == "KeyRef" { return true }
+            if comparability_vault_key_ref(name) { return true }
             if sealed_crypto_plan(leaf) { return false }
             loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) {
                 arg: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index)
@@ -994,7 +1008,7 @@ type_equatable: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEn
             leaf: foundation.symbol_key_leaf(name)
             // A `KeyRef` is a plain handle that never touches `T`, so it compares
             // whatever `T` is.
-            if leaf == "KeyRef" { return true }
+            if comparability_vault_key_ref(name) { return true }
             if sealed_crypto_plan(leaf) { return false }
             if !implements(^type_delta, environment, program, ty, "Equatable") { return false }
             args: [loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index) }]

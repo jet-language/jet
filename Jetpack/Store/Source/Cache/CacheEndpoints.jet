@@ -188,6 +188,13 @@ store_cache_validate_remote_key: fn(key: String) StoreError! {
     if rejected { return Err(StoreError.InvalidData("remote cache path is unsafe")) }
 }
 
+// SSH passes one command to the remote shell. Validation excludes
+// single quotes, so even glob characters remain literal in this word.
+store_cache_ssh_word: fn(path: String) -> String StoreError! {
+    store_cache_validate_remote_key(path)!
+    Ok("'{path}'")
+}
+
 // A cache object key relative to its endpoint root.
 store_cache_validate_relative_key: fn(key: String) StoreError! {
     ^rejected: key == "" || key.starts_with("/") || store_archive_path_components(key).contains("..")
@@ -368,7 +375,8 @@ store_cache_http_put: fn(url: String, bytes: [U8]) StoreError! {
 }
 
 store_cache_ssh_get: fn(target: String, path: String, limit: Int) -> [U8]? StoreError! {
-    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", target, "cat", "--", path}), None, limit, "SSH cache response", "SSH cache adapter")!
+    word: store_cache_ssh_word(path)!
+    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", "--", target, "cat -- {word}"}), None, limit, "SSH cache response", "SSH cache adapter")!
     if !output.success {
         if output.stderr.contains("No such file") || output.stderr.contains("not found") {
             return Ok(None)
@@ -379,7 +387,8 @@ store_cache_ssh_get: fn(target: String, path: String, limit: Int) -> [U8]? Store
 }
 
 store_cache_ssh_mkdir: fn(target: String, root: String) StoreError! {
-    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", target, "mkdir", "-p", "--", root}), None, 4096, "SSH cache response", "SSH cache adapter")!
+    word: store_cache_ssh_word(root)!
+    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", "--", target, "mkdir -p -- {word}"}), None, 4096, "SSH cache response", "SSH cache adapter")!
     if !output.success {
         return Err(StoreError.InvalidData("SSH cache mkdir failed: {output.stderr}"))
     }
@@ -397,28 +406,27 @@ store_cache_ssh_mkdir_for_key: fn(endpoint: CacheEndpoint, key: String) StoreErr
     }
 }
 
-// `path` has already passed `store_cache_validate_remote_key`, so the remote
-// shell redirection cannot introduce a second command. `tee`'s copy to
-// stdout is suppressed so a large upload cannot trip the bounded response.
+// Suppress tee output so a large upload cannot trip the bounded response.
 store_cache_ssh_put: fn(target: String, path: String, bytes: [U8]) StoreError! {
-    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", target, "tee -- {path} >/dev/null"}), Val(bytes), 1, "SSH cache response", "SSH cache adapter")!
+    word: store_cache_ssh_word(path)!
+    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", "--", target, "tee -- {word} >/dev/null"}), Val(bytes), 1, "SSH cache response", "SSH cache adapter")!
     if !output.success {
         return Err(StoreError.InvalidData("SSH cache PUT failed: {output.stderr}"))
     }
 }
 
 store_cache_ssh_append: fn(target: String, path: String, bytes: [U8]) StoreError! {
-    store_cache_validate_remote_key(path)!
-    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", target, "tee -a -- {path} >/dev/null"}), Val(bytes), 1, "SSH cache response", "SSH cache adapter")!
+    word: store_cache_ssh_word(path)!
+    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", "--", target, "tee -a -- {word} >/dev/null"}), Val(bytes), 1, "SSH cache response", "SSH cache adapter")!
     if !output.success {
         return Err(StoreError.InvalidData("SSH cache append failed: {output.stderr}"))
     }
 }
 
 store_cache_ssh_promote: fn(target: String, partial: String, final_path: String) StoreError! {
-    store_cache_validate_remote_key(partial)!
-    store_cache_validate_remote_key(final_path)!
-    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", target, "mv -n -- {partial} {final_path}"}), None, 4096, "SSH cache response", "SSH cache adapter")!
+    from_word: store_cache_ssh_word(partial)!
+    to_word: store_cache_ssh_word(final_path)!
+    output: store_cache_run_bounded_output(process.cmd([String]{"ssh", "--", target, "mv -n -- {from_word} {to_word}"}), None, 4096, "SSH cache response", "SSH cache adapter")!
     if !output.success {
         return Err(StoreError.InvalidData("SSH cache promotion failed: {output.stderr}"))
     }
