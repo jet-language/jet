@@ -46,7 +46,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [FileScope](Effects/FileScope.jet)
 - [FileScopeLinks](Effects/FileScopeLinks.jet) — A file scope refuses every link below its root by default; `links: .InsideRoot` follows a link only while its target stays below the root, and a scope made with `links: .Follow` refuses every call.
 - [GenericRow](Effects/GenericRow.jet) — A generic type's row belongs to each instance: what `Traced` does through its type parameter is charged to the caller that writes `Traced<Parser>`.
-- [LibraryEffect](Effects/LibraryEffect.jet) — A library effect written as a type: `SQL` implements `Effect`, and the `#FX(…)` above it names the kernel effects a row that names `SQL` may do.
+- [LibraryEffect](Effects/LibraryEffect.jet) — The `Database` effect uses `#FX(…)` to declare which kernel effects its queries may use.
 - [MethodReceivers](Effects/MethodReceivers.jet) — Method receivers — ^self (write), ^^self (consume), self (read).
 - [ModuleCap](Effects/ModuleCap.jet) — A module cap: `#FX(…)` on a module bounds every function inside it, the function-row rule applied to a whole module; a deterministic offline module denies `Net`, `FS`, `Exec`, `Time` and `Rand`.
 - [PackageEffectKinds](Effects/PackageEffectKinds.jet) — A package effect is a kind of an open effect: `Audit` names `Log` as its parent, a caller that denies `Log` denies `Audit`, and a row naming `Audit` allows no other kind of `Log`.
