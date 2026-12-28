@@ -477,8 +477,7 @@ os_truncate: fn(file: ^DBFile, size: Int) -[DB]> SQLError! {
 
 // sqlite3OsSync: nothing when `flags` is 0, else unixSync: fsync the file
 // (full_fsync; fdatasync is fsync), then once fsync its directory when
-// UNIXFILE_DIRSYNC is set, ignoring a directory that cannot be opened or
-// synced.
+// UNIXFILE_DIRSYNC is set. A failed directory barrier leaves the flag set.
 os_sync: fn(file: ^DBFile, flags: Int) -[DB]> SQLError! {
     if flags == 0 { return Ok() }
     got: rt.vfs_sync(file.fd)
@@ -488,20 +487,18 @@ os_sync: fn(file: ^DBFile, flags: Int) -[DB]> SQLError! {
     }
     os_trace_emit_sync(file.path, flags)
     if file.ctrl & UNIXFILE_DIRSYNC != 0 {
-        dirfd: os_open_directory(file.path)
-        if dirfd >= 0 {
-            _: rt.vfs_sync(dirfd)
-            _: rt.vfs_close(dirfd)
-            os_trace_emit_dirsync(file.path)
+        status: os_sync_directory(file.path)
+        if status < 0 {
+            file.last_errno = 0 - status
+            return Err(base.fail(base.IOERR_DIR_FSYNC))
         }
         file.ctrl &= UNIXFILE_DIRSYNC ~ 255
     }
     Ok()
 }
 
-// openDirectory: a read-only descriptor on the directory holding `path`
-// (its text up to the last '/', "/" or "."), or a negative value.
-os_open_directory: fn(path: String) -[DB]> Int {
+// The parent directory of a database journal or WAL file.
+os_directory_name: fn(path: String) -> String {
     bytes: path.bytes()
     // sqlite3_snprintf(MAX_PATHNAME, ...) keeps at most MAX_PATHNAME-1 bytes.
     n: if bytes.len() < MAX_PATHNAME { bytes.len() } else { MAX_PATHNAME - 1 }
@@ -511,9 +508,24 @@ os_open_directory: fn(path: String) -[DB]> Int {
     if ii > 0 { dir = os_bytes_text(bytes, ii) } else if n > 0 && bytes[0] == OS_SLASH { dir = "/" } else {
         dir = "."
     }
-    fd: rt.vfs_open(dir, OS_O_RDONLY, 0)
-    if fd < 0 { return -1 }
-    fd
+    dir
+}
+
+os_open_directory: fn(path: String) -[DB]> Int {
+    rt.vfs_open(os_directory_name(path), OS_O_RDONLY, 0)
+}
+
+// Jet asks for a durable directory entry. Keep the first error, including
+// failure to open the directory, and only trace a completed barrier.
+os_sync_directory: fn(path: String) -[DB]> Int {
+    fd: os_open_directory(path)
+    if fd < 0 { return fd }
+    synced: rt.vfs_sync(fd)
+    closed: rt.vfs_close(fd)
+    if synced < 0 { return synced }
+    if closed < 0 { return closed }
+    os_trace_emit_dirsync(path)
+    0
 }
 
 // sqlite3OsFileSize: unixFileSize. A size of 1 reads as 0 (findInodeInfo's
@@ -725,8 +737,7 @@ os_device_characteristics: fn(file: ^DBFile) -> Int {
 }
 
 // sqlite3OsDelete: unixDelete. A missing file is IOERR_DELETE_NOENT; with
-// `dir_sync` the directory is then fsynced (a directory that cannot be
-// opened is ignored, one that cannot be synced is IOERR_DIR_FSYNC).
+// `dir_sync` an open, sync or close failure is IOERR_DIR_FSYNC.
 os_delete: fn(path: String, dir_sync: Bool) -[DB]> SQLError! {
     got: rt.vfs_unlink(path)
     if got < 0 {
@@ -734,15 +745,7 @@ os_delete: fn(path: String, dir_sync: Bool) -[DB]> SQLError! {
         return Err(base.fail(base.IOERR_DELETE))
     }
     os_trace_emit_delete(path)
-    if dir_sync {
-        dirfd: os_open_directory(path)
-        if dirfd >= 0 {
-            synced: rt.vfs_sync(dirfd)
-            _: rt.vfs_close(dirfd)
-            if synced < 0 { return Err(base.fail(base.IOERR_DIR_FSYNC)) }
-            os_trace_emit_dirsync(path)
-        }
-    }
+    if dir_sync && os_sync_directory(path) < 0 { return Err(base.fail(base.IOERR_DIR_FSYNC)) }
     Ok()
 }
 
