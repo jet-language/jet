@@ -1,13 +1,16 @@
 # Claim: a build that can't write one of its generated modules leaves none of
-# them behind. The place `second` is staged is a folder, so its write fails
+# them behind. The file `second` is read-only, so its write fails
 # after `first` was written: the build reports Jet.BuildPlanFailed at the
 # `b.generate("second")` call, removes `first`, leaves no staged file and
-# compiles nothing. Once the folder is gone, the same build writes both
+# compiles nothing. Once the file is writable, the same build writes both
 # modules whole. A step that would write Jet source outside the project is
 # refused at its `.writes` call before any module is written.
 fixture: Fixtures/GenerateRefusalsLeaveNoPartialModule
 env: NO_COLOR=1
-mkdir: .jet/generated/materialize/second.jet.writing
+mkdir: .jet/generated/materialize
+write: .jet/generated/materialize/second.jet.writing = "unrelated"
+write: .jet/generated/materialize/second.jet = "use first\n\ntotal: fn() -> Int { first.base() + 2 }\n"
+chmod: .jet/generated/materialize/second.jet 0444
 step blocked: jet build materialize.jet
 exit: 1
 stderr: ~ "Jet.BuildPlanFailed" # the registered materialization refusal
@@ -15,15 +18,15 @@ stderr: ~ "`b.generate(\"second\")` couldn't be written to `.jet/generated/mater
 stderr: ~ "materialize.jet:10:7" # at the `b.generate("second")` call
 file: .jet/generated/materialize/first.jet absent # the module written before the failure is removed
 file: .jet/generated/materialize/first.jet.writing absent # and left no staged file
-file: .jet/generated/materialize/second.jet absent
+file: .jet/generated/materialize/second.jet = "use first\n\ntotal: fn() -> Int { first.base() + 2 }\n"
 file: .jet/build/app absent # nothing was compiled
-remove: .jet/generated/materialize/second.jet.writing
+chmod: .jet/generated/materialize/second.jet 0644
 step clean: jet build materialize.jet
 exit: 0
 file: .jet/generated/materialize/first.jet = "base: fn() -> Int { 40 }\n"
 file: .jet/generated/materialize/second.jet = "use first\n\ntotal: fn() -> Int { first.base() + 2 }\n"
 file: .jet/generated/materialize/first.jet.writing absent
-file: .jet/generated/materialize/second.jet.writing absent
+file: .jet/generated/materialize/second.jet.writing = "unrelated"
 step launch: {work}/.jet/build/app
 exit: 0
 stdout: = "42\n"

@@ -1,3 +1,4 @@
+use source_edit: jet_foundation.source_files
 // Checked graph queries share the Driver invocation; no CLI graph reconstruction.
 use {
     source_documents: jet_driver.source_documents
@@ -416,7 +417,7 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     }
     // Under `--locked`, what each action output held before the graph runs,
     // so one that drifts from its lock row is put back.
-    before: if locked { action_outputs_snapshot(root, produced) } else { [ActionOutput]{} }
+    before: if locked { action_outputs_snapshot(root, produced) !! return shared5.build_failed("could not save the original build output: {err:Debug}", shared5.why3("E2105"), "make every existing output readable", color) } else { [ActionOutput]{} }
     shadowed: generated_shadow(file, root, generated, color)
     if shadowed.move() == .Val(refusal) { return refusal }
     // Under `write_generated: on` every generated source is written; a
@@ -432,7 +433,12 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     // read, as a generated input of the targets. A locked build whose outputs
     // drift from their rows is refused, with the outputs restored.
     outputs: action_output_lock_rows(root, produced, workers: hash_workers)
-    drifted: if locked { locked_action_drift(root, outputs) } else { None }
+    drifted: if locked {
+        locked_action_drift(root, outputs) !! {
+            action_outputs_restore(root, before)
+            return shared5.lock_refusal(err, color)
+        }
+    } else { None }
     if drifted == .Val(path) {
         action_outputs_restore(root, before)
         return shared5.lock_refusal(shared5_mod.LockError.Reported(verify.pkg_lock_e3512("locked generated input `{path}` drifted", "`--locked` requires generated input and output hashes to match the unified lock exactly", "rerun without `--locked` to review and record the new generated provenance")), color)
@@ -544,13 +550,17 @@ action_output_paths: fn(produced: [String]) -> [String] {
 }
 
 // What each action output `produced` names holds under `root` now.
-action_outputs_snapshot: fn(root: String, produced: [String]) -[FS]> [ActionOutput] {
-    [loop path in action_output_paths(produced) {
+action_outputs_snapshot: fn(root: String, produced: [String]) -[FS]> [ActionOutput] IOError! {
+    ^saved: [ActionOutput]{}
+    loop path in action_output_paths(produced) {
         full: shared5.join(root, path)
-        present: build_files.is_file(full)
-        bytes: if present { build_files.read_bytes(full) !! [U8]{} } else { [U8]{} }
-        ActionOutput{path: path, present: present, bytes: bytes}
-    }]
+        if build_files.read_bytes(full) == {
+            .Ok(bytes) -> saved.push(ActionOutput{path: path, present: true, bytes: bytes})
+            .Err(.NotFound(_)) -> saved.push(ActionOutput{path: path, present: false, bytes: [U8]{}})
+            .Err(error) -> return Err(error)
+        }
+    }
+    Ok(saved)
 }
 
 // Put each snapshotted action output back: its old bytes, or no file. One
@@ -560,7 +570,7 @@ action_outputs_restore: fn(root: String, outputs: [ActionOutput]) -[FS, IO, Stat
         full: shared5.join(root, output.path)
         if {
             output.present -> {
-                build_files.write_bytes(full, output.bytes) !! shared5.write_notice("couldn't restore the build action output `{full}`: {err:Debug}\n")
+                source_edit.save_source(full, output.bytes) !! shared5.write_notice("couldn't restore the build action output `{full}`: {err:Debug}\n")
             }
             build_files.exists(full) -> {
                 build_files.remove(full) !! shared5.write_notice("couldn't remove the build action output `{full}`: {err:Debug}\n")
@@ -613,13 +623,13 @@ action_output_lock_rows: fn(root: String, produced: [String], *, workers: Int{1}
 
 // The first of `outputs` the unified lock under `root` doesn't hold with the
 // same hash.
-locked_action_drift: fn(root: String, outputs: [shared5_mod.ComptimeInput]) -[FS]> String? {
-    loaded: shared5_mod.pkg_lock_load(root)
+locked_action_drift: fn(root: String, outputs: [shared5_mod.ComptimeInput]) -[FS]> String? shared5_mod.LockError! {
+    loaded: record_mod.pkg_lock_load_strict_reported(root)!
     recorded: if loaded.move() == .Val(lock) { lock.comptime_inputs } else { [shared5_mod.ComptimeInput]{} }
     loop output in outputs {
-        if !recorded.contains(output) { return Val(output.path.copy()) }
+        if !recorded.contains(output) { return Ok(Val(output.path.copy())) }
     }
-    None
+    Ok(None)
 }
 
 // E3510 for the first generated module whose managed `.jet/generated/` path
@@ -629,7 +639,7 @@ locked_action_drift: fn(root: String, outputs: [shared5_mod.ComptimeInput]) -[FS
 // additive, so a hand-written file is never overwritten or shadowed. The
 // report points at the `b.generate` call in the build file `file`.
 generated_shadow: fn(file: String, root: String, generated: [shared3.BuildSessionGeneratedModule], color: Bool) -[FS]> verbs.VerbOutput? {
-    loaded: shared5_mod.pkg_lock_load(root)
+    loaded: record_mod.pkg_lock_load_strict_reported(root) !! return Val(shared5.lock_refusal(err, color))
     recorded: if loaded.move() == .Val(lock) { lock.comptime_inputs } else { [shared5_mod.ComptimeInput]{} }
     loop source_file in generated {
         path: shared5.join(root, source_file.path)
@@ -642,7 +652,7 @@ generated_shadow: fn(file: String, root: String, generated: [shared3.BuildSessio
         } ?? false
         if !linked && !build_files.exists(path) { skip }
         if !linked && build_files.is_file(path) {
-            on_disk: build_files.read(path) !! ""
+            on_disk: build_files.read(path) !! return Val(shared5.build_failed("could not inspect generated output `{path}`: {err:Debug}", shared5.why3("E2105"), "make the existing output readable", color))
             if on_disk == source_file.source { skip }
             digest: "sha256:{digest_mod.pkg_sha256_hex(on_disk.bytes())}"
             managed: loop input in recorded {
@@ -670,11 +680,16 @@ generated_write: fn(file: String, root: String, generated: [shared3.BuildSession
         if !write_all && !build_steps_read(graph, source_file.path) { skip }
         path: shared5.join(root, source_file.path)
         present: build_files.is_file(path)
-        before: if present { build_files.read_bytes(path) !! [U8]{} } else { [U8]{} }
+        before: if present {
+            build_files.read_bytes(path) !! {
+                action_outputs_restore(root, written)
+                return Val(shared5.build_failed("could not save generated output `{path}`: {err:Debug}", shared5.why3("E2105"), "make the existing output readable", color))
+            }
+        } else { [U8]{} }
         if generated_publish(path, source_file.source) == .Val(problem) {
             action_outputs_restore(root, written)
             directory: shared5.parent2(source_file.path) ?? "."
-            fix: if write_all { "make `{directory}` writable and clear what stands at `{source_file.path}{GENERATED_STAGED}`, or build with `--write-generated off`" } else { "make `{directory}` writable and clear what stands at `{source_file.path}{GENERATED_STAGED}`" }
+            fix: if write_all { "make `{directory}` writable, or build with `--write-generated off`" } else { "make `{directory}` writable" }
             // The file system names the absolute path; the report names it from the package folder.
             return Val(generated_report(file, source_file, "E3502", "`b.generate(\"{source_file.name}\")` couldn't be written to `{source_file.path}`: {problem.replace("{root}/", "")}", "generated Jet must become a whole file before it is checked, so a build that can't write one of its modules leaves none of them written", fix, color))
         }
@@ -683,25 +698,9 @@ generated_write: fn(file: String, root: String, generated: [shared3.BuildSession
     None
 }
 
-// The suffix of the staged file a generated module is written to before it
-// is renamed over its path.
-GENERATED_STAGED: ".writing"
-
-// Write `source` to `path` through a staged file renamed over it; the reason
-// it couldn't, with the staged file removed, else None.
 generated_publish: fn(path: String, source: String) -[FS]> String? {
     build_files.create_dir_all(shared5.parent2(path) ?? ".") !! return Val("{err:Debug}")
-    staged: "{path}{GENERATED_STAGED}"
-    if build_files.write(staged, source) == .Err(err) {
-        if build_files.is_file(staged) {
-            build_files.remove(staged).drop("a partly written module is never named by its path")
-        }
-        return Val("{err:Debug}")
-    }
-    if build_files.rename(staged, path) == .Err(err) {
-        build_files.remove(staged).drop("a staged module is never named by its path")
-        return Val("{err:Debug}")
-    }
+    source_edit.save_source(path, source.bytes()) !! return Val("{err:Debug}")
     None
 }
 
@@ -1382,7 +1381,7 @@ lock_core: fn(file: String, locked: Bool, color: Bool) -[FS, Env, Exec, Time]> v
 lock_asset_folders: fn(file: String, read: [shared4.ComptimeInputRecord], color: Bool) -[FS, Env, Exec, Time]> verbs.VerbOutput {
     clean: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     root: manifest_root(parent2(file) ?? ".") ?? return clean
-    changed: locked_action_drift(root, comptime_lock_rows(build_files.realpath(root) !! root, read, folders_only: true)) ?? return clean
+    changed: (locked_action_drift(root, comptime_lock_rows(build_files.realpath(root) !! root, read, folders_only: true)) !! return lock_refusal(err, color)) ?? return clean
     lock_refusal(shared5_mod.LockError.Reported(verify.pkg_lock_e3512("the asset folder `{changed.removesuffix("/**")}` holds other files than the lock records", "a `--locked` build ships the files the lock was recorded with, and the lock records the names in each `#Dir` folder", "rerun without `--locked` to record the folder as it is now")), color)
 }
 
