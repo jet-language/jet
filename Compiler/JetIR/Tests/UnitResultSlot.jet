@@ -1,4 +1,5 @@
 use {
+    body: jet_foundation.body
     build_expr: jet_ir.build_expr
     checked_mod: jet_foundation.checked_mod
     foundation: jet_foundation.common
@@ -78,4 +79,45 @@ priv unit_result_slot_start: fn(ty: foundation.TypeID, tail: foundation.NodeKind
     m.functions.push(^^f)
     findings: shared3.module2(^m, "ir.build", threads.compiler_threads_single())
     assert(findings.len() == 1 && findings[0].rule == lint.KIND, lint.text2(findings))
+}
+
+// `#Raw("fixture") { kept: "kept"; return kept }` in an image that keeps the
+// sentry: the gate's frame reads no variable on the way out, so the return
+// moves `kept` out at its last use, as it does with no frame open, instead
+// of copying it and dropping the variable. The gate is still left before
+// the Return, and the ownership verifier accepts the body.
+#Test("a return out of a sentry gate moves the variable it reads") {
+    ^m: shared3.module_new()
+    m.user_values = true
+    ^p: shared3.program_standalone()
+    p.sentries = true
+    ^b: shared3.builder_new(shared3.function_new(^m, "take", "test:take", "", "take.jet", 1))
+    b.ret = foundation.TYPE_ID_STRING
+    b.f.result = shared3.type_row2(^m, foundation.TYPE_ID_STRING) ?? panic("missing String row")
+    span: foundation.Span{start: 0, end: 0}
+    text: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: "kept"}}}, span)
+    bind: shared3.stmt_node(^b, foundation.StmtKind.Let{local: foundation.user_local("kept", span, foundation.TYPE_ID_STRING), let_ty: foundation.TLetTy.Inferred, init: text, span: span})
+    read: shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.Local{local: foundation.user_local("kept", span, foundation.TYPE_ID_STRING)}, span)
+    give: shared3.stmt_node(^b, foundation.StmtKind.Return{value: Val(read), span: span})
+    gate: foundation.TUnsafeGate{file: "take.jet", line: 1, reason: "fixture", enabled: true, fenced: false}
+    marked: shared3.stmt_node(^b, foundation.StmtKind.UnsafeBlock{gate: gate, body: [Int]{bind, give}, span: span})
+    shared3.stmts2(^m, p, ^b, [Int]{marked})
+    assert_eq(b.error, "")
+    ^returned: -1
+    ^left: -1
+    ^drops: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .Return {
+            returned = at
+            break
+        }
+        if b.f.op[at] == .Drop { drops += 1 }
+        if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]) == "jet_rt_sentry_scope_leave" { left = at }
+    }
+    assert(returned >= 0)
+    assert(left >= 0 && left < returned)
+    assert_eq(drops, 0)
+    m.functions.push(b.f.move())
+    findings: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert_eq(findings.len(), 0)
 }
