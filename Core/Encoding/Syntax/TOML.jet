@@ -10,6 +10,7 @@ use {
     core.grammar.[Grammar]
     core.grammar.sink.[GrammarSink]
     stream: __core_encoding_stream
+    json_syntax: __core_encoding_syntax_json
 }
 
 priv Document: Grammar{
@@ -38,7 +39,7 @@ priv Document: Grammar{
         inline_table : '{' (entries+=inline_entry (',' entries+=inline_entry)* ','?)? '}' ;
         inline_entry : name=key '=' val=value ;
 
-        BASIC_STR     : '"' ([^"\\\r\n] | '\\' [btnfr"\\])* '"' ;
+        BASIC_STR     : '"' ([^"\\\r\n] | '\\' ([btnfr"\\] | 'u' [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f] [0-9A-Fa-f]))* '"' ;
         LITERAL_STR   : '\'' [^']* '\'' ;
         BOOL          : 'true' | 'false' ;
         DATETIME      : [0-9] [0-9] [0-9] [0-9] '-' [0-9] [0-9] '-' [0-9] [0-9] ([Tt ] [0-9] [0-9] ':' [0-9] [0-9] ':' [0-9] [0-9] ('.' [0-9]+)? ([Zz] | [+\-] [0-9] [0-9] ':' [0-9] [0-9] (':' [0-9] [0-9])?)?)?
@@ -403,7 +404,12 @@ priv unescape_basic: fn(quoted: String) -> String? {
             i += 1
             if i >= end { return None }
             esc: raw[i]
-            if esc == (U8{98}) { out.push(U8{8}) } else if esc == (U8{116}) { out.push(U8{9}) } else if esc == (U8{110}) {
+            if esc == (U8{117}) {
+                cp: json_syntax.parse_hex4_bytes(raw, i + 1) ?? return None
+                if cp >= 55296 && cp <= 57343 { return None }
+                json_syntax.push_utf8_scalar(^out, cp)
+                i += 4
+            } else if esc == (U8{98}) { out.push(U8{8}) } else if esc == (U8{116}) { out.push(U8{9}) } else if esc == (U8{110}) {
                 out.push(U8{10})
             } else if esc == (U8{102}) { out.push(U8{12}) } else if esc == (U8{114}) {
                 out.push(U8{13})

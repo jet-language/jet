@@ -96,6 +96,23 @@ Codec: struct {
 
 priv render_toml: fn(value: Dyn) -> String { render_toml_table(value, "").trim_end() }
 
+// Quote each component separately, before joining a dotted table path.
+// Numeric and reserved tokens also need quotes in the document grammar.
+priv toml_key: fn(key: String) -> String {
+    raw: key.bytes()
+    ^bare: raw.len() > 0 && key != "true" && key != "false" && key != "inf" && key != "nan" && key != "-inf" && key != "-nan"
+    loop b in raw {
+        if (b < 65 || b > 90) && (b < 97 || b > 122) && b != 95 && b != 45 && (b < 48 || b > 57) {
+            bare = false
+            break
+        }
+    }
+    if bare && (raw[0] < 48 || raw[0] > 57) && !(raw[0] == 45 && raw.len() > 1 && raw[1] >= 48 && raw[1] <= 57) {
+        return key.copy()
+    }
+    toml_leaf(Dyn.Text(key.copy()))
+}
+
 priv render_toml_table: fn(value: Dyn, prefix: String) -> String {
     if value == {
         .Object(_) -> {}
@@ -106,10 +123,11 @@ priv render_toml_table: fn(value: Dyn, prefix: String) -> String {
     loop pair in entries {
         if pair.value == .Object(_) { skip }
         if pair.value == .Array(items) && all_objects(items) { skip }
-        out = "{out}{pair.key} = {toml_leaf(pair.value)}\n"
+        out = "{out}{toml_key(pair.key)} = {toml_leaf(pair.value)}\n"
     }
     loop pair in entries {
-        path: if prefix == "" { pair.key.copy() } else { "{prefix}.{pair.key}" }
+        key: toml_key(pair.key)
+        path: if prefix == "" { key.copy() } else { "{prefix}.{key}" }
         if pair.value == {
             .Object(_) -> { out = "{out}\n[{path}]\n{render_toml_table(pair.value, path)}" }
             .Array(items) -> {
@@ -141,7 +159,7 @@ priv toml_leaf: fn(value: Dyn) -> String {
         .Int(n) -> "{n}"
         .Float(n) -> "{n:Debug}"
         .Number(text) -> text
-        .Text(s) -> json.to_string(Dyn.Text(s)) !! panic("Text always has a JSON string representation")
+        .Text(s) -> (json.to_string(Dyn.Text(s)) !! panic("Text always has a JSON string representation")).replace("\u{7f}", "\\u007f")
         .DateTime(_) -> value.to_text() ?? panic("DateTime always has an RFC 3339 representation")
         .Bytes(_) -> {
             text: value.to_text() ?? panic("Bytes always has a base64 representation")
@@ -161,7 +179,7 @@ priv toml_leaf: fn(value: Dyn) -> String {
             loop pair in stream.object_entries(value) {
                 if !first { out = "{out}, " }
                 first = false
-                out = "{out}{pair.key} = {toml_leaf(pair.value)}"
+                out = "{out}{toml_key(pair.key)} = {toml_leaf(pair.value)}"
             }
             "{out} }}"
         }
