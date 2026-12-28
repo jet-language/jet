@@ -6,12 +6,12 @@
 // uses) and always close under dependents. There is no
 // pnpm-style `--filter` pattern DSL.
 use {
+    hardened_git: jetpack_foundation.hardened_git
     syntax_registry: jetpack_foundation.syntax_registry
     foundation: jet_foundation.common
     shared5: jet_pkg_model.shared5
     files: core.files
     env_paths: core.files.path
-    process: core.process
 }
 use {
     binder_tools: jet_pkg_model.binder_tools
@@ -231,14 +231,11 @@ env_member_current_hash: fn(resolver: shared5.AuthorityResolver?, member: worksp
 
 env_members_changed_since: fn(root: String, plan: workspace_plan.WorkspacePlan, git_ref: String) -[FS, Exec, Time.Wait]> [String] SelectError! {
     env_resolve_git_ref(root, git_ref)!
-    receipt: process.cmd([String]{"git", "diff", "--name-only", git_ref, "--"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, [String]{}, "git could not be run"))
+    receipt: hardened_git.foundation_repo_git_run(root, [String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--end-of-options", git_ref, "--"}) !! return Err(env_e1292_bad_ref(git_ref, [String]{}, "git could not be run"))
     if !receipt.success {
         return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "git diff against that ref failed"))
     }
-    ^changed_files: [String]{}
-    loop line in receipt.output.split("\n") {
-        if line != "" { changed_files.push(line) }
-    }
+    changed_files: hardened_git.foundation_git_nul_entries(receipt.output)
     ^out: [String]{}
     loop member in plan.members {
         prefix: env_normalize_member_prefix(member.path)
@@ -253,7 +250,7 @@ env_members_changed_since: fn(root: String, plan: workspace_plan.WorkspacePlan, 
 }
 
 env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> String SelectError! {
-    receipt: process.cmd([String]{"git", "rev-parse", "--verify", "{git_ref}^{{commit}}"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
+    receipt: hardened_git.foundation_repo_git_run(root, [String]{"rev-parse", "--verify", "--end-of-options", "{git_ref}^{{commit}}"}) !! return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
     if !receipt.success {
         return Err(env_e1292_bad_ref(git_ref, env_suggest_git_refs(root, git_ref), "no commit matches that ref"))
     }
@@ -261,7 +258,7 @@ env_resolve_git_ref: fn(root: String, git_ref: String) -[FS, Exec, Time.Wait]> S
 }
 
 env_suggest_git_refs: fn(root: String, query: String) -[FS, Exec, Time.Wait]> [String] {
-    receipt: process.cmd([String]{"git", "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
+    receipt: hardened_git.foundation_repo_git_run(root, [String]{"for-each-ref", "--format=%(refname:short)", "--", "refs/heads", "refs/remotes", "refs/tags"}) !! return [String]{}
     if !receipt.success { return [String]{} }
     ^labels: [String]{}
     loop line in receipt.output.split("\n") {

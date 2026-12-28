@@ -112,8 +112,208 @@ foundation_hardened_ssh_command: fn() -[Env]> String {
     "ssh -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oIdentityFile=none -F /dev/null"
 }
 
-foundation_git_null_device: fn() -[Env]> String {
+foundation_git_null_device: fn() -> String {
     if sys.is_windows() { "NUL" } else { "/dev/null" }
 }
 
 foundation_git_safe_cwd: fn() -[Env]> String { if sys.is_windows() { "\\" } else { "/" } }
+
+FOUNDATION_GIT_REPO_REMOVED_ENV: #run { [String]{
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_ALLOW_PROTOCOL",
+    "GIT_PROTOCOL_FROM_USER",
+    "GIT_SSH",
+    "GIT_SSH_VARIANT",
+    "GIT_PROXY_COMMAND",
+    "SSH_ASKPASS",
+    "GIT_PAGER",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+} }
+
+// Match parameterized repository-local and worktree-local Git config
+// key that can execute an external program (filters, diff/merge drivers and
+// tools, trailers, remote helpers, submodule update commands, per-URL
+// credential helpers, per-command pagers, aliases, browsers, man, gpg).
+priv FOUNDATION_GIT_LOCAL_PROGRAM_KEY_REGEX: "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command)|difftool\\..*\\.cmd|merge\\..*\\.driver|mergetool\\..*\\.cmd|trailer\\..*\\.(cmd|command)|remote\\..*\\.(uploadpack|receivepack|vcs|proxy)|submodule\\..*\\.update|credential\\..*\\.helper|pager\\..*|alias\\..*|browser\\..*\\.cmd|man\\..*\\.(cmd|path)|gpg\\..*\\.(program|defaultkeycommand))$"
+
+priv repo_config_args: fn(null_device: String) -> [String] {
+    ^args: [String]{
+        "--no-pager",
+        "-c", "core.fsmonitor=false",
+        "-c", "core.hooksPath={null_device}",
+        "-c", "core.pager=cat",
+        "-c", "core.editor=false",
+        "-c", "core.askPass=",
+        "-c", "core.alternateRefsCommand=",
+        "-c", "core.gitProxy=",
+        "-c", "diff.external=",
+        "-c", "diff.tool=false",
+        "-c", "merge.tool=false",
+        "-c", "sequence.editor=false",
+        "-c", "gpg.program=false",
+        "-c", "gpg.openpgp.program=false",
+        "-c", "gpg.x509.program=false",
+        "-c", "gpg.ssh.program=false",
+        "-c", "gpg.ssh.defaultKeyCommand=",
+        "-c", "web.browser=false",
+        "-c", "sendemail.sendmailCmd=false",
+        "-c", "uploadpack.packObjectsHook=",
+        "-c", "gc.auto=0",
+        "-c", "maintenance.auto=false",
+        "-c", "protocol.ext.allow=never",
+    }
+    args.push("-c")
+    args.push("credential.helper=")
+    args.push("-c")
+    args.push("core.sshCommand=false")
+    args
+}
+
+// Resolve local overrides before running a repository command. A failed
+// configuration query must stop the command, even if the other scope worked.
+foundation_repo_git_run: fn(root: String, args: [String], limit: Int{0}) -[Exec]> ProcessReceipt IOError! {
+    null_device: foundation_git_null_device()
+    effective_root: if root == "" { "." } else { root.copy() }
+    local_overrides: foundation_collect_local_program_keys(effective_root, null_device)!
+    ^cli_override_args: [String]{}
+    ^env_override_keys: [String]{}
+    loop key in local_overrides {
+        val: foundation_local_program_key_override(key)
+        if key.contains("=") {
+            env_override_keys.push(key.copy())
+        } else {
+            cli_override_args.push("-c")
+            cli_override_args.push("{key}={val}")
+        }
+    }
+    ^spec: process.cmd([String]{"git"})
+    loop variable in FOUNDATION_GIT_REPO_REMOVED_ENV { spec = spec.env_remove(variable) }
+    spec = spec
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", null_device.copy())
+        .env("GIT_PAGER", "cat")
+        .env("GIT_SSH_COMMAND", "false")
+        .env("GIT_CONFIG_COUNT", "{env_override_keys.len()}")
+    loop (idx, key) in env_override_keys {
+        spec = spec
+            .env("GIT_CONFIG_KEY_{idx}", key.copy())
+            .env("GIT_CONFIG_VALUE_{idx}", foundation_local_program_key_override(key))
+    }
+    spec = spec
+        .args_extend(repo_config_args(null_device))
+        .args_extend(cli_override_args)
+        .arg("-C")
+        .arg(effective_root)
+        .stdout(.Capture)
+        .stderr(.Capture)
+    spec = spec.args_extend(args)
+    if limit > 0 { spec = spec.output_limit(limit) }
+    spec.run()
+}
+
+// Read program-launching keys from repository-local and worktree-local config
+// (including their `[include]` / `[includeIf]` files, never global/system
+// config). `git config` itself starts no external programs.
+priv foundation_collect_local_program_keys: fn(root: String, null_device: String) -[Exec]> [String] IOError! {
+    ^keys: [String]{}
+    scopes: [String]{"--local", "--worktree"}
+    loop scope in scopes {
+        ^probe: process.cmd([String]{"git"})
+        loop variable in FOUNDATION_GIT_REPO_REMOVED_ENV { probe = probe.env_remove(variable) }
+        probe = probe
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", null_device.copy())
+            .env("GIT_PAGER", "cat")
+            .env("GIT_SSH_COMMAND", "false")
+            .env("GIT_CONFIG_COUNT", "0")
+            .args_extend([String]{
+                "--no-pager",
+                "-c", "core.fsmonitor=false",
+                "-c", "core.hooksPath={null_device}",
+                "-c", "gc.auto=0",
+                "-c", "maintenance.auto=false",
+                "-C", root.copy(),
+                "config",
+                "--includes",
+                scope.copy(),
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                FOUNDATION_GIT_LOCAL_PROGRAM_KEY_REGEX,
+            })
+            .stdout(.Capture)
+            .stderr(.Capture)
+        receipt: probe.run()!
+        // git config --get-regexp reports one when no keys match.
+        if receipt.code == 1 { skip }
+        if !receipt.success {
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(root.copy()), os_code: None, cause: Val("could not read repository configuration")}))
+        }
+        loop key in foundation_git_nul_entries(receipt.output) {
+            if !keys.contains(key) { keys.push(key.copy()) }
+            if foundation_filter_required_key(key) == .Val(req_key) && !keys.contains(req_key) {
+                keys.push(req_key)
+            }
+        }
+    }
+    Ok(keys)
+}
+
+priv foundation_filter_required_key: fn(key: String) -> String? {
+    if !key.starts_with("filter.") { return None }
+    suffixes: [String]{".clean", ".smudge", ".process"}
+    loop suffix in suffixes {
+        if key.ends_with(suffix) {
+            stem: key.removesuffix(suffix)
+            if stem.len() > 7 { return Val("{stem}.required") }
+        }
+    }
+    None
+}
+
+priv foundation_local_program_key_override: fn(key: String) -> String {
+    if key.starts_with("filter.") && key.ends_with(".required") { return "false" }
+    if key.starts_with("pager.") { return "false" }
+    if key.starts_with("submodule.") && key.ends_with(".update") { return "none" }
+    ""
+}
+
+// Split Git `-z` NUL-delimited stdout into non-empty entries.
+foundation_git_nul_entries: fn(output: String) -> [String] {
+    ^entries: [String]{}
+    loop entry in output.split("\u{0}") {
+        if entry != "" { entries.push(entry.copy()) }
+    }
+    entries
+}
+
+#Test("repository paths preserve whitespace and newlines between NUL delimiters") {
+    names: foundation_git_nul_entries(" one.jet\u{0}two\nlines.jet\u{0}three \u{0}")
+    assert_eq(names.len(), 3)
+    assert_eq(names[0], " one.jet")
+    assert_eq(names[1], "two\nlines.jet")
+    assert_eq(names[2], "three ")
+}
+
+#Test("repository commands use noninteractive local options") {
+    args: repo_config_args("null")
+    assert(args.contains("--no-pager"))
+    assert(args.contains("core.hooksPath=null"))
+    assert(args.contains("core.fsmonitor=false"))
+    assert(args.contains("protocol.ext.allow=never"))
+    assert(args.contains("credential.helper="))
+    assert(!args.contains("protocol.file.allow=always"))
+    assert_eq(foundation_filter_required_key("filter.demo.clean"), Val("filter.demo.required"))
+    assert_eq(foundation_local_program_key_override("filter.demo.required"), "false")
+}

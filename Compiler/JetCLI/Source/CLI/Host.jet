@@ -2,6 +2,7 @@
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
 use {
+    hardened_git: jetpack_foundation.hardened_git
     state_home: jet_foundation.state_root
     json_mod: jet_foundation.json
     cli_files: core.files
@@ -3473,9 +3474,7 @@ new_manifest: fn(name: String, template: String, annotated: Bool) -> String {
 
 // `git_output`: trimmed stdout of a successful `git -C <root> …`.
 git_output: fn(root: String, args: [String]) -> String? {
-    ^argv: [String]{"git", "-C", root}
-    loop argument in args { argv.push(argument.copy()) }
-    receipt: cli_process.cmd(argv).run() !! return None
+    receipt: hardened_git.foundation_repo_git_run(root, args) !! return None
     if !receipt.success { return None }
     Val(receipt.output.trim())
 }
@@ -3491,7 +3490,7 @@ new_lock: fn(root: String) -> String {
     ^stamp: "\n[build.stamp]\n"
     if {
         git_output(root, [String]{"rev-parse", "HEAD"}) == .Val(revision) -> {
-            status: git_output(root, [String]{"status", "--porcelain", "--untracked-files=all"}) ?? ""
+            status: git_output(root, [String]{"status", "--porcelain", "-z", "--untracked-files=all"}) ?? ""
             if {
                 status.len() > 0 -> stamp = "{stamp}git = \"{revision}-dirty\"\ndirty = true\n"
                 else -> stamp = "{stamp}git = \"{revision}\"\ndirty = false\n"
@@ -3877,15 +3876,15 @@ fmt_is_library_source: fn(origin: String) -> Bool {
 
 FMT_LIBRARY_DIRECTORIES: [String]{"Core", "Compiler/Prelude"}
 
-// One `git` query's `.jet` names joined onto `cwd` (`collect_changed_files`).
-fmt_git_changed: fn(argv: [String], cwd: String, found: ^[String]) {
-    receipt: cli_process.cmd(argv).run() !! return
+// One `git` query's `.jet` names joined onto the repository root (`collect_changed_files`).
+fmt_git_changed: fn(args: [String], toplevel: String, found: ^[String]) {
+    receipt: hardened_git.foundation_repo_git_run(toplevel, args) !! return
     if !receipt.success {
         return
     }
-    loop line in receipt.output.lines() {
+    loop line in hardened_git.foundation_git_nul_entries(receipt.output) {
         if !line.ends_with(".jet") { skip }
-        path: if cwd.ends_with("/") { "{cwd}{line}" } else { "{cwd}/{line}" }
+        path: if toplevel.ends_with("/") { "{toplevel}{line}" } else { "{toplevel}/{line}" }
         if cli_files.is_file(path) && !found.contains(path) { found.push(path) }
     }
 }
@@ -3990,14 +3989,16 @@ external_fmt_collect: fn(cwd: String, project_dir: String, explicit_paths: [Stri
 // HEAD, staged, or untracked. Returns the problem text when Git cannot answer a
 // `diff`.
 external_fmt_changed: fn(root: String, changed: ^[String]) -> String? {
-    queries: [[String]]{[String]{"diff", "--name-only", "HEAD"}, [String]{"diff", "--name-only", "--cached"}, [String]{"ls-files", "--others", "--exclude-standard"}}
+    queries: [[String]]{
+        [String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD", "--"},
+        [String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--cached", "--"},
+        [String]{"ls-files", "-z", "--others", "--exclude-standard", "--"},
+    }
     loop query in queries {
-        ^argv: [String]{"git", "-C", root}
-        loop part in query { argv.push(part) }
-        receipt: cli_process.cmd(argv).run() !! return Val(shared5.io_error_text(err))
+        receipt: hardened_git.foundation_repo_git_run(root, query) !! return Val(shared5.io_error_text(err))
         if !receipt.success && query[0] == "diff" { return Val(receipt.errors.trim()) }
-        loop line in receipt.output.split("\n") {
-            relative: line.trim().replace("\\", "/")
+        loop line in hardened_git.foundation_git_nul_entries(receipt.output) {
+            relative: line.copy()
             if relative != "" && cli_files.is_file(shared5.authority_path(root, relative)) && !changed.contains(relative) {
                 changed.push(relative)
             }
@@ -7301,12 +7302,14 @@ fmt_one: fn(path: String, source: String, request: FmtRequest, hooks: ^ToolStage
 // `collect_changed_files`: the `.jet` files git reports changed against HEAD or
 // staged; None outside a git worktree.
 fmt_changed_files: fn() -> [String]? {
-    probe: cli_process.cmd([String]{"git", "rev-parse", "--is-inside-work-tree"}).run() !! return None
-    if !probe.success { return None }
     cwd: cli_files.cwd() !! "."
+    probe: hardened_git.foundation_repo_git_run(cwd, [String]{"rev-parse", "--show-toplevel"}) !! return None
+    if !probe.success { return None }
+    toplevel: probe.output.trim()
+    if toplevel == "" { return None }
     ^found: [String]{}
-    fmt_git_changed([String]{"git", "diff", "--name-only", "HEAD"}, cwd, ^found)
-    fmt_git_changed([String]{"git", "diff", "--name-only", "--cached"}, cwd, ^found)
+    fmt_git_changed([String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD", "--"}, toplevel, ^found)
+    fmt_git_changed([String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--cached", "--"}, toplevel, ^found)
     found.sort()
     Val(found)
 }

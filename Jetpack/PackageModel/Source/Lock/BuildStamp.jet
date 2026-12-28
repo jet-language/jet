@@ -2,9 +2,9 @@
 // lock history: it is empty until a lock-writing path supplies the first
 // stamp and is never refreshed while a lock already has one.
 use {
+    hardened_git: jetpack_foundation.hardened_git
     syntax_registry: jetpack_foundation.syntax_registry
     files: core.files
-    process: core.process
     time: core.time
 }
 
@@ -27,12 +27,9 @@ pkg_lock_build_stamp: fn(project_root: String, locked: Bool) -[FS, Exec, Time, T
     Ok(shared5.pkg_lock_capture_build_stamp(project_root))
 }
 
-// Trimmed stdout of `git -C <root> <args>` when it succeeds.
+// Trimmed stdout of hardened `git -C <root> <args>` when it succeeds.
 pkg_lock_git_output: fn(project_root: String, args: [String]) -[Exec, Time.Wait]> String? {
-    ^argv: [String]{"git", "-C", project_root}
-    loop arg in args { argv.push(arg.copy()) }
-    spec: process.cmd(argv).stdout(.Capture).stderr(.Capture)
-    receipt: process.run_spec(spec) !! return None
+    receipt: hardened_git.foundation_repo_git_run(project_root, args) !! return None
     if !receipt.success { return None }
     Val(receipt.output.trim())
 }
@@ -79,7 +76,7 @@ pkg_lock_capture_build_stamp: fn(project_root: String) -[Exec, Time, Time.Wait]>
     ^stamp: BuildStamp.default()
     stamp.at = pkg_lock_timestamp_now()
     revision: pkg_lock_git_output(project_root, [String]{"rev-parse", "HEAD"}) ?? return stamp
-    status: pkg_lock_git_output(project_root, [String]{"status", "--porcelain", "--untracked-files=all"}) ?? ""
+    status: pkg_lock_git_output(project_root, [String]{"status", "--porcelain", "-z", "--untracked-files=all"}) ?? ""
     stamp.dirty = status != ""
     stamp.git = Val(if stamp.dirty { "{revision}-dirty" } else { revision })
     stamp

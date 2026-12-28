@@ -6,6 +6,7 @@
 // private checkout of the git registry and pushes it. The registry mutations
 // belong to Jetpack/Publication.
 use {
+    hardened_git: jetpack_foundation.hardened_git
     publish_files: core.files
     publish_process: core.process
     publish_sys: core.sys
@@ -79,14 +80,20 @@ no_root: fn(command: String) -> verbs.VerbOutput {
     shared5.plain_failure("Error: no package.jet found — run `jet registry {command}` inside a project\n", "E2104", "no package.jet found", "run `jet registry {command}` inside a project", verbs.EXIT_USER_ERROR2)
 }
 
-// `git status --porcelain` lines; empty when clean, or when the root is not
+// `git status --porcelain -z` entries; empty when clean, or when the root is not
 // a git work tree (or git is absent), so a non-git project is not broken.
 dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] {
-    status: publish_process.cmd([String]{"git", "status", "--porcelain"}).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return [String]{}
+    status: hardened_git.foundation_repo_git_run(root, [String]{"status", "--porcelain", "-z"}) !! return [String]{}
     if !status.success { return [String]{} }
+    entries: hardened_git.foundation_git_nul_entries(status.output)
     ^dirty: [String]{}
-    loop line in status.output.lines() {
-        if line.trim() != "" { dirty.push(line) }
+    ^index: 0
+    loop index < entries.len() {
+        entry: entries[index]
+        if entry.trim() != "" { dirty.push(entry) }
+        raw: entry.bytes()
+        has_orig: raw.len() >= 2 && (raw[0] == (U8{82}) || raw[0] == (U8{67}) || raw[1] == (U8{82}) || raw[1] == (U8{67}))
+        index += if has_orig { 2 } else { 1 }
     }
     dirty
 }
