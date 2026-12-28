@@ -941,7 +941,7 @@ cumsum: fn(xs: [Float]) -> [Float] {
 /// ```
 count: fn(xs: [Float]) -> Int { xs.len() }
 
-/// The compensated sum of pairwise products; None for lists of different
+/// The once-rounded sum of pairwise products; None for lists of different
 /// lengths, any non-finite value, or a total that overflows.
 ///
 /// ```jet
@@ -951,17 +951,7 @@ count: fn(xs: [Float]) -> Int { xs.len() }
 /// ```
 sumprod: fn(xs: [Float], ys: [Float]) -> Float? {
     if xs.len() != ys.len() || invalid_sample(xs) || invalid_sample(ys) { return None }
-    ^acc: Float{0.0}
-    ^correction: Float{0.0}
-    loop i in 0..<xs.len() {
-        x: xs[i] * ys[i]
-        t: acc + x
-        if abs_value(acc) >= abs_value(x) { correction += ((acc - t) + x) } else {
-            correction += ((x - t) + acc)
-        }
-        acc = t
-    }
-    value: acc + correction
+    value: math.sumprod(xs, ys)
     if nonfinite(value) { return None }
     Val(value)
 }
@@ -1288,6 +1278,16 @@ residuals: fn(xs: [Float], ys: [Float]) -> [Float] {
     out
 }
 
+// Does the once-rounded interior edge lie at or below x? Compare its
+// exact weighted numerator to the midpoint between x and its successor.
+// Clearing the denominator leaves integer multiples of finite Floats,
+// so sumprod preserves the sign even for the smallest subnormal residual.
+priv histogram_reaches: fn(x: Float, lo: Float, hi: Float, k: Int, bin_count: Float) -> Bool {
+    right: Float{k}
+    delta: math.sumprod([Float]{lo, hi, x, math.next_up(x)}, [Float]{2.0 * (bin_count - right), 2.0 * right, -bin_count, -bin_count})
+    delta < 0.0 || (delta == 0.0 && (math.to_bits(x) & 1) == 0)
+}
+
 /// Counts of values in `bins` equal-width bins from the smallest value to the
 /// largest, which lands in the last bin; a constant list fills the first bin.
 /// Empty for `bins` at or below zero, an empty list, or any non-finite value.
@@ -1307,19 +1307,47 @@ histogram: fn(xs: [Float], bins: Int) -> [Int] {
         out[0] = xs.len()
         return out
     }
-    ^scale: abs_value(lo)
-    if abs_value(hi) > scale { scale = abs_value(hi) }
+    // Subtract before dividing to preserve cancellation at nearby edges.
+    // Halve only when the full span would overflow.
+    factor: if nonfinite(hi - lo) { 0.5 } else { 1.0 }
+    lower: lo * factor
+    span: hi * factor - lower
+    bin_count: Float{bins}
+    // Bound the absolute error of the scaled position on [0, bins].
+    // Two subtractions, division and multiplication need fewer than
+    // eight binary64 unit roundoffs. Subnormal differences are exact.
+    margin: bin_count * 1.0e-15
     loop x in xs {
-        ^t: Float{0.0}
-        if scale > (Float{0.0}) {
-            lower: lo / scale
-            upper: hi / scale
-            value: x / scale
-            t = (value - lower) / (upper - lower)
+        if x == lo {
+            out[0] += 1
+            skip
         }
-        ^idx: checked(Int{math.trunc(t * (Float{bins}))}) ?? panic("histogram position must be finite")
-        if idx < 0 { idx = 0 }
+        if x == hi {
+            out[bins - 1] += 1
+            skip
+        }
+        position: (x * factor - lower) / span * bin_count
+        ^idx: checked(Int{math.trunc(position)}) ?? panic("histogram position must be finite")
         if idx >= bins { idx = bins - 1 }
+        // If x and its successor are safely inside one bin, so is their
+        // midpoint. Only a boundary needs the exact weighted comparison.
+        next: (math.next_up(x) * factor - lower) / span * bin_count
+        if position > Float{idx} + margin && next < Float{idx + 1} - margin {
+            out[idx] += 1
+            skip
+        }
+        // A guessed slot can be off when division rounds across an edge.
+        // Several edges may even round onto the same value in a narrow span.
+        ^low: 0
+        ^high: bins - 1
+        loop low < high {
+            if idx > low && !histogram_reaches(x, lo, hi, idx, bin_count) {
+                high = idx - 1
+            } else if idx < high && histogram_reaches(x, lo, hi, idx + 1, bin_count) {
+                low = idx + 1
+            } else { break }
+            idx = low + (high - low) /% 2
+        }
         out[idx] = out[idx] + 1
     }
     out

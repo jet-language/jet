@@ -311,71 +311,22 @@ parse_int_base: fn(text: String, base: Int) -> Int? {
 /// parse_float("1.2.3") == None // => true
 /// ```
 parse_float: fn(text: String) -> Float? {
-    raw: text.bytes()
-    if raw.len() == 0 { return None }
-    ^sign: Float{1}
-    ^i: 0
-    if {
-        raw[0] == (U8{45}) -> {
-            sign = Float{-1}
-            i = 1
-        }
-        raw[0] == (U8{43}) -> { i = 1 }
-    }
-    ^acc: Float{0}
-    ^seen: false
-    loop i < raw.len() {
-        n: raw[i]
-        if n == 46 || n == 101 || n == 69 { break }
-        d: n
-        if d < 48 || d > 57 { return None }
-        acc = acc * Float{10} + Float{d - 48}
-        seen = true
-        i += 1
-    }
-    if i < raw.len() && raw[i] == (U8{46}) {
-        i += 1
-        ^place: Float{1} / Float{10}
-        loop i < raw.len() {
-            n: raw[i]
-            if n == 101 || n == 69 { break }
-            d: n
-            if d < 48 || d > 57 { return None }
-            acc += Float{d - 48} * place
-            place /= Float{10}
-            seen = true
-            i += 1
-        }
-    }
-    if i < raw.len() && (raw[i] == (U8{101}) || raw[i] == (U8{69})) {
-        i += 1
-        ^exp_sign: 1
-        if {
-            i < raw.len() && raw[i] == (U8{45}) -> {
-                exp_sign = -1
-                i += 1
+    // Float.parse owns the decimal grammar and the one rounding step.
+    // This scanner additionally excludes whitespace and special values,
+    // and limits the magnitude of the written exponent to 10000.
+    ^exponent: false
+    ^magnitude: 0
+    loop b in text.bytes() {
+        if b >= 48 && b <= 57 {
+            if exponent {
+                magnitude = magnitude * 10 + (b - 48)
+                if magnitude > 10000 { return None }
             }
-            i < raw.len() && raw[i] == (U8{43}) -> { i += 1 }
-        }
-        ^exp: 0
-        if i >= raw.len() { return None }
-        loop i < raw.len() {
-            d: raw[i]
-            if d < 48 || d > 57 { return None }
-            exp = exp * 10 + (d - 48)
-            if exp > 10000 { return None }
-            i += 1
-        }
-        ^pow: Float{1}
-        ^k: 0
-        loop k < exp {
-            pow *= Float{10}
-            k += 1
-        }
-        if exp_sign < 0 { acc /= pow } else { acc *= pow }
+        } else if b == 101 || b == 69 {
+            exponent = true
+        } else if b != 43 && b != 45 && b != 46 { return None }
     }
-    if !seen || i != raw.len() { return None }
-    Val(sign * acc)
+    Val(Float.parse(text) !! return None)
 }
 
 /// Every byte is an ASCII digit. Empty text is false.
