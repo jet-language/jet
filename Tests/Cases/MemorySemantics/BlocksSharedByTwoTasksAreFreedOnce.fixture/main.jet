@@ -1,7 +1,4 @@
-// Two tasks share one counted text and one counted list, and both release
-// them. `^b: a` and `^ys: xs` alias the blocks (count 2), each task owns
-// one reference, and whichever task drops last frees each block. The total
-// catches a block freed while the other task still reads it.
+// Exercise ordinary text and list values in two tasks.
 first: fn(text: ^^String, xs: ^^[Int]) -> Int { text.len() + xs.len() }
 
 second: fn(text: ^^String, ys: ^^[Int]) -> Int {
@@ -21,6 +18,38 @@ run: fn() {
         g: #Task(.Group) {
             t1: #Task first(a, xs)
             t2: #Task second(b, ys)
+            total += (t1.join() !! panic("t1")) + (t2.join() !! panic("t2"))
+        }
+    }
+    print(total)
+    shared_blocks()
+}
+
+// Repeat with explicit shared handles and a large integer held by each task.
+shared_first: fn(text: ^^Shared<String>, xs: ^^Shared<[Int]>, big: ^^Int) -> Int {
+    text.guard_read().value.len() + xs.guard_read().value.len() + big % 1000
+}
+
+shared_second: fn(text: ^^Shared<String>, ys: ^^Shared<[Int]>, big: ^^Int) -> Int {
+    ^sum: 0
+    loop y in ys.guard_read().value { sum += y }
+    text.guard_read().value.len() + sum + big % 1000
+}
+
+shared_blocks: fn() {
+    ^total: 0
+    loop round in 1..2000 {
+        a: Shared{"payload-{round}-".repeat(3)}
+        b: a.copy()
+        ^items: [Int]{}
+        loop n in 1..(round % 7 + 1) { items.push(n * round) }
+        xs: Shared{items.move()}
+        ys: xs.copy()
+        big: 1000000000000000000000000000000 + round
+        same: big.copy()
+        g: #Task(.Group) {
+            t1: #Task shared_first(a, xs, big)
+            t2: #Task shared_second(b, ys, same)
             total += (t1.join() !! panic("t1")) + (t2.join() !! panic("t2"))
         }
     }
