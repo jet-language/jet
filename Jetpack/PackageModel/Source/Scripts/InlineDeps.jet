@@ -157,6 +157,7 @@ pkg_inline_deps_local: fn(dep: InlineDep, script_dir: String) -[FS, Env]> {versi
 // The first-party battery `<batteries>/<name>` and the version its
 // package.jet declares, or None when no battery there declares that name.
 pkg_inline_deps_battery: fn(batteries: String, name: String) -[FS]> {version: String, dir: String}? {
+    if !pkg_inline_deps_valid_package_name(name) { return None }
     dir: files.join(batteries, name)
     manifest_path: files.join(dir, "package.jet")
     text: files.read(manifest_path) !! return None
@@ -169,6 +170,7 @@ pkg_inline_deps_battery: fn(batteries: String, name: String) -[FS]> {version: St
 // not exist under `root`. File-system errors and links fail closed: a
 // missing source is not interchangeable with another source root.
 pkg_inline_deps_list_versions: fn(root: String, name: String) -[FS]> [{version: String, dir: String}]? InlineDepUnresolved! {
+    if !pkg_inline_deps_valid_package_name(name) { return Err(InlineDepUnresolved.InvalidName) }
     root_stat: if files.stat(root) == {
         .Ok(stat) -> stat
         .Err(error) -> if error == {
@@ -285,14 +287,9 @@ pkg_inline_deps_numeric_version: fn(value: String) -> [U64]? {
     Val(out)
 }
 
-// A single safe package name: no path separators, NUL, `.`, or `..`.
+// Keep the same admission rule in the script loader and the package model.
 pkg_inline_deps_valid_package_name: fn(name: String) -> Bool {
-    if name == "" || name == "." || name == ".." { return false }
-    loop byte in name.bytes() {
-        code: Int{byte}
-        if code == 47 || code == 92 || code == 0 { return false }
-    }
-    true
+    shared4.pkg_validate_dependency_name(name)
 }
 
 // E1253 an inline `use pkg#version;` ref that cannot
@@ -320,3 +317,5 @@ pkg_inline_deps_l0203_unpinned: fn(dep: InlineDep) -> foundation.Diagnostic {
 pkg_inline_deps_file_hash: fn(path: String) -[FS]> String IOError! {
     Ok("sha256-{tree_hash.foundation_sha256_file_hex(path)!}")
 }
+
+shared4: module {}
