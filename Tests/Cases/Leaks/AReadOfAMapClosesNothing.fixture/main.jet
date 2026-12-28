@@ -8,11 +8,19 @@ Handle: struct {
 
 Box: struct { items: [Handle], one: Handle?, by: [String:Handle] }
 
+// A value in the Map that holds a Map of its own, small & wide.
+Small: enum { One([String:Handle]), Nothing }
+
+Wide: enum { Two(left: [String:Handle], right: [String:Handle]), Nothing }
+
 Kept: struct {
     pool: [String:[Handle]],
     lists: [[Handle]],
     box: Box,
     maps: [String:[String:Handle]],
+    maybe: [String:[String:Handle]?],
+    small: [String:Small],
+    wide: [String:Wide],
 }
 
 handle: fn(name: String) -> Handle { Handle{name: "{name}, a name past the inline bytes"} }
@@ -23,6 +31,9 @@ kept: fn() -> Kept {
         lists: [[Handle]]{[Handle]{handle("list")}},
         box: Box{items: [Handle]{handle("item")}, one: Val(handle("one")), by: [String:Handle]{"k": handle("by")}},
         maps: [String:[String:Handle]]{"m": [String:Handle]{"k": handle("inner")}},
+        maybe: [String:[String:Handle]?]{"m": Val([String:Handle]{"k": handle("maybe")}), "n": None},
+        small: [String:Small]{"m": Small.One([String:Handle]{"k": handle("small")}), "n": Small.Nothing},
+        wide: [String:Wide]{"m": Wide.Two{left: [String:Handle]{"k": handle("wide")}, right: [String:Handle]{"k": handle("other")}}, "n": Wide.Nothing},
     }
 }
 
@@ -47,6 +58,29 @@ tested: fn(pool: [String:[Handle]], key: String) -> Int {
     -1
 }
 
+// A match on a value the Map keeps reads it there: a copy would leave the
+// table of the Map inside it behind.
+maybe_len: fn(k: Kept, key: String) -> Int {
+    if k.maybe[key] == {
+        .Val(inner) -> inner.len()
+        .None -> -1
+    }
+}
+
+small_len: fn(k: Kept, key: String) -> Int {
+    if k.small[key] == {
+        .One(inner) -> inner.len()
+        .Nothing -> -1
+    }
+}
+
+wide_len: fn(k: Kept, key: String) -> Int {
+    if k.wide[key] == {
+        .Two(left, right) -> left.len() + right.len()
+        .Nothing -> -1
+    }
+}
+
 run: fn() {
     k: kept()
     loop _ in 0..<3 {
@@ -61,6 +95,11 @@ run: fn() {
         print("map.get(k) {matched(k.pool, "a")} {matched(k.pool, "x")} {tested(k.pool, "a")} {tested(k.pool, "x")}")
         print("map.get(k) == None {k.pool.get("a") == None} {k.pool.get("x") == None}")
         print("list[i].len() {k.lists[0].len()} {k.lists[0][0..<1].len()}")
+        print("match map[k] {maybe_len(k, "m")} {maybe_len(k, "n")} {small_len(k, "m")} {small_len(k, "n")} {wide_len(k, "m")} {wide_len(k, "n")}")
+        if k.maybe["m"] == {
+            .Val(inner) -> print("own map[k] {inner["k"].name}")
+            .None -> print("none")
+        }
         print("record {k.box.items.len()} {k.box.one != None}")
     }
     print("END")
