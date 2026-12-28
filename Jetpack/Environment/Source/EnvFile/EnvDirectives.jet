@@ -16,11 +16,14 @@
 // The env file stays the declarative front door: add and remove edit this
 // file, never a hidden install database.
 use {
+    tree_hash: jetpack_foundation.tree_hash
+    byte_text: jet_pkg_model.byte_text
+    package_parse: jet_pkg_model.package_parse
+    lexer: jet_lexer.shared
     syntax_registry: jetpack_foundation.syntax_registry
     env_directive_scan: jet_env_model.env_directive_scan
     ref_spec: jet_pkg_model.ref_spec
     files: core.files
-    tree_hash: jetpack_foundation.tree_hash
 }
 use {
     environment_error
@@ -131,13 +134,14 @@ EnvFile: struct {
         Val(EnvFile.parse(text))
     }
 
-    // Parse the directive calls out of env-file text. Tolerant: anything
-    // unrecognized is ignored. Every `pkg.source` is read: one argument sets
-    // the default source, two or three declare a named source.
     parse: fn(text: String) -> EnvFile {
+        calls: env_directive_scan.env_file_calls(text) ?? return EnvFile.empty()
+        EnvFile.from_calls(calls)
+    }
+
+    from_calls: fn(calls: env_directive_scan.EnvDirectiveCalls) -> EnvFile {
         ^file: EnvFile.empty()
-        loop call in env_directive_scan.env_file_all_call_args(text, syntax_registry.PACK_DIRECTIVE_SOURCE) {
-            args: env_directive_scan.env_file_quoted_strings(call)
+        loop args in calls.sources {
             if args.len() == {
                 0 -> {}
                 1 -> file.default_source = Val(env_file_published_source(args[0]))
@@ -147,44 +151,35 @@ EnvFile: struct {
                 }
             }
         }
-        loop package in env_directive_scan.env_file_list_arg(text, syntax_registry.PACK_DIRECTIVE_PACKAGES) {
-            file.packages.push(package.trim())
-        }
-        file.prompt = env_directive_scan.env_file_string_arg(text, syntax_registry.PACK_DIRECTIVE_PROMPT)
+        file.packages = calls.packages.copy()
+        file.prompt = calls.prompt.copy()
         file
     }
 
-    // Add a package (from a classified ref) to the env file in `dir`,
-    // creating the file if absent. Idempotent.
-    add: fn(dir: String, spec: ref_spec.RefSpec) -[FS]> EnvFile environment_error.EnvironmentError! {
-        ^file: EnvFile.load(dir) ?? EnvFile.empty()
-        // A built-in ref with no default yet becomes the default source.
-        if file.default_source == None && shared3.RefSource.is_builtin(spec.source.label()) {
+    // Existing source stays in the owner's spelling. Only a new environment
+    // is rendered from scratch.
+    add: fn(dir: String, spec: ref_spec.RefSpec) -[FS, Env, Time]> EnvFile environment_error.EnvironmentError! {
+        path: EnvFile.path_in(dir)
+        _lock: files.open_directory(dir)!.lock(".jetpack-env.lock")!
+        if env_file_original(path)! == .Val(original) {
+            return Ok(env_file_edit(path, original, spec, false)!.file)
+        }
+        ^file: EnvFile.empty()
+        if shared3.RefSource.is_builtin(spec.source.label()) {
             file.default_source = Val(env_file_published_source(spec.source.label()))
         }
         entry: file.entry_for(spec)
-        if !file.packages.contains(entry) {
-            file.packages.push(entry)
-            file.packages.sort()
-        }
-        files.write(EnvFile.path_in(dir), file.render())!
+        file.packages.push(entry)
+        policy: tree_hash.FoundationPublicationPolicy{create: .CreateNew, mode: 0o644}
+        tree_hash.foundation_write_file_nofollow_at_root(dir, syntax_registry.ENV_FILE, file.render().bytes(), None, policy) !! return Err(environment_error.EnvironmentError.Transition("Cannot create `{path}`. Check for another edit, then retry."))
         Ok(file)
     }
 
-    // Remove a package from the env file in `dir`. Matches on the resolved
-    // ref, so it works whether the entry was stored bare or with its source.
-    remove: fn(dir: String, spec: ref_spec.RefSpec) -[FS]> {file: EnvFile, removed: Bool} environment_error.EnvironmentError! {
-        ^file: EnvFile.load(dir) ?? EnvFile.empty()
-        target: "{spec.package}{syntax_registry.REF_PROVIDER_AT}{spec.source.label()}"
-        before: file.packages.len()
-        ^keep_value: [String]{}
-        loop entry in file.packages {
-            if file.entry_ref(entry) != target { keep_value.push(entry) }
-        }
-        file.packages = keep_value
-        removed: file.packages.len() != before
-        if removed { files.write(EnvFile.path_in(dir), file.render())! }
-        Ok({file: file, removed: removed})
+    remove: fn(dir: String, spec: ref_spec.RefSpec) -[FS, Env, Time]> {file: EnvFile, removed: Bool} environment_error.EnvironmentError! {
+        path: EnvFile.path_in(dir)
+        _lock: files.open_directory(dir)!.lock(".jetpack-env.lock")!
+        original: env_file_original(path)! ?? return Ok({file: EnvFile.empty(), removed: false})
+        env_file_edit(path, original, spec, true)!
     }
 
     // How a ref is stored as a package entry: bare when it matches the
@@ -239,6 +234,74 @@ env_file_original: fn(path: String) -[FS, Env]> tree_hash.FoundationFileAuthorit
             return Err(environment_error.EnvironmentError.Transition("Cannot read `{path}`: {error}"))
         }
     }
+}
+
+// A single literal list, with token offsets into the original UTF-8 bytes.
+// Keep trivia outside the edit spans. Refuse computed or ambiguous lists.
+env_file_edit: fn(path: String, held: ^^tree_hash.FoundationFileAuthority, spec: ref_spec.RefSpec, remove: Bool) -[FS, Env, Time]> {file: EnvFile, removed: Bool} environment_error.EnvironmentError! {
+    ^authority: held
+    info: files.stat(path)!
+    original: String.from_bytes(authority.read_bounded(info.size)!) !! return Err(environment_error.EnvironmentError.Transition("Cannot read `{path}` as UTF-8. Fix the encoding and retry."))
+    calls: env_directive_scan.env_file_calls(original) ?? return Err(environment_error.EnvironmentError.Transition("Cannot parse a literal environment in `{path}`. Correct the file or edit the package list by hand."))
+    file: EnvFile.from_calls(calls)
+    entry: file.entry_for(spec)
+    quoted: env_file_quote_jet_string(entry)
+    hint: if remove { "Remove {quoted} from the package list by hand." } else { "Add {quoted} to the package list or write `pkg.packages([{quoted}])` by hand." }
+    manual: environment_error.EnvironmentError.Transition("Cannot safely edit `{path}`. {hint}")
+    source: original.bytes()
+    lexed: package_parse.pkg_manifest_lexed(original) ?? return Err(manual)
+    tokens: lexed.tokens
+    offset: calls.opening ?? return Err(manual)
+    ^start: 0
+    loop start < tokens.len() && tokens[start].span.start != offset { start += 1 }
+    if start == tokens.len() || tokens[start].kind != lexer.TOKEN_LBRACKET { return Err(manual) }
+    ^cursor: start + 1
+    ^found: Int?{None}
+    ^values: [String]{}
+    ^expected: [String]{}
+    if !remove { expected.push(entry.copy()) }
+    loop cursor < tokens.len() && tokens[cursor].kind != lexer.TOKEN_RBRACKET {
+        token: tokens[cursor]
+        if token.kind != lexer.TOKEN_STRING { return Err(manual) }
+        literal: byte_text.pkg_bytes_text(source, token.span.start, token.span.end)
+        value: file.packages.get(values.len()) ?? return Err(manual)
+        if env_file_quote_jet_string(value) != literal { return Err(manual) }
+        values.push(value.copy())
+        if file.entry_ref(value) == file.entry_ref(entry) {
+            if found != None { return Err(manual) }
+            found = Val(cursor)
+        } else { expected.push(value) }
+        cursor += 1
+        if cursor >= tokens.len() || tokens[cursor].kind == lexer.TOKEN_RBRACKET { break }
+        if tokens[cursor].kind != lexer.TOKEN_COMMA { return Err(manual) }
+        cursor += 1
+    }
+    if cursor + 1 >= tokens.len() || tokens[cursor].kind != lexer.TOKEN_RBRACKET || tokens[cursor + 1].kind != lexer.TOKEN_RPAREN || values != file.packages { return Err(manual) }
+    if (found != None) != remove { return Ok({file: file, removed: false}) }
+    insert: tokens[start].span.end
+    ^edited: ""
+    if found == .Val(at) {
+        token: tokens[at].span
+        if tokens[at + 1].kind == lexer.TOKEN_COMMA {
+            comma: tokens[at + 1].span
+            ^end: comma.end
+            if token.start == insert && comma.start == token.end && end < source.len() && Int{source[end]} == 32 { end += 1 }
+            edited = "{byte_text.pkg_bytes_text(source, 0, token.start)}{byte_text.pkg_bytes_text(source, token.end, comma.start)}{byte_text.pkg_bytes_text(source, end, source.len())}"
+        } else if at > start + 1 {
+            comma: tokens[at - 1].span
+            edited = "{byte_text.pkg_bytes_text(source, 0, comma.start)}{if comma.end + 1 == token.start && source[comma.end] == U8{32} { "" } else { byte_text.pkg_bytes_text(source, comma.end, token.start) }}{byte_text.pkg_bytes_text(source, token.end, source.len())}"
+        } else {
+            edited = "{byte_text.pkg_bytes_text(source, 0, token.start)}{byte_text.pkg_bytes_text(source, token.end, source.len())}"
+        }
+    } else {
+        separator: if values.len() > 0 { ", " } else { "" }
+        edited = "{byte_text.pkg_bytes_text(source, 0, insert)}{quoted}{separator}{byte_text.pkg_bytes_text(source, insert, source.len())}"
+    }
+    next_calls: env_directive_scan.env_file_calls(edited) ?? return Err(manual)
+    next: EnvFile.from_calls(next_calls)
+    if next.packages != expected { return Err(manual) }
+    env_file_replace(path, authority, info.mode, source, edited)!
+    Ok({file: next, removed: remove})
 }
 
 env_file_replace: fn(path: String, authority: tree_hash.FoundationFileAuthority, mode: Int, source: [U8], edited: String) -[FS, Env, Time]> environment_error.EnvironmentError! {

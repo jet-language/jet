@@ -1,135 +1,74 @@
-// The tolerant scanner for the Phase-1 `pkg.*` directive surface of `env.jet`
-// (`pkg.source(...)`, `pkg.packages([...])`, `pkg.prompt(...)`). Jetpack's
-// EnvFile parses and edits that surface with these helpers; `jet` uses
-// env_file_declares_environment to see whether a project declares an
-// environment without evaluating or realizing it.
-use syntax_registry: jetpack_foundation.syntax_registry
+// Both the command dispatcher and the editor read calls from Jet's AST.
+// The editor also needs the opening bracket of the one literal list.
+use {
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    nodes: jet_foundation.nodes
+    terminators: jet_lexer.terminators
+    entry: jet_parser.entry
+    syntax_registry: jetpack_foundation.syntax_registry
+}
 
-// Whether directive text declares an environment: a default or named source,
-// or at least one package (EnvFile.parse reads the same calls).
+EnvDirectiveCalls: struct {
+    sources: [[String]]{[[String]]{}},
+    packages: [String]{[String]{}},
+    prompt: String?{None},
+    opening: Int?{None},
+}
+
+env_file_literal: fn(table: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_expr_kind(tables, expr) != .Str { return None }
+    ^value: ""
+    loop part in foundation.ast_expr_str(tables, expr).parts {
+        if part == {
+            .Lit(text) -> value = "{value}{names.ast_name_text(table, text)}"
+            .Interp(_, _) | .Byte(_) -> return None
+        }
+    }
+    Val(value)
+}
+
+env_file_calls: fn(text: String) -> EnvDirectiveCalls? {
+    lexed: terminators.lex(text.bytes())
+    if lexed.diagnostics.len() != 0 { return None }
+    parsed: entry.parse_lexed(lexed)
+    if parsed.diagnostics.len() != 0 { return None }
+    tables: parsed.program.tables
+    ^calls: EnvDirectiveCalls{}
+    loop node in nodes.ast_expr_nodes_of_kind(tables, .MethodCall) {
+        call: foundation.ast_expr_method_call(tables, node)
+        if foundation.ast_expr_kind(tables, call.receiver) != .Ident { skip }
+        receiver: names.ast_name_text(parsed.names, foundation.ast_expr_ident(tables, call.receiver).name)
+        method: names.ast_name_text(parsed.names, call.method)
+        directive: "{receiver}.{method}"
+        if directive == syntax_registry.PACK_DIRECTIVE_PACKAGES {
+            if calls.opening != None || call.args.len() != 1 { return None }
+            list: call.args[0].expr
+            if foundation.ast_expr_kind(tables, list) != .ListLit { return None }
+            calls.opening = Val(foundation.ast_expr_span(tables, list).start)
+            loop item in foundation.ast_expr_list_lit(tables, list).elements {
+                value: env_file_literal(parsed.names, tables, item) ?? return None
+                calls.packages.push(value.trim().copy())
+            }
+        } else if directive == syntax_registry.PACK_DIRECTIVE_SOURCE || directive == syntax_registry.PACK_DIRECTIVE_PROMPT {
+            ^args: [String]{}
+            loop arg in call.args {
+                literal: env_file_literal(parsed.names, tables, arg.expr) ?? return None
+                args.push(literal)
+            }
+            if directive == syntax_registry.PACK_DIRECTIVE_SOURCE {
+                if args.len() < 1 || args.len() > 3 { return None }
+                calls.sources.push(args)
+            } else {
+                if args.len() != 1 { return None }
+                calls.prompt = Val(args[0].copy())
+            }
+        }
+    }
+    Val(calls)
+}
+
 env_file_declares_environment: fn(text: String) -> Bool {
-    loop call in env_file_all_call_args(text, syntax_registry.PACK_DIRECTIVE_SOURCE) {
-        if env_file_quoted_strings(call).len() > 0 { return true }
-    }
-    env_file_list_arg(text, syntax_registry.PACK_DIRECTIVE_PACKAGES).len() > 0
-}
-
-// `name("...")`: the first quoted string argument.
-env_file_string_arg: fn(text: String, name: String) -> String? {
-    inside: env_file_call_args(text, name) ?? return None
-    strings: env_file_quoted_strings(inside)
-    if strings.len() == 0 { return None }
-    Val(strings[0].copy())
-}
-
-// `name([...])`: every quoted string in the list.
-env_file_list_arg: fn(text: String, name: String) -> [String] {
-    inside: env_file_call_args(text, name) ?? return [String]{}
-    env_file_quoted_strings(inside)
-}
-
-// The inner arguments of every `name(...)` call in `text`, in order.
-env_file_all_call_args: fn(text: String, name: String) -> [String] {
-    ^out: [String]{}
-    ^rest: text
-    loop {
-        parts: rest.split_once(name) ?? break
-        if env_file_call_args_after(parts.after) == .Val(args) { out.push(args) }
-        rest = parts.after.copy()
-    }
-    out
-}
-
-// The text between the matched `(` and its closing `)` of the first
-// `name(...)` call.
-env_file_call_args: fn(text: String, name: String) -> String? {
-    parts: text.split_once(name) ?? return None
-    env_file_call_args_after(parts.after)
-}
-
-env_file_call_args_after: fn(after: String) -> String? {
-    rest: after.trim_start()
-    if !rest.starts_with("(") { return None }
-    ^scalars: [String]{}
-    loop scalar in rest.chars() { scalars.push("{scalar}") }
-    ^depth: 1
-    ^out: [String]{}
-    ^in_quote: false
-    ^escaped: false
-    loop index in 1..<scalars.len() {
-        current: scalars[index]
-        if in_quote {
-            out.push(current.copy())
-            if escaped { escaped = false } else if current == "\\" { escaped = true } else if current == "\"" {
-                in_quote = false
-            }
-            skip
-        }
-        if current == {
-            "\"" -> {
-                in_quote = true
-                out.push(current.copy())
-            }
-            "(" -> {
-                depth += 1
-                out.push(current.copy())
-            }
-            ")" -> {
-                depth -= 1
-                if depth == 0 { return Val(out.join("")) }
-                out.push(current.copy())
-            }
-            else -> out.push(current.copy())
-        }
-    }
-    None
-}
-
-// Every `"..."` string literal in a fragment, in order, with Jet string
-// escapes and doubled braces decoded.
-env_file_quoted_strings: fn(fragment: String) -> [String] {
-    ^scalars: [String]{}
-    loop scalar in fragment.chars() { scalars.push("{scalar}") }
-    ^out: [String]{}
-    ^index: 0
-    loop index < scalars.len() {
-        if scalars[index] != "\"" {
-            index += 1
-            skip
-        }
-        index += 1
-        ^value: [String]{}
-        loop index < scalars.len() {
-            current: scalars[index]
-            index += 1
-            if current == {
-                "\"" -> break
-                "\\" -> {
-                    if index >= scalars.len() {
-                        value.push("\\")
-                        break
-                    }
-                    escaped: scalars[index]
-                    index += 1
-                    if escaped == {
-                        "n" -> value.push("\n")
-                        "t" -> value.push("\t")
-                        "\"" -> value.push("\"")
-                        "\\" -> value.push("\\")
-                        else -> {
-                            value.push("\\")
-                            value.push(escaped.copy())
-                        }
-                    }
-                    skip
-                }
-                else -> {}
-            }
-            doubled: (current == "{{" || current == "}}") && index < scalars.len() && scalars[index] == current
-            if doubled { index += 1 }
-            value.push(current.copy())
-        }
-        out.push(value.join(""))
-    }
-    out
+    calls: env_file_calls(text) ?? return false
+    calls.sources.len() != 0 || calls.packages.len() != 0
 }

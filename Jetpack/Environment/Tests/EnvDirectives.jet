@@ -182,3 +182,49 @@ env_file_test_sorted: fn(values: [String]) -> [String] {
     assert(!removed.file.packages.contains("fd@unstable"))
     files.remove_all(dir).drop("scratch cleanup")
 }
+
+#Test("package edits preserve the environment source") {
+    dir: env_file_test_scratch()
+    path: env_directives.EnvFile.path_in(dir)
+    spec: env_file_test_classify("greet@jetpack")
+    prefix: "// owner notes — 你好\r\nuse pkg: jetpack\r\nother: fn() -> String {{ \"keep\" }}\r\nshell: fn() -> [Dyn] {{ return [pkg.source(\"jetpack\"), pkg.packages(["
+    rest: "  \"ripgrep\", // keep order\r\n  \"fd\", ]), pkg.prompt(\"hello\")] }}\r\n"
+    original: "{prefix}{rest}"
+    files.write(path, original) !! panic("write sample")
+    env_directives.EnvFile.add(dir, spec) !! panic("add: {err.message()}")
+    assert_eq(files.read(path) !! panic("read"), "{prefix}\"greet\", {rest}")
+    env_directives.EnvFile.add(dir, spec) !! panic("repeat")
+    env_directives.EnvFile.remove(dir, spec) !! panic("remove")
+    assert_eq(files.read(path) !! panic("read"), original)
+    loop manual in [String]{"pkg.packages(pick())", "pkg.packages([])\npkg.packages([])", "// pkg.packages([])\n", "other: fn() {{}}"} {
+        files.write(path, manual) !! panic("write expression")
+        assert(env_directives.EnvFile.add(dir, spec) == .Err(_))
+        assert_eq(files.read(path) !! panic("read"), manual)
+    }
+}
+
+#Test("environment edits require a writable declaration") {
+    dir: env_file_test_scratch()
+    path: env_directives.EnvFile.path_in(dir)
+    spec: env_file_test_classify("fd@jetpack")
+    sample: "shell: fn() -> [Dyn] {{ return [pkg.packages([])] }}\n"
+    broken: "broken: fn( {{ )))\n{sample}"
+    files.write(path, broken) !! panic("write")
+    assert(env_directives.EnvFile.add(dir, spec) == .Err(_))
+    assert_eq(files.read(path) !! panic("read"), broken)
+    files.write(path, sample) !! panic("write")
+    files.set_mode(path, 0o444) !! panic("mode")
+    assert(env_directives.EnvFile.add(dir, spec) == .Err(_))
+    assert_eq(files.read(path) !! panic("read"), sample)
+}
+
+#Test("environment edits keep comments and quoted text") {
+    dir: env_file_test_scratch()
+    path: env_directives.EnvFile.path_in(dir)
+    spec: env_file_test_classify("fd@jetpack")
+    prefix: "// pkg.source(\"other\") pkg.packages([\"noise\"])\ntext: \"pkg.packages([])\"\nshell: fn() -> [Dyn] {{ return [pkg.packages(["
+    suffix: "// \"not a package\"\n])] }}\n"
+    files.write(path, "{prefix}{suffix}") !! panic("write")
+    env_directives.EnvFile.add(dir, spec) !! panic("add: {err.message()}")
+    assert_eq(files.read(path) !! panic("read"), "{prefix}\"fd\"{suffix}")
+}
