@@ -190,7 +190,11 @@ record: fn() {
 
 #Test("heads before imports retain the implicit module cap and rejected file sites") {
     p: program2("#FX()\nuse core.mem\n")
-    assert(p.program.file_cap != None && p.program.rule_facts[0].site == Val(items.RuleSite.Module))
+    cap: p.program.file_cap ?? panic("missing implicit module cap")
+    assert(p.program.rule_facts[0].site == Val(items.RuleSite.Module))
+    applied: p.program.rule_facts[0].marker
+    assert(cap.entries.len() == 0 && cap.span == applied.span)
+    assert(applied.name_span.end == 3 && applied.span.end == 5)
     wrong: program2("#MustUse\nuse core.mem\n")
     assert(wrong.program.imports.len() == 1)
     fact: wrong.program.rule_facts[0]
@@ -290,6 +294,19 @@ record: fn() {
     }
 }
 
+#Test("grouped marker repair removes only the empty argument list") {
+    loop source in ["#[Target(JS), Inline()]\nwork: fn() {{}}\n", "#[Inline(), Target(JS)]\nwork: fn() {{}}\n"] {
+        edit: diag(errors2(source), "E0999").edit ?? panic("empty argument edit")
+        assert_eq(source.slice(edit.span.start, edit.span.end), "()")
+        assert_eq(edit.new_text, "")
+        fixed: format2(source)
+        assert(!fixed.contains("Inline()"))
+        assert(fixed.contains("Inline") && fixed.contains("Target(JS)"))
+        assert_eq(format2(fixed), fixed)
+    }
+    _: program2("#[Inline, FX()]\nwork: fn() {{}}\n")
+}
+
 #Test("ordered_function_and_file_groups_format_idempotently") {
     loop testcase in
         [
@@ -319,6 +336,7 @@ record: fn() {
         assert(
             loop marker in f.markers {
                 if names_mod.ast_name_text(parsed.names, marker.name) == testcase.name {
+                    assert_eq(marker.span.end > marker.name_span.end, testcase.source.contains("{testcase.name}()"))
                     break true
                 }
             } ?? false,

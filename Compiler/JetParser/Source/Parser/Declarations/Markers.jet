@@ -345,8 +345,18 @@ parse_marker_group_entries: fn(state: ^shared.State, declaration: Bool) -> Parse
         // Expanded members share the group use's span, as in expect_marker_path.
         if shared.current_kind(^state) == lexer.TOKEN_LPAREN && (shared.current2(^state).span.start == name.span.end || shared.current2(^state).span == name.span) {
             marker_name: shared.value2(state, name)
+            open: shared.current2(^state).span
+            empty: shared.kind_at(^state, 1) == lexer.TOKEN_RPAREN
             args = shared.parse_marker_args(^state, marker_name)
             if state.position > 0 { end = shared.lookahead(^state, -1).span }
+            // Expanded tokens point at the group use. Never delete that span.
+            // A singleton already has a repair covering the entire list.
+            if empty && open.start == name.span.end && shared.source_slice(state, open.end, end.start).trim() == "" {
+                another: shared.current_kind(^state) == lexer.TOKEN_COMMA && shared.kind_at(^state, 1) != lexer.TOKEN_RBRACKET
+                if markers.len() > 0 || another {
+                    shared.check_empty_marker_parens(^state, marker_name, shared.cover(open, end))
+                }
+            }
         } else {
             shared.check_bare_effect_cap(^state, shared.value2(state, name), negated, name.span)
         }
