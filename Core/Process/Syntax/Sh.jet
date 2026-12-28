@@ -216,8 +216,9 @@ sh_check_parts: fn(parts: [String]) -> ShParsedPlan ShSyntaxError! {
 }
 
 /// Splits an audited `Sh.raw(text)` string into argv items using the `Command`
-/// grammar when it satisfies `Sh` syntax, falling back to whitespace words for
-/// raw text containing audited shell tokens.
+/// grammar when it satisfies `Sh` syntax, or a quote-preserving word splitter
+/// for audited raw text containing shell tokens. The fallback returns no
+/// arguments for unclosed quotes, dangling escapes or non-tab control bytes.
 sh_raw_argv: fn(text: String) -> [String] {
     if Command.parse(text) == .Ok(parsed) {
         ^texts: [String]{}
@@ -244,7 +245,83 @@ sh_raw_argv: fn(text: String) -> [String] {
         }
         return argv
     }
-    ^fallback: [String]{}
-    loop word in text.words() { fallback.push(word) }
-    fallback
+    sh_split_raw_quoted(text)
+}
+
+priv sh_split_raw_quoted: fn(text: String) -> [String] {
+    raw: text.bytes()
+    ^argv: [String]{}
+    ^current: [U8]{}
+    ^in_word: false
+    ^quote: 0
+    ^index: 0
+    loop index < raw.len() {
+        byte: raw[index]
+        code: Int{byte}
+        if (code < 32 && code != 9) || code == 127 { return [String]{} }
+        if quote == 0 {
+            if code == 32 || code == 9 {
+                if in_word {
+                    word: String.from_bytes(current) !! return [String]{}
+                    argv.push(word)
+                    current = [U8]{}
+                    in_word = false
+                }
+                index += 1
+                skip
+            }
+            if code == 39 || code == 34 {
+                quote = code
+                in_word = true
+                index += 1
+                skip
+            }
+            if code == 92 {
+                if index + 1 >= raw.len() { return [String]{} }
+                next: raw[index + 1]
+                next_code: Int{next}
+                if (next_code < 32 && next_code != 9) || next_code == 127 { return [String]{} }
+                current.push(next)
+                in_word = true
+                index += 2
+                skip
+            }
+            current.push(byte)
+            in_word = true
+            index += 1
+        } else if quote == 39 {
+            if code == 39 {
+                quote = 0
+            } else {
+                current.push(byte)
+            }
+            index += 1
+        } else {
+            if code == 34 {
+                quote = 0
+                index += 1
+            } else if code == 92 {
+                if index + 1 >= raw.len() { return [String]{} }
+                next: raw[index + 1]
+                next_code: Int{next}
+                if (next_code < 32 && next_code != 9) || next_code == 127 { return [String]{} }
+                if next == (U8{34}) || next == (U8{92}) || next == (U8{36}) || next == (U8{96}) {
+                    current.push(next)
+                } else {
+                    current.push(byte)
+                    current.push(next)
+                }
+                index += 2
+            } else {
+                current.push(byte)
+                index += 1
+            }
+        }
+    }
+    if quote != 0 { return [String]{} }
+    if in_word {
+        word: String.from_bytes(current) !! return [String]{}
+        argv.push(word)
+    }
+    argv
 }
