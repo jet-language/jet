@@ -18,13 +18,18 @@
 package: {
     name: "package_names"
     version: "0.0.1"
-    deps: { jet_foundation: ../../Compiler/JetFoundation }
+    deps: {
+        jet_foundation: ../../Compiler/JetFoundation,
+        jet_lexer: ../../Compiler/JetLexer,
+    }
 }
 
 use {
     casing: jet_foundation.casing
     spellings: jet_foundation.spellings
     files: core.files
+    lexer: jet_lexer.shared
+    terminators: jet_lexer.terminators
     process: core.process
 }
 
@@ -110,12 +115,16 @@ renamed: fn(text: String, renames: [String:String]) -> String {
 // The names `text` declares at the start of a line: `name: …`, `priv name: …`.
 // A `use` row (`alias: package.module`) stands indented, so it is none.
 declared: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    lexed: terminators.lex(bytes)
     ^names: [String]{}
-    loop line in text.split("\n") {
-        row: line.removeprefix("priv ")
-        end: word_end(row.bytes(), 0)
-        name: cut(row.bytes(), 0, end)
-        if name != "" && row.starts_with("{name}: ") { names.push(name) }
+    loop (index, token) in lexed.tokens {
+        if token.kind != lexer.TOKEN_IDENT || index + 1 >= lexed.tokens.len() || lexed.tokens[index + 1].kind != lexer.TOKEN_COLON { skip }
+        at: token.span.start
+        if token.span.end + 1 >= bytes.len() || cut(bytes, token.span.end, token.span.end + 2) != ": " { skip }
+        if at == 0 || bytes[at - 1] == 10 || (at >= 5 && (at == 5 || bytes[at - 6] == 10) && cut(bytes, at - 5, at) == "priv ") {
+            names.push(lexer.token_text(lexed.tables, token))
+        }
     }
     names
 }
@@ -315,4 +324,10 @@ fixture: fn() -> String {
     _: rename_patch(patch, map) !! panic(err.message)
     assert_eq(files.read(patch) !! panic("{err:Debug}"), "-    rows(row)\n+    rows_all(row) + sema_rowsy\n")
     files.remove_all(root) !! panic("{err:Debug}")
+}
+
+#Test("quoted examples cannot introduce package renames") {
+    source: "note: `example\nsema_example: 1\n`\npriv sema_real: 2\n"
+    assert_eq(declared(source), [String]{"note", "sema_real"})
+    assert_eq(renamed("sema_real + sema_really", [String:String]{"sema_real": "real"}), "real + sema_really")
 }
