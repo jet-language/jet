@@ -4,6 +4,7 @@
 // earlier. A run decides them once; each child it starts (a profile run, an
 // optimize level, another compiler) gets them whole on `--handoff`
 // (`test.settings`) and decides nothing again.
+use source_edit: jet_foundation.source_files
 use {
     cli_files: core.files
     cli_process: core.process
@@ -253,10 +254,12 @@ test_settings_refusal: fn(settings: [test_settings.TestSetting], corpus: Bool, c
 // The refusal of a `results` file that can't be written, before a run starts.
 test_results_refusal: fn(settings: [test_settings.TestSetting], color: Bool) -[FS]> Plan4? {
     if !test_settings.settings_on(settings, "list") && test_settings.settings_get(settings, "results") == .Val(path) {
-        existed: cli_files.exists(path)
-        cli_files.write(path, "") !! return Val(fail2("E2104", "the `results` file `{path}` ({test_setting_source(settings, "results")}) can't be written: {err:Debug}", why3("E2104"), "name a file in a writable directory", color, verbs.EXIT_USER_ERROR2))
-        if !existed {
-            cli_files.remove(path).drop("the probe only shows the file can be written; the run writes it")
+        parent: parent2(path) ?? "."
+        if (parent == ".jet" || parent.ends_with("/.jet") || parent.starts_with(".jet/") || parent.contains("/.jet/")) && !cli_files.exists(parent) {
+            cli_files.create_dir_all(parent) !! return Val(fail2("E2104", "couldn't create the results directory `{parent}`: {err:Debug}", why3("E2104"), "name a writable results directory", color, verbs.EXIT_USER_ERROR2))
+        }
+        if !cli_files.can_write(parent) || ((cli_files.exists(path) || cli_files.is_symlink(path)) && (!cli_files.is_file(path) || !cli_files.can_write(path))) {
+            return Val(fail2("E2104", "the `results` file `{path}` ({test_setting_source(settings, "results")}) can't be written", why3("E2104"), "name a file in a writable directory", color, verbs.EXIT_USER_ERROR2))
         }
     }
     None
@@ -589,7 +592,7 @@ test_record_results: fn(records: [evidence.Record2], suite: String, tier: String
 // `jet`; the problem when it can't.
 test_results_write: fn(path: String, results: [testkit.CaseResult], suites: [String], jet: String) -[FS]> String? {
     document: report_mod.kit_report_document(jet, results, suites)
-    cli_files.write(path, document) !! return Val("couldn't write the `results` file `{path}`: {err:Debug}")
+    source_edit.save_source(path, document.bytes()) !! return Val("couldn't write the `results` file `{path}`: {err:Debug}")
     None
 }
 }

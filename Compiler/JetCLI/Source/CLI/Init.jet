@@ -7,6 +7,7 @@
 // `--check` beside pkg/env/workspace/config.jet, and a bare `jet init` beside
 // them without a manifest) is Jetpack's Environment transition, which no CLI
 // package reaches: those forms are refused.
+use source_edit: jet_foundation.source_files
 use {
     cli_files: core.files
     verbs: jet_driver.verbs
@@ -30,25 +31,25 @@ status2: fn(text: String, quiet: Bool, json: Bool) -> String {
 
 // `lift_inline_deps_into_manifest`: a script that cannot be read, masked,
 // lexed or parsed, or that has no inline refs, lifts nothing and says nothing.
-lift: fn(cwd: String, script: String) -[FS, Env]> String {
+lift: fn(cwd: String, script: String) -[FS, Env]> String IOError! {
     ^file: script
     if !cli_files.is_file(file) && cli_files.is_file("{script}.jet") { file = "{script}.jet" }
-    source: cli_files.read(file) !! return ""
-    masked: inline_package.pkg_mask_inline_package_source(source) !! return ""
+    source: cli_files.read(file) !! return Ok("")
+    masked: inline_package.pkg_mask_inline_package_source(source) !! return Ok("")
     bytes: masked.source.bytes()
-    if terminators.lex(bytes).diagnostics.len() > 0 { return "" }
+    if terminators.lex(bytes).diagnostics.len() > 0 { return Ok("") }
     parsed: parser.parse_source(bytes)
     loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == diagnostic_mod.ERROR { return "" }
+        if diagnostic.severity == diagnostic_mod.ERROR { return Ok("") }
     }
     deps: inline_deps.pkg_inline_deps_collect(parsed.names, parsed.program)
-    if deps.len() == 0 { return "" }
+    if deps.len() == 0 { return Ok("") }
     manifest: cli_files.join(cwd, shared5.PACKAGE_FILE2)
-    ^raw: cli_files.read(manifest) !! return ""
+    ^raw: cli_files.read(manifest)!
     loop dep in deps { raw = manifest_mod.pkg_add_dependency(raw, dep.name, shared4.DepSpec.Registry(dep.selector.copy())) }
-    cli_files.write(manifest, raw) !! return ""
+    source_edit.save_source(manifest, raw.bytes())!
     noun: if deps.len() == 1 { "dependency" } else { "dependencies" }
-    "Lifted {deps.len()} inline {noun} into {shared5.PACKAGE_FILE2}\n"
+    Ok("Lifted {deps.len()} inline {noun} into {shared5.PACKAGE_FILE2}\n")
 }
 
 shared5: module {
@@ -61,7 +62,7 @@ init2: fn(args: [String], color: Bool, quiet: Bool, json: Bool) -[FS, Env]> Plan
         diagnostic: if err == .Pin(report) { report } else { panic("the init pin writer returned a non-pin error") }
         return done2("", render.diagnostic_render(diagnostic, "", "", color), verbs.EXIT_USER_ERROR2)
     }
-    lifted: if script == .Val(path) { lift(cwd, path) } else { "" }
+    lifted: if script == .Val(path) { lift(cwd, path) !! return fail2("E2105", "could not save the dependencies in package.jet: {err:Debug}", why3("E2105"), "check the manifest permissions and free space", color, verbs.EXIT_USER_ERROR2) } else { "" }
     done2("", status2("{lifted}{message}\n", quiet, json), verbs.EXIT_OK2)
 }
 }

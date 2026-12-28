@@ -1,6 +1,7 @@
 // The process side of the Jet-hosted `jet` run the front
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
+use source_edit: jet_foundation.source_files
 use {
     hardened_git: jetpack_foundation.hardened_git
     state_home: jet_foundation.state_root
@@ -2805,7 +2806,7 @@ test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], meas
             }
         }
         if rewrites.len() > 0 {
-            cli_files.write(doctest_file.path, shared5.doctest_rewrite(doctest_file.source, rewrites)) !! {
+            source_edit.save_source(doctest_file.path, shared5.doctest_rewrite(doctest_file.source, rewrites).bytes()) !! {
                 cli_files.remove(binary).drop("the native run already failed")
                 return shared5.build_failed("couldn't update the doctest claims in `{doctest_file.shown}`: {err:Debug}", shared5.why3("E2105"), "check that the tested file is writable", color)
             }
@@ -3507,14 +3508,14 @@ new_project: fn(name: String, template: String, annotated: Bool, quiet: Bool, js
     }
     lock_path: shared5_mod.pkg_lock_file_path(name)
     cli_files.create_dir_all(cli_files.dirname(lock_path)) !! return shared5.new_failed("E2105", "couldn't create `{name}`/.jet: {err:Debug}", write_failed, color)
-    cli_files.write("{name}/package.jet", manifest.text) !! return shared5.new_failed("E2105", "couldn't write package.jet: {err:Debug}", write_failed, color)
-    cli_files.write(lock_path, new_lock(name)) !! return shared5.new_failed("E1224", "couldn't write .jet/lock", "check the project lock permissions: could not write `.jet/lock`: {err:Debug}", color)
-    cli_files.write("{name}/run.jet", run_source.text) !! return shared5.new_failed("E2105", "couldn't write run.jet: {err:Debug}", write_failed, color)
+    source_edit.save_source("{name}/package.jet", manifest.text.bytes()) !! return shared5.new_failed("E2105", "couldn't write package.jet: {err:Debug}", write_failed, color)
+    source_edit.save_source(lock_path, new_lock(name).bytes()) !! return shared5.new_failed("E1224", "couldn't write .jet/lock", "check the project lock permissions: could not write `.jet/lock`: {err:Debug}", color)
+    source_edit.save_source("{name}/run.jet", run_source.text.bytes()) !! return shared5.new_failed("E2105", "couldn't write run.jet: {err:Debug}", write_failed, color)
     ^extras: [String]{}
     loop extra in new_extra_files(template) {
         // A Jet file is written as the formatter writes it; any other file as is.
         if !extra[0].ends_with(".jet") {
-            cli_files.write("{name}/{extra[0]}", extra[1]) !! return shared5.new_failed("E2105", "couldn't write {extra[0]}: {err:Debug}", write_failed, color)
+            source_edit.save_source("{name}/{extra[0]}", extra[1].bytes()) !! return shared5.new_failed("E2105", "couldn't write {extra[0]}: {err:Debug}", write_failed, color)
             extras.push(extra[0].copy())
             skip
         }
@@ -3522,12 +3523,12 @@ new_project: fn(name: String, template: String, annotated: Bool, quiet: Bool, js
         if extra_source.report != None || extra_source.diagnostics.len() > 0 {
             return shared5.ice2("the `jet new` {extra[0]} template does not format")
         }
-        cli_files.write("{name}/{extra[0]}", extra_source.text) !! return shared5.new_failed("E2105", "couldn't write {extra[0]}: {err:Debug}", write_failed, color)
+        source_edit.save_source("{name}/{extra[0]}", extra_source.text.bytes()) !! return shared5.new_failed("E2105", "couldn't write {extra[0]}: {err:Debug}", write_failed, color)
         extras.push(extra[0].copy())
     }
     // Browser test runs keep their report and artifacts under .jet/browser-tests/.
     ignored: if template == "browser-test" { ".jet/build/\n.jet/lock\n.jet/cache/\n.jet/browser-tests/\n" } else { ".jet/build/\n.jet/lock\n.jet/cache/\n" }
-    cli_files.write("{name}/.gitignore", ignored) !! return shared5.new_failed("E2105", "couldn't write .gitignore: {err:Debug}", write_failed, color)
+    source_edit.save_source("{name}/.gitignore", ignored.bytes()) !! return shared5.new_failed("E2105", "couldn't write .gitignore: {err:Debug}", write_failed, color)
     ^files: [String]{"package.jet", "run.jet"}
     loop extra in extras { files.push(extra) }
     files.push(".gitignore")
@@ -3650,8 +3651,8 @@ doc_result: fn(file: String, source: String, color: Bool, json: Bool, request: s
     // The links lead back from the pages to the sources, which are relative
     // to the source root.
     base: cli_files.relative(snapshot.roots[0].canonical_path, cli_files.realpath(output_dir) !! output_dir)
-    cli_files.write("{output_dir}/{pages[0]}", shared5.doc_html(graph, base)) !! return shared5.build_failed("couldn't write generated documentation in `{output_dir}`: {err:Debug}", shared5.why3("E2105"), unwritable, color)
-    cli_files.write("{output_dir}/{pages[1]}", shared5.doc_markdown(graph, base)) !! return shared5.build_failed("couldn't write generated documentation in `{output_dir}`: {err:Debug}", shared5.why3("E2105"), unwritable, color)
+    source_edit.save_source("{output_dir}/{pages[0]}", shared5.doc_html(graph, base).bytes()) !! return shared5.build_failed("couldn't write generated documentation in `{output_dir}`: {err:Debug}", shared5.why3("E2105"), unwritable, color)
+    source_edit.save_source("{output_dir}/{pages[1]}", shared5.doc_markdown(graph, base).bytes()) !! return shared5.build_failed("couldn't write generated documentation in `{output_dir}`: {err:Debug}", shared5.why3("E2105"), unwritable, color)
     verbs.VerbOutput{stdout: "Doc: generated {output_dir}\n", stderr: "", exit_code: verbs.EXIT_OK2}
 }
 
