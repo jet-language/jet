@@ -244,6 +244,11 @@ store_install_shared_store: fn(roots: HangarRoots) -> SharedStoreInstallReport S
         return Ok(SharedStoreInstallReport{config: config_path.copy(), socket_unit: None, service_unit: None})
     }
     executable: sys.executable()
+    store_broker_validate_systemd_path(executable, "executable")!
+    store_broker_validate_systemd_path(config.socket, "socket")!
+    store_broker_validate_systemd_path(config.shared_root, "shared root")!
+    store_broker_validate_systemd_path(config.trust_key, "trust key")!
+    store_broker_validate_systemd_path(config.grants, "grants")!
     unit_dir: if layout.admin { "/etc/systemd/system" } else { store_broker_user_systemd_unit_dir()! }
     store_broker_ensure_real_dir(unit_dir)!
     socket_unit: files.join(unit_dir, "jet-shared-store.socket")
@@ -262,8 +267,30 @@ store_broker_parent_or_root: fn(path: String) -> String {
     parent
 }
 
+store_broker_validate_systemd_path: fn(path: String, label: String) StoreError! {
+    if path == "" {
+        return Err(store_broker_invalid("shared-store {label} path cannot be empty"))
+    }
+    loop byte in path.bytes() {
+        code: Int{byte}
+        if code < 32 || code == 127 {
+            return Err(store_broker_invalid("shared-store {label} path contains a control character or newline"))
+        }
+    }
+    Ok()
+}
+
 store_broker_systemd_escape_path: fn(path: String) -> String {
-    path.replace("\\", "\\\\").replace(" ", "\\x20")
+    carriage_return: "\r"
+    path
+        .replace("\\", "\\\\")
+        .replace("%", "%%")
+        .replace(" ", "\\x20")
+        .replace("\t", "\\x09")
+        .replace("\n", "\\x0a")
+        .replace(carriage_return, "\\x0d")
+        .replace("\"", "\\x22")
+        .replace("'", "\\x27")
 }
 
 store_broker_socket_unit_text: fn(config: SharedStoreConfig, admin: Bool) -> String {
