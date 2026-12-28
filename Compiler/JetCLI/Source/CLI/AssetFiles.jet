@@ -12,6 +12,7 @@
 // refuses the build.
 use {
     cli_files: core.files
+    cli_sys: core.sys
     shared4: jet_driver.shared4
 }
 use {
@@ -64,6 +65,7 @@ ShippedAssets: struct {
     names: [host.AssetName]{[host.AssetName]{}},
     skipped: [String]{[String]{}},
     failure: verbs.VerbOutput?{None},
+    warning: String{""},
 }
 
 // Whether the compile that read `read` has a `#Dir` folder.
@@ -71,27 +73,119 @@ reads_asset_folder: fn(read: [shared4.ComptimeInputRecord]) -> Bool { read_folde
 
 // Puts the files of every `#Dir` folder in `read` at `folder`, `hashed` under
 // names with their content's hash; a program with none has no such folder.
-ship_assets: fn(read: [shared4.ComptimeInputRecord], folder: String, hashed: Bool, color: Bool) -[FS, Env]> ShippedAssets {
+ship_assets: fn(read: [shared4.ComptimeInputRecord], folder: String, hashed: Bool, color: Bool) -[FS, Env, Time.Wait]> ShippedAssets {
     ^shipped: ShippedAssets{}
-    marked: cli_files.exists("{folder}/{ASSET_MARK}")
     folders: read_folders(read)
-    if folders.len() > 0 && cli_files.exists(folder) && !marked {
-        shipped.failure = Val(report_output("", "E2105", "couldn't ship the program's assets to `{folder}`", "something is there already that no build made", "move it away, or build to another directory with `--output-dir`", color, verbs.EXIT_USER_ERROR2))
-        return shipped
-    }
-    if folders.len() > 0 {
-        staged: "{folder}.new"
-        if cli_files.exists("{staged}/{ASSET_MARK}") { cli_files.remove_all(staged) !! { shipped.failure = Val(asset_failure(folder, "{err:Debug}", color)) } }
-        if shipped.failure == None && stage_assets(folders, staged, hashed, ^shipped) == .Err(error) {
-            shipped.failure = Val(asset_failure(folder, error.message, color))
-        }
-        if shipped.failure != None { return shipped }
-    }
-    if marked { cli_files.remove_all(folder) !! { shipped.failure = Val(asset_failure(folder, "{err:Debug}", color)) } }
-    if folders.len() > 0 && shipped.failure == None {
-        cli_files.rename("{folder}.new", folder) !! { shipped.failure = Val(asset_failure(folder, "{err:Debug}", color)) }
+    if folders.len() == 0 && !cli_files.exists(folder) { return shipped }
+    if publish_assets(folders, folder, hashed, ^shipped) == .Err(error) {
+        shipped.failure = Val(asset_failure(folder, error.message, color))
     }
     shipped
+}
+
+// Hold the output directory across the ownership check, stage and rename.
+// A build with no assets only retires an earlier output bearing our mark.
+publish_assets: fn(folders: [ReadFolder], folder: String, hashed: Bool, shipped: ^ShippedAssets) -[FS, Env, Time.Wait]> Err! {
+    parent: cli_files.open_directory(cli_files.dirname(folder))!
+    name: cli_files.basename(folder)
+    held: parent.lock(".jet-assets.lock")!
+    old: asset_directory(parent, name, folders.len() > 0)!
+    if folders.len() == 0 {
+        if old == .Val(id) { discard_assets(parent, name, id)! }
+        return Ok()
+    }
+    loop sequence in 0..<128 {
+        stage: ".jet-assets-{cli_sys.getpid()}-{sequence}"
+        handle: parent.create_directory(stage) !! {
+            if err == .AlreadyExists(_) { skip }
+            return Err("{err:Debug}")
+        }
+        info: handle.stat()!
+        if stage_assets(folders, handle, name, hashed, ^shipped) == .Err(error) {
+            discard_assets(parent, stage, info.id).drop("report the original publication failure")
+            return Err(error)
+        }
+        staged: parent.entry_stat(stage)!
+        if staged.id != info.id { return Err("the staging directory changed during the build") }
+        if old == .Val(id) {
+            current: asset_directory(parent, name, true) !! {
+                discard_assets(parent, stage, info.id).drop("report the original publication failure")
+                return Err(err)
+            }
+            if current != Val(id) {
+                discard_assets(parent, stage, info.id).drop("report the original publication failure")
+                return Err("the previous asset directory changed during the build")
+            }
+        }
+        // A new output cannot displace anything. Exchange an existing pair
+        // without first deleting the only complete version.
+        ^retired: stage.copy()
+        if old == None {
+            parent.rename(stage, name, if_exists: .Refuse) !! {
+                discard_assets(parent, stage, info.id).drop("report the original publication failure")
+                return Err("{err:Debug}")
+            }
+        } else if parent.rename(stage, name, if_exists: .Swap) == .Err(failure) {
+            if !(failure == .Unsupported(_)) {
+                discard_assets(parent, stage, info.id).drop("report the original publication failure")
+                return Err("{failure:Debug}")
+            }
+            // Without exchange, retain a complete old tree until the new
+            // tree is visible. Neither move may overwrite a third party.
+            retired = "{stage}-previous"
+            parent.rename(name, retired, if_exists: .Refuse) !! {
+                discard_assets(parent, stage, info.id).drop("report the original publication failure")
+                return Err("{err:Debug}")
+            }
+            parent.rename(stage, name, if_exists: .Refuse) !! {
+                parent.rename(retired, name, if_exists: .Refuse).drop("a complete previous output remains beside the build")
+                discard_assets(parent, stage, info.id).drop("report the original publication failure")
+                return Err("{err:Debug}")
+            }
+        }
+        if old == .Val(id) && discard_assets(parent, retired, id) == .Err(error) {
+            shipped.warning = "warning: assets published, could not remove `{retired}`: {error.message}\n"
+        }
+        close(held)
+        return Ok()
+    }
+    Err("could not reserve a fresh asset directory")
+}
+
+asset_directory: fn(parent: cli_files.Directory, name: String, needed: Bool) -[FS]> cli_files.FileID? Err! {
+    info: parent.entry_stat(name) !! {
+        if err == .NotFound(_) { return Ok(None) }
+        return Err("{err:Debug}")
+    }
+    if info.is_dir && !info.is_symlink {
+        held: parent.open_directory(name)!
+        if held.entry_stat(ASSET_MARK) == .Ok(mark) && mark.is_file && !mark.is_symlink && mark.size == 0 && mark.links == 1 {
+            return Ok(Val(info.id))
+        }
+    }
+    if !needed { return Ok(None) }
+    Err("something is there already that no build made")
+}
+
+// Walk only the directory we held or the marked output we exchanged with
+// it. Links are leaves. Never take over a replacement at the same name.
+discard_assets: fn(parent: cli_files.Directory, name: String, id: cli_files.FileID) -[FS]> Err! {
+    held: parent.open_directory(name)!
+    info: held.stat()!
+    if info.id != id { return Err("asset directory changed before cleanup") }
+    entries: held.list()!
+    loop entry in entries {
+        if !entry.name_is_unicode { return Err("unexpected asset file name") }
+        if entry.is_dir {
+            child: held.entry_stat(entry.name)!
+            discard_assets(held, entry.name, child.id)!
+        } else {
+            held.remove(entry.name)!
+        }
+    }
+    current: parent.entry_stat(name)!
+    if current.id != id { return Err("asset directory changed during cleanup") }
+    parent.remove_directory(name)!
 }
 
 // What `jet build --verbose` says of the asset folders: how many files ship
@@ -103,9 +197,22 @@ assets_note: fn(assets: ShippedAssets) -> String {
     note
 }
 
-stage_assets: fn(folders: [ReadFolder], staged: String, hashed: Bool, shipped: ^ShippedAssets) -[FS, Env]> Err! {
-    cli_files.create_dir_all(staged)!
-    cli_files.write("{staged}/{ASSET_MARK}", "")!
+// Rebuildable output needs complete files at publication, not a durable
+// commit. As for the executable, flush the stream and let the umask apply.
+write_asset: fn(parent: cli_files.Directory, placed: String, bytes: [U8]) -[FS, Time.Wait]> Err! {
+    part: placed.partition("/")
+    if part.sep == "" {
+        ^writer: parent.create_new(placed)!
+        writer.write_bytes(bytes)!
+        writer.flush()!
+        return Ok()
+    }
+    if parent.create_directory(part.head) == .Err(failure) && !(failure == .AlreadyExists(_)) { return Err("{failure:Debug}") }
+    sub: parent.open_directory(part.head)!
+    write_asset(sub, part.tail, bytes)!
+}
+
+stage_assets: fn(folders: [ReadFolder], staged: cli_files.Directory, name_on_disk: String, hashed: Bool, shipped: ^ShippedAssets) -[FS, Env, Time.Wait]> Err! {
     inputs: identity_mod.shared_build_inputs(BuildInputs{})
     loop folder in folders {
         walk: shared4.asset_walk(inputs, folder.directory)
@@ -116,12 +223,12 @@ stage_assets: fn(folders: [ReadFolder], staged: String, hashed: Bool, shipped: ^
             name: "{folder.shipped}/{file}"
             bytes: cli_files.read_bytes("{folder.directory}/{file}")!
             placed: if hashed { hashed_name(name, bytes) } else { "{folder.shipped}/{file}" }
-            target: "{staged}/{placed}"
-            cli_files.create_dir_all(cli_files.dirname(target))!
-            cli_files.write_bytes(target, bytes)!
-            shipped.names.push(host.AssetName{shipped: name, file: "{cli_files.basename(staged.removesuffix(".new"))}/{placed}"})
+            write_asset(staged, placed, bytes)!
+            shipped.names.push(host.AssetName{shipped: name, file: "{name_on_disk}/{placed}"})
         }
     }
+    marker: staged.create_new(ASSET_MARK)!
+    close(marker)
 }
 }
 
