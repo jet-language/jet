@@ -1,0 +1,172 @@
+// Tests for `jet_foundation.semantic_uses` (read-only walker over sema's checked
+// FnBody trees, DeclTable, SymbolTable, and foreign declarations).
+use {
+    body_mod: jet_foundation.body
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    names: jet_foundation.names
+    sem: jet_foundation.semantic_uses
+    types: jet_foundation.types
+}
+
+make_symbol_and_decl: fn(
+    symbols: ^types.SymbolTable,
+    decls: ^types.DeclTable,
+    key: String,
+) -> {sym: foundation.SymbolID, decl: foundation.DeclID} {
+    id: types.symbol_intern(^symbols, key)
+    decl: types.decl_table_add(^decls, types.Symbol{
+        id: id,
+        kind: types.SymbolKind.Function,
+        name: key.copy(),
+        module_identity: names.ModuleID{id: U32{1}},
+        owner: None,
+        span: foundation.Span{start: 0, end: 1},
+        visibility: 0,
+    })
+    {sym: id, decl: decl}
+}
+
+make_fn_body: fn(
+    source_file: String,
+    key: String,
+    name: String,
+    tree: ^^foundation.Tree,
+    body: [Int],
+    foreign: foundation.TForeignProvenance?,
+) -> foundation.FnBody {
+    foundation.FnBody{
+        name: name.copy(),
+        module_name: "test",
+        module_identity: names.ModuleID{id: U32{1}},
+        key: key.copy(),
+        source_file: source_file.copy(),
+        source_span: foundation.Span{start: 0, end: 1},
+        failure_carrier: foundation.TFailureCarrier.Infallible,
+        effects: foundation.TEffectFacts{
+            direct: [String]{},
+            solved: [String]{},
+            call_edges: [String]{},
+            maximal: false,
+            direct_spans: [declarations_mod.TEffectSpan]{},
+        },
+        web_bucket: None,
+        web_marker: None,
+        visibility: foundation.NameVisibility.Public,
+        foreign: foreign.copy(),
+        params: [body_mod.Parameter]{},
+        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
+        ret: foundation.TYPE_ID_UNIT,
+        return_view_provenance: None,
+        generic_params: [foundation.TGenericParam]{},
+        is_main: false,
+        line: 1,
+        synthetic: false,
+        is_unsafe: false,
+        unsafe_gate: None,
+        is_pure: false,
+        memo_bound: None,
+        memo_unbounded: false,
+        is_reactive: false,
+        reactive_upgrades: [String]{},
+        is_inline: false,
+        is_inline_always: false,
+        is_scalar: false,
+        kernel_proof: None,
+        uses_stack_sentry: false,
+        body: body.copy(),
+        kind: foundation.TFuncKind.TopLevel,
+        tree: tree.move(),
+    }
+}
+
+has_sem_finding: fn(findings: [sem.SemanticFinding], cat: String, kind: String, target_sub: String) -> Bool {
+    loop f in findings {
+        if f.category == cat && (kind == "" || f.kind == kind) && (target_sub == "" || f.target_key.contains(target_sub)) {
+            return true
+        }
+    }
+    false
+}
+
+#Test("semantic_uses: resolves Call, MethodCall, FnValue, leaf-up wrapper closure, foreign/asm, dynamic syscall, process start/stop, ordinals, and unreached files") {
+    ^symbols: types.symbol_table()
+    ^decls: types.DeclTable{}
+
+    rm_all: make_symbol_and_decl(^symbols, ^decls, "function:<corelib>/core.files.remove_all")
+    rm_one: make_symbol_and_decl(^symbols, ^decls, "function:<corelib>/core.files.remove")
+    dir_rm: make_symbol_and_decl(^symbols, ^decls, "function:<corelib>/core.files.type:<corelib>/core.files.Directory.remove")
+    proc_run: make_symbol_and_decl(^symbols, ^decls, "function:<corelib>/core.process.ProcessSpec.run")
+    sys_kill: make_symbol_and_decl(^symbols, ^decls, "function:<corelib>/core.sys.kill")
+    dyn_sys: make_symbol_and_decl(^symbols, ^decls, "function:Compiler/JetBackend/Source/OS/Linux.jet.os_syscall_forwarded_i64")
+    wrapper_fn: make_symbol_and_decl(^symbols, ^decls, "function:Jetpack/Pkg/Wrapper.jet.disappear")
+    span: foundation.Span{start: 0, end: 1}
+
+    // 1. Wrapper function in Jetpack/Pkg/Wrapper.jet calling core.files.remove_all
+    ^t_wrap: body_mod.tree_new()
+    body_mod.push_node(^t_wrap, body_mod.Node{id: 0, kind: foundation.NodeKind.Call{callee: rm_all.decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_stmt(^t_wrap, foundation.StmtKind.ExprStmt{value: 0, span: span})
+    f_wrap: make_fn_body("Jetpack/Pkg/Wrapper.jet", "function:Jetpack/Pkg/Wrapper.jet.disappear", "disappear", ^^t_wrap, [Int]{0}, None)
+
+    // 2. Caller in Jetpack/Pkg/Clean.jet:
+    //    - calls wrapper `disappear` (leaf-up transitive!)
+    //    - takes function value `files.remove` (`FnValue.NamedFn` counted where taken!)
+    //    - calls method `dh.remove` (`MethodCall`)
+    //    - calls `core.files.remove` TWICE (distinct ordinals 1 and 2!)
+    //    - calls `ProcessSpec.run` (process_start)
+    //    - calls `core.sys.kill` (process_stop)
+    //    - calls `os_syscall_forwarded_i64` (dynamic_syscall)
+    ^t_clean: body_mod.tree_new()
+    body_mod.push_node(^t_clean, body_mod.Node{id: 0, kind: foundation.NodeKind.Call{callee: wrapper_fn.decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 1, kind: foundation.NodeKind.FnValue{kind: foundation.FnValueKind.NamedFn{function: Val(rm_one.decl), lambda: None}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 2, kind: foundation.NodeKind.Unit, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 3, kind: foundation.NodeKind.MethodCall{receiver: 2, method: foundation.TMethodRef{symbol: dir_rm.sym, name: "remove", mangled: false, trait_owner: None, operator_identity: None}, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 4, kind: foundation.NodeKind.Call{callee: rm_one.decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 5, kind: foundation.NodeKind.Call{callee: rm_one.decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 6, kind: foundation.NodeKind.MethodCall{receiver: 2, method: foundation.TMethodRef{symbol: proc_run.sym, name: "run", mangled: false, trait_owner: None, operator_identity: None}, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 7, kind: foundation.NodeKind.Call{callee: sys_kill.decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_node(^t_clean, body_mod.Node{id: 8, kind: foundation.NodeKind.Call{callee: dyn_sys.decl, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 0, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 1, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 3, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 4, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 5, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 6, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 7, span: span})
+    body_mod.push_stmt(^t_clean, foundation.StmtKind.ExprStmt{value: 8, span: span})
+    f_clean: make_fn_body("Jetpack/Pkg/Clean.jet", "function:Jetpack/Pkg/Clean.jet.clean", "clean", ^^t_clean, [Int]{0, 1, 2, 3, 4, 5, 6, 7}, None)
+
+    // 3. Uncalled `#Import(c) priv zap = "unlink"` + `#FFI(asm)` foreign declarations.
+    uncalled_foreigns: [sem.SemanticForeign]{
+        sem.SemanticForeign{source_file: "Compiler/JetCLI/Source/Sneak.jet", fn_key: "function:Sneak.zap", fn_name: "zap", language: "c", abi: "c", symbol: "unlink"},
+        sem.SemanticForeign{source_file: "Compiler/JetRuntime/Source/SneakAsm.jet", fn_key: "function:SneakAsm.raw", fn_name: "raw", language: "asm", abi: "asm", symbol: "raw"},
+    }
+
+    snap: sem.collect_fn_body_uses([foundation.FnBody]{f_wrap, f_clean}, decls, symbols, uncalled_foreigns)
+    findings: sem.analyze_dangerous_uses(snap)
+
+    // Verify EVERY single semantic category & invariant:
+    assert(has_sem_finding(findings, "file_mutation", "call", "core.files.remove_all"), "expected direct remove_all call")
+    assert(has_sem_finding(findings, "file_mutation", "call", "Wrapper.jet.disappear"), "expected leaf-up transitive wrapper finding without hand-kept names")
+    assert(has_sem_finding(findings, "file_mutation", "fn_value", "core.files.remove"), "expected FnValue.NamedFn counted where function value is taken")
+    assert(has_sem_finding(findings, "file_mutation", "method", "Directory.remove"), "expected handle MethodCall finding")
+    assert(has_sem_finding(findings, "process_start", "method", "ProcessSpec.run"), "expected process_start finding")
+    assert(has_sem_finding(findings, "process_stop", "call", "core.sys.kill"), "expected process_stop finding")
+    assert(has_sem_finding(findings, "dynamic_syscall", "call", "os_syscall_forwarded_i64"), "expected dynamic_syscall finding")
+    assert(has_sem_finding(findings, "foreign_or_asm", "foreign:c", "c:unlink"), "expected uncalled #Import(c) finding")
+    assert(has_sem_finding(findings, "foreign_or_asm", "foreign:asm", "asm:raw"), "expected uncalled #FFI(asm) finding")
+
+    // Verify distinct ordinals 1 and 2 for the two `core.files.remove` calls in `clean` (no collapse!).
+    ^ords: [Int]{}
+    loop f in findings {
+        if f.category == "file_mutation" && f.kind == "call" && f.target_key == "function:<corelib>/core.files.remove" {
+            ords.push(f.ordinal)
+        }
+    }
+    assert(ords.len() == 2 && ords[0] == 1 && ords[1] == 2, "expected distinct ordinals 1 and 2, got {ords.len()}")
+
+    // Verify multi-target merge + unreached file check = RED when a file was never reached by any walk.
+    merged: sem.merge_snapshots([sem.SemanticSnapshot]{snap.copy(), snap})
+    missing: sem.unreached_files([String]{"Jetpack/Pkg/Clean.jet", "Jetpack/Pkg/WindowsOnly.jet"}, merged)
+    assert(missing.len() == 1 && missing[0] == "Jetpack/Pkg/WindowsOnly.jet", "expected unreached file to be flagged")
+}

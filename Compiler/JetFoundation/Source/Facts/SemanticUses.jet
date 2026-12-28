@@ -1,0 +1,503 @@
+// Read-only semantic use-site and foreign-declaration walker over sema's
+// checked FnBody trees, DeclTable, and SymbolTable (zero second resolver,
+// zero text heuristics).
+//
+// Consumed both by JetDriver (`collect_lowering_uses` over `LoweringInputs`)
+// and by repository guard tests (`Tests/Guards/CompilerGuards`).
+use {
+    body_mod: body
+    checked_mod: checked
+    types
+}
+
+SemanticUse: struct {
+    source_file: String,
+    caller_key: String,
+    caller_name: String,
+    kind: String,
+    target_key: String,
+    ordinal: Int,
+}
+
+SemanticForeign: struct {
+    source_file: String,
+    fn_key: String,
+    fn_name: String,
+    language: String,
+    abi: String,
+    symbol: String,
+}
+
+SemanticSnapshot: struct {
+    uses: [SemanticUse],
+    foreigns: [SemanticForeign],
+    reached_files: [String],
+    reached_functions: [String],
+}
+
+SemanticFinding: struct {
+    category: String,
+    source_file: String,
+    caller_key: String,
+    kind: String,
+    target_key: String,
+    ordinal: Int,
+}
+
+priv record_use: fn(
+    out: ^[SemanticUse],
+    ordinals: ^[String:Int],
+    source_file: String,
+    caller_key: String,
+    caller_name: String,
+    kind: String,
+    target_key: String,
+) {
+    if target_key == "" { return }
+    ord_key: "{caller_key}\t{kind}\t{target_key}"
+    next_ord: (ordinals.get(ord_key) ?? 0) + 1
+    ordinals[ord_key] = next_ord
+    out.push(SemanticUse{
+        source_file: source_file.copy(),
+        caller_key: caller_key.copy(),
+        caller_name: caller_name.copy(),
+        kind: kind.copy(),
+        target_key: target_key.copy(),
+        ordinal: next_ord,
+    })
+}
+
+priv walk_conversion: fn(
+    conversion: common.TTryConvert,
+    out: ^[SemanticUse],
+    ordinals: ^[String:Int],
+    source_file: String,
+    caller_key: String,
+    caller_name: String,
+) {
+    if conversion == {
+        .Typed(key, _, _) | .TypedIntoUnion(key, _, _, _, _) -> {
+            record_use(^out, ^ordinals, source_file, caller_key, caller_name, "try_convert", key)
+        }
+        .NoConversion | .Never | .DefaultErr | .WidenUnion(_, _) | .RewidenUnion(_) -> {}
+    }
+}
+
+priv walk_node: fn(
+    tree: common.Tree,
+    node_kind: common.NodeKind,
+    decls: types.DeclTable,
+    symbols: types.SymbolTable,
+    out: ^[SemanticUse],
+    ordinals: ^[String:Int],
+    source_file: String,
+    caller_key: String,
+    caller_name: String,
+) {
+    if checked_mod.failure_into_err_node(tree, node_kind) == .Val(read) {
+        record_use(^out, ^ordinals, source_file, caller_key, caller_name, "try_convert", read.key)
+    }
+    if node_kind == {
+        .Call(callee, _, _) -> {
+            key: types.decl_table_key(decls, symbols, callee)
+            record_use(^out, ^ordinals, source_file, caller_key, caller_name, "call", key)
+        }
+        .MethodCall(_, method, _, _) -> {
+            key: types.symbol_key(symbols, tree.symbols, method.symbol)
+            target: if key != "" { key } else { method.name.copy() }
+            record_use(^out, ^ordinals, source_file, caller_key, caller_name, "method", target)
+        }
+        .StaticCall(_, _, method, _, _) -> {
+            key: types.symbol_key(symbols, tree.symbols, method.symbol)
+            target: if key != "" { key } else { method.name.copy() }
+            record_use(^out, ^ordinals, source_file, caller_key, caller_name, "static", target)
+        }
+        .FnValue(fkind) -> {
+            if fkind == .NamedFn(func_opt, _) {
+                if func_opt == .Val(decl_id) {
+                    key: types.decl_table_key(decls, symbols, decl_id)
+                    record_use(^out, ^ordinals, source_file, caller_key, caller_name, "fn_value", key)
+                }
+            }
+        }
+        .ConstRef(symbol) -> {
+            key: types.symbol_key(symbols, tree.symbols, symbol)
+            if key.starts_with("function:") {
+                record_use(^out, ^ordinals, source_file, caller_key, caller_name, "const_fn", key)
+            }
+        }
+        .GlobalShared(initializer, _) -> {
+            key: types.decl_table_key(decls, symbols, initializer)
+            record_use(^out, ^ordinals, source_file, caller_key, caller_name, "global_init", key)
+        }
+        .HostCall(hcall) -> {
+            if hcall == .EffectCall(effect_key, _, _, default_provider, method, _, _) {
+                sym_key: types.symbol_key(symbols, tree.symbols, method.symbol)
+                target: if sym_key != "" { sym_key } else if default_provider != "" { "{default_provider}.{method.name}" } else { "{effect_key}.{method.name}" }
+                record_use(^out, ^ordinals, source_file, caller_key, caller_name, "effect_call", target)
+            } else if hcall == .Method(_, method, _) {
+                record_use(^out, ^ordinals, source_file, caller_key, caller_name, "host_method", method)
+            }
+        }
+        .Try(_, conversion, _) -> {
+            walk_conversion(conversion, ^out, ^ordinals, source_file, caller_key, caller_name)
+        }
+        .TryWithContext(_, _, conversion, _, _, _) -> {
+            walk_conversion(conversion, ^out, ^ordinals, source_file, caller_key, caller_name)
+        }
+        .HandleMethod(_, operation, _) -> {
+            if operation == .IteratorIter(next) {
+                record_use(^out, ^ordinals, source_file, caller_key, caller_name, "iter", next)
+            } else if operation == .IteratorFlatten(next) {
+                record_use(^out, ^ordinals, source_file, caller_key, caller_name, "iter", next)
+            } else if operation == .PluginInvoke(export_name, _) {
+                record_use(^out, ^ordinals, source_file, caller_key, caller_name, "plugin_invoke", export_name)
+            }
+        }
+        .IndirectCall(_, _, _, _) -> {
+            record_use(^out, ^ordinals, source_file, caller_key, caller_name, "indirect", "<indirect>")
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+    }
+    ^children: [Int]{}
+    body_mod.each_node_kind_child(tree, node_kind, fn(^children, child: Int) { children.push(child) })
+    loop child in children {
+        walk_expr(tree, child, decls, symbols, ^out, ^ordinals, source_file, caller_key, caller_name)
+    }
+}
+
+priv walk_expr: fn(
+    tree: common.Tree,
+    expression: Int,
+    decls: types.DeclTable,
+    symbols: types.SymbolTable,
+    out: ^[SemanticUse],
+    ordinals: ^[String:Int],
+    source_file: String,
+    caller_key: String,
+    caller_name: String,
+) {
+    row: body_mod.node_index(tree, expression)
+    if tree.nodes[row].kind == .Wide(slot) {
+        walk_node(tree, tree.wide_nodes[slot], decls, symbols, ^out, ^ordinals, source_file, caller_key, caller_name)
+    } else {
+        walk_node(tree, body_mod.kind_at(tree, row), decls, symbols, ^out, ^ordinals, source_file, caller_key, caller_name)
+    }
+}
+
+// Extract every resolved use-site, foreign/asm declaration, and reached file/function
+// from sema's checked FnBody rows, DeclTable, SymbolTable, and extra module foreigns.
+collect_fn_body_uses: fn(
+    functions: [common.FnBody],
+    decls: types.DeclTable,
+    symbols: types.SymbolTable,
+    extra_foreigns: [SemanticForeign],
+) -> SemanticSnapshot {
+    ^uses: [SemanticUse]{}
+    ^foreigns: [SemanticForeign]{}
+    ^seen_foreign: [String:Bool]{}
+    ^reached_files_map: [String:Bool]{}
+    ^reached_fns_map: [String:Bool]{}
+
+    loop func in functions {
+        if func.source_file != "" { reached_files_map[func.source_file] = true }
+        if func.key != "" { reached_fns_map[func.key] = true }
+        if func.foreign == .Val(prov) {
+            fkey: "{func.source_file}\t{func.key}"
+            if !(seen_foreign.get(fkey) ?? false) {
+                seen_foreign[fkey] = true
+                foreigns.push(SemanticForeign{
+                    source_file: func.source_file.copy(),
+                    fn_key: func.key.copy(),
+                    fn_name: func.name.copy(),
+                    language: prov.language.copy(),
+                    abi: prov.abi.copy(),
+                    symbol: prov.symbol.copy(),
+                })
+            }
+        }
+        ^ordinals: [String:Int]{}
+        loop stmt in func.body {
+            ^stmt_children: [Int]{}
+            body_mod.each_stmt_index_child(func.tree, stmt, fn(^stmt_children, child: Int) { stmt_children.push(child) })
+            loop child in stmt_children {
+                walk_expr(func.tree, child, decls, symbols, ^uses, ^ordinals, func.source_file, func.key, func.name)
+            }
+        }
+        loop stmt in func.tree.stmts {
+            if stmt == .Wide(slot) && func.tree.wide_stmts[slot] == .ForIn(_, _, _, _, _, _, method_kind, _, _, _, _, _) {
+                if method_kind == .Val(kind) {
+                    if kind == .Iterable(_, _, iter_symbol, next_symbol, _, failure) {
+                        if iter_symbol != "" {
+                            record_use(^uses, ^ordinals, func.source_file, func.key, func.name, "iter", iter_symbol)
+                        }
+                        if next_symbol != "" {
+                            record_use(^uses, ^ordinals, func.source_file, func.key, func.name, "iter", next_symbol)
+                        }
+                        walk_conversion(failure, ^uses, ^ordinals, func.source_file, func.key, func.name)
+                    }
+                }
+            }
+        }
+    }
+
+    loop ff in extra_foreigns {
+        if ff.source_file != "" { reached_files_map[ff.source_file] = true }
+        if ff.fn_key != "" { reached_fns_map[ff.fn_key] = true }
+        fkey: "{ff.source_file}\t{ff.fn_key}"
+        if !(seen_foreign.get(fkey) ?? false) {
+            seen_foreign[fkey] = true
+            foreigns.push(ff.copy())
+        }
+    }
+
+    ^reached_files: reached_files_map.keys().to_list()
+    reached_files.sort()
+    ^reached_fns: reached_fns_map.keys().to_list()
+    reached_fns.sort()
+    SemanticSnapshot{
+        uses: uses,
+        foreigns: foreigns,
+        reached_files: reached_files,
+        reached_functions: reached_fns,
+    }
+}
+
+// Merge multiple target/tier snapshots (e.g. Linux + Windows + MacOS + Web + Test)
+// into a single deduplicated semantic snapshot covering all conditional branches.
+merge_snapshots: fn(snapshots: [SemanticSnapshot]) -> SemanticSnapshot {
+    ^uses: [SemanticUse]{}
+    ^seen_uses: [String:Bool]{}
+    ^foreigns: [SemanticForeign]{}
+    ^seen_foreigns: [String:Bool]{}
+    ^files_map: [String:Bool]{}
+    ^fns_map: [String:Bool]{}
+
+    loop snap in snapshots {
+        loop f in snap.reached_files { files_map[f] = true }
+        loop k in snap.reached_functions { fns_map[k] = true }
+        loop ff in snap.foreigns {
+            fk: "{ff.source_file}\t{ff.fn_key}\t{ff.language}\t{ff.symbol}"
+            if !(seen_foreigns.get(fk) ?? false) {
+                seen_foreigns[fk] = true
+                foreigns.push(ff.copy())
+            }
+        }
+        loop u in snap.uses {
+            uk: "{u.source_file}\t{u.caller_key}\t{u.kind}\t{u.target_key}\t{u.ordinal}"
+            if !(seen_uses.get(uk) ?? false) {
+                seen_uses[uk] = true
+                uses.push(u.copy())
+            }
+        }
+    }
+
+    ^files: files_map.keys().to_list()
+    files.sort()
+    ^fns: fns_map.keys().to_list()
+    fns.sort()
+    SemanticSnapshot{
+        uses: uses,
+        foreigns: foreigns,
+        reached_files: files,
+        reached_functions: fns,
+    }
+}
+
+// Return every expected `.jet` file that NO target/tier walk reached (non-empty = RED).
+unreached_files: fn(expected_files: [String], snapshot: SemanticSnapshot) -> [String] {
+    ^reached: [String:Bool]{}
+    loop f in snapshot.reached_files { reached[f] = true }
+    ^missing: [String]{}
+    loop exp in expected_files {
+        if !(reached.get(exp) ?? false) { missing.push(exp.copy()) }
+    }
+    missing
+}
+
+priv leaf_name_of_key: fn(key: String) -> String {
+    parts: key.split(".").to_list()
+    if parts.len() == 0 { return key.copy() }
+    parts[parts.len() - 1].copy()
+}
+
+is_dynamic_syscall_key: fn(key: String) -> Bool {
+    leaf: leaf_name_of_key(key)
+    leaf == "os_syscall_i64" || leaf == "os_syscall_forwarded_i64"
+}
+
+is_file_mutation_leaf_key: fn(key: String) -> Bool {
+    leaf: leaf_name_of_key(key)
+    if key.contains("core.files.") || key.contains("jet.runtime.files.") || key.contains("HostSyscalls") || key.contains("OS/Linux") || key.contains("OS.Linux") {
+        if leaf == "remove" || leaf == "remove_dir" || leaf == "remove_all" || leaf == "remove_at" || leaf == "remove_raw" || leaf == "rmtree" || leaf == "rename" || leaf == "rename_at" || leaf == "replace" || leaf == "move" || leaf == "relocate" || leaf == "truncate" || leaf == "set_mode" || leaf == "chmod" || leaf == "chown" || leaf == "set_times" || leaf == "set_extended_attribute" || leaf == "symlink" || leaf == "hard_link" || leaf == "write" || leaf == "write_bytes" || leaf == "write_lines" || leaf == "write_at" || leaf == "write_atomic" || leaf == "append" || leaf == "append_all" || leaf == "append_in" || leaf == "append_held" || leaf == "create" || leaf == "create_new" || leaf == "copy" || leaf == "copy2" || leaf == "copyfile" || leaf == "copy_dir" || leaf == "cp" || leaf == "touch" || leaf == "mkdir" || leaf == "makedirs" || leaf == "create_dir_all" || leaf == "ensure_parent" || leaf == "createdirectory" || leaf == "unlink" || leaf == "unlinkat" || leaf == "rmdir" {
+            return true
+        }
+    }
+    if leaf.starts_with("host_sys_call_") || leaf.starts_with("host_sys_") || leaf.starts_with("os_") {
+        inner: leaf.removeprefix("host_sys_call_").removeprefix("host_sys_").removeprefix("os_").removesuffix("_i64")
+        if inner == "unlink" || inner == "unlinkat" || inner == "rmdir" || inner == "rename" || inner == "renameat" || inner == "renameat2" || inner == "truncate" || inner == "ftruncate" || inner == "chmod" || inner == "fchmod" || inner == "fchmodat" || inner == "fchmodat2" || inner == "chown" || inner == "fchown" || inner == "fchownat" || inner == "link" || inner == "linkat" || inner == "symlink" || inner == "symlinkat" || inner == "open" || inner == "openat" || inner == "openat2" || inner == "creat" || inner == "setxattr" || inner == "lsetxattr" || inner == "fsetxattr" || inner == "removexattr" || inner == "lremovexattr" || inner == "fremovexattr" || inner == "utimensat" || inner == "fallocate" || inner == "mount" || inner == "umount" || inner == "umount2" {
+            return true
+        }
+    }
+    false
+}
+
+is_process_start_leaf_key: fn(key: String) -> Bool {
+    leaf: leaf_name_of_key(key)
+    if key.contains("core.process.") {
+        if leaf == "cmd" || leaf == "run" || leaf == "spawn" || leaf == "exec" || leaf == "status" || leaf == "ok" || leaf == "output" || leaf == "pipeline" || leaf == "stdin_text" || leaf == "spec" || leaf == "raw" {
+            return true
+        }
+    }
+    if key.contains("jet.runtime.process.") || leaf.starts_with("jet_rt_process_spawn") || leaf.starts_with("jet_rt_process_run") {
+        return true
+    }
+    if leaf.starts_with("host_sys_call_") || leaf.starts_with("host_sys_") || leaf.starts_with("os_") {
+        inner: leaf.removeprefix("host_sys_call_").removeprefix("host_sys_").removeprefix("os_").removesuffix("_i64")
+        if inner == "execve" || inner == "execveat" || inner == "posix_spawn" || inner == "fork" || inner == "vfork" || inner == "clone" {
+            return true
+        }
+    }
+    false
+}
+
+is_process_stop_leaf_key: fn(key: String) -> Bool {
+    leaf: leaf_name_of_key(key)
+    if key.contains("core.sys.") && leaf == "kill" { return true }
+    if key.contains("core.process.") && (leaf == "kill" || leaf == "terminate" || leaf == "signal") { return true }
+    if leaf.starts_with("host_sys_call_") || leaf.starts_with("host_sys_") || leaf.starts_with("os_") {
+        inner: leaf.removeprefix("host_sys_call_").removeprefix("host_sys_").removeprefix("os_").removesuffix("_i64")
+        if inner == "kill" || inner == "tgkill" || inner == "tkill" || inner == "pidfd_send_signal" {
+            return true
+        }
+    }
+    false
+}
+
+// Leaf-up transitive reachability analysis over a merged SemanticSnapshot:
+// Any function that reaches a dangerous leaf without passing through the one
+// blessed boundary becomes dangerous itself (catches arbitrary wrappers,
+// re-exports, aliases, methods, and function values with zero hand-kept names).
+analyze_dangerous_uses: fn(snapshot: SemanticSnapshot) -> [SemanticFinding] {
+    ^rev_callers: [String:[String]]{}
+    ^caller_file: [String:String]{}
+    loop u in snapshot.uses {
+        if u.kind == "indirect" { skip }
+        caller_file[u.caller_key] = u.source_file.copy()
+        ^list: (rev_callers.get(u.target_key) ?? [String]{}).copy()
+        if !list.contains(u.caller_key) { list.push(u.caller_key.copy()) }
+        rev_callers[u.target_key] = list
+    }
+
+    ^foreign_keys: [String:Bool]{}
+    ^dyn_sys_keys: [String:Bool]{}
+    ^file_mut_keys: [String:Bool]{}
+    ^proc_start_keys: [String:Bool]{}
+    ^proc_stop_keys: [String:Bool]{}
+
+    loop ff in snapshot.foreigns {
+        foreign_keys[ff.fn_key] = true
+    }
+    loop u in snapshot.uses {
+        t: u.target_key
+        if is_dynamic_syscall_key(t) { dyn_sys_keys[t] = true }
+        if is_file_mutation_leaf_key(t) { file_mut_keys[t] = true }
+        if is_process_start_leaf_key(t) { proc_start_keys[t] = true }
+        if is_process_stop_leaf_key(t) { proc_stop_keys[t] = true }
+    }
+
+    ^changed: true
+    loop changed {
+        changed = false
+        loop (target, callers) in rev_callers {
+            is_fm: file_mut_keys.get(target) ?? false
+            is_ps: proc_start_keys.get(target) ?? false
+            is_pk: proc_stop_keys.get(target) ?? false
+            if !is_fm && !is_ps && !is_pk { skip }
+            loop caller in callers {
+                cfile: caller_file.get(caller).copy() ?? ""
+                if is_fm && !(file_mut_keys.get(caller) ?? false) && !cfile.ends_with("Compiler/JetRuntime/Source/HostSyscalls.jet") {
+                    file_mut_keys[caller] = true
+                    changed = true
+                }
+                if is_ps && !(proc_start_keys.get(caller) ?? false) {
+                    proc_start_keys[caller] = true
+                    changed = true
+                }
+                if is_pk && !(proc_stop_keys.get(caller) ?? false) && !cfile.ends_with("Jetpack/Services/Source/Supervisor/ProcessIdentity.jet") {
+                    proc_stop_keys[caller] = true
+                    changed = true
+                }
+            }
+        }
+    }
+
+    ^findings: [SemanticFinding]{}
+    loop ff in snapshot.foreigns {
+        findings.push(SemanticFinding{
+            category: "foreign_or_asm",
+            source_file: ff.source_file.copy(),
+            caller_key: ff.fn_key.copy(),
+            kind: "foreign:{ff.language}",
+            target_key: "{ff.language}:{ff.symbol}",
+            ordinal: 1,
+        })
+    }
+    loop u in snapshot.uses {
+        if u.kind == "indirect" { skip }
+        t: u.target_key
+        if dyn_sys_keys.get(t) ?? false {
+            findings.push(SemanticFinding{
+                category: "dynamic_syscall",
+                source_file: u.source_file.copy(),
+                caller_key: u.caller_key.copy(),
+                kind: u.kind.copy(),
+                target_key: t.copy(),
+                ordinal: u.ordinal,
+            })
+        }
+        if foreign_keys.get(t) ?? false {
+            findings.push(SemanticFinding{
+                category: "foreign_call",
+                source_file: u.source_file.copy(),
+                caller_key: u.caller_key.copy(),
+                kind: u.kind.copy(),
+                target_key: t.copy(),
+                ordinal: u.ordinal,
+            })
+        }
+        if file_mut_keys.get(t) ?? false {
+            findings.push(SemanticFinding{
+                category: "file_mutation",
+                source_file: u.source_file.copy(),
+                caller_key: u.caller_key.copy(),
+                kind: u.kind.copy(),
+                target_key: t.copy(),
+                ordinal: u.ordinal,
+            })
+        }
+        if proc_start_keys.get(t) ?? false {
+            findings.push(SemanticFinding{
+                category: "process_start",
+                source_file: u.source_file.copy(),
+                caller_key: u.caller_key.copy(),
+                kind: u.kind.copy(),
+                target_key: t.copy(),
+                ordinal: u.ordinal,
+            })
+        }
+        if proc_stop_keys.get(t) ?? false {
+            findings.push(SemanticFinding{
+                category: "process_stop",
+                source_file: u.source_file.copy(),
+                caller_key: u.caller_key.copy(),
+                kind: u.kind.copy(),
+                target_key: t.copy(),
+                ordinal: u.ordinal,
+            })
+        }
+    }
+    findings
+}
+
+common: module {}
