@@ -123,6 +123,32 @@ kit_test_golden_step: fn(argv: [String], action: String) -> common.Step {
     assert(!golden.kit_golden_own_network(common.kit_steps_parse("step: true\n")))
 }
 
+#Test("matching golden output cannot hide a missing checked allocation witness") {
+    root: kit_test_golden_scratch("missing-golden-witness")
+    entry: common.Entry{path: "Examples/topic/hello.jet", expected: "Examples/topic/hello", project: "Examples/topic", suite: "golden", mode: ""}
+    common.kit_exec_write(files.join(root, entry.path), "run: fn() {{ print(\"hello\") }}\n")
+    common.kit_exec_write(files.join(root, "{entry.expected}.out"), "hello\n")
+    driver: files.join(root, "driver")
+    common.kit_exec_write(driver, "#!/bin/sh\ntest \"$1\" = run || exit 1\necho hello\n")
+    files.chmod(driver, 0o755) !! panic("chmod driver: {err:Debug}")
+    ^context: shared3.cases_test_context(root, files.join(root, "scratch"))
+    context.env.jet = driver
+    context.options.tiers = ["o0"]
+    context.env.checked_alloc = false
+    plain: common.kit_golden_run_suite(entry, context)!
+    assert_eq(plain.len(), 1)
+    assert_eq(plain[0].verdict.status, "PASS")
+    context.env.checked_alloc = true
+    checked: common.kit_golden_run_suite(entry, context)!
+    assert_eq(checked.len(), 1)
+    assert_eq(checked[0].run.stdout, "hello\n")
+    assert_eq(checked[0].verdict.status, "ERROR")
+    assert_eq(checked[0].allocations_expected.complete, 1)
+    assert(checked[0].allocations.len() == 1 && checked[0].allocations[0] == .Missing(_))
+    assert_eq(common.kit_cases_known_verdict(checked[0].copy(), "known output mismatch").verdict.status, "ERROR")
+    files.remove_all(root) !! panic("remove missing witness scratch")
+}
+
 #Test("checked allocations reach golden CI evidence through direct, built, companion and tier-independent runs") {
     root: kit_test_golden_scratch("allocation-golden")
     entry: common.Entry{path: "Examples/topic/hello.jet", expected: "Examples/topic/hello", project: "Examples/topic", suite: "golden", mode: ""}
