@@ -558,6 +558,50 @@ reach_test_strip: fn(reached: String) -> shared4.LoadedModule Err! {
     assert_eq(reach_test_functions(load, "core.term"), [String]{"plain", "eprint", "progress", "__click"})
 }
 
+// Keep the same boundaries as core.term: the reader owns a file, its
+// constructor needs arguments, and only a typed prompt needs the decoder.
+reach_test_terminal: fn(source: String) -> shared4.LoadResult Err! {
+    ^request: reach_test_request(source)
+    term: "use {{\n    files: core.files\n    process: core.process\n    json: core.encoding.json\n}}\n\npriv __InputLines: struct {{\n    current: [files.FileReader],\n    read_line: fn(self) -> Int {{ 1 }}\n}}\n\n#Builtin.Role(.InputLines) priv lines_source: fn() -> __InputLines {{ process.args() }}\n\n#Builtin.Role(.InputEdit) priv change_lines: fn() {{ files.write() }}\n\npriv __ask: fn<T>() -> T {{ json.decode<T>() }}\n\neprint: fn(text: String) {{ print(text) }}\n"
+    request.core_sources = [shared4.CoreSource]{
+        {module_name: "core.term", alias: "core_term", path: "Core/term-reach.jet", owner: "", owned_members: [String]{"eprint"}, runtime: false, text: shared4.core_text(term)},
+        {module_name: "core.files", alias: "core_files", path: "Core/files-reach.jet", owner: "", owned_members: [String]{"write"}, runtime: false, text: shared4.core_text("FileReader: struct {{ fd: Int, }}\nwrite: fn() {{}}\n")},
+        {module_name: "core.process", alias: "core_process", path: "Core/process-reach.jet", owner: "", owned_members: [String]{"args"}, runtime: false, text: shared4.core_text("args: fn() -> Int {{ 1 }}\n")},
+        {module_name: "core.encoding.json", alias: "core_encoding_json", path: "Core/json-reach.jet", owner: "", owned_members: [String]{"decode"}, runtime: false, text: shared4.core_text("decode: fn<T>() -> Int {{ 1 }}\n")},
+        {module_name: "core.collections.iter", alias: "core_collections_iter", path: "Core/iter-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text("cursor: fn() -> Int {{ 2 }}\n")},
+    }
+    load: shared4.load2(request)!
+    assert(load.complete && !shared4.has_errors2(load.diagnostics))
+    load
+}
+
+#Test("terminal output leaves file input and typed prompts unloaded until their own uses") {
+    outputs: [String]{"run: fn() {{ eprint(\"message\") }}\n", "use t: core.term\nrun: fn() {{ t.eprint(\"message\") }}\n", "run: fn() {{ print(debug(3)) }}\n"}
+    loop source in outputs {
+        output: reach_test_terminal(source)!
+        assert_eq(reach_test_functions(output, "core.term"), [String]{"eprint"})
+        assert_eq(reach_test_types(output, "core.term"), [String]{})
+        assert(!reach_test_has_module(output, "core.files"))
+        assert(!reach_test_has_module(output, "core.process"))
+        assert(!reach_test_has_module(output, "core.encoding.json"))
+    }
+    prompted: reach_test_terminal("run: fn() {{ print(ask<Int>()) }}\n")!
+    assert(reach_test_has_module(prompted, "core.encoding.json"))
+    assert(!reach_test_has_module(prompted, "core.files"))
+    ^ambient: ""
+    loop word in shared4.ITER_PRODUCER_WORDS {
+        if (foundation.core_bare_source_module(word) ?? "") == "core.term" { ambient = word.copy() }
+    }
+    assert(ambient != "")
+    lines: reach_test_terminal("run: fn() {{ loop line in {ambient} {{ print(line) }} }}\n")!
+    assert(reach_test_has_module(lines, "core.files"))
+    assert(reach_test_has_module(lines, "core.process"))
+    assert_eq(reach_test_methods(lines, "core.term", "__InputLines"), [String]{"read_line"})
+    assert_eq(reach_test_functions(lines, "core.term"), [String]{"lines_source", "eprint"})
+    edited: reach_test_terminal("run: fn() {{ {ambient}.edit(fn(line: String) -> String {{ line }}) }}\n")!
+    assert_eq(reach_test_functions(edited, "core.term"), [String]{"lines_source", "change_lines", "eprint"})
+}
+
 #Test("a lazy routed Core unit parses only the declarations reached code names") {
     text: "plain: fn() -> Int {{ 1 }}\n\n__TABLE: 4\n\nscaled: fn() -> Int {{ __TABLE * 2 }}\n\nunused: fn() -> Int {{ 9 }}\n"
     parsed: source_parsing.parse_one(shared4.ParseJob{kind: source_parsing.ParseJobKind.Core, text: text.copy(), module_name: "core.math", owned_members: [String]{}, runtime: false, tested: false}, threads_mod.compiler_threads_single())!

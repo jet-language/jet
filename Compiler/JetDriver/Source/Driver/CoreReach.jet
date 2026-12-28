@@ -12,7 +12,8 @@
 // name too, and so is each inherent method once its type is; an F32-width
 // source is reached by its member's name, and a precise family member (the
 // function that fills a Decimal, Fraction or Complex operation's role) by
-// its type's name as well. Every other declaration (traits, marked functions, the
+// its type's name as well. The terminal's ambient input hooks are reached
+// by their prelude uses. Every other declaration (traits, marked functions, the
 // functions the compiler calls by a name no program spells, and the whole of
 // a module the compiler demands) is reached with its module. What a Core
 // module's source demands of another (a `.abs` receiver of core.math, a
@@ -218,7 +219,7 @@ reach_declares: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -> 
 
 // The span of a top-level function or constant that a program may leave
 // unreached: one with no marker, metadata or compiler role, or an F32-width
-// source or precise family member (jet_driver_core_f32_member,
+// source, terminal input hook or precise family member (jet_driver_core_f32_member,
 // jet_driver_core_family_owner). A compiler route (jet_driver_core_route),
 // a private part's owned member, reached through its owner's name, and a
 // constant whose value makes declarations (reach_declares) are always reached.
@@ -229,7 +230,7 @@ reach_lazy_span: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables
             if !reach_lazy_shape(value) || part_members.contains(fn_name) {
                 return None
             }
-            if core_f32_member(ast_names, tables, routes, value, view) != None || core_family_owner(ast_names, tables, routes, value, view) != None {
+            if core_input_role(ast_names, tables, routes, value, view) != None || core_f32_member(ast_names, tables, routes, value, view) != None || core_family_owner(ast_names, tables, routes, value, view) != None {
                 return Val(value.span)
             }
             if value.markers.len() > 0 || core_route(routes, fn_name) { return None }
@@ -491,6 +492,13 @@ reach_rows: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ite
         }
         span: reach_lazy_span(ast_names, tables, item, part_members, routes, view) ?? skip
         if item == .Func(value) {
+            // The loader reaches an ambient input role when user code
+            // requests the value or calls its method, independent of the
+            // private name of the function that fills the role.
+            if core_input_role(ast_names, tables, routes, value, view) == .Val(role) {
+                reach_row(^rows, position, "", -1, shared4.reach_role_key(role), false, span)
+                skip
+            }
             // An F32-width source is reached by its member's name.
             if core_f32_member(ast_names, tables, routes, value, view) == .Val(member) {
                 reach_row(^rows, position, "", -1, member, false, span)
@@ -514,7 +522,10 @@ reach_rows: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ite
                 s_name: reach_name_text(ast_names, view, value.name)
                 if routes.routed {
                     reach_type_rows(ast_names, ^rows, ^types, position, s_name, value.methods, value.trait_impls, span, view)
-                } else if checked_mod.BOUNDARY_TYPED_HEADS.contains(s_name) {
+                } else if checked_mod.BOUNDARY_TYPED_HEADS.contains(s_name) || (routes.module_name == "core.term" && s_name == "__InputLines") {
+                    // InputLines names its private reader in the return
+                    // type. Keep read_line with it: lowering calls that
+                    // method without a source spelling.
                     reach_type_rows(ast_names, ^rows, ^types, position, s_name, [foundation.Func]{}, value.trait_impls, span, view)
                 }
             }
@@ -570,25 +581,22 @@ reach_rows: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ite
 // The Core modules whose compiler routes are all rows or rules
 // jet_driver_core_route reads from the compiler's route tables. Any other
 // module's `__` names stay routes as a group (`__unix_connect_entry`,
-// `__measurement_sqrt`). The CoreReach tests hold each `"__…"` literal the
-// compiler spells right after one of these module names to a route. Only a
-// routed module's types and methods are lazy, and only its F32-width
-// sources and precise family members are reached by another name.
+// `__measurement_sqrt`), apart from ambient hooks with explicit demand.
+// The CoreReach tests hold each `"__…"` literal the compiler spells right
+// after one of these module names to a route.
 ROUTED_MODULES: [String]{"core.math"}
 
 // Whether the compiler calls `name` of the routes' module by a name no
-// program need spell: a route row, and in a module that isn't routed every
-// `__` name. A Core function lowering finds by the jet_builtins role it fills
-// carries its role marker, so it is never lazy (jet_driver_reach_lazy_func).
+// program need spell. A role marker is checked separately in reach_lazy_span.
 core_route: fn(routes: shared4.CoreRoutes, name: String) -> Bool {
+    // The prelude's generic prompt has its own demand in load_walk.
+    if routes.module_name == "core.term" && name == "__ask" { return false }
     if !routes.routed && name.starts_with("__") { return true }
     name != "" && names_mod.name_find(routes.names, name) != None
 }
 
-// The jet_builtins role the one marker of function `value` of a routed
-// module names (`#Builtin.Role(.SinF32)`), or None.
-core_role: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
-    if !routes.routed || value.markers.len() == 0 { return None }
+// The jet_builtins role a function's marker names (`#Builtin.Role(.SinF32)`).
+core_role: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, value: foundation.Func, view: shared4.ReachNameView) -> String? {
     loop marker in value.markers {
         if marker.negated || marker.args.len() != 1 { skip }
         marker_name: reach_name_text(ast_names, view, marker.name)
@@ -606,12 +614,25 @@ core_role: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, rout
     None
 }
 
+// Only the roles for reading the ambient iterator and applying a registered
+// method to it have explicit demand. Context providers stay unconditional.
+priv core_input_role: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
+    if routes.module_name != "core.term" || value.markers.len() != 1 { return None }
+    role: core_role(ast_names, tables, value, view) ?? return None
+    if role == "InputLines" { return Val(role) }
+    loop row in core_modules.CORE_INPUT_METHODS {
+        if row.module_name == routes.module_name && row.role == role { return Val(role) }
+    }
+    None
+}
+
 // The member whose F32-width source function `value` of a routed module is:
 // its role is that source's (sema_call_core_f32_role_member), which a call
 // of the member on an F32 runs, so it is reached by the member's name (`sin`
 // for the filler of SinF32).
 core_f32_member: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
-    shared3_mod.call_core_f32_role_member(core_role(ast_names, tables, routes, value, view) ?? return None)
+    if !routes.routed { return None }
+    shared3_mod.call_core_f32_role_member(core_role(ast_names, tables, value, view) ?? return None)
 }
 
 // The precise type whose operation function `value` of a routed module runs:
@@ -622,7 +643,8 @@ core_f32_member: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables
 // operation JetIR runs itself (ir_precise_source_role), which an Int `/`
 // reaches with no Fraction spelled.
 core_family_owner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, routes: shared4.CoreRoutes, value: foundation.Func, view: shared4.ReachNameView) -> String? {
-    role: precise_bind.precise_role_operation(core_role(ast_names, tables, routes, value, view) ?? return None) ?? return None
+    if !routes.routed { return None }
+    role: precise_bind.precise_role_operation(core_role(ast_names, tables, value, view) ?? return None) ?? return None
     if shared3.precise_source_role(role.owner, role.operation) != None { return None }
     Val(role.owner.copy())
 }
@@ -1869,6 +1891,10 @@ reach_core_demands: fn(reach: ^Reach, unit: Int, demand: CoreIdentifierDemand, p
         reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, path_words[at]), dotted: true, module_name: path_modules[at].copy(), bare: false, open: false, followed: false})
     }
 }
+
+// The role's enum variant is also a source identifier. Keep that spelling
+// distinct from the loader's demand for the function that fills the role.
+reach_role_key: fn(role: String) -> String { "#Builtin.Role(.{role})" }
 
 // The id of `word` in the reach's name table.
 reach_word: fn(reach: ^Reach, word: String) -> Int {
