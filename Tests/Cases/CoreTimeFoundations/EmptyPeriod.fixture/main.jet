@@ -1,0 +1,33 @@
+use tm: core.time
+
+run: fn() {
+    // Both occurrences of 01:30 in Dublin, an ordinary instant and a fixed zone.
+    loop name in [String]{"Europe/Dublin", "America/New_York", "UTC"} {
+        zone: tm.zone(name) !! panic("{err}")
+        loop seconds in [Int]{1792888200, 1792891800, 1793514600, 0} {
+            instant: tm.from_unix_nanoseconds(seconds * 1000000000 + 123)
+            start: instant.in_zone(zone)
+            loop shift in [tm.period(), tm.period(years: 1, months: -12)] {
+                plus: start.add_period(shift)
+                minus: start.subtract_period(shift)
+                assert(plus.to_datetime() == instant && minus.to_datetime() == instant)
+                assert(plus.offset_seconds() == start.offset_seconds())
+            }
+        }
+    }
+
+    // October 25 to November 25 spans 31 days. Moving forward one
+    // month and back those days preserves the second 01:30 as well.
+    dublin: tm.zone("Europe/Dublin") !! panic("{err}")
+    late: tm.from_unix_nanoseconds(1792891800000000123).in_zone(dublin)
+    shift: tm.period(months: 1, days: -31)
+    assert(late.add_period(shift).to_datetime() == late.to_datetime())
+    assert(late.subtract_period(shift.negated()).to_datetime() == late.to_datetime())
+
+    // The same period changes the date when the month has only 30 days.
+    november: late.add_period(tm.period(months: 1))
+    assert(november.add_period(shift).date() == tm.new(2026, 11, 24))
+    // Arriving from a different day still picks the earlier occurrence.
+    tomorrow: late.add_period(tm.period(days: 1))
+    assert(tm.unix_seconds(tomorrow.subtract_period(tm.period(days: 1)).to_datetime()) == 1792888200)
+}
