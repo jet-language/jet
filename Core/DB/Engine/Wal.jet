@@ -378,13 +378,17 @@ wal_flush: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> {
     loop i in 0..<w.wi.len() {
         ^lo: w.wi_lo[i]
         hi: w.wi_hi[i]
+        if w.shm_rc != base.OK { return }
+        if i == 0 && lo < WALINDEX_HDR_SIZE { lo = WALINDEX_HDR_SIZE }
+        if !local && hi > lo {
+            rc: file.file_shm_write(^db, i * WALINDEX_PGSZ + lo, w.wi[i], lo, hi - lo)
+            if rc != base.OK {
+                shm_fail(^w, rc)
+                return
+            }
+        }
         w.wi_lo[i] = 0
         w.wi_hi[i] = 0
-        if local || hi <= lo { skip }
-        if i == 0 && lo < WALINDEX_HDR_SIZE { lo = WALINDEX_HDR_SIZE }
-        if hi <= lo { skip }
-        rc: file.file_shm_write(^db, i * WALINDEX_PGSZ + lo, w.wi[i], lo, hi - lo)
-        shm_fail(^w, rc)
     }
 }
 
@@ -499,6 +503,7 @@ wal_checksum: fn(native: Bool, a: [U8], at: Int, n: Int, s1_in: Int, s2_in: Int)
 // bytes the writer changed.
 wal_index_write_hdr: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> {
     wal_flush(^w, ^db)
+    if w.shm_rc != base.OK { return }
     w.hdr[HDR_ISINIT] = U8{1}
     hdr_set(^w, HDR_VERSION, WALINDEX_MAX_VERSION)
     ck: wal_checksum(true, w.hdr, 0, HDR_CKSUM, 0, 0)
@@ -506,6 +511,7 @@ wal_index_write_hdr: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> {
     hdr_set(^w, HDR_CKSUM + 4, ck.s2)
     h: w.hdr.copy()
     wi_write(^w, ^db, HDR_SIZE, h, 0, HDR_SIZE)
+    if w.shm_rc != base.OK { return }
     wi_write(^w, ^db, 0, h, 0, HDR_SIZE)
 }
 
@@ -752,6 +758,9 @@ wal_index_recover: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int {
         hdr_set(^w, HDR_FRAME_CKSUM, saved.s1)
         hdr_set(^w, HDR_FRAME_CKSUM + 4, saved.s2)
         wal_index_write_hdr(^w, ^db)
+        rc = w.shm_rc
+    }
+    if rc == base.OK {
         mx: wal_mx_frame(w)
         wi_set4(^w, ^db, CKPT_NBACKFILL, 0)
         wi_set4(^w, ^db, CKPT_ATTEMPTED, mx)
@@ -863,6 +872,7 @@ wal_restart_hdr: fn(w: ^Wal, db: ^file.SQLFile, salt1: [U8]) -[DB]> {
     le_put4(^w.hdr, HDR_SALT, salt & os.U32_MASK)
     loop k in 0..<4 { w.hdr[HDR_SALT + 4 + k] = salt1[k] }
     wal_index_write_hdr(^w, ^db)
+    if w.shm_rc != base.OK { return }
     wi_set4(^w, ^db, CKPT_NBACKFILL, 0)
     wi_set4(^w, ^db, CKPT_ATTEMPTED, 0)
     wi_set4(^w, ^db, CKPT_READMARK + 4, 0)
@@ -952,7 +962,8 @@ wal_checkpoint_run: fn(w: ^Wal, db: ^file.SQLFile, mode: Int, busy: ^BusyHandler
             if rc == base.OK {
                 if mode == CHECKPOINT_TRUNCATE {
                     wal_restart_hdr(^w, ^db, salt1)
-                    rc = file.file_truncate(^w.fd, 0)
+                    rc = w.shm_rc
+                    if rc == base.OK { rc = file.file_truncate(^w.fd, 0) }
                 }
                 wal_unlock_exclusive(w, ^db, read_lock(1), WAL_NREADER - 1)
             }
@@ -1355,6 +1366,7 @@ wal_restart_log: fn(w: ^Wal, db: ^file.SQLFile) -[DB]> Int {
         if rc == base.OK {
             wal_restart_hdr(^w, ^db, salt1)
             wal_unlock_exclusive(w, ^db, read_lock(1), WAL_NREADER - 1)
+            if w.shm_rc != base.OK { return w.shm_rc }
         } else if rc != base.BUSY { return rc }
     }
     wal_unlock_shared(w, ^db, read_lock(0))
@@ -1540,6 +1552,7 @@ wal_frames_in: fn(w: ^Wal, db: ^file.SQLFile, pc: ^cache.PCache, sz_page: Int, l
             hdr_set(^w, HDR_CHANGE, change)
             hdr_set(^w, HDR_NPAGE, n_truncate)
             wal_index_write_hdr(^w, ^db)
+            if w.shm_rc != base.OK { return w.shm_rc }
             w.callback = frame
         }
     }
