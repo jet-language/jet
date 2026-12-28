@@ -243,3 +243,51 @@ eval_test_exports: fn() -> [shared3.LibraryExport] {
     assert(!whole.any(fn(row) { row.starts_with("stub\t") }))
     assert(whole.contains("export\tjet_rt_checked\trefused\tfutex wait (operation 128)\tchecked > alloc_bytes > os_syscall_i64"))
 }
+
+#Test("a live outside call exposes a whole stop-only cycle but not the root or its dead footer") {
+    ^m: shared3.module_new()
+    m.functions.push(eval_test_leaf(^m, "os_syscall_i64", [Int]{-1, -2}))
+    // 1 and 2 call each other. Only the stop root (3) enters the cycle.
+    ^tail: eval_test_caller(^m, "cycle_tail", "Trap.jet", 0, [Int]{1, 0})
+    eval_test_call(^tail, 2, [Int]{})
+    m.functions.push(tail)
+    m.functions.push(eval_test_caller(^m, "cycle_head", "Trap.jet", 1, [Int]{}))
+    m.functions.push(eval_test_caller(^m, "trap_stop", "Trap.jet", 2, [Int]{}))
+    only: eval_link.receipt2(m, [shared3.LibraryExport]{}, [eval_link.EvalUnit]{})
+    assert(only.contains("stub\tcycle_head\tstop-report"))
+    assert(only.contains("stub\tcycle_tail\tstop-report"))
+    // An export alone can enter the cycle, even with no live outside caller.
+    exposed: eval_link.receipt2(m, [shared3.LibraryExport]{eval_test_export(2, "jet_rt_head")}, [eval_link.EvalUnit]{})
+    assert(exposed.contains("export\tjet_rt_head\trefused\tsyscall 1\tcycle_head > cycle_tail > os_syscall_i64"))
+
+    m.functions.push(eval_test_caller(^m, "footer", "Trap.jet", 0, [Int]{1, 0}))
+    ^outside: eval_test_caller(^m, "outside", "Text.jet", 2, [Int]{})
+    eval_test_call(^outside, 3, [Int]{})
+    eval_test_call(^outside, 4, [Int]{})
+    m.functions.push(outside)
+    receipt: eval_link.receipt2(m, [shared3.LibraryExport]{eval_test_export(5, "jet_rt_outside")}, [eval_link.EvalUnit]{})
+    assert(receipt.contains("stub\ttrap_stop\tstop-report"))
+    assert(receipt.contains("stub\tfooter\tstop-report"))
+    assert(receipt.contains("export\tjet_rt_outside\trefused\tsyscall 1\toutside > cycle_head > cycle_tail > os_syscall_i64"))
+}
+
+#Test("recursive syscall sites reach earlier calls without displacing the first refusal at a later call") {
+    ^m: shared3.module_new()
+    m.functions.push(eval_test_leaf(^m, "os_syscall_i64", [Int]{-1, -2}))
+    // The first sweep forwards the parameters directly. The next also
+    // exposes the second parameter as a syscall number through recursion.
+    ^swap: eval_test_fn(^m, "swap_call", "Sys.jet", 2, 0)
+    eval_test_call(^swap, 1, [Int]{1, 0})
+    eval_test_call(^swap, 0, [Int]{0, 1})
+    m.functions.push(swap)
+    m.functions.push(eval_test_caller(^m, "once", "Fd.jet", 1, [Int]{9, 332}))
+    ^twice: eval_test_caller(^m, "twice", "Fd.jet", 1, [Int]{9, 332})
+    eval_test_call(^twice, 1, [Int]{1, 0})
+    m.functions.push(twice)
+    m.functions.push(eval_test_caller(^m, "safe_pair", "Fd.jet", 1, [Int]{9, 10}))
+    exports: [shared3.LibraryExport]{eval_test_export(2, "jet_rt_once"), eval_test_export(3, "jet_rt_twice"), eval_test_export(4, "jet_rt_safe_pair")}
+    receipt: eval_link.receipt2(m, exports, [eval_link.EvalUnit]{})
+    assert(receipt.contains("export\tjet_rt_once\trefused\tsyscall 332\tonce > swap_call > swap_call > os_syscall_i64"))
+    assert(receipt.contains("export\tjet_rt_twice\trefused\tsyscall 332\ttwice > swap_call > os_syscall_i64"))
+    assert(receipt.contains("export\tjet_rt_safe_pair\tallowed"))
+}
