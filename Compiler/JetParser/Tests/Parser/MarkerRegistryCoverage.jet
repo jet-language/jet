@@ -1,5 +1,8 @@
 // The catalog-wide matrix lives in Tests/Guards/MarkerCoverage.
 use {
+    foundation: jet_foundation.common
+    marker_modules: jet_sema.marker_modules
+    marker_rules: jet_sema.marker_rules
     statements: jet_foundation.statements
     shared3: jet_sema.shared3
 }
@@ -48,4 +51,58 @@ use {
         }
     }
     assert_eq(blocks.join(", "), "Policy, Runtime")
+}
+
+#Test("empty marker arguments bind the local signature even under a Prelude name") {
+    sources: [String]{
+        `Inline: struct {
+    order: Int{0},
+    tags: [String],
+    impl Marker { sites: [.Function] }
+}
+#Inline() helper: fn() {}
+`,
+        `FX: struct {
+    tags: [String]{[]},
+    impl Marker { sites: [.Function] }
+}
+#FX helper: fn() {}
+`,
+        `Tag: struct {
+    tags: [String],
+    enabled: Bool{true},
+    impl Marker { sites: [.Function] }
+}
+#Tag() helper: fn() {}
+`,
+    }
+    loop (index, source) in sources {
+        parsed: support.test_parsed(source)
+        parsed.program.items[0] == .Struct(definition) ?? panic("marker struct")
+        declaration: definition.marker ?? panic("marker declaration")
+        ^delta: [foundation.InternerDelta]{}
+        declared: marker_rules.declared_signature2(foundation.interner(), ^delta, parsed.names, declaration.params)
+        applications: shared3.applications2(parsed.names, parsed.program)
+        assert_eq(applications.len(), 1)
+        marker: applications[0].marker
+        assert(marker.name == declaration.name)
+        assert_eq(marker.span.end > marker.name_span.end, index != 1)
+        assert_eq(declared.signature.variadic != None, index == 0)
+        bound: shared3.marker_signature_bindings(parsed.names, parsed.program.tables, parsed.program.tables, marker, declared.signature, None)
+        assert_eq(bound != None, index != 2)
+    }
+}
+
+#Test("an empty effect tail cannot supply the required interrupt vector") {
+    parsed: support.test_parsed("#Interrupt helper: fn() {{}}\n")
+    registry: marker_modules.marker_module_canonical_registry() ?? panic("Prelude marker registry")
+    index: shared3.catalog_rule_index(registry.applied_rules, "Interrupt") ?? panic("missing Interrupt")
+    signature: registry.applied_rules[index].signature
+    assert(signature.variadic != None && signature.params.len() == 1)
+    marker: shared3.applications2(parsed.names, parsed.program)[0].marker
+    assert(shared3.marker_signature_bindings(parsed.names, parsed.program.tables, parsed.program.tables, marker, signature, None) == None)
+    errors: support.test_errors("#Interrupt() helper: fn() {{}}\n")
+    edit: support.test_diagnostic(errors, "E0999").edit ?? panic("empty argument edit")
+    assert_eq(edit.span, foundation.Span{start: 10, end: 12})
+    assert_eq(edit.new_text, "")
 }
