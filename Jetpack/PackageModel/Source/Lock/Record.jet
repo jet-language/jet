@@ -14,7 +14,9 @@ use {
 // Read one lock without letting a corrupt line grow the buffer without
 // bound: the line and whole-file limits are checked per buffered segment.
 pkg_lock_read_text: fn(path: String) -[FS]> String shared5.LockError! {
-    ^reader: files.open(path)!
+    opened: tree_hash.foundation_open_regular_nofollow(path)!
+    if opened.expected.links != 1 { return Err(shared5.LockError.Invalid("expected a single regular project lock")) }
+    ^reader: opened.handle.move()
     ^raw: [U8]{}
     ^line_length: 0
     ^line_number: 1
@@ -48,47 +50,36 @@ pkg_lock_read_text: fn(path: String) -[FS]> String shared5.LockError! {
     Ok(String.from_bytes(raw) !! return Err(shared5.LockError.Invalid("stream did not contain valid UTF-8")))
 }
 
-// Load the project lock without turning malformed lock state into a cache
-// miss. Fully locked providers use this boundary before any catalog lookup.
+// Only an absent directory entry means an uninitialized project. A later
+// open or read failure is an error even if the entry has disappeared.
+pkg_lock_load_checked: fn(project_root: String, reported: Bool{false}) -[FS]> {raw: String, lock: shared5.LockFile}? shared5.LockError! {
+    path: shared5.pkg_lock_file_path(project_root)
+    if files.stat(path) == .Err(error) {
+        if error == .NotFound(_) { return Ok(None) }
+        if reported { return Err(shared5.LockError.Reported(shared5.pkg_lock_e1205_lock_corrupt(path))) }
+        return Err(shared5.LockError.Invalid("could not inspect `{path}`: {error}"))
+    }
+    raw: pkg_lock_read_text(path) !! {
+        if reported { return Err(shared5.LockError.Reported(shared5.pkg_lock_e1205_lock_corrupt(path))) }
+        return Err(shared5.LockError.Invalid("could not read `{path}`: {err.message()}"))
+    }
+    lock: if reported { shared5.pkg_lock_parse_at(raw, path)! } else { shared5.pkg_lock_parse(raw)! }
+    Ok(Val({raw: raw, lock: lock}))
+}
+
 pkg_lock_load_strict: fn(project_root: String) -[FS]> shared5.LockFile? shared5.LockError! {
-    path: shared5.pkg_lock_file_path(project_root)
-    if pkg_lock_read_text(path) == {
-        .Ok(raw) -> Ok(Val(shared5.pkg_lock_parse(raw)!))
-        .Err(error) -> {
-            if error.is_not_found() { return Ok(None) }
-            Err(shared5.LockError.Invalid("could not read `{path}`: {error.message()}"))
-        }
-    }
+    loaded: pkg_lock_load_checked(project_root)! ?? return Ok(None)
+    Ok(Val(loaded.lock.move()))
 }
 
-// Load a project lock with the registered diagnostic for each reader
-// outcome. A missing lock stays optional; a present unsupported or corrupt
-// lock stops the strict caller before it can resolve or write anything.
 pkg_lock_load_strict_reported: fn(project_root: String) -[FS]> shared5.LockFile? shared5.LockError! {
-    path: shared5.pkg_lock_file_path(project_root)
-    if pkg_lock_read_text(path) == {
-        .Ok(raw) -> Ok(Val(shared5.pkg_lock_parse_at(raw, path)!))
-        .Err(error) -> {
-            if error.is_not_found() { return Ok(None) }
-            Err(shared5.LockError.Reported(shared5.pkg_lock_e1205_lock_corrupt(path)))
-        }
-    }
+    loaded: pkg_lock_load_checked(project_root, true)! ?? return Ok(None)
+    Ok(Val(loaded.lock.move()))
 }
 
-// The project lock for a recorder that must not overwrite unreadable state:
-// a missing lock starts empty; a present lock must parse.
 pkg_lock_load_for_update: fn(project_root: String) -[FS]> shared5.LockFile shared5.LockError! {
-    path: shared5.pkg_lock_file_path(project_root)
-    if pkg_lock_read_text(path) == {
-        .Ok(raw) -> if shared5.pkg_lock_parse(raw) == {
-            .Ok(lock) -> Ok(lock)
-            .Err(error) -> Err(shared5.LockError.Invalid("could not parse project lock `{path}`: {error.message()}"))
-        }
-        .Err(error) -> {
-            if error.is_not_found() { return Ok(shared5.LockFile.empty()) }
-            Err(shared5.LockError.Invalid("could not read project lock `{path}`: {error.message()}"))
-        }
-    }
+    loaded: pkg_lock_load_strict(project_root) !! return Err(shared5.LockError.Invalid("could not parse project lock `{shared5.pkg_lock_file_path(project_root)}`: {err.message()}"))
+    Ok(loaded ?? shared5.LockFile.empty())
 }
 
 // Keep the historical best-effort recorder APIs observable: a rejected lock
@@ -103,7 +94,11 @@ pkg_lock_publish_or_report: fn(project_root: String, contents: String) -[FS, Env
 // M2: persist the inferred runtime profile of the root
 // package after a build. A no-op when the lock or package is absent.
 pkg_lock_record_inferred_layer: fn(project_root: String, package_name: String, layer: target_facts.RuntimeLayer) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    ^lock: shared5.pkg_lock_load(project_root) ?? return
+    loaded: pkg_lock_load_strict(project_root) !! {
+        eprint(err.message())
+        return
+    }
+    ^lock: loaded ?? return
     loop index in 0..<lock.packages.len() {
         if lock.packages[index].name == package_name {
             lock.packages[index].inferred_layer = Val(layer)
@@ -118,7 +113,11 @@ pkg_lock_record_inferred_layer: fn(project_root: String, package_name: String, l
 // lock after it is built, so cache substitution can be driven off the lock.
 // A no-op when the lock or the named package is absent.
 pkg_lock_record_envelope: fn(project_root: String, package_name: String, envelope: shared5.LockEnvelope) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    ^lock: shared5.pkg_lock_load(project_root) ?? return
+    loaded: pkg_lock_load_strict(project_root) !! {
+        eprint(err.message())
+        return
+    }
+    ^lock: loaded ?? return
     loop index in 0..<lock.packages.len() {
         if lock.packages[index].name == package_name {
             lock.packages[index].envelope = Val(envelope)
@@ -322,7 +321,10 @@ pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: St
 // only when the exact source identity and envelope output are unchanged,
 // and replace the provider's record for `name`.
 pkg_lock_record_source_realization: fn(project_root: String, name: String, version: String, source: shared5.LockSource, source_hash: String, dependencies: [String], envelope: shared5.LockEnvelope, same_provider: fn(shared5.LockedPackage) -> Bool) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    ^lock: shared5.pkg_lock_load_or_empty(project_root)
+    ^lock: pkg_lock_load_for_update(project_root) !! {
+        eprint(err.message())
+        return
+    }
     lock.version = shared5.PKG_LOCK_VERSION
     existing_provenance: if pkg_lock_find_package_where(lock, fn(package) { package.name == name && package.version == version && same_provider(package) }) == {
         .Val(package) -> package.provenance
@@ -452,7 +454,10 @@ pkg_lock_record_toolchain: fn(project_root: String, toolchain: shared5.LockedToo
 // (#1187): upsert a project-locked browser binary by
 // engine.
 pkg_lock_record_browser: fn(project_root: String, browser: shared5.LockedBrowser) -[FS, Env, Exec, Time, Time.Wait, IO]> {
-    ^lock: shared5.pkg_lock_load_or_empty(project_root)
+    ^lock: pkg_lock_load_for_update(project_root) !! {
+        eprint(err.message())
+        return
+    }
     lock.version = shared5.PKG_LOCK_VERSION
     ^replaced: false
     loop index in 0..<lock.browsers.len() {
@@ -506,14 +511,7 @@ pkg_lock_file_path: fn(project_root: String) -> String {
 // The parsed project lock, or None when it is absent, unreadable, or
 // malformed.
 pkg_lock_load: fn(project_root: String) -[FS]> LockFile? {
-    raw: pkg_lock_read_text(pkg_lock_file_path(project_root)) !! return None
-    Val(pkg_lock_parse(raw) !! return None)
-}
-
-// The project lock for a best-effort recorder: unreadable or malformed
-// state starts from an empty lock.
-pkg_lock_load_or_empty: fn(project_root: String) -[FS]> LockFile {
-    pkg_lock_load(project_root) ?? LockFile.empty()
+    pkg_lock_load_strict(project_root) !! None
 }
 
 // Publish one complete canonical serialization without exposing a partially

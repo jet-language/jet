@@ -14,6 +14,8 @@ use {
     lock_envelope
     parse: jet_pkg_model.parse
     record_mod: jet_pkg_model.record
+    verify_mod: jet_pkg_model.verify
+    fact_law: jet_pkg_model.fact_law
     render: jet_foundation.render
     shared4: jet_pkg_model.shared4
     shared5: jet_pkg_model.shared5
@@ -632,4 +634,19 @@ pkg_lock_test_validation_error: fn(source: shared5.LockSource, closure: shared5.
         .Err(error) -> assert(error.message().contains("lock file exceeds"))
     }
     assert_eq(shared5.pkg_lock_load(scratch.path), None)
+}
+
+#Test("corrupt project lock refuses empty locked checks and build input recording") {
+    scratch: files.temp_dir("jet-corrupt-lock-") !! panic("scratch")
+    root: scratch.path
+    path: shared5.pkg_lock_file_path(root)
+    files.create_dir_all(files.dirname(path)) !! panic("parent")
+    original: [U8]{255, 254}
+    files.write_bytes(path, original) !! panic("seed")
+    assert(verify_mod.pkg_lock_verify_locked_generated_inputs(root, [shared5.ComptimeInput]{}) == .Err(_))
+    assert(verify_mod.pkg_lock_verify_locked_build_contributions(root, "app", [fact_law.FactContribution]{}) == .Err(_))
+    core: shared5.LockedCore{version: "0.0.1", bundle: "jet", digest: "sha256:00"}
+    inputs: [shared5.ComptimeInput]{shared5.ComptimeInput{path: "data", hash: "sha256-input"}}
+    assert(verify_mod.pkg_lock_record_build_inputs(root, None, inputs, core) == .Err(_))
+    assert_eq(files.read_bytes(path) !! panic("read"), original)
 }

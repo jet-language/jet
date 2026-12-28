@@ -8,6 +8,7 @@ use {
 }
 use {
     diagnostics: jet_foundation.diagnostics
+    record
     digest
     fact_law
     target_facts: jet_foundation.target_facts
@@ -95,7 +96,7 @@ pkg_lock_e3512: fn(what: String, why: String, fix: String) -> foundation.Diagnos
 // `--locked` requires every generated input to already be in
 // the unified lock with the same hash.
 pkg_lock_verify_locked_generated_inputs: fn(project_root: String, generated: [shared5.ComptimeInput]) -[FS]> shared5.LockError! {
-    loaded: shared5.pkg_lock_load(project_root)
+    loaded: record.pkg_lock_load_strict_reported(project_root)!
     if loaded == None {
         if generated.len() == 0 {
             return
@@ -125,7 +126,7 @@ pkg_lock_record_generated_inputs: fn(project_root: String, generated: [shared5.C
 // `locked` checks the `.jet/generated/` rows alone; the rows of the files a
 // compile read are the compile's own.
 pkg_lock_record_generated_inputs_given_presence: fn(project_root: String, generated: [shared5.ComptimeInput], locked: Bool, stamp: shared5.BuildStamp, lock_was_present: Bool) -[FS, Env, Time]> shared5.LockError! {
-    ^lock: shared5.pkg_lock_load_or_empty(project_root)
+    ^lock: record.pkg_lock_load_for_update(project_root)!
     if locked {
         ^managed: [shared5.ComptimeInput]{}
         loop input in lock.comptime_inputs {
@@ -159,7 +160,7 @@ pkg_lock_record_generated_inputs_given_presence: fn(project_root: String, genera
 // Core. Publish both from one snapshot; a Core-only change still uses the
 // strict Core writer. Never create a lock just to pin Core.
 pkg_lock_record_build_inputs: fn(project_root: String, loaded: ^^shared5.LockFile?, inputs: [shared5.ComptimeInput], core: shared5.LockedCore) -[FS, Env, Exec, Time, Time.Wait]> shared5.LockError! {
-    ^lock: loaded ?? shared5.LockFile.empty()
+    ^lock: loaded ?? record.pkg_lock_load_for_update(project_root)!
     if inputs.len() != 0 {
         present: files.exists(shared5.pkg_lock_file_path(project_root))
         stamp: lock.build_stamp.copy() ?? shared5.pkg_lock_capture_build_stamp(project_root)
@@ -260,7 +261,7 @@ pkg_lock_locked_build_contribution_set: fn(package: String, contributions: [fact
 // Locked builds replay the exact computed writer set.
 pkg_lock_verify_locked_build_contributions: fn(project_root: String, package: String, contributions: [fact_law.FactContribution]) -[FS]> shared5.LockError! {
     actual: pkg_lock_locked_build_contribution_set(package, contributions)
-    loaded: shared5.pkg_lock_load(project_root)
+    loaded: record.pkg_lock_load_strict_reported(project_root)!
     if loaded == None {
         if actual.len() == 0 {
             return
@@ -284,7 +285,7 @@ pkg_lock_record_build_contributions: fn(project_root: String, package: String, c
     if locked {
         return pkg_lock_verify_locked_build_contributions(project_root, package, contributions)!
     }
-    ^lock: shared5.pkg_lock_load_or_empty(project_root)
+    ^lock: record.pkg_lock_load_for_update(project_root)!
     // Explicit foreign-build selections are project-level activation state,
     // not computed package facts; a later native package build must not
     // erase the reviewed plan that ordinary `jet build` consumes.
