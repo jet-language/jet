@@ -1,6 +1,10 @@
 Frame: struct {
     seen: [Int],
     epoch: Int,
+    offset: Int?,
+    line: Int?,
+    column: Int?,
+    pair: {line: Int, column: Int}?,
     left: [Int],
     right: [Int],
     empty: [Int],
@@ -9,6 +13,36 @@ Frame: struct {
 }
 
 row: fn(n: Int) -> [Int] { [Int]{n, n + 1} }
+
+position: fn(n: Int) -> {line: Int, column: Int} { {line: n + 1, column: n + 2} }
+
+read_offset: fn(offset: Int?) -> Int { offset ?? 0 }
+
+Label: struct {
+    text: String,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.text}") }
+    }
+}
+
+read_pair: fn(pair: {label: Label, count: Int}) -> Int { pair.label.text.len() + pair.count }
+
+read_carriers: fn(n: Int) {
+    label: Label{text: "kept"}
+    big: 4611686018427387904 + n
+    assert(read_offset(Val(big)) == big)
+    assert(read_pair({label: label, count: big + 1}) == big + 5)
+    assert(read_pair({label: label, count: big}) == big + 4)
+    print(label.text)
+}
+
+// The first argument keeps a fresh heap word and borrows the other.
+// An exit from the second argument must end just the fresh word.
+with_tail: fn(coords: {line: Int, column: Int}, tail: Int) -> Int {
+    assert(coords.column == coords.line + 1)
+    tail
+}
 
 // Signal only once all of the owned operands are waiting for the last
 // field. Closing the channel returns early; cancellation stops in the call.
@@ -21,15 +55,27 @@ finish: fn(ready: Sender<Int>, input: Receiver<Int>) -> Int? {
 build: fn(n: Int, ready: Sender<Int>, input: Receiver<Int>) -> Int {
     seen: row(n)
     source: row(n + 3)
+    // Heap-backed Int payloads make an abandoned owner observable.
+    big: 4611686018427387904 + n
+    place: position(big)
     frame: Frame{
         seen: seen,
         epoch: n,
+        offset: Val(big),
+        line: Val(place.line),
+        column: Val(place.column),
+        pair: Val(place),
         left: row(n + 1),
         right: row(n + 2),
         empty: [Int]{},
         copied: source.copy(),
-        tail: finish(ready, input) ?? return -1
+        tail: with_tail({line: big, column: big + 1}, finish(ready, input) ?? return -1)
     }
+    assert((frame.offset ?? 0) == big)
+    assert((frame.line ?? 0) == place.line)
+    assert((frame.column ?? 0) == place.column)
+    pair: frame.pair ?? panic("missing pair")
+    assert(pair.line == place.line && pair.column == place.column)
     frame.seen[0] + frame.epoch + frame.left[0] + frame.right[0] + frame.empty.len() + frame.copied[0] + frame.tail + source[0]
 }
 
@@ -53,6 +99,7 @@ exercise: fn(send: Bool, cancel: Bool) -> Int {
 }
 
 run: fn() {
+    read_carriers(3)
     print(exercise(true, false))
     print(exercise(false, false))
     print(exercise(false, true))
