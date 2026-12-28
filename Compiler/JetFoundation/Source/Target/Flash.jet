@@ -241,6 +241,53 @@ jet_flash_budget_render: fn(machine: String, budget: Budget) -> String {
     out
 }
 
+// Quote `value` as one literal Tcl word for OpenOCD `-c` commands so spaces,
+// quotes, brackets, braces, variables, semicolons, comments, and control
+// whitespace are never parsed as Tcl syntax. Plain paths stay unchanged.
+jet_flash_tcl_word: fn(value: String) -> String {
+    if value == "" { return "{{}}" }
+    ^out: [U8]{}
+    loop byte in value.bytes() {
+        code: Int{byte}
+        if code == {
+            9 -> {
+                out.push(U8{92})
+                out.push(U8{116})
+            }
+            10 -> {
+                out.push(U8{92})
+                out.push(U8{110})
+            }
+            11 -> {
+                out.push(U8{92})
+                out.push(U8{118})
+            }
+            12 -> {
+                out.push(U8{92})
+                out.push(U8{102})
+            }
+            13 -> {
+                out.push(U8{92})
+                out.push(U8{114})
+            }
+            32 | 34 | 35 | 36 | 59 | 91 | 92 | 93 | 123 | 125 -> {
+                out.push(U8{92})
+                out.push(byte)
+            }
+            else -> {
+                out.push(byte)
+            }
+        }
+    }
+    String.from_bytes(out) !! value.copy()
+}
+
+// Keep a leading `-` path operand from being parsed as a programmer option.
+priv jet_flash_path_operand: fn(path: String) -> String {
+    if path.starts_with("-") { return "./{path}" }
+    path.copy()
+}
+
 // The commands that program `image` through `programmer`, built from its
 // facts alone. Its config entries are the adapter's own: OpenOCD's `-f`
 // scripts, and extra arguments for the emulator and probe-rs.
@@ -250,7 +297,7 @@ jet_flash_programmer_invocations: fn(programmer: target_facts.TargetProgrammerFa
         .Emulator -> {
             argv.extend([String]{"-machine", programmer.machine.copy() ?? "", "-cpu", programmer.cpu.copy() ?? "", "-display", "none", "-monitor", "none", "-serial", "stdio"})
             loop word in programmer.config { argv.push(word.copy()) }
-            argv.extend([String]{"-kernel", image.copy()})
+            argv.extend([String]{"-kernel", jet_flash_path_operand(image)})
             [[String]]{argv}
         }
         .ProbeRs -> {
@@ -259,7 +306,7 @@ jet_flash_programmer_invocations: fn(programmer: target_facts.TargetProgrammerFa
             if programmer.speed_khz == .Val(speed) { argv.extend([String]{"--speed", "{speed}"}) }
             if programmer.interface == .Val(protocol) { argv.extend([String]{"--protocol", protocol.copy()}) }
             loop word in programmer.config { argv.push(word.copy()) }
-            argv.push(image.copy())
+            argv.push(jet_flash_path_operand(image))
             if !programmer.reset { return [[String]]{argv} }
             [[String]]{argv, [String]{programmer.executable.copy(), "reset", "--chip", chip}}
         }
@@ -268,7 +315,7 @@ jet_flash_programmer_invocations: fn(programmer: target_facts.TargetProgrammerFa
             loop script in programmer.config { argv.extend([String]{"-f", script.copy()}) }
             if programmer.speed_khz == .Val(speed) { argv.extend([String]{"-c", "adapter speed {speed}"}) }
             reset: if programmer.reset { " reset" } else { "" }
-            argv.extend([String]{"-c", "program {image} verify{reset} exit"})
+            argv.extend([String]{"-c", "program {jet_flash_tcl_word(image)} verify{reset} exit"})
             [[String]]{argv}
         }
     }

@@ -1,0 +1,62 @@
+use {
+    flash: jet_foundation.flash
+    target_facts: jet_foundation.target_facts
+}
+
+#Test("openocd programmer invocation quotes image paths as one literal Tcl word") {
+    assert_eq(flash.jet_flash_tcl_word(""), "{{}}")
+    assert_eq(flash.jet_flash_tcl_word("fw.elf"), "fw.elf")
+    assert_eq(flash.jet_flash_tcl_word("/tmp/build/app-1_2.elf"), "/tmp/build/app-1_2.elf")
+    assert_eq(flash.jet_flash_tcl_word("/tmp/a b/[x];$y/{{z}}\"q\"\\#c\t\n\r.elf"), `/tmp/a\ b/\[x\]\;\$y/\{z\}\"q\"\\\#c\t\n\r.elf`)
+
+    prog: target_facts.TargetProgrammerFacts{
+        adapter: .OpenOcd,
+        executable: "openocd",
+        chip: None,
+        interface: Val("interface/stlink.cfg"),
+        config: [String]{"target/stm32f4x.cfg"},
+        speed_khz: Val(4000),
+        reset: true,
+        machine: None,
+        cpu: None,
+    }
+    plain: flash.jet_flash_programmer_invocations(prog, "fw.elf")
+    assert_eq(plain.len(), 1)
+    assert_eq(plain[0][plain[0].len() - 1], "program fw.elf verify reset exit")
+
+    image: "board images/Grün.elf"
+    rendered: flash.jet_flash_programmer_invocations(prog, image)
+    assert_eq(rendered[0][rendered[0].len() - 1], "program board\\ images/Grün.elf verify reset exit")
+}
+
+#Test("probe-rs and emulator flash invocations guard leading-dash image paths") {
+    probe: target_facts.TargetProgrammerFacts{
+        adapter: .ProbeRs,
+        executable: "probe-rs",
+        chip: Val("STM32F401RE"),
+        interface: None,
+        config: [String]{},
+        speed_khz: None,
+        reset: false,
+        machine: None,
+        cpu: None,
+    }
+    inv_probe: flash.jet_flash_programmer_invocations(probe, "-fw.elf")
+    assert_eq(inv_probe[0][inv_probe[0].len() - 1], "./-fw.elf")
+
+    emu: target_facts.TargetProgrammerFacts{
+        adapter: .Emulator,
+        executable: "qemu-system-aarch64",
+        chip: None,
+        interface: None,
+        config: [String]{},
+        speed_khz: None,
+        reset: false,
+        machine: Val("virt"),
+        cpu: Val("cortex-a57"),
+    }
+    inv_emu: flash.jet_flash_programmer_invocations(emu, "-fw.elf")
+    assert_eq(inv_emu[0][inv_emu[0].len() - 1], "./-fw.elf")
+    inv_emu_plain: flash.jet_flash_programmer_invocations(emu, "fw.elf")
+    assert_eq(inv_emu_plain[0][inv_emu_plain[0].len() - 1], "fw.elf")
+}
