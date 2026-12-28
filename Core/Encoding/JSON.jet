@@ -1404,6 +1404,17 @@ priv patch_edit: fn(node: Dyn, segments: [String], depth: Int, kind: Int, value:
     Err(value_error(EncodingErrorKind.Syntax, location, "cannot address `{segment}` inside a scalar value"))
 }
 
+// Compare mixed numeric carriers in the same exact decimal domain as
+// parsed JSON. A finite binary float has a terminating decimal expansion.
+priv json_number: fn(value: Dyn) -> Dyn? {
+    if value == .Number(_) { return Val(value.copy()) }
+    if value == .Int(n) { return Val(stream.typed_number("{n}")) }
+    if value == .Float(n) && math.is_finite(n) {
+        return Val(stream.typed_number(Decimal.from_float(n).to_string()))
+    }
+    None
+}
+
 // RFC 6902 `test` equality: numbers by value, arrays in order, objects by
 // member set regardless of order.
 priv json_equal: fn(left: Dyn, right: Dyn) -> Bool {
@@ -1420,29 +1431,11 @@ priv json_equal: fn(left: Dyn, right: Dyn) -> Bool {
                 .Null | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
             }
         }
-        .Int(a) -> {
-            if right == {
-                .Int(b) -> return a == b
-                .Float(b) -> return Float{a} == b
-                .Number(b) -> return Float{a} == (Float.parse(b) !! return false)
-                .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
-            }
-        }
-        .Float(a) -> {
-            if right == {
-                .Float(b) -> return a == b
-                .Int(b) -> return a == Float{b}
-                .Number(b) -> return a == (Float.parse(b) !! return false)
-                .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
-            }
-        }
-        .Number(a) -> {
-            if right == {
-                .Number(b) -> return a == b || (Float.parse(a) !! return false) == (Float.parse(b) !! return false)
-                .Int(b) -> return (Float.parse(a) !! return false) == Float{b}
-                .Float(b) -> return (Float.parse(a) !! return false) == b
-                .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return false
-            }
+        .Int(_) | .Float(_) | .Number(_) -> {
+            if left.equal_unordered(right) { return true }
+            a: json_number(left) ?? return false
+            b: json_number(right) ?? return false
+            return a.equal_unordered(b)
         }
         .Text(a) -> {
             if right == {
