@@ -20,6 +20,7 @@
 use {
     cli_files: core.files
     cli_sys: core.sys
+    state_home: jet_foundation.state_root
     backend: jet_backend.common
     session_mod: jet_driver.session
     source_documents: jet_driver.source_documents
@@ -86,7 +87,7 @@ own2: fn(step: LinkStep, action: shared4.BuildAction, options: build_options.Bui
         if !session_mod.build_session_path(input) {
             return failed3(step, "{step.setting} names the link step `{step.hook}`, whose Jet link reads `{input}`, outside the project", None, "name only the link inputs the hook was given or files inside the project, by relative paths")
         }
-        bytes.push(cli_files.read_bytes(shared5.join(step.root, input)) !! return failed3(step, "{step.setting} names the link step `{step.hook}`, which links `{input}`, a file it can't read: {err:Debug}", None, "name only the link inputs the hook was given or files the package holds"))
+        bytes.push(cli_files.read_bytes(shared5.join((state_home.project_path_root(step.root, input) !! return shared5.Built.Failed{output: shared5.build_failed(err.what, err.why, err.fix, step.color)}), input)) !! return failed3(step, "{step.setting} names the link step `{step.hook}`, which links `{input}`, a file it can't read: {err:Debug}", None, "name only the link inputs the hook was given or files the package holds"))
     }
     threads: threads_mod.CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: shared5.memory_available2()}
     image: static_link.x64_link_executable(action.inputs, ^^bytes, backend.LINK_BASE, threads, build_options.options_value(options, "debug_info") != "false", [String]{})
@@ -168,6 +169,24 @@ link_archive: fn(bytes: [U8]) -> Bool {
 }
 
 shared5: module {
+priv link_output_refusal: fn(root: String, binary: String, action: shared4.BuildAction, guard_inputs: ^BuildInputSet, color: Bool) -[FS, Env]> Built? {
+    loop input in action.inputs {
+        base: state_home.project_path_root(root, input) !! return Val(Built.Failed{output: build_failed(err.what, err.why, err.fix, color)})
+        build_input_set_extend(^guard_inputs, base, [String]{input.copy()})
+    }
+    if build_output_check(binary, guard_inputs, color) == .Val(refused) {
+        return Val(Built.Failed{output: refused})
+    }
+    loop declared in action.outputs {
+        base: state_home.project_path_root(root, declared) !! return Val(Built.Failed{output: build_failed(err.what, err.why, err.fix, color)})
+        target: if cli_files.is_absolute(declared) { declared.copy() } else { join(base, declared) }
+        if build_output_check(target, guard_inputs, color) == .Val(refused) {
+            return Val(Built.Failed{output: refused})
+        }
+    }
+    None
+}
+
 // Whether `options` name a link hook in place of Jet's own link.
 link_hooked: fn(options: build_options.BuildOptions) -> Bool {
     build_options.options_value(options, "link") != build_options.BUILD_OPTION_HOOK_DEFAULT
@@ -181,8 +200,12 @@ link_hooked: fn(options: build_options.BuildOptions) -> Bool {
 // `link_args` option and the executable's name and path, each path relative
 // to the project root, where the step runs. `invocation` grants the step's
 // effects beside the package's and the workspace's policy.
-link_step: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, names: [String], bytes: [[U8]], invocation: InvocationAuthority?, color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+link_step: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, names: [String], bytes: [[U8]], invocation: InvocationAuthority?, color: Bool, output_inputs: BuildInputSet?{None}) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
     root: snapshot.roots[0].canonical_path
+    ^guard_inputs: if output_inputs == .Val(known) { build_input_set_copy(known) } else { build_input_set(file, options, result, snapshot) }
+    if build_output_check(binary, guard_inputs, color) == .Val(refused) {
+        return Built.Failed{output: refused}
+    }
     step: LinkStep{kind: "link step", doing: "link", hook: build_options.options_value(options, "link"), setting: build_options.build_option_place(options.values[build_options.build_option_index("link")]), output: cli_files.relative(binary, root), root: root.copy(), binary: binary.copy(), makes: "inputs.path", fix: FIX, color: color}
     if undeclared(snapshot, step, compiler_events.COMPILER_EVENT_BUILD_LINK) == .Val(failed) {
         return failed
@@ -211,6 +234,7 @@ link_step: fn(file: String, options: build_options.BuildOptions, result: shared4
         return stopped3(step, "{step.setting} names the link step `{step.hook}`", stop)
     }
     action: tool_stages.link_stage_action(ran.values.move()) ?? return failed3(step, "{step.setting} names the link step `{step.hook}`, which answered no `BuildAction`", None, "return a `build.BuildAction` from `{step.hook}`, such as `inputs.default`")
+    if link_output_refusal(root, binary, action, ^guard_inputs, color) == .Val(refused) { return refused }
     // The executable is the step's or none: a failed step leaves no earlier one in its place.
     cli_files.remove(binary).drop("a missing executable is the first build's")
     if action.run.len() == 0 { return own2(step, action, options, result) }
@@ -226,8 +250,12 @@ link_step: fn(file: String, options: build_options.BuildOptions, result: shared4
 // last one writes the executable, so a failed step leaves none.
 // `invocation` grants the steps' effects beside the package's and the
 // workspace's policy.
-post_link_steps: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+post_link_steps: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool, output_inputs: BuildInputSet?{None}) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
     root: snapshot.roots[0].canonical_path
+    ^guard_inputs: if output_inputs == .Val(known) { build_input_set_copy(known) } else { build_input_set(file, options, result, snapshot) }
+    if build_output_check(binary, guard_inputs, color) == .Val(refused) {
+        return Built.Failed{output: refused}
+    }
     name: cli_files.basename(binary)
     folder: "{LINK_INPUTS_DIR}/{name}/post_link"
     kept: state_root(root, folder.removeprefix(".jet/")) !! return Built.Failed{output: build_failed(err.what, err.why, err.fix, color)}
@@ -253,6 +281,7 @@ post_link_steps: fn(file: String, options: build_options.BuildOptions, result: s
         if action.run.len() == 0 {
             return failed3(step, "{setting} names the post-link step `{hook}`, whose `BuildAction` runs no command", None, "give the action the command that reads `artifact.path` and writes `artifact.next`")
         }
+        if link_output_refusal(root, binary, action, ^guard_inputs, color) == .Val(refused) { return refused }
         failed: run10(step, action, next, options, result, invocation)
         if failed.move() == .Val(report) { return report }
         if index + 1 == hooks.len() {

@@ -1,0 +1,394 @@
+// Compare build inputs by file identity before publishing native outputs.
+use {
+    cli_files: core.files
+    cli_sys: core.sys
+    body: jet_foundation.body
+    build_options: jet_foundation.build_options
+    foreign_deps: jet_driver.foreign_deps
+    shared4: jet_driver.shared4
+    verbs: jet_driver.verbs
+}
+
+// Identity of `path` obtained by opening it when it is a regular file
+// (so fstat describes the opened file descriptor directly), falling back to
+// stat following links for directories or unreadable entries. Never opens a
+// non-regular file (such as a FIFO).
+priv opened_file_id: fn(path: String) -[FS.Read]> cli_files.FileID? {
+    followed: cli_files.stat(path, links: .Follow) !! return None
+    if followed.is_file {
+        if cli_files.open(path) == .Ok(reader) {
+            if reader.stat() == .Ok(info) { return Val(info.id) }
+        }
+    }
+    Val(followed.id)
+}
+
+// Entry identity without following a final symbolic link.
+priv entry_file_id: fn(path: String) -[FS.Read]> cli_files.FileID? {
+    info: cli_files.stat(path) !! return None
+    Val(info.id)
+}
+
+priv file_id_matches: fn(left: cli_files.FileID?, right: cli_files.FileID?) -> Bool {
+    if left == .Val(a) && right == .Val(b) {
+        return a.device == b.device && a.inode == b.inode
+    }
+    false
+}
+
+priv record_input_path: fn(inputs: ^shared5.BuildInputSet, path: String) -[FS.Read]> {
+    if path == "" || inputs.seen.get(path) != None { return }
+    entry: cli_files.stat(path)
+    if entry == .Ok(info) {
+        opened: if info.is_symlink { opened_file_id(path) } else { Val(info.id) }
+        inputs.seen[path.copy()] = true
+        inputs.entries.push(shared5.BuildInputEntry{path: path.copy(), opened: opened, entry: Val(info.id)})
+        return
+    }
+    // If lstat failed transiently or path is reachable only by following, try
+    // the opened identity alone.
+    opened: opened_file_id(path)
+    if opened != None {
+        inputs.seen[path.copy()] = true
+        inputs.entries.push(shared5.BuildInputEntry{path: path.copy(), opened: opened, entry: None})
+    }
+}
+
+priv record_root_metadata: fn(inputs: ^shared5.BuildInputSet, directory: String) -[FS, Env]> {
+    if directory == "" { return }
+    record_input_path(^inputs, cli_files.join(directory, "package.jet"))
+    record_input_path(^inputs, cli_files.join(directory, "build.jet"))
+    record_input_path(^inputs, cli_files.join(directory, ".jet/lock"))
+    if shared5.state_root(directory) == .Ok(kept) && kept != directory {
+        record_input_path(^inputs, cli_files.join(kept, ".jet/lock"))
+    }
+    record_input_path(^inputs, cli_files.join(directory, "hot-text.list"))
+    if shared5.manifest_root(directory) == .Val(root) && root != directory {
+        record_input_path(^inputs, cli_files.join(root, "package.jet"))
+        record_input_path(^inputs, cli_files.join(root, "build.jet"))
+        record_input_path(^inputs, cli_files.join(root, ".jet/lock"))
+    }
+}
+
+priv record_dir_files: fn(inputs: ^shared5.BuildInputSet, directory: String) -[FS]> {
+    if directory == "" { return }
+    record_input_path(^inputs, directory)
+    if !cli_files.is_dir(directory) { return }
+    loop item in cli_files.walk_files(directory, None) {
+        if item == .Ok(entry) {
+            record_input_path(^inputs, entry.path)
+        }
+    }
+}
+
+priv is_c_or_link_input_file: fn(path: String) -> Bool {
+    path.ends_with(".c") || path.ends_with(".cc") || path.ends_with(".cpp") || path.ends_with(".cxx") || path.ends_with(".h") || path.ends_with(".hh") || path.ends_with(".hpp") || path.ends_with(".hxx") || path.ends_with(".S") || path.ends_with(".s") || path.ends_with(".a") || path.ends_with(".o") || path.ends_with(".obj") || path.ends_with(".so") || path.ends_with(".dylib") || path.ends_with(".dll") || path.ends_with(".lib")
+}
+
+priv record_lib_candidates: fn(inputs: ^shared5.BuildInputSet, directory: String, entry_root: String, lib: String) -[FS.Read]> {
+    raw: lib.removeprefix("static=").removeprefix("dylib=")
+    if raw == "" { return }
+    if raw.starts_with(":") {
+        exact: raw.removeprefix(":")
+        if exact == "" { return }
+        if directory != "" {
+            record_input_path(^inputs, cli_files.join(directory, exact))
+        } else {
+            record_input_path(^inputs, shared5.foreign_option_path(entry_root, exact))
+        }
+        return
+    }
+    if directory == "" {
+        record_input_path(^inputs, shared5.foreign_option_path(entry_root, raw))
+        if entry_root != "" {
+            record_input_path(^inputs, cli_files.join(entry_root, "lib{raw}.a"))
+            record_input_path(^inputs, cli_files.join(entry_root, "lib{raw}.so"))
+            record_input_path(^inputs, cli_files.join(entry_root, "lib{raw}.dylib"))
+            record_input_path(^inputs, cli_files.join(entry_root, "{raw}.dll"))
+            record_input_path(^inputs, cli_files.join(entry_root, "{raw}.lib"))
+        }
+        return
+    }
+    record_input_path(^inputs, cli_files.join(directory, "lib{raw}.a"))
+    record_input_path(^inputs, cli_files.join(directory, "lib{raw}.so"))
+    record_input_path(^inputs, cli_files.join(directory, "lib{raw}.dylib"))
+    record_input_path(^inputs, cli_files.join(directory, "{raw}.dll"))
+    record_input_path(^inputs, cli_files.join(directory, "{raw}.lib"))
+    record_input_path(^inputs, cli_files.join(directory, raw))
+}
+
+priv record_c_dir_inputs: fn(inputs: ^shared5.BuildInputSet, directory: String, library: String) -[FS]> {
+    if directory == "" { return }
+    if cli_files.is_file(directory) {
+        record_input_path(^inputs, directory)
+        return
+    }
+    if !cli_files.is_dir(directory) { return }
+    if library != "" {
+        record_lib_candidates(^inputs, directory, "", library)
+    }
+    loop item in cli_files.walk_files(directory, None) {
+        if item == .Ok(entry) {
+            if is_c_or_link_input_file(entry.path) {
+                record_input_path(^inputs, entry.path)
+            }
+        }
+    }
+}
+
+shared5: module {
+BuildInputEntry: struct {
+    path: String,
+    opened: cli_files.FileID?,
+    entry: cli_files.FileID?,
+}
+
+BuildInputSet: struct {
+    entries: [BuildInputEntry],
+    seen: [String:Bool],
+}
+
+build_input_set_empty: fn() -> BuildInputSet {
+    BuildInputSet{entries: [BuildInputEntry]{}, seen: [String:Bool]{}}
+}
+
+build_input_set_copy: fn(source: BuildInputSet) -> BuildInputSet {
+    ^entries: [BuildInputEntry]{}
+    loop item in source.entries {
+        entries.push(BuildInputEntry{path: item.path.copy(), opened: item.opened, entry: item.entry})
+    }
+    ^seen: [String:Bool]{}
+    loop (key, flag) in source.seen {
+        seen[key.copy()] = flag
+    }
+    BuildInputSet{entries: entries, seen: seen}
+}
+
+// Whether `name` is empty, `.`, `..`, or carries a path separator.
+output_name_invalid: fn(name: String) -> Bool {
+    name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\")
+}
+
+// Collect the native build inputs recorded by the snapshot and options: all snapshot sources and
+// manifests, workspace manifest, `.jet/lock`, `hot-text.list`, comptime/data
+// files and `#Dir` assets, local C sources/headers/libraries, and `link_args`
+// / `libs` archives.
+build_input_set: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot) -[FS, Env]> BuildInputSet {
+    ^inputs: build_input_set_empty()
+    record_input_path(^inputs, file)
+    if snapshot.entry_path != "" { record_input_path(^inputs, snapshot.entry_path) }
+    if parent2(file) == .Val(dir) { record_root_metadata(^inputs, dir) }
+    if snapshot.workspace_manifest == .Val(doc) {
+        record_input_path(^inputs, doc.path)
+        if parent2(doc.path) == .Val(wdir) { record_root_metadata(^inputs, wdir) }
+    }
+    ^entry_root: ""
+    loop root in snapshot.roots {
+        if root.identity == snapshot.entry_root_identity { entry_root = root.canonical_path.copy() }
+        record_root_metadata(^inputs, root.canonical_path)
+        loop row in root.files {
+            record_input_path(^inputs, cli_files.join(root.canonical_path, row.relative_path))
+        }
+    }
+    if entry_root == "" && snapshot.roots.len() > 0 {
+        entry_root = snapshot.roots[0].canonical_path.copy()
+    }
+    // Comptime data files (`embed_file`, `embed_bytes`, plugin `.wat`/`.wasm`)
+    // and `#Dir` asset folders / `find` trees.
+    loop record in result.comptime_inputs {
+        if record.file == "" { skip }
+        if record.glob != "" {
+            // Ordinary find records each matched file separately.
+            if record.path.starts_with(body.JET_COMPTIME_DIR_PREFIX) {
+                record_dir_files(^inputs, record.file.removesuffix("/**"))
+            }
+        } else {
+            record_input_path(^inputs, record.file)
+        }
+    }
+    // Local C dependencies declared in `package.jet` (`c@<path>`).
+    loop decl in foreign_deps.c_dependencies(snapshot) {
+        if decl.target == "system" || decl.target.starts_with("nixpkgs:") { skip }
+        dir: cli_files.join(decl.root, decl.target)
+        record_c_dir_inputs(^inputs, dir, decl.library)
+    }
+    // C libraries and archives named by `libs`, `link_args`, or foreign facts.
+    ^link_dirs: [String]{}
+    ^libs: [String]{}
+    loop lib in build_options.options_list(options, "libs") { libs.push(lib.copy()) }
+    loop lib in result.foreign_link.libraries { libs.push(lib.copy()) }
+    loop lib in result.foreign_link.direct_links { libs.push(lib.copy()) }
+    loop lib in result.foreign_link.transitive_links { libs.push(lib.copy()) }
+    link_args: build_options.options_list(options, "link_args")
+    ^arg_index: 0
+    loop arg_index < link_args.len() {
+        word: link_args[arg_index]
+        if {
+            word == "-L" && arg_index + 1 < link_args.len() -> {
+                link_dirs.push(foreign_option_path(entry_root, link_args[arg_index + 1]))
+                arg_index += 2
+            }
+            word == "-l" && arg_index + 1 < link_args.len() -> {
+                libs.push(link_args[arg_index + 1].copy())
+                arg_index += 2
+            }
+            word.starts_with("-L") -> {
+                link_dirs.push(foreign_option_path(entry_root, word.removeprefix("-L")))
+                arg_index += 1
+            }
+            word.starts_with("-l") -> {
+                libs.push(word.removeprefix("-l"))
+                arg_index += 1
+            }
+            !word.starts_with("-") -> {
+                record_input_path(^inputs, foreign_option_path(entry_root, word))
+                arg_index += 1
+            }
+            else -> {
+                arg_index += 1
+            }
+        }
+    }
+    loop lib in libs {
+        record_lib_candidates(^inputs, "", entry_root, lib)
+        loop dir in link_dirs {
+            record_lib_candidates(^inputs, dir, entry_root, lib)
+        }
+    }
+    inputs
+}
+
+// Add additional input paths (such as custom link or post-link action inputs)
+// resolved under `base_dir` unless absolute.
+build_input_set_extend: fn(inputs: ^BuildInputSet, base_dir: String, paths: [String]) -[FS.Read]> {
+    loop p in paths {
+        if p == "" { skip }
+        full: if base_dir == "" || cli_files.is_absolute(p) { p.copy() } else { cli_files.join(base_dir, p) }
+        record_input_path(^inputs, full)
+    }
+}
+
+// If `target` resolves (directly, via symlink, via hard link, or via an
+// alternate path spelling) to the same opened file as any build input in
+// `inputs`, return that input's path; else None.
+build_output_input_match: fn(target: String, inputs: BuildInputSet) -[FS.Read]> String? {
+    if inputs.seen.get(target) != None { return Val(target.copy()) }
+    opened: opened_file_id(target)
+    entry: entry_file_id(target)
+    if opened == None && entry == None { return None }
+    loop item in inputs.entries {
+        if file_id_matches(opened, item.opened) || file_id_matches(opened, item.entry) || file_id_matches(entry, item.opened) || file_id_matches(entry, item.entry) {
+            return Val(item.path.copy())
+        }
+    }
+    None
+}
+
+build_output_check: fn(target: String, inputs: BuildInputSet, color: Bool) -[FS.Read]> verbs.VerbOutput? {
+    if build_output_input_match(target, inputs) == .Val(input_path) {
+        return Val(build_failed("refused to overwrite build input `{input_path}` through output path `{target}`", why3("E2105"), "choose a different `--output-dir` or `--output-name` so the build output does not collide with an input file", color))
+    }
+    None
+}
+
+build_outputs_check: fn(targets: [String], inputs: BuildInputSet, color: Bool) -[FS.Read]> verbs.VerbOutput? {
+    loop target in targets {
+        if build_output_check(target, inputs, color) == .Val(refused) { return Val(refused) }
+    }
+    None
+}
+
+// Atomically create a private sibling staging directory beside `target` via
+// `open_directory` + `create_directory` (`mkdirat` with `mode: 0o700`, never
+// follows symlinks, fails with AlreadyExists on any pre-existing file,
+// directory, or symlink, and fails cleanly if 128 attempts are exhausted).
+build_stage_dir_beside: fn(target: String) -[FS, Env]> String IOError! {
+    dir: cli_files.dirname(target)
+    parent: if dir == "" { "." } else { dir }
+    resolved_parent: cli_files.canonicalize(parent) !! parent
+    folder: cli_files.open_directory(resolved_parent)!
+    pid: cli_sys.pid()
+    loop seq in 0..<128 {
+        name: ".jet-stage-{pid}-{seq}"
+        if folder.create_directory(name, mode: Val(0o700)) == {
+            .Ok(created) -> return Ok(created.path.copy())
+            .Err(err) -> {
+                if err == .AlreadyExists(_) { skip }
+                return Err(err)
+            }
+        }
+    }
+    Err(IOError.Other(IOContext{operation: .Write, resource: Val(target), os_code: None, cause: Val("could not reserve a staging directory beside target")}))
+}
+
+// Copy an executable image to `target` without overwriting any build input:
+// checks `target` against `inputs`, stages into
+// an atomically created private sibling directory (`0o700`) with `create_new`
+// (`links: .Refuse`) and mode `0o755` before renaming into place.
+build_copy_executable_staged: fn(image: String, target: String, inputs: BuildInputSet, color: Bool) -[FS, Env, Time.Wait]> verbs.VerbOutput? {
+    if build_output_check(target, inputs, color) == .Val(refused) {
+        return Val(refused)
+    }
+    bytes: cli_files.read_bytes(image) !! return Val(build_failed("couldn't read executable image `{image}`: {err:Debug}", why3("E2105"), "ensure the build produced `{image}`", color))
+    stage_dir: build_stage_dir_beside(target) !! return Val(build_failed("couldn't create staging directory beside `{target}`: {err:Debug}", why3("E2105"), "make the target directory writable", color))
+    beside: cli_files.join(stage_dir, "out")
+    ^writer: cli_files.create_new(beside, mode: Val(0o755), links: .Refuse) !! {
+        cli_files.remove_all(stage_dir).drop("cleanup failed executable copy staging dir")
+        return Val(build_failed("couldn't stage executable copy beside `{target}`: {err:Debug}", why3("E2105"), "make the target directory writable", color))
+    }
+    if writer.write_all(bytes) == .Err(err) {
+        writer.finish().drop("close failed executable copy writer before cleanup")
+        cli_files.remove_all(stage_dir).drop("cleanup failed executable copy staging dir")
+        return Val(build_failed("couldn't write staged executable copy beside `{target}`: {err:Debug}", why3("E2105"), "make the target directory writable", color))
+    }
+    if writer.finish() == .Err(err) {
+        cli_files.remove_all(stage_dir).drop("cleanup failed executable copy staging dir")
+        return Val(build_failed("couldn't finish staged executable copy beside `{target}`: {err:Debug}", why3("E2105"), "make the target directory writable", color))
+    }
+    if cli_files.set_mode(beside, 0o755) == .Err(err) {
+        cli_files.remove_all(stage_dir).drop("cleanup failed executable copy staging dir")
+        return Val(build_failed("couldn't make staged executable `{beside}` executable: {err:Debug}", why3("E2105"), "make the target directory writable", color))
+    }
+    if cli_files.rename(beside, target) == .Err(err) {
+        cli_files.remove_all(stage_dir).drop("cleanup failed executable copy staging dir")
+        return Val(build_failed("couldn't move staged executable into `{target}`: {err:Debug}", why3("E2105"), "make the target directory writable", color))
+    }
+    cli_files.remove_all(stage_dir).drop("staged executable copy directory is now empty")
+    None
+}
+}
+
+#Test("build output guard: rejects dot, dotdot, empty, and separators as output names") {
+    assert(shared5.output_name_invalid(""))
+    assert(shared5.output_name_invalid("."))
+    assert(shared5.output_name_invalid(".."))
+    assert(shared5.output_name_invalid("a/b"))
+    assert(shared5.output_name_invalid("a\\b"))
+    assert(!shared5.output_name_invalid("app"))
+    assert(!shared5.output_name_invalid("main.jet"))
+}
+
+#Test("build output guard: matches inputs by opened file identity across symlinks, hard links, and directory aliases") {
+    scratch: cli_files.temp_dir("build-output-guard") !! panic("temp_dir: {err:Debug}")
+    root: scratch.path.copy()
+    src: "{root}/main.jet"
+    data: "{root}/data.txt"
+    foreign: "{root}/notes.txt"
+    cli_files.write(src, "run: fn() {}\n") !! panic("write src")
+    cli_files.write(data, "hello") !! panic("write data")
+    cli_files.write(foreign, "user notes") !! panic("write foreign")
+    cli_files.symlink(src, "{root}/sym_out") !! panic("symlink file")
+    cli_files.symlink(root, "{root}/dir_link") !! panic("symlink dir")
+    cli_files.hard_link(data, "{root}/hard_out") !! panic("hard link")
+
+    ^inputs: shared5.build_input_set_empty()
+    shared5.build_input_set_extend(^inputs, root, [String]{"main.jet", "data.txt"})
+
+    assert(shared5.build_output_input_match(src, inputs) == Val(src))
+    assert(shared5.build_output_input_match("{root}/./main.jet", inputs) == Val(src))
+    assert(shared5.build_output_input_match("{root}/sym_out", inputs) == Val(src))
+    assert(shared5.build_output_input_match("{root}/dir_link/main.jet", inputs) == Val(src))
+    assert(shared5.build_output_input_match("{root}/hard_out", inputs) == Val(data))
+    assert(shared5.build_output_input_match(foreign, inputs) == None)
+    assert(shared5.build_output_input_match("{root}/fresh_out", inputs) == None)
+}

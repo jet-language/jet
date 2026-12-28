@@ -576,25 +576,34 @@ build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, need
     }
     if trace_sink == .Val(sink) { sink.begin("build.image", row.name, -1, -1) }
     image: build_target_image(source_path, row.name, target_options, root) !! return shared5.build_failed(err.what, err.why, err.fix, color)
+    ^copy_inputs: shared5.build_input_set_empty()
+    loop input in row.sources {
+        base: state_home.project_path_root(root, input) !! {
+            if trace_sink == .Val(sink) { sink.end("build.image", -1) }
+            return shared5.build_failed(err.what, err.why, err.fix, color)
+        }
+        shared5.build_input_set_extend(^copy_inputs, base, [String]{input.copy()})
+    }
+    shared5.build_input_set_extend(^copy_inputs, "", [String]{source_path.copy(), image.copy()})
     copies_dir: shared5.join((shared5.state_root(root, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)), declarations.BUILD_SESSION_IMAGE_DIR)
-    refused: if needs.images.contains(target) { build_step_image(image, row.name, copies_dir) } else { None }
+    refused: if needs.images.contains(target) { build_step_image(image, row.name, copies_dir, copy_inputs, color) } else { None }
     if trace_sink == .Val(sink) { sink.end("build.image", -1) }
     if refused == .Val(problem) {
-        return shared5.build_failed(problem, shared5.why3("E2105"), "make `{copies_dir}` writable", color)
+        return problem
     }
     if !wants_host { return built }
     if cross {
         return shared5.compile_target(source_path, row.name, source, row.sources, generated, color, host_options, threads, invocation, trace_sink)!
     }
+    if shared5.output_name_invalid(row.name) {
+        return shared5.build_failed("target name `{row.name}` must be a plain file name", shared5.why3("E2105"), "use a plain file name without `/`, `.`, or `..`", color)
+    }
     tool: cli_files.join(host_dir, row.name)
     cli_files.create_dir_all(host_dir) !! return shared5.build_failed("couldn't create `{host_dir}` for the host copy of `{row.name}`: {err:Debug}", shared5.why3("E2105"), "make `{host_dir}` writable", color)
     if trace_sink == .Val(sink) { sink.begin("build.host", row.name, -1, -1) }
-    if cli_files.copy2(image, tool) == .Err(err) {
-        if trace_sink == .Val(sink) { sink.end("build.host", -1) }
-        return shared5.build_failed("couldn't copy `{row.name}`'s image to its host copy `{tool}`: {err:Debug}", shared5.why3("E2105"), "make `{host_dir}` writable", color)
-    }
+    host_refused: shared5.build_copy_executable_staged(image, tool, copy_inputs, color)
     if trace_sink == .Val(sink) { sink.end("build.host", -1) }
-    cli_files.set_mode(tool, 493) !! return shared5.build_failed("couldn't make the host copy `{tool}` executable: {err:Debug}", shared5.why3("E2105"), "make `{host_dir}` writable", color)
+    if host_refused == .Val(problem) { return problem }
     built
 }
 
@@ -680,12 +689,13 @@ build_target_image: fn(source_path: String, name: String, options: build_options
 
 // Copy target `name`'s `image` into `copies_dir` (.jet/build/image), where a
 // step reads it; what went wrong when it can't.
-build_step_image: fn(image: String, name: String, copies_dir: String) -> String? {
+build_step_image: fn(image: String, name: String, copies_dir: String, inputs: shared5.BuildInputSet, color: Bool) -> verbs.VerbOutput? {
+    if shared5.output_name_invalid(name) {
+        return Val(shared5.build_failed("target name `{name}` must be a plain file name", shared5.why3("E2105"), "use a plain file name without `/`, `.`, or `..`", color))
+    }
     copied: cli_files.join(copies_dir, name)
-    cli_files.create_dir_all(copies_dir) !! return Val("couldn't create `{copies_dir}` for the images steps read: {err:Debug}")
-    cli_files.copy2(image, copied) !! return Val("couldn't copy `{name}`'s image `{image}` to `{copied}`, where a step reads it: {err:Debug}")
-    cli_files.set_mode(copied, 493) !! return Val("couldn't make `{copied}` executable: {err:Debug}")
-    None
+    cli_files.create_dir_all(copies_dir) !! return Val(shared5.build_failed("couldn't create `{copies_dir}` for the images steps read: {err:Debug}", shared5.why3("E2105"), "make `{copies_dir}` writable", color))
+    shared5.build_copy_executable_staged(image, copied, inputs, color)
 }
 
 // One output reporting every failure of a build, or success.

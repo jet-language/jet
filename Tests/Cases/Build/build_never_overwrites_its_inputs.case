@@ -1,0 +1,100 @@
+# Claim: `jet build` refuses any output path that resolves to one of the build's
+# inputs (sources, imported modules, `package.jet`, `.jet/lock`, embedded data
+# files, and external symlink/hard-link aliases to them) before writing
+# anything, refuses `.` and `..` as `output_name`, and still builds and swaps
+# cleanly into normal output paths.
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:sh
+requires: tool:ln
+requires: tool:mkdir
+requires: tool:cmp
+requires: tool:cat
+fixture: BuildNeverOverwritesInputs.fixture
+env: NO_COLOR=1
+step save_data: sh -c 'cat proj/data.txt > data-before'
+exit: 0
+step refuse_dot_name: jet build main.jet --output-name .
+cwd: proj
+exit: nonzero
+stderr: ~ "E2104"
+step refuse_dotdot_name: jet build main.jet --output-name ..
+cwd: proj
+exit: nonzero
+stderr: ~ "E2104"
+step refuse_entry_source: jet build main.jet --output-dir . --output-name main.jet
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step refuse_module_source: jet build main.jet --output-dir . --output-name helper.jet
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step refuse_manifest: jet build main.jet --output-dir . --output-name package.jet
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step refuse_data_file: jet build main.jet --output-dir . --output-name data.txt
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step setup_aliases: sh -c 'mkdir -p aliases && ln -s ../proj/main.jet aliases/sym_out && ln -s proj dir_alias'
+exit: 0
+step refuse_symlink_to_source: jet build main.jet --output-dir ../aliases --output-name sym_out
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step refuse_symlink_dir_to_source: jet build main.jet --output-dir ../dir_alias --output-name main.jet
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step build_default_ok: jet build main.jet
+cwd: proj
+exit: 0
+step run_default_ok: {work}/proj/.jet/build/main
+exit: 0
+stdout: = "ok:DATA_INTACT:7\n"
+step refuse_lock_file: jet build main.jet --output-dir .jet --output-name lock
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step setup_hardlink_lock: sh -c 'ln proj/.jet/lock aliases/hard_lock'
+exit: 0
+step refuse_hardlink_to_lock: jet build main.jet --output-dir ../aliases --output-name hard_lock
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step build_custom_dir_ok: jet build main.jet --output-dir ../out --output-name app
+cwd: proj
+exit: 0
+step rebuild_custom_dir_ok: jet build main.jet --output-dir ../out --output-name app
+cwd: proj
+exit: 0
+step run_custom_dir_ok: {work}/out/app
+exit: 0
+stdout: = "ok:DATA_INTACT:7\n"
+step seed_native: sh -c 'set -e; printf original > expected; for f in paired paired.debug; do printf original > "old-$f"; ln "old-$f" "out/$f"; done'
+exit: 0
+step replace_native: jet build main.jet --debug-info split --output-dir ../out --output-name paired
+cwd: proj
+exit: 0
+file: out/paired.debug ~ ".debug_frame"
+step check_native: sh -c 'set -e; for f in paired paired.debug; do cmp expected "old-$f"; test -s "out/$f"; if cmp -s expected "out/$f"; then exit 1; else test "$?" -eq 1; fi; done'
+exit: 0
+step run_native: {work}/out/paired
+exit: 0
+stdout: = "ok:DATA_INTACT:7\n"
+step seed_blocked: sh -c 'mkdir out/blocked && printf original > out/blocked/keep && printf original > out/blocked.debug && ln proj/data.txt out/conflict.debug && printf original > out/conflict'
+exit: 0
+step refuse_debug_input: jet build main.jet --debug-info split --output-dir ../out --output-name conflict
+cwd: proj
+exit: nonzero
+stderr: ~ "refused to overwrite build input"
+step check_refused: sh -c 'cmp expected out/conflict && cmp proj/data.txt out/conflict.debug && cmp data-before proj/data.txt'
+exit: 0
+step fail_publish: jet build main.jet --debug-info split --output-dir ../out --output-name blocked
+cwd: proj
+exit: nonzero
+stderr: ~ "E2105"
+step check_failed: sh -c 'set -e; cmp expected out/blocked/keep; cmp expected out/blocked.debug; for stage in out/.jet-stage-*; do test ! -e "$stage"; done'
+exit: 0

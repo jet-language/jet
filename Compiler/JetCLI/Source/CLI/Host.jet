@@ -1076,12 +1076,12 @@ symbols_store: fn(root: String) -> String state_home.UserFolderError! { "{shared
 // image's `.gnu_debuglink` gives, becomes a hard link to it, a second name
 // of the same file: a debugger handed the image reads it there, and no
 // source walk of the package refuses it as it refuses a symbolic link
-// (Request.jet jet_cli_walk_held_sources). The next build removes that
-// name before it writes its own (jet_cli_native_write), so the store's file
+// (Request.jet jet_cli_walk_held_sources). The next build replaces that
+// name atomically (jet_cli_native_write), so the store's file
 // is never written through it. Across file systems (an output directory on
 // another disk) the store gets the bytes and the side file keeps them, and
 // a file system with no hard links gets the bytes in both.
-symbols_file: fn(root: String, executable: backend.X64Executable, path: String) -[FS, Env]> shared5.NativeFailure? {
+symbols_file: fn(root: String, executable: backend.X64Executable, path: String, inputs: shared5.BuildInputSet) -[FS, Env]> shared5.NativeFailure? {
     if executable.build_id.len() == 0 { return None }
     id: sha256.hex_bytes(executable.build_id)
     symbol_base: symbols_store(root) !! return Val(shared5.NativeFailure.Write{what: err.message()})
@@ -1089,12 +1089,15 @@ symbols_file: fn(root: String, executable: backend.X64Executable, path: String) 
     cli_files.create_dir_all(dir) !! return Val(shared5.NativeFailure.Write{what: "couldn't create the symbol store {dir}: {err:Debug}"})
     file: "{dir}/{id.slice(2, id.len())}.debug"
     side: "{path}.debug"
+    if shared5.build_output_input_match(file, inputs) == .Val(input) {
+        return Val(shared5.NativeFailure.Write{what: "refused to overwrite build input `{input}` through symbol path `{file}`"})
+    }
     if cli_files.rename(side, file) == .Err(_) {
-        cli_files.write_bytes(file, executable.debug_file) !! return Val(shared5.NativeFailure.Write{what: "couldn't write {file}: {err:Debug}"})
+        cli_files.write_atomic(file, executable.debug_file) !! return Val(shared5.NativeFailure.Write{what: "couldn't write {file}: {err:Debug}"})
         return None
     }
     if cli_files.hard_link(file, side) == .Err(_) {
-        cli_files.write_bytes(side, executable.debug_file) !! return Val(shared5.NativeFailure.Write{what: "couldn't write {side}: {err:Debug}"})
+        cli_files.write_atomic(side, executable.debug_file) !! return Val(shared5.NativeFailure.Write{what: "couldn't write {side}: {err:Debug}"})
     }
     None
 }
@@ -6030,22 +6033,26 @@ native_tail_sha256: fn(executable: backend.X64Executable) -> String { plugin_cry
 // beside `path` and renamed over it: a program still running from the old
 // file keeps that file busy (ETXTBSY), and the rename never opens it.
 native_write: fn(path: String, executable: backend.X64Executable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -[FS, Env, FFI, State.Read, State.Replace]> NativeFailure? {
-    staged: "{path}.{cli_sys.pid()}.new"
+    stage_dir: build_stage_dir_beside(path) !! return Val(NativeFailure.Write{what: "couldn't reserve staging directory for {path}: {err:Debug}"})
+    staged: cli_files.join(stage_dir, "out")
     failure: loader.x64_executable_write(executable, staged, threads)
     if failure != "" {
-        cli_files.remove(staged).drop("a partial image is never named `path`")
+        cli_files.remove_all(stage_dir).drop("a partial image is never named `path`")
         return Val(NativeFailure.Write{what: "couldn't write {path}: {failure}"})
     }
     if cli_files.set_mode(staged, 0o755) == .Err(err) {
-        cli_files.remove(staged).drop("a partial image is never named `path`")
+        cli_files.remove_all(stage_dir).drop("a partial image is never named `path`")
         return Val(NativeFailure.Write{what: "couldn't make {path} executable: {err:Debug}"})
     }
-    cli_files.rename(staged, path) !! return Val(NativeFailure.Write{what: "couldn't write {path}: {err:Debug}"})
+    if cli_files.rename(staged, path) == .Err(err) {
+        cli_files.remove_all(stage_dir).drop("a failed rename never leaves a staged image behind")
+        return Val(NativeFailure.Write{what: "couldn't write {path}: {err:Debug}"})
+    }
+    cli_files.remove_all(stage_dir).drop("staging directory is now empty")
     if executable.debug_file.len() > 0 {
         // A side file the last build linked to the symbol store
-        // (jet_cli_symbols_file) is replaced, never written through.
-        cli_files.remove("{path}.debug").drop("a missing side file is the first build's")
-        cli_files.write_bytes("{path}.debug", executable.debug_file) !! return Val(NativeFailure.Write{what: "couldn't write {path}.debug: {err:Debug}"})
+        // (jet_cli_symbols_file) is replaced atomically, never written through.
+        cli_files.write_atomic("{path}.debug", executable.debug_file) !! return Val(NativeFailure.Write{what: "couldn't write {path}.debug: {err:Debug}"})
     }
     None
 }
@@ -6488,7 +6495,7 @@ debug_directory: fn(file: String, source: String, cwd: String) -> String {
 // image and writes it (jet_cli_link_step), its effects granted by
 // `invocation` beside the package's and the workspace's policy. The image
 // records the sources `recorded` (jet_cli_build_digests).
-build_native: fn(file: String, command: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool, recorded: [emission.X64DebugSource]) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+build_native: fn(file: String, command: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, invocation: InvocationAuthority?, color: Bool, recorded: [emission.X64DebugSource], output_inputs: BuildInputSet?{None}) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
     if result.trace_sink == .Val(sink) { sink.begin("native.sources", "", -1, -1) }
     sources: native_c_sources(snapshot, options) !! return Built.Failed{output: build_failed("couldn't realize C dependencies for `{file}`: {err.message}", why3("E2105"), "check the declared C source/library paths and the installed C toolchain", color)}
     if result.trace_sink == .Val(sink) { sink.end("native.sources", -1) }
@@ -6507,7 +6514,7 @@ build_native: fn(file: String, command: String, options: build_options.BuildOpti
     }
     if linked.move() == {
         .Image(executable) -> Built.Image{executable: executable.move(), path: binary.copy()}
-        .Inputs(names, bytes) -> link_step(file, options, result, snapshot, binary, names.move(), bytes.move(), invocation, color)
+        .Inputs(names, bytes) -> link_step(file, options, result, snapshot, binary, names.move(), bytes.move(), invocation, color, output_inputs)
         .Failed(failure) -> Built.Failed{output: native_report(file, command, failure, color)}
     }
 }
@@ -6587,7 +6594,7 @@ Built: enum {
 // (jet_cli_post_link_steps), with the effects `invocation` grants. The
 // image records the sources `recorded` (jet_cli_build_digests). An image
 // written as linked leaves its SHA-256 in `written_sha256`, for the receipt.
-build_binary: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+build_binary: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String, output_inputs: BuildInputSet?{None}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
     if result.internal_problem == .Val(problem) {
         return Built.Failed{output: ice2(problem)}
     }
@@ -6610,10 +6617,18 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
     if command == "run" {
         return build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded)
     }
+    checked_inputs: if output_inputs == .Val(known) { known } else { build_input_set(file, options, result, snapshot) }
+    ^planned: [String]{binary.copy()}
+    if build_options.options_value(options, "debug_info") == "split" {
+        planned.push("{binary}.debug")
+    }
+    if build_outputs_check(planned, checked_inputs, color) == .Val(refused) {
+        return Built.Failed{output: refused}
+    }
     if build_dir2(build_dir, color) == .Val(refused) {
         return Built.Failed{output: refused}
     }
-    built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded)
+    built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded, Val(checked_inputs))
     if built == .Image(executable, path) && !link_hooked(options) {
         if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
         written: native_write_hashed(path, executable, result.compiler_threads)
@@ -6628,12 +6643,12 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         if written.failure == .Val(failure) {
             return Built.Failed{output: native_report(file, command, failure, color)}
         }
-        if symbols_file(snapshot.roots[0].canonical_path, executable, path) == .Val(failure) {
+        if symbols_file(snapshot.roots[0].canonical_path, executable, path, checked_inputs) == .Val(failure) {
             return Built.Failed{output: native_report(file, command, failure, color)}
         }
     }
     if built == .Failed(_) || build_options.options_value(options, "post_link") == "" { return built }
-    post_link_steps(file, options, result, snapshot, binary, invocation, color)
+    post_link_steps(file, options, result, snapshot, binary, invocation, color, Val(checked_inputs))
 }
 
 // Where `jet build` writes its executables: the `output_dir` build option,
@@ -6689,9 +6704,16 @@ record_build_options: fn(root: String, options: build_options.BuildOptions) -[FS
 
 // Moves the output written to `from`, and its `.debug` file, to `to`, where a
 // hook of its link put it. The report of why it can't, else None.
-output_moved: fn(from: String, to: String, color: Bool) -[FS]> verbs.VerbOutput? {
+output_moved: fn(from: String, to: String, inputs: BuildInputSet, color: Bool) -[FS]> verbs.VerbOutput? {
+    if build_output_check(to, inputs, color) == .Val(refused) { return Val(refused) }
+    if build_output_check(from, inputs, color) == .Val(refused) { return Val(refused) }
+    has_debug: cli_files.exists("{from}.debug")
+    if has_debug && build_output_check("{from}.debug", inputs, color) == .Val(refused) { return Val(refused) }
+    if has_debug && build_output_check("{to}.debug", inputs, color) == .Val(refused) {
+        return Val(refused)
+    }
     if build_dir2(cli_files.dirname(to), color) == .Val(refused) { return Val(refused) }
-    if cli_files.exists("{from}.debug") {
+    if has_debug {
         cli_files.rename("{from}.debug", "{to}.debug") !! return Val(build_failed("couldn't move `{from}.debug` to `{to}.debug`: {err:Debug}", why3("E2105"), "choose an `output_dir` on the same disk", color))
     }
     cli_files.rename(from, to) !! return Val(build_failed("couldn't move `{from}` to `{to}`: {err:Debug}", why3("E2105"), "choose an `output_dir` on the same disk", color))
@@ -6699,9 +6721,13 @@ output_moved: fn(from: String, to: String, color: Bool) -[FS]> verbs.VerbOutput?
 }
 
 // Removes the output at `path`: a refused build leaves none.
-output_removed: fn(path: String) -[FS]> {
-    cli_files.remove(path).drop("an executable that is already gone is what a stopped build leaves")
-    cli_files.remove("{path}.debug").drop("an output without a debug file has none to remove")
+output_removed: fn(path: String, inputs: BuildInputSet) -[FS]> {
+    if build_output_input_match(path, inputs) == None {
+        cli_files.remove(path).drop("an executable that is already gone is what a stopped build leaves")
+    }
+    if build_output_input_match("{path}.debug", inputs) == None {
+        cli_files.remove("{path}.debug").drop("an output without a debug file has none to remove")
+    }
 }
 
 build_result: fn(file: String, name: String, source: String, color: Bool, asked: build_options.BuildOptions, invocation: InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput {
@@ -6797,19 +6823,27 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
             if verbose {
                 log = "[build] runtime   -> packaged {runtime_key2(runtime_dir2()) ?? "missing"}\n"
             }
+            if output_name_invalid(effective_name) {
+                return report_output("", "E2104", "the output name `{effective_name}` must name a file, not `.`, `..`, or a path", why3("E2104"), "choose a file base name in `output_name`", color, verbs.EXIT_USER_ERROR2)
+            }
+            output_inputs: build_input_set(file, options, result, snapshot)
+            if sbom {
+                initial_dir: output_dir_path(snapshot, options) !! return build_failed(err.what, err.why, err.fix, color)
+                if build_output_check("{initial_dir}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return refused }
+            }
             recorded: source_digests.build_digests(snapshot, options)
             ^written_sha256: ""
-            if build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256) == {
+            if build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256, Val(output_inputs)) == {
                 .Failed(failure) -> return failure
                 .Image(executable, written_path) -> {
                     // A link or post-link hook may still move the file.
                     if output_changed(result, effective_name, ^options, color) == .Val(refused) {
-                        output_removed(written_path)
+                        output_removed(written_path, output_inputs)
                         return refused
                     }
                     directory: output_dir_path(snapshot, options) !! return build_failed(err.what, err.why, err.fix, color)
                     path: "{directory}/{effective_name}"
-                    if path != written_path && output_moved(written_path, path, color) == .Val(refused) { return refused }
+                    if path != written_path && output_moved(written_path, path, output_inputs, color) == .Val(refused) { return refused }
                     if use_json {
                         emitted = Val(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}))
                     }
@@ -6820,18 +6854,18 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                         }
                         stopped: moment_hooks_run(file, hooks, written, color, output_given(result, effective_name, options))
                         if stopped == .Val(report) {
-                            output_removed(path)
+                            output_removed(path, output_inputs)
                             return report
                         }
                         // Every option is fixed by now, so a change is refused.
                         if output_changed(result, effective_name, ^options, color) == .Val(report) {
-                            output_removed(path)
+                            output_removed(path, output_inputs)
                             return report
                         }
                     }
                     assets: ship_assets(result.comptime_inputs, "{path}.assets", false, color)
                     if assets.failure == .Val(failure) {
-                        output_removed(path)
+                        output_removed(path, output_inputs)
                         return failure
                     }
                     if verbose { log = "{log}{assets_note(assets)}" }
@@ -6844,7 +6878,10 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                         build_receipt_record(file, path, options, snapshot, recorded)
                     }
                     if result.trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
-                    if sbom { built = build_sbom(file, effective_name, source, path, color, quiet) }
+                    if sbom {
+                        if build_output_check("{directory}/{effective_name}.spdx", output_inputs, color) == .Val(refused) { return refused }
+                        built = build_sbom(file, effective_name, source, path, color, quiet)
+                    }
                 }
             }
         }
