@@ -7,6 +7,7 @@ use {
     files: core.files
     sys: core.sys
     exit_codes: jet_foundation.exit_codes
+    link_words: jet_foundation.link_words
     hangar_roots: jet_pkg_model.hangar_roots
     ref_spec: jet_pkg_model.ref_spec
     store_model: jet_pkg_model.shared6
@@ -279,7 +280,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: driver_
         if slot >= normalized_argv.len() {
             return Err(tool_error.CLIToolError.new("driver source index is outside the parsed argument vector"))
         }
-        normalized_argv[slot] = sources[i].copy()
+        normalized_argv[slot] = link_words.path_operand(sources[i])
     }
     if options.output_index == .Val(slot) {
         normalized: output ?? return Err(tool_error.CLIToolError.new("driver output index has no normalized output path"))
@@ -304,7 +305,7 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: driver_
         }
         raw: if operand.prefix == "" { argument } else { argument.removeprefix(operand.prefix) }
         normalized: cli_cc_normalize_working_path(raw, project_root, options.working_dir, "include/library path")!
-        normalized_argv[operand.index] = "{operand.prefix}{normalized}"
+        normalized_argv[operand.index] = if operand.prefix == "" { link_words.path_operand(normalized) } else { "{operand.prefix}{normalized}" }
     }
     ^argv: [String]{verb}
     loop index in 0..<normalized_argv.len() {
@@ -315,12 +316,12 @@ cli_cc_build_invocation: fn(project_root: String, verb: String, options: driver_
     if options.dep_mode && options.depfile == None && sources.len() == 1 {
         dependency: outputs.get(outputs.len() - 1) ?? return Err(tool_error.CLIToolError.new("dependency output was not declared"))
         argv.push("-MF")
-        argv.push(dependency)
+        argv.push(link_words.path_operand(dependency))
     }
     if options.dep_mode && options.dep_target == None && sources.len() == 1 {
         object: outputs.get(0) ?? return Err(tool_error.CLIToolError.new("object output was not declared"))
         argv.push("-MT")
-        argv.push(object)
+        argv.push(link_words.path_operand(object))
     }
     declared: cli_cc_declared_inputs([String]{}, sources)
     Ok(CcInvocation{argv: argv, sources: sources, inputs: declared, outputs: outputs, ignored_root: ignored_build_root})
@@ -416,7 +417,7 @@ cli_cc_replace_option_operand: fn(argument: String, option: String, value: Strin
     if argument.starts_with(option) && argument.removeprefix(option) != "" {
         return "{option}{value}"
     }
-    value.copy()
+    link_words.path_operand(value)
 }
 
 cli_cc_resolve_project_root: fn(options: driver_arguments.DriverOptions) -[FS, Env]> String tool_error.CLIToolError! {
@@ -578,7 +579,7 @@ cli_cc_toolchain_argv: fn(descriptor: cc_toolchain_descriptor.CcToolchainDescrip
     if compile_only { return argv }
     argv.extend([String]{"-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none"})
     if descriptor.target.ends_with("-musl") { argv.push("-static") } else if !static_link && cc_toolchain_pack.provider_cc_pack_target(descriptor.target) == .Val(target) && target.loader != "" {
-        argv.push("-Wl,--dynamic-linker={target.loader}")
+        argv.extend(link_words.linker_flag_words("--dynamic-linker", target.loader))
     }
     if cxx { argv.push("-nostdlib++") }
     argv

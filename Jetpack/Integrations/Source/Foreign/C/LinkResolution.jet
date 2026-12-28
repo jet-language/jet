@@ -19,6 +19,7 @@ use {
     byte_text: jet_pkg_model.byte_text
     diagnostics_mod: jet_foundation.diagnostics
     foundation: jet_foundation.common
+    link_words: jet_foundation.link_words
     inline_package: jet_pkg_model.inline_package
     pkg_model: jet_pkg_model.shared
     shared4: jet_pkg_model.shared4
@@ -118,16 +119,20 @@ pkg_cffi_rustc_link_args_for_target: fn(cffi: binder_descriptor.CFFI, project_ro
 
 pkg_cffi_append_link_flags: fn(args: ^[String], flags: shared.LinkFlags) {
     loop dir in flags.lib_dirs {
-        args.push("-L")
-        args.push("native={dir}")
+        if link_words.linker_option_word("-Lnative=", dir) == .Val(flag) {
+            args.push(flag)
+        }
     }
     loop name in flags.link_names {
-        args.push("-l")
-        args.push(name.copy())
+        if link_words.linker_option_word("-l", name) == .Val(flag) {
+            args.push(flag)
+        }
     }
     loop dir in flags.rpath_dirs {
-        args.push("-C")
-        args.push("link-arg=-Wl,-rpath,{dir}")
+        loop word in link_words.linker_flag_words("-rpath", dir) {
+            args.push("-C")
+            args.push("link-arg={word}")
+        }
     }
 }
 
@@ -159,7 +164,11 @@ pkg_cffi_resolve_link_for_target: fn(lib: String, project_root: String, target: 
     if shared.pkg_cffi_declared_c_dep_for_entry(lib, project_root, entry) == .Val(declared) {
         return pkg_cffi_clib_link(lib, declared)!
     }
-    if pkg_cffi_pkg_config_link(lib) == .Found(flags) { return Ok(flags) }
+    if pkg_cffi_pkg_config_link(lib) == {
+        .Found(flags) -> return Ok(flags)
+        .Unreadable(error) -> return Err(shared.pkg_cffi_error(pkg_cffi_e3201_unreadable(lib, error.message())))
+        .NotFound | .Unavailable -> {}
+    }
     Err(shared.pkg_cffi_error(pkg_cffi_e3201(lib)))
 }
 
@@ -332,7 +341,11 @@ pkg_cffi_clib_link: fn(lib: String, target: String) -[FS, Env, Exec, Time.Wait]>
         return pkg_cffi_provision_from_nixpkgs(lib, target.removeprefix(shared.CFFI_NIXPKGS_TARGET_PREFIX))!
     }
     if target == syntax_registry_mod.SYSTEM_LIB_TARGET {
-        if pkg_cffi_pkg_config_link(lib) == .Found(flags) { return Ok(flags) }
+        if pkg_cffi_pkg_config_link(lib) == {
+            .Found(flags) -> return Ok(flags)
+            .Unreadable(error) -> return Err(shared.pkg_cffi_error(pkg_cffi_e3201_unreadable(lib, error.message())))
+            .NotFound | .Unavailable -> {}
+        }
         if CFFI_ALWAYS_LINKED_LIBC.contains(lib) {
             ^flags: shared.LinkFlags.empty()
             flags.link_names = [String]{lib}
@@ -381,34 +394,46 @@ pkg_cffi_nix_spawn_reason: fn(error: IOError) -> String {
     }
 }
 
+// E3201 when `pkg-config` answered output whose quoting could not be read.
+pkg_cffi_e3201_unreadable: fn(lib: String, reason: String) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry("E3201", None, "pkg-config output for C library `{lib}` could not be read.", reason, "Fix the `.pc` file quoting for `{lib}`, or declare `{lib}: {syntax_registry_mod.DEP_PROVIDER_C}@\"<path>\"` in `deps:`.")
+}
+
 // The outcome of one `pkg-config` probe.
 PkgConfigOutcome: enum {
     Found(shared.LinkFlags),
     NotFound,
     Unavailable,
+    Unreadable(link_words.PkgConfigWordError),
 }
 
-// `pkg-config --cflags --libs <lib>` parsed into link flags.
+// `pkg-config --cflags --libs -- <lib>` parsed into link flags.
 pkg_cffi_pkg_config_link: fn(lib: String) -[Exec, Time.Wait]> PkgConfigOutcome {
-    receipt: process.cmd([String]{"pkg-config", "--cflags", "--libs", lib}).run() !! return PkgConfigOutcome.Unavailable
-    if !receipt.success { return PkgConfigOutcome.NotFound }
-    PkgConfigOutcome.Found(pkg_cffi_parse_pkg_config(receipt.output, lib))
+    if link_words.query_pkg_config([String]{"--cflags", "--libs"}, lib) == {
+        .Found(parsed) -> {
+            ^flags: shared.LinkFlags.empty()
+            flags.include_dirs = parsed.include_dirs.copy()
+            flags.lib_dirs = parsed.lib_dirs.copy()
+            flags.link_names = parsed.link_names.copy()
+            if flags.link_names.len() == 0 { flags.link_names.push(lib.copy()) }
+            PkgConfigOutcome.Found(flags)
+        }
+        .NotFound -> PkgConfigOutcome.NotFound
+        .Unavailable -> PkgConfigOutcome.Unavailable
+        .Unreadable(error) -> PkgConfigOutcome.Unreadable(error)
+    }
 }
 
 // Parse a pkg-config flag line into link flags; a line without `-l` links
 // the library by its own name.
-pkg_cffi_parse_pkg_config: fn(text: String, lib: String) -> shared.LinkFlags {
+pkg_cffi_parse_pkg_config: fn(text: String, lib: String) -> shared.LinkFlags link_words.PkgConfigWordError! {
+    parsed: link_words.parse_pkg_config_words(text, lib)!
     ^flags: shared.LinkFlags.empty()
-    loop token in shared.pkg_cffi_whitespace_tokens(text) {
-        if {
-            token.starts_with("-I") -> { flags.include_dirs.push(token.removeprefix("-I")) }
-            token.starts_with("-L") -> { flags.lib_dirs.push(token.removeprefix("-L")) }
-            token.starts_with("-l") -> { flags.link_names.push(token.removeprefix("-l")) }
-            else -> {}
-        }
-    }
+    flags.include_dirs = parsed.include_dirs.copy()
+    flags.lib_dirs = parsed.lib_dirs.copy()
+    flags.link_names = parsed.link_names.copy()
     if flags.link_names.len() == 0 { flags.link_names.push(lib.copy()) }
-    flags
+    Ok(flags)
 }
 
 shared: module {

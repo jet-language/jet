@@ -2,6 +2,7 @@
 // the one Jet parser for each input.
 use {
     link_resolution: jetpack_integrations.link_resolution
+    integrations_shared: jetpack_integrations.shared
     shared4: jet_pkg_model.shared4
     foundation: jet_foundation.common
     files: core.files
@@ -23,14 +24,44 @@ foreign_c_link_test_snapshot: fn(path: String, diagnostic: foundation.Diagnostic
 }
 
 #Test("parse_pkg_config_extracts_flags") {
-    flags: link_resolution.pkg_cffi_parse_pkg_config("-I/usr/include/foo -L/usr/lib -lfoo -lbar", "foo")
+    flags: link_resolution.pkg_cffi_parse_pkg_config("-I/usr/include/foo -L/usr/lib -lfoo -lbar", "foo") !! panic("{err.message()}")
     assert_eq(flags.include_dirs, [String]{"/usr/include/foo"})
     assert_eq(flags.lib_dirs, [String]{"/usr/lib"})
     assert_eq(flags.link_names, [String]{"foo", "bar"})
 }
 
+#Test("parse_pkg_config_preserves_directories") {
+    flags: link_resolution.pkg_cffi_parse_pkg_config("-I'/opt/Grün C' -L/opt/a\\ b -L\"/opt/c,d\" -L/opt/it\\'s -lfoo", "foo") !! panic("{err.message()}")
+    assert_eq(flags.include_dirs, [String]{"/opt/Grün C"})
+    assert_eq(flags.lib_dirs, [String]{"/opt/a b", "/opt/c,d", "/opt/it's"})
+    assert_eq(flags.link_names, [String]{"foo"})
+}
+
+#Test("parse_pkg_config_rejects_unreadable_quoting_naming_package") {
+    if link_resolution.pkg_cffi_parse_pkg_config("-L'/opt/open", "sample_pkg") == {
+        .Ok(_) -> panic("unterminated quote must fail")
+        .Err(error) -> {
+            assert_eq(error.package, "sample_pkg")
+            assert(error.message().contains("sample_pkg"))
+        }
+    }
+}
+
+#Test("append_link_flags_keeps_rpath_directory_as_its_own_word") {
+    ^flags: integrations_shared.LinkFlags.empty()
+    flags.lib_dirs = [String]{"", "/opt/a"}
+    flags.link_names = [String]{"", "@resp", "foo"}
+    flags.rpath_dirs = [String]{"", "/opt/a,b"}
+    ^args: [String]{}
+    link_resolution.pkg_cffi_append_link_flags(^args, flags)
+    assert(!args.contains("link-arg=-Wl,-rpath,/opt/a,b"))
+    assert(!args.contains("@resp"))
+    assert(!args.contains("-l"))
+    assert_eq(args, [String]{"-Lnative=/opt/a", "-l@resp", "-lfoo", "-C", "link-arg=-Xlinker", "-C", "link-arg=-rpath", "-C", "link-arg=-Xlinker", "-C", "link-arg=/opt/a,b"})
+}
+
 #Test("parse_pkg_config_defaults_link_name") {
-    flags: link_resolution.pkg_cffi_parse_pkg_config("-I/usr/include/foo", "foo")
+    flags: link_resolution.pkg_cffi_parse_pkg_config("-I/usr/include/foo", "foo") !! panic("{err.message()}")
     assert_eq(flags.link_names, [String]{"foo"})
 }
 
