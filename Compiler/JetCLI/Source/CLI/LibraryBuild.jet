@@ -25,6 +25,7 @@ use {
     json_mod: jet_foundation.json
     lexer: jet_lexer.shared
     lib: jet_foundation.jet_lib
+    link_words: jet_foundation.link_words
     pipeline: jet_driver.pipeline
     record_codec: jet_foundation.record_codec
     shared3: jet_ir.shared3
@@ -383,7 +384,7 @@ library_publish: fn(directory: String, name: String, surface: LibrarySurface, ob
         source.push(surface.adapter.copy())
         cli_files.write("{stage}/bridge.c", source.join("\n")) !! return Err(shared5.error5("cannot write Library adapter: {err:Debug}"))
         ^cc: shared5.native_c_argv(tools)
-        loop word in ([String]{"-std=c11", "-fPIC", "-c", "{stage}/bridge.c", "-o", "{stage}/bridge.o"}) { cc.push(word) }
+        loop word in ([String]{"-std=c11", "-fPIC", "-c", link_words.path_operand("{stage}/bridge.c"), "-o", link_words.path_operand("{stage}/bridge.o")}) { cc.push(word) }
         compiled: shared5.native_c_command(cc).run() !! return Err(shared5.error5("cannot compile Library adapter: {err:Debug}"))
         if !compiled.success { return Err(shared5.error5("cannot compile Library adapter: {compiled.errors}")) }
         bridge: cli_files.read_bytes("{stage}/bridge.o") !! return Err(shared5.error5("cannot read Library adapter: {err:Debug}"))
@@ -405,9 +406,7 @@ library_dynamic: fn(tools: shared5.NativeCTools, directory: String, stage: Strin
     ^closure: shared5.ClosureCTools{tools: tools.copy(), platform: [String]{}, proof: [String]{}, tool_digest: ""}
     shared5.native_c_tool_digest(^closure) !! return Err(err)
     ^link: shared5.native_c_argv(tools)
-    loop flag in tools.link_flags {
-        if !flag.starts_with("-Wl,--dynamic-linker=") { link.push(flag.copy()) }
-    }
+    loop flag in shared5.native_c_shared_link_flags(tools) { link.push(flag) }
     link.push("-shared")
     link.push("-Wl,-Bsymbolic")
     // Do not expose the runtime, private call targets or drop thunks to
@@ -416,13 +415,13 @@ library_dynamic: fn(tools: shared5.NativeCTools, directory: String, stage: Strin
     if surface.declarations.contains("JET_TEXT_DEFINED") { visible.push("jet_text_free") }
     script: "{{ global: {visible.join("; ")}; local: *; }};"
     cli_files.write("{stage}/exports.map", script) !! return Err(shared5.error5("cannot write Library exports: {err:Debug}"))
-    link.push("-Wl,--version-script={stage}/exports.map")
+    loop word in link_words.linker_flag_words("--version-script", "{stage}/exports.map") { link.push(word) }
     loop (i, part) in names {
         path: "{stage}/{part}"
         cli_files.write_bytes(path, members[i]) !! return Err(shared5.error5("cannot stage Library object: {err:Debug}"))
-        link.push(path)
+        link.push(link_words.path_operand(path))
     }
-    loop flag in ([String]{"-ldl", "-lpthread", "-lm", "-o", "{stage}/library.so"}) { link.push(flag) }
+    loop flag in ([String]{"-ldl", "-lpthread", "-lm", "-o", link_words.path_operand("{stage}/library.so")}) { link.push(flag) }
     linked: shared5.native_c_command(link).run() !! return Err(shared5.error5("cannot link Library: {err:Debug}"))
     if !linked.success { return Err(shared5.error5("cannot link Library: {linked.errors}")) }
     payload: cli_files.read_bytes("{stage}/library.so") !! return Err(shared5.error5("cannot read Library: {err:Debug}"))

@@ -1,0 +1,300 @@
+// Shared word splitting for `pkg-config` output and safe path operands for
+// compiler, linker, and archiver invocations.
+use process: core.process
+
+// Why `pkg-config` output for `package` could not be split into words.
+#Error
+PkgConfigWordError: struct {
+    package: String,
+    reason: String,
+
+    message: fn(self) -> String {
+        "pkg-config output for `{self.package}` could not be read: {self.reason}"
+    }
+}
+
+// Directories and library names extracted from one `pkg-config` reply.
+PkgConfigFlags: struct {
+    include_dirs: [String],
+    lib_dirs: [String],
+    link_names: [String],
+
+    empty: fn() -> PkgConfigFlags {
+        PkgConfigFlags{include_dirs: [String]{}, lib_dirs: [String]{}, link_names: [String]{}}
+    }
+}
+
+// The outcome of running `pkg-config` for one package.
+PkgConfigRun: enum {
+    Found(PkgConfigFlags),
+    NotFound,
+    Unavailable,
+    Unreadable(PkgConfigWordError),
+}
+
+// A path passed as its own compiler, linker, archiver, or `nm` operand:
+// relative paths starting with `-` or `@` get `./` so no tool reads them as
+// an option or response file.
+path_operand: fn(path: String) -> String {
+    if path.starts_with("-") || path.starts_with("@") { return "./{path}" }
+    path.copy()
+}
+
+// Pass a linker flag and its path operand as separate driver words, never
+// joined with `-Wl,` commas. Rejects empty, blank, or newline-bearing values
+// so ELF `DT_RPATH` can never receive an empty entry (`.`).
+linker_flag_words: fn(flag: String, value: String) -> [String] {
+    if !valid_linker_operand(value) { return [String]{} }
+    [String]{"-Xlinker", flag.copy(), "-Xlinker", path_operand(value)}
+}
+
+// Pass a linker flag and a non-path name (such as a soname) as separate driver
+// words, never joined with `-Wl,` commas.
+linker_name_words: fn(flag: String, name: String) -> [String] {
+    if !valid_linker_operand(name) { return [String]{} }
+    [String]{"-Xlinker", flag.copy(), "-Xlinker", name.copy()}
+}
+
+// Whether `operand` is a non-empty, non-blank, single-line operand without NUL.
+valid_linker_operand: fn(operand: String) -> Bool {
+    if operand == "" || operand.trim() == "" { return false }
+    if operand.contains("\n") || operand.contains("\r") { return false }
+    if operand.bytes().contains(U8{0}) { return false }
+    true
+}
+
+// Join an option (`-I`, `-L`, `-l`, `-Lnative=`) and its operand as ONE word
+// so neither `-x` nor `@file` is ever parsed as a separate option or response
+// file. Returns None for empty, blank, NUL, or newline-bearing operands.
+linker_option_word: fn(option: String, operand: String) -> String? {
+    if !valid_linker_operand(operand) { return None }
+    Val("{option}{operand}")
+}
+
+// Command vector for `pkg-config` with `--` before the package name.
+pkg_config_argv: fn(flags: [String], package: String) -> [String] {
+    ^argv: [String]{"pkg-config"}
+    loop flag in flags { argv.push(flag.copy()) }
+    argv.push("--")
+    argv.push(package.copy())
+    argv
+}
+
+priv PkgConfigToken: struct {
+    text: String,
+    had_empty_quote: Bool,
+}
+
+priv split_pkg_config_tokens: fn(raw: [U8], package: String) -> [PkgConfigToken] PkgConfigWordError! {
+    ^words: [PkgConfigToken]{}
+    ^current: [U8]{}
+    ^in_word: false
+    ^had_empty_quote: false
+    ^index: 0
+    length: raw.len()
+    loop index < length {
+        byte: Int{raw[index]}
+        if byte == 0 {
+            return Err(PkgConfigWordError{package: package.copy(), reason: "NUL byte in output"})
+        }
+        if byte == 32 || byte == 9 || byte == 10 || byte == 13 {
+            if in_word {
+                text: String.from_bytes(current) !! return Err(PkgConfigWordError{package: package.copy(), reason: "output is not valid UTF-8"})
+                words.push(PkgConfigToken{text: text, had_empty_quote: had_empty_quote})
+                current = [U8]{}
+                in_word = false
+                had_empty_quote = false
+            }
+            index += 1
+            skip
+        }
+        if byte == 92 {
+            // Backslash escape outside quotes.
+            if index + 1 >= length {
+                return Err(PkgConfigWordError{package: package.copy(), reason: "trailing backslash"})
+            }
+            next: Int{raw[index + 1]}
+            if next == 0 {
+                return Err(PkgConfigWordError{package: package.copy(), reason: "NUL byte in output"})
+            }
+            if next == 10 {
+                index += 2
+                skip
+            }
+            current.push(raw[index + 1])
+            in_word = true
+            index += 2
+            skip
+        }
+        if byte == 39 {
+            // Single-quoted segment: literal bytes until closing `'`.
+            in_word = true
+            before_len: current.len()
+            index += 1
+            ^closed: false
+            loop index < length {
+                inner: Int{raw[index]}
+                if inner == 0 {
+                    return Err(PkgConfigWordError{package: package.copy(), reason: "NUL byte in output"})
+                }
+                if inner == 39 {
+                    index += 1
+                    closed = true
+                    break
+                }
+                current.push(raw[index])
+                index += 1
+            }
+            if !closed {
+                return Err(PkgConfigWordError{package: package.copy(), reason: "unterminated single quote"})
+            }
+            if current.len() == before_len { had_empty_quote = true }
+            skip
+        }
+        if byte == 34 {
+            // Double-quoted segment: backslash escapes `"`, `\`, `$`, `` ` ``, and newline.
+            in_word = true
+            before_len: current.len()
+            index += 1
+            ^closed: false
+            loop index < length {
+                inner: Int{raw[index]}
+                if inner == 0 {
+                    return Err(PkgConfigWordError{package: package.copy(), reason: "NUL byte in output"})
+                }
+                if inner == 34 {
+                    index += 1
+                    closed = true
+                    break
+                }
+                if inner == 92 {
+                    if index + 1 >= length {
+                        return Err(PkgConfigWordError{package: package.copy(), reason: "unterminated double quote"})
+                    }
+                    escaped: Int{raw[index + 1]}
+                    if escaped == 0 {
+                        return Err(PkgConfigWordError{package: package.copy(), reason: "NUL byte in output"})
+                    }
+                    if escaped == 10 {
+                        index += 2
+                        skip
+                    }
+                    if escaped == 34 || escaped == 92 || escaped == 36 || escaped == 96 {
+                        current.push(raw[index + 1])
+                        index += 2
+                        skip
+                    }
+                    current.push(raw[index])
+                    current.push(raw[index + 1])
+                    index += 2
+                    skip
+                }
+                current.push(raw[index])
+                index += 1
+            }
+            if !closed {
+                return Err(PkgConfigWordError{package: package.copy(), reason: "unterminated double quote"})
+            }
+            if current.len() == before_len { had_empty_quote = true }
+            skip
+        }
+        current.push(raw[index])
+        in_word = true
+        index += 1
+    }
+    if in_word {
+        text: String.from_bytes(current) !! return Err(PkgConfigWordError{package: package.copy(), reason: "output is not valid UTF-8"})
+        words.push(PkgConfigToken{text: text, had_empty_quote: had_empty_quote})
+    }
+    Ok(words)
+}
+
+// Split raw `pkg-config` output bytes following the shell quoting `pkg-config`
+// writes (backslash escapes, single quotes, and double quotes). Operating on
+// raw bytes preserves UTF-8 sequences that `pkg-config` escapes byte by byte
+// (for example umlauts). Unterminated quotes, trailing backslashes, NUL bytes,
+// or non-UTF-8 words return an error naming `package`.
+split_pkg_config_bytes: fn(raw: [U8], package: String) -> [String] PkgConfigWordError! {
+    tokens: split_pkg_config_tokens(raw, package)!
+    ^words: [String]{}
+    loop token in tokens { words.push(token.text.copy()) }
+    Ok(words)
+}
+
+split_pkg_config_words: fn(text: String, package: String) -> [String] PkgConfigWordError! {
+    split_pkg_config_bytes(text.bytes(), package)!
+}
+
+// Take one `-I`, `-L`, or `-l` word (glued or with a following operand) apart,
+// refuse empty, blank, newline-bearing, glued-empty-quote, or flag-swallowing
+// operands, and return the option, its validated operand, and option+operand
+// joined as ONE word.
+priv take_linker_option_word: fn(words: [PkgConfigToken], index: Int, package: String) -> {option: String, operand: String, joined: String, next_index: Int}? PkgConfigWordError! {
+    token: words[index]
+    word: token.text
+    if word == "-I" || word == "-L" || word == "-l" {
+        if token.had_empty_quote {
+            return Err(PkgConfigWordError{package: package.copy(), reason: "empty operand in `{word}`"})
+        }
+        if index + 1 >= words.len() {
+            return Err(PkgConfigWordError{package: package.copy(), reason: "missing operand after `{word}`"})
+        }
+        next: words[index + 1].text
+        if next.starts_with("-") {
+            return Err(PkgConfigWordError{package: package.copy(), reason: "missing operand before flag `{next}` after `{word}`"})
+        }
+        joined: linker_option_word(word, next) ?? return Err(PkgConfigWordError{package: package.copy(), reason: "empty or invalid operand after `{word}`"})
+        return Ok(Val({option: word.copy(), operand: next.copy(), joined: joined, next_index: index + 2}))
+    }
+    if word.starts_with("-I") || word.starts_with("-L") || word.starts_with("-l") {
+        option: word.slice(0, 2)
+        operand: word.slice(2, word.len())
+        joined: linker_option_word(option, operand) ?? return Err(PkgConfigWordError{package: package.copy(), reason: "empty or invalid operand in `{option}`"})
+        return Ok(Val({option: option, operand: operand, joined: joined, next_index: index + 1}))
+    }
+    Ok(None)
+}
+
+// Extract `-I`, `-L`, and `-l` operands from split `pkg-config` words.
+parse_pkg_config_bytes: fn(raw: [U8], package: String) -> PkgConfigFlags PkgConfigWordError! {
+    words: split_pkg_config_tokens(raw, package)!
+    ^flags: PkgConfigFlags.empty()
+    ^index: 0
+    loop index < words.len() {
+        if take_linker_option_word(words, index, package)! == {
+            .Val(parsed) -> {
+                if parsed.option == {
+                    "-I" -> flags.include_dirs.push(parsed.operand.copy())
+                    "-L" -> flags.lib_dirs.push(parsed.operand.copy())
+                    "-l" -> flags.link_names.push(parsed.operand.copy())
+                    else -> {}
+                }
+                index = parsed.next_index
+            }
+            .None -> { index += 1 }
+        }
+    }
+    Ok(flags)
+}
+
+parse_pkg_config_words: fn(text: String, package: String) -> PkgConfigFlags PkgConfigWordError! {
+    parse_pkg_config_bytes(text.bytes(), package)!
+}
+
+// Run `pkg-config <flags> -- <package>` reading raw stdout bytes so byte-escaped
+// non-ASCII paths survive before unescaping.
+query_pkg_config: fn(flags: [String], package: String) -[Exec, Time.Wait]> PkgConfigRun {
+    child: process.cmd(pkg_config_argv(flags, package)).stdout(.Stream).stderr(.Capture).spawn() !! return PkgConfigRun.Unavailable
+    ^raw: [U8]{}
+    loop {
+        chunk: child.stdout.read_bytes(65536) !! return PkgConfigRun.Unavailable
+        if chunk.len() == 0 { break }
+        raw.extend(chunk)
+    }
+    receipt: child.wait() !! return PkgConfigRun.Unavailable
+    if !receipt.success { return PkgConfigRun.NotFound }
+    if parse_pkg_config_bytes(raw, package) == {
+        .Ok(parsed) -> PkgConfigRun.Found(parsed)
+        .Err(error) -> PkgConfigRun.Unreadable(error)
+    }
+}

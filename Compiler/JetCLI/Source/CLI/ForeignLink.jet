@@ -18,6 +18,7 @@ use {
 use {
     foreign_deps: jet_driver.foreign_deps
     foundation: jet_foundation.common
+    link_words: jet_foundation.link_words
     native_c_policy
 }
 
@@ -168,7 +169,7 @@ native_c_pack_at: fn(root: String) -> shared5.NativeCTools {
         archiver: "{root}/bin/llvm-ar",
         target: NATIVE_C_PACK_TARGET,
         flags: [String]{"--target={NATIVE_C_PACK_TARGET}", "--sysroot={sysroot}", "-resource-dir={root}/lib/clang/21"},
-        link_flags: [String]{"-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none", "-Wl,--dynamic-linker={NATIVE_C_PACK_LOADER}"},
+        link_flags: [String]{"-fuse-ld=lld", "--rtlib=compiler-rt", "--unwindlib=none", "-Xlinker", "--dynamic-linker", "-Xlinker", NATIVE_C_PACK_LOADER},
     }
 }
 
@@ -180,8 +181,8 @@ NATIVE_C_TOOL_CHUNK: 1048576
 // directory is removed afterwards.
 native_c_publish: fn(tools: shared5.NativeCTools, lib: String, temporary: String, objects: [String], archive: String) -[FS, Env, Exec, Time.Wait]> shared5.Error2! {
     staged: "{temporary}/lib{lib}.a"
-    ^argv: [String]{tools.archiver.copy(), "rcsD", staged.copy()}
-    loop object in objects { argv.push(object.copy()) }
+    ^argv: [String]{tools.archiver.copy(), "rcsD", link_words.path_operand(staged)}
+    loop object in objects { argv.push(link_words.path_operand(object)) }
     receipt: cli_process.cmd(argv).run() !! return Err(shared5.error5("couldn't archive C dependency `{lib}`: {err:Debug}"))
     if !receipt.success {
         return Err(shared5.error5("C archiver rejected `{lib}`: {receipt.errors}"))
@@ -236,7 +237,7 @@ foreign_compile: fn(closure: ^shared5.ClosureCTools, lib: String, directory: Str
         ^argv: shared5.native_c_argv(tools)
         loop flag in flags { argv.push(flag) }
         loop flag in
-            ([String]{"-ffile-prefix-map={directory}=/jet/c", "-I", directory, "-E", "-P", source}) {
+            ([String]{"-ffile-prefix-map={directory}=/jet/c", "-I", link_words.path_operand(directory), "-E", "-P", link_words.path_operand(source)}) {
             argv.push(flag)
         }
         commands.push(argv)
@@ -274,7 +275,7 @@ foreign_compile: fn(closure: ^shared5.ClosureCTools, lib: String, directory: Str
         ^argv: shared5.native_c_argv(tools)
         loop flag in flags { argv.push(flag) }
         loop flag in
-            ([String]{shared5.native_c_build_map(temporary), "-c", staged_source, "-o", object.copy()}) {
+            ([String]{shared5.native_c_build_map(temporary), "-c", link_words.path_operand(staged_source), "-o", link_words.path_operand(object)}) {
             argv.push(flag)
         }
         compiles.push(argv)
@@ -384,15 +385,17 @@ native_c_closure: fn(closure: ^shared5.ClosureCTools, facts: shared4.ForeignLink
         // Undeclared imports require pkg-config; an explicit c@system falls
         // back to the C compiler's search path and then to nixpkgs provisioning
         // (using the canonical nixpkgs attribute, such as `zlib` for `z`).
-        ^output: ""
+        ^pc_flags: link_words.PkgConfigFlags.empty()
         ^configured: false
         loop pc_name in shared5.foreign_canonical_pkg_config(lib) {
             if configured { break }
-            if cli_process.cmd([String]{"pkg-config", "--static", "--libs", pc_name}).run() == .Ok(receipt) {
-                if receipt.success {
-                    output = receipt.output.copy()
+            if link_words.query_pkg_config([String]{"--static", "--libs"}, pc_name) == {
+                .Found(parsed) -> {
+                    pc_flags = parsed
                     configured = true
                 }
+                .Unreadable(error) -> return Err(shared5.error5(error.message()))
+                .NotFound | .Unavailable -> {}
             }
         }
         if !configured && (requested.contains(lib) || declared_system) {
@@ -413,12 +416,8 @@ native_c_closure: fn(closure: ^shared5.ClosureCTools, facts: shared4.ForeignLink
             foreign_add(^inputs, path) !! return Err(err)
             skip
         }
-        words: output.replace("\n", " ").replace("\t", " ").split(" ").to_list()
-        ^names: [String]{}
-        loop word in words {
-            if word.starts_with("-L") { directories.push(word.removeprefix("-L")) }
-            if word.starts_with("-l") { names.push(word.removeprefix("-l")) }
-        }
+        loop dir in pc_flags.lib_dirs { directories.push(dir) }
+        ^names: pc_flags.link_names.copy()
         if names.len() == 0 { names.push(lib) }
         loop name in names {
             if ([String]{"c", "m", "pthread", "dl", "rt", "util"}).contains(name) { skip }
@@ -575,6 +574,27 @@ native_c_argv: fn(tools: NativeCTools) -> [String] {
     argv
 }
 
+// `tools.link_flags` without the executable's dynamic-linker flag, for linking
+// shared libraries.
+native_c_shared_link_flags: fn(tools: NativeCTools) -> [String] {
+    ^out: [String]{}
+    ^index: 0
+    loop index < tools.link_flags.len() {
+        word: tools.link_flags[index]
+        if word.starts_with("-Wl,--dynamic-linker=") {
+            index += 1
+            skip
+        }
+        if word == "-Xlinker" && index + 3 < tools.link_flags.len() && tools.link_flags[index + 1] == "--dynamic-linker" && tools.link_flags[index + 2] == "-Xlinker" {
+            index += 4
+            skip
+        }
+        out.push(word.copy())
+        index += 1
+    }
+    out
+}
+
 // Hash the tools (the digest of their bytes, `tool_digest`), target, every
 // flag (policy included) and the compiler wrapper's environment inputs: a
 // Nix cc wrapper adds NIX_CFLAGS_COMPILE(_BEFORE) and the
@@ -703,7 +723,7 @@ native_inline_c: fn(closure: ^ClosureCTools, facts: shared4.ForeignLinkFacts, ca
         }
         ^argv: native_c_argv(tools)
         loop flag in flags { argv.push(flag) }
-        loop flag in ([String]{native_c_build_map(probe), "-E", "-P", source}) {
+        loop flag in ([String]{native_c_build_map(probe), "-E", "-P", link_words.path_operand(source)}) {
             argv.push(flag)
         }
         commands.push(argv)
@@ -734,7 +754,7 @@ native_inline_c: fn(closure: ^ClosureCTools, facts: shared4.ForeignLinkFacts, ca
         ^argv: native_c_argv(tools)
         loop flag in flags { argv.push(flag) }
         loop flag in
-            ([String]{native_c_build_map(temporary), "-c", source, "-o", object.copy()}) {
+            ([String]{native_c_build_map(temporary), "-c", link_words.path_operand(source), "-o", link_words.path_operand(object)}) {
             argv.push(flag)
         }
         compiles.push(argv)
@@ -747,10 +767,10 @@ native_inline_c: fn(closure: ^ClosureCTools, facts: shared4.ForeignLinkFacts, ca
         }
     }
     ^proof: native_c_argv(tools)
-    loop word in tools.link_flags { proof.push(word.copy()) }
+    loop word in native_c_shared_link_flags(tools) { proof.push(word) }
     loop word in closure.proof { proof.push(word.copy()) }
-    loop object in objects { proof.push(object) }
-    loop word in ([String]{"-o", "{temporary}/inline_bridge.proof"}) { proof.push(word) }
+    loop object in objects { proof.push(link_words.path_operand(object)) }
+    loop word in ([String]{"-o", link_words.path_operand("{temporary}/inline_bridge.proof")}) { proof.push(word) }
     linked: cli_process.cmd(proof).run() !! return Err(error5("couldn't link the inline C proof: {err:Debug}"))
     if !linked.success {
         return Err(error5("inline C bodies leave undefined symbols: {linked.errors}"))

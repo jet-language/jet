@@ -1,0 +1,101 @@
+use link_words: jet_foundation.link_words
+
+#Test("pkg-config word splitter preserves backslash, single-quote, double-quote, and byte-escaped UTF-8 paths") {
+    words: link_words.split_pkg_config_words("-I'/opt/Grün C' -L/opt/a\\ b -L\"/opt/c,d\" -L/opt/it\\'s -L \"/opt/two words\" -lfoo", "foo") !! panic("{err.message()}")
+    assert_eq(words, [String]{"-I/opt/Grün C", "-L/opt/a b", "-L/opt/c,d", "-L/opt/it's", "-L", "/opt/two words", "-lfoo"})
+
+    // Real pkg-config 0.29.2 escapes UTF-8 bytes of `ü` (0xC3 0xBC) with `\`.
+    ^raw: [U8]{}
+    raw.extend("-L/opt/Gr".bytes())
+    raw.push(U8{92})
+    raw.push(U8{195})
+    raw.push(U8{92})
+    raw.push(U8{188})
+    raw.extend("n\\ C -ldemo\n".bytes())
+    flags: link_words.parse_pkg_config_bytes(raw, "demo") !! panic("{err.message()}")
+    assert_eq(flags.lib_dirs, [String]{"/opt/Grün C"})
+    assert_eq(flags.link_names, [String]{"demo"})
+}
+
+#Test("pkg-config word splitter rejects unreadable quoting with an error naming the package") {
+    bad_cases: [String]{"-L'/opt/unterminated", "-L\"/opt/unterminated", "-L/opt/trailing\\", "-L"}
+    loop sample in bad_cases {
+        if link_words.parse_pkg_config_words(sample, "widget") == {
+            .Ok(_) -> panic("unreadable pkg-config output `{sample}` must fail")
+            .Err(error) -> {
+                assert_eq(error.package, "widget")
+                assert(error.message().contains("widget"))
+            }
+        }
+    }
+}
+
+#Test("path_operand prefixes leading dash or at-sign and keeps normal paths unchanged") {
+    assert_eq(link_words.path_operand("-dash.c"), "./-dash.c")
+    assert_eq(link_words.path_operand("@resp.c"), "./@resp.c")
+    assert_eq(link_words.path_operand("/abs/@resp.c"), "/abs/@resp.c")
+    assert_eq(link_words.path_operand("normal/file.c"), "normal/file.c")
+    assert_eq(link_words.pkg_config_argv([String]{"--libs"}, "-pkg"), [String]{"pkg-config", "--libs", "--", "-pkg"})
+    assert_eq(link_words.linker_flag_words("-rpath", "/opt/a,b"), [String]{"-Xlinker", "-rpath", "-Xlinker", "/opt/a,b"})
+    assert_eq(link_words.linker_flag_words("-rpath", "@resp"), [String]{"-Xlinker", "-rpath", "-Xlinker", "./@resp"})
+    assert_eq(link_words.linker_flag_words("-rpath", ""), [String]{})
+    assert_eq(link_words.linker_flag_words("-rpath", "   "), [String]{})
+}
+
+#Test("linker option parsing and joining cover all option and operand pairs") {
+    options: [String]{"-I", "-L", "-l"}
+    loop opt in options {
+        // Empty and blank operands are refused in glued, separate, and direct forms.
+        assert(link_words.linker_option_word(opt, "") == None)
+        assert(link_words.linker_option_word(opt, "   ") == None)
+        assert(link_words.linker_option_word(opt, "\n") == None)
+        assert(link_words.linker_option_word(opt, "a\nb") == None)
+        refused_inputs: [String]{
+            "{opt}\"\"",
+            "{opt}''",
+            "{opt} \"\"",
+            "{opt} ''",
+            "{opt}\"   \"",
+            "{opt} \"   \"",
+            "{opt} -x",
+            "{opt}\"\" -lfoo",
+            "{opt} -l -lfoo",
+            "{opt}\"\n\"",
+            "{opt} \"\n\"",
+            "{opt}\"a\nb\"",
+            "{opt}\n-lfoo",
+        }
+        loop sample in refused_inputs {
+            if link_words.parse_pkg_config_words(sample, "pair_pkg") == {
+                .Ok(_) -> panic("must refuse `{sample}`")
+                .Err(error) -> {
+                    assert_eq(error.package, "pair_pkg")
+                    assert(error.message().contains("pair_pkg"))
+                }
+            }
+        }
+        // Glued `-x`, `@x`, and `:` stay valid and always join into ONE word.
+        kept_operands: [String]{"-x", "@x", ":"}
+        loop operand in kept_operands {
+            assert_eq(link_words.linker_option_word(opt, operand), Val("{opt}{operand}"))
+            parsed: link_words.parse_pkg_config_words("{opt}{operand}", "pair_pkg") !! panic("glued `{opt}{operand}` must parse: {err.message()}")
+            if opt == {
+                "-I" -> assert_eq(parsed.include_dirs, [String]{operand.copy()})
+                "-L" -> assert_eq(parsed.lib_dirs, [String]{operand.copy()})
+                "-l" -> assert_eq(parsed.link_names, [String]{operand.copy()})
+                else -> {}
+            }
+        }
+        // Separate `@x` and `:` parse and join into ONE word (`-x` is rejected as a flag above).
+        separate_operands: [String]{"@x", ":"}
+        loop operand in separate_operands {
+            parsed: link_words.parse_pkg_config_words("{opt} {operand}", "pair_pkg") !! panic("separate `{opt} {operand}` must parse: {err.message()}")
+            if opt == {
+                "-I" -> assert_eq(parsed.include_dirs, [String]{operand.copy()})
+                "-L" -> assert_eq(parsed.lib_dirs, [String]{operand.copy()})
+                "-l" -> assert_eq(parsed.link_names, [String]{operand.copy()})
+                else -> {}
+            }
+        }
+    }
+}

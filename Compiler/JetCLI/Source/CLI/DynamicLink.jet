@@ -10,6 +10,7 @@ use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
+    link_words: jet_foundation.link_words
     static_link: jet_backend.static_link
     shared4: jet_driver.shared4
 }
@@ -74,7 +75,7 @@ foreign_compile_shared: fn(closure: ^shared5.ClosureCTools, lib: String, directo
         ^argv: shared5.native_c_argv(tools)
         loop flag in flags { argv.push(flag) }
         loop flag in
-            ([String]{"-ffile-prefix-map={directory}=/jet/c", "-I", directory, "-E", "-P", source}) {
+            ([String]{"-ffile-prefix-map={directory}=/jet/c", "-I", link_words.path_operand(directory), "-E", "-P", link_words.path_operand(source)}) {
             argv.push(flag)
         }
         commands.push(argv)
@@ -104,7 +105,7 @@ foreign_compile_shared: fn(closure: ^shared5.ClosureCTools, lib: String, directo
         ^argv: shared5.native_c_argv(tools)
         loop flag in flags { argv.push(flag) }
         loop flag in
-            ([String]{shared5.native_c_build_map(temporary), "-c", staged_source, "-o", "{object}"}) {
+            ([String]{shared5.native_c_build_map(temporary), "-c", link_words.path_operand(staged_source), "-o", link_words.path_operand(object)}) {
             argv.push(flag)
         }
         compiles.push(argv)
@@ -118,14 +119,12 @@ foreign_compile_shared: fn(closure: ^shared5.ClosureCTools, lib: String, directo
     }
     staged_so: "{temporary}/lib{lib}.so"
     ^link_argv: shared5.native_c_argv(tools)
-    loop word in tools.link_flags {
-        if !word.starts_with("-Wl,--dynamic-linker=") { link_argv.push("{word}") }
-    }
+    loop word in shared5.native_c_shared_link_flags(tools) { link_argv.push(word) }
     link_argv.push("-shared")
-    link_argv.push("-Wl,-soname,lib{lib}.so")
-    loop object in objects { link_argv.push(object) }
+    loop word in link_words.linker_name_words("-soname", "lib{lib}.so") { link_argv.push(word) }
+    loop object in objects { link_argv.push(link_words.path_operand(object)) }
     link_argv.push("-o")
-    link_argv.push("{staged_so}")
+    link_argv.push(link_words.path_operand(staged_so))
     linked: shared5.native_c_command(link_argv).run() !! return Err(shared5.error5("couldn't link shared C library `{lib}`: {err:Debug}"))
     if !linked.success {
         return Err(shared5.error5("C linker rejected shared library `{lib}`: {linked.errors}"))
@@ -204,24 +203,22 @@ dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts: shared
                 dynamic_push_unique(^static_archives, found_static)
                 skip
             }
-            ^pc_out: ""
+            ^pc_flags: link_words.PkgConfigFlags.empty()
             ^pc_ok: false
             loop pc_name in foreign_canonical_pkg_config(lib) {
                 if pc_ok { break }
-                if cli_process.cmd([String]{"pkg-config", "--static", "--libs", pc_name}).run() == .Ok(receipt) {
-                    if receipt.success {
-                        pc_out = receipt.output.copy()
+                if link_words.query_pkg_config([String]{"--static", "--libs"}, pc_name) == {
+                    .Found(parsed) -> {
+                        pc_flags = parsed
                         pc_ok = true
                     }
+                    .Unreadable(error) -> return Err(error5(error.message()))
+                    .NotFound | .Unavailable -> {}
                 }
             }
             if pc_ok {
-                ^pc_dirs: [String]{}
-                ^pc_names: [String]{}
-                loop word in pc_out.replace("\n", " ").replace("\t", " ").split(" ").to_list() {
-                    if word.starts_with("-L") { pc_dirs.push(word.removeprefix("-L")) }
-                    if word.starts_with("-l") { pc_names.push(word.removeprefix("-l")) }
-                }
+                pc_dirs: pc_flags.lib_dirs.copy()
+                ^pc_names: pc_flags.link_names.copy()
                 if pc_names.len() == 0 { pc_names.push("{lib}") }
                 loop name in pc_names {
                     if is_libc_family(name) { skip }
@@ -269,27 +266,25 @@ dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts: shared
             dynamic_push_unique(^dyn_libs, "{lib}")
             skip
         }
-        ^pc_out: ""
+        ^pc_flags: link_words.PkgConfigFlags.empty()
         ^pc_ok: false
         loop pc_name in foreign_canonical_pkg_config(lib) {
             if pc_ok { break }
-            if cli_process.cmd([String]{"pkg-config", "--libs", pc_name}).run() == .Ok(receipt) {
-                if receipt.success {
-                    pc_out = receipt.output.copy()
+            if link_words.query_pkg_config([String]{"--libs"}, pc_name) == {
+                .Found(parsed) -> {
+                    pc_flags = parsed
                     pc_ok = true
                 }
+                .Unreadable(error) -> return Err(error5(error.message()))
+                .NotFound | .Unavailable -> {}
             }
         }
         if pc_ok {
-            ^pc_names: [String]{}
-            loop word in pc_out.replace("\n", " ").replace("\t", " ").split(" ").to_list() {
-                if word.starts_with("-L") {
-                    dir: word.removeprefix("-L")
-                    dynamic_push_unique(^dyn_lib_dirs, "{dir}")
-                    dynamic_push_unique(^dyn_rpath_dirs, "{dir}")
-                }
-                if word.starts_with("-l") { pc_names.push(word.removeprefix("-l")) }
+            loop dir in pc_flags.lib_dirs {
+                dynamic_push_unique(^dyn_lib_dirs, "{dir}")
+                dynamic_push_unique(^dyn_rpath_dirs, "{dir}")
             }
+            ^pc_names: pc_flags.link_names.copy()
             if pc_names.len() == 0 { pc_names.push("{lib}") }
             loop name in pc_names {
                 if !is_libc_family(name) { dynamic_push_unique(^dyn_libs, name) }
@@ -354,35 +349,41 @@ dynamic_link: fn(object: [U8], runtime_obj: [U8], core_obj: [U8]?, facts: shared
     loop word in tools.link_flags { argv.push("{word}") }
     argv.push("-no-pie")
     argv.push("-Wl,--gc-sections")
-    argv.push(prog_path)
-    argv.push(rt_path)
-    argv.push(fault_path)
+    argv.push(link_words.path_operand(prog_path))
+    argv.push(link_words.path_operand(rt_path))
+    argv.push(link_words.path_operand(fault_path))
     if core_obj == .Val(core_bytes) {
         core_path: "{dir}/core.o"
         cli_files.write_bytes(core_path, core_bytes) !! {
             cli_files.remove_all(dir).drop("cleanup on error")
             return Err(error5("couldn't stage Core object for dynamic link: {err:Debug}"))
         }
-        argv.push(core_path)
+        argv.push(link_words.path_operand(core_path))
     }
-    argv.push(threads_path)
+    argv.push(link_words.path_operand(threads_path))
     if static_archives.len() > 0 {
         argv.push("-Wl,--start-group")
-        loop archive in static_archives { argv.push(archive) }
+        loop archive in static_archives { argv.push(link_words.path_operand(archive)) }
         argv.push("-Wl,--end-group")
     }
-    loop lib_dir in dyn_lib_dirs { argv.push("-L{lib_dir}") }
+    loop lib_dir in dyn_lib_dirs {
+        if link_words.linker_option_word("-L", lib_dir) == .Val(flag) { argv.push(flag) }
+    }
     if dyn_rpath_dirs.len() > 0 { argv.push("-Wl,--disable-new-dtags") }
-    loop rpath_dir in dyn_rpath_dirs { argv.push("-Wl,-rpath,{rpath_dir}") }
+    loop rpath_dir in dyn_rpath_dirs {
+        loop word in link_words.linker_flag_words("-rpath", rpath_dir) { argv.push(word) }
+    }
     if dyn_libs.len() > 0 {
         argv.push("-Wl,-Bdynamic")
-        loop name in dyn_libs { argv.push("-l{name}") }
+        loop name in dyn_libs {
+            if link_words.linker_option_word("-l", name) == .Val(flag) { argv.push(flag) }
+        }
     }
     argv.push("-lm")
     argv.push("-lpthread")
     argv.push("-ldl")
     argv.push("-o")
-    argv.push("{out_path}")
+    argv.push(link_words.path_operand(out_path))
     receipt: native_c_command(argv).run() !! {
         cli_files.remove_all(dir).drop("cleanup on error")
         return Err(error5("couldn't run dynamic linker `{tools.compiler}`: {err:Debug}"))
