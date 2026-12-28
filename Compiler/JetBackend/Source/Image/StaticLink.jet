@@ -396,12 +396,16 @@ link_load_object: fn(c: ^common.LinkContext, b: Int, base: Int, size: Int, name:
         return false
     }
     shoff: base + common.link_u64(c.bufs, b, base + 40)
-    ^count: common.link_u16(c.bufs, b, base + 60)
+    count: common.link_section_count(c.bufs, b, base, size, shoff) ?? {
+        common.link_error(^c, "{name}: truncated ELF section table")
+        return false
+    }
     ^names: common.link_u16(c.bufs, b, base + 62)
-    // Extended numbering: the real count and name table index live in
-    // section header 0.
-    if count == 0 { count = common.link_u64(c.bufs, b, shoff + 32) }
     if names == 0xffff { names = common.link_u32(c.bufs, b, shoff + 40) }
+    if names >= count {
+        common.link_error(^c, "{name}: missing ELF section name table")
+        return false
+    }
     names_at: base + common.link_u64(c.bufs, b, shoff + 64 * names + 24)
     link_load_sections(^c, b, base, name, shoff, count, names_at, threads)
 }
@@ -1877,6 +1881,51 @@ link_put_bytes: fn(out: ^[U8], at: Int, bytes: [Int]) {
     loop (k, byte) in bytes { out[at + k] = U8{byte} }
 }
 
+// Check the final value, including its addend, before narrowing it. Only
+// an absolute unsigned address or a symbol size gets the full unsigned range.
+priv link_reloc32: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], s: Int, off: Int, pos: Int, kind: Int, value: Int) {
+    fits: if kind == LINK_R_32 || kind == LINK_R_SIZE32 { value >= 0 && value <= 0xffffffff } else { common.link_fits32(value) }
+    if !fits {
+        message: if kind == LINK_R_32 || kind == LINK_R_32S { "32-bit absolute relocation out of range" } else if kind == common.LINK_R_PC32 || kind == common.LINK_R_PLT32 { "PC-relative relocation out of range" } else { "32-bit relocation out of range (type {kind}, value {value})" }
+        errors.push(link_reloc_text(c, s, off, message))
+        return
+    }
+    common.link_put32(^out, pos, value)
+}
+
+#Test("section headers must fit their archive member even when the buffer continues") {
+    ^c: common.link_context([[U8]]{debug_test_object(false, "", "local")}, common.LINK_BASE)
+    assert(!link_load_object(^c, 0, 0, common.LINK_EHDR_SIZE, "short.o"))
+    assert_eq(c.errors, [String]{"short.o: truncated ELF section table"})
+}
+
+#Test("32-bit relocations check signed displacements and unsigned symbol sizes before writing") {
+    ^c: common.link_context([[U8]]{debug_test_object(false, "", "local")}, common.LINK_BASE)
+    common.link_load_inputs(^c, [String]{"range.o"})
+    assert_eq(c.errors, [String]{})
+    // Symbol zero, the GOT start, TLS base and place are all zero. The
+    // addend is therefore the whole field, including at the endpoints.
+    loop kind in [Int]{LINK_R_SIZE32, LINK_R_32, LINK_R_32S, LINK_R_TPOFF32, LINK_R_DTPOFF32, LINK_R_GOTPC32, LINK_R_GOTPCREL, common.LINK_R_PC32} {
+        unsigned: kind == LINK_R_SIZE32 || kind == LINK_R_32
+        low: if unsigned { 0 } else { -2147483648 }
+        high: if unsigned { 0xffffffff } else { 2147483647 }
+        slot: if kind == LINK_R_GOTPCREL { 0 } else { -1 }
+        loop value in [Int]{low - 1, low, high, high + 1} {
+            rel: common.X64ObjectRela{at: 0, symbol: 0, kind: kind, addend: value}
+            ^errors: [String]{}
+            ^out: [U8]{1, 2, 3, 4}
+            ^_: link_apply(c, ^errors, ^out, 0, 0, rel, 0, slot, 0, 0)
+            if value < low || value > high {
+                assert_eq(errors.len(), 1)
+                assert_eq(out, [U8]{1, 2, 3, 4})
+            } else {
+                assert_eq(errors, [String]{})
+                assert_eq(common.link_u32([[U8]]{out.move()}, 0, 0), value & 0xffffffff)
+            }
+        }
+    }
+}
+
 // Apply a GOT-relative relocation (link_apply): through its slot, or
 // relaxed as link_got_form decides (only at `off` >= 3, so the instruction
 // bytes it rewrites are in the section).
@@ -1887,7 +1936,7 @@ link_apply_got: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: In
             errors.push(link_reloc_text(c, s, off, "GOT relocation without a slot"))
             return false
         }
-        common.link_put32(^out, pos, c.got_start + 8 * slot + addend - place)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, c.got_start + 8 * slot + addend - place)
         return false
     }
     target: link_target_addr(c, obj, symbol)
@@ -1896,9 +1945,11 @@ link_apply_got: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: In
     // `lea` range there and becomes `mov reg, imm32` as GNU ld does. Neither
     // form takes a GOT slot, so the scan's decision stands.
     form: if decided == 1 && kind == LINK_R_REX_GOTPCRELX && (Int{out[pos - 3]} & 0xf8) == 0x48 && !common.link_fits32(target + addend - place) && common.link_fits32(target) { 4 } else { decided }
-    value: if form == 4 { target } else { target + addend - place }
+    // The shortened jump starts its displacement one byte earlier.
+    value: if form == 4 { target } else if form == 3 { target + addend - place + 1 } else { target + addend - place }
     if !common.link_fits32(value) {
         errors.push(link_reloc_text(c, s, off, "relaxed GOT relocation out of range"))
+        return false
     }
     if form == {
         1 -> {
@@ -1912,7 +1963,7 @@ link_apply_got: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: In
         }
         3 -> {
             out[pos - 2] = U8{0xe9}
-            common.link_put32(^out, pos - 1, value + 1)
+            common.link_put32(^out, pos - 1, value)
             out[pos + 3] = U8{0x90}
         }
         else -> {
@@ -1939,7 +1990,7 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
     addend: rel.addend
     if slot >= 0 {
         // A GOT slot link_scan_reloc assigned.
-        common.link_put32(^out, pos, c.got_start + 8 * slot + addend - place)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, c.got_start + 8 * slot + addend - place)
         return false
     }
     if kind == LINK_R_NONE { return false }
@@ -1953,19 +2004,11 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
         return false
     }
     if kind == common.LINK_R_PC32 || kind == common.LINK_R_PLT32 {
-        value: target + addend - place
-        if !common.link_fits32(value) {
-            errors.push(link_reloc_text(c, s, off, "PC-relative relocation out of range"))
-        }
-        common.link_put32(^out, pos, value)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, target + addend - place)
         return false
     }
     if kind == LINK_R_32 || kind == LINK_R_32S {
-        value: target + addend
-        if (kind == LINK_R_32 && (value < 0 || value > 0xffffffff)) || (kind == LINK_R_32S && !common.link_fits32(value)) {
-            errors.push(link_reloc_text(c, s, off, "32-bit absolute relocation out of range"))
-        }
-        common.link_put32(^out, pos, value)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, target + addend)
         return false
     }
     if kind == LINK_R_PC64 {
@@ -1973,7 +2016,7 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
         return false
     }
     if kind == LINK_R_GOTPC32 {
-        common.link_put32(^out, pos, c.got_start + addend - place)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, c.got_start + addend - place)
         return false
     }
     if kind == LINK_R_GOTOFF64 {
@@ -1991,7 +2034,7 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
             return false
         }
         link_put_bytes(^out, pos - 4, [Int]{0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80})
-        common.link_put32(^out, pos + 8, link_tpoff(c, target) + addend + 4)
+        link_reloc32(c, ^errors, ^out, s, off, pos + 8, kind, link_tpoff(c, target) + addend + 4)
         return true
     }
     if kind == LINK_R_TLSLD {
@@ -2016,7 +2059,7 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
     if kind == LINK_R_DTPOFF32 || kind == LINK_R_TPOFF32 {
         // After the local-dynamic relaxation the module base is the thread
         // pointer, so DTPOFF is TPOFF.
-        common.link_put32(^out, pos, link_tpoff(c, target) + addend)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, link_tpoff(c, target) + addend)
         return false
     }
     if kind == LINK_R_DTPOFF64 || kind == LINK_R_TPOFF64 {
@@ -2038,7 +2081,7 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
         out[pos - 3] = U8{if rex == 0x4c { 0x49 } else { 0x48 }}
         out[pos - 2] = U8{0xc7}
         out[pos - 1] = U8{(0xc0) | ((modrm >> 3) & 7)}
-        common.link_put32(^out, pos, link_tpoff(c, target) + addend + 4)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, link_tpoff(c, target) + addend + 4)
         return false
     }
     if kind == LINK_R_TLSDESC_CALL {
@@ -2066,11 +2109,11 @@ link_apply: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], obj: Int, s
         out[pos - 3] = U8{if rex == 0x4c { 0x49 } else { 0x48 }}
         out[pos - 2] = U8{if opcode == 0x8b { 0xc7 } else { 0x81 }}
         out[pos - 1] = U8{(0xc0) | ((modrm >> 3) & 7)}
-        common.link_put32(^out, pos, link_tpoff(c, target) + addend + 4)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, link_tpoff(c, target) + addend + 4)
         return false
     }
     if kind == LINK_R_SIZE32 {
-        common.link_put32(^out, pos, link_target_size(c, obj, symbol) + addend)
+        link_reloc32(c, ^errors, ^out, s, off, pos, kind, link_target_size(c, obj, symbol) + addend)
         return false
     }
     if kind == LINK_R_SIZE64 {
@@ -4405,6 +4448,17 @@ link_u8: fn(bufs: [[U8]], b: Int, at: Int) -> Int { Int{bufs[b][at]} }
 link_u16: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
     row: bufs[b]
     Int{row[at]} | (Int{row[at + 1]} << 8)
+}
+
+// Section zero holds the extended count. Bound even that first read
+// by the object's own member, including when more archive bytes follow.
+link_section_count: fn(bufs: [[U8]], b: Int, base: Int, size: Int, shoff: Int) -> Int? {
+    left: base + size - shoff
+    if shoff < base + LINK_EHDR_SIZE || left < 64 { return None }
+    declared: link_u16(bufs, b, base + 60)
+    count: if declared == 0 { link_u64(bufs, b, shoff + 32) } else { declared }
+    if count == 0 || count > left.div_nonneg(64) { return None }
+    Val(count)
 }
 
 link_u32: fn(bufs: [[U8]], b: Int, at: Int) -> Int {
