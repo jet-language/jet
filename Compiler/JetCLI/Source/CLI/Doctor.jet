@@ -42,6 +42,8 @@ Check: struct {
     detail: String,
     fix: String?,
     auto_fixable: Bool,
+    stray: String{""},
+    identity: doctor_files.FileID?{None},
 }
 
 ok2: fn(section: String, label: String, detail: String) -> Check {
@@ -131,13 +133,17 @@ check_lsp: fn() -[Env, Exec, Time.Wait]> Check {
 
 // A cache dir is healthy when it is a directory or does not exist yet (it is
 // created on demand). A path that exists but is not a directory is a problem
-// with an auto-fix: remove it.
+// with an auto-fix only for a regular file.
 cache_dir: fn(label: String, dir: String) -[FS]> Check {
     if !doctor_files.exists(dir) {
         return ok2("cache", label, "{dir} (created on demand)")
     }
     if !doctor_files.is_dir(dir) {
-        return problem2("cache", label, "{dir} exists but is not a directory", "remove `{dir}` so Jet can recreate it", true)
+        info: doctor_files.lstat(dir) !! return problem2("cache", label, "cannot inspect `{dir}`", "check the cache permissions", false)
+        ^check: problem2("cache", label, "{dir} exists but is not a directory", "remove `{dir}` so Jet can recreate it", info.is_file)
+        check.stray = dir.copy()
+        check.identity = Val(info.id)
+        return check
     }
     ok2("cache", label, dir)
 }
@@ -253,22 +259,28 @@ apply_fixes: fn(checks: [Check]) -[FS]> [String] {
     ^fixed: [String]{}
     loop check in checks {
         if check.health != .Problem || !check.auto_fixable || check.section != "cache" { skip }
-        // The detail is "<path> exists but is not a directory".
-        path: if check.detail.split_once(" exists") == .Val(pair) { pair.before } else { check.detail.copy() }
-        if remove2(path) { fixed.push(check.label.copy()) }
+        expected: check.identity ?? skip
+        parent: doctor_files.open_directory(doctor_files.dirname(check.stray)) !! skip
+        name: doctor_files.basename(check.stray)
+        info: parent.entry_stat(name) !! skip
+        if !info.is_file || info.is_symlink || info.id != expected { skip }
+        if parent.remove(name) == .Ok(_) { fixed.push(check.label.copy()) }
     }
     fixed
 }
 
-remove2: fn(path: String) -[FS]> Bool {
-    if doctor_files.remove(path) == {
-        .Err(_) -> {}
-        .Ok(_) -> return true
-    }
-    if doctor_files.remove_all(path) == {
-        .Err(_) -> false
-        .Ok(_) -> true
-    }
+#Test("cache repair uses the inspected file and leaves a replacement directory alone") {
+    scratch: doctor_files.temp_dir("doctor-cache") !! panic("{err:Debug}")
+    wanted: "{scratch.path}/Folder exists here"
+    neighbor: "{scratch.path}/Folder"
+    doctor_files.write(wanted, "stray") !! panic("{err:Debug}")
+    doctor_files.write(neighbor, "mine") !! panic("{err:Debug}")
+    checks: [Check]{cache_dir("ffi", wanted)}
+    assert_eq(apply_fixes(checks), [String]{"ffi"})
+    assert_eq(doctor_files.read(neighbor) !! "", "mine")
+    doctor_files.create_dir_all(wanted) !! panic("{err:Debug}")
+    assert_eq(apply_fixes(checks).len(), 0)
+    assert(doctor_files.is_dir(wanted))
 }
 
 // A `--target` machine: the plan admitted only declared target machines.

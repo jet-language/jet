@@ -7941,6 +7941,15 @@ priv driver_closed: fn(driver: DBDriver) -> Bool { !driver.live }
 priv error: fn(driver: DBDriver) -> DBError {
     message: prep.errmsg(driver.database)
     code: prep.extended_errcode(driver.database)
+    if code == base.READONLY_DIRECTORY {
+        loop slot in driver.database.dbs {
+            if slot.bt < 0 { skip }
+            path: driver.database.btrees[slot.bt].pager.filename
+            if path != "" && !os.os_directory_readable(path) {
+                return db_error("cannot write the database. Grant read permission on the folder `{os.os_directory_name(path)}` so the journal can be synced")
+            }
+        }
+    }
     if code == base.BUSY_SNAPSHOT { return DBError.SnapshotConflict(message) }
     primary: code & 255
     if primary == base.BUSY { return DBError.Busy(message) }
@@ -7952,6 +7961,7 @@ priv error: fn(driver: DBDriver) -> DBError {
 // otherwise `Failed` with `text`, which says what could not be done.
 priv control_error: fn(driver: DBDriver, text: String) -> DBError {
     failure: error(driver)
+    if prep.extended_errcode(driver.database) == base.READONLY_DIRECTORY { return failure }
     if failure == .Failed(_) { return db_error(text) }
     failure
 }
@@ -10961,4 +10971,25 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
     assert_eq(store.execute(SQLUnfilteredMutation{DELETE FROM logs}.allow_purge("retention") !! panic("authorize: {err:Debug}")) !! panic("purge: {err:Debug}"), 1)
     remaining: scope.query_one(select) !! panic("read: {err:Debug}")
     assert(remaining == None)
+}
+
+#Test("durability refuses the first write in a non-readable folder without touching the database") {
+    dir: files.temp_dir("jet-db-dir-right-") !! panic("scratch")
+    path: "{dir.path}/data.db"
+    store: open(path)
+    _: migrate(store.all_rows(), "t", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
+    initial: files.read_bytes(path) !! panic("initial")
+    files.set_mode(dir.path, 0o311) !! panic("restrict parent")
+    if !os.os_directory_readable(path) {
+        assert_eq((store.query(SQL{SELECT v FROM t}) !! panic("reading needs no directory write")).len(), 0)
+        if store.execute(SQL{INSERT INTO t (v) VALUES (1)}) == {
+            .Err(.Failed(reason)) -> assert(reason.contains(dir.path) && reason.contains("read permission"))
+            .Err(_) | .Ok(_) -> panic("the first write must report the missing right")
+        }
+        assert(!files.exists("{path}-journal"))
+        assert_eq(files.read_bytes(path) !! panic("after refusal"), initial)
+    }
+    files.set_mode(dir.path, 0o700) !! panic("restore parent")
+    assert_eq(store.execute(SQL{INSERT INTO t (v) VALUES (2)}) !! panic("retry"), 1)
+    assert(store.close())
 }

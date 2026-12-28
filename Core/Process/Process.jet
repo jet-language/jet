@@ -861,10 +861,19 @@ run: fn(argv: [String], authority: Authority?{None}) -[Exec]> ProcessReceipt IOE
     rt.spec_parent_death(cmd(argv)).run()!
 }
 
+priv exec_program_safe: fn(program: String) -> Bool {
+    if program == "" { return false }
+    loop byte in program.bytes() {
+        code: Int{byte}
+        if code < 32 || code == 127 || code == 34 || code == 92 { return false }
+    }
+    true
+}
+
 priv authority_covers_exec: fn(authority: Authority, argv: [String]) -> Bool {
     wire: files_rt.authority_to_wire(authority)
     if wire == "" { return false }
-    program: if argv.len() > 0 { "Exec(\"{argv[0]}\")" } else { "" }
+    program: if argv.len() > 0 && exec_program_safe(argv[0]) { "Exec(\"{argv[0]}\")" } else { "" }
     loop right in wire.split("\n") {
         if right == "" { skip }
         if authority_rt.covers(right, "Exec") { return true }
@@ -1730,8 +1739,8 @@ impl TerminalSession {
 /// ```
 status_ok: fn(receipt: ProcessReceipt) -> Bool { receipt.success }
 
-/// The path a shell would run for `name`: `name` itself when it holds a path
-/// separator, else the first file of that name in a $PATH directory.
+/// The executable path for `name`: `name` itself when it holds a path
+/// separator, else the first executable of that name in a nonempty $PATH entry.
 ///
 /// ```jet
 /// which("sh") != None // => true
@@ -1760,10 +1769,11 @@ priv path_is_absolute: fn(path: String) -> Bool {
     raw.len() >= 3 && ((raw[0] >= (U8{65}) && raw[0] <= (U8{90})) || (raw[0] >= (U8{97}) && raw[0] <= (U8{122}))) && raw[1] == (U8{58}) && (raw[2] == (U8{47}) || raw[2] == (U8{92}))
 }
 
-// A PATH search follows a final link, as a shell does: package managers install tools as links.
+// A PATH search follows a final link and requires execute permission, skipping non-executable files.
 priv resolves_to_file: fn(path: String) -[FS]> Bool {
     row: files_rt.stat_at(-1, path, true) !! return false
-    row[0] == 0
+    if row[0] != 0 { return false }
+    files.can_execute(path)
 }
 
 priv path_join: fn(base: String, name: String) -> String {
@@ -1997,7 +2007,7 @@ priv path_parts: fn(value: String, separator: U8) -> [String] {
     ^i: 0
     loop i <= raw.len() {
         if i == raw.len() || raw[i] == separator {
-            if i == start { out.push(".") } else {
+            if i != start {
                 out.push(String.from_bytes(slice_u8(raw, start, i)) !! panic("core.process.process.path_parts: Core-built text is not UTF-8: {err:Debug}"))
             }
             start = i + 1
@@ -2454,4 +2464,20 @@ continued}
     assert(authority_covers_exec(Authority.from_rights(["Exec(\"printf\")"]), [String]{"printf", "x"}))
     assert(!authority_covers_exec(Authority.from_rights(["IO"]), [String]{"printf", "x"}))
     assert(!authority_covers_exec(Authority.from_rights(["Exec", "IO"]).without("Exec"), [String]{"printf", "x"}))
+    assert(!authority_covers_exec(Authority.from_rights(["Exec(\"printf\")"]), [String]{"printf\")\nExec(\"evil", "x"}))
+}
+
+#Test("empty PATH segments are skipped and non-executable files are not chosen") {
+    assert_eq(path_parts(":/bin::/usr/bin:", U8{58}), [String]{"/bin", "/usr/bin"})
+    assert_eq(path_parts("", U8{58}), [String]{})
+    dir: files.mkdtemp("process-path-guard-") !! panic("mkdtemp")
+    tool: "{dir}/only-in-cwd"
+    files.write(tool, "#!/bin/sh\nexit 0\n") !! panic("write tool")
+    files.set_mode(tool, 493) !! panic("chmod tool")
+    plain: "{dir}/not-exec"
+    files.write(plain, "data\n") !! panic("write plain")
+    files.set_mode(plain, 420) !! panic("chmod plain")
+    assert(!resolves_to_file(plain), "non-executable file must not resolve on PATH")
+    assert(resolves_to_file(tool), "executable file must resolve")
+    files.remove_all(dir) !! panic("cleanup")
 }

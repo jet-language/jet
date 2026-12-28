@@ -344,6 +344,17 @@ grammar_tokens: fn(root: String, constants: [GrammarConstant]) -[FS]> [GrammarTo
     Ok(tokens)
 }
 
+#Test("grammar rows read nested constant names and reject empty path segments") {
+    constants: [GrammarConstant]{GrammarConstant{name: "KW_IF", path: "tokens.jet", value: "if"}}
+    row: "{{ text: syntax.math_layout.KW_IF, class: HighlightClass.KeywordControl, }}"
+    token: grammar_row(row, row.bytes(), 2, constants) !! panic("{err:Debug}")
+    found: token ?? panic("expected a grammar token")
+    assert_eq(found.text, "if")
+    invalid: "{{ text: syntax..KW_IF, class: HighlightClass.KeywordControl, }}"
+    missing: grammar_row(invalid, invalid.bytes(), 2, constants) !! panic("{err:Debug}")
+    assert(missing == None)
+}
+
 // One `{ text: X, class: HighlightClass.Y, }` row whose `text:` starts at
 // `at`; None when the row has another shape.
 grammar_row: fn(table: String, raw: [U8], at: Int, constants: [GrammarConstant]) -> GrammarToken? status_read.ReadError! {
@@ -362,8 +373,8 @@ grammar_row: fn(table: String, raw: [U8], at: Int, constants: [GrammarConstant])
         else -> {
             ^end: shared5.grammar_ident_end(raw, cursor)
             if end == cursor { return Ok(None) }
-            // `math_layout.KW_IF`: the constant's own name, after its module.
-            if end < raw.len() && raw[end] == (U8{46}) {
+            // Resolve the final name in a qualified constant such as syntax.math_layout.KW_IF.
+            loop end < raw.len() && raw[end] == (U8{46}) {
                 cursor = end + 1
                 end = shared5.grammar_ident_end(raw, cursor)
                 if end == cursor { return Ok(None) }

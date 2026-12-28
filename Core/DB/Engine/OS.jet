@@ -222,6 +222,8 @@ OS_ETIMEDOUT: 110
 // access(2) modes and the st_mode file-type field.
 OS_F_OK: 0
 
+OS_R_OK: 4
+
 OS_W_OK_R_OK: 6
 
 OS_X_OK_W_OK: 3
@@ -497,7 +499,7 @@ os_sync: fn(file: ^DBFile, flags: Int) -[DB]> SQLError! {
     Ok()
 }
 
-// The parent directory of a database journal or WAL file.
+// The parent used for both the early permission check and the barrier.
 os_directory_name: fn(path: String) -> String {
     bytes: path.bytes()
     // sqlite3_snprintf(MAX_PATHNAME, ...) keeps at most MAX_PATHNAME-1 bytes.
@@ -513,6 +515,13 @@ os_directory_name: fn(path: String) -> String {
 
 os_open_directory: fn(path: String) -[DB]> Int {
     rt.vfs_open(os_directory_name(path), OS_O_RDONLY, 0)
+}
+
+// The parent must be readable to open it for the journal barrier.
+// Check that right before taking a write transaction, even when the
+// database itself was opened in an earlier, read-only operation.
+os_directory_readable: fn(path: String) -[DB]> Bool {
+    rt.vfs_access(os_directory_name(path), OS_R_OK) == 0
 }
 
 // Jet asks for a durable directory entry. Keep the first error, including

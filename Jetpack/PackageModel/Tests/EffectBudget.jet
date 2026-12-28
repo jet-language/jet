@@ -379,3 +379,15 @@ pkg_test_owner_module: fn(path: String) -> effect_budget.Module {
     assert_eq(parsed.packages[1].pass_through_positions, [String]{"dep.apply#0", "dep.draw#0.render", "dep.show#0:Source.text"})
     files.remove_all(root).drop("cleanup")
 }
+
+#Test("dependency grants are enforced even without top-level allow or deny") {
+    manifest: shared4.PackageFacts.parse("name: \"app\"\nversion: \"0.1.0\"\nedition: \"2026\"\nauthority: {{\n    grants: {{\n        email: {{ allow: [IO], deny: [Rand] }}\n    }}\n}}\n", "test") !! panic("manifest should parse")
+    assert(manifest.effects_enabled)
+    assert_eq(manifest.authority.allow, None)
+    assert_eq(manifest.authority.deny, None)
+    entries: effect_budget.pkg_compute_package_effects(pkg_test_effect_program(), pkg_test_effect_functions(true, [String]{"FS.Read"}))
+    diagnostics: effect_budget.pkg_effect_enforce(entries, manifest)
+    assert_eq(diagnostics.len(), 1)
+    assert_eq(diagnostics[0].code, "E1220")
+    assert(diagnostics[0].what.contains("`email`"), diagnostics[0].what)
+}

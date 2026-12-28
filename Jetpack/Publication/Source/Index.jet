@@ -5,6 +5,7 @@
 // InvalidData reports InvalidInput (CORE-GAPS 11); open/create/fsync and
 // Stat.modified nanoseconds owe #3593. No Other-kind fallback.
 use {
+    package_names: jet_pkg_model.shared4
     foundation: jet_foundation.common
     registry_identity: jet_pkg_model.registry_identity
     tree_hash: jetpack_foundation.tree_hash
@@ -358,14 +359,8 @@ publication_read_error: fn(kind: PublicationIOKind, path: String, cause: String)
 }
 
 publication_validate_index_component: fn(value: String, label: String) IOError! {
-    if value == "" || value == "." || value == ".." || value.contains("/") || value.contains("\\") {
+    if !package_names.pkg_validate_dependency_name(value) {
         return Err(publication_index_error(.InvalidInput, value, "registry {label} is not one safe path component"))
-    }
-    loop byte in value.bytes() {
-        code: Int{byte}
-        if code < 32 || code == 127 {
-            return Err(publication_index_error(.InvalidInput, value, "registry {label} is not one safe path component"))
-        }
     }
 }
 
@@ -383,6 +378,8 @@ publication_read_entries: fn(repo: String, name: String) -[FS]> [PublicationInde
         line_number += 1
         if raw.trim() == "" { skip }
         entry: publication_index_parse_line(raw) ?? return Err(publication_index_error(.InvalidInput, path, "malformed registry index record at line {line_number}"))
+        if entry.name != name { return Err(publication_index_error(.InvalidInput, path, "index entry does not name `{name}`")) }
+        publication_validate_index_component(entry.version, "package version")!
         out.push(entry)
     }
     Ok(out)

@@ -1,19 +1,29 @@
-// Foreign imports the driver refuses: a bad member in a list, and an import
-// name used twice.
+// Source-declared C providers, callbacks and ordinary module imports.
 use shared4: jet_driver.shared4
 use {
+    foreign_deps: jet_driver.foreign_deps
     cli_seams
     method_idioms
     pipeline: jet_driver.pipeline
 }
 
-foreign_compile: fn(source: String) -> shared4.CompileResult Err! {
+foreign_source_file: fn(relative: String, source: String) -> shared4.AuthorizedSourceFile {
+    shared4.AuthorizedSourceFile{
+        path: "/seams-fixture/{relative}",
+        relative_path: relative.copy(),
+        identity: "source:{relative}",
+        source: source.copy(),
+    }
+}
+
+foreign_source_compile: fn(source: String, files: [shared4.AuthorizedSourceFile]) -> shared4.CompileResult Err! {
     ^request: cli_seams.seams_request(source, shared4.CompileMode.Program)
     request.core_sources = method_idioms.idiom_core_rows()
+    request.authorized_sources.roots[0].files.extend(files)
     pipeline.compile2(request)!
 }
 
-foreign_errors: fn(result: shared4.CompileResult) -> [String] {
+foreign_source_errors: fn(result: shared4.CompileResult) -> [String] {
     ^errors: [String]{}
     loop diagnostic in result.diagnostics {
         if diagnostic.severity == 1 { errors.push("{diagnostic.code}: {diagnostic.what}") }
@@ -21,9 +31,103 @@ foreign_errors: fn(result: shared4.CompileResult) -> [String] {
     errors
 }
 
+#Test("non-C language names have ordinary missing module diagnostics") {
+    loop path in [String]{"cpp.counter", "js.plotly", "py.ops", "go.lib", "cobol.payroll", "php.lib", "ruby.lib", "swift.foundation", "rust.lib", "asm.lib", "com.excel"} {
+        result: foreign_source_compile("use lib: {path}\n\nrun: fn() {{}}\n", [shared4.AuthorizedSourceFile]{})!
+        errors: foreign_source_errors(result)
+        assert(errors.len() == 1 && errors[0].starts_with("E0603: ") && errors[0].contains(path), errors.join("; "))
+    }
+}
+
+#Test("a local module can use a language name with alias and member imports") {
+    files: [shared4.AuthorizedSourceFile]{
+        foreign_source_file("swift.jet", "foundation: fn() -> Int {{ 7 }}\nui: fn() -> Int {{ 8 }}\n"),
+    }
+    alias_result: foreign_source_compile("use platform: swift\nrun: fn() {{ print(platform.foundation()) }}\n", files)!
+    alias_errors: foreign_source_errors(alias_result)
+    assert(alias_errors.len() == 0, alias_errors.join("; "))
+    list_result: foreign_source_compile("use swift.[foundation, ui]\nrun: fn() {{ print(foundation() + ui()) }}\n", files)!
+    list_errors: foreign_source_errors(list_result)
+    assert(list_errors.len() == 0, list_errors.join("; "))
+}
+
+foreign_plot_compile: fn(source: String) -> shared4.CompileResult Err! {
+    manifest: [String]{
+        "name: \"plots\"",
+        "version: \"0.1.0\"",
+        "deps: {{ plotly: c@system, d3: c@system }}",
+        "authority: {{ allow: [IO, FFI(\"plotly\"), FFI(\"d3\")] }}",
+    }.join("\n")
+    declarations: [String]{
+        "#Import c.plotly: module {{",
+        "    scatter: fn() -> Int = \"plotly_scatter\"",
+        "}}",
+        "#Import c.d3: module {{",
+        "    select: fn() -> Int = \"d3_select\"",
+        "}}",
+    }.join("\n")
+    foreign_source_compile("{source}\n{declarations}\n", [shared4.AuthorizedSourceFile]{foreign_source_file("package.jet", manifest)})!
+}
+
+#Test("source C aliases and member lists link only the providers of live symbols") {
+    result: foreign_plot_compile("use {{\n    plot: c.plotly\n    c.[d3]\n}}\nrun: fn() {{\n    print(plot.scatter())\n    print(d3.select())\n}}")!
+    errors: foreign_source_errors(result)
+    assert(errors.len() == 0, errors.join("; "))
+    assert_eq(result.foreign_link.libraries, [String]{"d3", "plotly"})
+    scatter: foreign_deps.foreign_link_live(result.foreign_link, [String]{"plotly_scatter"})
+    assert_eq(scatter.libraries, [String]{"plotly"})
+    select_live: foreign_deps.foreign_link_live(result.foreign_link, [String]{"d3_select"})
+    assert_eq(select_live.libraries, [String]{"d3"})
+}
+
+#Test("inline module foreign imports and namespace re-exports resolve source declarations") {
+    inline_source: [String]{
+        "use c.[d3]",
+        "nested: module {{",
+        "    use inner_plot: c.plotly",
+        "    inner: fn() -> Int {{ return inner_plot.scatter() }}",
+        "}}",
+        "run: fn() {{",
+        "    print(d3.select())",
+        "    print(nested.inner())",
+        "}}",
+    }
+    inline_result: foreign_plot_compile(inline_source.join("\n"))!
+    inline_errors: foreign_source_errors(inline_result)
+    assert(inline_errors.len() == 0, inline_errors.join("; "))
+
+    reexport_source: [String]{
+        "nested: module {{",
+        "    plots: c.plotly",
+        "}}",
+        "run: fn() {{ print(nested.plots.scatter()) }}",
+    }
+    reexport_result: foreign_plot_compile(reexport_source.join("\n"))!
+    reexport_errors: foreign_source_errors(reexport_result)
+    assert(reexport_errors.len() == 0, reexport_errors.join("; "))
+
+    inline_list_source: [String]{
+        "nested: module {{",
+        "    use c.[d3]",
+        "    inner: fn() -> Int {{ return d3.select() }}",
+        "}}",
+        "run: fn() {{ print(nested.inner()) }}",
+    }
+    inline_list_result: foreign_plot_compile(inline_list_source.join("\n"))!
+    inline_list_errors: foreign_source_errors(inline_list_result)
+    assert(inline_list_errors.len() == 0, inline_list_errors.join("; "))
+}
+
+#Test("a C use without a source declaration does not invent symbols") {
+    result: foreign_source_compile("use plot: c.plotly\n\nrun: fn() {{ print(plot.scatter()) }}\n", [shared4.AuthorizedSourceFile]{})!
+    errors: foreign_source_errors(result)
+    detail: errors.join("; ")
+    assert(detail.contains("E3217: ") && detail.contains("scatter"), detail)
+}
+
 #Test("foreign member list rejects one invalid dotted member with E0611 without partial import") {
-    result: foreign_compile("use c.[zlib.missing, sqlite3]\n\nrun: fn() {{ print(1) }}\n")!
-    errors: foreign_errors(result)
+    result: foreign_source_compile("use c.[zlib.missing, sqlite3]\n\nrun: fn() {{ print(1) }}\n", [shared4.AuthorizedSourceFile]{})!
+    errors: foreign_source_errors(result)
     assert(errors.len() == 1 && errors[0].starts_with("E0611: ") && errors[0].contains("foreign library namespace"), errors.join("; "))
 }
 
@@ -39,7 +143,119 @@ foreign_errors: fn(result: shared4.CompileResult) -> [String] {
         "run: fn() {{ print(1) }}",
         "",
     }
-    result: foreign_compile(source.join("\n"))!
-    errors: foreign_errors(result)
+    result: foreign_source_compile(source.join("\n"), [shared4.AuthorizedSourceFile]{})!
+    errors: foreign_source_errors(result)
     assert(errors.len() == 1 && errors[0].starts_with("E0105: ") && errors[0].contains("The import name `lib` is used twice"), errors.join("; "))
+}
+
+#Test("split ABI and safe wrapper sources for cpp and py resolve without duplicate definition") {
+    manifest: [String]{
+        "name: \"bridges\"",
+        "version: \"0.1.0\"",
+        "deps: {{ jet_cpp_counter: c@system, jet_py_ops: c@system }}",
+        "authority: {{ allow: [IO, FFI(\"jet_cpp_counter\"), FFI(\"jet_py_ops\")] }}",
+    }.join("\n")
+    counter: [String]{
+        "#Import c.jet_cpp_counter: module {{",
+        "    take_error: fn() -> Int = \"jet_cpp_counter_take_error\"",
+        "    apply: fn(value: Int) -> Int = \"jet_cpp_counter_apply\"",
+        "}}",
+        "cpp_mod: module {{",
+        "    use abi: c.jet_cpp_counter",
+        "    #Error",
+        "    CppError: enum {{ Exception }}",
+        "    apply: fn(value: Int) -> Int CppError! {{",
+        "        result_value: abi.apply(value)",
+        "        if abi.take_error() != 0 {{ return Err(CppError.Exception) }}",
+        "        return Ok(result_value)",
+        "    }}",
+        "}}",
+    }
+    ops: [String]{
+        "#Import c.jet_py_ops: module {{",
+        "    add: fn(arg0: Int, arg1: Int) -> Int = \"jet_py_ops_add\"",
+        "    take_error: fn() -> Int = \"jet_py_ops_take_error\"",
+        "}}",
+        "py_mod: module {{",
+        "    use abi: c.jet_py_ops",
+        "    #Error",
+        "    PyError: enum {{ Failed }}",
+        "    add: fn(arg0: Int, arg1: Int) -> Int PyError! {{",
+        "        value: abi.add(arg0, arg1)",
+        "        if abi.take_error() != 0 {{ return Err(PyError.Failed) }}",
+        "        return Ok(value)",
+        "    }}",
+        "}}",
+    }
+    files: [shared4.AuthorizedSourceFile]{
+        foreign_source_file("package.jet", manifest),
+        foreign_source_file("counter.jet", counter.join("\n")),
+        foreign_source_file("ops.jet", ops.join("\n")),
+    }
+    main_source: [String]{
+        "run: fn() {{",
+        "    print(cpp_mod.apply(41) !! -1)",
+        "    print(py_mod.add(20, 22) !! -1)",
+        "}}",
+    }
+    result: foreign_source_compile(main_source.join("\n"), files)!
+    errors: foreign_source_errors(result)
+    assert(errors.len() == 0, errors.join("; "))
+    assert_eq(result.foreign_link.libraries, [String]{"jet_cpp_counter", "jet_py_ops"})
+}
+
+foreign_callback_check: fn(declaration: String, body: String) -> shared4.CompileResult Err! {
+    manifest: [String]{
+        "name: \"callbacks\"",
+        "version: \"0.1.0\"",
+        "deps: {{ source: c@system }}",
+        "authority: {{ allow: [IO, FFI(\"source\")] }}",
+    }.join("\n")
+    source: [String]{
+        "use source: c.source",
+        "#Import c.source: module {{",
+        "    {declaration}",
+        "}}",
+        "run: fn() {{",
+        body.copy(),
+        "}}",
+    }.join("\n")
+    ^request: cli_seams.seams_request(source, shared4.CompileMode.Check)
+    request.core_sources = method_idioms.idiom_core_rows()
+    request.authorized_sources.roots[0].files.push(foreign_source_file("package.jet", manifest))
+    request.hold_check_state = true
+    pipeline.compile2(request)!
+}
+
+#Test("a checked C function pointer has a native symbol but no managed callback plan") {
+    declaration: "on_data: fn(callback: fn(I32) -[]> I32) -> I32 = \"call_once\""
+    result: foreign_callback_check(declaration, "    print(source.on_data(fn(value) {{ value + 1 }}))")!
+    assert(result.complete, foreign_source_errors(result).join("; "))
+    held: result.held.move() ?? panic("a held check keeps its compile state")
+    ^matches: 0
+    loop checked in held.modules {
+        loop row in checked.foreign_functions {
+            if row.symbol != "call_once" { skip }
+            matches += 1
+            assert_eq(row.name, "on_data")
+            assert_eq(row.abi, "C")
+            assert(checked.foreign_providers.any(fn(provider) { provider.library == "source" && provider.module_identity == row.module_identity }), "the callback belongs to the checked source provider")
+            assert(row.callback_transport == None && row.callback_plan_digest == None && row.callback_identity == None, "an ordinary callback must not publish a managed plan")
+        }
+    }
+    assert_eq(matches, 1)
+}
+
+#Test("a source C callback cannot retain a local capture") {
+    declaration: "on_data: fn(callback: fn(I32) -[]> I32) -> I32 = \"call_once\""
+    result: foreign_callback_check(declaration, "    offset: I32{{1}}\n    print(source.on_data(fn(value) {{ value + offset }}))")!
+    errors: foreign_source_errors(result)
+    assert(errors.any(fn(error) { error.starts_with("E3203: ") && error.contains("fn(I32)") }), errors.join("; "))
+}
+
+#Test("a handwritten event signature cannot claim a managed registration") {
+    declaration: "on_data: fn(callback: fn(FfiCallbackEvent<I64>)) -> FfiCallbackRegistration = \"on_data\""
+    result: foreign_callback_check(declaration, "    _sub: source.on_data(fn(event) {{ _: event.value }})")!
+    errors: foreign_source_errors(result)
+    assert(errors.any(fn(error) { error.starts_with("E3203: ") && error.contains("FfiCallbackEvent") }), errors.join("; "))
 }
