@@ -3504,6 +3504,10 @@ priv civil_fixed_zone: fn(offset: Int) -> Zone {
     Zone{name_value: civil_offset(offset), data: ZoneData{transitions: [ZoneTransition]{}, infos: [ZoneInfo]{ZoneInfo{offset: offset, is_dst: false}}}}
 }
 
+priv civil_utc_name: fn(name: String) -> Bool {
+    name == "UTC" || name == "Etc/UTC" || name == "Z"
+}
+
 /// The zone `name` names: `UTC`, a fixed `±HH:MM` offset, or an IANA zone
 /// from `JET_TZDB_DIR` or `TZDIR` when set, else the bundled database, else
 /// the host's. An unknown or path-escaping name fails.
@@ -3516,7 +3520,7 @@ priv civil_fixed_zone: fn(offset: Int) -> Zone {
 /// zone("../etc/passwd") == .Err(_) // => true
 /// ```
 zone: fn(name: String) -[Env, FS.Read]> Zone TimeError! {
-    if name == "UTC" || name == "Etc/UTC" || name == "Z" { return Ok(utc()) }
+    if civil_utc_name(name) { return Ok(utc()) }
     if name.starts_with("+") || name.starts_with("-") {
         return Ok(civil_fixed_zone(civil_parse_offset(name)!))
     }
@@ -4628,7 +4632,14 @@ priv civil_build_parsed_date: fn(fields: TimeParsedFields) -> LocalDate TimeErro
         if doy < 1 || doy > max_doy {
             return Err(TimeError{reason: "day of year out of range: {doy}"})
         }
-        return Ok(new(y, 1, 1).add_days(doy - 1))
+        date: new(y, 1, 1).add_days(doy - 1)
+        if fields.month == .Val(month) && month != date.month() {
+            return Err(TimeError{reason: "month {month} disagrees with day of year {doy}"})
+        }
+        if fields.day == .Val(day) && day != date.day() {
+            return Err(TimeError{reason: "day {day} disagrees with day of year {doy}"})
+        }
+        return Ok(date)
     }
     m: fields.month ?? return Err(TimeError{reason: "parsed date is missing month"})
     d: fields.day ?? return Err(TimeError{reason: "parsed date is missing day"})
@@ -4683,6 +4694,12 @@ priv civil_parse_datetime_format: fn(text: String, pattern: String) -> DateTime 
     date: civil_build_parsed_date(fields)!
     clock: civil_build_parsed_clock(fields, true)!
     offset: fields.offset_seconds ?? 0
+    if fields.zone_name == .Val(name) {
+        if !civil_utc_name(name) {
+            return Err(TimeError{reason: "use ZonedDateTime.parse_format to resolve zone {name}"})
+        }
+        if offset != 0 { return Err(TimeError{reason: "offset does not match UTC"}) }
+    }
     if clock.leap && offset != 0 {
         return Err(TimeError{reason: "leap second requires UTC offset"})
     }
@@ -4706,6 +4723,9 @@ priv civil_parse_zoned_format: fn(text: String, pattern: String) -[Env, FS.Read]
         seconds: saturating_sub_ns(civil_utc(date, clock.time), offset)
         if clock.leap && !civil_leap_epoch(civil_i64(seconds + 1)) {
             return Err(TimeError{reason: "no UTC leap second on {date}"})
+        }
+        if civil_zone_info(z, seconds).offset != offset {
+            return Err(TimeError{reason: "offset does not match zone {zname}"})
         }
         return Ok(zoned(civil_timestamp(seconds, clock.time.nanos, clock.leap), z))
     }
