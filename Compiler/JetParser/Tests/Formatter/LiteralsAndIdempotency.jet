@@ -174,3 +174,42 @@ run: fn() Never! {
     assert(formatted.contains("f: fn(n) -> Int Never! {{"), "a lambda, whose errors are inferred, keeps Never!")
     assert_eq(parser.jet_format_source(formatted, false).text, formatted)
 }
+
+#Test("backticks at either edge of raw text stay separate from its fences") {
+    loop value in [String]{"`hi`", "`hi", "hi`", "`", " `hi` "} {
+        source: "run: fn() {{ print(`` {value} ``) }}\n"
+        loop simplify in [Bool]{false, true} {
+            formatted: parser.jet_format_source(source, simplify)
+            assert(formatted.ok)
+            assert_eq(formatted.text, source)
+        }
+    }
+}
+
+#Test("a quote run inside multiline text cannot end the literal") {
+    source: `run: fn() {
+    msg: """
+    \"\"\"
+    print("still text")
+    _k: \"\"\"\"
+    """
+    print(msg)
+}
+`
+    loop simplify in [Bool]{false, true} {
+        first: parser.jet_format_source(source, simplify)
+        assert(first.ok)
+        assert_eq(parser.jet_format_source(first.text, simplify).text, first.text)
+        assert(parser.jfmt_structure_change(parser.parse_source(source.bytes()), parser.parse_source(first.text.bytes())) == None)
+    }
+}
+
+#Test("a nested comment stays in its interpolation") {
+    source: `run: fn() { print("n={/* " /* } */ " */ 7}") }`
+    loop simplify in [Bool]{false, true} {
+        result: parser.jet_format_source(source, simplify)
+        assert(result.ok)
+        assert(result.text.contains(`/* " /* } */ " */`))
+        assert_eq(parser.jet_format_source(result.text, simplify).text, result.text)
+    }
+}
