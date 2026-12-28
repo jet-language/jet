@@ -6,7 +6,6 @@ package: {
 }
 
 use tasks: core.tasks
-use time: core.time
 
 #Error
 StepError: enum {
@@ -31,30 +30,34 @@ checked_double: fn(n: Int) -> Int StepError! {
     Ok(n * 2)
 }
 
-delayed_square: fn(n: Int) -[Time.Wait]> Int {
-    if n == 1 { time.sleep(5ms) }
-    n * n
+delayed_square: fn(n: Int, gate: Receiver<Int>, release: Sender<Int>) -[Time.Wait]> Int {
+    // The second square must be computed before the first, regardless of scheduling.
+    if n == 1 { _: gate.receive() !! panic("square gate closed") }
+    square: n * n
+    if n == 2 { release.send(square) !! panic("square gate closed") }
+    square
 }
 
-run_checked: fn(src: ^^Stream<Int>) -> [Int] StepError! {
+run_checked: fn(src: ^^Stream<Int>, step: fn(Int) -> Int StepError!) -> [Int] StepError! {
     ^out: [Int]{}
     loop n in src {
-        out.push(checked_double(n)!)
+        out.push(step(n)!)
     }
     Ok(out)
 }
 
 run: fn() {
-    sync_out: run_checked(numbers()) !! panic("unexpected failure")
+    sync_out: run_checked(numbers(), checked_double) !! panic("unexpected failure")
     print("sync: {sync_out}")
 
+    {sender: release, receiver: gate}: channel<Int>(1)
     ^ordered: [Int]{}
-    loop sq in numbers() |> tasks.map_concurrent(<>, fn(n: Int) { delayed_square(n) }, limit: 2, order: .Source) {
+    loop sq in numbers() |> tasks.map_concurrent(<>, fn(n: Int) { delayed_square(n, gate, release) }, limit: 2, order: .Source) {
         ordered.push(sq)
     }
     print("concurrent source order: {ordered}")
 
-    failed: if run_checked(bad_numbers()) == {
+    failed: if run_checked(bad_numbers(), checked_double) == {
         .Ok(_) -> "ok"
         .Err(.Negative(v)) -> "negative:{v}"
     }
