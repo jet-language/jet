@@ -171,3 +171,116 @@ env_files_test_action: fn(plan: file_sync.FilePlan, destination: String) -> file
     assert(!files.exists(files.join(root, ".jet")))
     files.remove_all(root).drop("temp project cleanup")
 }
+
+#Test("managed sync preserves a concurrent creation and undoes earlier work") {
+    root: env_files_test_project("jet-managed-create-")
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{env_files_test_declaration("a", false), env_files_test_declaration("b", false)})
+    files.write("{root}/b", "mine") !! panic("edit")
+    assert(plan.apply() == .Err(_))
+    assert_eq(files.read("{root}/b") !! panic("read"), "mine")
+    assert(files.stat("{root}/a") == .Err(.NotFound(_)))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("managed sync refuses an edited copy after planning") {
+    root: env_files_test_project("jet-managed-edit-")
+    ^file: env_files_test_declaration("a", false)
+    file.mode = managed_files.FileMode.Copy
+    _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()}))
+    file.content = Val("next".bytes())
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{file.copy()})
+    files.write("{root}/a", "mine") !! panic("edit")
+    assert(plan.apply() == .Err(_))
+    assert_eq(files.read("{root}/a") !! panic("read"), "mine")
+    assert(file_sync.env_files_plan(root, [env_model.ManagedFile]{file}) == .Err(_))
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("managed sync completes an interrupted replacement without overwriting edits") {
+    root: env_files_test_project("jet-managed-recover-")
+    ^file: env_files_test_declaration("a", false)
+    file.mode = managed_files.FileMode.Copy
+    _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()}))
+    // A stop after the exchange leaves new bytes and the old state.
+    file.content = Val("next".bytes())
+    files.write_atomic("{root}/a", "next".bytes()) !! panic("exchange")
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{file.copy()})
+    assert(plan.has_changes())
+    _: env_files_test_apply(plan)
+    assert(!env_files_test_plan(root, [env_model.ManagedFile]{file}).has_changes())
+    assert_eq(files.read("{root}/a") !! panic("read"), "next")
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("managed sync refuses an unreadable state file before publishing") {
+    root: env_files_test_project("jet-managed-unreadable-")
+    ^file: env_files_test_declaration("a", false)
+    file.mode = managed_files.FileMode.Copy
+    _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()}))
+    file.content = Val("next".bytes())
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{file})
+    files.write_bytes("{root}/.jet/files/state", [U8]{255}) !! panic("interrupt")
+    assert(plan.apply() == .Err(_))
+    assert_eq(files.read("{root}/a") !! panic("read"), "same bytes")
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("managed sync restores earlier exchanges on state publication failure") {
+    if !sys.is_unix() { return }
+    root: env_files_test_project("jet-managed-revert-")
+    ^file: env_files_test_declaration("a", false)
+    file.mode = managed_files.FileMode.Copy
+    _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()}))
+    file.content = Val("new bytes".bytes())
+    plan: env_files_test_plan(root, [env_model.ManagedFile]{file.copy()})
+    state: "{root}/.jet/files/state"
+    before: files.read_bytes(state) !! panic("read state")
+    files.set_mode(state, 0o444) !! panic("protect state")
+    assert(plan.apply() == .Err(_))
+    assert_eq(files.read("{root}/a") !! panic("read original"), "same bytes")
+    assert_eq(files.read_bytes(state) !! panic("check state"), before)
+    files.set_mode(state, 0o600) !! panic("allow state")
+    _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file}))
+    assert_eq(files.read("{root}/a") !! panic("read new"), "new bytes")
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("managed copy protects user read-only changes before and after planning") {
+    if !sys.is_unix() { return }
+    loop explicit in [false, true] {
+        root: env_files_test_project("jet-managed-protected-")
+        ^file: env_files_test_declaration("a", false)
+        file.mode = managed_files.FileMode.Copy
+        if explicit { file.permissions = Val(0o644) }
+        _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()}))
+        path: files.join(root, "a")
+        before: files.stat(path) !! panic("stat")
+        ^next: file.copy()
+        next.content = Val("changed".bytes())
+        planned: env_files_test_plan(root, [env_model.ManagedFile]{next.copy()})
+        files.set_mode(path, 0o444) !! panic("protect")
+        assert(planned.apply() == .Err(_))
+        assert(file_sync.env_files_plan(root, [env_model.ManagedFile]{next}) == .Err(_))
+        assert(file_sync.env_files_plan(root, [env_model.ManagedFile]{file}) == .Err(_))
+        assert_eq((files.stat(path) !! panic("check identity")).id, before.id)
+        assert_eq(env_files_test_mode(path), 0o444)
+        assert_eq(files.read(path) !! panic("read"), "same bytes")
+        files.remove_all(root) !! panic("cleanup")
+    }
+}
+
+#Test("managed copy updates files declared read-only including sensitive modes") {
+    if !sys.is_unix() { return }
+    loop sensitive in [false, true] {
+        root: env_files_test_project("jet-managed-declared-")
+        ^file: env_files_test_declaration("a", sensitive)
+        file.mode = managed_files.FileMode.Copy
+        file.permissions = Val(if sensitive { 0o422 } else { 0o444 })
+        _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file.copy()}))
+        file.content = Val("new".bytes())
+        _: env_files_test_apply(env_files_test_plan(root, [env_model.ManagedFile]{file}))
+        assert_eq(files.read("{root}/a") !! panic("read"), "new")
+        assert_eq(env_files_test_mode("{root}/a"), if sensitive { 0o400 } else { 0o444 })
+        files.remove_all(root) !! panic("cleanup")
+    }
+}

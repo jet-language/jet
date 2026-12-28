@@ -276,6 +276,25 @@ foundation_read_file_nofollow: fn(path: String, max_bytes: Int) -[FS]> [U8] IOEr
     Ok(content)
 }
 
+// Missing state is optional only at the initial lookup. Once observed, a
+// file must stay a single, readable UTF-8 file with the same identity.
+foundation_read_state: fn(path: String, limit: Int{syntax.MAX_TREE_FILE_BYTES}) -[FS]> String? IOError! {
+    if files.stat(path) == {
+        .Ok(info) -> {
+            if !info.is_file || info.is_symlink || info.links != 1 {
+                return Err(foundation_io_error(false, path, "expected a single regular state file"))
+            }
+        }
+        .Err(error) -> {
+            if error == .NotFound(_) { return Ok(None) }
+            return Err(error)
+        }
+    }
+    raw: foundation_read_file_nofollow(path, limit)!
+    text: String.from_bytes(raw) !! return Err(foundation_io_error(false, path, "state file is not UTF-8"))
+    Ok(Val(text))
+}
+
 // The one bounded byte loop over a held handle, shared by path reads and held
 // file authorities. Callers supply the typed refusal: path reads use
 // InvalidData, held authorities retain InvalidInput (including the approved OCI
