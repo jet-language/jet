@@ -234,28 +234,72 @@ trust_read_cache_key_pin: fn(path: String, role: String) -[FS]> String shared.Tr
     Ok("{id}:{alg}")
 }
 
+// An immutable name never denotes a partial write. A losing publisher
+// must still verify the winner using the caller's format and policy.
+trust_publish_new: fn(path: String, bytes: [U8], mode: Int?{None}) -[FS, Time.Wait]> Bool IOError! {
+    folder: files.dirname(path)
+    parent: files.open_directory(if folder == "" { "." } else { folder })!
+    name: files.basename(path)
+    if parent.entry_stat(name) == {
+        .Ok(_) -> return Ok(false)
+        .Err(error) -> {
+            if !(error == .NotFound(_)) { return Err(error) }
+        }
+    }
+    loop index in 0..<128 {
+        temp: ".{name}.publish-{index}"
+        if parent.create_new(temp, mode: mode) == {
+            .Err(error) -> {
+                if error == .AlreadyExists(_) { skip }
+                return Err(error)
+            }
+            .Ok(created) -> {
+                ^output: created
+                identity: output.stat()!.id
+                trust_write_stage(^output, bytes) !! {
+                    if parent.entry_stat(temp) == .Ok(old) {
+                        if old.id == identity { parent.remove(temp).drop("a failed publication may retain its private stage") }
+                    }
+                    return Err(err)
+                }
+                if parent.entry_stat(temp)!.id != identity {
+                    return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("staged trust file changed")}))
+                }
+                if parent.rename(temp, name, if_exists: .Refuse) == {
+                    .Ok(_) -> {
+                        parent.fsync()!
+                        return Ok(true)
+                    }
+                    .Err(error) -> {
+                        if parent.entry_stat(temp)!.id == identity { parent.remove(temp)! }
+                        if error == .AlreadyExists(_) {
+                            parent.fsync()!
+                            return Ok(false)
+                        }
+                        return Err(error)
+                    }
+                }
+            }
+        }
+    }
+    Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("no staging name available for trust file")}))
+}
+
+priv trust_write_stage: fn(output: ^FileWriter, bytes: [U8]) -[FS, Time.Wait]> IOError! {
+    output.write_bytes(bytes)!
+    output.fsync()!
+}
+
 // Pin a cache role's signing identity on first use. Existing pins are
 // immutable; rotating the key needs an explicit host-side rebind.
-trust_pin_cache_key: fn(roots_dir: String, role: String, key: shared.TrustKey) -[FS]> shared.TrustRootError! {
+trust_pin_cache_key: fn(roots_dir: String, role: String, key: shared.TrustKey) -[FS, Time.Wait]> shared.TrustRootError! {
     path: trust_cache_key_pin_path(roots_dir, role)!
     shared.trust_ensure_trust_dir(roots_dir)!
     expected: trust_cache_key_fingerprint(key)
-    if files.create_new(path) == {
-        .Ok(created) -> {
-            ^writer: created
-            writer.write_bytes(trust_cache_key_pin_body(key).bytes())!
-            writer.fsync()!
-        }
-        .Err(error) -> {
-            if error == {
-                .AlreadyExists(_) -> {
-                    actual: trust_read_cache_key_pin(path, role)!
-                    if actual != expected {
-                        return Err(shared.TrustRootError.CacheKeyChanged{role: role.copy(), expected: expected, actual: actual})
-                    }
-                }
-                .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> return Err(shared.TrustRootError.IO{detail: "{error:Debug}"})
-            }
+    if !trust_publish_new(path, trust_cache_key_pin_body(key).bytes(), Val(0o600))! {
+        actual: trust_read_cache_key_pin(path, role)!
+        if actual != expected {
+            return Err(shared.TrustRootError.CacheKeyChanged{role: role.copy(), expected: expected, actual: actual})
         }
     }
 }

@@ -6,6 +6,7 @@
 // operator action outside this repository.
 use {
     files: core.files
+    cache_receipts: jetpack_trust_root.cache_receipts
     root_metadata: jetpack_trust_root.metadata
     tool_error: "CLIToolError.jet"
     pinned_directory: "../../../Store/Source/Lifecycle/PinnedDirectory.jet"
@@ -85,7 +86,7 @@ TrustRootExportRequest: struct {
 
 // Process entry: run `args` (without the program name) and return the exit
 // code, reporting a failure on stderr.
-cli_trust_root_main: fn(args: [String]) -[FS, IO]> Int {
+cli_trust_root_main: fn(args: [String]) -[FS, Time.Wait, IO]> Int {
     if cli_trust_root_run(args) == {
         .Ok(_) -> 0
         .Err(error) -> {
@@ -95,7 +96,7 @@ cli_trust_root_main: fn(args: [String]) -[FS, IO]> Int {
     }
 }
 
-cli_trust_root_run: fn(args: [String]) -[FS, IO]> tool_error.CLIToolError! {
+cli_trust_root_run: fn(args: [String]) -[FS, Time.Wait, IO]> tool_error.CLIToolError! {
     request: TrustRootExportRequest.parse(args)!
     output: request.output ?? return Err(tool_error.CLIToolError.new("--output is required\n\n{cli_trust_root_usage()}"))
     ^keys: [root_metadata.PublicTrustKey]{}
@@ -138,7 +139,7 @@ cli_trust_root_read_public_key: fn(path: String) -[FS]> String tool_error.CLIToo
 
 // Publish `body` at `path` exactly once. An existing regular file with the
 // same bytes is accepted; any other existing entry is refused.
-cli_trust_root_write_immutable: fn(path: String, body: [U8]) -[FS]> tool_error.CLIToolError! {
+cli_trust_root_write_immutable: fn(path: String, body: [U8]) -[FS, Time.Wait]> tool_error.CLIToolError! {
     parent: files.dirname(path)
     if parent != "" {
         files.create_dir_all(parent) !! return Err(tool_error.CLIToolError.new("create {parent}: {err:Debug}"))
@@ -158,9 +159,8 @@ cli_trust_root_write_immutable: fn(path: String, body: [U8]) -[FS]> tool_error.C
             if !pinned_directory.store_io_is_not_found(error) {
                 return Err(tool_error.CLIToolError.new("inspect {path}: {error:Debug}"))
             }
-            ^writer: files.create_new(path) !! return Err(tool_error.CLIToolError.new("create {path}: {err:Debug}"))
-            writer.write_bytes(body) !! return Err(tool_error.CLIToolError.new("write {path}: {err:Debug}"))
-            writer.fsync() !! return Err(tool_error.CLIToolError.new("write {path}: {err:Debug}"))
+            made: cache_receipts.trust_publish_new(path, body) !! return Err(tool_error.CLIToolError.new("publish {path}: {err:Debug}"))
+            if !made { return Err(tool_error.CLIToolError.new("publication file appeared during export: {path}. Check its contents and retry")) }
         }
     }
 }
