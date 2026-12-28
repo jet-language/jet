@@ -73,12 +73,34 @@ pkg_lock_ensure_build_stamp: fn(project_root: String, lock: ^LockFile) -[Exec, T
 }
 
 pkg_lock_capture_build_stamp: fn(project_root: String) -[Exec, Time, Time.Wait]> BuildStamp {
+    revision: pkg_lock_git_output(project_root, [String]{"rev-parse", "HEAD"})
+    status: hardened_git.foundation_repo_status(project_root, true)
+    stamp_from_status(revision, status, pkg_lock_timestamp_now())
+}
+
+// The wire format has no unknown state. Only a confirmed empty status
+// or a project without Git and without a known revision can be clean.
+priv stamp_from_status: fn(revision: String?, status: hardened_git.RepoStatus, at: String) -> BuildStamp {
     ^stamp: BuildStamp.default()
-    stamp.at = pkg_lock_timestamp_now()
-    revision: pkg_lock_git_output(project_root, [String]{"rev-parse", "HEAD"}) ?? return stamp
-    status: pkg_lock_git_output(project_root, [String]{"status", "--porcelain", "-z", "--untracked-files=all"}) ?? ""
-    stamp.dirty = status != ""
-    stamp.git = Val(if stamp.dirty { "{revision}-dirty" } else { revision })
+    stamp.at = at
+    stamp.dirty = if status == {
+        .Absent -> revision != None
+        .Failed -> true
+        .Available(output) -> output != "" || revision == None
+    }
+    if revision == .Val(id) {
+        stamp.git = Val(if stamp.dirty { "{id}-dirty" } else { id.copy() })
+    }
     stamp
+}
+
+#Test("a missing or failed status after revision discovery never stamps a clean tree") {
+    failed: stamp_from_status(Val("abc"), hardened_git.RepoStatus.Failed, "")
+    assert(failed.dirty)
+    assert_eq(failed.git, Val("abc-dirty"))
+    assert(stamp_from_status(Val("abc"), hardened_git.RepoStatus.Absent, "").dirty)
+    assert(stamp_from_status(None, hardened_git.RepoStatus.Failed, "").dirty)
+    assert(!stamp_from_status(None, hardened_git.RepoStatus.Absent, "").dirty)
+    assert(!stamp_from_status(Val("abc"), hardened_git.RepoStatus.Available{output: ""}, "").dirty)
 }
 }

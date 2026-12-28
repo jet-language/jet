@@ -3472,13 +3472,6 @@ new_manifest: fn(name: String, template: String, annotated: Bool) -> String {
     "{head}deps: {{}}\n"
 }
 
-// `git_output`: trimmed stdout of a successful `git -C <root> …`.
-git_output: fn(root: String, args: [String]) -> String? {
-    receipt: hardened_git.foundation_repo_git_run(root, args) !! return None
-    if !receipt.success { return None }
-    Val(receipt.output.trim())
-}
-
 // The `.jet/lock` of a new project: the running toolchain pin and the build
 // stamp, written as `write` lays them out.
 new_lock: fn(root: String) -> String {
@@ -3488,17 +3481,10 @@ new_lock: fn(root: String) -> String {
     platform: "{cli_sys.arch()}-{cli_sys.name()}"
     id: "jet-{version}-{sha256.hex2("{version}:{platform}").slice(0..<8)}"
     ^stamp: "\n[build.stamp]\n"
-    if {
-        git_output(root, [String]{"rev-parse", "HEAD"}) == .Val(revision) -> {
-            status: git_output(root, [String]{"status", "--porcelain", "-z", "--untracked-files=all"}) ?? ""
-            if {
-                status.len() > 0 -> stamp = "{stamp}git = \"{revision}-dirty\"\ndirty = true\n"
-                else -> stamp = "{stamp}git = \"{revision}\"\ndirty = false\n"
-            }
-        }
-        else -> { stamp = "{stamp}dirty = false\n" }
-    }
-    stamp = "{stamp}toolchain = \"{version}\"\nat = \"{shared5.rfc3339(cli_time.unix_ns())}\"\n"
+    provenance: shared5_mod.pkg_lock_capture_build_stamp(root)
+    if provenance.git == .Val(revision) { stamp = "{stamp}git = \"{revision}\"\n" }
+    stamp = "{stamp}dirty = {provenance.dirty}\n"
+    stamp = "{stamp}toolchain = \"{version}\"\nat = \"{provenance.at}\"\n"
     "version = 1\n{stamp}\n[[toolchain]]\nid = \"{id}\"\nchannel = \"{release_channel}\"\nversion = \"{version}\"\noutput-hash = \"\"\nplatform = \"{platform}\"\nprovenance = \"jet-{version} via toolchain\"\n\n[root]\ndependencies = []\n"
 }
 

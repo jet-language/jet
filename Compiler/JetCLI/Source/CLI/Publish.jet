@@ -80,12 +80,13 @@ no_root: fn(command: String) -> verbs.VerbOutput {
     shared5.plain_failure("Error: no package.jet found — run `jet registry {command}` inside a project\n", "E2104", "no package.jet found", "run `jet registry {command}` inside a project", verbs.EXIT_USER_ERROR2)
 }
 
-// `git status --porcelain -z` entries; empty when clean, or when the root is not
-// a git work tree (or git is absent), so a non-git project is not broken.
-dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] {
-    status: hardened_git.foundation_repo_git_run(root, [String]{"status", "--porcelain", "-z"}) !! return [String]{}
-    if !status.success { return [String]{} }
-    entries: hardened_git.foundation_git_nul_entries(status.output)
+// None stops the gate. A non-Git project still needs no Git check.
+dirty_files: fn(status: hardened_git.RepoStatus) -> [String]? {
+    entries: if status == {
+        .Absent -> return Val([String]{})
+        .Failed -> return None
+        .Available(output) -> hardened_git.foundation_git_nul_entries(output)
+    }
     ^dirty: [String]{}
     ^index: 0
     loop index < entries.len() {
@@ -95,7 +96,17 @@ dirty_files: fn(root: String) -[Env, Exec, Time.Wait]> [String] {
         has_orig: raw.len() >= 2 && (raw[0] == (U8{82}) || raw[0] == (U8{67}) || raw[1] == (U8{82}) || raw[1] == (U8{67}))
         index += if has_orig { 2 } else { 1 }
     }
-    dirty
+    Val(dirty)
+}
+
+#Test("publication distinguishes failed, absent, clean and dirty Git status without publishing") {
+    assert(dirty_files(hardened_git.RepoStatus.Failed) == None)
+    absent: dirty_files(hardened_git.RepoStatus.Absent) ?? panic("non-Git project")
+    clean: dirty_files(hardened_git.RepoStatus.Available{output: ""}) ?? panic("clean project")
+    assert_eq(absent.len(), 0)
+    assert_eq(clean.len(), 0)
+    renamed: dirty_files(hardened_git.RepoStatus.Available{output: "R  new\u{0}old\u{0}"}) ?? panic("rename")
+    assert_eq(renamed.len(), 1)
 }
 
 // The source hash and plan fingerprint for the index entry: the lock's root
@@ -297,7 +308,10 @@ publish2: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> verbs.Verb
     }
 
     // Gate step 0: a dirty tree would publish an unreproducible package (E2605).
-    dirty: dirty_files(root)
+    dirty: dirty_files(hardened_git.foundation_repo_status(root, false)) ?? {
+        log.err("  Git status: failed — check repository configuration and worktree access before publishing.\n")
+        return log.finish(verbs.EXIT_USER_ERROR2)
+    }
     if dirty.len() > 0 {
         if !force {
             log.render(verify.pkg_diagnostic_from_row("E2605", [{name: String, value: String}]{{name: "name", value: name.copy()}, {name: "version", value: version.copy()}}, None))

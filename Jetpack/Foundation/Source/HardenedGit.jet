@@ -185,7 +185,32 @@ priv repo_config_args: fn(null_device: String) -> [String] {
 foundation_repo_git_run: fn(root: String, args: [String], limit: Int{0}) -[Exec]> ProcessReceipt IOError! {
     null_device: foundation_git_null_device()
     effective_root: if root == "" { "." } else { root.copy() }
-    local_overrides: foundation_collect_local_program_keys(effective_root, null_device)!
+    overrides: foundation_collect_local_program_keys(effective_root, null_device)!
+    keys: overrides ?? return Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(root.copy()), os_code: None, cause: Val("Git or repository unavailable")}))
+    repo_run_checked(effective_root, args, limit, keys)
+}
+
+// Only a missing Git executable or an explicit non-repository result is
+// optional. Once a worktree is known, any failed query leaves status unknown.
+RepoStatus: enum {
+    Absent,
+    Failed,
+    Available{output: String},
+}
+
+foundation_repo_status: fn(root: String, all_untracked: Bool) -[Exec]> RepoStatus {
+    directory: if root == "" { "." } else { root.copy() }
+    overrides: foundation_collect_local_program_keys(directory, foundation_git_null_device()) !! return RepoStatus.Failed
+    keys: overrides ?? return RepoStatus.Absent
+    ^args: [String]{"status", "--porcelain", "-z"}
+    if all_untracked { args.push("--untracked-files=all") }
+    receipt: repo_run_checked(directory, args, 0, keys) !! return RepoStatus.Failed
+    if !receipt.success { return RepoStatus.Failed }
+    RepoStatus.Available{output: receipt.output.copy()}
+}
+
+priv repo_run_checked: fn(effective_root: String, args: [String], limit: Int, local_overrides: [String]) -[Exec]> ProcessReceipt IOError! {
+    null_device: foundation_git_null_device()
     ^cli_override_args: [String]{}
     ^env_override_keys: [String]{}
     loop key in local_overrides {
@@ -225,13 +250,14 @@ foundation_repo_git_run: fn(root: String, args: [String], limit: Int{0}) -[Exec]
 // Read program-launching keys from repository-local and worktree-local config
 // (including their `[include]` / `[includeIf]` files, never global/system
 // config). `git config` itself starts no external programs.
-priv foundation_collect_local_program_keys: fn(root: String, null_device: String) -[Exec]> [String] IOError! {
+priv foundation_collect_local_program_keys: fn(root: String, null_device: String) -[Exec]> [String]? IOError! {
     ^keys: [String]{}
     scopes: [String]{"--local", "--worktree"}
     loop scope in scopes {
         ^probe: process.cmd([String]{"git"})
         loop variable in FOUNDATION_GIT_REPO_REMOVED_ENV { probe = probe.env_remove(variable) }
         probe = probe
+            .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ASKPASS", null_device.copy())
             .env("GIT_PAGER", "cat")
@@ -254,7 +280,11 @@ priv foundation_collect_local_program_keys: fn(root: String, null_device: String
             })
             .stdout(.Capture)
             .stderr(.Capture)
-        receipt: probe.run()!
+        receipt: probe.run() !! {
+            if scope == "--local" && err == .NotFound(_) { return Ok(None) }
+            return Err(err)
+        }
+        if repo_outside_worktree(scope, receipt.code, receipt.errors) { return Ok(None) }
         // git config --get-regexp reports one when no keys match.
         if receipt.code == 1 { skip }
         if !receipt.success {
@@ -267,7 +297,19 @@ priv foundation_collect_local_program_keys: fn(root: String, null_device: String
             }
         }
     }
-    Ok(keys)
+    Ok(Val(keys))
+}
+
+priv repo_outside_worktree: fn(scope: String, code: Int, errors: String) -> Bool {
+    scope == "--local" && code == 128 && errors.trim() == "fatal: --local can only be used inside a git repository"
+}
+
+#Test("only the initial explicit non-repository result means absent") {
+    message: "fatal: --local can only be used inside a git repository"
+    assert(repo_outside_worktree("--local", 128, message))
+    assert(!repo_outside_worktree("--worktree", 128, message))
+    assert(!repo_outside_worktree("--local", 128, "fatal: bad config file"))
+    assert(!repo_outside_worktree("--local", 1, message))
 }
 
 priv foundation_filter_required_key: fn(key: String) -> String? {
