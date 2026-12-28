@@ -325,10 +325,22 @@ env_overlay_test_write: fn(path: String, text: String) -[FS]> {
 }
 
 #Test("overlay draft writes workspace source") {
-    src: overlay_lock_records.env_draft_overlay_source(None, "plasma_beta", "kdePackages.plasma-desktop", Val("patches/focus.patch"), Val("nixpkgs"), Val("plasma-beta"), true)
+    src: overlay_lock_records.env_draft_overlay_source(None, "plasma_beta", "kdePackages.plasma-desktop", Val("patches/focus.patch"), Val("nixpkgs"), Val("plasma-beta"), true) ?? panic("new draft")
     assert(src.contains("workspace: module"))
     assert(src.contains("overlay plasma_beta"))
     assert(src.contains("Provider.nixpkgs(channel: \"plasma-beta\")"))
     assert(src.contains("patch(\"patches/focus.patch\")"))
     assert(src.contains("allowUnfree: true"))
+}
+
+#Test("overlay draft preserves the surrounding source") {
+    root: env_overlay_test_root("draft")
+    path: files.join(root, "workspace.jet")
+    tail: "}}\n// notes }}\n"
+    env_overlay_test_write(path, "workspace: module {{\n    members: []\n{tail}")
+    overlay_lock_records.env_publish_overlay_draft(path, "local", "demo", Val("fix.patch"), None, None, false) !! panic("draft: {err.message()}")
+    assert(env_overlay_test_read(path).ends_with(tail))
+    env_overlay_test_write(path, "// notes\n")
+    assert(overlay_lock_records.env_publish_overlay_draft(path, "local", "demo", None, None, None, false) == .Err(_))
+    assert_eq(env_overlay_test_read(path), "// notes\n")
 }

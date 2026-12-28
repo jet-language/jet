@@ -20,6 +20,7 @@ use {
     env_directive_scan: jet_env_model.env_directive_scan
     ref_spec: jet_pkg_model.ref_spec
     files: core.files
+    tree_hash: jetpack_foundation.tree_hash
 }
 use {
     environment_error
@@ -223,4 +224,29 @@ env_file_quote_jet_string: fn(value: String) -> String {
     }
     out.push("\"")
     out.join("")
+}
+
+env_file_original: fn(path: String) -[FS, Env]> tree_hash.FoundationFileAuthority? environment_error.EnvironmentError! {
+    if files.stat(path) == {
+        .Ok(info) -> {
+            if !info.is_file || info.is_symlink || info.links != 1 || (info.mode & 0o222) == 0 {
+                return Err(environment_error.EnvironmentError.Transition("Open `{path}` and edit it directly. Jetpack edits only a writable regular file with one name."))
+            }
+            Ok(Val(tree_hash.foundation_open_file_authority(files.dirname(path), files.basename(path))!))
+        }
+        .Err(error) -> {
+            if error == .NotFound(_) { return Ok(None) }
+            return Err(environment_error.EnvironmentError.Transition("Cannot read `{path}`: {error}"))
+        }
+    }
+}
+
+env_file_replace: fn(path: String, authority: tree_hash.FoundationFileAuthority, mode: Int, source: [U8], edited: String) -[FS, Env, Time]> environment_error.EnvironmentError! {
+    root: files.dirname(path)
+    policy: tree_hash.FoundationPublicationPolicy{mode: mode & 0o777}
+    tree_hash.foundation_write_file_nofollow_at_root(root, files.basename(path), edited.bytes(), Val(fn() {
+        authority.revalidate()!
+        if tree_hash.foundation_read_file_nofollow_at_root(root, files.basename(path), source.len())! != source { return Err(tree_hash.foundation_io_error(false, path, "declaration changed")) }
+        authority.revalidate()!
+    }), policy) !! return Err(environment_error.EnvironmentError.Transition("Cannot publish `{path}`. Check the latest contents and permissions before retrying."))
 }

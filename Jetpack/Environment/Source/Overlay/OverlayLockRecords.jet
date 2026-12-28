@@ -2,6 +2,10 @@
 // invalidations and override drafting. The overlay policy model and its parser
 // live in PackageModel (OverlayPolicy.jet, OverlayParse.jet).
 use {
+    env_directives: "../EnvFile/EnvDirectives.jet"
+    environment_error
+    files: core.files
+    tree_hash: jetpack_foundation.tree_hash
     overlay_policy: jet_pkg_model.overlay_policy
     lock_record: jetpack_trust.lock_record
 }
@@ -125,23 +129,37 @@ env_overlay_invalidations_against: fn(before: overlay_policy.OverlayPolicy, afte
 
 // Add an overlay block to `existing` workspace source (before its closing
 // `}`), or draft a fresh `workspace: module` when there is none.
-env_draft_overlay_source: fn(existing: String?, overlay: String, package: String, patch: String?, provider: String?, channel_value: String?, allow_unfree: Bool) -> String {
+env_publish_overlay_draft: fn(path: String, overlay: String, package: String, patch: String?, provider: String?, channel_value: String?, allow_unfree: Bool) -[FS, Env, Time]> environment_error.EnvironmentError! {
+    root: files.dirname(path)
+    _lock: files.open_directory(root)!.lock(".jetpack-env.lock")!
+    if env_directives.env_file_original(path)! == .Val(held) {
+        ^authority: held
+        info: files.stat(path)!
+        bytes: authority.read_bounded(info.size)!
+        original: String.from_bytes(bytes) !! return Err(environment_error.EnvironmentError.Transition("Cannot read `{path}` as UTF-8. Check the source before retrying."))
+        edited: env_draft_overlay_source(Val(original), overlay, package, patch, provider, channel_value, allow_unfree) ?? return Err(environment_error.EnvironmentError.Transition("Cannot find a complete workspace module in `{path}`. Add the overlay by hand."))
+        env_directives.env_file_replace(path, authority, info.mode, bytes, edited)!
+        return
+    }
+    text: env_draft_overlay_source(None, overlay, package, patch, provider, channel_value, allow_unfree) ?? return Err(environment_error.EnvironmentError.Transition("Cannot draft `{path}`."))
+    policy: tree_hash.FoundationPublicationPolicy{create: .CreateNew, mode: 0o644}
+    tree_hash.foundation_write_file_nofollow_at_root(root, files.basename(path), text.bytes(), None, policy) !! return Err(environment_error.EnvironmentError.Transition("Cannot create `{path}`. Check for another edit, then retry."))
+}
+
+
+env_draft_overlay_source: fn(existing: String?, overlay: String, package: String, patch: String?, provider: String?, channel_value: String?, allow_unfree: Bool) -> String? {
     block: env_overlay_draft_block(overlay, package, patch, provider, channel_value, allow_unfree)
     if existing == .Val(src) {
-        if overlay_scan.pkg_overlay_find_workspace_body_start(src) != None {
-            raw: src.bytes()
-            ^index: raw.len()
-            loop at in 0..<raw.len() {
-                if raw[at] == (U8{125}) { index = at }
-            }
-            head: String.from_bytes(raw[0..<index]) !! panic("env_draft_overlay_source: cutting at an ASCII `}}` keeps UTF-8 valid")
-            tail: String.from_bytes(raw[index..<raw.len()]) !! panic("env_draft_overlay_source: cutting at an ASCII `}}` keeps UTF-8 valid")
-            ^out: "{head.trim_end()}\n\n{block}\n{tail}"
-            if !out.ends_with("\n") { out = "{out}\n" }
-            return out
-        }
+        start: overlay_scan.pkg_overlay_find_workspace_body_start(src) ?? return None
+        raw: src.bytes()
+        body: overlay_scan.pkg_overlay_balanced(raw, start + 1)
+        index: start + body.consumed
+        if index >= raw.len() || raw[index] != U8{125} || body.body.bytes().len() + 1 != body.consumed { return None }
+        head: String.from_bytes(raw[0..<index]) !! return None
+        tail: String.from_bytes(raw[index..<raw.len()]) !! return None
+        return Val("{head}\n{block}{tail}")
     }
-    "workspace: module {{\n    members: []\n\n{block}}}\n"
+    Val("workspace: module {{\n    members: []\n\n{block}}}\n")
 }
 
 env_overlay_draft_block: fn(overlay: String, package: String, patch: String?, provider: String?, channel_value: String?, allow_unfree: Bool) -> String {
