@@ -318,6 +318,26 @@ priv kit_test_prepare_driver: fn(root: String, words: String, checked: Bool{true
     }
 }
 
+#Test("a known failure cannot mask a missing child allocation record at wait or cleanup") {
+    root: shared3.kit_test_core_scratch("missing-child-record")
+    env: common.Env2{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 5s, memory_limit: 0}
+    common.kit_exec_write(files.join(root, "run"), "exit 0\n")
+    loop (index, action) in [String]{"wait: peer", "step: jet -c 'exit 101'\nwait: peer"} {
+        plan: common.kit_steps_parse("spawn peer: jet run --checked-alloc hello.jet\n{action}\n")
+        assert_eq(plan.error, "")
+        outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
+        assert_eq(outcome.allocations_expected.complete, 1)
+        assert(outcome.allocations.len() == 1 && outcome.allocations[0] == .Missing(_))
+        if index == 1 { assert(outcome.verdict.detail.contains(common.kit_exec_ice_detail())) }
+        known: common.kit_cases_known_verdict(outcome, "known product failure")
+        ^rows: [common.CaseResult]{kit.case_result(shared3.cases_test_entry("missing-child"), known)}
+        common.kit_report_enforce_witnesses(^rows)
+        assert_eq(rows[0].status, "ERROR")
+        assert(rows[0].detail.contains("missing or unreadable checked allocation witness"))
+    }
+    files.remove_all(root) !! panic("remove missing child fixture")
+}
+
 #Test("checked allocations survive unlabeled steps, wait, close and a final unchecked command") {
     root: shared3.kit_test_core_scratch("allocation-steps")
     // The shell stands in for the driver. Only the runner supplies the path.

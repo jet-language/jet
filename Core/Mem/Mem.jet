@@ -1683,3 +1683,22 @@ priv MemTestOwnedCloser: struct {
     assert_eq(slots.trailer_get(-1), U64{0})
     assert_eq(slots.trailer_get(8), U64{0})
 }
+
+#Test("TableSlots wraps probes, clears the last bucket and reuses dense slots") {
+    ^slots: TableSlots<Int>.new(4, 8) ?? panic("TableSlots")
+    loop i in 0..<4 {
+        at: slots.push(10 + i)
+        slots.trailer_set((7 + i) & 7, table_word(7 + 8 * i, at))
+    }
+    assert_eq(slots.scan_hash(7, 7).entry, 0)
+    assert_eq(slots.scan_hash(15, 7).entry, 1)
+    assert_eq(slots.scan_hash(39, 7).insert_bucket, 3)
+    slots.clear()
+    assert_eq(slots.len(), 0)
+    loop i in 0..<8 { assert_eq(slots.trailer_get(i), U64{0}) }
+    loop i in 0..<4 { assert_eq(slots.push(20 + i), i) }
+    assert_eq(slots.swap_pop(1), 21)
+    assert_eq(slots.len(), 3)
+    assert_eq(slots.with_at(1)[0], 23)
+    assert_eq(slots.with_at(2)[0], 22)
+}
