@@ -77,6 +77,43 @@ link_resolve_part: fn(part: String, kind: String, default_linkage: String, defau
     shared5.LinkPart{part: part.copy(), kind: kind.copy(), linkage: linkage, source: source}
 }
 
+#Test("live C providers and package dependencies form one library set") {
+    ^facts: shared4.foreign_link_empty()
+    sources: shared5.ForeignSources{
+        root: "/proj",
+        declarations: [foreign_deps.CDependency]{
+            foreign_deps.CDependency{library: "ops", root: "/proj", target: "c"},
+            foreign_deps.CDependency{library: "helper", root: "/proj", target: "system"},
+        },
+        libs: [String]{},
+        link_args: [String]{},
+    }
+    assert_eq(shared5.closure_libraries(facts, sources), [String]{})
+    facts.c_rows = true
+    facts.libraries = [String]{"ops"}
+    assert_eq(shared5.closure_libraries(facts, sources), [String]{"helper", "ops"})
+    facts.direct_links = [String]{"ops"}
+    facts.transitive_links = [String]{"pthread"}
+    assert_eq(shared5.closure_libraries(facts, sources), [String]{"helper", "ops", "pthread"})
+}
+
+#Test("platform imports and explicit link inputs share the native plan") {
+    ^facts: shared4.foreign_link_empty()
+    facts.c_rows = true
+    facts.libraries = [String]{"m"}
+    sources: shared5.ForeignSources{root: "/app", declarations: [foreign_deps.CDependency]{}, libs: [String]{"helper"}, link_args: [String]{"-Lnative", "-lz", "support.a"}}
+    if shared5.link_plan(facts, sources, build_options.options_stock("build")) == {
+        .Planned(parts, dynamic) -> {
+            assert(dynamic)
+            assert_eq(shared5.link_part_mode(parts, "m"), "dynamic")
+            assert_eq(shared5.link_part_mode(parts, "helper"), "dynamic")
+            assert_eq(shared5.link_part_mode(parts, "z"), "dynamic")
+            assert_eq(closure_archives(sources), [String]{"/app/support.a"})
+        }
+        .Refused(_, what, _) -> assert(false, what)
+    }
+}
+
 #Test("link plan defaults pure Jet and bundled C static and OS drivers and system libraries dynamic") {
     empty_facts: shared4.foreign_link_empty()
     empty_sources: shared5.ForeignSources{root: "/proj", declarations: [foreign_deps.CDependency]{}, libs: [String]{}, link_args: [String]{}}
