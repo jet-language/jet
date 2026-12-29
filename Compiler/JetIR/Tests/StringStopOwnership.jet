@@ -266,6 +266,35 @@ string_stop_calls: fn(m: shared3.Module, f: shared3.Function, symbol: String) ->
     }
 }
 
+#Test("an exact range comparison ends the lower bound when the upper bound stops") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "range", "test:range", "", "range.jet", 1))
+    subject: string_stop_lent(^m, p, ^b, "subject", foundation.TYPE_ID_INT)
+    _: build_expr.in_range2(p, ^m, ^b, subject, 4611686018427387904, 4611686018427387905)
+    assert_eq(b.error, "")
+    assert_eq(b.failures.len(), 0)
+    assert_eq(b.statement_guards.len(), 0)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+
+    calls: string_stop_calls(m, b.f, "jet_int_owned_from_i64")
+    assert_eq(calls.len(), 2)
+    low: b.f.dst[calls[0]]
+    edge_end: b.f.c[calls[1] + 2]
+    assert_eq(string_stop_drops(b.f, low, 0, calls[1]), 0)
+    assert_eq(string_stop_drops(b.f, low, calls[1] + 3, edge_end), 1)
+    assert_eq(string_stop_drops(b.f, low, edge_end + 1, b.f.op.len()), 1)
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+    assert_eq(findings.len(), 0)
+    missing: string_stop_without_drop(m, b.f, low, calls[1] + 3, edge_end)
+    assert_eq(missing.len(), 1)
+    assert_eq(missing[0].rule, shared3.LEAK)
+    assert(missing[0].message.contains("s{low} is still live"))
+}
+
 // `2week + 12hour` reads each Duration's exact nanoseconds in turn: the left
 // Int is already owned when the right read stops.
 #Test("a Duration sum drops its left nanoseconds when the right read stops") {
