@@ -1279,6 +1279,72 @@ priv TableCloseItem: struct {
 
 priv table_test_next: fn(seed: Int) -> Int { (seed * 1103515245 + 12345) & 2147483647 }
 
+#Test("mem.TableSlots agrees with a plain list under random operations") {
+    loop start in 1..<9 {
+        ^seed: start * 7919
+        ^slots: mem.table_slots_empty<String>()
+        assert(slots.grow(4, 8))
+        ^model: [String]{}
+        ^words: [U64]{}
+        loop _ in 0..<8 { words.push(U64{0}) }
+        loop step in 0..<400 {
+            seed = table_test_next(seed)
+            choice: (seed >> 8) % 8
+            seed = table_test_next(seed)
+            at: if model.len() == 0 { 0 } else { (seed >> 8) % model.len() }
+            word: (seed >> 16) % words.len()
+            // Longer than an inline String, so each value owns heap storage.
+            text: "a value long enough to own storage: {start}/{step}"
+            if {
+                choice < 3 -> {
+                    if slots.len() == slots.capacity() {
+                        // These test words are arbitrary data, not hash entries.
+                        // Grow the values without asking the index to rehash them.
+                        loop i in 0..<words.len() { slots.trailer_set(i, U64{0}) }
+                        capacity: slots.capacity() * 2
+                        assert(slots.grow(capacity, words.len()))
+                        loop i in 0..<words.len() { slots.trailer_set(i, words[i]) }
+                    }
+                    assert_eq(slots.push(text.copy()), model.len())
+                    model.push(text)
+                }
+                choice == 3 && model.len() > 0 -> {
+                    taken: slots.swap_pop(at)
+                    last: model.pop() ?? panic("model")
+                    if at < model.len() {
+                        assert_eq(taken, model[at])
+                        model[at] = last
+                    } else { assert_eq(taken, last) }
+                }
+                choice == 4 -> assert_eq(slots.pop_last(), model.pop())
+                choice == 5 && model.len() > 0 -> {
+                    assert_eq(slots.replace_at(at, text.copy()), model[at])
+                    model[at] = text
+                }
+                choice == 6 && model.len() > 0 -> {
+                    _: slots.edit_at<Int>(at, fn(held: ^String) -> Int {
+                        held = "edited: {held}"
+                        held.len()
+                    })
+                    model[at] = "edited: {model[at]}"
+                }
+                step % 97 == 96 -> {
+                    slots.clear()
+                    model.clear()
+                    loop i in 0..<words.len() { words[i] = U64{0} }
+                }
+                else -> {
+                    words[word] = U64{seed + 1}
+                    slots.trailer_set(word, U64{seed + 1})
+                }
+            }
+            assert_eq(slots.len(), model.len())
+            loop i in 0..<model.len() { assert_eq(slots.with_at(i)[0], model[i]) }
+            loop i in 0..<words.len() { assert_eq(slots.trailer_get(i), words[i]) }
+        }
+    }
+}
+
 #Test("Map agrees with two plain lists under random operations") {
     loop start in 1..<9 {
         ^seed: start * 104729
