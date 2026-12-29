@@ -2040,14 +2040,17 @@ priv __route_handler_contract: fn(info: FunctionInfo) -> String {
         if made.args.len() != 2 { skip }
         status: if made.args[0].value == .Val(.Int(code)) { code } else { skip }
         if status < 100 || status > 599 { skip }
-        if made.callee == "core.http.server.response" {
-            responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{{\"type\":\"string\"}},\"content_type\":null}}")
+        // Several returns can describe the same response. Keep distinct
+        // contracts for one status visible to the OpenAPI validator.
+        rendered: if made.callee == "core.http.server.response" {
+            "{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{{\"type\":\"string\"}},\"content_type\":null}}"
         } else if made.callee == "core.http.server.json" {
             body_ty: if made.type_args.len() > 0 { made.type_args[0].copy() } else { made.args[1].type.copy() }
             ^active: [String]{}
             schema: route_type_schema(body_ty, ^active) ?? skip
-            responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{schema},\"content_type\":\"application/json\"}}")
-        }
+            "{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{schema},\"content_type\":\"application/json\"}}"
+        } else { skip }
+        if !responses.contains(rendered) { responses.push(rendered) }
     }
     "{{\"method\":\"\",\"pattern\":\"\",\"path\":\"\",\"operation_id\":\"\",\"summary\":null,\"parameters\":[{params.join(",")}],\"request_body\":{request_body},\"responses\":[{responses.join(",")}],\"security\":[],\"provenance\":\"\"}}"
 }
