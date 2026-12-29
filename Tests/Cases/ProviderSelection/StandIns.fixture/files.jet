@@ -1,0 +1,140 @@
+use {
+    files: core.files
+    core.effects.[MemoryFS]
+}
+
+run: fn() Err! {
+    real: files.open_directory("T")!
+    ^reader: files.open("T/old.txt")!
+    ^stream: files.create("explicit")!
+    fs: MemoryFS.new().with_file("T/tree/f", "fake").with_file("T/new.txt", "new")
+    #Context(FS: fs) {
+        stream.write_all("explicit stream".bytes())!
+        stream.flush()!
+        assert(stream.stat()!.size == 15)
+        assert(reader.read_line()! == Val("old"))
+        assert(reader.stat()!.size == 3)
+        ^stored: files.open("./T//tree/f")!
+        assert(stored.read_line()! == Val("fake"))
+        assert(files.remove_all("/") == .Err(_))
+        assert(files.remove_all(".") == .Err(_))
+        assert(files.write("T/tree", "overwrite") == .Err(_))
+        assert(files.write("T/tree/f/child", "nested") == .Err(_))
+        assert(files.write("T/end/", "trailing") == .Err(_))
+        assert(files.copy("T/new.txt", "T/tree") == .Err(_))
+        assert(files.remove("T/tree") == .Err(_))
+        assert(files.truncate("T/tree", 0) == .Err(_))
+        assert(files.rename("T/new.txt", "T/new.txt", if_exists: .Refuse) == .Err(_))
+        assert(files.is_dir("T/tree/") && files.is_file("./T//tree/f"))
+        assert(!files.is_file("T/tree/f/") && !files.exists("T/tree/f/"))
+        assert(files.list_dir("./T/tree/")!.len() == 1)
+        files.create_dir_all("T/a")!
+        files.create_dir_all("T/b")!
+        files.rename("T/a/", "T/b/")!
+        files.remove_all("T/b/../b/")!
+        assert(!files.exists("T/b"))
+        assert(stream.set_mode(0o600) == .Err(.Unsupported(_)))
+        assert(stream.allocate(128) == .Err(.Unsupported(_)))
+        assert(real.open("old.txt") == .Err(.Unsupported(_)))
+        assert(real.open_raw("old.txt".bytes()) == .Err(.Unsupported(_)))
+        assert(real.create("old.txt") == .Err(.Unsupported(_)))
+        assert(real.create_raw("old.txt".bytes()) == .Err(.Unsupported(_)))
+        assert(real.create_new("held") == .Err(.Unsupported(_)))
+        assert(real.create_new_raw("held".bytes()) == .Err(.Unsupported(_)))
+        assert(real.open_directory("tree") == .Err(.Unsupported(_)))
+        assert(real.create_directory("held") == .Err(.Unsupported(_)))
+        assert(real.rename("new.txt", "old.txt") == .Err(.Unsupported(_)))
+        assert(real.remove("old.txt") == .Err(.Unsupported(_)))
+        assert(real.remove_raw("old.txt".bytes()) == .Err(.Unsupported(_)))
+        assert(real.remove_directory("empty") == .Err(.Unsupported(_)))
+        assert(real.set_times("old.txt") == .Err(.Unsupported(_)))
+        assert(real.list() == .Err(.Unsupported(_)))
+        assert(real.entry_stat("old.txt") == .Err(.Unsupported(_)))
+        assert(real.stat() == .Err(.Unsupported(_)))
+        assert(real.read_link("link") == .Err(.Unsupported(_)))
+        assert(real.duplicate() == .Err(.Unsupported(_)))
+        assert(real.lock("lock") == .Err(.Unsupported(_)))
+        assert(real.try_lock("lock") == .Err(.Unsupported(_)))
+        assert(real.fsync() == .Err(.Unsupported(_)))
+        assert(files.read("T/old.txt") == .Err(.NotFound(_)))
+        assert(!files.exists("T/old.txt"))
+        assert(!files.is_file("T/old.txt"))
+        assert(!files.is_dir("T/empty"))
+        assert(!files.is_symlink("T/link"))
+        assert(files.open_directory("T") == .Err(.Unsupported(_)))
+        assert(files.open_nonblocking("T/old.txt") == .Err(.Unsupported(_)))
+        assert(files.create_new("T/created") == .Err(.Unsupported(_)))
+        assert(files.append("T/old.txt") == .Err(.Unsupported(_)))
+        assert(files.read_at("T/old.txt", 0, 1) == .Err(.Unsupported(_)))
+        assert(files.write_at("T/old.txt", 0, [U8]{42}) == .Err(.Unsupported(_)))
+        if files.write_atomic("T/old.txt", [U8]{42}) == .Err(.Unsupported(detail)) {
+            assert(detail.resource == Val("T/old.txt"))
+            assert((detail.cause ?? "").contains("write_atomic"))
+        } else { panic("missing write error") }
+        assert(files.set_times("T/old.txt") == .Err(.Unsupported(_)))
+        assert(files.chmod("T/old.txt", 0o400) == .Err(.Unsupported(_)))
+        assert(files.chown("T/old.txt", 0, 0) == .Err(.Unsupported(_)))
+        assert(files.set_extended_attribute("T/old.txt", "user.test", [U8]{1}) == .Err(.Unsupported(_)))
+        assert(files.symlink("new.txt", "T/old.txt", replace: true) == .Err(.Unsupported(_)))
+        assert(files.hard_link("T/new.txt", "T/new-link") == .Err(.Unsupported(_)))
+        assert(files.copy_dir("T/tree", "T/destination") == .Err(.Unsupported(_)))
+        assert(files.fsync("T/old.txt") == .Err(.Unsupported(_)))
+        assert(files.sync_filesystem("T") == .Err(.Unsupported(_)))
+        assert(files.lock("T/lock") == .Err(.Unsupported(_)))
+        assert(files.try_lock("T/lock") == .Err(.Unsupported(_)))
+        assert(files.mkdtemp("standin") == .Err(.Unsupported(_)))
+        assert(files.temp_file("standin") == .Err(.Unsupported(_)))
+        assert(files.temp_dir("standin") == .Err(.Unsupported(_)))
+        assert(files.glob("T/*") == .Err(.Unsupported(_)))
+        assert(files.walk("T").list() == .Err(.Unsupported(_)))
+        assert(files.canonicalize("T") == .Err(.Unsupported(_)))
+        files.remove_all("T/tree")!
+        assert(!files.exists("T/tree/f"))
+        files.rename("T/new.txt", "T/old.txt")!
+        assert(!files.exists("T/new.txt"))
+        files.create_dir_all("T/sub/dir")!
+        assert(files.is_dir("T/sub/dir"))
+        files.copy("T/old.txt", "T/sub/file")!
+        files.truncate("T/sub/file", 2)!
+        assert(files.read("T/sub/file")! == "ne")
+        files.write_bytes("T/tree/f", [U8]{255, 0})!
+        files.rename("T/tree", "T/renamed")!
+        files.truncate("T/renamed/f", 3)!
+        assert(files.read_bytes("T/renamed/f")! == [U8]{255, 0, 0})
+        files.remove_dir("T/sub/dir")!
+        files.write("T/old.txt", "safe")!
+        files.append_all("T/old.txt", "ly")!
+        assert(files.stat("T/old.txt")!.size == 6)
+        assert(files.list_dir("T/sub")!.len() == 1)
+        files.remove("T/sub/file")!
+        files.remove_dir("T/sub")!
+        files.touch("T/created")!
+        files.ensure_parent("T/deep/file")!
+        files.write_lines("T/deep/file", ["line"])!
+        files.mkdir("T/deep/one", parents: true)!
+        files.makedirs("T/deep/two")!
+        files.createdirectory("T/deep/three")!
+        files.copy2("T/deep/file", "T/deep/one/a")!
+        files.copyfile("T/deep/file", "T/deep/two/a")!
+        files.cp("T/deep/file", "T/deep/three/a")!
+        files.relocate("T/deep/one/a", "T/deep/b")!
+        files.move("T/deep/b", "T/deep/c")!
+        files.replace("T/deep/c", "T/deep/file")!
+        files.rmtree("T/deep")!
+        assert(!files.exists("T/deep/file"))
+        #Raw("the fixture owns the planted file and never dereferences a map") {
+            assert(files.map_write("T/old.txt") == .Err(.Unsupported(_)))
+            assert(files.map_raw("T/old.txt") == .Err(.Unsupported(_)))
+        }
+        ^fake: files.create("T/writer")!
+        fake.write_all("bytes".bytes())!
+        fake.flush()!
+        assert(files.read("T/writer")! == "bytes")
+    }
+    close(stream)
+    assert(files.read("explicit")! == "explicit stream")
+    assert(fs.read_text("T/old.txt")! == "safely")
+    print("only the stream opened outside wrote to disk")
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

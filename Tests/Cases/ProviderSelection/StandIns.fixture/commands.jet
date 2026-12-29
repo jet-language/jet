@@ -1,0 +1,51 @@
+use {
+    process: core.process
+    core.effects.[StubProcessRunner]
+}
+
+run: fn() Err! {
+    stub: StubProcessRunner.new(0)
+    #Context(Exec: stub) {
+        command: process.cmd(["touch", "T/mark"])
+        completed: command.run_checked()!
+        assert(completed.success && completed.code == 0 && completed.backend == "stub")
+        assert(completed.pid == 0 && completed.output == "" && completed.errors == "")
+        assert(process.check_call(command)!.code == 0)
+        assert(process.check_output(command)! == "")
+        assert(process.call(command)! == 0)
+        assert(process.capture(command)!.code == 0)
+        assert(process.run_spec(command)!.code == 0)
+        assert(process.run(["touch", "T/mark"])!.code == 0)
+        assert(process.getstatusoutput(command)!.status == 0)
+        assert(command.spawn() == .Err(.Unsupported(_)))
+        assert(process.signals([ProcessSignal]{.Usr1}) == .Err(.Unsupported(_)))
+        assert(process.stdin_text(command, "payload") == .Err(.Unsupported(_)))
+        assert(command.plan() == .Err(.Unsupported(_)))
+        assert(process.pipeline([command.copy(), process.cmd(["touch", "T/last"])])!.code == 0)
+        assert(stub.ran().len() == 10)
+        assert(stub.ran()[9] == "touch T/last")
+        values: [String]{"touch", "two words", "", "quoted \"argument\"", "é", "back\\slash"}
+        special: process.cmd(values).cwd("T").env_clear().timeout(20ms).output_limit(15)
+        assert(special.run()!.argv == values)
+        assert(stub.ran()[10] == values.join(" "))
+        answers: process.run_all([command.copy(), command], jobs: 2)!
+        assert(answers.len() == 2)
+        assert(stub.ran().len() == 13)
+        protected: process.cmd(["touch", "private-value"]).env("API_TOKEN", "private-value").run()!
+        assert(protected.redacted && protected.argv[1] == "<redacted>")
+        assert(stub.ran()[13] == "touch <redacted>")
+    }
+    failed: StubProcessRunner.new(23)
+    #Context(Exec: failed) {
+        command: process.cmd(["touch", "T/mark"])
+        assert(command.run()!.code == 23)
+        assert(command.run_checked() == .Err(.Other(_)))
+        assert(process.check_call(command) == .Err(.Other(_)))
+        assert(process.check_output(command) == .Err(.Other(_)))
+        assert(process.pipeline([command.copy(), command])!.code == 23)
+        assert(failed.ran().len() == 6)
+    }
+    print("stub commands and receipts preserved")
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

@@ -10,6 +10,7 @@ package: {
 }
 
 use {
+    effects: core.effects
     core: core
     service_sys: core.sys
     service_encoding: core.encoding
@@ -2313,20 +2314,36 @@ priv service_issue_key: fn() -> [U8] ServiceError! {
 priv service_sleep_ms: fn(millis: Int) { service_time_rt.sleep_ns(millis * 1000000) }
 
 // symlink_metadata kind: 0 file, 1 directory, 2 symlink, otherwise other.
-priv service_path_kind: fn(path: String) -> Int IOError! { service_files_rt.path_kind(path)! }
+priv service_path_kind: fn(path: String) -> Int IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_path_kind", path)) }
+    service_files_rt.path_kind(path)!
+}
 
 // The stat row of `path` itself (links not followed); see core.files.stat.
-priv service_stat: fn(path: String) -> [Int] IOError! { service_files_rt.stat_at(-1, path, false)! }
+priv service_stat: fn(path: String) -> [Int] IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_stat", path)) }
+    service_files_rt.stat_at(-1, path, false)!
+}
 
-priv service_read_bytes: fn(path: String) -> [U8] IOError! { service_files_rt.read_bytes_os(path)! }
+priv service_read_bytes: fn(path: String) -> [U8] IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_read_bytes", path)) }
+    service_files_rt.read_bytes_os(path)!
+}
 
-priv service_remove: fn(path: String) IOError! { service_files_rt.remove_raw(path)! }
+priv service_remove: fn(path: String) IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_remove", path)) }
+    service_files_rt.remove_raw(path)!
+}
 
-priv service_create_dirs: fn(path: String) IOError! { service_files_rt.create_dirs_os(path)! }
+priv service_create_dirs: fn(path: String) IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_create_dirs", path)) }
+    service_files_rt.create_dirs_os(path)!
+}
 
 // Create `path` exclusively with mode 0600 and write `bytes` durably. An
 // existing name is AlreadyExists, the one kind lock acquisition retries.
 priv service_create_private: fn(path: String, bytes: [U8]) IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_create_private", path)) }
     handle: service_files_rt.atomic_reserve(path, path)!
     if service_files_rt.set_mode_raw(path, 384) == {
         .Err(error) -> {
@@ -2351,6 +2368,7 @@ priv service_create_private: fn(path: String, bytes: [U8]) IOError! {
 // Replace `path` atomically with a private (0600) file holding `bytes`:
 // exclusive temporary, durable write, rename, then parent directory sync.
 priv service_replace_private: fn(path: String, temporary: String, bytes: [U8]) IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_replace_private", path)) }
     if service_create_private(temporary, bytes) == {
         .Err(error) -> {
             service_files_rt.remove_raw(temporary).drop("the temporary is removed best-effort")
@@ -2371,6 +2389,7 @@ priv service_replace_private: fn(path: String, temporary: String, bytes: [U8]) I
 
 // Append `bytes` to `path`, creating it private (0600) first, then fsync.
 priv service_append_private: fn(path: String, bytes: [U8]) IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("service_append_private", path)) }
     if service_create_private(path, [U8]{}) == {
         .Err(.AlreadyExists(_)) -> {}
         .Err(error) -> return Err(error)
@@ -3171,6 +3190,7 @@ runtime: fn(store: String, retention: Duration) -> ServiceRuntime {
 /// empty // => true
 /// ```
 state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
+    if !effects.__host_files() { return Err(ServiceError.Policy("service.state_store: `{path}` is unsupported by this file stand-in; use HostFS")) }
     if !valid_store_text(path) {
         return Err(ServiceError.Policy("service state store is empty, too long, or contains control characters"))
     }
@@ -3205,7 +3225,10 @@ state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
 
 // Metadata-only raw read: Windows identity acquisition would add failures that
 // the constructor's native symlink_metadata contract never had.
-priv state_path_kind: fn(path: String) -[FS.Read]> Int IOError! { service_files_rt.path_kind(path)! }
+priv state_path_kind: fn(path: String) -[FS.Read]> Int IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("state_path_kind", path)) }
+    service_files_rt.path_kind(path)!
+}
 
 /// Restart only the worker that failed.
 ///
@@ -3648,6 +3671,7 @@ priv state_create_parent: fn(path: String, label: String) ServiceError! {
 // Write `bytes` to a private exclusive temporary, then rename it over `path`;
 // a failed step removes the temporary.
 priv state_publish: fn(path: String, temporary: String, bytes: [U8], label: String) ServiceError! {
+    if !effects.__host_files() { return Err(ServiceError.Policy("service.state_publish: `{path}` is unsupported by this file stand-in; use HostFS")) }
     if service_create_private(temporary, bytes) == {
         .Err(error) -> {
             service_remove(temporary).drop("the temporary is removed best-effort")
@@ -3670,6 +3694,7 @@ priv state_write: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, r
 }
 
 priv state_append: fn(authority: TreeStateAuthority, record: String) ServiceError! {
+    if !effects.__host_files() { return Err(ServiceError.Policy("service.state_append: `{authority.store}` is unsupported by this file stand-in; use HostFS")) }
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(authority.store, "state")!
     records: state_read_unlocked(authority, TreeStateAdapter.EventLog)!
@@ -5504,6 +5529,7 @@ priv authority_read: fn(service_runtime: ServiceRuntime) -> [DeliveryRecord] Ser
 }
 
 priv authority_append: fn(service_runtime: ServiceRuntime, op: String, fields: [String]) ServiceError! {
+    if !effects.__host_files() { return Err(ServiceError.Policy("service.authority_append: `{service_runtime.store}` is unsupported by this file stand-in; use HostFS")) }
     authority_validate_store_path(service_runtime.store)!
     lock: authority_file_lock(service_runtime.store, "store")!
     record: authority_record(op, fields).bytes()
@@ -8447,4 +8473,9 @@ priv rollback_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
     assert(worker_spent(instants, 10, 10) == 2)
     assert(worker_pruned(instants, 10, 10) == [Int]{1, 10, 10})
     assert(worker_pruned([Int]{}, -9223372036854775808, 1).len() == 0)
+}
+
+priv file_unsupported: fn(name: String, path: String) -> IOError {
+    IOError.Unsupported(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None,
+        cause: Val("service.{name}: `{path}` is unsupported by this file stand-in; use HostFS")})
 }

@@ -1,0 +1,25 @@
+use {
+    plugin: core.plugin
+    core.effects.[MemoryFS, StubProcessRunner]
+}
+
+Analyzer: trait {
+    analyze: fn(self, input: Int) -> Int,
+}
+
+probe: fn(path: String) -> Bool {
+    guest: plugin.load<Analyzer>(path, Authority.from_rights(["FS.Read(\"T\")"]))
+    if guest.analyze(1) == .Err(.Denied(_)) { return true }
+    false
+}
+
+run: fn() {
+    // The planted bytes are malformed. The loader can report a format
+    // error only when it is allowed to open the file.
+    #Context(FS: MemoryFS.new()) { assert(probe("T/bad.wasm")) }
+    #Context(Exec: StubProcessRunner.new(1)) { assert(probe("T/bad.wasm")) }
+    assert(!probe("T/bad.wasm"))
+    print("component refused before translation")
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

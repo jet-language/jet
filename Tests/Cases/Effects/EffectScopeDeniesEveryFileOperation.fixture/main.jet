@@ -1,0 +1,65 @@
+use files: core.files
+
+verdict: fn(result: IOError!) -> String {
+    if result == {
+        .Ok(_) -> "ok"
+        .Err(error) -> if error == .PermissionDenied(context) {
+            cause: context.cause.copy() ?? ""
+            if cause.starts_with("Jet.ProhibitedEffectReached: ") { return "denied" }
+            if cause.starts_with("Jet.EffectBoundExceeded: ") { return "refused" }
+            "permission"
+        } else { "failed" }
+    }
+}
+
+confined: fn(op: String, src: String, dst: String) -[FS, !FS("outside/")]> String {
+    if op == {
+        "remove_all" -> verdict(files.remove_all(dst))
+        "truncate" -> verdict(files.truncate(dst, 0))
+        "copy" -> verdict(files.copy(src, dst))
+        "copy_dir" -> verdict(files.copy_dir(src, dst))
+        "rename" -> verdict(files.rename(src, dst))
+        "symlink" -> verdict(files.symlink(src, dst, replace: true))
+        "hard_link" -> verdict(files.hard_link(src, dst))
+        else -> "unknown"
+    }
+}
+
+confined_dir: fn(dir: files.Directory, name: String) -[FS, !FS("outside/")]> String {
+    if dir.create(name) == {
+        .Ok(_) -> "ok"
+        .Err(error) -> if error == .PermissionDenied(context) {
+            cause: context.cause.copy() ?? ""
+            if cause.starts_with("Jet.ProhibitedEffectReached: ") { return "denied" }
+            if cause.starts_with("Jet.EffectBoundExceeded: ") { return "refused" }
+            "permission"
+        } else { "failed" }
+    }
+}
+
+run: fn() {
+    files.create_dir_all("work/dir") !! panic("work/dir")
+    files.create_dir_all("outside/tree") !! panic("outside/tree")
+    files.write("work/src.txt", "source") !! panic("work/src")
+    files.write("work/rename_src.txt", "rename-source") !! panic("work/rename_src")
+    files.write("work/dir/a.txt", "from-work") !! panic("work/dir/a")
+    files.write("outside/item.txt", "keep-item") !! panic("outside/item")
+    files.write("outside/tree/leaf.txt", "keep-leaf") !! panic("outside/tree/leaf")
+
+    print("remove_all: {confined("remove_all", "", "outside/tree")}")
+    print("truncate: {confined("truncate", "", "outside/item.txt")}")
+    print("copy: {confined("copy", "work/src.txt", "outside/item.txt")}")
+    print("copy_dir: {confined("copy_dir", "work/dir", "outside/tree")}")
+    print("hard_link: {confined("hard_link", "work/src.txt", "outside/hard.txt")}")
+    print("rename: {confined("rename", "work/rename_src.txt", "outside/moved.txt")}")
+    print("symlink: {confined("symlink", "work/src.txt", "outside/item.txt")}")
+
+    out_dir: files.open_directory("outside") !! panic("open outside")
+    print("dir_create: {confined_dir(out_dir, "created.txt")}")
+    close(out_dir)
+
+    print("work_copy: {confined("copy", "work/src.txt", "work/copied.txt")}")
+    print("work_truncate: {confined("truncate", "", "work/copied.txt")}")
+    print("item_intact: {(files.read("outside/item.txt") !! "").trim()}")
+    print("leaf_intact: {(files.read("outside/tree/leaf.txt") !! "").trim()}")
+}

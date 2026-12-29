@@ -1,0 +1,234 @@
+// Trace raw file and process calls back through private helpers to their
+// public callers. Stop at the provider decision. New runtime members require
+// a decision too, even if a new wrapper lives in a private module.
+use route_files: core.files
+use repo_root
+
+RouteCall: struct {
+    caller: String,
+    hidden: Bool,
+    callee: String,
+    line: Int,
+}
+
+route_word: fn(byte: U8) -> Bool {
+    (byte >= (U8{97}) && byte <= (U8{122})) || (byte >= (U8{65}) && byte <= (U8{90})) ||
+        (byte >= (U8{48}) && byte <= (U8{57})) || byte == (U8{95}) || byte == (U8{46})
+}
+
+// Qualified calls, in source order, including calls sharing a line with
+// their gate. Ignore literal examples and comments.
+route_calls: fn(line: String) -> [String] {
+    bytes: line.bytes()
+    ^result: [String]{}
+    ^quoted: false
+    ^i: 0
+    loop i < bytes.len() {
+        byte: bytes[i]
+        if quoted {
+            if byte == (U8{92}) { i += 1 } else if byte == (U8{34}) { quoted = false }
+        } else if byte == (U8{34}) {
+            quoted = true
+        } else if byte == (U8{47}) && i + 1 < bytes.len() && bytes[i + 1] == (U8{47}) {
+            break
+        } else if route_word(byte) {
+            start: i
+            loop i < bytes.len() && route_word(bytes[i]) { i += 1 }
+            end: i
+            loop i < bytes.len() && (bytes[i] == (U8{32}) || bytes[i] == (U8{9})) { i += 1 }
+            if i < bytes.len() && bytes[i] == (U8{40}) {
+                result.push(String.from_bytes(bytes.slice(start, end)) !! panic("ASCII name"))
+            }
+            skip
+        }
+        i += 1
+    }
+    result
+}
+
+// Facts about this process, lexical path operations, builders, open byte
+// streams and cleanup do not name a new file or act on another process.
+route_local: fn(member: String) -> Bool {
+    [String]{
+        "executable", "argv", "exit", "child_id", "terminal_session_resize", "authority_to_wire", "errno_text",
+        "path_from", "path_windows", "path_extension", "path_stem", "path_parent", "path_to_string",
+        "path_normalize", "path_join", "path_home", "path_is_within", "map_kind", "lock_owner", "writer_refusal",
+        "reader_read", "reader_read_into", "reader_seek", "reader_path", "reader_line_bytes", "reader_stat",
+        "reader_advise", "writer_write_all", "writer_finish", "writer_fsync", "writer_flush", "writer_stat",
+        "child_wait", "child_exited", "child_kill", "child_terminate", "child_interrupt",
+        "stdin_write_text", "stdin_write", "stdin_write_all", "stdout_read", "stderr_read",
+        "stdout_line_bytes", "stderr_line_bytes",
+        "signal_close", "stdin_close", "close_directory", "walk_close", "lock_close", "jetc_close",
+        "spec_fields", "spec_arg", "spec_parent_death", "spec_cwd", "spec_args_extend", "spec_env",
+        "spec_env_remove", "spec_env_clear", "spec_output_limit", "spec_memory_limit", "spec_memory_scope",
+        "spec_open_file_limit", "spec_cpu_affinity", "spec_io_priority", "spec_io_idle", "spec_isolate",
+        "spec_bind", "spec_detached", "spec_terminal_with_policy", "spec_terminal", "spec_under", "spec_stdin",
+        "spec_stdout", "spec_stderr", "spec_timeout", "spec_cpu_time_limit", "keep_open_raw", "spec_stub",
+        "text_cells_enter", "text_cells_leave", "env_value", "env_set", "env_remove", "env_columns",
+    }.contains(member)
+}
+
+// Discover file and process routes from the same declarations the compiler
+// uses. Some services have their own effects while naming a host resource,
+// such as a database, a socket path, or the platform device store.
+route_resources: fn(registry: String) -> [String:Bool] {
+    ^names: [String:Bool]{}
+    loop line in registry.lines() {
+        if !line.contains("InterfaceRow{{module_name:") { skip }
+        module_name: line.partition("jet.runtime.").tail.partition("\"").head
+        member: line.partition("member: \"").tail.partition("\"").head
+        row: line.partition("-[").tail.partition("]>").head
+        if row.contains("FS") || row.contains("Exec") {
+            names["{module_name}.{member}"] = true
+        }
+    }
+    names
+}
+
+named_resource: fn(resources: [String:Bool], module_name: String, member: String) -> Bool {
+    if route_local(member) || member == "quiesce" { return false }
+    // The log writer uses the sink chosen when it was installed. Test plan
+    // settings go to the harness's own handoff, never a caller's path.
+    if module_name == "log" { return member == "sink_store" }
+    if module_name == "testing" && member == "suite_setting" { return false }
+    if resources.has_key("{module_name}.{member}") { return true }
+    if module_name == {
+        "files" | "process" | "data" -> true
+        "prepare" -> member == "open_v2"
+        "sys" -> [String]{"fork", "wait", "waitpid", "setsid", "setpgrp", "setpgid", "kill", "reset_signal",
+            "setpriority", "set_rlimit", "sched_set", "mlockall", "setuid", "setgid", "set_resid", "initgroups",
+            "umask", "sync", "on_interrupt", "set_current_dir", "mkfifo", "mknod", "dotenv_read"}.contains(member)
+        "testing" -> [String]{"evidence_read", "temp_join", "temp_create", "temp_remove"}.contains(member)
+        "web" -> member.starts_with("device_") && member != "device_package"
+        "watcher" -> member == "files" || member == "process_pid"
+        "net" -> [String]{"unix_listen", "unix_connect_deadline_host", "unix_connect_host", "sendfile"}.contains(member)
+        else -> false
+    }
+}
+
+route_gaps: fn(path: String, source: String, resources: [String:Bool]) -> [String] {
+    ^aliases: [String:String]{}
+    ^edges: [RouteCall]{}
+    ^host: [String:Bool]{}
+    ^caller: ""
+    ^hidden: false
+    ^inside: false
+    ^selected: false
+    ^number: 0
+    ^gaps: [String]{}
+    loop line in source.lines() {
+        number += 1
+        text: line.trim()
+        if text == "" || text.starts_with("//") { skip }
+        if text.ends_with(": __core_db_prepare") { aliases[text.partition(":").head] = "prepare" }
+        binding: text.remove_prefix("use ").partition(": jet.runtime.")
+        if binding.sep != "" { aliases[binding.head] = binding.tail.copy() }
+        if text.starts_with("use jet.runtime.") {
+            unit: text.remove_prefix("use jet.runtime.")
+            aliases[unit] = unit.copy()
+        }
+        if line.starts_with("#Test") { caller = "" }
+        if !line.starts_with(" ") {
+            inside = line.starts_with("priv ") && line.contains(": module")
+            selected = path == "Effects/Providers" && (line.starts_with("HostFS: struct") ||
+                line.starts_with("FaultingFS: struct") || line.starts_with("HostProcessRunner: struct"))
+        }
+        if selected { skip }
+        declaration: text.partition(": fn")
+        if declaration.sep != "" {
+            words: declaration.head.split(" ").to_list()
+            caller = words[words.len() - 1].copy()
+            hidden = inside || declaration.head.contains("priv ")
+        }
+        if caller == "" { skip }
+        body: if declaration.sep == "" { text.copy() } else { declaration.tail.copy() }
+        loop call in route_calls(body) {
+            if call == "__plugin_authority" && caller == "load" {
+                caller = ""
+                break
+            }
+            if [String]{"effects.__host_files", "effects.__host_processes", "effects.FS.__read_host", "effects.FS.__replace_host", "effects.FS.__add_host",
+                "effects.Exec.__host", "require_process_host", "require_host_read", "require_host_add", "require_host_replace"}.contains(call) {
+                caller = ""
+                break
+            }
+            parts: call.partition(".")
+            if call == "core.plugin.load" {
+                host[call.copy()] = true
+            } else if parts.sep != "" {
+                module_name: aliases.get(parts.head) ?? skip
+                if !named_resource(resources, module_name, parts.tail) { skip }
+                // The private SQLite driver operates on a database already
+                // selected by open_v2. A retained handle keeps that driver.
+                if path == "DB/Engine/OS" && module_name == "db" && parts.tail.starts_with("vfs_") { skip }
+                if module_name == "prepare" && body.contains("{call}(\":memory:\",") { skip }
+                if path == "Files/Sealed" && caller == "close" && parts.tail == "remove_raw" { skip }
+                host[call.copy()] = true
+            }
+            edges.push(RouteCall{caller: caller.copy(), hidden: hidden, callee: call.copy(), line: number})
+        }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop edge in edges {
+            if edge.hidden && host.has_key(edge.callee) && !host.has_key(edge.caller) {
+                host[edge.caller.copy()] = true
+                changed = true
+            }
+        }
+    }
+    loop edge in edges {
+        if host.has_key(edge.callee) && (!edge.hidden || edge.callee.ends_with(".device_load") || edge.callee.ends_with(".device_replace")) {
+            gaps.push("{path}:{edge.line} {edge.caller} reaches {edge.callee} without selecting a provider")
+        }
+    }
+    gaps
+}
+
+route_tree: fn(folder: String, resources: [String:Bool], gaps: ^[String]) {
+    loop item in (route_files.list_dir(folder) !! panic("list {folder}: {err}")) {
+        if item.name.starts_with(".") || route_files.is_symlink(item.path) { skip }
+        if route_files.is_dir(item.path) {
+            route_tree(item.path, resources, ^gaps)
+        } else if item.name.ends_with(".jet") {
+            source: route_files.read(item.path) !! panic("{err}")
+            if !source.contains("jet.runtime.") && !source.contains("__core_db_prepare") && !source.contains(".InlinePluginLoad") { skip }
+            unit: item.path.remove_prefix("Core/").removesuffix(".jet")
+            loop gap in route_gaps(unit, source, resources) { gaps.push(gap.copy()) }
+        }
+    }
+}
+
+#Test("file and process host operations select the installed provider first") {
+    repo_root.guards_enter_root()
+    ^gaps: [String]{}
+    registry: route_files.read("Compiler/JetFoundation/Source/Registry/RuntimeInterface.jet") !! panic("{err}")
+    resources: route_resources(registry)
+    assert(resources.has_key("time.zone_file_bytes"))
+    route_tree("Core", resources, ^gaps)
+    assert(gaps.len() == 0, gaps.join("\n"))
+    // plugin.load is an intrinsic. Its lowered call must use the very
+    // same Core gate, even when the ordinary body is never entered.
+    plugin: route_files.read("Core/Plugin/Plugin.jet") !! panic("{err}")
+    gate: plugin.partition("#Builtin.Role(.PluginAuthority)").tail.partition("\n}}").head
+    assert(gate.contains("!effects.__host_files() || !effects.__host_processes()"))
+    assert(gate.contains("return Authority.from_rights([String]{{}})"))
+    ir: route_files.read("Compiler/JetIR/Source/BuildRoutes.jet") !! panic("{err}")
+    load: ir.partition("plugin_load: fn(").tail.partition("\n}}").head
+    selected: load.partition("gate: core_role_row(p, \"PluginAuthority\")").tail
+    granted: selected.partition("granted: call_row_values(^m, p, ^b, gate, [Int]{{requested}}, span)").tail
+    assert(granted.contains("\"jet_authority_to_wire_into\", [Int]{{granted}}"))
+    device: "store: jet.runtime.web\npriv read: fn() {{ store.device_load(key) }}"
+    assert(route_gaps("New/Storage", device, resources).len() == 1)
+    new_unit: "disk: jet.runtime.time\nread: fn() {{ disk.zone_file_bytes(path) }}"
+    assert(route_gaps("New/Module", new_unit, resources).len() == 1)
+    bypass: "native: jet.runtime.sys\nrun: fn() {{ native.kill(pid, signal) }}"
+    assert(route_gaps("Sys/Sys", bypass, resources).len() == 1)
+    sample: "native: jet.runtime.files\npriv helper: fn() {{ native.remove_raw(path) }}\nedit: fn() {{ helper() }}"
+    assert(route_gaps("Files/Files", sample, resources).len() == 1)
+    late: "runner: jet.runtime.process\nstart: fn() {{ runner.spec_spawn(spec) require_process_host()! }}"
+    assert(route_gaps("Process/Process", late, resources).len() == 1)
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

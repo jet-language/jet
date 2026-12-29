@@ -1,0 +1,30 @@
+# Claim: `FS.Add("<dir>")` grants additive writes (`create_new`, `append`,
+# `mkdir`) beneath `<dir>` and never grants `FS.Replace` (overwrite, truncate,
+# remove) at check time or run time, on both CLI `--allow` and `package.jet`.
+fixture: FSAddScopeNeverGrantsReplace.fixture
+requires: os:unix
+env: NO_COLOR=1
+mkdir: jail
+mkdir: outside
+write: jail/victim.txt = "ORIGINAL"
+step cli_add_allows_create_append_mkdir: jet run --allow 'IO, FS.Add("jail")' try_add.jet
+exit: 0
+stdout: ~ "add_ok=1\n"
+file: jail/new.txt = "NEW"
+file: jail/log.txt = "LINE\n"
+step cli_add_refuses_replace_and_outside: jet run --allow 'IO, FS.Add("jail")' try_replace.jet
+exit: 0
+stdout: ~ "overwrite=REFUSED:"
+stdout: ~ "remove=REFUSED:"
+stdout: ~ "truncate=REFUSED:"
+stdout: ~ "outside_new=REFUSED:"
+file: jail/victim.txt = "ORIGINAL"
+step pkg_add_refuses_replace_at_check: jet check pkg/replace.jet
+exit: 1
+stderr: ~ "FS.Replace"
+step pkg_add_allows_add_at_check: jet check pkg/add.jet
+exit: 0
+step cli_replace_allows_overwrite: jet run --allow 'IO, FS.Replace("jail")' try_replace_ok.jet
+exit: 0
+stdout: ~ "replace_ok=1\n"
+file: jail/victim.txt = "UPDATED"

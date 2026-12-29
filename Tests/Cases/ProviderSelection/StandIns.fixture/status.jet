@@ -1,0 +1,36 @@
+use {
+    effects: core.effects
+    process: core.process
+}
+
+// A legacy provider can still run argv directly, but never a flattened spec.
+BasicRunner: struct {
+    seen: Shared<Int>,
+    impl effects.Exec {
+        run_status: fn(self, _argv: [String]) -> Int IOError! {
+            ^state: self.seen.guard_edit()
+            state.value += 1
+            Ok(9)
+        }
+    }
+}
+
+run: fn() Err! {
+    runner: BasicRunner{seen: Shared{0}}
+    #Context(Exec: runner) {
+        spec: process.cmd(["touch", "T/mark"]).cwd("T").env("MODE", "changed").timeout(1s)
+        assert(spec.run() == .Err(.Unsupported(_)))
+        assert(spec.run_checked() == .Err(.Unsupported(_)))
+        assert(spec.spawn() == .Err(.Unsupported(_)))
+        assert(process.call(spec) == .Err(.Unsupported(_)))
+        assert(process.check_call(spec) == .Err(.Unsupported(_)))
+        assert(process.check_output(spec) == .Err(.Unsupported(_)))
+        assert(process.pipeline([spec]) == .Err(.Unsupported(_)))
+        assert(effects.Exec.run_status(["direct"])! == 9)
+    }
+    count: runner.seen.guard_read()
+    assert(count.value == 1)
+    print("only the direct argv request reached run_status")
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

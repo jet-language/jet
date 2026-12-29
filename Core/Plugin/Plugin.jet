@@ -10,6 +10,7 @@ package: {
 }
 
 use {
+    effects: core.effects
     builtin: jet_builtins
     core: core
     core.prelude.[Transient]
@@ -46,7 +47,18 @@ use {
 /// true // => true
 /// ```
 #Builtin.Role(.InlinePluginLoad) load: fn(path: String, authority: Authority, /, *, limits: Limits{Limits{}}) -[Exec]> Plugin {
-    core.plugin.load(path, authority, limits: limits)
+    granted: __plugin_authority(authority)
+    core.plugin.load(path, granted, limits: limits)
+}
+
+// A native guest can read host files and a runtime load also starts
+// translator and verifier processes. With a stand-in, use the loader's
+// ordinary authority refusal before it opens an artifact or runs guest code.
+#Builtin.Role(.PluginAuthority) priv __plugin_authority: fn(authority: Authority) -> Authority {
+    if !effects.__host_files() || !effects.__host_processes() {
+        return Authority.from_rights([String]{})
+    }
+    authority.copy()
 }
 
 // The budgets one loaded component runs under, `load`'s `limits:` label; a

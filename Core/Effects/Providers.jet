@@ -8,6 +8,7 @@
 // a concrete fake substitutes its own effects for the service's: a fixed
 // clock is pure, while a database backed by `Shared` still accesses state.
 use {
+    builtin: jet_builtins
     core
     core.collections.map.[Map]
     mem: core.mem
@@ -63,46 +64,6 @@ priv format_resolved_addr: fn(octets: [U8], port: Int, scope: Int{0}) -> String 
         return "{out}]:{port}"
     }
     ""
-}
-
-priv parse_spec_argv: fn(shown: String) -> [String] {
-    prefix: "ProcessSpec(["
-    suffix: "])"
-    if !shown.starts_with(prefix) || !shown.ends_with(suffix) { return [String]{} }
-    inner: shown.slice(prefix.len(), shown.len() - suffix.len())
-    raw: inner.bytes()
-    ^out: [String]{}
-    ^i: 0
-    loop i < raw.len() {
-        loop i < raw.len() && (Int{raw[i]} == 32 || Int{raw[i]} == 44) { i += 1 }
-        if i >= raw.len() || Int{raw[i]} != 34 { break }
-        i += 1
-        ^buf: [U8]{}
-        loop i < raw.len() {
-            b: Int{raw[i]}
-            if b == 34 {
-                i += 1
-                break
-            }
-            if b == 92 && i + 1 < raw.len() {
-                i += 1
-                esc: Int{raw[i]}
-                if esc == {
-                    110 -> buf.push(U8{10})
-                    114 -> buf.push(U8{13})
-                    116 -> buf.push(U8{9})
-                    48 -> buf.push(U8{0})
-                    else -> buf.push(raw[i])
-                }
-                i += 1
-            } else {
-                buf.push(raw[i])
-                i += 1
-            }
-        }
-        out.push(String.from_bytes_lossy(buf))
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -260,9 +221,42 @@ SealedFaultMode: enum {
     Zero,
 }
 
+// Keep error construction in the provider module even when a small
+// application inherits these defaults from another source file.
+priv unsupported_sizes: fn(name: String, path: String) -> [String:Int] IOError! {
+    Err(IOError.Unsupported(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement {name}")}))
+}
+
+priv unsupported_change: fn(name: String, path: String) IOError! {
+    Err(IOError.Unsupported(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("FS provider does not implement {name}")}))
+}
+
 #FX(FS, State.Replace)
 #Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
 FS: trait {
+    // Extra operations have no host fallback. Only the two host providers
+    // opt in. A board driver can still supply just the basic file methods.
+    __read_host: fn(self) -[FS.Read]> Bool { false }
+    __add_host: fn(self) -[FS.Add]> Bool { false }
+    __replace_host: fn(self) -[FS.Replace]> Bool { false }
+    __sizes: fn(self, name: String, path: String) -[FS.Read]> [String:Int] IOError! {
+        unsupported_sizes(name, path)!
+    }
+    __mkdir: fn(self, path: String) -[FS.Add]> IOError! {
+        unsupported_change("create_dir_all", path)!
+    }
+    __remove_tree: fn(self, path: String, recursive: Bool) -[FS.Replace]> IOError! {
+        unsupported_change(if recursive { "remove_all" } else { "remove_dir" }, path)!
+    }
+    __rename: fn(self, source: String, target: String, refuse: Bool) -[FS.Replace]> IOError! {
+        unsupported_change("rename", source)!
+    }
+    __truncate: fn(self, path: String, size: Int) -[FS.Replace]> IOError! {
+        unsupported_change("truncate", path)!
+    }
+    __copy: fn(self, source: String, target: String) -[FS.Read, FS.Replace]> IOError! {
+        unsupported_change("copy", source)!
+    }
     read_text: fn(self, path: String) -[FS.Read]> String IOError!,
     write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError!,
     exists: fn(self, path: String) -[FS.Read]> Bool,
@@ -312,6 +306,10 @@ FSReplace: trait {}
 // Host filesystem backed by `jet.runtime.files`.
 HostFS: struct {
     impl FS {
+        __read_host: fn(self) -[FS.Read]> Bool { true }
+        __add_host: fn(self) -[FS.Add]> Bool { true }
+        __replace_host: fn(self) -[FS.Replace]> Bool { true }
+
         /// The file at `path` as text.
         ///
         /// ```jet
@@ -445,12 +443,44 @@ priv memory_reader: fn(path: String, file: Shared<[U8]>) -> FileReader IOError! 
     rt_memory_files.open_reader(cell, path)!
 }
 
+priv memory_missing: fn(path: String) -> IOError {
+    IOError.NotFound(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")})
+}
+
+priv memory_conflict: fn(path: String) -> IOError {
+    IOError.AlreadyExists(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("conflicting entry in MemoryFS")})
+}
+
+priv memory_invalid: fn(path: String) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("invalid MemoryFS file or directory")})
+}
+
+// The in-memory tree has no symlinks. A single lexical name is sufficient
+// for both its indexes and directory lookups.
+priv __memory_path: fn(path: String) -> String {
+    if path == "" { return "" }
+    result: rt_files.path_to_string(rt_files.path_normalize(rt_files.path_from(path)))
+    if result == "" { "." } else { result }
+}
+
+priv memory_parents: fn(path: String, include: Bool) -> [String] {
+    ^out: [String]{}
+    ^current: ""
+    loop part in path.split("/") {
+        if part == "" { skip }
+        if current == "" && !path.starts_with("/") { current = part.copy() } else { current = "{current}/{part}" }
+        if current != path || include { out.push(current.copy()) }
+    }
+    out
+}
+
 // In-memory filesystem for deterministic tests; writes mutate shared state.
 MemoryFS: struct {
     entries: Shared<[String:String]>,
     // Binary files and stream-created files. A handle retains the byte cell,
     // not the name: removing or replacing a file cannot redirect an old handle.
     priv blobs: Shared<[String:Shared<[U8]>]>,
+    priv folders: Shared<[String:Bool]>,
 
     /// An empty in-memory filesystem.
     ///
@@ -458,23 +488,45 @@ MemoryFS: struct {
     /// MemoryFS.new().snapshot().len() // => 0
     /// ```
     new: fn() -> MemoryFS {
-        MemoryFS{entries: Shared{[String:String]{}}, blobs: Shared{[String:Shared<[U8]>]{}}}
+        MemoryFS{folders: Shared{[String:Bool]{".": true, "/": true}}, entries: Shared{[String:String]{}}, blobs: Shared{[String:Shared<[U8]>]{}}}
     }
 
     // Always lock the text index before the byte index. A name lives in
     // exactly one of them, even across concurrent replacements.
-    priv store_text: fn(self, path: String, content: String) {
-        ^texts: self.entries.guard_edit()
-        ^binary: self.blobs.guard_edit()
-        _: binary.value.remove(path)
-        texts.value[path.copy()] = content.copy()
+    // Seeds and ordinary writes have always supplied missing parents.
+    // Check the whole path before creating any of them, under the same locks.
+    priv available: fn(path: String, texts: [String:String], binary: [String:Shared<[U8]>], folders: [String:Bool]) IOError! {
+        if path == "" || folders.has_key(path) { return Err(memory_invalid(path)) }
+        loop parent in memory_parents(path, false) {
+            if texts.has_key(parent) || binary.has_key(parent) { return Err(memory_conflict(parent)) }
+        }
+        Ok()
     }
 
-    priv store_blob: fn(self, path: String, file: Shared<[U8]>) {
+    priv store_text: fn(self, original: String, content: String) IOError! {
+        if original.ends_with("/") { return Err(memory_invalid(original)) }
+        path: __memory_path(original)
         ^texts: self.entries.guard_edit()
         ^binary: self.blobs.guard_edit()
+        ^folders: self.folders.guard_edit()
+        MemoryFS.available(path, texts.value, binary.value, folders.value)!
+        _: binary.value.remove(path)
+        loop parent in memory_parents(path, false) { folders.value[parent.copy()] = true }
+        texts.value[path.copy()] = content.copy()
+        Ok()
+    }
+
+    priv store_blob: fn(self, original: String, file: Shared<[U8]>) IOError! {
+        if original.ends_with("/") { return Err(memory_invalid(original)) }
+        path: __memory_path(original)
+        ^texts: self.entries.guard_edit()
+        ^binary: self.blobs.guard_edit()
+        ^folders: self.folders.guard_edit()
+        MemoryFS.available(path, texts.value, binary.value, folders.value)!
         _: texts.value.remove(path)
+        loop parent in memory_parents(path, false) { folders.value[parent.copy()] = true }
         binary.value[path.copy()] = file.copy()
+        Ok()
     }
 
     /// Adds the file `path` and returns the filesystem; copies share the files.
@@ -484,8 +536,8 @@ MemoryFS: struct {
     /// fs.exists("a.txt") // => true
     /// ```
     with_file: fn(self, path: String, content: String) -> MemoryFS {
-        self.store_text(path, content)
-        MemoryFS{entries: self.entries.copy(), blobs: self.blobs.copy()}
+        self.store_text(path, content) !! panic("{err}")
+        self.copy()
     }
 
     /// A copy of every path and its text.
@@ -507,6 +559,131 @@ MemoryFS: struct {
     }
 
     impl FS {
+        // Negative sizes identify directories. Keep the same lock order as
+        // read_bytes and store_blob, including during a subtree rename.
+        __sizes: fn(self, _name: String, _path: String) -> [String:Int] IOError! {
+            texts: self.entries.guard_read()
+            binary: self.blobs.guard_read()
+            folders: self.folders.guard_read()
+            ^sizes: [String:Int]{}
+            loop (name, _) in folders.value { sizes[name.copy()] = -1 }
+            loop (name, text) in texts.value { sizes[name.copy()] = text.bytes().len() }
+            loop (name, file) in binary.value {
+                data: file.guard_read()
+                sizes[name.copy()] = data.value.len()
+            }
+            Ok(sizes)
+        }
+
+        __mkdir: fn(self, original: String) IOError! {
+            path: __memory_path(original)
+            texts: self.entries.guard_read()
+            binary: self.blobs.guard_read()
+            ^folders: self.folders.guard_edit()
+            loop part in memory_parents(path, true) {
+                if texts.value.has_key(part) || binary.value.has_key(part) { return Err(memory_conflict(part)) }
+                folders.value[part.copy()] = true
+            }
+            Ok()
+        }
+
+        __remove_tree: fn(self, original: String, recursive: Bool) IOError! {
+            path: __memory_path(original)
+            if path == "." || path == "/" { return Err(memory_invalid(path)) }
+            ^texts: self.entries.guard_edit()
+            ^binary: self.blobs.guard_edit()
+            ^folders: self.folders.guard_edit()
+            if !folders.value.has_key(path) {
+                if (!recursive || original.ends_with("/")) && (texts.value.has_key(path) || binary.value.has_key(path)) { return Err(memory_invalid(path)) }
+                if recursive {
+                    if texts.value.remove(path) != None || binary.value.remove(path) != None { return Ok() }
+                }
+                return Err(memory_missing(path))
+            }
+            prefix: "{path}/"
+            ^children: [String]{}
+            loop (key, _) in texts.value { if key.starts_with(prefix) { children.push(key.copy()) } }
+            loop (key, _) in binary.value { if key.starts_with(prefix) { children.push(key.copy()) } }
+            loop (key, _) in folders.value { if key.starts_with(prefix) { children.push(key.copy()) } }
+            if !recursive && children.len() > 0 { return Err(memory_conflict(path)) }
+            loop key in children {
+                _: texts.value.remove(key)
+                _: binary.value.remove(key)
+                _: folders.value.remove(key)
+            }
+            _: folders.value.remove(path)
+            Ok()
+        }
+
+        __rename: fn(self, from: String, to: String, refuse: Bool) IOError! {
+            source: __memory_path(from)
+            target: __memory_path(to)
+            if source == "/" || source == "." || target == "/" || target == "." || target == "" { return Err(memory_invalid(target)) }
+            ^texts: self.entries.guard_edit()
+            ^binary: self.blobs.guard_edit()
+            ^folders: self.folders.guard_edit()
+            directory: folders.value.has_key(source)
+            if !directory && !texts.value.has_key(source) && !binary.value.has_key(source) { return Err(memory_missing(source)) }
+            if !directory && (from.ends_with("/") || to.ends_with("/")) { return Err(memory_invalid(target)) }
+            if source == target {
+                if refuse { return Err(memory_conflict(target)) }
+                return Ok()
+            }
+            if source.starts_with("{target}/") || target.starts_with("{source}/") { return Err(memory_invalid(target)) }
+            if folders.value.has_key(target) {
+                if refuse || !directory { return Err(memory_conflict(target)) }
+                prefix: "{target}/"
+                loop (key, _) in texts.value { if key.starts_with(prefix) { return Err(memory_conflict(target)) } }
+                loop (key, _) in binary.value { if key.starts_with(prefix) { return Err(memory_conflict(target)) } }
+                loop (key, _) in folders.value { if key.starts_with(prefix) { return Err(memory_conflict(target)) } }
+            }
+            if (refuse || directory) && (texts.value.has_key(target) || binary.value.has_key(target)) { return Err(memory_conflict(target)) }
+            loop parent in memory_parents(target, false) {
+                if !folders.value.has_key(parent) { return Err(memory_missing(parent)) }
+            }
+            ^keys: [String]{source.copy()}
+            if directory {
+                prefix: "{source}/"
+                loop (key, _) in texts.value { if key.starts_with(prefix) { keys.push(key.copy()) } }
+                loop (key, _) in binary.value { if key.starts_with(prefix) { keys.push(key.copy()) } }
+                loop (key, _) in folders.value { if key.starts_with(prefix) { keys.push(key.copy()) } }
+            }
+            _: texts.value.remove(target)
+            _: binary.value.remove(target)
+            loop key in keys {
+                moved: "{target}{key.removeprefix(source)}"
+                if texts.value.remove(key) == .Val(text) {
+                    texts.value[moved.copy()] = text
+                } else if binary.value.remove(key) == .Val(file) {
+                    binary.value[moved.copy()] = file
+                } else {
+                    _: folders.value.remove(key)
+                    folders.value[moved.copy()] = true
+                }
+            }
+            Ok()
+        }
+
+        __truncate: fn(self, original: String, size: Int) IOError! {
+            if original.ends_with("/") { return Err(memory_invalid(original)) }
+            path: __memory_path(original)
+            ^texts: self.entries.guard_edit()
+            ^binary: self.blobs.guard_edit()
+            folders: self.folders.guard_read()
+            if folders.value.has_key(path) { return Err(memory_invalid(path)) }
+            if texts.value.remove(path) == .Val(text) { binary.value[path.copy()] = Shared{text.bytes()} }
+            file: binary.value.get(path) ?? return Err(memory_missing(path))
+            ^bytes: file.guard_edit()
+            if size < bytes.value.len() { bytes.value = bytes.value.slice(0, size) }
+            loop bytes.value.len() < size { bytes.value.push(U8{0}) }
+            Ok()
+        }
+
+
+        __copy: fn(self, source: String, target: String) IOError! {
+            self.write_bytes(target, self.read_bytes(source)!)!
+        }
+
         /// The text at `path`, or `NotFound`.
         ///
         /// ```jet
@@ -514,7 +691,9 @@ MemoryFS: struct {
         /// fs.read_text("a.txt") !! "" // => hi
         /// fs.read_text("b.txt") == .Err(_) // => true
         /// ```
-        read_text: fn(self, path: String) -> String IOError! {
+        read_text: fn(self, original: String) -> String IOError! {
+            if original.ends_with("/") { return Err(memory_invalid(original)) }
+            path: __memory_path(original)
             texts: self.entries.guard_read()
             if texts.value.get(path) == .Val(text) { return Ok(text.copy()) }
             binary: self.blobs.guard_read()
@@ -523,6 +702,8 @@ MemoryFS: struct {
                 if String.from_bytes(bytes.value) == .Ok(content) { return Ok(content) }
                 return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("MemoryFS entry is not valid UTF-8")}))
             }
+            folders: self.folders.guard_read()
+            if folders.value.has_key(path) { return Err(memory_invalid(path)) }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
@@ -534,8 +715,7 @@ MemoryFS: struct {
         /// fs.read_text("b.txt") !! "" // => yo
         /// ```
         write_text: fn(self, path: String, content: String) IOError! {
-            self.store_text(path, content)
-            Ok()
+            self.store_text(path, content)!
         }
 
         /// Whether `path` holds a file.
@@ -545,11 +725,13 @@ MemoryFS: struct {
         /// fs.exists("a.txt") // => true
         /// fs.exists("b.txt") // => false
         /// ```
-        exists: fn(self, path: String) -> Bool {
+        exists: fn(self, original: String) -> Bool {
+            path: __memory_path(original)
             texts: self.entries.guard_read()
-            if texts.value.has_key(path) { return true }
+            if texts.value.has_key(path) { return !original.ends_with("/") }
             binary: self.blobs.guard_read()
-            binary.value.has_key(path)
+            folders: self.folders.guard_read()
+            (!original.ends_with("/") && binary.value.has_key(path)) || folders.value.has_key(path)
         }
 
         /// Opens the stored file at `path` for reading, or `NotFound`.
@@ -560,11 +742,15 @@ MemoryFS: struct {
         /// (file.read(8) !! [U8]{}) == "hi".bytes() // => true
         /// fs.open("b.txt", 0) == .Err(_) // => true
         /// ```
-        open: fn(self, path: String, links: Int) -> FileReader IOError! {
+        open: fn(self, original: String, links: Int) -> FileReader IOError! {
+            if original.ends_with("/") { return Err(memory_invalid(original)) }
+            path: __memory_path(original)
             texts: self.entries.guard_read()
             if texts.value.get(path) == .Val(text) { return Ok(memory_reader(path, Shared{text.bytes()})!) }
             binary: self.blobs.guard_read()
             if binary.value.get(path) == .Val(file) { return Ok(memory_reader(path, file)!) }
+            folders: self.folders.guard_read()
+            if folders.value.has_key(path) { return Err(memory_invalid(path)) }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
@@ -583,7 +769,7 @@ MemoryFS: struct {
                 mem.__handle_raw<Shared<[U8]>>(file)
             }
             writer: rt_memory_files.open_writer(cell, path)!
-            self.store_blob(path, file)
+            self.store_blob(path, file)!
             Ok(writer)
         }
 
@@ -595,9 +781,13 @@ MemoryFS: struct {
         /// fs.exists("a.txt") // => false
         /// fs.remove("a.txt") == .Err(_) // => true
         /// ```
-        remove: fn(self, path: String) IOError! {
+        remove: fn(self, original: String) IOError! {
+            if original.ends_with("/") { return Err(memory_invalid(original)) }
+            path: __memory_path(original)
             ^texts: self.entries.guard_edit()
             ^binary: self.blobs.guard_edit()
+            folders: self.folders.guard_read()
+            if folders.value.has_key(path) { return Err(memory_invalid(path)) }
             removed_text: texts.value.remove(path) != None
             removed_blob: binary.value.remove(path) != None
             if removed_text || removed_blob { return Ok() }
@@ -611,7 +801,9 @@ MemoryFS: struct {
         /// fs.write_bytes("raw.bin", [U8]{0, 255}) !! ()
         /// (fs.read_bytes("raw.bin") !! [U8]{}) == [U8]{0, 255} // => true
         /// ```
-        read_bytes: fn(self, path: String) -> [U8] IOError! {
+        read_bytes: fn(self, original: String) -> [U8] IOError! {
+            if original.ends_with("/") { return Err(memory_invalid(original)) }
+            path: __memory_path(original)
             texts: self.entries.guard_read()
             if texts.value.get(path) == .Val(text) { return Ok(text.bytes()) }
             binary: self.blobs.guard_read()
@@ -619,6 +811,8 @@ MemoryFS: struct {
                 bytes: file.guard_read()
                 return Ok(bytes.value.copy())
             }
+            folders: self.folders.guard_read()
+            if folders.value.has_key(path) { return Err(memory_invalid(path)) }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
@@ -631,11 +825,10 @@ MemoryFS: struct {
         /// ```
         write_bytes: fn(self, path: String, bytes: [U8]) IOError! {
             text: String.from_bytes(bytes) !! {
-                self.store_blob(path, Shared{bytes.copy()})
+                self.store_blob(path, Shared{bytes.copy()})!
                 return Ok()
             }
-            self.store_text(path, text)
-            Ok()
+            self.store_text(path, text)!
         }
 
         /// Appends `content` to `path`, creating it when missing.
@@ -646,7 +839,9 @@ MemoryFS: struct {
         /// fs.append_text("log.txt", "b") !! ()
         /// fs.read_text("log.txt") !! "" // => ab
         /// ```
-        append_text: fn(self, path: String, content: String) IOError! {
+        append_text: fn(self, original: String, content: String) IOError! {
+            if original.ends_with("/") { return Err(memory_invalid(original)) }
+            path: __memory_path(original)
             ^guard: self.entries.guard_edit()
             binary: self.blobs.guard_read()
             if binary.value.get(path) == .Val(file) {
@@ -654,6 +849,9 @@ MemoryFS: struct {
                 loop b in content.bytes() { bytes.value.push(b) }
                 return Ok()
             }
+            ^folders: self.folders.guard_edit()
+            MemoryFS.available(path, guard.value, binary.value, folders.value)!
+            loop parent in memory_parents(path, false) { folders.value[parent.copy()] = true }
             existing: if guard.value.get(path) == .Val(text) { text.copy() } else { "" }
             guard.value[path.copy()] = "{existing}{content}"
             Ok()
@@ -681,6 +879,10 @@ FaultingFS: struct {
     }
 
     impl FS {
+        __read_host: fn(self) -[FS.Read]> Bool { true }
+        __add_host: fn(self) -[FS.Add]> Bool { true }
+        __replace_host: fn(self) -[FS.Replace]> Bool { true }
+
         /// The file at `path` as text, or an injected `FS.Read` error.
         ///
         /// ```jet
@@ -1540,16 +1742,26 @@ FaultingEnv: struct {
 // Exec (machine service)
 // ---------------------------------------------------------------------------
 
+priv unsupported_runner: fn(operation: String) -> ProcessReceipt IOError! {
+    Err(IOError.Unsupported(IOContext{operation: .Resolve, resource: Val(operation.copy()), os_code: None, cause: Val("the installed process runner does not support {operation}")}))
+}
+
 #FX(Exec, Time.Wait, State.Replace)
 #Effect(parent: Exec, access: .Replaces, irreversible: true, action: "starts other programs", default: HostProcessRunner)
 Exec: trait {
     run_status: fn(self, argv: [String]) -> Int IOError!,
+    __host: fn(self) -[Exec]> Bool { false }
+    // A status-only driver can accept argv directly. It cannot implement
+    // a spec by dropping its directory, environment, limits or authority.
     call_spec: fn(self, spec: ProcessSpec) -> Int IOError! {
-        Ok(self.run_status(parse_spec_argv("{spec}"))!)
+        receipt: self.run_spec(spec)!
+        Ok(receipt.code)
     }
     run_spec: fn(self, spec: ProcessSpec) -> ProcessReceipt IOError! {
-        _: self.run_status(parse_spec_argv("{spec}"))!
-        Err(IOError.Unsupported(IOContext{operation: .Resolve, resource: Val("core.effects.Exec.run_spec"), os_code: None, cause: Val("Exec provider implements run_status only")}))
+        unsupported_runner("run_spec")!
+    }
+    __pipeline: fn(self, steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
+        unsupported_runner("pipeline")!
     }
 }
 
@@ -1564,6 +1776,12 @@ ExecArgs: trait {}
 // Host child-process runner backed by `jet.runtime.process`.
 HostProcessRunner: struct {
     impl Exec {
+        __host: fn(self) -> Bool { true }
+
+        __pipeline: fn(self, steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
+            rt_process.pipeline(steps)!
+        }
+
         /// Runs `argv` and returns its exit code.
         ///
         /// ```jet
@@ -1672,7 +1890,27 @@ StubProcessRunner: struct {
         /// runner.call_spec(core.process.cmd([String]{"make"})) !! -1 // => 3
         /// ```
         call_spec: fn(self, spec: ProcessSpec) -> Int IOError! {
-            Ok(self.run_status(parse_spec_argv("{spec}"))!)
+            receipt: self.run_spec(spec)!
+            Ok(receipt.code)
+        }
+
+        /// Records the typed arguments and returns a completed, output-free receipt.
+        ///
+        /// ```jet
+        /// runner: StubProcessRunner.new(7)
+        /// (runner.run_spec(core.process.cmd(["build"])) !! panic("{err}")).code // => 7
+        /// ```
+        run_spec: fn(self, spec: ProcessSpec) -> ProcessReceipt IOError! {
+            receipt: rt_process.spec_stub(spec, self.exit_code)
+            ^guard: self.commands.guard_edit()
+            guard.value.push(receipt.argv.join(" "))
+            Ok(receipt)
+        }
+
+        __pipeline: fn(self, steps: [ProcessSpec]) -> ProcessReceipt IOError! {
+            // The public entry has checked that there is a final stage.
+            loop index in 0..<(steps.len() - 1) { _: self.run_spec(steps[index])! }
+            self.run_spec(steps[steps.len() - 1])!
         }
     }
 }
@@ -2054,3 +2292,14 @@ MemorySecret: struct {
 }
 
 priv _effects_map_anchor: fn() -> Map<Int, Int> { [Int:Int]{} }
+
+// The only providers that operate directly on the host. FaultingFS is
+// a host driver with fault injection. It does not wrap a supplied FS.
+priv __host_files: fn() -[]> Bool {
+    builtin.machine_provider<HostFS>("FS") ||
+        builtin.machine_provider<FaultingFS>("FS")
+}
+
+priv __host_processes: fn() -[]> Bool {
+    builtin.machine_provider<HostProcessRunner>("Exec")
+}

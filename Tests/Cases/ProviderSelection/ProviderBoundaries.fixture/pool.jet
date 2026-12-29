@@ -1,0 +1,36 @@
+use {
+    db: core.db
+    files: core.files
+    core.effects.[MemoryFS]
+}
+
+run: fn() {
+    // Pool construction is lazy. Only the first checkout needs a new driver.
+    pool: db.pool("orders.db", max: 1) !! panic("{err:Debug}")
+    assert(!files.exists("orders.db"))
+    #Context(FS: MemoryFS.new()) {
+        if pool.acquire() == {
+            .Err(.Failed(message)) -> assert(message == "database pool backend open failed")
+            .Err(error) -> panic("unexpected pool failure: {error:Debug}")
+            .Ok(_) -> panic("file-backed checkout reached the host")
+        }
+        memory: db.pool(":memory:", max: 1) !! panic("{err:Debug}")
+        lease: memory.acquire() !! panic("{err:Debug}")
+        lease.close() !! panic("{err:Debug}")
+        assert(memory.receipt().releases == 1)
+    }
+    assert(!files.exists("orders.db"))
+    refused: pool.receipt()
+    assert(refused.open_failures == 1 && refused.timeouts == 0)
+    assert(refused.acquires == 0 && refused.leased == 0)
+    assert(refused.available == 0 && refused.opening == 0)
+
+    // Prove the path was usable and the failed checkout freed its slot.
+    retry: pool.acquire() !! panic("{err:Debug}")
+    assert(files.exists("orders.db"))
+    retry.close() !! panic("{err:Debug}")
+    recovered: pool.receipt()
+    assert(recovered.acquires == 1 && recovered.releases == 1)
+    assert(recovered.open_failures == 1 && recovered.leased == 0)
+    print("deferred open refused once")
+}

@@ -3548,7 +3548,7 @@ zone: fn(name: String) -[Env, FS.Read]> Zone TimeError! {
         roots.push("/etc/zoneinfo")
     }
     loop root in roots {
-        if rt.zone_file_bytes("{root}/{rel}") == .Val(bytes) { return civil_tzif(name, bytes)! }
+        if civil_zone_bytes("{root}/{rel}") == .Val(bytes) { return civil_tzif(name, bytes)! }
     }
     Err(TimeError{reason: "unknown IANA time zone: {name}; set JET_TZDB_DIR or TZDIR to an IANA TZif database"})
 }
@@ -3575,9 +3575,17 @@ priv civil_host_zone: fn(tz: String?) -[Env, FS.Read]> Zone {
     zone(name) !! utc()
 }
 
+// Embedded zones need no files. An explicit database or a host-zone
+// path must use the files selected by the caller.
+priv civil_zone_bytes: fn(path: String) -[FS.Read]> [U8]? {
+    if effects.FS.__read_host() { return rt.zone_file_bytes(path) }
+    bytes: effects.FS.read_bytes(path) !! return None
+    Val(bytes)
+}
+
 // The zone the TZif file at `path` holds, or UTC when it does not load.
 priv civil_zone_file: fn(name: String, path: String) -[FS.Read]> Zone {
-    bytes: rt.zone_file_bytes(path) ?? return utc()
+    bytes: civil_zone_bytes(path) ?? return utc()
     civil_tzif(name, bytes) !! utc()
 }
 

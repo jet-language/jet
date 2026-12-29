@@ -1,0 +1,40 @@
+use {
+    plugin: core.plugin
+    core.effects.[MemoryFS, FaultingFS, SealedFaultMode, StubProcessRunner]
+}
+
+// Make repeated or skipped evaluation of the authority argument observable.
+requested: fn(label: String, rights: Authority) -> Authority {
+    print("request {label}")
+    rights.copy()
+}
+
+probe: fn(label: String, rights: Authority) {
+    guest: plugin.load("literal.wat", requested(label, rights))
+    if guest.ping() == {
+        .Ok(value) -> print("{label}: {value}")
+        .Err(.Denied(fault)) -> {
+            assert(fault.export == "load")
+            assert(fault.frames.len() == 0)
+            assert(fault.message == "denied-authority:plugin load requires an FS.Read authority")
+            print("{label}: denied at load")
+        }
+        .Err(_) -> panic("unexpected plugin error for {label}")
+    }
+}
+
+run: fn() {
+    allowed: Authority.from_rights(["FS.Read(\".\")"])
+    probe("host", allowed)
+    #Context(FS: MemoryFS.new()) {
+        probe("memory", allowed)
+    }
+    #Context(Exec: StubProcessRunner.new(1)) {
+        probe("stub", allowed)
+    }
+    #Context(FS: FaultingFS.with_sealed("open-input-read", SealedFaultMode.Fail)) {
+        probe("faulting", allowed)
+        probe("no read", Authority.from_rights([String]{}))
+    }
+    probe("restored", allowed)
+}

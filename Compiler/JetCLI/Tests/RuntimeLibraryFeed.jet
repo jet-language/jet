@@ -8,22 +8,26 @@ use {
 }
 use request_mod: jet_cli.request
 
-#Test("an exported run: fn builds as a library export, not a refused entry") {
-    root: cli_files.mkdtemp("jet-cli-library-feed") !! panic("create library feed scratch: {err:Debug}")
-    source: "helper: fn() -> Int {{ 1 }}\n#Export(c) run: fn() {{ ^_: helper() }}\n"
+priv library_feed_request: fn(source: String) -> shared4.CompileRequest {
     snapshot: shared4.AuthorizedSourceSnapshot{
         roots: [shared4.AuthorizedSourceRoot]{
             shared4.AuthorizedSourceRoot{
                 canonical_path: "/library-feed",
                 identity: "library-feed-root",
                 allow_hardlinks: false,
-                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/library-feed/unit.jet", relative_path: "unit.jet", identity: "library-feed-file", source: source}},
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/library-feed/unit.jet", relative_path: "unit.jet", identity: "library-feed-file", source: source.copy()}},
             },
         },
         entry_root_identity: "library-feed-root",
         entry_path: "/library-feed/unit.jet",
     }
-    request: shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(1), shared4.CompileMode.Doc)
+    shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(1), shared4.CompileMode.Doc)
+}
+
+#Test("an exported run: fn builds as a library export, not a refused entry") {
+    root: cli_files.mkdtemp("jet-cli-library-feed") !! panic("create library feed scratch: {err:Debug}")
+    source: "helper: fn() -> Int {{ 1 }}\n#Export(c) run: fn() {{ ^_: helper() }}\n"
+    request: library_feed_request(source)
     // copy: a three-field row; the request moves into the front end below.
     threads: request.compiler_threads.copy()
     lifecycle: "{root}/lifecycle.list"
@@ -39,4 +43,54 @@ use request_mod: jet_cli.request
     assert_eq(cli_files.read("{prefix}.stops") !! panic("read the stops receipt: {err:Debug}"), "")
     assert((cli_files.read_bytes("{prefix}.o") !! panic("read the library object: {err:Debug}")).len() > 0)
     cli_files.remove_all(root) !! panic("library feed cleanup")
+}
+
+// Each export keeps a distinct cell in the merged module. Only the first
+// cell is reachable from the hook. Vary only the guard in the library feed.
+priv library_guard_feed: fn(cell: String, issue: String) Err! {
+    root: cli_files.mkdtemp("jet-cli-library-guard") !! panic("create guard fixture: {err:Debug}")
+    source: [String]{
+        "^hook_cell: I64{{0}}",
+        "^other_cell: I64{{0}}",
+        "#Export(c) fixture_hook: fn() {{",
+        "    #Raw(\"compile-only fixture never calls this export\") {{ hook_cell = I64{{1}} }}",
+        "}}",
+        "#Export(c) fixture_other: fn() {{",
+        "    #Raw(\"compile-only fixture never calls this export\") {{ other_cell = I64{{2}} }}",
+        "}}",
+        "",
+    }
+    request: library_feed_request(source.join("\n"))
+    threads: request.compiler_threads.copy()
+    lifecycle: "{root}/lifecycle.list"
+    cli_files.write(lifecycle, "fixture_hook init 4 {cell}\n") !! panic("write guard fixture: {err:Debug}")
+    prefix: "{root}/unit"
+    built: request_mod.runtime_library(request, prefix, Val(lifecycle), threads, None)!
+    assert(!shared4.has_errors2(built.diagnostics), "guard fixture failed checking: {built.diagnostics.map(fn(diagnostic) { "{diagnostic.code} {diagnostic.what}" })}")
+    if issue == "" {
+        if built.internal_problem == .Val(problem) {
+            panic("{problem}\n{cli_files.read("{prefix}.issues") !! ""}")
+        }
+        assert(built.complete)
+        assert_eq(cli_files.read("{prefix}.exports") !! panic("read guard exports: {err:Debug}"), "fixture_hook\nfixture_other")
+        assert((cli_files.read_bytes("{prefix}.o") !! panic("read guarded object: {err:Debug}")).len() > 0)
+    } else {
+        assert(!built.complete)
+        assert_eq(built.internal_problem ?? "", "runtime library lowering failed; see {prefix}.issues")
+        assert_eq(cli_files.read("{prefix}.issues") !! panic("read guard findings: {err:Debug}"), issue)
+        assert(!cli_files.exists("{prefix}.o"))
+    }
+    cli_files.remove_all(root) !! panic("guard fixture cleanup")
+}
+
+#Test("a lifecycle hook finds its checked storage after library merge") {
+    library_guard_feed("hook_cell", "")!
+}
+
+#Test("a lifecycle hook rejects storage used only by another export") {
+    library_guard_feed("other_cell", "runtime lifecycle export fixture_hook: guard `other_cell` is no state the hook sets up")!
+}
+
+#Test("a lifecycle hook rejects a missing storage name") {
+    library_guard_feed("missing_cell", "runtime lifecycle export fixture_hook: guard `missing_cell` is no module storage the library reads")!
 }

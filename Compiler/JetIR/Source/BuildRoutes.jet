@@ -8723,7 +8723,18 @@ plugin_load: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, args
     path: expr2(^m, p, ^b, args[0])
     if failed2(b) { return -1 }
     path_guard: ir_guard_pending(^m, p, ^b, path, span)
-    granted: expr2(^m, p, ^b, args[1])
+    // The intrinsic keeps the literal artifact and trait contract at this
+    // call site. Run Core's authority check here too, before encoding it.
+    gate: core_role_row(p, "PluginAuthority") ?? {
+        unguard_operands(^b, [Int]{path_guard})
+        return fail_slot(^b, span, "plugin.load without Core's authority check")
+    }
+    requested: expr2(^m, p, ^b, args[1])
+    if failed2(b) {
+        unguard_operands(^b, [Int]{path_guard})
+        return -1
+    }
+    granted: call_row_values(^m, p, ^b, gate, [Int]{requested}, span)
     if failed2(b) {
         unguard_operands(^b, [Int]{path_guard})
         return -1

@@ -1,0 +1,69 @@
+use {
+    files: core.files
+    watcher: core.watcher
+    sys: core.sys
+}
+
+run: fn() -[IO, FS, Env]> {
+    jail: sys.get("TEST_JAIL") ?? panic("TEST_JAIL")
+    out: sys.get("TEST_OUT") ?? panic("TEST_OUT")
+    mode: sys.get("TEST_MODE") ?? "inside"
+    if mode == {
+        "inside" -> {
+            ^w: files.create("{jail}/created.txt") !! panic("create inside: {err}")
+            w.write_all("OK".bytes()) !! panic("write inside: {err}")
+            w.finish() !! panic("finish inside: {err}")
+            r: files.open("{jail}/created.txt") !! panic("open inside: {err}")
+            close(r)
+            w2: files.create_new("{jail}/new.txt") !! panic("create_new inside: {err}")
+            close(w2)
+            files.append_all("{jail}/new.txt", "A") !! panic("append inside: {err}")
+            d: files.open_directory(jail) !! panic("open_dir inside: {err}")
+            close(d)
+            files.write_atomic("{jail}/atomic.txt", "AT".bytes()) !! panic("atomic inside: {err}")
+            lk: files.lock("{jail}/app.lock") !! panic("lock inside: {err}")
+            close(lk)
+            entries: files.walk(jail).list() !! panic("walk inside: {err}")
+            wh: watcher.files(jail) !! panic("watch inside: {err}")
+            _k: watcher.kind(wh)
+            print("inside_ok={entries.len() > 0}")
+        }
+        "open_out" -> {
+            _r: files.open("{out}/secret.txt") !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "create_out" -> {
+            _w: files.create("{out}/new.txt") !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "lock_out" -> {
+            _l: files.lock("{out}/out.lock") !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "walk_out" -> {
+            entries: files.walk(out).list() !! { print("REFUSED:{err}"); return }
+            print("ESCAPED:{entries.len()}")
+        }
+        "atomic_out" -> {
+            files.write_atomic("{out}/at.txt", "X".bytes()) !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "watch_out" -> {
+            _wh: watcher.files(out) !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "sibling_out" -> {
+            _r: files.open("{jail}_evil/secret.txt") !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "dotdot_out" -> {
+            _r: files.open("{jail}/../outside/secret.txt") !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        "symlink_out" -> {
+            _r: files.open("{jail}/escape") !! { print("REFUSED:{err}"); return }
+            print("ESCAPED")
+        }
+        else -> panic("unknown mode")
+    }
+}

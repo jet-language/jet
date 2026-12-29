@@ -1,0 +1,25 @@
+use {
+    process: core.process
+    core.effects.[StubProcessRunner]
+}
+
+// The program already owns these child handles and their streams.
+run: fn() Err! {
+    command: process.cmd(["sh", "-c", "echo one; echo two; echo error >&2"]).stdout(.Stream).stderr(.Stream)
+    child: command.spawn()!
+    stub: StubProcessRunner.new(0)
+    #Context(Exec: stub) {
+        ^bytes: 0
+        loop chunk in child.stderr.chunks(2) { bytes += chunk.len() }
+        assert(bytes == 6)
+        ^lines: [String]{}
+        loop line in child.stdout.lines() { lines.push(line.copy()) }
+        assert(lines == [String]{"one", "two"})
+        assert(child.wait()!.code == 0)
+        assert(command.spawn() == .Err(.Unsupported(_)))
+        assert(stub.ran().len() == 0)
+    }
+    print("the existing child and both streams stayed open")
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

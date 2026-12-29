@@ -776,3 +776,44 @@ process_duration_millis: fn(nanos: I64) -> I64 {
 #Export(c) jet_process_spec_cpu_time_limit: fn(value: I64, timeout: I64) -> I64 {
     process_spec_raw_replace(value, PROCESS_SPEC_CPU_TIME_LIMIT, process_duration_millis(timeout))
 }
+
+// A synthetic receipt uses the actual argument list. Building a host receipt
+// would resolve the executable through PATH, which a stand-in must never do.
+// Keep the same ownership, redaction and optional-field layout as a completed
+// child, without claiming a PID, resource samples or real output.
+#Export(c) jet_process_spec_stub: fn(spec: I64, code: I64) -> I64 {
+    receipt: jet_rt_alloc(PROCESS_RECEIPT_BYTES, I64{8})
+    thread_zero(receipt, PROCESS_RECEIPT_BYTES)
+    fd_put(receipt, PROCESS_RECEIPT_CODE, jet_rt_int_clone(code))
+    fd_put(receipt, PROCESS_RECEIPT_PID, jet_int_owned_from_i64(I64{0}))
+    fd_put(receipt, PROCESS_RECEIPT_SIGNAL, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_PEAK_MEMORY, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_USER_CPU, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_SYSTEM_CPU, INT_OPTION_NONE)
+    fd_put(receipt, PROCESS_RECEIPT_LIMIT_HIT, INT_OPTION_NONE)
+    if (jet_int_compare(code, I64{0}) == I64{0}) { fd_put(receipt, PROCESS_RECEIPT_SUCCESS, I64{1}) }
+    ^offset: PROCESS_RECEIPT_OUTPUT
+    loop offset < PROCESS_RECEIPT_BYTES {
+        rt_text_put_inline(wrapping(receipt + offset), I64{0}, I64{0})
+        offset += RT_TEXT_VALUE_BYTES
+    }
+    jet_rt_string_clone_into(wrapping(receipt + PROCESS_RECEIPT_BACKEND), rt_static_text("stub"))
+    secrets: process_execution_secrets(spec)
+    cmd: fd_word(spec, PROCESS_SPEC_CMD)
+    argv: process_text_list_new(I64{0})
+    ^at: I64{0}
+    loop at < fd_word(cmd, I64{0}) {
+        process_execution_redact_into(process_text_list_next(argv), process_text_at(cmd, at), secrets)
+        at += I64{1}
+    }
+    if (at > I64{0}) { jet_rt_string_clone_into(wrapping(receipt + PROCESS_RECEIPT_IDENTITY), process_text_at(argv, I64{0})) }
+    if (fd_word(secrets, I64{0}) > I64{0} || process_authority_bound(spec)) {
+        fd_put(receipt, PROCESS_RECEIPT_REDACTED, I64{1})
+    }
+    fd_put(receipt, PROCESS_RECEIPT_ARGV, argv)
+    fd_put(receipt, PROCESS_RECEIPT_AUTHORITY, process_authority_receipt_rights(spec, secrets))
+    fd_put(receipt, PROCESS_RECEIPT_LIMITS, process_execution_limits(spec))
+    fd_put(receipt, PROCESS_RECEIPT_OUTPUTS, process_text_list_new(I64{0}))
+    process_text_list_drop(secrets, false)
+    receipt
+}

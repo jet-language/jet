@@ -1281,7 +1281,10 @@ getpgrp: fn() -[Env]> Int { posix_identity(sys_rt.getpgrp()) }
 /// restored // => 18
 /// ```
 #Unsafe("posix umask: the caller owns the process file-creation mask and restores it when other code relies on it")
-umask: fn(mask: Int) -[FS, Env]> Int { sys_rt.umask(mask) ?? 0 }
+umask: fn(mask: Int) -[FS, Env]> Int {
+    if !effects.__host_files() || !effects.__host_processes() { panic("sys.umask is unsupported by this stand-in; use HostFS and HostProcessRunner") }
+    sys_rt.umask(mask) ?? 0
+}
 
 /// `code` itself: the status a program exits with.
 ///
@@ -1526,6 +1529,7 @@ usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
 /// lock_memory().drop("past the locked-memory limit an unprivileged program is refused")
 /// ```
 lock_memory: fn(future: Bool{false}) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.lock_memory")) }
     // MCL_CURRENT 1 | MCL_ONFAULT 4, plus MCL_FUTURE 2.
     flags: if future { 7 } else { 5 }
     call_unit(sys_rt.mlockall(flags), "lock_memory", .Write, None)!
@@ -1588,6 +1592,7 @@ scheduling: fn(target_pid: Int{0}) -[Env]> Scheduling IOError! {
 /// ```
 #Unsafe("posix set_scheduling: the caller owns the CPU share of the process it changes")
 set_scheduling: fn(policy: Scheduling, target_pid: Int{0}) -[Env, Exec]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.set_scheduling")) }
     // SCHED_OTHER 0, SCHED_FIFO 1, SCHED_RR 2, SCHED_BATCH 3, SCHED_IDLE 5.
     row: if policy == {
         .Normal -> {kind: 0, priority: 0}
@@ -1780,6 +1785,7 @@ priv limit_read: fn(resource: Int, operation: String) -[Env]> {soft: Int?, hard:
 }
 
 priv limit_write: fn(resource: Int, soft: Int?, hard: Int?, operation: String) IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.{operation}")) }
     if (soft ?? 0) < 0 || (hard ?? 0) < 0 {
         return Err(
             IOError.InvalidInput(
@@ -1887,6 +1893,7 @@ getpriority: fn(which: Int) -[Env]> Int IOError! {
 /// ```
 #Unsafe("posix setpriority: the caller owns the scheduling priority of the process it changes")
 setpriority: fn(which: Int, priority: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.setpriority")) }
     call_unit(sys_rt.setpriority(which, priority), "setpriority", .Write, None)!
 }
 
@@ -1895,7 +1902,10 @@ setpriority: fn(which: Int, priority: Int) -[Env]> IOError! {
 /// ```jet
 /// sync()
 /// ```
-sync: fn() -[FS, Env]> { sys_rt.sync() }
+sync: fn() -[FS, Env]> {
+    if !effects.__host_files() { panic("sys.sync is unsupported by this file stand-in; use HostFS") }
+    sys_rt.sync()
+}
 
 /// Ends the process with exit status `code` after the shared cleanup boundary.
 ///
@@ -1920,6 +1930,7 @@ stop: fn(code: Int) -[Env, Exec]> { process_api.exit(code) }
 /// set_current_dir("/jet-doc/missing") == .Err(_) // => true
 /// ```
 set_current_dir: fn(path: String) -[FS, Env]> IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("sys.set_current_dir", path)) }
     if sys_rt.set_current_dir(path) == {
         .Ok(_) -> { Ok() }
         .Err(error) -> Err(syscall_input(.Resolve, Val(path), error.message))
@@ -2389,7 +2400,10 @@ atexit: fn(handler: fn()) -[Env]> { sys_rt.atexit(handler) }
 /// ```jet
 /// on_interrupt(fn() {})
 /// ```
-on_interrupt: fn(handler: fn()) -[Env]> { sys_rt.on_interrupt(handler) }
+on_interrupt: fn(handler: fn()) -[Env]> {
+    if !effects.__host_processes() { panic("sys.on_interrupt is unsupported by this process stand-in; use HostProcessRunner") }
+    sys_rt.on_interrupt(handler)
+}
 
 /// Makes the named pipe `path` with permission bits `mode`.
 ///
@@ -2404,6 +2418,7 @@ on_interrupt: fn(handler: fn()) -[Env]> { sys_rt.on_interrupt(handler) }
 /// ```
 #Unsafe("posix mkfifo: the caller owns `path` and removes the named pipe it creates")
 mkfifo: fn(path: String, mode: Int) -[FS, Env]> IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("sys.mkfifo", path)) }
     if is_unix() && has_nul(path) {
         return Err(syscall_input(.Resolve, Val(path), "path contains NUL"))
     }
@@ -2429,6 +2444,7 @@ DeviceKind: enum {
 /// ```
 #Unsafe("posix mknod: the caller owns `path` and grants every process that may open it access to the device it names")
 mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[FS, Env]> IOError! {
+    if !effects.__host_files() { return Err(file_unsupported("sys.mknod", path)) }
     if has_nul(path) {
         return Err(IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None, cause: Val("path contains NUL")}))
     }
@@ -2462,7 +2478,10 @@ mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[F
 /// child_pid > 0 // => true
 /// ```
 #Unsafe("posix fork: the caller handles both the parent and the child return and reaps the child")
-fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resolve, None)! }
+fork: fn() -[Env, Exec]> Int IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.fork")) }
+    call_value(sys_rt.fork(), "fork", .Resolve, None)!
+}
 
 /// Creates a new session and sets the calling process as its session leader.
 ///
@@ -2479,7 +2498,10 @@ fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resol
 /// status // => 0
 /// ```
 #Unsafe("posix setsid: the caller owns the process session topology it changes")
-setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", .Write, None)! }
+setsid: fn() -[Env, Exec]> Int IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.setsid")) }
+    call_value(sys_rt.setsid(), "setsid", .Write, None)!
+}
 
 /// Waits for any child process to change state and returns its raw wait status.
 ///
@@ -2494,6 +2516,7 @@ setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", 
 /// ```
 #Unsafe("posix wait: the caller owns the child processes it reaps")
 wait: fn() -[Env, Time.Wait]> Int IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.wait")) }
     row: sys_rt.wait()
     _: call_value({available: row.available, value: row.value, errno: row.errno}, "wait", .Close, None)!
     Ok(row.status)
@@ -2508,6 +2531,7 @@ wait: fn() -[Env, Time.Wait]> Int IOError! {
 /// ```
 #Unsafe("posix waitpid: the caller owns the child process it reaps")
 waitpid: fn(target_pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.waitpid")) }
     row: sys_rt.waitpid(target_pid, options)
     _: call_value({available: row.available, value: row.value, errno: row.errno}, "waitpid", .Close, None)!
     Ok(row.status)
@@ -2520,7 +2544,10 @@ waitpid: fn(target_pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
 /// #Raw("a doc example keeps its own user ID") { setuid(ids.real) !! panic("{err}") }
 /// ```
 #Unsafe("posix setuid: the caller drops or changes process credentials deliberately")
-setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", .Write, None)! }
+setuid: fn(uid: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.setuid")) }
+    call_unit(sys_rt.setuid(uid), "setuid", .Write, None)!
+}
 
 /// Sets this program's group IDs to `gid` (setgid).
 ///
@@ -2529,7 +2556,10 @@ setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", 
 /// #Raw("a doc example keeps its own group ID") { setgid(ids.real) !! panic("{err}") }
 /// ```
 #Unsafe("posix setgid: the caller drops or changes process credentials deliberately")
-setgid: fn(gid: Int) -[Env]> IOError! { call_unit(sys_rt.setgid(gid), "setgid", .Write, None)! }
+setgid: fn(gid: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.setgid")) }
+    call_unit(sys_rt.setgid(gid), "setgid", .Write, None)!
+}
 
 /// A process's real, effective and saved user or group IDs. The kernel
 /// checks access against `effective`; `saved` lets a privileged program give
@@ -2571,6 +2601,7 @@ group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")! }
 /// ```
 #Unsafe("posix set_user_ids: the caller drops or changes process credentials deliberately")
 set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.set_user_ids")) }
     set_ids(0, real, effective, saved, "set_user_ids")!
 }
 
@@ -2586,6 +2617,7 @@ set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[E
 /// ```
 #Unsafe("posix set_group_ids: the caller drops or changes process credentials deliberately")
 set_group_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.set_group_ids")) }
     set_ids(1, real, effective, saved, "set_group_ids")!
 }
 
@@ -2832,7 +2864,10 @@ priv id_rows: module {
 /// status // => 0
 /// ```
 #Unsafe("posix setpgrp: the caller owns the process group topology it changes")
-setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)! }
+setpgrp: fn() -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.setpgrp")) }
+    call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)!
+}
 
 /// Moves process `target_pid` (this program when 0) into process group
 /// `pgid`.
@@ -2843,6 +2878,7 @@ setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, 
 /// ```
 #Unsafe("posix setpgid: the caller owns the process group topology it changes")
 setpgid: fn(target_pid: Int, pgid: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.setpgid")) }
     call_unit(sys_rt.setpgid(target_pid, pgid), "setpgid", .Write, None)!
 }
 
@@ -2856,6 +2892,7 @@ setpgid: fn(target_pid: Int, pgid: Int) -[Env]> IOError! {
 /// ```
 #Unsafe("posix kill: the caller owns or is entitled to signal the target process")
 kill: fn(target_pid: Int, signal: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.kill")) }
     call_unit(sys_rt.kill(target_pid, signal), "kill", .Write, None)!
 }
 
@@ -2869,6 +2906,7 @@ kill: fn(target_pid: Int, signal: Int) -[Env]> IOError! {
 /// ```
 #Unsafe("posix signal reset: the caller owns the process signal disposition it resets")
 reset_signal: fn(number: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.reset_signal")) }
     call_unit(sys_rt.reset_signal(number), "reset_signal", .Write, None)!
 }
 
@@ -2881,6 +2919,7 @@ reset_signal: fn(number: Int) -[Env]> IOError! {
 /// ```
 #Unsafe("posix initgroups: the caller changes supplementary groups deliberately")
 initgroups: fn(user_name: String, gid: Int) -[Env]> IOError! {
+    if !effects.__host_processes() { return Err(process_unsupported("sys.initgroups")) }
     if is_unix() && has_nul(user_name) {
         return Err(syscall_input(.Write, None, "username contains NUL"))
     }
@@ -3335,6 +3374,9 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
     }
     ^dotenv: String?{None}
     if file.len() > 0 {
+        if !effects.__host_files() {
+            return Err(config_error("Jet.EnvDecodeFailed: sys.decode cannot read `{file}` with this file stand-in; use HostFS"))
+        }
         read: sys_rt.dotenv_read(file)
         if read.text == .Val(value) { dotenv = Val(value) } else if !read.not_found {
             return Err(config_error("Jet.EnvDecodeFailed: cannot read Dotenv.file `{file}`: {read.cause}"))
@@ -3715,4 +3757,14 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
 // Put the variable `name` back as `saved` had it: set, or unset.
 priv restore_env: fn(var_name: String, saved: String?) -[Env.Replace, Env]> EnvError! {
     if saved == .Val(value) { set(var_name, value)! } else { _: unset(var_name)! }
+}
+
+priv file_unsupported: fn(name: String, path: String) -> IOError {
+    IOError.Unsupported(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None,
+        cause: Val("{name}: `{path}` is unsupported by this file stand-in; use HostFS")})
+}
+
+priv process_unsupported: fn(name: String) -> IOError {
+    IOError.Unsupported(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None,
+        cause: Val("{name} is unsupported by this process stand-in; use HostProcessRunner")})
 }

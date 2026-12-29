@@ -1,0 +1,65 @@
+use {
+    log: core.log
+    core.effects.[FS, HostFS, FaultingFS, MemoryFS, HostProcessRunner, StubProcessRunner]
+}
+
+// A user implementation cannot acquire host status by forwarding a method.
+Forward: struct {
+    impl FS {
+        read_text: fn(self, path: String) -[FS.Read]> String IOError! { HostFS{}.read_text(path)! }
+        write_text: fn(self, path: String, text: String) IOError! { HostFS{}.write_text(path, text)! }
+        exists: fn(self, path: String) -[FS.Read]> Bool { HostFS{}.exists(path) }
+    }
+}
+
+select: fn(path: String) -[Log]> {
+    log.set_sink("jsonl", path)
+}
+
+attempt: fn() -> Bool {
+    select("T/old.txt")
+    log.info("refused selection")
+    true
+}
+
+run: fn() {
+    select("before")
+    log.info("first")
+    #Context(FS: MemoryFS.new(), Exec: HostProcessRunner{}) {
+        log.info("second")
+        log.flush()
+    }
+    log.info("third")
+    log.set_sink("stderr", "")
+    #Context(FS: MemoryFS.new()) {
+        assert(attempt())
+        child: #Task attempt()
+        assert(child.join() !! false)
+        #Context(FS: HostFS{}, Exec: StubProcessRunner.new(1)) {
+            select("host")
+            log.info("explicit")
+            log.set_sink("stderr", "")
+        }
+        assert(attempt())
+        #Context(FS: FaultingFS.with_sealed("open-input-read", .Fail)) {
+            select("faulting")
+            log.info("host driver")
+            log.set_sink("stderr", "")
+            #Context(FS: MemoryFS.new()) { assert(attempt()) }
+        }
+    }
+    #Context(FS: Forward{}) { assert(attempt()) }
+    ^borrowed: MemoryFS.new()
+    #Context(FS: ^borrowed) { assert(attempt()) }
+    ^host: HostFS{}
+    #Context(FS: ^host) {
+        select("borrowed")
+        log.info("borrowed host")
+        log.set_sink("stderr", "")
+    }
+    log.info("done")
+    log.flush()
+    print("handler selection finished")
+}
+
+// Co-Authored-By: Codex <noreply@openai.com>

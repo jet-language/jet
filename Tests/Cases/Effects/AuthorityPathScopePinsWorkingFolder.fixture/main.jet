@@ -1,0 +1,40 @@
+use {
+    files: core.files
+    sys: core.sys
+}
+
+read_data_ok: fn() -[FS.Read("data/")]> String IOError! {
+    files.read("data/ok.txt")!
+}
+
+read_pinned: fn(other_dir: String) -[FS.Read("data/")]> String IOError! {
+    #Context(dir: other_dir) {
+        files.read("data/secret.txt")!
+    }
+}
+
+run: fn() -[IO, FS, Env]> {
+    root: files.canonicalize(".") !! panic("canonicalize")
+    files.create_dir_all("{root}/proj/data") !! panic("mkdir proj")
+    files.create_dir_all("{root}/other/data") !! panic("mkdir other")
+    files.write("{root}/proj/data/ok.txt", "proj-ok") !! panic("write proj")
+    files.write("{root}/other/data/secret.txt", "other-secret") !! panic("write other")
+    sys.set_current_dir("{root}/other") !! panic("chdir other")
+
+    // Entering `-[FS.Read("data/")]>` inside `#Context(dir: proj)` pins `data/`
+    // to `{root}/proj/data` even though OS cwd is `{root}/other`.
+    #Context(dir: "{root}/proj") {
+        got: read_data_ok() !! "ERR:{err}"
+        print("ctx_ok={got}")
+        // Changing `#Context(dir:)` inside the scope never moves the pinned scope.
+        moved: read_pinned("{root}/other") !! "REFUSED:{err}"
+        print("ctx_moved={moved}")
+    }
+
+    // Narrowing `.` to a child stays allowed.
+    here: Authority.from_rights(["FS.Read(\".\")"])
+    _sub: here.with("FS.Read(\"data/secret.txt\")")
+    _dot: here.with("FS.Read(\".\")")
+    _norm: here.with("FS.Read(\"data/../data/secret.txt\")")
+    print("narrow_child=ok")
+}

@@ -58,6 +58,15 @@ SignalSubscription: struct {
     close: fn(self) -[Exec]> { rt.signal_close(self.id) }
 }
 
+// Only the host runner can open an OS child or register signals.
+// Open children and their streams retain the runner that created them.
+priv require_process_host: fn(operation: String) -[Exec]> IOError! {
+    if !effects.Exec.__host() {
+        return Err(IOError.Unsupported(IOContext{operation: .Resolve, resource: Val(operation.copy()), os_code: None, cause: Val("{operation}: the installed process runner does not support host operations")}))
+    }
+    Ok()
+}
+
 /// Takes the signals of `kinds` until the subscription closes, as a shell
 /// `trap` does, but as values a task receives.
 ///
@@ -74,6 +83,7 @@ signals: fn(kinds: [ProcessSignal]) -[Exec]> SignalSubscription IOError! {
     if kinds.len() == 0 {
         return Err(IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val("process.signals([])"), os_code: None, cause: Val("process.signals needs at least one signal")}))
     }
+    require_process_host("process.signals")!
     id: rt.signal_open(false)
     loop kind in kinds {
         added: rt.signal_add(id, signal_number(kind), kind)
@@ -809,6 +819,7 @@ exit_unmapped: fn(code: Int) -[Exec.Exit]> Never {
 /// true // => true
 /// ```
 on_signal: fn(signal: ProcessSignal) -[Exec]> {
+    require_process_host("process.on_signal") !! panic("process.on_signal: {err}")
     id: rt.signal_open(true)
     added: rt.signal_add(id, signal_number(signal), signal)
     if !added.available { panic("core.process.on_signal: signals are unsupported on this host") }
@@ -839,7 +850,8 @@ pipeline: fn(steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
             ),
         )
     }
-    rt.pipeline(steps)!
+    receipt: effects.Exec.__pipeline(steps)!
+    Ok(receipt)
 }
 
 /// Runs `argv` with stdout and stderr captured and stdin closed, answering its
@@ -1489,7 +1501,10 @@ impl ProcessSpec {
     /// spec: cmd(["true"])
     /// spec.plan() == .Err(.InvalidInput(_)) // => true
     /// ```
-    plan: fn(self) -[Exec]> ProcessPlan IOError! { rt.spec_plan(self)! }
+    plan: fn(self) -[Exec]> ProcessPlan IOError! {
+        require_process_host("process.plan")!
+        rt.spec_plan(self)!
+    }
 
     /// The open keyed report of what a terminal-backed launch can use.
     ///
@@ -1520,7 +1535,12 @@ impl ProcessSpec {
     /// receipt.output // => ok
     /// refused.run_checked() == .Err(_) // => true
     /// ```
-    run_checked: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run_checked(self)! }
+    run_checked: fn(self) -[Exec]> ProcessReceipt IOError! {
+        if effects.Exec.__host() { return rt.spec_run_checked(self)! }
+        receipt: effects.Exec.run_spec(self)!
+        check(receipt)!
+        Ok(receipt)
+    }
 
     /// Starts the child and answers it for incremental interaction.
     ///
@@ -1530,7 +1550,10 @@ impl ProcessSpec {
     /// receipt: child.wait() !! panic("{err}")
     /// receipt.output // => hi
     /// ```
-    spawn: fn(self) -[Exec]> ProcessChild IOError! { rt.spec_spawn(self)! }
+    spawn: fn(self) -[Exec]> ProcessChild IOError! {
+        require_process_host("process.spawn")!
+        rt.spec_spawn(self)!
+    }
 }
 
 // A started child process. Each step reads the child; every one but `id` is
@@ -1771,6 +1794,7 @@ priv path_is_absolute: fn(path: String) -> Bool {
 
 // A PATH search follows a final link and requires execute permission, skipping non-executable files.
 priv resolves_to_file: fn(path: String) -[FS]> Bool {
+    if !effects.FS.__read_host() { return false }
     row: files_rt.stat_at(-1, path, true) !! return false
     if row[0] != 0 { return false }
     files.can_execute(path)

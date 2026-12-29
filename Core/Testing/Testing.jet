@@ -170,7 +170,7 @@ snap: fn(name: String, value: String) -[FS, Env]> Bool {
         world_rt.clear_failure()
         return true
     }
-    read: world_rt.evidence_read(path)
+    read: evidence_read(path)
     if !read.ok {
         world_rt.record_failure("snapshot cannot be read: {name}", "path: {path}")
         return false
@@ -194,7 +194,7 @@ snap: fn(name: String, value: String) -[FS, Env]> Bool {
 /// golden(path, "ok") // => true
 /// ```
 golden: fn(name: String, value: String) -[FS, Env]> Bool {
-    read: world_rt.evidence_read(name)
+    read: evidence_read(name)
     if read.ok && read.text == value {
         world_rt.clear_failure()
         return true
@@ -236,7 +236,7 @@ golden: fn(name: String, value: String) -[FS, Env]> Bool {
 /// fixture(path) // => hello
 /// ```
 fixture: fn(name: String) -[FS]> String {
-    read: world_rt.evidence_read(name)
+    read: evidence_read(name)
     if read.ok {
         world_rt.clear_failure()
         return read.text.copy()
@@ -271,6 +271,14 @@ temp_dir: fn(prefix: String) -[FS]> String {
     // TempPath.path is opaque platform encoding produced by the host.
     // Never construct, slice, decode, or edit it; only pass it back unchanged.
     name: "jet_test_{safe}_{facts.pid}_{thread}"
+    if !effects.__host_files() {
+        path: name
+        if files.exists(path) {
+            files.remove_all(path) !! panic(testing_temp_error("testing.temp_dir", path, "{err}"))
+        }
+        files.create_dir_all(path) !! panic(testing_temp_error("testing.temp_dir", path, "{err}"))
+        return path
+    }
     ^turn: 1
     loop {
         location: world_rt.temp_join(if turn == 1 { name.copy() } else { "{name}_{turn}" })
@@ -2275,4 +2283,16 @@ priv testing_temp_error: fn(operation: String, path: String, cause: String) -> S
 #Test("temporary names sanitize each Unicode scalar, not each UTF-8 byte") {
     assert_eq(testing_ascii_name("a/é--中_z", false), "a__--__z")
     assert_eq(testing_ascii_name("ThreadId(42)", true), "ThreadId42")
+}
+
+priv evidence_read: fn(path: String) -[FS.Read]> {ok: Bool, missing: Bool, text: String} {
+    if effects.__host_files() {
+        read: world_rt.evidence_read(path)
+        return {ok: read.ok, missing: read.missing, text: read.text.copy()}
+    }
+    if files.read(path) == {
+        .Ok(text) -> {ok: true, missing: false, text: text.copy()}
+        .Err(.NotFound(_)) -> {ok: false, missing: true, text: ""}
+        .Err(_) -> {ok: false, missing: false, text: ""}
+    }
 }

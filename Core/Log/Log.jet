@@ -253,17 +253,17 @@ close: fn(log_span: ^^LogSpan) -[Log]> {}
 /// ```
 set_sink: fn(kind: String, path: String) -[Log]> {
     normalized: trim(kind).to_ascii_lower()
-    if normalized == "stderr" {
-        rt.format_store(1)
-        return rt.sink_store("")
-    }
-    if normalized != "json" && normalized != "jsonl" && normalized != "text" {
+    if normalized != "stderr" && normalized != "json" && normalized != "jsonl" && normalized != "text" {
         return reject_setting("log.set_sink: unsupported sink kind `{kind}`; the sink is unchanged (supported: stderr, json, jsonl, text)")
     }
     if (normalized == "jsonl" || normalized == "text") && trim(path).len() == 0 {
         return reject_setting("log.set_sink: the `{normalized}` sink needs a file path; the sink is unchanged")
     }
+    if normalized != "stderr" && path != "" && !effects.__host_files() {
+        return reject_setting("log.set_sink: `{path}` is unsupported by this file stand-in; use BufferLogger")
+    }
     rt.format_store(if normalized == "text" { 2 } else { 1 })
+    if normalized == "stderr" { return rt.sink_store("") }
     rt.sink_store(path)
 }
 
@@ -305,6 +305,10 @@ counter: fn(name: String, value: Int) -> LogField {
 /// ```
 otlp_file: fn(path: String) -[Log, FS]> {
     cleaned: trim(path)
+    if cleaned != "" && !effects.__host_files() {
+        rt.exporter_error_record()
+        return reject_setting("log.otlp_file: `{cleaned}` is unsupported by this file stand-in; use BufferLogger")
+    }
     if cleaned.len() > 0 { set_sink("jsonl", cleaned) } else {
         rt.exporter_error_record()
         reject_setting("log.otlp_file: path must be non-empty; the sink is unchanged")
