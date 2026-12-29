@@ -1172,7 +1172,7 @@ stmt_move_direct: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         .Place | .Copy -> return true
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, expr, check.scopes, consumer, ^check.diagnostics)
+    ownership_mark_unmarked_move_go(^type_delta, tables, check.tables_own, program, environment, ^check.state, expr, check.scopes, consumer, ^check.diagnostics)
 }
 
 stmt_view_access: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.AccessConvention? {
@@ -1520,12 +1520,12 @@ stmt_record_call_view_return: fn(type_table: foundation.Interner, type_delta: [f
     ^valid: true
     if {
         fact.places.len() > 0 -> {
-            if !ownership_record_view_returns(type_table, type_delta, state, fact.places, fact.access, slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, span, ^diagnostics) {
+            if !ownership_record_view_returns_go(type_table, type_delta, state, fact.places, fact.access, slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, span, ^diagnostics) {
                 valid = false
             }
         }
         stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
-            if !ownership_record_view_returns(type_table, type_delta, state, [OwnershipPlace]{}, fact.access, slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, span, ^diagnostics) {
+            if !ownership_record_view_returns_go(type_table, type_delta, state, [OwnershipPlace]{}, fact.access, slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, span, ^diagnostics) {
                 valid = false
             }
         }
@@ -1588,7 +1588,7 @@ stmt_record_return_views: fn(type_delta: ^[foundation.InternerDelta], type_table
         if direct_view && !saw_direct {
             access: stmt_view_access(type_table, type_delta, ty) ?? foundation.AccessConvention.Read
             ^provenance: context.return_view_provenance.copy() ?? foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
-            if !ownership_record_view_returns(type_table, type_delta, state, [OwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
+            if !ownership_record_view_returns_go(type_table, type_delta, state, [OwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
                 valid = false
             }
             context.return_view_provenance = Val(provenance)
@@ -1612,7 +1612,7 @@ stmt_record_return_views: fn(type_delta: ^[foundation.InternerDelta], type_table
         if direct_view && !saw_direct {
             access: stmt_view_access(type_table, type_delta, ty) ?? foundation.AccessConvention.Read
             ^provenance: context.return_view_provenance.copy() ?? foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
-            if !ownership_record_view_returns(type_table, type_delta, state, [OwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
+            if !ownership_record_view_returns_go(type_table, type_delta, state, [OwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
                 valid = false
             }
             context.return_view_provenance = Val(provenance)
@@ -1623,7 +1623,7 @@ stmt_record_return_views: fn(type_delta: ^[foundation.InternerDelta], type_table
     ^places: if pin_type(type_table, type_delta, ty) { stmt_pin_source_places(ast_names, tables, own, expr, scopes, state) } else { [OwnershipPlace]{} }
     if places.len() == 0 { places = ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state) }
     ^provenance: context.return_view_provenance.copy() ?? foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
-    valid: ownership_record_view_returns(type_table, type_delta, state, places, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics)
+    valid: ownership_record_view_returns_go(type_table, type_delta, state, places, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^provenance, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics)
     context.return_view_provenance = Val(provenance)
     valid
 }
@@ -1786,7 +1786,7 @@ stmt_record_binding_views: fn(type_delta: ^[foundation.InternerDelta], type_tabl
         // conflicts with another live view of them as a window would. A
         // carrier whose open is rejected holds no loan.
         loop fact in stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, copied ?? binding.init, scopes, ^state, ^context, may_hold_view) {
-            if check_conflicts && fact.places.len() > 0 && !ownership_check_binding_view_conflicts(ast_names, tables, own, state, check_name_text(ast_names, context, binding.name), binding.name_span, binding.init, fact.places, fact.access, scopes, ^diagnostics) {
+            if check_conflicts && fact.places.len() > 0 && !ownership_check_binding_view_conflicts_go(ast_names, tables, own, state, check_name_text(ast_names, context, binding.name), binding.name_span, binding.init, fact.places, fact.access, scopes, ^diagnostics) {
                 return true
             }
             call_facts.push(fact)
@@ -1807,7 +1807,7 @@ stmt_record_binding_views: fn(type_delta: ^[foundation.InternerDelta], type_tabl
                 fact.temporaries.len() > 0 -> {}
                 stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
                     ^empty_provenance: foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
-                    if !ownership_record_view_returns(type_table, type_delta, state, [OwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, overlay.ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
+                    if !ownership_record_view_returns_go(type_table, type_delta, state, [OwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, overlay.ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
                         valid = false
                     }
                 }
@@ -1831,7 +1831,7 @@ stmt_record_binding_views: fn(type_delta: ^[foundation.InternerDelta], type_tabl
                 }
                 stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
                     ^empty_provenance: foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
-                    if !ownership_record_view_returns(type_table, type_delta, state, [OwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, overlay.ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
+                    if !ownership_record_view_returns_go(type_table, type_delta, state, [OwnershipPlace]{}, fact.access, fact.slot, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, overlay.ast_over_expr_span(tables, own, binding.init), ^diagnostics) {
                         valid = false
                     }
                 }
@@ -1860,7 +1860,7 @@ stmt_record_binding_views: fn(type_delta: ^[foundation.InternerDelta], type_tabl
         // `#Task(.Group)` body is judged against its place.
         if ownership_view_producer(tables, own, binding.init) == .Val(producer) {
             producer_places: ownership_places_from_expr_in_state(ast_names, tables, own, producer.source, scopes, state)
-            if !ownership_check_binding_view_conflicts(ast_names, tables, own, state, check_name_text(ast_names, context, binding.name), binding.name_span, producer.source, producer_places, producer.access, scopes, ^diagnostics) {
+            if !ownership_check_binding_view_conflicts_go(ast_names, tables, own, state, check_name_text(ast_names, context, binding.name), binding.name_span, producer.source, producer_places, producer.access, scopes, ^diagnostics) {
                 first: state.views.len()
                 recorded: ownership_record_binding_view(ast_names, tables, own, ^state, binding, scopes)
                 ownership_mark_views_contested(^state, first)
@@ -1873,11 +1873,11 @@ stmt_record_binding_views: fn(type_delta: ^[foundation.InternerDelta], type_tabl
     places: stmt_view_value_places(ast_names, tables, own, binding.init, scopes, state)
     if places.len() == 0 {
         ^empty_provenance: foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
-        ^_: ownership_record_view_returns(type_table, type_delta, state, [OwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, overlay.ast_over_expr_span(tables, own, binding.init), ^diagnostics)
+        ^_: ownership_record_view_returns_go(type_table, type_delta, state, [OwnershipPlace]{}, access, [String]{}, context.return_view_receiver_id, context.return_view_parameter_ids, scopes, ^empty_provenance, overlay.ast_over_expr_span(tables, own, binding.init), ^diagnostics)
         return false
     }
     ^contested: false
-    if !binding.mutable && stmt_is_bare_range_place(type_table, ^type_delta, ast_names, tables, own, binding.init, scopes, state) && !ownership_check_binding_view_conflicts(ast_names, tables, own, state, check_name_text(ast_names, context, binding.name), binding.name_span, binding.init, places, access, scopes, ^diagnostics) {
+    if !binding.mutable && stmt_is_bare_range_place(type_table, ^type_delta, ast_names, tables, own, binding.init, scopes, state) && !ownership_check_binding_view_conflicts_go(ast_names, tables, own, state, check_name_text(ast_names, context, binding.name), binding.name_span, binding.init, places, access, scopes, ^diagnostics) {
         if !taskgroup_in_group_body(context) { return true }
         contested = true
     }

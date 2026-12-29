@@ -1148,8 +1148,8 @@ stmt_check_module_storage_assignment: fn(type_delta: ^[foundation.InternerDelta]
         }
         tree_op = Val(operator)
     }
-    if !shared3.copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
-    if op == None && !shared3.copy_site_refuse_borrowed_copy(^type_delta, tables, expr, "the assignment to `{name}`", program, environment, ^check) {
+    if !shared3.copy_site_check_guard_owned_go(^type_delta, tables, checked, program, environment, ^check, false) { return None }
+    if op == None && !shared3.copy_site_refuse_borrowed_copy_go(^type_delta, tables, expr, "the assignment to `{name}`", program, environment, ^check) {
         return None
     }
     moved_before: check.state.moved.len()
@@ -1265,13 +1265,13 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
             check_local_meta(program.registration_graph.interner.names, tables, check.tables_own, marker, ^check.diagnostics)
         }
     }
-    if ownership_report_lending_view_escape(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, binding.init, "be stored in a binding", ^check) {
+    if ownership_report_lending_view_escape_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, binding.init, "be stored in a binding", ^check) {
         return None
     }
     // `y: x` would move an arena view to a new, possibly longer-lived
     // binding. The escape is the binding's one fault: the name is declared
     // unchecked, so the move out of the arena slot reports no second E0201.
-    if ownership_report_arena_view_escape(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, binding.init, "be stored in another binding") {
+    if ownership_report_arena_view_escape_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, binding.init, "be stored in another binding") {
         stmt_declare_unchecked_binding(^type_delta, binding, program, environment, ^check)
         return None
     }
@@ -1353,8 +1353,8 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     // `found: map.get(key)` names the value where the map keeps it.
     map_lookup: !binding.mutable && copy_site_map_lookup(program.registration_graph.interner, type_delta, init, check.scopes)
     lent_lookup: map_lookup && copy_site_holds_resource(^type_delta, init.ty, program, environment, check)
-    owned: if is_discard || lent_lookup || (map_lookup && init.kind == .MethodCall(_, _, _, _)) { true } else if reads_projection { copy_site_check_view_binding(^type_delta, tables, init, program, environment, ^check) } else { copy_site_check_guard_owned(^type_delta, tables, init, program, environment, ^check, false) }
-    if !owned || (binding.mutable && !is_discard && !copy_site_refuse_borrowed_copy(^type_delta, tables, binding.init, "the binding `{binding_name}`", program, environment, ^check)) {
+    owned: if is_discard || lent_lookup || (map_lookup && init.kind == .MethodCall(_, _, _, _)) { true } else if reads_projection { copy_site_check_view_binding_go(^type_delta, tables, init, program, environment, ^check) } else { copy_site_check_guard_owned_go(^type_delta, tables, init, program, environment, ^check, false) }
+    if !owned || (binding.mutable && !is_discard && !copy_site_refuse_borrowed_copy_go(^type_delta, tables, binding.init, "the binding `{binding_name}`", program, environment, ^check)) {
         stmt_declare_unchecked_binding(^type_delta, binding, program, environment, ^check)
         return None
     }
@@ -1500,7 +1500,7 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     if !owned_copy && foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) == .Field {
         ownership_retire_view_mut_source(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, binding.init, init.ty, Val(symbol.id), "the binding `{symbol.name}`", check.scopes)
     }
-    if string_view && !string_view_record_binding(^check, symbol.name, binding.name_span, view_sources) {
+    if string_view && !string_view_record_binding_go(^check, symbol.name, binding.name_span, view_sources) {
         if !has_error_since(check.diagnostics, view_diagnostics_before) {
             check_unsupported(^check.context, "the string view held by `{symbol.name}` (offset {binding.name_span.start}) could not be recorded")
         }
@@ -1713,13 +1713,13 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     // copy: `name` is a read parameter the rest of the check keeps reading
     interned_name_1476_0: intern_name(program, ^check.context, name)
     target: foundation.ast_add_expr_ident(^check.tables_own, interned_name_1476_0, name_span, foundation.AST_NODE_GENERATED)
-    if stmt_for_in_reject_assignment(program.registration_graph.interner.names, tables, target, ^check) || ownership_deep_check_change(program.registration_graph.interner.names, tables, check.tables_own, target, "be assigned", check.scopes, ^check.diagnostics) {
+    if stmt_for_in_reject_assignment(program.registration_graph.interner.names, tables, target, ^check) || ownership_deep_check_change_go(program.registration_graph.interner.names, tables, check.tables_own, target, "be assigned", check.scopes, ^check.diagnostics) {
         // The refused value is still checked, so the names it reads count as
         // used.
         ^_: check_expression(^type_delta, tables, expr, binding.symbol.ty, program, environment, ^check)
         return None
     }
-    if ownership_reject_frozen_write(program.registration_graph.interner.names, tables, check.tables_own, check.state, target, "be assigned", name_span, check.scopes, ^check.diagnostics) {
+    if ownership_reject_frozen_write_go(program.registration_graph.interner.names, tables, check.tables_own, check.state, target, "be assigned", name_span, check.scopes, ^check.diagnostics) {
         return None
     }
     // A module-level `^name: …` is the one module-level write target; any
@@ -1727,7 +1727,7 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     // kept off it by the solved touch facts (sema_effect_check_storage_concurrency).
     if binding.symbol.kind == types.SymbolKind.Constant {
         if stmt_module_storage_binding(program, environment, check, binding.symbol.id) != None {
-            if taskgroup_check_global_opener_write(^check, binding.symbol.id, name, name_span) {
+            if taskgroup_check_global_opener_write_go(^check, binding.symbol.id, name, name_span) {
                 return None
             }
             non_sendable: !foundation.type_is_none(binding.symbol.ty) && scope_storage_non_sendable(type_delta, binding.symbol.ty, environment, program, check.scopes, check.context)
@@ -1775,7 +1775,7 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         if !ownership_note_reference(^check.state, name, name_span, check.scopes, foundation.AccessConvention.Read) {
             return None
         }
-        if !ownership_check_use(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, target, check.scopes, ^check.diagnostics) {
+        if !ownership_check_use_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, target, check.scopes, ^check.diagnostics) {
             return None
         }
     }
@@ -1796,8 +1796,8 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     }
     checked_value: check_expression(^type_delta, tables, expr, expected_id, program, environment, ^check) ?? return None
     if number_target { expr_number_target_retype(^type_delta, tables, index, checked_value.ty, name_span, program, environment, ^check) }
-    if !copy_site_check_guard_owned(^type_delta, tables, checked_value, program, environment, ^check, false) { return None }
-    if op == None && !copy_site_refuse_borrowed_copy(^type_delta, tables, expr, "the assignment to `{name}`", program, environment, ^check) {
+    if !copy_site_check_guard_owned_go(^type_delta, tables, checked_value, program, environment, ^check, false) { return None }
+    if op == None && !copy_site_refuse_borrowed_copy_go(^type_delta, tables, expr, "the assignment to `{name}`", program, environment, ^check) {
         return None
     }
     ^checked: checked_value
@@ -1810,7 +1810,7 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     if plain_self_typed {
         checked = stmt_numeric_slot_value(^type_delta, checked, required, program, environment, ^check) ?? return None
     }
-    if op == None && copy_site_check_assignment(^type_delta, tables, expr, program, environment, ^check) { return None }
+    if op == None && copy_site_check_assignment_go(^type_delta, tables, expr, program, environment, ^check) { return None }
     // A plain `name = …` gives a `Type{ uninit }`
     // binding its value; a compound update reads it first (E0420).
     if ownership_uninit_take(^check.state, binding.symbol.id) != None && op != None {
@@ -1828,7 +1828,7 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         tree_op = Val(operator)
     }
     // A String slice kept in `name` must not outlive the local it borrows.
-    if op == None && string_view_report_store_escape(program.registration_graph.interner.names, tables, expr, name, binding.symbol.id, ^check) {
+    if op == None && string_view_report_store_escape_go(program.registration_graph.interner.names, tables, expr, name, binding.symbol.id, ^check) {
         return None
     }
     owes_nothing: op == None && write_owes_nothing(program.registration_graph.interner.names, tables, check.tables_own, check.state, binding.symbol.id, expr)
@@ -1870,7 +1870,7 @@ stmt_check_local_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
             ownership_release_view_loans(^check.state, seq, binding.symbol.id)
         }
     }
-    if !ownership_check_lvalue_write(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, foundation.LValue.Local{name: interned_name_1603_0, name_span: name_span}, check.scopes, ^check.diagnostics) {
+    if !ownership_check_lvalue_write_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, foundation.LValue.Local{name: interned_name_1603_0, name_span: name_span}, check.scopes, ^check.diagnostics) {
         return None
     }
     moved_before: check.state.moved.len()

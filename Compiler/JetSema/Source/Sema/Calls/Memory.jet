@@ -63,13 +63,13 @@ call_memory_pin: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     checked_value: shared3.check_expression(^type_delta, tables, target, foundation.type_none(), program, environment, ^check)
     check.context.suppress_partial_move_root_read = previous_root_read
     checked: checked_value ?? return None
-    if !shared3.pin_check_call(program.registration_graph.interner.names, tables, check.tables_own, args, ^check.diagnostics) { return None }
+    if !shared3.pin_check_call_go(program.registration_graph.interner.names, tables, check.tables_own, args, ^check.diagnostics) { return None }
     if shared3.pin_type(program.registration_graph.interner, type_delta, checked.ty) {
         return shared3.expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)
     }
     parameter: shared3.CallParam{label: "place", name: "place", zone: foundation.ParamZone.Either, default: None, default_ref: None, convention: foundation.AccessConvention.Write, ty: checked.ty.copy(), variadic: false}
     ^call_args: [foundation.CallArg]{argument.copy()}
-    ownership: shared3.ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "pin", [shared3.CallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
+    ownership: shared3.ownership_check_call_arguments_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "pin", [shared3.CallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted { return None }
     pinned_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: core_heads.CORE_PIN, args: [foundation.TypeID]{checked.ty.copy()}})
     pinned: shared3.tree_node(program.registration_graph.interner, type_delta, pinned_ty, shared3.TExprKind.Borrow{place: checked, access: foundation.AccessConvention.Write}, span)
@@ -162,7 +162,7 @@ call_memory_check_fixed_buffer: fn(type_delta: ^[foundation.InternerDelta], tabl
     }
     parameter: shared3.CallParam{label: "buffer", name: "buffer", zone: foundation.ParamZone.Either, default: None, default_ref: None, convention: foundation.AccessConvention.Write, ty: value.ty, variadic: false}
     ^call_args: [foundation.CallArg]{argument}
-    ownership: shared3.ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "Fixed.over", [shared3.CallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
+    ownership: shared3.ownership_check_call_arguments_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "Fixed.over", [shared3.CallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
     return ownership.accepted && ownership.complete
 }
 
@@ -245,7 +245,7 @@ call_memory_allocator_method: fn(type_delta: ^[foundation.InternerDelta], tables
         if shared3.ownership_block_allocator_refuses(check.state, shared3.ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state), "be reset", span, ^check.diagnostics) {
             return shared3.MethodSpecialCheck{handled: true, value: None}
         }
-        if call_memory_frame_allocator(^type_delta, receiver_value.ty, program, environment) && !shared3.ownership_check_write_change(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, "be reset", check.scopes, ^check.diagnostics) {
+        if call_memory_frame_allocator(^type_delta, receiver_value.ty, program, environment) && !shared3.ownership_check_write_change_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, "be reset", check.scopes, ^check.diagnostics) {
             return shared3.MethodSpecialCheck{handled: true, value: None}
         }
         result_type: foundation.TYPE_ID_UNIT
@@ -276,7 +276,7 @@ call_memory_allocator_method: fn(type_delta: ^[foundation.InternerDelta], tables
     // handle (only `reset` writes it). On an allocator name that read is no
     // place read, so the arena's own views never meet it; the name's moves were
     // checked when it was read (sema_ownership_check_root_base_use).
-    ownership: if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { shared3.ownership_check_allocator_handle_call(^type_delta, tables, program, environment, ^check, "{name}.{method}", receiver, [shared3.CallParam]{parameter}, ^updated_args, span) } else { shared3.ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{name}.{method}", receiver, foundation.AccessConvention.Read, [shared3.CallParam]{parameter}, ^updated_args, span) }
+    ownership: if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { shared3.ownership_check_allocator_handle_call_go(^type_delta, tables, program, environment, ^check, "{name}.{method}", receiver, [shared3.CallParam]{parameter}, ^updated_args, span) } else { shared3.ownership_check_method_call_go(^type_delta, tables, program, environment, ^check, "{name}.{method}", receiver, foundation.AccessConvention.Read, [shared3.CallParam]{parameter}, ^updated_args, span) }
     if !ownership.accepted || !ownership.complete {
         return shared3.MethodSpecialCheck{handled: true, value: None}
     }
@@ -452,7 +452,7 @@ call_memory_shared_guard_method: fn(type_delta: ^[foundation.InternerDelta], tab
         if predicate.kind == .Lambda(lambda) {
             // `wait` records no receiver convention: the edit guard is required
             // (E0205 above), but the guard binding takes no `^` mark.
-            if !shared3.ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+            if !shared3.ownership_check_call_receiver_go(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
                 return shared3.MethodSpecialCheck{handled: true, value: None}
             }
             // Waiting blocks until a notify; it reads no clock.
@@ -519,7 +519,7 @@ call_memory_shared_guard_method: fn(type_delta: ^[foundation.InternerDelta], tab
     first_callback: values[0] ?? return shared3.MethodSpecialCheck{handled: true, value: None}
     if method == "map" {
         projection: paths[0] ?? return shared3.MethodSpecialCheck{handled: true, value: None}
-        if !shared3.ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Move, method, span) {
+        if !shared3.ownership_check_method_receiver_go(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Move, method, span) {
             return shared3.MethodSpecialCheck{handled: true, value: None}
         }
         mapped_type: foundation.type_or(shared3.call_signature_return(program.registration_graph.interner, type_delta, first_callback.ty), foundation.TYPE_ID_UNIT)
@@ -532,7 +532,7 @@ call_memory_shared_guard_method: fn(type_delta: ^[foundation.InternerDelta], tab
     second_callback: values[1] ?? return shared3.MethodSpecialCheck{handled: true, value: None}
     first_path: paths[0] ?? return shared3.MethodSpecialCheck{handled: true, value: None}
     second_path: paths[1] ?? return shared3.MethodSpecialCheck{handled: true, value: None}
-    if !shared3.ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Move, method, span) {
+    if !shared3.ownership_check_method_receiver_go(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Move, method, span) {
         return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     first_type: foundation.type_or(shared3.call_signature_return(program.registration_graph.interner, type_delta, first_callback.ty), foundation.TYPE_ID_UNIT)

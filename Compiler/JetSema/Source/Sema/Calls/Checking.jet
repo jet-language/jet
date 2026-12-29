@@ -1347,7 +1347,7 @@ call_prepare_variadic_element: fn(type_delta: ^[foundation.InternerDelta], table
         fact: shared3.hidden_fact_of(^type_delta, ty, foundation.CopyFact.Materialize, program, environment, check, check.context.generic_params)
         return Val(shared3.tree_node(program.registration_graph.interner, type_delta, ty, shared3.TExprKind.Clone{value: value.move(), fact: fact}, span))
     }
-    if !shared3.ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, arg.expr, check.scopes, "the variadic list", ^check.diagnostics) {
+    if !shared3.ownership_mark_unmarked_move_go(^type_delta, tables, check.tables_own, program, environment, ^check.state, arg.expr, check.scopes, "the variadic list", ^check.diagnostics) {
         return None
     }
     Val(shared3.call_move_if(program.registration_graph.interner, type_delta, ^^value, true))
@@ -2049,7 +2049,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // A taken argument out of pinned storage is the move E0219, reported
         // before checking the argument reads it beside the pin (E0220). A
         // take parameter takes its plain name.
-        if !default_in_owner && (args[index].convention == foundation.AccessConvention.Move || decision == CallConventionDecision.NeedsImplicitClone) && !pin_check_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
+        if !default_in_owner && (args[index].convention == foundation.AccessConvention.Move || decision == CallConventionDecision.NeedsImplicitClone) && !pin_check_move_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
             complete = false
             skip
         }
@@ -2197,7 +2197,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             ownership_check_closure_write_part(^check, checked_lambda.capture_facts.mutable, "this lambda", checked_value.span)
         }
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && callable_abi.callback_transport == Val("managed") && registration_callback_boundary_param(program.registration_graph.interner, type_delta, callable_abi, required_declared) {
-            if !ownership_check_managed_foreign_callback(^type_delta, tables, checked_value, program, environment, ^check) {
+            if !ownership_check_managed_foreign_callback_go(^type_delta, tables, checked_value, program, environment, ^check) {
                 complete = false
                 skip
             }
@@ -2222,7 +2222,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         if abi_has_boundary && !default_in_owner && abi == .Val(callable_abi) && (callable_abi.callback_transport == Val("sendable:http") || callable_abi.callback_transport == Val("sendable")) && parameter.convention == foundation.AccessConvention.Move && required_kind == .Fn {
             crossing: if callable_abi.callback_transport == Val("sendable:http") { SendCrossing.HTTPHandler } else { SendCrossing.ParallelWorker }
             label: if callable_abi.callback_transport == Val("sendable:http") { "HTTP handler" } else { "worker callback" }
-            if !ownership_check_sendable_callback(^type_delta, tables, checked_value, crossing, label, program, environment, ^check) {
+            if !ownership_check_sendable_callback_go(^type_delta, tables, checked_value, crossing, label, program, environment, ^check) {
                 complete = false
                 skip
             }
@@ -2269,10 +2269,10 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // with a `.copy()` fix.
         written_take_field: if args[index].mark == .Val(mark) { mark.access == foundation.PlaceAccess.Take && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) != .Ident } else { false }
         taken_name: args[index].convention == foundation.AccessConvention.Move || decision == CallConventionDecision.NeedsImplicitClone
-        if !written_take_field && parameter.convention == foundation.AccessConvention.Move && decision == CallConventionDecision.NeedsImplicitClone && args[index].convention != foundation.AccessConvention.Move && (!copy_site_refuse_resource_copy(^type_delta, checked_value, program, environment, ^check) || !copy_site_refuse_borrowed_copy(^type_delta, tables, args[index].expr, ownership_callee_text(callee), program, environment, ^check)) {
+        if !written_take_field && parameter.convention == foundation.AccessConvention.Move && decision == CallConventionDecision.NeedsImplicitClone && args[index].convention != foundation.AccessConvention.Move && (!copy_site_refuse_resource_copy_go(^type_delta, checked_value, program, environment, ^check) || !copy_site_refuse_borrowed_copy_go(^type_delta, tables, args[index].expr, ownership_callee_text(callee), program, environment, ^check)) {
             return None
         }
-        if parameter.convention == foundation.AccessConvention.Move && !copy_site_check_guard_owned(^type_delta, tables, checked_value, program, environment, ^check, taken_name) {
+        if parameter.convention == foundation.AccessConvention.Move && !copy_site_check_guard_owned_go(^type_delta, tables, checked_value, program, environment, ^check, taken_name) {
             return None
         }
         // A self-typed read that does not fit reports the generic E0108 at the
@@ -2424,7 +2424,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             if !value_is_copy && !is_copy2(^type_delta, required, environment, program, check.context.generic_params) && !ownership_argument_is_function_item(program.registration_graph.interner.names, tables, check.tables_own, args[index], check.scopes) {
                 args[index].convention = foundation.AccessConvention.Move
                 check.state.promoted_take_spans.push(overlay.ast_over_expr_span(tables, check.tables_own, args[index].expr))
-                if !pin_check_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
+                if !pin_check_move_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
                     complete = false
                     skip
                 }
@@ -2446,10 +2446,10 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         // ownership check below, which names the consumer; a field place reports
         // at the mark.
         bare_name: foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Ident
-        if marked_place && !bare_name && ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
+        if marked_place && !bare_name && ownership_reject_read_param_move_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
             return None
         }
-        if marked_place && copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, args[index].expr, value) {
+        if marked_place && copy_site_refuse_lent_resource_move_go(^type_delta, tables, program, environment, ^check, args[index].expr, value) {
             return None
         }
         ^taken_place: marked_place
@@ -2844,7 +2844,7 @@ call_check_bound_arguments_owned: fn(type_delta: ^[foundation.InternerDelta], ta
             mismatches: [loop index in typing_start..<check.diagnostics.len() { check.diagnostics[index].copy() }]
             loop check.diagnostics.len() > typing_start { ^_: check.diagnostics.pop() }
             ^accesses: [foundation.Diagnostic]{}
-            ^_: ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^accesses)
+            ^_: ownership_check_call_arguments_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^accesses)
             loop position in 0..args.len() {
                 loop access in accesses {
                     if call_diagnostic_argument(tables, check.tables_own, access, args) == position {
@@ -2864,7 +2864,7 @@ call_check_bound_arguments_owned: fn(type_delta: ^[foundation.InternerDelta], ta
     if stmt_refuse_bound_call_stored_views(^type_delta, tables, program, environment, ^check, None, foundation.type_none(), params, typed.slots, args) {
         return None
     }
-    ownership: ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^check.diagnostics)
+    ownership: ownership_check_call_arguments_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, callee, params, ^args, check.scopes, ^check.diagnostics)
     if !ownership.accepted || !ownership.complete { return None }
     // Forwarding a `#Once fn(...)` value into another plain call-scoped `#Once`
     // parameter moves the caller's `#Once` place; a repeatable `fn(...)` passed

@@ -818,7 +818,7 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
             callee_name: if is_len { "collection.len" } else { "collection.is_empty" }
             consumer_name: if is_len { "`.len()`" } else { "`.is_empty()`" }
             ^empty_args: [foundation.CallArg]{}
-            ownership: ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, callee_name, consumer_name, receiver, foundation.AccessConvention.Read, false, [CallParam]{}, ^empty_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver))
+            ownership: ownership_check_two_phase_method_call_go(^type_delta, tables, program, environment, ^check, callee_name, consumer_name, receiver, foundation.AccessConvention.Read, false, [CallParam]{}, ^empty_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver))
             if !ownership.accepted || !ownership.complete {
                 return MethodSpecialCheck{handled: true, value: None}
             }
@@ -868,7 +868,7 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
     if updated_args.len() < contract.minimum_arity || updated_args.len() > contract.maximum_arity {
         loop argument in updated_args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
         check.diagnostics.push(call_builtin_method_arity(program.registration_graph.interner, ^type_delta, receiver_value.ty, method, updated_args.len(), span) ?? call_collections_arity_error(method, contract, updated_args.len(), span))
-        ^_: ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, contract.receiver_access, method, span)
+        ^_: ownership_check_method_receiver_go(^type_delta, tables, program, environment, ^check, receiver, contract.receiver_access, method, span)
         return MethodSpecialCheck{handled: true, value: None}
     }
     // `cycle()` with no count runs its source again on every pass, which a
@@ -890,7 +890,7 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
         .Builtin(_) | .Closure(_) | .ListToSet | .IterToSet | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SortBy | .SortByDesc | .Retain | .Drain | .ExtractIf | .Splice | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .ListMinMax | .ListMinMaxBy -> false
     }
     if copies_receiver {
-        if !ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+        if !ownership_check_call_receiver_go(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
             return MethodSpecialCheck{handled: true, value: None}
         }
         copied: expr_check_copy_typed(^type_delta, receiver_value, span, expected, environment, program, ^check.context, ^check.diagnostics, false)
@@ -1062,10 +1062,10 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
         // A resource has one cleanup owner, so a take that would copy it out
         // of a place read in place (E0211) or out of a borrowed parameter
         // (E0201 naming `^^`) is refused for that, never with a `.copy()` fix.
-        if unmarked_take && (!copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) || !copy_site_refuse_borrowed_copy(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
+        if unmarked_take && (!copy_site_refuse_resource_copy_go(^type_delta, value, program, environment, ^check) || !copy_site_refuse_borrowed_copy_go(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
             return MethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && ((!walk_reports && ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, updated_args[index].expr)) || ownership_reject_place_alias_move(program.registration_graph.interner.names, tables, ^check, updated_args[index].expr, "`.{method}()`") || copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, updated_args[index].expr, value)) {
+        if taken_place && ((!walk_reports && ownership_reject_read_param_move_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, updated_args[index].expr)) || ownership_reject_place_alias_move_go(program.registration_graph.interner.names, tables, ^check, updated_args[index].expr, "`.{method}()`") || copy_site_refuse_lent_resource_move_go(^type_delta, tables, program, environment, ^check, updated_args[index].expr, value)) {
             return MethodSpecialCheck{handled: true, value: None}
         }
         if taken_place && ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
@@ -1083,7 +1083,7 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
 
     if !args_ok {
         own_params_450: call_collections_ownership_params(contract, required_types)
-        ^_: if call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_450, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) } else { ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_450, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) }
+        ^_: if call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { ownership_check_two_phase_method_call_go(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_450, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) } else { ownership_check_method_call_as_go(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_450, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) }
         return MethodSpecialCheck{handled: true, value: None}
     }
     if !labels_valid { return MethodSpecialCheck{handled: true, value: None} }
@@ -1141,14 +1141,14 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
         if carriers.len() > 0 {
             loop index in 0..<updated_args.len() {
                 if !collections.collection_row_takes_argument(contract.row, index) { skip }
-                if string_view_report_store_escape(program.registration_graph.interner.names, tables, updated_args[index].expr, carriers[0].root, carriers[0].root_id, ^check) {
+                if string_view_report_store_escape_go(program.registration_graph.interner.names, tables, updated_args[index].expr, carriers[0].root, carriers[0].root_id, ^check) {
                     return MethodSpecialCheck{handled: true, value: None}
                 }
             }
         }
     }
     own_params_479: call_collections_ownership_params(contract, required_types)
-    ownership: if call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_479, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) } else { ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_479, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) }
+    ownership: if call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { ownership_check_two_phase_method_call_go(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_479, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) } else { ownership_check_method_call_as_go(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_479, ^updated_args, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) }
     if !ownership.accepted || !ownership.complete {
         return MethodSpecialCheck{handled: true, value: None}
     }
@@ -1161,11 +1161,11 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
     if (contract.row.law == collections.CollectionLaw.Mutate || contract.row.law == collections.CollectionLaw.TryMutate || contract.row.op == collections.CollectionOp.Splice) && contract.row.stores {
         loop index in 0..<updated_args.len() {
             if contract.row.op == collections.CollectionOp.Splice && !collections.collection_row_takes_argument(contract.row, index) { skip }
-            if index < typed.len() && !copy_site_check_guard_owned(^type_delta, tables, typed[index], program, environment, ^check, false) {
+            if index < typed.len() && !copy_site_check_guard_owned_go(^type_delta, tables, typed[index], program, environment, ^check, false) {
                 return MethodSpecialCheck{handled: true, value: None}
             }
             taken_name: collections.collection_row_takes_argument(contract.row, index) && foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
-            if !taken_name && !copy_site_record_stored(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check) {
+            if !taken_name && !copy_site_record_stored_go(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check) {
                 return MethodSpecialCheck{handled: true, value: None}
             }
         }
