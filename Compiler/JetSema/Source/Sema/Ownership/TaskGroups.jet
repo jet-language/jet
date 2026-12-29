@@ -1030,6 +1030,24 @@ taskgroup_check_spawn: fn(type_delta: ^[foundation.InternerDelta], tables: found
     check.context.taskgroups.last_spawn_detach_unsound = false
     check.context.taskgroups.last_spawn_site = Val(span.start)
     taskgroup_check_lambda_captures(^type_delta, tables, ^check.tables_own, ^lambda, capture_span, environment, program, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
+    // A task implicitly captures the currently installed value of each
+    // context key. Apply the ordinary crossing rule to that value too.
+    ^guard: check.state.context_views.len()
+    loop guard > 0 {
+        guard -= 1
+        open: check.state.context_views[guard]
+        if open.facts.len() == 0 { skip }
+        ^shadowed: false
+        loop inner in guard + 1..<check.state.context_views.len() {
+            if check.state.context_views[inner].key == open.key { shadowed = true }
+        }
+        if shadowed { skip }
+        if shared3.ownership_crossing_problem(type_delta, open.ty, shared3.SendCrossing.TaskCapture, false, environment, program, check.scopes, check.context) == .Val(problem) {
+            taskgroup_note_detach_problem(^check.context, problem.kind == shared3.SendProblemKind.ViewBorrow)
+            check.diagnostics.push(shared3.ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, open.name, open.ty, problem, shared3.SendCrossing.TaskCapture, capture_span))
+            break
+        }
+    }
     shared3.ownership_check_context_borrow_escape(check.context.arena.tree, lambda, capture_span, check.state, ^check.diagnostics)
     taskgroup_check_global_accesses(^type_delta, program, environment, ^check, global_access_start, saved_in_spawn)
     check.context.taskgroups.spawn_target_outer = saved_target_outer

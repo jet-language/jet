@@ -6992,6 +6992,7 @@ OwnershipState: struct {
     block_allocators: [OwnershipBlockAllocator]{[OwnershipBlockAllocator]{}},
     // The scoped or borrowed `#Context(Effect: ^h)` handlers active in the
     // enclosing blocks, outermost first.
+    context_views: [OwnershipContextView]{[OwnershipContextView]{}},
     context_borrows: [OwnershipContextBorrow]{[OwnershipContextBorrow]{}},
     // The generic parameters the structural Copy judgment reads
     // (sema_ownership_state_type_is_copy) beside the program tables and scope
@@ -7025,6 +7026,27 @@ OwnershipState: struct {
 OwnershipBlockAllocator: struct {
     name: String,
     id: foundation.SymbolID,
+}
+
+OwnershipContextView: struct {
+    name: String,
+    key: String,
+    ty: foundation.TypeID,
+    facts: [CallReturnViewFact],
+}
+
+// A read of a key carries the installed value's owners, even if the read
+// itself is assigned to a carrier outside the block. The innermost setting
+// wins, including an empty collection that shadows an outer view.
+ownership_context_read_views: fn(state: OwnershipState, key: String, span: foundation.Span, context: ^CheckContext) {
+    ^index: state.context_views.len()
+    loop index > 0 {
+        index -= 1
+        open: state.context_views[index]
+        if open.key != key { skip }
+        if open.facts.len() > 0 { context.call_return_views.push(CallReturnView{span: span, facts: open.facts.copy()}) }
+        return
+    }
 }
 
 // A borrowed (`^local`) or mutable (`^self`) `#Context(Effect: handler)`
@@ -7273,6 +7295,7 @@ ownership_state_snapshot: fn(source: OwnershipState) -> OwnershipState {
     loop open in source.context_borrows {
         snapshot.context_borrows.push(OwnershipContextBorrow{effect_name: open.effect_name.copy(), effect_token: open.effect_token.copy(), place_name: open.place_name.copy(), place_id: open.place_id, has_write_receiver: open.has_write_receiver, borrowed: open.borrowed, emit_element: open.emit_element})
     }
+    snapshot.context_views = source.context_views.copy()
     snapshot.copy_generics = source.copy_generics.copy()
     loop read in source.defer_reads { snapshot.defer_reads.push(OwnershipDeferRead{id: read.id, span: read.span, depth: read.depth, via: read.via.copy()}) }
     loop moved in source.exit_moves { snapshot.exit_moves.push(ownership_moved_snapshot(moved)) }
@@ -7999,9 +8022,10 @@ ownership_matching_loan_seq: fn(state: OwnershipState, source: OwnershipPlace, s
     -1
 }
 
-ownership_record_view_fact_inner: fn(state: ^OwnershipState, carrier: String, carrier_span: foundation.Span, source: OwnershipPlace, output_path: [String], access: foundation.AccessConvention, scopes: ScopeTable, loan_seq: Int) -> Bool {
+ownership_record_view_fact_inner: fn(state: ^OwnershipState, carrier: String, carrier_span: foundation.Span, source: OwnershipPlace, output_path: [String], access: foundation.AccessConvention, scopes: ScopeTable, loan_seq: Int, lexical: Bool{false}) -> Bool {
     if types.symbol_is_none(source.root_id) { return false }
-    id: ownership_carrier_id(scopes, carrier, carrier_span) ?? return false
+    // A guard has no local name. Its block releases it, not last use.
+    id: if lexical { foundation.symbol_none() } else { ownership_carrier_id(scopes, carrier, carrier_span) ?? return false }
     ^associated_loan_span: carrier_span
     if loan_seq >= 0 {
         ^found_loan: false
@@ -8020,6 +8044,7 @@ ownership_record_view_fact_inner: fn(state: ^OwnershipState, carrier: String, ca
     state.views.push(
         OwnershipViewFact{
             carrier: carrier.copy(),
+            lexical: lexical,
             carrier_id: id,
             carrier_span: carrier_span,
             source: stored_source,

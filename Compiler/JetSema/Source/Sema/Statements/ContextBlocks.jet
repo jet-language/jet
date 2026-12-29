@@ -468,6 +468,8 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
     signature_valid: check_context_fact(^type_delta, tables, span, program, environment, ^check)
     ^complete: signature_valid
     ^guards: [TContextGuard]{}
+    ^pending_views: [OwnershipContextView]{}
+    first_guard: check.state.next_seq
     ^pending_borrows: [OwnershipContextBorrow]{}
     loop field in fields {
         if !context_field_settable(name_text2(program, check.context, field.name)) {
@@ -519,6 +521,8 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
                     complete = false
                     skip
                 }
+                materialized: stmt_materializes_view(check.context.arena.tree, value)
+                stmt_context_guard_views(^type_delta, tables, field, found.key, found.ty, materialized, program, environment, ^check, ^pending_views)
                 guards.push(TContextGuard{field: name_text2(program, check.context, field.name), value: value, key: found.key.copy()})
                 skip
             }
@@ -549,6 +553,7 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
                     skip
                 }
                 if field.borrowed {
+                    stmt_context_guard_views(^type_delta, tables, field, "", actual, false, program, environment, ^check, ^pending_views)
                     if scope_place_root(program.registration_graph.interner.names, tables, check.tables_own, field.value) == .Val(root) && scope_resolve_index(check.scopes, root) == .Val(index) {
                         ownership_note_binding_write(^check.state, check.scopes.bindings[index])
                     }
@@ -634,6 +639,9 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
         }
         guards.push(TContextGuard{field: name_text2(program, check.context, field.name), value: checked})
     }
+    after_guards: check.state.next_seq
+    open_views: check.state.context_views.len()
+    loop entry in pending_views.move() { check.state.context_views.push(entry) }
     previous_allocation: check.scopes.context_allocation
     // Each open block's allocator stays in place while the block runs
     // (Ownership/Checks.jet SemaOwnershipBlockAllocator).
@@ -666,6 +674,17 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
     if names_allocator { check.context.defers.regions.push(check.state.scope_depth + 1) }
     nested: marked_check_body_or_value(^type_delta, tables, body, tail, is_value_block, expected, "context@{span.start}", return_type, program, environment, ^check, loop_depth, carrier_root)
     if names_allocator && check.context.defers.regions.len() > 0 { ^_: check.context.defers.regions.pop() }
+    loop check.state.context_views.len() > open_views { ^_: check.state.context_views.pop() }
+    // A branch may have reordered the active facts. Release just the
+    // anonymous guards opened here, leaving outer guards and stores intact.
+    if after_guards > first_guard {
+        loop index in 0..<check.state.views.len() {
+            view: check.state.views[index]
+            if view.seq >= first_guard && view.seq < after_guards && view.lexical && types.symbol_is_none(view.carrier_id) {
+                check.state.views[index].active = false
+            }
+        }
+    }
     loop check.state.context_borrows.len() > open_borrows {
         ^_: check.state.context_borrows.pop()
     }

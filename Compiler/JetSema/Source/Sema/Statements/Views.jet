@@ -1134,6 +1134,25 @@ stmt_ident_is_collection: fn(type_table: foundation.Interner, type_delta: [found
 }
 
 shared3: module {
+// Context keys and borrowed providers install a value for the whole block.
+// Capture the concrete value's owners before boxing or leaving its scope.
+stmt_context_guard_views: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, field: foundation.ContextField, key: String, ty: foundation.TypeID, materialized: Bool, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, pending: ^[OwnershipContextView]) {
+    if !stmt_type_may_hold_view(^type_delta, program, environment.module_identity, ty) { return }
+    table: program.registration_graph.interner
+    facts: if materialized { [CallReturnViewFact]{} } else { stmt_stored_value_view_facts(type_delta, table, table.names, tables, ^check.tables_own, field.value, ty, check.scopes, ^check.state, ^check.context) }
+    name: "#Context({name_text2(program, check.context, field.name)})"
+    loop fact in facts {
+        if stmt_report_temporary_view_sources(fact, ^check.diagnostics) { skip }
+        path: stmt_view_owner_path(fact.slot)
+        loop place in fact.places {
+            ^_: ownership_record_view_fact_inner(^check.state, name, field.span, place, path, fact.access, check.scopes, -1, lexical: true)
+        }
+    }
+    // A borrowed handler already has a scoped effect entry. A context key
+    // can be read back by value, so remember the slots it lends.
+    if key != "" { pending.push(OwnershipContextView{name: name, key: key.copy(), ty: ty, facts: facts}) }
+}
+
 stmt_record_local_arm_views: fn(type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, arm_value: foundation.ExprNode, ty: foundation.TypeID, program: ProgramTables, check: ^BodyCheck) {
     table: program.registration_graph.interner
     span: overlay.ast_over_expr_span(tables, check.tables_own, arm_value)
