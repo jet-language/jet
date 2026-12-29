@@ -1559,14 +1559,18 @@ range_rev: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: f
     list_ty: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_INT})
     list_row: shared3.value_type2(^m, p, list_ty) ?? return shared3.type_fail(m, p, ^b, span, list_ty)
     // An exact Int beyond the native range owns storage: `cur` is a copy of
-    // its own and ends at each step.
+    // its own and ends at each step. Keep its guard live across list growth
+    // even after clearing freshness so the push copies the running value.
+    range_guard: shared3.ir_guard_pending(^m, p, ^b, range, span)
     cur: shared3.copy_value(^m, p, ^b, last, span, hands_close: false)
+    cur_guard: if m.stop_points && !b.stopping { shared3.guard_operand(^m, p, ^b, cur, span) } else { -1 }
     b.fresh[cur] = false
     one: shared3.const_like(m, ^b, last, 1)
     shared3.open_if(^b.f, exclusive, b.line)
     range_step_down(m, ^b, cur, one)
     shared3.end2(^b.f, b.line)
     out: shared3.list_empty(^m, p, ^b, list_row)
+    out_guard: shared3.ir_guard_pending(^m, p, ^b, out, span)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, cur, first)
@@ -1576,6 +1580,7 @@ range_rev: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: f
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
+    shared3.unguard_operands(^b, [Int]{range_guard, cur_guard, out_guard})
     if shared3.has_drop2(m, b, cur) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, cur, -1, -1, b.line) }
     shared3.release3(m, ^b, range)
     shared3.lazy_from_list(^m, p, ^b, out, result_row, span)
