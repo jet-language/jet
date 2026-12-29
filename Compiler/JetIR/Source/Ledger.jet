@@ -538,3 +538,23 @@ ledger_polled: fn(b: ^Builder) {
     loop index in 0..<b.ledger.len() { b.ledger[index].unpolled = false }
 }
 }
+
+#Test("atomic compare exchange takes both exact integers and borrows the cell") {
+    ^m: shared3.module_new()
+    m.user_values = true
+    p: shared3.program_standalone()
+    address: shared3.pointer_row2(^m)
+    integer: shared3.value_type2(^m, p, foundation.TYPE_ID_INT) ?? panic("missing Int row")
+    flag: shared3.value_type2(^m, p, foundation.TYPE_ID_BOOL) ?? panic("missing Bool row")
+    ^b: shared3.builder_new(shared3.function_new(^m, "exchange", "test:exchange", "", "exchange.jet", 1))
+    place: shared3.fresh_temp(m, ^b, address)
+    expected: shared3.fresh_temp(m, ^b, integer)
+    replacement: shared3.fresh_temp(m, ^b, integer)
+    at: b.f.op.len()
+    _: shared3.runtime3(^m, ^b, "jet_rt_atomic_int_compare_exchange", [Int]{place, expected, replacement}, flag)
+    assert_eq(b.error, "")
+    assert(b.fresh[place] && !b.fresh[expected] && !b.fresh[replacement])
+    assert_eq(shared3.ledger_call_takes(m, b, at), 6)
+    assert_eq(shared3.runtime_takes("jet_ctx_push_arena"), 0)
+    assert_eq(shared3.runtime_takes("jet_rt_no_such_export"), 0)
+}
