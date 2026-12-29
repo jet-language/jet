@@ -18,6 +18,15 @@ use {
 // ir_list_push with an aggregate's bytes read at `source` (ir_list_source;
 // -1: at the value itself).
 list_push_from: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, value: Int, source: Int) {
+    // A Unit element occupies no storage. As for try_new, every
+    // representable length fits without allocating a buffer.
+    if m.types[row].kind == .Unit {
+        length: shared3.load_word(p, ^m, ^b, list, 0)
+        capacity: shared3.word_const(^m, ^b, 9223372036854775807)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 8, capacity, b.line)
+        shared3.list_counted(p, ^m, ^b, list, length)
+        return
+    }
     // Growth can stop before the element reaches the buffer. The store
     // transfers it, so later allocator moves must not drop it separately.
     guard: shared3.guard_operand(^m, p, ^b, value, foundation.Span{start: 0, end: 0})
@@ -884,10 +893,12 @@ list_append: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, lis
 // `Err(AllocError)` naming the requested bytes with the List untouched. A
 // negative request asks for 0 bytes; one above I64.MAX, or whose bytes would
 // pass I64.MAX, saturates there. The Ok payload is `payload` (-1: Unit).
-// `pushed` (-1: none) is the element `xs.try_push` stores into the reserved
+// `push_slot` is None for reservation alone and Val(-1) for a Unit item.
+// Its slot, when present, holds the element `xs.try_push` stores into the reserved
 // room on Ok; a refusal drops it. A growth holds its bytes first
 // (ir_list_hold), as the buffer it releases may hold them.
-list_try_reserve: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list: Int, row: Int, additional: Int, payload: Int, pushed: Int, span: foundation.Span) -> Int {
+list_try_reserve: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list: Int, row: Int, additional: Int, payload: Int, push_slot: Int?, span: foundation.Span) -> Int {
+    pushed: push_slot ?? -1
     err_ty: if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Result(_, err) { err } else {
         return shared3.fail_slot(^b, span, "try_reserve without its checked Result")
     }
@@ -1000,7 +1011,7 @@ list_try_reserve: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         unbounded: shared3.word_const(^m, ^b, largest)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 8, unbounded, b.line)
     }
-    if pushed >= 0 { list_push_from(^m, p, ^b, list, row, pushed, source) }
+    if push_slot != None { list_push_from(^m, p, ^b, list, row, pushed, source) }
     reserved: shared3.result_box2(^m, p, ^b, ty, true, payload)
     shared3.emit2(^b.f, shared3.Op2.Copy, result, reserved, -1, -1, b.line)
     b.fresh[reserved] = false
@@ -1159,7 +1170,7 @@ list_try_empty: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     if shared3.failed2(b) || capacity < 0 { return -1 }
     list: shared3.list_empty(^m, p, ^b, list_row)
     element: shared3.list_element2(^m, p, b, list) ?? return shared3.fail_slot(^b, span, "List.{method} producing {shared3.type_name2(m, p, ty)}")
-    list_try_reserve(^m, p, ^b, ty, list, element, capacity, list, -1, span)
+    list_try_reserve(^m, p, ^b, ty, list, element, capacity, list, None, span)
 }
 
 // `xs.remove(value)` (the first equal element, None when there is none) and
@@ -1338,10 +1349,11 @@ builtin_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
                 return empty
             }
             .Push -> {
-                if operands.len() != 2 || operands[1] < 0 {
+                unit: m.types[element].kind == .Unit
+                if operands.len() != 2 || (operands[1] < 0 && !unit) {
                     return shared3.fail_slot(^b, span, "push without a value")
                 }
-                value: shared3.adapt(^m, p, ^b, operands[1], element, span)
+                value: if unit { -1 } else { shared3.adapt(^m, p, ^b, operands[1], element, span) }
                 if shared3.failed2(b) { return -1 }
                 // Acquire a named aggregate before growth, as a literal
                 // does. Only its completed copy or move reaches the buffer.
@@ -1412,16 +1424,17 @@ builtin_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
                 if operands.len() != 2 || operands[1] < 0 {
                     return shared3.fail_slot(^b, span, "try_reserve without a capacity")
                 }
-                return list_try_reserve(^m, p, ^b, ty, subject, element, operands[1], -1, -1, span)
+                return list_try_reserve(^m, p, ^b, ty, subject, element, operands[1], -1, None, span)
             }
             .TryPush -> {
-                if operands.len() != 2 || operands[1] < 0 {
+                unit: m.types[element].kind == .Unit
+                if operands.len() != 2 || (operands[1] < 0 && !unit) {
                     return shared3.fail_slot(^b, span, "try_push without a value")
                 }
-                value: shared3.adapt(^m, p, ^b, operands[1], element, span)
+                value: if unit { -1 } else { shared3.adapt(^m, p, ^b, operands[1], element, span) }
                 if shared3.failed2(b) { return -1 }
                 one: shared3.int_constant(p, ^m, ^b, int_row, 1)
-                return list_try_reserve(^m, p, ^b, ty, subject, element, one, -1, value, span)
+                return list_try_reserve(^m, p, ^b, ty, subject, element, one, -1, Val(value), span)
             }
             .Clear -> {
                 // The buffer is the receiver's own (ir_make_unique above):
