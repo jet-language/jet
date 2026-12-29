@@ -6,6 +6,7 @@ use {
 use {
     compiler_service: jet_foundation.compiler_service
     entry: jet_parser.entry
+    parser: jet_parser.shared
     schema: jet_foundation.schema
     test_artifacts: jet_foundation.test_artifacts
     items: jet_foundation.items
@@ -803,4 +804,20 @@ record: fn() {
     assert_eq(header.diagnostics.len(), 0)
     spaced: program2("run: fn() {{\n    if samples.MAX < n {{ return }}\n}}\n")
     assert_eq(spaced.diagnostics.len(), 0)
+}
+
+#Test("statement arm lookahead reads marker heads and leaves the cursor alone") {
+    loop (index, prefix) in [String]{"#Through", "#[Through]", "#[Tag([1, 2]), Through]", "#[Tag(Through)]", "#[Tag(a, Through)]", "#[Tag([Through])]"} {
+        source: "if {{ {prefix} true -> 1, else -> 2 }}".bytes()
+        lexed: terminators.lex(source)
+        assert_eq(lexed.diagnostics.len(), 0)
+        state: parser.State{
+            tokens: lexed.tokens.move(), position: 0, diagnostics: [foundation.Diagnostic]{},
+            source_end: source.len(), sources: [[U8]]{source}, block_spans: [foundation.Span]{},
+            pending_type_gt: false, pending_type_gt_span: foundation.Span{start: 0, end: 0},
+            statement_start: -1, tables: [lexer.TokenTables]{lexed.tables.move()},
+        }
+        assert_eq(parser.if_table_has_statement_arm(state), index < 3)
+        assert_eq(state.position, 0)
+    }
 }
