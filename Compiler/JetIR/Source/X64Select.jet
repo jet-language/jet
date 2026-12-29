@@ -8831,6 +8831,28 @@ priv(package) ir_x64_can_patch: fn(m: Module, f: Function, stop: Bool, names: [S
     f.frame_bound < 0 && !f.asm && !stop && !marked2(f) && (names.len() == 0 || !x64_log_names(m, f, names))
 }
 
+// Retained selection records CPU time. Incremental hits and misses must
+// stay on the pure selector and never consult a retained packet.
+priv(package) x64_select_program_row: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, patch: ^PatchEmitter) -> IRX64FunctionResult {
+    if retained_selection_enabled() && !m.fast_o0 && row < fast.join.part_of.len() && fast.join.part_of[row] >= 0 && !fast.fn_is_stop[row] && !m.functions[row].asm {
+        points: FlatPoints{
+            poll: if poll != -2 { poll } else { keyed_function(m, STOP_POLL_KEY) ?? -1 },
+            trap: if trap != -2 { trap } else { keyed_function(m, STOP_TRAP_KEY) ?? -1 },
+            turn: if turn != -2 { turn } else { keyed_function(m, STOP_TURN_KEY) ?? -1 },
+        }
+        if patch.retained.len() == 0 { patch.retained.push(JoinWorkspace{}) }
+        ^log: [String]{}
+        if join_made(^patch.retained[0], m, fast, row, points, ^log) == .Val(made) {
+            ^joined: made
+            joined.log = log.move()
+            return joined
+        }
+        // Discard partial feeder state. Continue through the full selector.
+        patch.retained.clear()
+    }
+    function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
+}
+
 function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], poll: Int{-2}, trap: Int{-2}, turn: Int{-2}, zone_plot: Int{-2}, zone_frame: Int{-2}, patch: ^PatchEmitter) -> IRX64FunctionResult {
     if m.fast_o0 {
         f: m.functions[row]
@@ -8865,22 +8887,6 @@ function_in2: fn(m: Module, fast: IRX64FastModule, row: Int, names: [String], po
                 return compiled
             }
         }
-    }
-    if retained_selection_enabled() && !m.fast_o0 && row < fast.join.part_of.len() && fast.join.part_of[row] >= 0 && !fast.fn_is_stop[row] && !m.functions[row].asm {
-        points: FlatPoints{
-            poll: if poll != -2 { poll } else { keyed_function(m, STOP_POLL_KEY) ?? -1 },
-            trap: if trap != -2 { trap } else { keyed_function(m, STOP_TRAP_KEY) ?? -1 },
-            turn: if turn != -2 { turn } else { keyed_function(m, STOP_TURN_KEY) ?? -1 },
-        }
-        if patch.retained.len() == 0 { patch.retained.push(JoinWorkspace{}) }
-        ^log: [String]{}
-        if join_made(^patch.retained[0], m, fast, row, points, ^log) == .Val(made) {
-            ^joined: made
-            joined.log = log.move()
-            return joined
-        }
-        // Discard partial feeder state. Continue through the full selector.
-        patch.retained.clear()
     }
     tables: x64_function_tables(m, row, names)
     ^compiled: row3(m, tables, row, poll, trap, turn, zone_plot, zone_frame, ^patch)
