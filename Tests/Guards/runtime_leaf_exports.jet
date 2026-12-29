@@ -45,6 +45,8 @@ use repo_root
 
 RL_INTERFACE_PATH: "Compiler/JetFoundation/Source/Registry/RuntimeInterface.jet"
 
+RL_C_EXPORTS_PATH: "Compiler/JetFoundation/Source/Registry/RuntimeCExports.jet"
+
 RL_RUNTIME_SOURCES: "Compiler/JetRuntime/Source"
 
 RL_PUBLIC_SOURCES: "Compiler/JetRuntime/Source/Public/"
@@ -1321,6 +1323,23 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     assert_eq(words.results, [Int]{-1})
 }
 
+#Test("a bare callback with a unit result or a preceding flag keeps its word positions") {
+    binding: "priv bind: fn(registry: Int, dispatch: fn())"
+    shape: rl_shape(binding, "jet_fix_bind") ?? panic("the guard can't read a bare callback parameter")
+    assert_eq(shape.inputs.join(", "), "I64, I64, I64, I64")
+    assert_eq(shape.returned, "")
+    created: rl_int_words(binding, "jet_fix_bind") ?? panic("the guard can't read a bare callback parameter")
+    assert_eq(created.arguments, [Int]{0})
+    assert_eq(created.results, [Int]{})
+    tracked: "priv async_listen: fn(event: Int, owner_id: Int, priority: Int, once: Bool, callback: fn(Int)) -> Int"
+    track: rl_shape(tracked, "jet_fix_listen") ?? panic("the guard can't read a bare callback parameter")
+    assert_eq(track.inputs.join(", "), "I64, I64, I64, Bool, I64, I64, I64")
+    assert_eq(track.returned, "I64")
+    words: rl_int_words(tracked, "jet_fix_listen") ?? panic("the guard can't read a bare callback parameter")
+    assert_eq(words.arguments, [Int]{0, 1, 2})
+    assert_eq(words.results, [Int]{-1})
+}
+
 #Test("a String result crosses as the value cell its export takes first") {
     shape: rl_shape("priv bytes_into_text: fn(bytes: [U8]) -> String", "jet_raw_bytes_into_text_into") ?? panic("the guard can't read a String result")
     assert_eq(shape.inputs.join(", "), "I64, I64, I64")
@@ -1335,4 +1354,122 @@ rl_int_findings: fn(bindings: [RLBinding], functions: [String:RLFunction]) -> [S
     assert_eq(shape.inputs.join(", "), "I64, I64, I64, I64")
     words: rl_int_words("priv blocks: fn(state: ^[U32], data: View<U8>, offset: Int) -> Bool", "jet_raw_blocks") ?? panic("the guard can't read a View parameter")
     assert_eq(words.arguments, [Int]{3})
+}
+
+RLExportABI: struct {
+    arity: Int,
+    answer: String,
+}
+
+RLCExportTable: struct {
+    names: [String],
+    abis: [RLExportABI],
+}
+
+// Reads RUNTIME_C_EXPORTS and RUNTIME_C_EXPORT_ABIS from RuntimeCExports.jet.
+rl_c_export_table: fn(source: String) -> RLCExportTable {
+    ^names: [String]{}
+    ^abis: [RLExportABI]{}
+    ^section: 0
+    loop raw in source.lines() {
+        line: raw.trim()
+        if line.starts_with("RUNTIME_C_EXPORTS:") {
+            section = 1
+            skip
+        }
+        if line.starts_with("RUNTIME_C_EXPORT_ABIS:") {
+            section = 2
+            skip
+        }
+        if line.starts_with("}}") {
+            section = 0
+            skip
+        }
+        if section == 1 {
+            if line.starts_with("\"") {
+                end: (line.slice(1, line.len()).split_once("\"") ?? skip).before
+                names.push(end.copy())
+            }
+        } else if section == 2 {
+            if !line.starts_with("RuntimeCExportABI{{arity: ") { skip }
+            rest: line.slice("RuntimeCExportABI{{arity: ".len(), line.len())
+            split_arity: rest.split_once(", answer: RuntimeCResult.") ?? skip
+            arity: Int.parse(split_arity.before) !! skip
+            answer: (split_arity.after.split_once("}}") ?? skip).before
+            abis.push(RLExportABI{arity: arity, answer: answer.copy()})
+        }
+    }
+    RLCExportTable{names: names, abis: abis}
+}
+
+// Compares RuntimeCExports.jet's parallel name and ABI tables against every
+// `#Export(c)` definition in the runtime sources.
+rl_c_export_table_findings: fn(table_source: String, exports: [String:RLExport]) -> [String] {
+    table: rl_c_export_table(table_source)
+    ^findings: [String]{}
+    if table.names.len() != table.abis.len() {
+        findings.push("RUNTIME_C_EXPORTS has {table.names.len()} rows, but RUNTIME_C_EXPORT_ABIS has {table.abis.len()}")
+    }
+    loop index in 0..<table.names.len() {
+        if index > 0 && !(table.names[index - 1] < table.names[index]) {
+            findings.push("RUNTIME_C_EXPORTS is not strictly sorted at {index}: `{table.names[index - 1]}` vs `{table.names[index]}`")
+        }
+    }
+    ^seen: [String:Bool]{}
+    loop index in 0..<table.names.len() {
+        symbol: table.names[index]
+        seen[symbol.copy()] = true
+        if exports.get(symbol) == {
+            .None -> {
+                findings.push("RUNTIME_C_EXPORTS[{index}] names `{symbol}`, which no runtime source exports")
+            }
+            .Val(export) -> {
+                if index >= table.abis.len() { skip }
+                abi: table.abis[index]
+                expected_answer: if export.returned == "" { "Unit" } else { export.returned.copy() }
+                if abi.arity != export.types.len() || abi.answer != expected_answer {
+                    findings.push("RUNTIME_C_EXPORT_ABIS[{index}] for `{symbol}` has ({abi.arity}, {abi.answer}), but its #Export(c) definition has ({export.types.len()}, {expected_answer})")
+                }
+            }
+        }
+    }
+    ^missing: [String]{}
+    loop entry in exports {
+        if !seen.has_key(entry.key) { missing.push(entry.key.copy()) }
+    }
+    missing.sort()
+    loop symbol in missing {
+        findings.push("runtime #Export(c) `{symbol}` is missing from RUNTIME_C_EXPORTS")
+    }
+    findings
+}
+
+#Test("every RuntimeCExports name and ABI row matches its runtime #Export(c) definition") {
+    repo_root.guards_enter_root()
+    table_source: rl_files.read(RL_C_EXPORTS_PATH) !! panic("read {RL_C_EXPORTS_PATH}: {err}")
+    ^sources: [String]{}
+    rl_walk(RL_RUNTIME_SOURCES, ^sources)
+    ^exports: [String:RLExport]{}
+    loop path in sources {
+        if path.starts_with(RL_PUBLIC_SOURCES) { skip }
+        rl_exports(rl_files.read(path) !! panic("read {path}: {err}"), ^exports)
+    }
+    assert(exports.len() > 2000, "the runtime sources declare only {exports.len()} C exports")
+    assert_eq(rl_c_export_table_findings(table_source, exports).join("\n"), "")
+}
+
+#Test("a missing or shifted RuntimeCExports ABI row is reported") {
+    runtime: "#Export(c) jet_a: fn(x: I64) -> I64 {{ x }}\n#Export(c) jet_b: fn(a: I64, b: I64) {{\n"
+    ^exports: [String:RLExport]{}
+    rl_exports(runtime, ^exports)
+    short_table: "RUNTIME_C_EXPORTS: #run {{ [String]{{\n    \"jet_a\",\n    \"jet_b\",\n}} }}\nRUNTIME_C_EXPORT_ABIS: #run {{ [RuntimeCExportABI]{{\n    RuntimeCExportABI{{arity: 2, answer: RuntimeCResult.Unit}},\n}} }}\n"
+    assert_eq(
+        rl_c_export_table_findings(short_table, exports).join("\n"),
+        [String]{
+            "RUNTIME_C_EXPORTS has 2 rows, but RUNTIME_C_EXPORT_ABIS has 1",
+            "RUNTIME_C_EXPORT_ABIS[0] for `jet_a` has (2, Unit), but its #Export(c) definition has (1, I64)",
+        }.join("\n"),
+    )
+    good_table: "RUNTIME_C_EXPORTS: #run {{ [String]{{\n    \"jet_a\",\n    \"jet_b\",\n}} }}\nRUNTIME_C_EXPORT_ABIS: #run {{ [RuntimeCExportABI]{{\n    RuntimeCExportABI{{arity: 1, answer: RuntimeCResult.I64}},\n    RuntimeCExportABI{{arity: 2, answer: RuntimeCResult.Unit}},\n}} }}\n"
+    assert_eq(rl_c_export_table_findings(good_table, exports).join("\n"), "")
 }
