@@ -902,6 +902,7 @@ CORE_INTRINSICS: [CoreIntrinsicRow]{
     CoreIntrinsicRow{role: "InlineRegionRelease", intrinsic: shared3.RuntimeIntrinsicKind.RegionRelease},
     CoreIntrinsicRow{role: "InlineContextTake", intrinsic: shared3.RuntimeIntrinsicKind.ContextTake},
     CoreIntrinsicRow{role: "InlineContextGive", intrinsic: shared3.RuntimeIntrinsicKind.ContextGive},
+    CoreIntrinsicRow{role: "InlineMachineProvider", intrinsic: shared3.RuntimeIntrinsicKind.MachineProvider},
     CoreIntrinsicRow{role: "InlineContextRoom", intrinsic: shared3.RuntimeIntrinsicKind.ContextRoom},
     CoreIntrinsicRow{role: "InlineIterProgress", intrinsic: shared3.RuntimeIntrinsicKind.IterProgress},
     CoreIntrinsicRow{role: "InlinePluginLoad", intrinsic: shared3.RuntimeIntrinsicKind.PluginLoad},
@@ -951,7 +952,7 @@ core_intrinsic_shaped: fn(table: foundation.Interner, function: foundation.FnBod
         .RegionRelease | .ContextTake | .ContextGive | .Mapped | .Unmapping -> shared3.intrinsic_signature(function, 2)
         .IterProgress -> intrinsic_generic_shape(function, 1, 3)
         .PluginLoad -> intrinsic_generic_shape(function, 0, 3)
-        .VaultCurrent | .ReflectOf -> intrinsic_generic_shape(function, 1, 1)
+        .MachineProvider | .VaultCurrent | .ReflectOf -> intrinsic_generic_shape(function, 1, 1)
         .FunctionAddress | .StaticText | .FaultReport -> false
     }
 }
@@ -1269,7 +1270,7 @@ BodyScanPart: struct {
     boxed: [shared3.BodyScanBoxed],
     boxed_rows: [Int],
     print: shared3.PrintStyle?{None},
-    installs: [Int]{[Int]{}},
+    installs: [shared3.EffectInstall]{[shared3.EffectInstall]{}},
 }
 
 body_scan_range: fn(functions: [foundation.FnBody], interner: foundation.Interner, start: Int, end: Int) -> BodyScanPart {
@@ -1277,7 +1278,7 @@ body_scan_range: fn(functions: [foundation.FnBody], interner: foundation.Interne
     ^boxed: [shared3.BodyScanBoxed]{}
     ^boxed_rows: [Int]{}
     ^print_value: shared3.PrintStyle?{None}
-    ^installs: [Int]{}
+    ^installs: [shared3.EffectInstall]{}
     loop row in start..<end {
         shared3.scan_function_nodes(row, functions[row], functions[row].generic_params.len() == 0, interner, ^spawns, ^boxed, ^print_value, ^installs)
         loop boxed_rows.len() < boxed.len() { boxed_rows.push(row) }
@@ -1320,7 +1321,7 @@ body_scan_collect: fn(functions: [foundation.FnBody], interner: foundation.Inter
         foundation.compiler_transfer_rows<shared3.BodyScanBoxed>(^scan.boxed, ^parts[at].boxed)
         foundation.compiler_transfer_rows<Int>(^scan.boxed_rows, ^parts[at].boxed_rows)
         if scan.print == None { scan.print = parts[at].print.copy() }
-        foundation.compiler_transfer_rows<Int>(^scan.installs, ^parts[at].installs)
+        foundation.compiler_transfer_rows<shared3.EffectInstall>(^scan.installs, ^parts[at].installs)
     }
     scan
 }
@@ -1371,7 +1372,13 @@ program_scan_bodies_apply: fn(p: ^shared3.Program, scan: ^^BodyScanPart) {
     p.trait_boxed = boxed
     p.trait_implementers = shared3.trait_implementers_table(p)
     p.print_style = scan.print.move()
-    ^keys: scan.installs.move()
+    ^keys: [Int]{}
+    ^pending: scan.installs.move()
+    loop {
+        install: pending.pop() ?? break
+        keys.push(install.word)
+        p.provider_slots[install.token] = install.word
+    }
     keys.sort()
     ^unique: [Int]{}
     loop key in keys {
@@ -1401,15 +1408,12 @@ program_body_scan_digest: fn(functions: [foundation.FnBody], interner: foundatio
             parts.push("print:{shared3.context_key_word(guard.key)}:{foundation.type_carrier_identity(foundation.type_syntax(interner, ty))}")
         }
     }
-    ^installs: scanned.installs.move()
+    ^installs: [String]{}
+    loop install in scanned.installs { installs.push("{install.word}:{install.token}") }
     installs.sort()
-    ^prev_inst: -1
-    ^has_inst: false
-    loop k in installs {
-        if has_inst && k == prev_inst { skip }
-        has_inst = true
-        prev_inst = k
-        parts.push("eff:{k}")
+    loop i in 0..<installs.len() {
+        if i > 0 && installs[i] == installs[i - 1] { skip }
+        parts.push("eff:{installs[i]}")
     }
     ^boxed_lines: [String]{}
     loop c in scanned.boxed {
@@ -4978,6 +4982,8 @@ Program: struct {
     // installs goes straight to the trait's `default:` provider, with no
     // context-chain lookup (BuildTraits.jet ir_effect_call).
     effect_installs: [Int]?{None},
+    // Resolved effect tokens and their actual context keys from that same scan.
+    provider_slots: [String:Int]{[String:Int]{}},
     // The checked source files' bytes and line starts by row, and each
     // path's row at its id in `source_rows_keys`: a source location reads
     // the file in place.

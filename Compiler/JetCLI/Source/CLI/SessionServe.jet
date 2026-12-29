@@ -324,33 +324,62 @@ session_root_for_argv: fn(raw: [String]) -[FS, Env]> String {
     session_workspace_root(cli_files.cwd() !! ".")
 }
 
+// Save before touching any process state. Nested calls restore the enclosing
+// request, while leaving the outermost one resumes process argument lookup.
+SessionScope: struct {
+    cwd: String,
+    env: [EnvVar],
+    words: [String]?,
+    output: output_profile.OutputProfile,
+}
+
+session_scope_save: fn() -> SessionScope? {
+    cwd: cli_files.cwd() !! return None
+    Val(SessionScope{cwd: cwd, env: session_capture_env(), words: session_control_words(), output: output7()})
+}
+
+session_scope_enter: fn(argv: [String], req_cwd: String, req_env: [EnvVar]) -> String {
+    if req_cwd != "" && !session_chdir(req_cwd) { return "cannot enter the request's working directory" }
+    loop key in session_env_allowlist() {
+        if session_env_get(req_env, key) == {
+            .Val(value) -> { cli_sys.set(key, value) !! return "the request's `{key}` can't be set: {err:Debug}" }
+            .None -> { _: cli_sys.unset(key) !! return "the request's `{key}` can't be cleared: {err:Debug}" }
+        }
+    }
+    session_set_control_words(Val(owned_flags(argv)))
+    ""
+}
+
+session_scope_leave: fn(scope: SessionScope) {
+    session_set_control_words(scope.words)
+    output_store(scope.output.copy())
+    ^failed: !session_chdir(scope.cwd)
+    loop key in session_env_allowlist() {
+        if session_env_get(scope.env, key) == {
+            .Val(value) -> { cli_sys.set(key, value) !! { failed = true } }
+            .None -> { if cli_sys.unset(key) == .Err(_) { failed = true } }
+        }
+    }
+    if failed { panic("cannot restore workspace session owner state") }
+}
+
 // Execute one `invoke` request inside the owner process with request-scoped
 // `cwd` and allowlisted `env`, returning the exact `JetDriverVerbOutput`
 // without exiting the owner process.
 session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [EnvVar]) -> verbs.VerbOutput {
-    saved_cwd: cli_files.cwd() !! "."
-    saved_env: session_capture_env()
-    // Apply request allowlisted env (clearing any allowlisted key absent from
-    // request). A value the environment refuses refuses the request.
-    ^refused: ""
-    loop key in session_env_allowlist() {
-        if session_env_get(req_env, key) == {
-            .Val(value) -> { cli_sys.set(key, value) !! { refused = "the request's `{key}` can't be set: {err:Debug}" } }
-            .None -> { cli_sys.unset(key).drop("clear allowlisted env key absent from request") }
-        }
-    }
-    if req_cwd != "" { ^_: session_chdir(req_cwd) }
-
+    scope: session_scope_save() ?? return ice2("cannot save workspace session owner directory")
+    #Defer { session_scope_leave(scope) }
+    clean_argv: session_strip_policy_flag(argv)
+    refused: session_scope_enter(clean_argv, req_cwd, req_env)
     ^result: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     if {
         refused != "" -> {
-            result = report_output("", "E2104", refused, why3("E2104"), "Send the variable without a zero byte in its value, or leave it out of the request", false, verbs.EXIT_USAGE2)
+            result = report_output("", "E2104", refused, why3("E2104"), "Send an accessible working directory and environment values without zero bytes", false, verbs.EXIT_USAGE2)
         }
         (cli_sys.get(environment_names.ENV_JET_ICE_SELF_TEST) ?? "") == "1" -> {
             result = ice2("ICE self-test triggered by JET_ICE_SELF_TEST")
         }
         else -> {
-            clean_argv: session_strip_policy_flag(argv)
             ^discovery: shared5_mod.WorkspaceDeclarationCache.new()
             plan: front2(clean_argv, ^discovery)
             compiles: plan_compiles(plan)
@@ -366,14 +395,6 @@ session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [EnvVar]) -> 
         }
     }
 
-    // Always restore owner cwd and env.
-    ^_: session_chdir(saved_cwd)
-    loop key in session_env_allowlist() {
-        if session_env_get(saved_env, key) == {
-            .Val(value) -> { cli_sys.set(key, value).drop("the owner's own value, read from this environment, sets again") }
-            .None -> { cli_sys.unset(key).drop("restore owner env key") }
-        }
-    }
     result
 }
 

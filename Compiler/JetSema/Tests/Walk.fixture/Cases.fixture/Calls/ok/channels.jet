@@ -1,0 +1,62 @@
+Job: struct { name: String, at: Int }
+End: struct { out: Sender<Job>, back: Receiver<Int>? }
+Split: struct { a: Int }
+made: fn(n: Int) -> {lines: [String], count: Int} { {lines: [String]{"{n}"}, count: n} }
+both: fn(n: Int) -> {lines: [String], count: Int} {
+    {lines, count: many}: made(n)
+    {lines: lines, count: many + 1}
+}
+turned: fn(n: Int) -> [String] {
+    {count, lines: ^rest}: made(n)
+    rest.push("{count}")
+    rest
+}
+gives: fn(done: Sender<Job>, job: ^^Job) Err! { done.send(job)! }
+asks: fn() -> Bool {
+    {sender: reply, receiver: answer}: channel<Bool>(capacity: 1)
+    reply.send(true).drop("nobody listens")
+    answer.receive() !! false
+}
+tries: fn() -> Int {
+    {sender, receiver}: channel<Job>()
+    if sender.try_send(Job{name: "a", at: 1}) == .Err(_) { return 0 }
+    ^sum: 0
+    loop {
+        job: receiver.try_receive() ?? break
+        sum += job.at
+    }
+    sum
+}
+walks: fn(names: [String], room: Int) -> Int {
+    {sender: tx, receiver: rx}: channel<Job>(capacity: room)
+    loop (at, name) in names { tx.send(Job{name: name.copy(), at: at}) !! break }
+    tx.close()
+    ^sum: 0
+    loop {
+        job: rx.receive() !! break
+        sum += job.at + job.name.len()
+    }
+    sum
+}
+moved: fn(done: Sender<[Int]>, xs: ^^[Int]) -> Bool {
+    done.send(^^xs) !! return false
+    true
+}
+kept: fn() -> End {
+    {sender: tx, receiver: rx}: channel<Job>(4096)
+    rx.close()
+    End{out: tx, back: None}
+}
+through: fn(end: End) -> Bool {
+    end.out.send(Job{name: "", at: 0}) !! return false
+    if end.back == .Val(back) { if back.try_receive() == .Val(n) { return n == 3 } }
+    true
+}
+settled: fn(rx: Receiver<Int?>) -> Int? {
+    if rx.receive() == { .Val(n) -> Val(n), .None -> None, .Err(_) -> None }
+}
+next: fn(rx: Receiver<Job>) -> Int Err! {
+    job: rx.receive()!
+    job.at
+}
+main: fn() { }

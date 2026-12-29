@@ -1,0 +1,822 @@
+// What the ownership pass tells the reader: the texts of JetSema's
+// Ownership/Checks.jet, written from the rows once something is wrong.
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    diagnostics: jet_foundation.diagnostics
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared5: module {
+// A name neither read nor written (L0101, L0102), a `^` name nothing writes
+// (L0544), then a `^` parameter nothing writes (E0518, a warning). False where
+// this body can't tell: a value that acts when it is freed is used by being
+// held, and a name whose place in the source nobody kept.
+names_told: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func) -> Bool {
+    params: func.params.len()
+    loop local in 0..<body.local_name.len() {
+        flags: body.local_flags[local]
+        if flags & (LOCAL_READ | LOCAL_WRITTEN) != U8{0} { skip }
+        span: name_span(body, names, tables, func, local) ?? return refuse(^body, 160) > 0
+        ^seen: [U32:Bool]{}
+        if local >= params && flags & LOCAL_BORROWED == U8{0} && !copy_shape(program, body.local_type[local], ^seen, 128) { return refuse(^body, 160) > 0 }
+        name: names_mod.name_text(names, names_mod.Name{id: body.local_name[local]})
+        ^edit: foundation.TextEdit{span: span, new_text: "_{name}"}
+        if local < params {
+            body.reports.push(diagnostic_mod.with_edit(diagnostics.diagnostic_from_registry("L0102", Val(span), "Parameter `{name}` is never used.", "An unused parameter often means the function contract or implementation is incomplete; Jet keeps this warning-only so prototypes stay unblocked.", "Use `{name}`, rename it to `_{name}` when it is intentionally unused, or remove it from the function contract."), edit))
+            skip
+        }
+        if flags & LOCAL_CHANGEABLE == U8{0} { if literal_line(body, file, tables, local) == .Val(whole) { edit = foundation.TextEdit{span: whole, new_text: ""} } }
+        body.reports.push(diagnostic_mod.with_edit(diagnostics.diagnostic_from_registry("L0101", Val(span), "Local binding `{name}` is never read.", "A binding that no later expression reads adds dead code and may hide a computed result that should have been used.", "Remove the binding when its initializer is side-effect free, or rename `{name}` to `_{name}` when the value must be computed."), edit))
+    }
+    loop local in params..<body.local_name.len() {
+        if body.local_flags[local] & (LOCAL_CHANGEABLE | LOCAL_WRITTEN) != LOCAL_CHANGEABLE { skip }
+        // Only `^name: value` stands behind a `^` of its own; the names of one
+        // `^{a, b}: value` are one report (Tasks.jet, statement_parts).
+        binding: bound_at(body, tables, local)
+        if binding < 0 { return refuse(^body, 160) > 0 }
+        span: tables.bindings[binding].name_span
+        row: foundation.diagnostic_registry_row_of("L0544")
+        name: names_mod.name_text(names, names_mod.Name{id: body.local_name[local]})
+        body.reports.push(diagnostic_mod.with_edit_grade(diagnostics.diagnostic_from_registry("L0544", Val(span), row.what.replace("{{name}}", name), row.why, row.fix.replace("{{name}}", name)), foundation.TextEdit{span: foundation.Span{start: span.start - 1, end: span.start}, new_text: ""}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+    }
+    if tells_error(body) { return true }
+    loop (local, param) in func.params {
+        if param.convention != foundation.AccessConvention.Write || param.script_variable || body.local_flags[local] & LOCAL_WRITTEN != U8{0} { skip }
+        name: names_mod.name_text(names, param.name)
+        if name.starts_with("_") { skip }
+        row: foundation.diagnostic_registry_row_of("E0518")
+        ^told_mark: diagnostics.diagnostic_from_registry("E0518", Val(param.name_span), row.what.replace("{{name}}", "{name}: ^{foundation.type_name(param.ty)}"), row.why, row.fix.replace("{{name}}", name))
+        told_mark.severity = foundation.LINT
+        body.reports.push(told_mark)
+    }
+    true
+}
+
+// What the pass owes the reader about values given away and used again
+// (E0209, E0121), in the order it met them. False where the wording needs
+// something nobody kept: the body then goes to the full checker.
+owed_told: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func) -> Bool {
+    ^silent: -1
+    loop at in 0..<body.owed.len() /% 3 {
+        kind: body.owed[3 * at]
+        given: Int{body.owed[3 * at + 1]}
+        used: Int{body.owed[3 * at + 2]}
+        if kind == OWED_FIELD {
+            span: row_span(tables, body.node_expr[used])
+            place: place_text(body, program, names, used)
+            ^root: used
+            loop body.node_kind[root] == NODE_FIELD { root = Int{body.node_a[root]} }
+            whole: foundation.Span{start: row_span(tables, body.node_expr[root]).start, end: span.end}
+            owner: place_text(body, program, names, root)
+            body.reports.push(copy_edit(diagnostics.diagnostic_from_registry("E0209", Val(whole), "`{place}` stays in `{owner}`, so this position would keep a copy of it", "an owning position takes a field by copy, because `{owner}` keeps the field; a copy is unwritten only when it costs exactly what a move does, and `{place}`'s copy does more", "write `{place}.copy()` to keep the copy, or `{place}.move()` to take the field out of `{owner}`"), whole.end))
+            skip
+        }
+        if kind == OWED_PLACE {
+            body.reports.push(place_told(body, program, file, names, tables, func, given, used) ?? return refuse(^body, 118) > 0)
+            skip
+        }
+        if kind == OWED_ESCAPES {
+            if !escape_told(^body, program, names, tables, func, given) { return refuse(^body, 150) > 0 }
+            skip
+        }
+        if kind == OWED_SLICED {
+            if used < func.params.len() || !slice_told(^body, names, tables, given, used) { return refuse(^body, 150) > 0 }
+            skip
+        }
+        if kind == OWED_LOCKED {
+            if !locked_told(^body, program, file, names, tables, func, given, used) { return refuse(^body, 134) > 0 }
+            skip
+        }
+        if kind == OWED_HELD {
+            if !held_told(^body, program, names, tables, given, used) { return refuse(^body, 134) > 0 }
+            skip
+        }
+        if (kind >= OWED_SHARED && kind <= OWED_VIEWED) || kind == OWED_MOVED {
+            if !lent_told(^body, program, names, tables, kind, given, used) { return refuse(^body, 137) > 0 }
+            skip
+        }
+        // After an E0121 the rest of its statement is not checked.
+        step: statement_at(body, used)
+        if step == silent { skip }
+        taken: given_how(body, names, tables, given) ?? return refuse(^body, 102) > 0
+        if kind == OWED_USE && taken.how == GIVEN_TAKE && one_call(names, tables, body.node_expr[given], body.node_expr[used]) {
+            again: given_how(body, names, tables, used) ?? return refuse(^body, 102) > 0
+            if again.how != GIVEN_TAKE { return refuse(^body, 102) > 0 }
+            name: place_text(body, program, names, given)
+            loop site in [foundation.Span]{row_span(tables, body.node_expr[given]), row_span(tables, body.node_expr[used])} {
+                if !told_at(body, "E0209", site) { told(^body, "E0209", site, "`{name}` is passed to {taken.by} more than once in this call", "a name used in two arguments of one call has no last use in that call, so {taken.by} can't take `{name}` there", "write `{name}.copy()` in the argument that keeps a copy") }
+            }
+            skip
+        }
+        ^seen: [U32:Bool]{}
+        if !copy_shape(program, body.node_type[given], ^seen, 128) { return refuse(^body, 102) > 0 }
+        site: row_span(tables, body.node_expr[given])
+        name: place_text(body, program, names, given)
+        round: kind == OWED_ROUND
+        if taken.how == GIVEN_MARK || taken.how == GIVEN_MOVE {
+            shown: if round { site } else { row_span(tables, body.node_expr[used_place(body, used)]) }
+            earlier: if round { " on an earlier loop iteration" } else { "" }
+            silent = step
+            if taken.how == GIVEN_MOVE {
+                body.reports.push(diagnostic_mod.with_label(diagnostics.diagnostic_from_registry("E0121", Val(shown), "`{name}` was consumed by {taken.by}, so it can't be used here", "After a value moves somewhere else, its old name no longer gives access to it", "Stop using `{name}` after the move, or give {taken.by} a copy with `{name}.copy()` where it moved."), taken.span, "`{name}` moved to {taken.by} here{earlier}"))
+                skip
+            }
+            plain: plain_value(body, body.node_type[given])
+            why: if plain { "A written `^^` hands the value to the call and ends the name, even for a type whose copy is its move" } else { "A written `^^` hands the value to the call and ends the name" }
+            fix: if plain { "Remove `^^` to pass {taken.by} a copy and keep `{name}`, or assign `{name}` a new value before this use" } else { "Write `{name}.copy()` in place of `^^{name}` to pass {taken.by} a copy and keep `{name}`, or assign `{name}` a new value before this use" }
+            edit: if plain { foundation.TextEdit{span: foundation.Span{start: taken.span.start, end: site.start}, new_text: ""} } else { foundation.TextEdit{span: taken.span, new_text: "{name}.copy()"} }
+            labeled: diagnostic_mod.with_label(diagnostics.diagnostic_from_registry("E0121", Val(shown), "`{name}` was taken by `^^{name}` in {taken.by}, so it can't be used here", why, fix), taken.span, "`^^{name}` took `{name}` here{earlier}")
+            body.reports.push(diagnostic_mod.with_edit_grade(labeled, edit, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+            skip
+        }
+        take: taken.how == GIVEN_TAKE
+        ^report: -1
+        loop (index, known) in body.reports { if known.code == "E0209" && known.span == (Val(site)) { report = index } }
+        if report < 0 {
+            report = body.reports.len()
+            body.reports.push(copy_edit(if take {
+                diagnostics.diagnostic_from_registry("E0209", Val(site), "{taken.by} takes `{name}`, but `{name}` is used again later", "{taken.by} takes ownership of this argument, and a call never copies on its own, so `{name}` has no value after this call", "write `{name}.copy()` to pass a copy and keep `{name}`, or reorder so this call is the last use of `{name}`")
+            } else {
+                diagnostics.diagnostic_from_registry("E0209", Val(site), "`{name}` is used again later, so {taken.by} would keep a copy of it", "a copy is unwritten only when it costs exactly what a move does; `{name}`'s copy does more, so a copy that keeps `{name}` must be written", "write `{name}.copy()` to keep `{name}`, or make this the last use of `{name}`")
+            }, site.end))
+        }
+        if round {
+            label_once(^body, report, site, if take { "the next loop iteration passes `{name}` here again" } else { "the next loop iteration uses `{name}` here again" })
+            skip
+        }
+        // `p.x[i]` is a use of `p.x`, then of `p.x[…]`.
+        ^place: used_place(body, used)
+        loop {
+            label_once(^body, report, row_span(tables, body.node_expr[place]), "`{place_text(body, program, names, place)}` is used again here")
+            next: place_above(body, place)
+            if next == place || place == used { break }
+            place = next
+        }
+    }
+    true
+}
+
+// One call reads, changes or takes the same place twice (E0204), or a place
+// changes under a window (E0212).
+lent_told: fn(body: ^Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, kind: U32, given: Int, used: Int) -> Bool {
+    if kind == OWED_VIEWED || kind == OWED_MOVED {
+        action: if kind == OWED_MOVED { "be moved" } else { change_text(names, tables, body.node_expr[given]) }
+        if action == "" { return false }
+        place: place_text(body, program, names, given)
+        view: names_mod.name_text(names, names_mod.Name{id: body.local_name[used]}).copy()
+        window: Int{body.node_a[Int{body.local_whole[used]}]}
+        told(^body, "E0212", row_span(tables, body.node_expr[given]), "`{place}` cannot {action} while `{view}` is still looking into it", "`{view}` is a live read view into `{place_text(body, program, names, window)}[…]`; changing or moving the owner could invalidate that view", "finish using `{view}` before changing `{place}`, narrow the view's scope, or make an owned copy")
+        return true
+    }
+    if kind != OWED_CHANGED && !one_call(names, tables, body.node_expr[given], body.node_expr[used]) { return false }
+    span: row_span(tables, body.node_expr[used])
+    if told_at(body, "E0204", span) { return true }
+    place: place_text(body, program, names, used)
+    ^changed: kind == OWED_CHANGED
+    // The earlier argument may be one the call changes as well.
+    if kind == OWED_SHARED { loop step in 0..<body.own_op.len() { if body.own_op[step] & U32{255} == OWN_CHANGE && Int{body.own_b[step]} == given { changed = true } } }
+    if kind == OWED_LENT {
+        taken: given_how(body, names, tables, used) ?? return false
+        if taken.how != GIVEN_TAKE && taken.how != GIVEN_MARK { return false }
+        told(^body, "E0204", span, "`{place}` is already lent to this call, so {taken.by} can't take it here too", "an earlier argument lets {taken.by} read `{place}` for the whole call, so this argument can't hand the same value over", "pass a copy to one of the two parameters with `{place}.copy()`")
+    } else if changed {
+        told(^body, "E0204", span, "`{place}` is being changed in this call, so it can't be used again here", "while something is being changed through a write parameter, nobody else may be looking at it", "pass `{place}` only once, or copy first with `{place}.copy()`")
+    } else {
+        told(^body, "E0204", span, "`{place}` is already shared in this call, so it can't be changed here too", "while something is being looked at, nobody else may be changing it", "drop the extra use of `{place}`, or copy first with `{place}.copy()`")
+    }
+    true
+}
+
+// Place `given` changes inside a loop over what `item` is an item of.
+held_told: fn(body: ^Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, given: Int, item: Int) -> Bool {
+    source: Int{body.local_whole[item]}
+    held: place_text(body, program, names, source)
+    listed: program.type_kind[Int{body.node_type[source]}] == KIND_LIST
+    // Another name for a part of the list lives on; so does a list in a field.
+    if listed && body.node_kind[source] != NODE_LOCAL { return false }
+    span: row_span(tables, body.node_expr[given])
+    ty: Int{body.node_type[given]}
+    mapped: given_map(program, U32{ty})
+    at: Int{body.node_expr[given] - tables.expr_base}
+    above: expr_above(names, tables, at)
+    ^operation: ""
+    if above >= 0 && tables.expr_tag[above] == .Call {
+        if !listed { return false }
+        operation = "lending `{held}` for writing to `{names_mod.name_text(names, tables.calls[Int{tables.expr_a[above]}].name)}`"
+    } else if above >= 0 {
+        base: Int{tables.expr_a[above]}
+        if tables.expr_tag[above] != .MethodCall || tables.extra[base] != body.node_expr[given] || !(mapped || program.type_kind[ty] == KIND_LIST) { return false }
+        if !listed {
+            if given_place(body, given) != given_place(body, source) || body.node_type[given] != body.node_type[source] { return false }
+            told(^body, "E0212", span, "`{held}` already has a live reference that conflicts with this access", "an exclusive write window cannot overlap another live reference to the same place", "finish using the earlier reference before opening this one")
+            return true
+        }
+        operation = "`{held}.{names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})}()`"
+    } else {
+        if change_text(names, tables, body.node_expr[given]) == "" { return false }
+        if listed {
+            if body.node_kind[given] != NODE_INDEX { return false }
+            operation = "a mutation of `{held}`"
+        } else { operation = "an assignment to `{place_text(body, program, names, given)}`" }
+    }
+    told(^body, "E0507", span, "while the loop is reading `{held}`, nothing may change it", "the loop reads `{held}` across its body, so {operation} can change the visited domain, element order, or termination.", "Choose the collection intent explicitly: use a separate result when the original traversal should stay unchanged; snapshot `{held}` and iterate the fixed original set when only the original values belong in the traversal; or use an explicit work queue when newly added values should be visited. Do not use index traversal unless its fixed domain and result meaning are intended.")
+    true
+}
+
+// How many fields and items deep row `node` stands in its name.
+given_place: fn(body: Body, node: Int) -> Int {
+    ^steps: 0
+    ^at: node
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
+        at = Int{body.node_a[at]}
+        steps += 1
+    }
+    steps
+}
+
+// Row `node` leaves and holds a window into what this body frees. A written
+// struct is told at each of its windows.
+escape_told: fn(body: ^Body, program: Program, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, node: Int) -> Bool {
+    at: Int{body.node_expr[node] - tables.expr_base}
+    if tables.expr_tag[at] == .StructLit {
+        ^any: false
+        loop field in foundation.ast_expr_struct_lit(tables, foundation.ExprNode{id: body.node_expr[node]}).fields {
+            ^part: -1
+            loop row in 0..<node { if body.node_expr[row] == field.value.id { part = row } }
+            if part < 0 { return false }
+            if !view_inside(program, body.node_type[part], 8) || body.node_root[part] == U32{0} || view_leaves(body, Int{body.node_root[part]} - 1) { skip }
+            if !escape_told(^body, program, names, tables, func, part) { return false }
+            any = true
+        }
+        return any
+    }
+    // What a generic function hands on is E0631.
+    loop row in 0..<body.node_kind.len() { if body.node_kind[row] == NODE_CALL && program.func_pattern.get(body.node_b[row]) != None && view_inside(program, body.node_type[row], 8) { return false } }
+    if tables.expr_tag[at] != .Ident && tables.expr_tag[at] != .Call && tables.expr_tag[at] != .Slice && tables.expr_tag[at] != .Present { return false }
+    ^owner: Int{body.node_root[node]} - 1
+    loop body.local_views[owner] != U32{0} { owner = Int{body.local_views[owner]} - 1 }
+    if view_inside(program, body.local_type[owner], 8) { return false }
+    // A single window shows the field it looks into, which only a list has not.
+    if view_type(program, body.node_type[node]) && program.type_kind[Int{body.local_type[owner]}] != KIND_LIST { return false }
+    name: names_mod.name_text(names, names_mod.Name{id: body.local_name[owner]}).copy()
+    span: row_span(tables, body.node_expr[node])
+    if owner < func.params.len() {
+        told(^body, "E2305", span, "this view points into `{name}`, which this function consumes", "the `^^` parameter `{name}` moves the value into this function, which frees it when it returns, so a returned window into it would outlive its owner", "take `{name}` as a read or `^` parameter so the caller keeps owning it, or return an owned copy with `.copy()`")
+    } else {
+        told(^body, "E2305", span, "this view points into `{name}`, which this function owns", "`{name}` is made here and freed when the function returns, so a read window into it would outlive what owns it — there'd be nothing left to look at", "return an owned copy with `place.copy()` (for example `value[a..b].copy()`), or accept the source as a parameter so the caller keeps owning it")
+    }
+    true
+}
+
+// Row `node`, a slice of text `owner`, leaves the body that made the text.
+slice_told: fn(body: ^Body, names: names_mod.NameTable, tables: foundation.ASTTables, node: Int, owner: Int) -> Bool {
+    at: Int{body.node_expr[node] - tables.expr_base}
+    ^span: row_span(tables, body.node_expr[node])
+    ^slice: ""
+    ^fixed: "`.copy()` after the call"
+    if tables.expr_tag[at] == .Ident {
+        slice = "`{names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})}`"
+        fixed = "`{names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})}.copy()`"
+    } else {
+        if tables.expr_tag[at] != .MethodCall { return false }
+        call: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: body.node_expr[node]})
+        receiver: Int{call.receiver.id - tables.expr_base}
+        if tables.expr_tag[receiver] != .Ident { return false }
+        span = foundation.Span{start: Int{tables.expr_span_start[receiver]}, end: foundation.ast_call_close_end(tables, Int{tables.expr_span_start[at]}) ?? return false}
+        slice = "`{names_mod.name_text(names, names_mod.Name{id: tables.expr_a[receiver]})}.{names_mod.name_text(names, call.method)}{if call.args.len() == 0 { "()" } else { "(…)" }}`"
+    }
+    name: names_mod.name_text(names, names_mod.Name{id: body.local_name[owner]})
+    body.reports.push(diagnostic_mod.with_source_derived_suggestion(diagnostics.diagnostic_from_registry("E2305", Val(span), "{slice} is a slice of `{name}`, which this function owns", "`{name}` is made here and freed when the function returns, so a slice of it handed back would outlive the bytes it borrows", "return an owned copy with {fixed}, or take the text as a parameter so the caller keeps owning it"), foundation.Span{start: span.end, end: span.end}, ".copy()"))
+    true
+}
+
+// A type as a message writes it, "" for one this can't word.
+type_told: fn(program: Program, file: File, names: names_mod.NameTable, ty: U32) -> String {
+    if ty == TYPE_BOOL { return "Bool" }
+    if ty == TYPE_INT { return "Int" }
+    if ty == TYPE_FLOAT { return "Float" }
+    if ty == TYPE_STRING { return "String" }
+    if ty == TYPE_CHAR { return "Char" }
+    if ty >= TYPE_SIZED && ty < TYPE_RANGE {
+        step: Int{ty - TYPE_SIZED}
+        bits: if step < 2 { 8 } else if step < 4 { 16 } else if step < 6 { 32 } else { 64 }
+        return "{if step % 2 == 0 { "U" } else { "I" }}{bits}"
+    }
+    kind: program.type_kind[Int{ty}]
+    row: program.type_row[Int{ty}]
+    if kind == KIND_LIST || kind == KIND_OPTION {
+        inner: type_told(program, file, names, row)
+        return if inner == "" { "" } else if kind == KIND_LIST { "[{inner}]" } else { "{inner}?" }
+    }
+    if kind == KIND_CORE && program.core_head[Int{row}] == program.heads.map {
+        start: Int{program.core_start[Int{row}]}
+        key: type_told(program, file, names, program.core_part[start])
+        value: type_told(program, file, names, program.core_part[start + 1])
+        return if key == "" || value == "" { "" } else { "[{key}:{value}]" }
+    }
+    loop (at, made) in program.nominal {
+        if made != ty { skip }
+        // The name this file has for it.
+        loop name in 1..<names_mod.name_count(names) { if file_decl(program, file, U32{name}) == (U32{at} << 3 | DECL_TYPE) { return names_mod.name_text(names, names_mod.Name{id: U32{name}}).copy() } }
+    }
+    ""
+}
+
+// `` `f: fn(x: ^T)` `` of row `function` of the functions, `self` first for a
+// method; "" where a part has no words here.
+signature_told: fn(program: Program, file: File, names: names_mod.NameTable, function: Int, name: String) -> String {
+    ^inputs: [String]{}
+    loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
+        label: names_mod.name_text(names, names_mod.Name{id: program.param_label[at]})
+        mark: if program.param_type[at] & PARAM_WRITE != U32{0} { "^" } else if program.param_type[at] & PARAM_TAKE != U32{0} { "^^" } else { "" }
+        if label == "self" {
+            inputs.push("{mark}self")
+            skip
+        }
+        ty: type_told(program, file, names, program.param_type[at] & PARAM_TYPE)
+        if ty == "" || program.param_label[at] == U32{0} { return "" }
+        inputs.push("{label}: {mark}{ty}")
+    }
+    "`{name}: fn({inputs.join(", ")})`"
+}
+
+// As signature_told, of a list's or a map's own method that changes it.
+builtin_told: fn(program: Program, file: File, names: names_mod.NameTable, ty: U32, method: String) -> String {
+    listed: program.type_kind[Int{ty}] == KIND_LIST
+    if method == "clear" || method == "pop" || (listed && (method == "reverse" || method == "sort")) { return "`{method}: fn(^self)`" }
+    if !listed {
+        if method != "remove" { return "" }
+        key: type_told(program, file, names, program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}])
+        return if key == "" { "" } else { "`remove: fn(^self, key: {key})`" }
+    }
+    item: type_told(program, file, names, program.type_row[Int{ty}])
+    if item == "" { return "" }
+    if {
+        method == "push" || method == "append" -> "`{method}: fn(^self, ^^{item})`"
+        method == "extend" -> "`extend: fn(^self, ^^[{item}])`"
+        method == "insert" -> "`insert: fn(^self, Int, ^^{item})`"
+        method == "remove" -> "`remove: fn(^self, Int)`"
+        method == "swap" -> "`swap: fn(^self, Int, Int)`"
+        else -> ""
+    }
+}
+
+// Place `node` changes, and `local`, where it starts, may only be read.
+locked_told: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, node: Int, local: Int) -> Bool {
+    name: names_mod.name_text(names, names_mod.Name{id: body.local_name[local]}).copy()
+    param: local < func.params.len()
+    binding: if param { -1 } else { bound_at(body, tables, local) }
+    item: !param && binding < 0 && body.local_holds[local] == HOLDS_ITEM
+    // What a pattern bound: the name of what it was matched on.
+    ^subject: ""
+    if !param && binding < 0 && !item {
+        whole: Int{body.local_whole[local]}
+        if body.local_holds[local] != HOLDS_PART || body.local_views[local] == U32{0} || body.node_kind[whole] != NODE_LOCAL { return false }
+        subject = names_mod.name_text(names, names_mod.Name{id: body.local_name[Int{body.node_a[whole]}]}).copy()
+    }
+    shown: if param { foundation.type_name(func.params[local].ty) } else { "" }
+    grown: "change the parameter to `{name}: ^{shown}`"
+    span: row_span(tables, body.node_expr[node])
+    kind: body.node_kind[node]
+    at: Int{body.node_expr[node] - tables.expr_base}
+    above: expr_above(names, tables, at)
+    if above < 0 {
+        if change_text(names, tables, body.node_expr[node]) == "" { return false }
+        if kind == NODE_FIELD {
+            field: field_text(program, names, body.node_b[node])
+            if !param && binding < 0 { return false }
+            what: "cannot edit `{field}` — `{name}` has read access only"
+            told(^body, "E0205", span, what, "editing a field requires write access to the owning place", if name == "self" { "declare the receiver with the write mark: `^self`" } else if param { grown } else { "declare it with `^{name}: ...` to give it write access" })
+            return true
+        }
+        if kind == NODE_INDEX {
+            if param {
+                if name == "self" { return false }
+                told(^body, "E0205", span, "cannot write to `{name}` — it has read access only", "an unmarked parameter gives read access only; assigning into it needs write access", grown)
+                return true
+            }
+            return unchangeable_told(^body, tables, binding, name, span, "assigning into a collection edits it, so the binding must be changeable (`^`)")
+        }
+        if kind != NODE_LOCAL || name == "self" { return false }
+        if param { told(^body, "E0111", span, "`{name}` is a read parameter, so it can't change", "an unmarked parameter gives read access only; assigning to it needs write access", grown) } else if item { told(^body, "E0111", span, "`{name}` is a loop variable, so it can't change", "a loop variable holds the item of the current pass, and each pass binds it afresh", "make a changeable copy inside the loop body: `^{if name == "n" { "m" } else { "n" }}: {name}`") } else if subject != "" { told(^body, "E0111", span, "`{name}` is a read-only pattern binding from `{subject}`, so it can't change", "matching `{subject}` directly binds a read-only view of the payload", "match `{subject}.in_place()` instead of `{subject}` to edit `{name}` in place") } else {
+            body.reports.push(diagnostic_mod.with_edit(diagnostics.diagnostic_from_registry("E0111", Val(span), "`{name}` was made with `:`, so it can't change", "only `^` bindings and parameters declared with the write mark `^` can be changed", "add `^` before the name: `^{name}: ...`"), mark_edit(tables, binding)))
+        }
+        return true
+    }
+    if item { return false }
+    if subject != "" {
+        told(^body, "E0205", span, "cannot edit through `{name}` — it is a read-only arm binding", "an arm binds a read window into `{subject}` when the subject it tests is written without `^`, so `{name}` can't change it, whatever access `{subject}` has", "write the subject with `^` so the arm binds a write window: `if subject.in_place() == {{ … }}`")
+        return true
+    }
+    // The function called, for one the program declares.
+    ^function: -1
+    loop row in 0..<body.node_kind.len() { if body.node_kind[row] == NODE_CALL && body.node_expr[row] == U32{above} + tables.expr_base && calls_function(body, row) { function = Int{body.node_b[row]} } }
+    if tables.expr_tag[above] == .MethodCall && tables.extra[Int{tables.expr_a[above]}] == body.node_expr[node] {
+        method: names_mod.name_text(names, names_mod.Name{id: tables.extra[Int{tables.expr_a[above]} + 1]})
+        listed: function < 0 && program.type_kind[Int{body.node_type[node]}] == KIND_LIST
+        signature: if function >= 0 { signature_told(program, file, names, function, method) } else if listed || given_map(program, body.node_type[node]) { builtin_told(program, file, names, body.node_type[node], method) } else { "" }
+        if signature == "" { return false }
+        why: "{signature} changes the value it's called on"
+        where: if listed { span } else { foundation.ast_expr_method_call(tables, foundation.ExprNode{id: U32{above} + tables.expr_base}).method_span }
+        if !param { return unchangeable_told(^body, tables, binding, name, where, "{why}, so `{name}` must be changeable (`^`)") }
+        if name == "self" { told(^body, "E0205", where, "`.{method}()` edits `self`, but this method has read access only", why, "declare the enclosing method with the write mark: `^self`") } else { told(^body, "E0205", where, "`.{method}()` changes `{name}`, which has read access only", "{why}, but an unmarked parameter gives read access only", grown) }
+        return true
+    }
+    if tables.expr_tag[above] != .Call || function < 0 || name == "self" { return false }
+    signature: signature_told(program, file, names, function, names_mod.name_text(names, tables.calls[Int{tables.expr_a[above]}].name).copy())
+    if signature == "" { return false }
+    if !param { return unchangeable_told(^body, tables, binding, name, span, "{signature} changes this input, so `{name}` must be changeable (`^{name}:`)") }
+    told(^body, "E0205", span, "cannot edit through `{name}` — it has read access only", "{signature} changes this input, but an unmarked parameter gives read access only", grown)
+    true
+}
+
+given_map: fn(program: Program, ty: U32) -> Bool { program.type_kind[Int{ty}] == KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map }
+
+unchangeable_told: fn(body: ^Body, tables: foundation.ASTTables, binding: Int, name: String, span: foundation.Span, why: String) -> Bool {
+    if binding < 0 { return false }
+    body.reports.push(diagnostic_mod.with_edit(diagnostics.diagnostic_from_registry("E0111", Val(span), "`{name}` was made with `:`, so it can't be changed", why, "add `^` before the name: `^{name}: ...`"), mark_edit(tables, binding)))
+    true
+}
+
+// The `^` before the name a binding declares.
+mark_edit: fn(tables: foundation.ASTTables, binding: Int) -> foundation.TextEdit {
+    start: tables.bindings[binding].name_span.start
+    foundation.TextEdit{span: foundation.Span{start: start, end: start}, new_text: "^"}
+}
+
+told_at: fn(body: Body, code: String, span: foundation.Span) -> Bool {
+    loop known in body.reports { if known.code == code && known.span == (Val(span)) { return true } }
+    false
+}
+
+// Whether one call holds both expressions, as arguments or as what it stands on.
+one_call: fn(names: names_mod.NameTable, tables: foundation.ASTTables, one: U32, other: U32) -> Bool {
+    call: expr_above(names, tables, Int{one - tables.expr_base})
+    call >= 0 && (tables.expr_tag[call] == .Call || tables.expr_tag[call] == .MethodCall) && expr_holds(tables, call, other)
+}
+
+// What changes the place expression `node`, to follow "cannot": "" where the
+// syntax says nothing known.
+change_text: fn(names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> String {
+    above: expr_above(names, tables, Int{node - tables.expr_base})
+    if above >= 0 {
+        if tables.expr_tag[above] == .Call { return "be passed with write access" }
+        if tables.expr_tag[above] != .MethodCall { return "" }
+        base: Int{tables.expr_a[above]}
+        return if tables.extra[base] == node { "be changed by `.{names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})}()`" } else { "be passed with write access" }
+    }
+    loop row in 0..<tables.stmt_tag.len() { if tables.stmt_tag[row] == .Assign && tables.extra[Int{tables.stmt_a[row]}] == node { return "be assigned" } }
+    ""
+}
+
+// A new owner asks for `node`, a place that stays with somebody else: the copy
+// must be written. The wordings are CopySites.jet's & Checks.jet's.
+place_told: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, node: Int, step: Int) -> foundation.Diagnostic? {
+    span: row_span(tables, body.node_expr[node])
+    if body.node_kind[node] != NODE_LOCAL {
+        ^at: node
+        loop body.node_kind[at] != NODE_LOCAL { at = Int{body.node_a[at]} }
+        place: copied_text(body, program, file, names, tables, node)
+        // `Dyn.Text(place)` has words of its own (Expressions/Dyn.jet).
+        if dyn_payload(body, node) {
+            above: expr_above(names, tables, Int{body.node_expr[node] - tables.expr_base})
+            if place == "" || above < 0 || tables.expr_tag[above] != .MethodCall { return None }
+            variant: names_mod.name_text(names, names_mod.Name{id: tables.extra[Int{tables.expr_a[above]} + 1]})
+            return Val(diagnostics.diagnostic_from_registry("E0209", Val(foundation.Span{start: row_span(tables, body.node_expr[at]).start, end: span.end}), "implicit clone of `{place}`", "`{variant}` stores its own copy of this value", "write `{place}.copy()` to copy explicitly"))
+        }
+        subject: if place == "" { "this element" } else { "`{place}`" }
+        written: if place == "" { "the element's `.copy()`" } else { "`{place}.copy()`" }
+        return Val(copy_edit(diagnostics.diagnostic_from_registry("E0120", Val(foundation.Span{start: row_span(tables, body.node_expr[at]).start, end: span.end}), "{subject} is read in place, so it cannot fill an owned value as-is", "the place keeps its value, so this owning position would copy it, and a copy is never made on its own: it is written", "copy it explicitly with {written}"), span.end))
+    }
+    local: Int{body.node_a[node]}
+    name: place_text(body, program, names, node)
+    if body.local_flags[local] & LOCAL_TEXT != U8{0} {
+        ^owner: local
+        loop body.local_views[owner] != U32{0} { owner = Int{body.local_views[owner]} - 1 }
+        of: names_mod.name_text(names, names_mod.Name{id: body.local_name[owner]})
+        return Val(copy_edit(diagnostics.diagnostic_from_registry("E0120", Val(span), "`{name}` shares `{of}`'s bytes, so filling this owning destination would copy it", "an owning destination never copies on its own, so a copy of the view must be written", "copy it explicitly with `{name}.copy()`"), span.end))
+    }
+    param: own_param(body, program, node)
+    shown: if local < func.params.len() { foundation.type_name(func.params[local].ty) } else { "" }
+    // The caller keeps a parameter; a name for a place shows what stays there.
+    instead: if param { "declare the parameter `{name}: ^^{shown}` so the caller hands the value over" } else { "move the place itself with `.move()` when this scope owns it" }
+    op: body.own_op[step] & U32{255}
+    ^what: ""
+    why: "this function has read access only and does not own the value"
+    ^fix: "copy it explicitly with `{name}.copy()`"
+    if op == OWN_LEAVE {
+        if !param { return None }
+        what = "be returned as-is"
+        fix = "return a copy: `return {name}.copy()` — or take ownership: `{name}: ^^{shown}`. To return borrowed data, declare `-> View<T> from {name}` and return a view derived from `{name}`"
+    } else if op == OWN_BIND {
+        if !param { return None }
+        what = "be taken with `.move()`"
+        fix = "copy it instead: `{names_mod.name_text(names, names_mod.Name{id: body.local_name[Int{body.own_b[step]}]})}: {name}.copy()`"
+    } else {
+        taken: given_how(body, names, tables, node) ?? return None
+        if taken.how == GIVEN_TAKE || taken.how == GIVEN_MARK {
+            kept: if param { "`{name}` is a read or write parameter, so its caller keeps the value; moving it here would copy it" } else { "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value; moving it here would copy it" }
+            return Val(diagnostics.diagnostic_from_registry("E0201", Val(span), "`{name}` cannot be moved from borrowed storage", kept, "write `{name}.copy()` when {taken.by} should receive a copy, or {instead}"))
+        }
+        if !param { return None }
+        if taken.how == GIVEN_MOVE {
+            return Val(diagnostics.diagnostic_from_registry("E0201", Val(taken.span), "`{name}` cannot be moved from borrowed storage", "read and write parameters and named windows keep ownership with their source", "copy the value with `{name}.copy()`, or declare the parameter `{name}: ^^{shown}` to take ownership"))
+        }
+        what = if {
+            taken.by == "the struct literal" || taken.by == "the variant payload" -> "fill an owned field"
+            taken.by.starts_with("the assignment") -> "replace an owned value"
+            taken.by == "the conditional value" -> "fill an owned value as-is"
+            else -> { return None }
+        }
+    }
+    Val(copy_edit(diagnostics.diagnostic_from_registry("E0120", Val(span), "`{name}` was not moved here, so it cannot {what}", why, fix), span.end))
+}
+
+// Whether row `node` is what a `Dyn` is made of.
+dyn_payload: fn(body: Body, node: Int) -> Bool {
+    loop row in node + 1..<body.node_kind.len() { if body.node_kind[row] == NODE_VALUE && body.node_type[row] == TYPE_DYN && body.node_b[row] != U32{0} && body.list[Int{body.node_a[row]}] == U32{node} { return true } }
+    false
+}
+
+// As place_text, but an item shows its written number or name, and a bare item
+// has no text (CopySites.jet, copy_site_place_text).
+copied_text: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: Int) -> String {
+    if body.node_kind[node] == NODE_LOCAL { return place_text(body, program, names, node) }
+    if body.node_kind[node] != NODE_FIELD { return "" }
+    base: Int{body.node_a[node]}
+    root: if body.node_kind[base] == NODE_INDEX { item_text(body, program, file, names, tables, base) } else { copied_text(body, program, file, names, tables, base) }
+    if root == "" { return "" }
+    "{root}.{field_text(program, names, body.node_b[node])}"
+}
+
+item_text: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: Int) -> String {
+    base: Int{body.node_a[node]}
+    root: if body.node_kind[base] == NODE_INDEX { item_text(body, program, file, names, tables, base) } else { copied_text(body, program, file, names, tables, base) }
+    at: Int{body.node_expr[Int{body.node_b[node]}] - tables.expr_base}
+    if root == "" { return "" }
+    if tables.expr_tag[at] == .Ident { return "{root}[{names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})}]" }
+    if tables.expr_tag[at] != .Int { return "" }
+    // As written: `1_000` would show without its line, so it has no text here.
+    ^digits: ""
+    loop slot in Int{tables.expr_span_start[at]}..<Int{tables.expr_span_end[at]} {
+        byte: file.source[slot]
+        if byte < U8{48} || byte > U8{57} { return "" }
+        digits = "{digits}{Int{byte} - 48}"
+    }
+    "{root}[{digits}]"
+}
+
+copy_edit: fn(report: ^^foundation.Diagnostic, end: Int) -> foundation.Diagnostic {
+    diagnostic_mod.with_edit_grade(report, foundation.TextEdit{span: foundation.Span{start: end, end: end}, new_text: ".copy()"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+}
+
+label_once: fn(body: ^Body, report: Int, span: foundation.Span, text: String) {
+    loop known in body.reports[report].labels { if known.span == span { return } }
+    body.reports[report] = diagnostic_mod.with_label(body.reports[report].copy(), span, text)
+}
+
+// The first statement whose value is worked out by row `node` or later.
+statement_at: fn(body: Body, node: Int) -> Int {
+    ^best: body.stmt_value.len()
+    loop (at, value) in body.stmt_value { if Int{value} >= node && (best == body.stmt_value.len() || value < body.stmt_value[best]) { best = at } }
+    best
+}
+
+// The field or item that row `place` is the base of, or `place`. A field that
+// gets a new value is no read of it.
+place_above: fn(body: Body, place: Int) -> Int {
+    next: place + 1
+    ^above: next
+    loop above < body.node_kind.len() {
+        kind: body.node_kind[above]
+        if (kind == NODE_FIELD || kind == NODE_INDEX) && Int{body.node_a[above]} == place {
+            loop step in 0..<body.own_op.len() { if body.own_op[step] & U32{255} == OWN_TARGET && Int{body.own_a[step]} == above { return place } }
+            return above
+        }
+        // An item's own number stands between its list and the item.
+        above += 1
+        if above > place + 64 { return place }
+    }
+    place
+}
+
+// Where a use of name row `node` is told: at its first field or item.
+used_place: fn(body: Body, node: Int) -> Int { place_above(body, node) }
+
+// A field's name; an error's message and code have rows of their own.
+field_text: fn(program: Program, names: names_mod.NameTable, field: U32) -> String {
+    if field == ERR_MESSAGE { return "message" }
+    if field == ERR_CODE { return "code" }
+    names_mod.name_text(names, names_mod.Name{id: program.field_name[Int{field}]})
+}
+
+// `name.field[…]`, as Checks.jet's ownership_place_name writes it.
+place_text: fn(body: Body, program: Program, names: names_mod.NameTable, node: Int) -> String {
+    kind: body.node_kind[node]
+    if kind == NODE_LOCAL { return names_mod.name_text(names, names_mod.Name{id: body.local_name[Int{body.node_a[node]}]}).copy() }
+    base: place_text(body, program, names, Int{body.node_a[node]})
+    if kind == NODE_FIELD { "{base}.{field_text(program, names, body.node_b[node])}" } else { "{base}[…]" }
+}
+
+// Who took a value: an owning position (E0209), a call's parameter (E0209, in
+// its own words), a written `^^name` or a written `.move()` (E0121).
+GIVEN_KEEP: U8{0}
+GIVEN_TAKE: U8{1}
+GIVEN_MARK: U8{2}
+GIVEN_MOVE: U8{3}
+
+Given: struct {
+    how: U8,
+    by: String,
+    // The place with its mark, for a label.
+    span: foundation.Span,
+}
+
+given_how: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTables, node: Int) -> Given? {
+    ^found: -1
+    loop step in 0..<body.own_op.len() {
+        op: body.own_op[step] & U32{255}
+        if (op == OWN_TAKE || op == OWN_BIND) && Int{body.own_a[step]} == node { found = step }
+    }
+    expr: body.node_expr[node]
+    site: row_span(tables, expr)
+    if found >= 0 && body.own_op[found] & U32{255} == OWN_BIND {
+        name: names_mod.name_text(names, names_mod.Name{id: body.local_name[Int{body.own_b[found]}]})
+        return Val(Given{how: GIVEN_KEEP, by: "the binding `{name}`", span: site})
+    }
+    ^at: Int{expr - tables.expr_base}
+    ^inside: false
+    // Up through `(x)`, `Val(x)`, `Ok(x)` and `Err(x)` to what asks for the value.
+    loop {
+        above: expr_above(names, tables, at)
+        if above < 0 { return given_statement(names, tables, at, site) }
+        if tables.expr_tag[above] == {
+            .Paren -> { at = above }
+            .Present | .Ok | .Err -> {
+                inside = true
+                at = above
+            }
+            .ListLit -> { return Val(Given{how: GIVEN_KEEP, by: "the list literal", span: site}) }
+            .StructLit | .TypedLit -> { return Val(Given{how: GIVEN_KEEP, by: "the struct literal", span: site}) }
+            .EnumLit -> { return Val(Given{how: GIVEN_KEEP, by: "the variant payload", span: site}) }
+            .Call -> {
+                call: Int{tables.expr_a[above]}
+                name: names_mod.name_text(names, tables.calls[call].name)
+                if name == "Ok" || name == "Err" || name == "Val" {
+                    inside = true
+                    at = above
+                    skip
+                }
+                return given_argument(tables.calls[call].args[0..<tables.calls[call].args.len()], tables, at, "`{name}`", site, inside)
+            }
+            .MethodCall -> {
+                base: Int{tables.expr_a[above]}
+                name: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
+                receiver: Int{tables.extra[base] - tables.expr_base}
+                if receiver == at {
+                    if name != "move" { return None }
+                    whole: foundation.Span{start: site.start, end: Int{tables.expr_span_end[above]}}
+                    text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})
+                    if tables.expr_tag[at] != .Ident { return None }
+                    return Val(Given{how: GIVEN_MOVE, by: "`{text}.move()`", span: whole})
+                }
+                listed: found >= 0 && body.own_op[found] >> 8 == U32{119}
+                view: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: U32{above} + tables.expr_base})
+                return given_argument(view.args, tables, at, if listed || inside { "`.{name}()`" } else { "`{name}`" }, site, inside)
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> { return None }
+        }
+    }
+    None
+}
+
+// The call `by` took argument `at`.
+given_argument: fn(arguments: View<foundation.CallArg>, tables: foundation.ASTTables, at: Int, by: String, site: foundation.Span, inside: Bool) -> Given? {
+    loop argument in arguments {
+        if Int{argument.expr.id - tables.expr_base} != at { skip }
+        if inside { return Val(Given{how: GIVEN_KEEP, by: by.copy(), span: site}) }
+        if argument.mark == .Val(mark) { return Val(Given{how: GIVEN_MARK, by: by.copy(), span: foundation.Span{start: mark.span.start, end: site.end}}) }
+        return Val(Given{how: GIVEN_TAKE, by: by.copy(), span: site})
+    }
+    None
+}
+
+// The expression that holds expression row `at` directly, or -1. Only a body
+// with a message asks, so a look at every row will do.
+expr_above: fn(names: names_mod.NameTable, tables: foundation.ASTTables, at: Int) -> Int {
+    start: tables.expr_span_start[at]
+    loop row in 0..<tables.expr_tag.len() {
+        // A field's or a method's own span is its name; what it stands on can be left of it.
+        if tables.expr_span_end[row] < start || row == at { skip }
+        if expr_holds(tables, row, U32{at} + tables.expr_base) { return row }
+    }
+    -1
+}
+
+expr_holds: fn(tables: foundation.ASTTables, row: Int, node: U32) -> Bool {
+    if tables.expr_tag[row] == {
+        .Paren | .Present | .Ok | .Err -> tables.expr_a[row] == node
+        .ListLit -> {
+            loop slot in Int{tables.expr_a[row]}..<Int{tables.expr_a[row] + tables.expr_b[row]} { if tables.list_expr[slot].id == node { return true } }
+            false
+        }
+        .Call -> {
+            loop argument in tables.calls[Int{tables.expr_a[row]}].args { if argument.expr.id == node { return true } }
+            false
+        }
+        .MethodCall -> {
+            view: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: U32{row} + tables.expr_base})
+            if view.receiver.id == node { return true }
+            loop argument in view.args { if argument.expr.id == node { return true } }
+            false
+        }
+        .StructLit -> {
+            loop field in foundation.ast_expr_struct_lit(tables, foundation.ExprNode{id: U32{row} + tables.expr_base}).fields { if field.value.id == node { return true } }
+            false
+        }
+        .TypedLit -> {
+            if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
+                .Fields(fields) -> { loop field in fields { if field.value.id == node { return true } } }
+                .Elements(_) | .Entries(_) | .Value(_) | .ByteText(_) | .Empty -> {}
+            }
+            false
+        }
+        .EnumLit -> {
+            loop argument in foundation.ast_expr_enum_lit(tables, foundation.ExprNode{id: U32{row} + tables.expr_base}).args {
+                if argument == { .Positional(value) | .Named(_, value) -> { if value.id == node { return true } } }
+            }
+            false
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> false
+    }
+}
+
+// A value that no expression holds: an assignment's, or an arm's.
+given_statement: fn(names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, site: foundation.Span) -> Given? {
+    node: U32{at} + tables.expr_base
+    loop row in 0..<tables.stmt_tag.len() {
+        base: Int{tables.stmt_a[row]}
+        by: if tables.stmt_tag[row] == {
+            .Expr -> if tables.stmt_a[row] == node { "the conditional value" } else { "" }
+            .Assign -> if tables.extra[base + 4] != node { "" } else { assigned_text(names, tables, tables.extra[base]) }
+            .Jump -> if tables.extra[base + 2] == node { "the loop `break`" } else { "" }
+            .Val | .Return | .Switch | .Loop | .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> ""
+        }
+        if by != "" { return Val(Given{how: GIVEN_KEEP, by: by, span: site}) }
+    }
+    None
+}
+
+assigned_text: fn(names: names_mod.NameTable, tables: foundation.ASTTables, place: U32) -> String {
+    row: Int{place - tables.expr_base}
+    if tables.expr_tag[row] != .Ident { return "the assignment" }
+    "the assignment to `{names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]})}`"
+}
+
+// The binding that made `local`, or -1: `name: value` alone, not one of several.
+bound_at: fn(body: Body, tables: foundation.ASTTables, local: Int) -> Int {
+    loop at in 0..<body.stmt_kind.len() { if body.stmt_kind[at] == STMT_LET && Int{body.stmt_local[at]} == local { return Int{tables.stmt_a[Int{body.stmt_syntax[at] - tables.stmt_base}]} } }
+    -1
+}
+
+// Where the name of `local` stands in the source, if anyone kept it.
+name_span: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, local: Int) -> foundation.Span? {
+    if local < func.params.len() { return Val(func.params[local].name_span) }
+    if body.local_at[local] != AT_UNKNOWN {
+        start: Int{body.local_at[local]}
+        return Val(foundation.Span{start: start, end: start + names_mod.name_text(names, names_mod.Name{id: body.local_name[local]}).bytes().len()})
+    }
+    binding: bound_at(body, tables, local)
+    if binding < 0 { None } else { Val(tables.bindings[binding].name_span) }
+}
+
+// The whole `name: literal` that made `local`, its line where nothing else
+// stands on it: unread, it goes, since dropping a literal changes nothing.
+literal_line: fn(body: Body, file: File, tables: foundation.ASTTables, local: Int) -> foundation.Span? {
+    binding: bound_at(body, tables, local)
+    if binding < 0 { return None }
+    value: tables.bindings[binding].init
+    row: Int{value.id - tables.expr_base}
+    literal: if tables.expr_tag[row] == {
+        .Int | .Float | .Bool | .Char -> true
+        .Str -> {
+            parts: Int{tables.expr_b[row]}
+            parts == 0 || (parts == 1 && tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(_))
+        }
+        .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> false
+    }
+    if !literal { return None }
+    start: tables.bindings[binding].name_span.start
+    end: Int{tables.expr_span_end[row]}
+    if end > file.source.len() || start >= end { return None }
+    ^line: start
+    loop line > 0 && blank(file.source[line - 1]) { line -= 1 }
+    ^stop: end
+    loop stop < file.source.len() && (blank(file.source[stop]) || file.source[stop] == U8{13}) { stop += 1 }
+    alone: (line == 0 || file.source[line - 1] == U8{10}) && stop < file.source.len() && file.source[stop] == U8{10}
+    Val(if alone { foundation.Span{start: line, end: stop + 1} } else { foundation.Span{start: start, end: end} })
+}
+
+blank: fn(byte: U8) -> Bool { byte == U8{32} || byte == U8{9} }
+}

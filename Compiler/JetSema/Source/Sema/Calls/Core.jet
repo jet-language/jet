@@ -1449,7 +1449,23 @@ call_core_shared_success: fn(type_table: foundation.Interner, type_delta: [found
 }
 
 call_core_check_source_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: CallDirectTarget, qualified_name: String, type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    if core_symbol_role(program.registration_graph, target.symbol) == CORE_ROLE_REFLECT_OF {
+    role: core_symbol_role(program.registration_graph, target.symbol)
+    if role == "InlineMachineProvider" && args.len() == 1 {
+        // A missing slot means the default only for a real Core effect.
+        // Resolve the service exactly as a context block does. This is a
+        // check on the literal, not a call or a change to the effect row.
+        name: comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? ""
+        resolved: context_resolve_effect_trait(^type_delta, name, program, environment, check)
+        token: "<corelib>/core.effects/{name}"
+        valid: if resolved == .Val(service) {
+            service.effect_token == token && service.meta.default_provider != ""
+        } else { false }
+        if !valid {
+            check.diagnostics.push(call_core_unknown_item("core.effects", name, span))
+            return None
+        }
+    }
+    if role == CORE_ROLE_REFLECT_OF {
         return call_check_reflect_of(^type_delta, tables, target, args, span, expected, program, environment, ^check)
     }
     if !call_plugin_load_validate_trait(^type_delta, target, span, program, environment, ^check) {

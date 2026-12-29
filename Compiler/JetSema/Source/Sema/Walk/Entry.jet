@@ -1,0 +1,495 @@
+// Build candidate body facts only. Production dispatch stays with the full
+// checker until demand, diagnostic replay and worker merging are wired.
+use {
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    types: jet_foundation.types
+}
+
+shared3: module {
+// One worker's own table, which grows by the types its bodies meet, and its
+// workspace.
+CoreWorker: struct {
+    program: shared5.Program,
+    body: shared5.Body,
+    marks: CoreMarks,
+}
+
+core_worker: fn(facts: CoreFacts) -> CoreWorker {
+    ^made: CoreWorker{program: facts.program.copy(), body: shared5.body_new(), marks: CoreMarks{}}
+    shared5.plain_nominals(^made.body, made.program)
+    made
+}
+
+// Which fields the taken bodies read, which cases they build and which types
+// they compare, print or key by: 1 at the row of each.
+CoreMarks: struct {
+    field: [U8]{[U8]{}},
+    variant: [U8]{[U8]{}},
+    ty: [U8]{[U8]{}},
+    always: [CoreAlways]{[CoreAlways]{}},
+    // For the trace: bodies and bytes of source by the reason the full checker
+    // took them (0: the core did; from 1000 on core_function_row's and
+    // core_take's own reasons).
+    bodies: [Int:Int]{[Int:Int]{}},
+    bytes: [Int:Int]{[Int:Int]{}},
+}
+
+// `caller` calls `callee` on every way out of its body, first at `span`.
+CoreAlways: struct {
+    caller: foundation.SymbolID,
+    callee: foundation.SymbolID,
+    span: foundation.Span,
+}
+
+core_mark: fn(column: ^[U8], row: Int) {
+    loop column.len() <= row { column.push(U8{0}) }
+    column[row] = U8{1}
+}
+
+core_marks_join: fn(into: ^CoreMarks, part: CoreMarks) {
+    loop (at, seen) in part.field { if seen != U8{0} { core_mark(^into.field, at) } }
+    loop (at, seen) in part.variant { if seen != U8{0} { core_mark(^into.variant, at) } }
+    loop (at, seen) in part.ty { if seen != U8{0} { core_mark(^into.ty, at) } }
+    loop call in part.always { into.always.push(call.copy()) }
+    loop (why, count) in part.bodies { into.bodies[why] = (into.bodies.get(why) ?? 0) + count }
+    loop (why, count) in part.bytes { into.bytes[why] = (into.bytes.get(why) ?? 0) + count }
+}
+
+// Every declared type a type is made of. A type a worker made itself has a
+// number of its own there, so only declared ones are marked.
+core_type_marks: fn(program: shared5.Program, declared: Int, ty: U32, marks: ^CoreMarks) {
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if {
+        kind == shared5.KIND_LIST || kind == shared5.KIND_OPTION -> core_type_marks(program, declared, U32{row}, ^marks)
+        kind == shared5.KIND_RESULT -> {
+            core_type_marks(program, declared, U32{row}, ^marks)
+            core_type_marks(program, declared, program.argument[Int{ty}], ^marks)
+        }
+        kind == shared5.KIND_CORE -> { loop at in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { core_type_marks(program, declared, program.core_part[at], ^marks) } }
+        Int{ty} < declared -> core_mark(^marks.ty, Int{ty})
+        else -> {}
+    }
+}
+
+// What JetSema's Liveness reads off a tree (member_body_uses), off the rows.
+core_member_marks: fn(worker: ^CoreWorker, tables: foundation.ASTTables, declared: Int) {
+    ^written: [Int:Bool]{}
+    loop at in 0..<worker.body.stmt_kind.len() {
+        if worker.body.stmt_kind[at] != shared5.STMT_SET { skip }
+        // `+=` reads its place, `=` does not.
+        syntax: Int{worker.body.stmt_syntax[at] - tables.stmt_base}
+        if tables.extra[Int{tables.stmt_a[syntax]} + 1] == U32{0} { written[Int{worker.body.stmt_local[at]}] = true }
+    }
+    loop at in 0..<worker.body.node_kind.len() {
+        kind: worker.body.node_kind[at]
+        ty: worker.body.node_type[at]
+        // The parts of a Core error have numbers beyond every declared field.
+        if kind == shared5.NODE_FIELD && written.get(at) == None && Int{worker.body.node_b[at]} < worker.program.field_name.len() { core_mark(^worker.marks.field, Int{worker.body.node_b[at]}) }
+        if kind == shared5.NODE_VALUE && worker.program.type_kind[Int{ty}] == shared5.KIND_ENUM && Int{worker.body.node_b[at]} < worker.program.variant_name.len() { core_mark(^worker.marks.variant, Int{worker.body.node_b[at]}) }
+        if shared5.binary_kind(kind) && ty == shared5.TYPE_BOOL { core_type_marks(worker.program, declared, worker.body.node_type[Int{worker.body.node_a[at]}], ^worker.marks) }
+        if worker.program.type_kind[Int{ty}] == shared5.KIND_CORE {
+            row: Int{worker.program.type_row[Int{ty}]}
+            head: worker.program.core_head[row]
+            if head == worker.program.heads.map || head == worker.program.heads.set { core_type_marks(worker.program, declared, worker.program.core_part[Int{worker.program.core_start[row]}], ^worker.marks) }
+        }
+        // The key a closure gives to a sort, a search or a grouping.
+        if kind == shared5.NODE_FN {
+            function: Int{worker.program.type_row[Int{ty}]}
+            core_type_marks(worker.program, declared, worker.program.fn_result[function], ^worker.marks)
+        }
+    }
+}
+
+// The marks under the names the unused-member report asks by.
+core_member_uses: fn(facts: CoreFacts, marks: CoreMarks) -> MemberUses {
+    ^uses: MemberUses.empty()
+    loop ty in 0..<facts.type_symbol.len() {
+        kind: facts.program.type_kind[ty]
+        if types.symbol_is_none(facts.type_symbol[ty]) { skip }
+        name: call_reflection_leaf_name(facts.type_name[ty])
+        if ty < marks.ty.len() && marks.ty[ty] != U8{0} { ^_: names_mod.name_intern(^uses.read_types, name) }
+        row: Int{facts.program.type_row[ty]}
+        if kind == shared5.KIND_STRUCT {
+            loop field in Int{facts.program.struct_start[row]}..<Int{facts.program.struct_start[row + 1]} {
+                if field < marks.field.len() && marks.field[field] != U8{0} { member_field_read(^uses, facts.type_symbol[ty], facts.names.texts[Int{facts.program.field_name[field]}]) }
+            }
+        } else if kind == shared5.KIND_ENUM {
+            loop variant in Int{facts.program.enum_start[row]}..<Int{facts.program.enum_start[row + 1]} {
+                if variant < marks.variant.len() && marks.variant[variant] != U8{0} { member_case_built(^uses, name, facts.names.texts[Int{facts.program.variant_name[variant]}]) }
+            }
+        }
+    }
+    uses
+}
+
+// Notes for the trace why the full checker takes `func`. Always -1.
+core_left: fn(worker: ^[CoreWorker], func: foundation.Func, why: Int) -> Int {
+    if worker.len() == 0 { return -1 }
+    worker[0].marks.bodies[why] = (worker[0].marks.bodies.get(why) ?? 0) + 1
+    worker[0].marks.bytes[why] = (worker[0].marks.bytes.get(why) ?? 0) + func.span.end - func.span.start
+    return -1
+}
+
+// The function's row in the core's table, -1 for one only the full checker
+// may judge: its header or its place asks for more than the core answers.
+core_function_row: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, func: foundation.Func, owner_key: String, kind: foundation.TFuncKind, generics: Int, type_delta: ^[foundation.InternerDelta]) -> Int {
+    if worker.len() != 1 || program.core.len() != 1 { return -1 }
+    method: kind == .Method(_, _)
+    if (kind != foundation.TFuncKind.TopLevel && !method) || generics > 0 { return core_left(^worker, func, 1001) }
+    if func.compiler_generated || func.is_pure || func.is_reactive || func.is_comptime || func.marker_check || func.definition_module != "" || environment.definition_module != "" { return core_left(^worker, func, 1002) }
+    if Int{func.name.id} >= program.registration_graph.interner.names.texts.len() { return core_left(^worker, func, 1003) }
+    at_module: scope_caller_row(environment, program.registration_graph)
+    if at_module < 0 || at_module >= program.core[0].files.len() { return core_left(^worker, func, 1004) }
+    row: if method {
+        symbol: symbol_find2(program, owner_key) ?? return core_left(^worker, func, 1009)
+        Int{program.core[0].method_row.get(symbol.id) ?? return core_left(^worker, func, 1009)}
+    } else {
+        decl: program.core[0].files[at_module].decl.get(func.name.id) ?? return core_left(^worker, func, 1005)
+        if decl & U32{7} != shared5.DECL_FUNC { return core_left(^worker, func, 1006) }
+        Int{decl >> 3}
+    }
+    if row < 0 || row >= program.core[0].func_symbol.len() { return -1 }
+    if types.symbol_table_key(program.registration_graph.symbols, program.core[0].func_symbol[row]) != owner_key { return core_left(^worker, func, 1007) }
+    // What an inferred `Err!` holds is `Err` alone where the core is sure of
+    // it; the full checker says the rest.
+    if !core_plain_failure(program.core[0], row) && failure_inference_candidate(program.registration_graph.interner, program.registration_graph.interner.names, program.registration_graph.module_table, ^type_delta, func) { return core_left(^worker, func, 1008) }
+    row
+}
+
+// Whether function `row` writes `Err!`, surely can fail, and only with `Err`.
+core_plain_failure: fn(facts: CoreFacts, row: Int) -> Bool {
+    result: Int{facts.program.func_result[row]}
+    facts.program.type_kind[result] == shared5.KIND_RESULT && facts.program.argument[result] == shared5.TYPE_ERR_INFERRED && facts.program.fails.get(U32{row}) != None && facts.program.plain.get(U32{row}) != None
+}
+
+// Whether the tidy rules that read a checked tree may have something to say of
+// the body: a copy the source doesn't write, a map's edit or a growing Int
+// (L2511), each only where a loop repeats it, and a Float that starts at an
+// infinity (L0306). Such a body goes to the full checker.
+core_tidy_owed: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables) -> Int {
+    loop at in 0..<body.local_type.len() { if body.local_type[at] == shared5.TYPE_FLOAT && body.local_flags[at] & shared5.LOCAL_CHANGEABLE != U8{0} { return 1100 } }
+    ^loops: [foundation.Span]{}
+    loop at in 0..<body.stmt_kind.len() {
+        kind: body.stmt_kind[at]
+        // What a list of a loop repeats is told from the rest by no statement.
+        if kind == shared5.STMT_ITEM { loops.push(foundation.Span{start: 0, end: 1 << 40}) } else if kind == shared5.STMT_LOOP || kind == shared5.STMT_RANGE || kind == shared5.STMT_FOREVER { loops.push(core_loop_span(body, tables, at)) }
+    }
+    if loops.len() == 0 { return 0 }
+    ^maps: false
+    ^copies: false
+    loop at in 0..<body.node_kind.len() {
+        ty: body.node_type[at]
+        if ty == shared5.TYPE_ABSENT { skip }
+        if program.type_kind[Int{ty}] == shared5.KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map { maps = true }
+        copied: body.node_taken[at] == U8{2}
+        if (!copied && body.node_kind[at] != shared5.NODE_COPY) || !core_repeats(loops, foundation.ast_expr_span(tables, foundation.ExprNode{id: body.node_expr[at]})) { skip }
+        // A plain value or a text shares no map, unless it is an entry of one.
+        light: shared5.type_plain(ty) || ty == shared5.TYPE_STRING
+        if !light || core_entry_copied(body, at) { copies = true }
+        if light { skip }
+        // A view made a list of its own is the one copy those rules report
+        // that isn't written; an argument's is a variadic one's alone, and no
+        // call with those comes here.
+        listed: program.type_kind[Int{ty}] == shared5.KIND_LIST
+        kind: body.node_kind[at]
+        if copied && (listed || (kind != shared5.NODE_LOCAL && kind != shared5.NODE_FIELD && kind != shared5.NODE_INDEX)) && (kind != shared5.NODE_LOCAL || !core_filled(body, at)) { return 1103 }
+    }
+    if maps && copies { return 1105 }
+    loop at in 0..<body.stmt_kind.len() {
+        if body.stmt_kind[at] != shared5.STMT_SET || body.node_type[Int{body.stmt_local[at]}] != shared5.TYPE_INT || !core_repeats(loops, foundation.ast_expr_span(tables, foundation.ExprNode{id: body.node_expr[Int{body.stmt_value[at]}]})) { skip }
+        op: tables.extra[Int{tables.stmt_a[Int{body.stmt_syntax[at] - tables.stmt_base}]} + 1]
+        value: body.node_kind[Int{body.stmt_value[at]}]
+        if op == U32{3} || op == U32{12} || value == shared5.NODE_BINARY + U8{2} || value == shared5.NODE_BINARY + U8{11} || value == shared5.NODE_OVERFLOW { return 1106 }
+    }
+    0
+}
+
+// Whether the body uses a map or a set whose key is no plain value or text:
+// what its equality and its hash do belongs to the callers.
+core_keyed: fn(body: shared5.Body, program: shared5.Program) -> Bool {
+    loop ty in body.node_type {
+        if ty == shared5.TYPE_ABSENT || program.type_kind[Int{ty}] != shared5.KIND_CORE { skip }
+        row: Int{program.type_row[Int{ty}]}
+        if program.core_head[row] != program.heads.map && program.core_head[row] != program.heads.set { skip }
+        key: program.core_part[Int{program.core_start[row]}]
+        if key != shared5.TYPE_STRING && !shared5.type_plain(key) { return true }
+    }
+    false
+}
+
+// Whether what row `at` copies stands in an item of something.
+core_entry_copied: fn(body: shared5.Body, at: Int) -> Bool {
+    ^node: if body.node_kind[at] == shared5.NODE_COPY { Int{body.node_a[at]} } else { at }
+    loop body.node_kind[node] == shared5.NODE_FIELD { node = Int{body.node_a[node]} }
+    body.node_kind[node] == shared5.NODE_INDEX
+}
+
+// Where the loop of statement row `at` stands; everywhere, if it isn't one
+// of its own.
+core_loop_span: fn(body: shared5.Body, tables: foundation.ASTTables, at: Int) -> foundation.Span {
+    row: Int{body.stmt_syntax[at]} - Int{tables.stmt_base}
+    if row < 0 || tables.stmt_tag[row] != .Loop { return foundation.Span{start: 0, end: 1 << 40} }
+    base: Int{tables.stmt_a[row]}
+    foundation.Span{start: Int{tables.extra[base + 3]}, end: Int{tables.extra[base + 4]}}
+}
+
+core_repeats: fn(loops: [foundation.Span], span: foundation.Span) -> Bool {
+    loop around in loops { if around.start <= span.start && span.end <= around.end { return true } }
+    false
+}
+
+// Whether row `node` is the name a statement fills; `node_taken` tells what
+// became of its old value there.
+core_filled: fn(body: shared5.Body, node: Int) -> Bool {
+    loop at in 0..<body.stmt_kind.len() { if body.stmt_kind[at] == shared5.STMT_SET && body.stmt_local[at] == U32{node} { return true } }
+    false
+}
+
+// The rows of the calls the body makes on every way out of it, by return, by
+// an error passed on, by a stop or off its end, each function once at its first
+// call (Recursion.jet's must-calls), read off the ways the core filed.
+core_always: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables) -> [Int] {
+    ^calls: false
+    loop kind in body.node_kind { if kind == shared5.NODE_CALL { calls = true } }
+    if !calls { return [Int]{} }
+    maybe: core_maybe_rows(body, program, tables)
+    ^out: CoreWays{}
+    ^state: [Int]{}
+    ^ended: false
+    ^here: U32{1}
+    ^frames: [CoreFrame]{}
+    ^row: 0
+    loop step in 0..<body.own_op.len() + 1 {
+        last: step == body.own_op.len()
+        op: if last { U32{0} } else { body.own_op[step] & U32{255} }
+        if !last && (op < shared5.OWN_FORK || op > shared5.OWN_ENDS) { skip }
+        until: if last { body.node_kind.len() } else { Int{body.own_a[step]} }
+        loop row < until {
+            at: row
+            row += 1
+            if ended { skip }
+            kind: body.node_kind[at]
+            if kind == shared5.NODE_CALL && shared5.calls_function(body, at) && !maybe[at] && !core_called(body, state, body.node_b[at]) { state.push(at) }
+            if core_may_leave(body, tables, at) {
+                core_way(body, ^out, state)
+                if out.calls.len() == 0 { return [Int]{} }
+            }
+        }
+        if last { break }
+        b: body.own_b[step]
+        c: body.own_c[step]
+        top: frames.len() - 1
+        if {
+            op == shared5.OWN_FORK -> {
+                closes: c != here
+                frames.push(CoreFrame{kind: U8{body.own_op[step] >> 8}, base: state.copy(), ways: CoreWays{}, dead: ended, inside: false, closes: closes, block: here})
+            }
+            op == shared5.OWN_ENTER -> {
+                if top < 0 || frames[top].inside {
+                    frames.push(CoreFrame{kind: shared5.FRAME_CLOSED, base: state.copy(), ways: CoreWays{}, dead: ended, inside: true, closes: true, block: here})
+                } else {
+                    frames[top].inside = true
+                    // What a condition called stays so on every way after it.
+                    frames[top].base = state.copy()
+                    here = b
+                }
+            }
+            op == shared5.OWN_EXIT -> {
+                if !ended && frames[top].kind == shared5.FRAME_FORK { core_way(body, ^frames[top].ways, state) }
+                state = frames[top].base.copy()
+                ended = frames[top].dead
+                here = frames[top].block
+                frames[top].inside = false
+                if frames[top].kind == shared5.FRAME_CLOSED { ^_: frames.pop() }
+            }
+            op == shared5.OWN_JOIN -> {
+                if b != U32{1} && !frames[top].dead { core_way(body, ^frames[top].ways, state) }
+                // Code that may not run at all calls nothing for sure.
+                if frames[top].closes { ended = frames[top].dead } else {
+                    ended = !frames[top].ways.any
+                    if !ended { state = frames[top].ways.calls.copy() }
+                }
+                here = frames[top].block
+                ^_: frames.pop()
+            }
+            else -> {
+                if !ended && c == U32{0} {
+                    ^at: top
+                    loop at >= 0 && frames[at].kind != shared5.FRAME_LOOP && frames[at].kind != shared5.FRAME_FOREVER { at -= 1 }
+                    if at >= 0 { core_way(body, ^frames[at].ways, state) }
+                }
+                if !ended && c == U32{2} {
+                    core_way(body, ^out, state)
+                    if out.calls.len() == 0 { return [Int]{} }
+                }
+                // `value ?? return` goes on when there is a value.
+                if b == here { ended = true }
+            }
+        }
+    }
+    if !ended { core_way(body, ^out, state) }
+    out.calls
+}
+
+// The calls every way that reached a place made; `any`: one did.
+CoreWays: struct {
+    any: Bool{false},
+    calls: [Int]{[Int]{}},
+}
+
+// Ways that part (Flow.jet): the calls before them, the ways that
+// reached their end, and whether nothing reaches them.
+CoreFrame: struct {
+    kind: U8,
+    base: [Int],
+    ways: CoreWays,
+    dead: Bool,
+    inside: Bool,
+    closes: Bool,
+    block: U32,
+}
+
+core_called: fn(body: shared5.Body, calls: [Int], function: U32) -> Bool {
+    loop at in calls { if body.node_b[at] == function { return true } }
+    false
+}
+
+core_way: fn(body: shared5.Body, ways: ^CoreWays, state: [Int]) {
+    if !ways.any {
+        ways.any = true
+        ways.calls = state.copy()
+        return
+    }
+    ^kept: [Int]{}
+    loop at in ways.calls {
+        loop other in state { if body.node_b[other] == body.node_b[at] { kept.push(if other < at { other } else { at }) } }
+    }
+    ways.calls = kept.move()
+}
+
+// Whether row `at` may leave the function though it makes a value: an error
+// passed on, a check that may stop.
+core_may_leave: fn(body: shared5.Body, tables: foundation.ASTTables, at: Int) -> Bool {
+    kind: body.node_kind[at]
+    if kind == shared5.NODE_STOP || (kind == shared5.NODE_EXCHANGE && body.node_b[at] > U32{2} && body.node_b[at] != U32{6}) { return true }
+    if kind != shared5.NODE_FALLBACK || body.node_b[at] != U32{0} { return false }
+    syntax: Int{body.node_expr[at] - tables.expr_base}
+    if tables.expr_tag[syntax] == .Try { return true }
+    if tables.expr_tag[syntax] != .OrFallback { return false }
+    if tables.or_fallbacks[Int{tables.extra[Int{tables.expr_a[syntax]} + 1]}] == .Panic(_, _) { true } else { false }
+}
+
+// The rows that run only sometimes and stand between no ways of their own:
+// the right side of `&&` and `||`, the value after `??`, an arm's test.
+core_maybe_rows: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables) -> [Bool] {
+    ^maybe: [loop _ in 0..<body.node_kind.len() { false }]
+    loop at in 0..<body.node_kind.len() {
+        kind: body.node_kind[at]
+        lazy: kind == shared5.NODE_BINARY + U8{20} || kind == shared5.NODE_BINARY + U8{21} || (kind == shared5.NODE_FALLBACK && (body.node_b[at] != U32{0} || core_may_leave(body, tables, at)))
+        if lazy { loop row in Int{body.node_a[at]} + 1..<at { maybe[row] = true } }
+    }
+    loop at in 0..<body.stmt_kind.len() {
+        if body.stmt_kind[at] == shared5.STMT_GUARD { loop row in shared5.row_first(body, program, Int{body.stmt_value[at]})..<Int{body.stmt_value[at]} + 1 { maybe[row] = true } }
+    }
+    maybe
+}
+
+// Checks the body and says what the whole-program rules need of it; None
+// leaves it to the full checker.
+core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, func: foundation.Func, row: Int, owner_key: String, calls: ^[CallSiteFact], references: ^[NameReferenceFact]) -> CoreStandIn? {
+    // Only a stream worker has one (sema_stream_worker).
+    if worker.len() != 1 || program.core.len() != 1 || row < 0 || row >= program.core[0].func_symbol.len() { return None }
+    at_module: scope_caller_row(environment, program.registration_graph)
+    if at_module < 0 || at_module >= program.core[0].files.len() { return None }
+    shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
+    if !shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func) {
+        ^_: core_left(^worker, func, worker[0].body.why)
+        return None
+    }
+    // The full checker owns diagnostics. Decline before exporting any facts.
+    if worker[0].body.reports.len() != 0 { return None }
+    // An index row alone cannot distinguish a missing read from a write
+    // that starts an entry. Leave its effects and diagnostics to full sema.
+    loop (at, kind) in worker[0].body.node_kind {
+        if kind != shared5.NODE_INDEX { skip }
+        place: Int{worker[0].body.node_a[at]}
+        ty: worker[0].body.node_type[place]
+        if ty == shared5.TYPE_ABSENT { return None }
+        if worker[0].program.type_kind[Int{ty}] == shared5.KIND_CORE && worker[0].program.core_head[Int{worker[0].program.type_row[Int{ty}]}] == worker[0].program.heads.map { return None }
+    }
+    ^owed: core_tidy_owed(worker[0].body, worker[0].program, tables)
+    if owed == 0 && core_keyed(worker[0].body, worker[0].program) { owed = 1107 }
+    if owed != 0 {
+        ^_: core_left(^worker, func, owed)
+        return None
+    }
+    ^effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}, module_state: declarations_mod.TEffectModuleState{}}
+    first_call: calls.len()
+    // The facts before this place are answered by the call their row became.
+    ^answered: 0
+    loop at in 0..<worker[0].body.fact_kind.len() {
+        if at < answered { skip }
+        kind: worker[0].body.fact_kind[at]
+        target: Int{worker[0].body.fact_a[at]}
+        node: foundation.ExprNode{id: worker[0].body.fact_b[at]}
+        if {
+            kind == shared5.FACT_CALLS && target < program.core[0].func_symbol.len() && !types.symbol_is_none(program.core[0].func_symbol[target]) -> {
+                calls.push(CallSiteFact{
+                    span: foundation.ast_expr_span(tables, node),
+                    caller_key: owner_key.copy(),
+                    callee: Val(program.core[0].func_symbol[target]),
+                    facts: CallSiteFacts{effect_bound: None},
+                    discarded: false,
+                })
+            }
+            // Core's own functions are nodes of the effect check like any other:
+            // what one does is solved there, not read off its declared row.
+            kind == shared5.FACT_ROW && target < program.core[0].row_symbol.len() && !types.symbol_is_none(program.core[0].row_symbol[target]) -> {
+                calls.push(CallSiteFact{
+                    span: foundation.ast_expr_span(tables, node),
+                    caller_key: owner_key.copy(),
+                    callee: Val(program.core[0].row_symbol[target]),
+                    facts: CallSiteFacts{effect_bound: None},
+                    discarded: false,
+                })
+                answered = at + 1 + shared5.method_fact_count(worker[0].program.methods, target)
+            }
+            // A built-in operation may stop.
+            kind == shared5.FACT_ROW && target < program.core[0].row_symbol.len() -> { if !effects.call_edges.contains("__jet_panic__") { effects.call_edges.push("__jet_panic__") } }
+            kind == shared5.FACT_EFFECT && target < foundation.VOCABULARY_ROWS.len() -> {
+                name: foundation.VOCABULARY_ROWS[target].name.copy()
+                if name == "Panic" { if !effects.call_edges.contains("__jet_panic__") { effects.call_edges.push("__jet_panic__") } } else if !effects.direct.contains(name) {
+                    effects.direct.push(name.copy())
+                    effects.direct_spans.push(declarations_mod.TEffectSpan{name: name.copy(), span: foundation.ast_expr_span(tables, node)})
+                }
+            }
+            else -> {
+                loop calls.len() > first_call { ^_: calls.pop() }
+                ^_: core_left(^worker, func, if kind == shared5.FACT_CALLS { 1101 } else { 200000 + target })
+                return None
+            }
+        }
+    }
+    loop at in 0..<worker[0].body.node_kind.len() {
+        if worker[0].body.node_kind[at] != shared5.NODE_CONST { skip }
+        symbol: program.core[0].const_symbol[Int{worker[0].body.node_a[at]}]
+        if types.symbol_is_none(symbol) { skip }
+        span: foundation.ast_expr_span(tables, foundation.ExprNode{id: worker[0].body.node_expr[at]})
+        references.push(NameReferenceFact{span: span, symbol: NameReferent{id: symbol, kind: types.SymbolKind.Constant, name: "", module_identity: environment.module_identity, owner: "", span: span}, kind: Val(types.SymbolKind.Constant)})
+    }
+    loop at in core_always(worker[0].body, worker[0].program, tables) {
+        callee: program.core[0].func_symbol[Int{worker[0].body.node_b[at]}]
+        if types.symbol_is_none(callee) { skip }
+        worker[0].marks.always.push(CoreAlways{caller: program.core[0].func_symbol[row], callee: callee, span: foundation.ast_expr_span(tables, foundation.ExprNode{id: worker[0].body.node_expr[at]})})
+    }
+    core_member_marks(^worker[0], tables, program.core[0].program.type_kind.len())
+    ^_: core_left(^worker, func, 0)
+    failure: core_plain_failure(program.core[0], row)
+    Val(CoreStandIn{effects: effects, failure: FunctionFailureFacts{function_key: owner_key.copy(), direct: failure, edges: [String]{}, union_general: failure}})
+}
+}
+
+shared5: module {}

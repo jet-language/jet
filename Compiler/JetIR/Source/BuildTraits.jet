@@ -767,20 +767,27 @@ print_style_key: fn(p: Program, site: PrintStyle) -> PrintStyleKey? {
     None
 }
 
+EffectInstall: struct {
+    token: String,
+    word: Int,
+}
+
 // One function's spawn sites and generic trait-box candidates collected in a
 // single pass over `function.tree.nodes`, and its first print-style guard
 // into `print` while that holds none, and the context key word
 // (ir_context_key_word) of each `#Context` handler it installs into
 // `installs`. `check_boxed` is true for non-generic
 // bodies (where trait boxing candidates are valid).
-scan_function_nodes: fn(fn_row: Int, function: foundation.FnBody, check_boxed: Bool, type_table: foundation.Interner, spawns: ^[BodyScanSpawn], boxed: ^[BodyScanBoxed], print_value: ^PrintStyle?, installs: ^[Int]) {
+scan_function_nodes: fn(fn_row: Int, function: foundation.FnBody, check_boxed: Bool, type_table: foundation.Interner, spawns: ^[BodyScanSpawn], boxed: ^[BodyScanBoxed], print_value: ^PrintStyle?, installs: ^[EffectInstall]) {
     loop (stmt, statement) in function.tree.stmts {
         if statement == .Wide(slot) && function.tree.wide_stmts[slot] == .ContextBlock(guards, _, _) {
             loop (at, guard) in guards {
                 if print_value == None && guard.field == "print" && guard.key != "" {
                     print_value = Val(PrintStyle{fn_row: fn_row, stmt: stmt, guard: at})
                 }
-                if guard.effect_trait != "" { installs.push(context_key_word(guard.key)) }
+                if guard.effect_trait != "" {
+                    installs.push(EffectInstall{token: guard.effect_token.copy(), word: context_key_word(guard.key)})
+                }
                 if check_boxed && guard.effect_trait != "" && guard.borrowed && !foundation.type_is_none(guard.concrete_type) {
                     trait_boxed_candidate_short(type_table, body.type(type_table, function.tree, guard.value), short_name(guard.effect_trait), ^boxed)
                 }
@@ -1211,6 +1218,61 @@ trait_call: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, method: found
 }
 
 
+// The context slot uses the same two layouts for dispatch and inspection.
+// Only dispatch dereferences the receiver. A query never calls a handler.
+priv effect_payload: fn(m: ^Module, p: Program, b: ^Builder, node: Int, tag: Int, zero: Int, pointer_row: Int, word_row: Int) -> {key: Int, address: Int} {
+    borrowed_cond: bool_op(p, ^m, ^b, Op2.Ne, tag, zero)
+    key_slot: temp2(m, ^b, word_row)
+    addr_slot: temp2(m, ^b, pointer_row)
+    open_if(^b.f, borrowed_cond, b.line)
+    borrowed_key: load_word(p, ^m, ^b, node, 48)
+    borrowed_addr: load_word(p, ^m, ^b, node, 56)
+    emit2(^b.f, Op2.Copy, key_slot, borrowed_key, -1, -1, b.line)
+    emit2(^b.f, Op2.Copy, addr_slot, borrowed_addr, -1, -1, b.line)
+    else2(^b.f, b.line)
+    boxed: load_word(p, ^m, ^b, node, 48)
+    owned_key: load_word(p, ^m, ^b, boxed, 0)
+    owned_addr: address_at(^m, ^b, boxed, 8)
+    emit2(^b.f, Op2.Copy, key_slot, owned_key, -1, -1, b.line)
+    emit2(^b.f, Op2.Copy, addr_slot, owned_addr, -1, -1, b.line)
+    end2(^b.f, b.line)
+    {key: key_slot, address: addr_slot}
+}
+
+// A Core literal names the service, not a context key or a type hash.
+// The body scan supplies the exact key of a handler for this program,
+// including installs in an outer function or the task that started us.
+machine_provider: fn(m: ^Module, p: Program, b: ^Builder, types_in: [foundation.TypeID], args: [Int], span: foundation.Span) -> Int {
+    if types_in.len() != 1 || args.len() != 1 { return fail_slot(^b, span, "provider query needs a type and service") }
+    service: reflect_literal(p, b, args[0])
+    if service == "" { return fail_slot(^b, span, "provider query needs a Core service literal") }
+    b.f.effect_dispatch = true
+    bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? return fail_slot(^b, span, "type Bool")
+    result: temp2(m, ^b, bool_row)
+    if p.provider_slots.get("<corelib>/core.effects/{service}") == .Val(word) {
+        key: word_const(^m, ^b, word)
+        pointer: pointer_row2(^m)
+        node: runtime3(^m, ^b, "jet_ctx_value_find", [Int]{key}, pointer)
+        zero: word_const(^m, ^b, 0)
+        absent: bool_op(p, ^m, ^b, Op2.Eq, node, zero)
+        open_if(^b.f, absent, b.line)
+        emit2(^b.f, Op2.Const, result, 1, -1, -1, b.line)
+        else2(^b.f, b.line)
+        tag: load_word(p, ^m, ^b, node, 40)
+        word_row: word_row2(^m)
+        payload: effect_payload(^m, p, ^b, node, tag, zero, pointer, word_row)
+        expected_key: trait_key2(m, p, types_in[0])
+        expected: word_const(^m, ^b, expected_key)
+        matches: bool_op(p, ^m, ^b, Op2.Eq, payload.key, expected)
+        emit2(^b.f, Op2.Copy, result, matches, -1, -1, b.line)
+        end2(^b.f, b.line)
+    } else {
+        // Only a completed scan can prove no block installs this service.
+        emit2(^b.f, Op2.Const, result, if p.effect_installs == None { 0 } else { 1 }, -1, -1, b.line)
+    }
+    result
+}
+
 effect_call: fn(m: ^Module, p: Program, b: ^Builder, effect_key: String, trait_name: String, default_provider: String, method: foundation.TMethodRef, type_args: [foundation.TypeID], args: [foundation.CallArg2], ty: foundation.TypeID, span: foundation.Span) -> Int {
     b.f.effect_dispatch = true
     is_prelude_emit: effect_key.starts_with("effect:core.prelude.Emit<") && method.name == "emit" && args.len() == 1
@@ -1320,21 +1382,9 @@ effect_call: fn(m: ^Module, p: Program, b: ^Builder, effect_key: String, trait_n
             return result
         }
     }
-    borrowed_cond: bool_op(p, ^m, ^b, Op2.Ne, tag, zero)
-    key_slot: temp2(m, ^b, word_row)
-    addr_slot: temp2(m, ^b, pointer_row)
-    open_if(^b.f, borrowed_cond, b.line)
-    borrowed_key: load_word(p, ^m, ^b, node, 48)
-    borrowed_addr: load_word(p, ^m, ^b, node, 56)
-    emit2(^b.f, Op2.Copy, key_slot, borrowed_key, -1, -1, b.line)
-    emit2(^b.f, Op2.Copy, addr_slot, borrowed_addr, -1, -1, b.line)
-    else2(^b.f, b.line)
-    boxed: load_word(p, ^m, ^b, node, 48)
-    owned_key: load_word(p, ^m, ^b, boxed, 0)
-    owned_addr: address_at(^m, ^b, boxed, 8)
-    emit2(^b.f, Op2.Copy, key_slot, owned_key, -1, -1, b.line)
-    emit2(^b.f, Op2.Copy, addr_slot, owned_addr, -1, -1, b.line)
-    end2(^b.f, b.line)
+    payload: effect_payload(^m, p, ^b, node, tag, zero, pointer_row, word_row)
+    key_slot: payload.key
+    addr_slot: payload.address
     loop target in targets {
         target_key: trait_key2(m, p, target.concrete)
         expected: word_const(^m, ^b, target_key)

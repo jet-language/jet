@@ -1,0 +1,484 @@
+// The checker core's table of the whole program (Walk.jet), filled from the
+// registered modules. Inline modules are lifted by then, so a name a body
+// writes is a declaration of its own file, one its imports bind, or a lifted
+// member of a module its package opens in several files. Nothing here reads a
+// body: registration has linked all three already.
+use {
+    entry_mod: jet_parser.entry
+    foundation: jet_foundation.common
+    items_mod: jet_foundation.items
+    names_mod: jet_foundation.names
+    type_views: jet_foundation.type_views
+    types: jet_foundation.types
+}
+
+shared3: module {
+// The table and, for its rows, the numbers the compiler knows them by.
+CoreFacts: struct {
+    program: shared5.Program,
+    // The program's names and, after them, the few the core adds.
+    names: names_mod.NameTable,
+    files: [shared5.File],
+    // Item `i` of module `m` is place `item_first[m] + i` of `item_row`: its
+    // function row plus one, 0 for any other item and for Core's modules.
+    item_first: [Int],
+    item_row: [U32],
+    // A function row's symbol, and a constant row's.
+    func_symbol: [foundation.SymbolID],
+    // The function row of a method written in its type, by its symbol.
+    method_row: [U32:U32],
+    const_symbol: [foundation.SymbolID],
+    // The Core function behind a row of the method table, by row; none for a
+    // built-in operation.
+    row_symbol: [foundation.SymbolID],
+    // A type number's TypeID: scalars, declared types, and lists, options and
+    // maps of them that registration met. None for any other: it is made from
+    // its parts when a body meets it, in that thread's own delta.
+    type_id: [foundation.TypeID],
+    // A declared type's symbol and name; none and "" for any other number.
+    type_symbol: [foundation.SymbolID],
+    type_name: [String],
+}
+
+// No module of the table: names behind such an alias stay the old checker's.
+CORE_ELSEWHERE: U32{0xffffff}
+
+// A constant whose value is known has its type written into its item, in the
+// compiler's own names (ComptimePrecheck.jet). The core reads the type off the
+// value as the source writes it, so what was put there steps aside meanwhile;
+// core_symbols compares the two.
+CoreTypeAside: struct { at_module: Int, at: Int, ty: foundation.Type }
+
+core_types_aside: fn(program: ^foundation.Program, at_module: Int, aside: ^[CoreTypeAside]) {
+    loop at in 0..<program.items.len() {
+        if program.items[at] == .Const(definition) {
+            if definition.mutable { skip }
+            ty: definition.ty ?? skip
+            if ty == .Named("Output") || ty == .Named("__OutputDefaults") { skip }
+            aside.push(CoreTypeAside{at_module: at_module, at: at, ty: ty.copy()})
+            ^bare: definition.copy()
+            bare.ty = None
+            program.items[at] = foundation.Item.Const{value: bare}
+        }
+    }
+}
+
+// The syntax is lent to the core's own fill, module by module, and put back:
+// nothing of it is copied.
+core_facts: fn(graph: ^RegistrationGraph, lending: String) -> CoreFacts {
+    ^names: graph.interner.names.copy()
+    ^program: shared5.program_new(^names)
+    // Every module of Core gets its number before a file names it.
+    loop at_module in 0..<graph.modules.len() {
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { _: names_mod.name_intern(^names, graph.modules[at_module].module_name) }
+    }
+    ^core_names: [String]{}
+    ^core_files: [foundation.ParseResult]{}
+    loop named in walk_core_sources(graph) {
+        core_names.push(named.name.copy())
+        core_files.push(entry_mod.parse_generated_source(named.source.bytes()))
+    }
+    shared5.core_records(^program, ^names, core_names, core_files)
+    shared5.prelude_types(^program, ^names, entry_mod.parse_generated_source(CORE_PRELUDE.bytes()))
+    ^files: [shared5.File]{}
+    ^sources: [shared5.Source]{}
+    ^own: [[U32:U32]]{}
+    ^item_first: [Int]{}
+    ^item_row: [U32]{}
+    ^aside: [CoreTypeAside]{}
+    loop at_module in 0..<graph.modules.len() {
+        files.push(shared5.file_new(graph.modules[at_module].source_bytes.copy()))
+        item_first.push(item_row.len())
+        // Core's modules are sealed: a name that leads there stays the old checker's.
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) {
+            sources.push(core_source(at_module, "", "", items_mod.ast_program(), [foundation.Span]{}))
+            own.push([U32:U32]{})
+            skip
+        }
+        ^row: U32{program.func_result.len()}
+        loop item in graph.modules[at_module].program.items {
+            if item == .Func(_) { row += 1 }
+            item_row.push(if item == .Func(_) { row } else { U32{0} })
+        }
+        ^lent: replace(^graph.modules[at_module].program, items_mod.ast_program())
+        core_types_aside(^lent, at_module, ^aside)
+        sources.push(core_source(at_module, graph.modules[at_module].module_path, graph.modules[at_module].package.name, ^^lent, graph.modules[at_module].load_error_spans))
+        own.push(shared5.declare(^program, names, sources[at_module]))
+    }
+    core_links(graph, ^program, names, own, ^files)
+    ^columns: shared5.Columns{field_type: [U32]{}, payload_type: [U32]{}, constants: 0}
+    loop at in 0..<sources.len() { shared5.fill(^program, ^columns, names, sources[at], files[at], U32{at}) }
+    program.initial_types = false
+    shared5.finish_signatures(^program, names, ^files, sources)
+    shared5.type_methods(^program, names, files, sources)
+    shared5.copy_words(^program, entry_mod.parse_generated_source(CORE_PRELUDE.bytes()))
+    shared5.copy_words(^program, entry_mod.parse_generated_source(CORE_COLLECTIONS.bytes()))
+    shared5.finish_payloads(^program, ^columns, names, files, sources)
+    ^row_symbol: [foundation.SymbolID]{}
+    loop _ in 0..<program.methods.row_owner.len() { row_symbol.push(foundation.symbol_none()) }
+    loop at in 0..<core_names.len() {
+        shared5.core_rows(^program.methods, ^names, core_names[at], core_files[at])
+        loop row in row_symbol.len()..<program.methods.row_owner.len() { row_symbol.push(core_row_symbol(graph, names, core_names[at], program.methods, row)) }
+    }
+    loop at in 0..<sources.len() { files[at].spots = shared5.marker_spots(program, names, files[at], sources[at]) }
+    program.field_type = columns.field_type.move()
+    program.payload_type = columns.payload_type.move()
+    core_lending(^program, ^names, files, sources, lending)
+    loop at_module in 0..<sources.len() {
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
+        ^back: replace(^sources[at_module].parsed.program, items_mod.ast_program())
+        back.items = replace(^sources[at_module].items, [foundation.Item]{})
+        graph.modules[at_module].program = back.move()
+    }
+    loop kept in aside {
+        if graph.modules[kept.at_module].program.items[kept.at] == .Const(definition) {
+            ^restored: definition.copy()
+            restored.ty = Val(kept.ty.copy())
+            graph.modules[kept.at_module].program.items[kept.at] = foundation.Item.Const{value: restored}
+        }
+    }
+    ^facts: CoreFacts{program: program, names: names.copy(), files: files, item_first: item_first, item_row: item_row, func_symbol: [foundation.SymbolID]{}, const_symbol: [foundation.SymbolID]{}, row_symbol: row_symbol.move(), type_id: [foundation.TypeID]{}, type_symbol: [foundation.SymbolID]{}, type_name: [String]{}, method_row: [U32:U32]{}}
+    core_symbols(graph, names, own, ^facts)
+    facts
+}
+
+CORE_PRELUDE: #run embed_file("toolchain:Core/Prelude/Prelude.jet")
+CORE_COLLECTIONS: #run embed_file("toolchain:Core/Collections/Collections.jet")
+CORE_MAP: #run embed_file("toolchain:Core/Collections/Map.jet")
+CORE_SET: #run embed_file("toolchain:Core/Collections/Set.jet")
+CORE_FILES: #run embed_file("toolchain:Core/Files/Files.jet")
+CORE_SYS: #run embed_file("toolchain:Core/Sys/Sys.jet")
+CORE_TIME: #run embed_file("toolchain:Core/Time/Time.jet")
+CORE_PROCESS: #run embed_file("toolchain:Core/Process/Process.jet")
+CORE_TEXT: #run embed_file("toolchain:Core/Text/Text.jet")
+CORE_TEXT_PARSE: #run embed_file("toolchain:Core/Text/Parse.jet")
+CORE_TEXT_FMT: #run embed_file("toolchain:Core/Text/Fmt.jet")
+CORE_ENCODING_HEX: #run embed_file("toolchain:Core/Encoding/Hex.jet")
+CORE_ENCODING_BASE64: #run embed_file("toolchain:Core/Encoding/Base64.jet")
+CORE_ENCODING_JSON: #run embed_file("toolchain:Core/Encoding/JSON.jet")
+CORE_ENCODING_YAML: #run embed_file("toolchain:Core/Encoding/YAML.jet")
+CORE_CRYPTO: #run embed_file("toolchain:Core/Crypto/Crypto.jet")
+CORE_CRYPTO_RANDOM: #run embed_file("toolchain:Core/Crypto/Random.jet")
+CORE_TERM: #run embed_file("toolchain:Core/Term/Term.jet")
+CORE_BUILD: #run embed_file("toolchain:Core/Build/Build.jet")
+CORE_MATH: #run embed_file("toolchain:Core/Math/Math.jet")
+CORE_NET_URL: #run embed_file("toolchain:Core/Net/URL.jet")
+CORE_NET_IP: #run embed_file("toolchain:Core/Net/IP.jet")
+CORE_COMPRESS_GZIP: #run embed_file("toolchain:Core/Compress/Gzip.jet")
+CORE_TASKS: #run embed_file("toolchain:Core/Tasks/Tasks.jet")
+
+// The function of Core module `module_name` that row `row` of the table was
+// read from, by its key (CoreSeal.jet lists the forms).
+core_row_symbol: fn(graph: RegistrationGraph, names: names_mod.NameTable, module_name: String, table: shared5.MethodTable, row: Int) -> foundation.SymbolID {
+    owner: names.texts[Int{table.row_owner[row] - shared5.OWNER_NAMED}]
+    written: names.texts[Int{table.row_name[row]}]
+    name: if written.starts_with("Self.") { written.slice(5, written.len()) } else { written.copy() }
+    ^key: "function:<corelib>/{module_name}.{name}"
+    if owner != module_name {
+        ^leaf: owner.copy()
+        if owner.split_once("{module_name}.") == .Val(cut) { leaf = cut.after.copy() }
+        key = "function:<corelib>/{module_name}.type:<corelib>/{module_name}.{leaf}.{name}"
+    }
+    types.symbol_find(graph.symbols, key) ?? foundation.symbol_none()
+}
+
+// Maps, sets, and the modules the program names whose functions are called
+// like its own (CoreCalls.jet CORE_CALLED), each with its source.
+CoreNamed: struct { name: String, source: String }
+
+walk_core_sources: fn(graph: RegistrationGraph) -> [CoreNamed] {
+    ^out: [CoreNamed]{}
+    out.push(CoreNamed{name: "core.collections.map", source: CORE_MAP})
+    out.push(CoreNamed{name: "core.collections.set", source: CORE_SET})
+    ^named: [String:Bool]{}
+    loop at_module in 0..<graph.modules.len() {
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { named[graph.modules[at_module].module_name.copy()] = true }
+    }
+    if named.get("core.files") != None { named["core.time"] = true }
+    ^asked: shared5.CORE_CALLED.copy()
+    // Types alone: what its functions ask stands beside their signatures.
+    asked.push("core.build")
+    loop name in asked {
+        if named.get(name) == None { skip }
+        source: if name == {
+            "core.files" -> CORE_FILES
+            "core.sys" -> CORE_SYS
+            "core.time" -> CORE_TIME
+            "core.process" -> CORE_PROCESS
+            "core.text" -> CORE_TEXT
+            "core.text.parse" -> CORE_TEXT_PARSE
+            "core.text.fmt" -> CORE_TEXT_FMT
+            "core.encoding.hex" -> CORE_ENCODING_HEX
+            "core.encoding.base64" -> CORE_ENCODING_BASE64
+            "core.encoding.json" -> CORE_ENCODING_JSON
+            "core.encoding.yaml" -> CORE_ENCODING_YAML
+            "core.crypto" -> CORE_CRYPTO
+            "core.crypto.random" -> CORE_CRYPTO_RANDOM
+            "core.term" -> CORE_TERM
+            "core.build" -> CORE_BUILD
+            "core.math" -> CORE_MATH
+            "core.net.url" -> CORE_NET_URL
+            "core.net.ip" -> CORE_NET_IP
+            "core.compress.gzip" -> CORE_COMPRESS_GZIP
+            "core.tasks" -> CORE_TASKS
+            "core.collections" -> CORE_COLLECTIONS
+            // Without its source the core refuses the calls into it.
+            else -> skip
+        }
+        out.push(CoreNamed{name: name.copy(), source: source})
+    }
+    out
+}
+
+// Which functions may hand back a place of someone else's.
+core_lending: fn(program: ^shared5.Program, names: ^names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], lending: String) {
+    ^known: shared5.lending_new()
+    loop line in lending.lines() {
+        parts: line.split(" ").to_list()
+        if parts.len() == 6 { shared5.lending_known(^known, ^names, parts[0], if parts[1] == "1" { 1 } else { 0 }, parts[2] == "1", parts[3] == "1", parts[4] == "1") }
+    }
+    loop at in 0..<sources.len() { shared5.lending_source(^known, program, files[at], names, sources[at]) }
+    shared5.lending_close(^known)
+    shared5.lending_answer(^program, known, sources)
+}
+
+core_source: fn(at_module: Int, path: String, package: String, program: ^^foundation.Program, broken: [foundation.Span]) -> shared5.Source {
+    ^parsed: foundation.ParseResult{program: program, diagnostics: [foundation.Diagnostic]{}}
+    items: replace(^parsed.program.items, [foundation.Item]{})
+    owners: [loop _ in 0..<items.len() { U32{at_module + 1} }]
+    // Where the parser or the loader reported an error, the syntax may be a repair.
+    loop span in broken { parsed.diagnostics.push(error2("", span, "", "", "")) }
+    shared5.Source{path: path.copy(), package: package.copy(), module_number: U32{at_module + 1}, parsed: parsed, items: items, owners: owners, imports: [foundation.ImportDecl]{}}
+}
+
+// A module opened in several files of a package: its number, and how many
+// members registration lists for it in each of those files.
+CoreGroup: struct { number: U32, count: Int }
+
+core_links: fn(graph: RegistrationGraph, program: ^shared5.Program, names: names_mod.NameTable, own: [[U32:U32]], files: ^[shared5.File]) {
+    ^groups: [String:CoreGroup]{}
+    ^children: [String:U32]{}
+    ^next: U32{graph.modules.len() + 1}
+    loop at_module in 0..<graph.modules.len() {
+        files[at_module].decl = own[at_module].copy()
+        ^at: 0
+        loop at < graph.peer_groups[graph.modules[at_module].peer_group].members.len() {
+            root: core_root(graph.peer_groups[graph.modules[at_module].peer_group].members[at].path)
+            key: "{graph.modules[at_module].package_identity}/{root}"
+            if groups.get(key) == .Val(group) {
+                // The files of one group list the same members. When they
+                // don't, a member clashed and the program has errors.
+                last: at + group.count - 1
+                if last >= graph.peer_groups[graph.modules[at_module].peer_group].members.len() || core_root(graph.peer_groups[graph.modules[at_module].peer_group].members[last].path) != root { program.late_collision = true }
+                files[at_module].blocks.push(group.number)
+                at += group.count
+                skip
+            }
+            number: next
+            next += 1
+            first: at
+            loop at < graph.peer_groups[graph.modules[at_module].peer_group].members.len() {
+                if core_root(graph.peer_groups[graph.modules[at_module].peer_group].members[at].path) != root { break }
+                core_group_member(graph, ^program, names, own, at_module, at, number, ^children, ^next)
+                at += 1
+            }
+            groups[key] = CoreGroup{number: number, count: at - first}
+            files[at_module].blocks.push(number)
+        }
+        if names_mod.name_find(names, "core.prelude") == .Val(prelude) { files[at_module].blocks.push(shared5.MODULE_CORE | prelude.id) }
+    }
+    loop at_module in 0..<graph.modules.len() {
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
+        loop index in 0..<graph.modules[at_module].imports.len() {
+            if core_links_memory(graph, at_module, index) { program.memory_linked = true }
+            core_import(graph, program, names, own, children, at_module, index, ^files[at_module])
+        }
+    }
+}
+
+core_root: fn(path: String) -> String {
+    if path.split_once(".") == .Val(parts) { return parts.before.copy() }
+    path.copy()
+}
+
+// Lists member `at` under its lifted name for the files of its group, and
+// under its own name for those that import the module it stands in.
+core_group_member: fn(graph: RegistrationGraph, program: ^shared5.Program, names: names_mod.NameTable, own: [[U32:U32]], at_module: Int, at: Int, group: U32, children: ^[String:U32], next: ^U32) {
+    key: "{graph.modules[at_module].package_identity}/{graph.peer_groups[graph.modules[at_module].peer_group].members[at].path}"
+    child: children.get(key) ?? {
+        made: next
+        next += 1
+        children[key] = made
+        made
+    }
+    lifted: names_mod.name_find(names, graph.peer_groups[graph.modules[at_module].peer_group].members[at].lifted) ?? return
+    name: names_mod.name_find(names, graph.peer_groups[graph.modules[at_module].peer_group].members[at].name) ?? return
+    ^decl: shared5.DECL_OTHER
+    if !graph.peer_groups[graph.modules[at_module].peer_group].members[at].hidden {
+        if registration_module_index2(graph, graph.peer_groups[graph.modules[at_module].peer_group].members[at].owner) == .Val(owner) { decl = own[owner].get(lifted.id) ?? shared5.DECL_OTHER }
+    }
+    core_list(^program, group, lifted.id, decl)
+    core_list(^program, child, name.id, decl)
+}
+
+core_list: fn(program: ^shared5.Program, number: U32, name: U32, decl: U32) {
+    key: (Int{number} << 32) | Int{name}
+    program.members[key] = if program.members.get(key) == None { decl } else { shared5.DECL_OTHER }
+}
+
+// `use core.mem`, or `mem` of `use core.[mem]`: from then on `swap` and
+// `replace` stand for its functions.
+core_links_memory: fn(graph: RegistrationGraph, at_module: Int, index: Int) -> Bool {
+    if registration_module_index2(graph, graph.modules[at_module].imports[index].target_module_identity) == .Val(target) {
+        if graph.modules[target].module_name == "core.mem" { return true }
+    }
+    loop binding in graph.modules[at_module].imports[index].bindings {
+        if binding.target_module_index == .Val(target) { if graph.modules[target].module_name == "core.mem" { return true } }
+    }
+    false
+}
+
+// What one import gives the file: names of its own, or an alias of a module.
+core_import: fn(graph: RegistrationGraph, program: shared5.Program, names: names_mod.NameTable, own: [[U32:U32]], children: [String:U32], at_module: Int, index: Int, file: ^shared5.File) {
+    if graph.modules[at_module].imports[index].declaration.kind == .Unqualified(_, _, _, _, _) {
+        loop binding in graph.modules[at_module].imports[index].bindings {
+            local: names_mod.name_find(names, binding.local) ?? skip
+            ^decl: shared5.DECL_OTHER
+            if binding.target_module_index == .Val(home) {
+                if names_mod.module_is_core(graph.modules[home].module_identity) {
+                    from: names_mod.name_find(names, graph.modules[home].module_name) ?? skip
+                    leaf: names_mod.name_find(names, binding.symbol.name) ?? skip
+                    known: program.members.get((Int{shared5.MODULE_CORE | from.id} << 32) | Int{leaf.id})
+                    // Core's own words, `Dyn` or `Rows`, are asked by their text.
+                    if known == None && binding.local == binding.symbol.name {
+                        file.core_words[local.id] = true
+                        skip
+                    }
+                    file.decl[local.id] = known ?? shared5.DECL_OTHER
+                    file.brought[local.id] = true
+                    skip
+                }
+            }
+            if binding.target_module_index == .Val(target) && file.decl.get(local.id) == None {
+                if binding.symbol.module_identity == graph.modules[target].module_identity && names_mod.name_find(names, binding.symbol.name) == .Val(name) { decl = own[target].get(name.id) ?? shared5.DECL_OTHER }
+            }
+            file.decl[local.id] = decl
+        }
+        return
+    }
+    alias: graph.modules[at_module].imports[index].declaration.alias.id
+    number: core_target(graph, names, children, at_module, index)
+    // Two imports under one name are no module of the table.
+    known: file.alias.get(alias) ?? number
+    file.alias[alias] = if known == number { number } else { CORE_ELSEWHERE }
+}
+
+core_target: fn(graph: RegistrationGraph, names: names_mod.NameTable, children: [String:U32], at_module: Int, index: Int) -> U32 {
+    target: registration_module_index2(graph, graph.modules[at_module].imports[index].target_module_identity) ?? return CORE_ELSEWHERE
+    if graph.modules[at_module].imports[index].declaration.inline_version != None { return CORE_ELSEWHERE }
+    if names_mod.module_is_core(graph.modules[target].module_identity) {
+        name: names_mod.name_find(names, graph.modules[target].module_name) ?? return CORE_ELSEWHERE
+        return shared5.MODULE_CORE | name.id
+    }
+    if registration_file_import_taken_over(graph.interner.names, graph.modules[at_module], graph.modules[at_module].imports[index]) { return CORE_ELSEWHERE }
+    if graph.modules[at_module].imports[index].declaration.inline_child == "" { return U32{target + 1} }
+    children.get("{graph.modules[target].package_identity}/{graph.modules[at_module].imports[index].declaration.inline_child}") ?? CORE_ELSEWHERE
+}
+
+// The compiler's own number for each function, constant and declared type.
+core_symbols: fn(graph: RegistrationGraph, names: names_mod.NameTable, own: [[U32:U32]], facts: ^CoreFacts) {
+    loop _ in 0..<facts.program.func_result.len() { facts.func_symbol.push(foundation.symbol_none()) }
+    loop _ in 0..<facts.program.const_type.len() { facts.const_symbol.push(foundation.symbol_none()) }
+    ^settled: [foundation.TypeID]{}
+    loop _ in 0..<facts.program.const_type.len() { settled.push(foundation.type_none()) }
+    // Only looks up: what a resolved name would add is in no table.
+    ^type_delta: [foundation.InternerDelta]{}
+    loop _ in 0..<facts.program.type_kind.len() {
+        facts.type_id.push(foundation.type_none())
+        facts.type_symbol.push(foundation.symbol_none())
+        facts.type_name.push("")
+    }
+    loop at_module in 0..<graph.modules.len() {
+        if own[at_module].len() == 0 { skip }
+        loop at in 0..<graph.modules[at_module].functions.len() {
+            item: graph.modules[at_module].functions[at].item_index
+            if item < 0 || graph.modules[at_module].functions[at].method_index >= 0 { skip }
+            row: Int{facts.item_row[facts.item_first[at_module] + item]}
+            if row > 0 { facts.func_symbol[row - 1] = graph.modules[at_module].functions[at].symbol.id }
+        }
+        loop at in 0..<graph.modules[at_module].constants.len() {
+            name: names_mod.name_find(names, graph.modules[at_module].constants[at].symbol.name) ?? skip
+            decl: own[at_module].get(name.id) ?? skip
+            if decl & U32{7} == shared5.DECL_CONST {
+                facts.const_symbol[Int{decl >> 3}] = graph.modules[at_module].constants[at].symbol.id
+                settled[Int{decl >> 3}] = graph.modules[at_module].constants[at].symbol.ty
+            }
+        }
+        loop at in 0..<graph.modules[at_module].nominals.len() {
+            name: names_mod.name_find(names, graph.modules[at_module].nominals[at].symbol.name) ?? skip
+            decl: own[at_module].get(name.id) ?? skip
+            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE {
+                // As a value's type names it: by the module that declares it.
+                facts.type_id[Int{decl >> 3}] = type_resolve_declared(^type_delta, graph, graph.modules[at_module].nominals[at].ty, graph.modules[at_module].module_identity)
+                facts.type_symbol[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.id
+                facts.type_name[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.name.copy()
+                core_method_symbols(names, decl >> 3, graph.modules[at_module].nominals[at].methods, ^facts)
+            }
+        }
+        loop at in 0..<graph.modules[at_module].impls.len() {
+            if graph.modules[at_module].impls[at].target_module_identity != graph.modules[at_module].module_identity { skip }
+            name: names_mod.name_find(names, graph.modules[at_module].impls[at].target_type_name) ?? skip
+            decl: own[at_module].get(name.id) ?? skip
+            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(names, decl >> 3, graph.modules[at_module].impls[at].methods, ^facts) }
+        }
+    }
+    core_type_ids(graph, ^facts)
+    // Where the type read off a constant's value isn't surely the one the
+    // compiler gave it, the constant has none for the core.
+    loop row in 0..<settled.len() {
+        if !foundation.type_is_none(settled[row]) && facts.type_id[Int{facts.program.const_type[row]}] != settled[row] { facts.program.const_type[row] = shared5.TYPE_NONE }
+    }
+}
+
+// A name two methods of the type share is no row the core calls.
+core_method_symbols: fn(names: names_mod.NameTable, ty: U32, methods: [RegistrationFunction], facts: ^CoreFacts) {
+    loop method in methods {
+        name: names_mod.name_find(names, method.symbol.name) ?? skip
+        function: facts.program.own_methods.get((Int{ty} << 32) | Int{name.id}) ?? skip
+        if function == shared5.METHOD_OTHER { skip }
+        facts.func_symbol[Int{function & ~shared5.METHOD_OF_TYPE}] = method.symbol.id
+        // What a trait asks of its method, only the full checker says.
+        if method.trait_block_index < 0 { facts.method_row[method.symbol.id.id] = function & ~shared5.METHOD_OF_TYPE }
+    }
+}
+
+core_type_ids: fn(graph: RegistrationGraph, facts: ^CoreFacts) {
+    facts.type_id[Int{shared5.TYPE_UNIT}] = foundation.TYPE_ID_UNIT
+    facts.type_id[Int{shared5.TYPE_BOOL}] = foundation.TYPE_ID_BOOL
+    facts.type_id[Int{shared5.TYPE_INT}] = foundation.TYPE_ID_INT
+    facts.type_id[Int{shared5.TYPE_FLOAT}] = foundation.TYPE_ID_FLOAT
+    facts.type_id[Int{shared5.TYPE_STRING}] = foundation.TYPE_ID_STRING
+    facts.type_id[Int{shared5.TYPE_CHAR}] = foundation.TYPE_ID_CHAR
+    facts.type_id[Int{shared5.TYPE_NEVER}] = foundation.TYPE_ID_NEVER
+    sized: [foundation.TypeID]{foundation.TYPE_ID_U8, foundation.TYPE_ID_I8, foundation.TYPE_ID_U16, foundation.TYPE_ID_I16, foundation.TYPE_ID_U32, foundation.TYPE_ID_I32, foundation.TYPE_ID_U64, foundation.TYPE_ID_I64}
+    loop at in 0..<sized.len() { facts.type_id[Int{shared5.TYPE_SIZED} + at] = sized[at] }
+    // A type is made after its parts, so one pass in order finds them all.
+    loop ty in Int{shared5.TYPE_USER}..<facts.program.type_kind.len() {
+        kind: facts.program.type_kind[ty]
+        row: Int{facts.program.type_row[ty]}
+        if kind == shared5.KIND_LIST || kind == shared5.KIND_OPTION {
+            part: facts.type_id[row]
+            if foundation.type_is_none(part) { skip }
+            facts.type_id[ty] = type_views.type_find_view(graph.interner, if kind == shared5.KIND_LIST { foundation.TypeView.List{element: part} } else { foundation.TypeView.Option{inner: part} })
+        } else if kind == shared5.KIND_CORE && facts.program.core_head[row] == facts.program.heads.map {
+            start: Int{facts.program.core_start[row]}
+            key: facts.type_id[Int{facts.program.core_part[start]}]
+            value: facts.type_id[Int{facts.program.core_part[start + 1]}]
+            if foundation.type_is_none(key) || foundation.type_is_none(value) { skip }
+            facts.type_id[ty] = type_views.type_find_view(graph.interner, foundation.TypeView.Map{key: key, key_span: None, value: value})
+        }
+    }
+}
+}
+
+shared5: module {}

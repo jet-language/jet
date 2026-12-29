@@ -707,3 +707,83 @@ test_socket_request: fn(owner: ^shared5.JetSessionOwner, desc: shared5.JetSessio
     }
     test_env_end(env.root, env.prev_xdg)
 }
+
+// A nested request takes precedence even when the owner has explicit flags.
+test_session_request_words: fn(ws: String) {
+    scope: shared5.session_scope_save() ?? panic("save outer session")
+    #Defer { shared5.session_scope_leave(scope) }
+    words: [String]{"build", "main.jet", "--incremental-dir", "inner", "--no-trace", "--keep-going-skip", "a,b", "--keep-going-skip", "c", "--", "--trace"}
+    vars: [shared5.EnvVar]{shared5.EnvVar{name: "JET_TRACE_FILE", value: "env.trace"}, shared5.EnvVar{name: "JET_INCREMENTAL_DIR", value: "env-dir"}}
+    assert_eq(shared5.session_scope_enter(words, ws, vars), "")
+    assert_eq(shared5.control_text("incremental_dir"), Val("inner"))
+    assert(!shared5.control_on("trace"))
+    assert(shared5.control_text("trace_file") == None)
+    assert_eq(shared5.control_items("keep_going_skip"), [String]{"a,b", "c"})
+    assert_eq(sess_sys.get("JET_INCREMENTAL_DIR"), Val("env-dir"))
+    assert(sess_sys.get("LANG") == None)
+    assert_eq(shared5.session_scope_enter([String]{}, "", vars), "")
+    assert_eq(shared5.control_text("incremental_dir"), Val("env-dir"))
+    assert_eq(shared5.control_text("trace_file"), Val("env.trace"))
+}
+
+#Test("session: request flags replace owner flags and restore after success and refusal") {
+    env: test_env_begin("controls")
+    #Defer { test_env_end(env.root, env.prev_xdg) }
+    saved: shared5.session_scope_save() ?? panic("save owner")
+    #Defer { shared5.session_scope_leave(saved) }
+    owner: [String]{"build", "main.jet", "--incremental-dir", "outer", "--trace-file", "outer.trace"}
+    sess_sys.set("LANG", "C") !! panic("set owner language")
+    shared5.session_set_control_words(Val(owner.copy()))
+    test_session_request_words(env.ws)
+    assert_eq(shared5.control_text("incremental_dir"), Val("outer"))
+    assert_eq(shared5.control_text("trace_file"), Val("outer.trace"))
+    assert_eq(sess_sys.get("LANG"), Val("C"))
+    assert_eq(sess_files.cwd() !! panic("owner cwd"), saved.cwd)
+    invalid: [shared5.EnvVar]{shared5.EnvVar{name: "LANG", value: "bad\u{0}value"}}
+    rejected: shared5.session_invoke_local([String]{"check", "main.jet"}, env.ws, invalid)
+    assert_eq(rejected.exit_code, verbs.EXIT_USAGE2)
+    assert(rejected.stderr.contains("LANG"))
+    assert_eq(sess_sys.get("PATH"), session_serve.session_env_get(saved.env, "PATH"))
+    assert_eq(sess_sys.get("LANG"), Val("C"))
+    assert_eq(sess_files.cwd() !! panic("after refusal"), saved.cwd)
+    absent: shared5.session_invoke_local([String]{"check", "main.jet"}, "{env.ws}/missing", [shared5.EnvVar]{})
+    assert_eq(absent.exit_code, verbs.EXIT_USAGE2)
+    assert(absent.stderr.contains("working directory"))
+    ice: shared5.session_invoke_local([String]{"check", "main.jet", "--no-trace"}, env.ws, [shared5.EnvVar]{shared5.EnvVar{name: environment_names.ENV_JET_ICE_SELF_TEST, value: "1"}})
+    assert_eq(ice.exit_code, 101)
+    assert_eq(shared5.session_control_words(), Val(owner))
+    assert_eq(shared5.output7().machine_enabled, saved.output.machine_enabled)
+    assert_eq(sess_sys.get("LANG"), Val("C"))
+    assert_eq(sess_files.cwd() !! panic("after ICE"), saved.cwd)
+}
+
+#Test("session: compiler reads request trace target and leaves owner target alone") {
+    env: test_env_begin("trace-controls")
+    #Defer { test_env_end(env.root, env.prev_xdg) }
+    scope: shared5.session_scope_save() ?? panic("save owner")
+    #Defer { shared5.session_scope_leave(scope) }
+    tc: if shared5.toolchain_root(scope.cwd) == {
+        .Found(found) -> found
+        .Missing(what, fix) -> panic("{what}; {fix}")
+    }
+    sess_files.write("{env.ws}/main.jet", "run: fn() {{ print(\"ok\") }}\n") !! panic("write input")
+    owner: "{env.root}/owner.trace"
+    request: "{env.root}/request.trace"
+    shared5.session_set_control_words(Val([String]{"check", "main.jet", "--trace-file", owner.copy()}))
+    vars: [shared5.EnvVar]{shared5.EnvVar{name: environment_names.ENV_JET_TOOLCHAIN_ROOT, value: tc}, shared5.EnvVar{name: "XDG_RUNTIME_DIR", value: env.xdg.copy()}}
+    done: shared5.session_invoke_local([String]{"check", "main.jet", "--trace-file", request.copy(), "--json"}, env.ws, vars)
+    assert_eq(done.exit_code, verbs.EXIT_OK2)
+    assert((sess_files.read(request) !! panic("request trace missing")).contains("process_name"))
+    assert(!sess_files.exists(owner))
+    assert_eq(shared5.control_text("trace_file"), Val(owner.copy()))
+    assert_eq(shared5.output7().machine_enabled, scope.output.machine_enabled)
+    assert_eq(sess_files.cwd() !! panic("after successful check"), scope.cwd)
+    sess_files.write("{env.ws}/bad.jet", "run: fn() {{ print(missing_session_value) }}\n") !! panic("write bad input")
+    failed: shared5.session_invoke_local([String]{"check", "bad.jet", "--no-trace"}, env.ws, vars)
+    assert_eq(failed.exit_code, 1)
+    assert(failed.stderr.contains("missing_session_value"))
+    assert(!sess_files.exists(owner))
+    assert_eq(shared5.control_text("trace_file"), Val(owner))
+    assert_eq(shared5.output7().machine_enabled, scope.output.machine_enabled)
+    assert_eq(sess_files.cwd() !! panic("after rejected check"), scope.cwd)
+}

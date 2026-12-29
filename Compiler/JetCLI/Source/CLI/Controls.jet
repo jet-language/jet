@@ -178,8 +178,14 @@ control_group_variable: fn(control: cli_controls.JetCLIControlSpec) -[Env]> Stri
     None
 }
 
-// This jet process's words before its program's (Host.jet `jet_cli_main`).
+// An owner serves one invocation at a time. Its joined workers read the same
+// words, including an empty request. Keep settings and group precedence in
+// control_resolve, without encoding repeated values into environment strings.
+SESSION_WORDS: Shared{[String]?{None}}
+
+// Outside a session, read this process's own command line.
 control_words: fn() -> [String] {
+    if shared5.session_control_words() == .Val(request) { return request }
     ^words: [String]{controls_sys.executable()}
     loop word in controls_process.args() { words.push(word) }
     shared5.owned_flags(shared5.alias_args(words))
@@ -463,6 +469,16 @@ env_vars_registered_table: fn(registered: [RegisteredEnvValue]) -> String {
 }
 
 shared5: module {
+session_control_words: fn() -> [String]? {
+    held: SESSION_WORDS.guard_read()
+    held.value.copy()
+}
+
+session_set_control_words: fn(words: [String]?) {
+    held: SESSION_WORDS.guard_edit()
+    held.value = words.copy()
+}
+
 // The front door's E2104 for a group's variables that set its one setting
 // two ways: a group's Switch variable set off (`JET_TRACE=0`) while a value
 // variable of the group is set (`JET_TRACE_FILE`), or for a request to keep
