@@ -12,6 +12,7 @@ use {
     jet_environment_names.[ENV_JET_PROP_SEED]
     exit_codes: jet_foundation.exit_codes
     items_mod: jet_foundation.items
+    marker_names: jet_foundation.marker_names
     parser_mod: jet_parser.shared
     shared3: jet_sema.shared3
     shared4_mod: jet_pkg_model.shared4
@@ -326,6 +327,19 @@ prove_facts: fn(identity: shared5.ProveIdentity, member: shared5.ProveMember, it
     parsed: parser_mod.parse_source(member.source.bytes())
     if shared5.errors2(parsed.diagnostics).len() == 0 {
         prove_item_facts(parsed.names, parsed.program.tables, identity, member, parsed.program.items, ^items, ^contracts)
+        // The parser stores each block clause as a switched marker with
+        // normalized condition and message arguments. Lookahead can leave
+        // multiple rows for one source site, even inside a nested body.
+        ^sites: [Int:Bool]{}
+        loop kind in parsed.program.tables.marked_kinds {
+            if kind == .Switched(marker) && marker.args.len() == 2 && marker.args[0] == .Expr(condition) {
+                name: names_mod.ast_name_text(parsed.names, marker.name)
+                if name != marker_names.MARKER_PRE && name != marker_names.MARKER_POST { skip }
+                if sites.get(marker.span.start) != None { skip }
+                sites[marker.span.start] = true
+                prove_contract(parsed.program.tables, identity, member, marker_names.MARKER_RAW, name, condition, ^contracts)
+            }
+        }
     }
     if items.len() > before {
         return
@@ -388,17 +402,17 @@ prove_func_facts: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTable
         prove_fact(identity, member, "taint", "taint", func.span, "{fn_name} scrubs {names_mod.ast_name_text(ast_names, func.scrub_tag)}", ^items)
     }
     loop clause in func.pre {
-        prove_contract(tables, identity, member, names_mod.ast_name_text(ast_names, func.name), "Requires", clause, ^contracts)
+        prove_contract(tables, identity, member, fn_name, marker_names.MARKER_PRE, clause.cond, ^contracts)
     }
     loop clause in func.post {
-        prove_contract(tables, identity, member, names_mod.ast_name_text(ast_names, func.name), "Ensures", clause, ^contracts)
+        prove_contract(tables, identity, member, fn_name, marker_names.MARKER_POST, clause.cond, ^contracts)
     }
 }
 
 // A declared clause, placed where its condition starts: the site the
 // runtime names when it checks the clause (JetSema Contracts.jet).
-prove_contract: fn(tables: foundation.ASTTables, identity: shared5.ProveIdentity, member: shared5.ProveMember, function: String, marker: String, clause: foundation.ContractClause, contracts: ^[ProveContract]) {
-    span: foundation.ast_expr_span(tables, clause.cond)
+prove_contract: fn(tables: foundation.ASTTables, identity: shared5.ProveIdentity, member: shared5.ProveMember, function: String, marker: String, condition: foundation.ExprNode, contracts: ^[ProveContract]) {
+    span: foundation.ast_expr_span(tables, condition)
     contracts.push(
         ProveContract{
             id: shared5.prove_evidence_id(identity, "contract", member.path, shared5.prove_span_text(member.source, span), "{function} #{marker}"),
@@ -577,6 +591,35 @@ prove_input_seed: fn(input_sha256: String) -> Int {
     ^seed: Int{digest[0]} %% 128
     loop index in 1..<8 { seed = seed * 256 + (Int{digest[index]}) }
     seed
+}
+
+#Test("proof matches each audited block condition separately from the function") {
+    source: `#Ensures(true, "function")
+probe: fn() {
+    #Requires(true, "entry")
+    #Ensures(true, "exit")
+    #Raw("local arithmetic") { print(1) }
+}
+`
+    member: shared5.ProveMember{path: "probe.jet", absolute: "probe.jet", source: source, sha256: ""}
+    identity: shared5.ProveIdentity{
+        kind: "file", root: "", authority_root: "", input_sha256: "", members: [run_receipt.Input]{},
+        source_digest: "", lock_digest: "", build_digest: "", core_abi: "", profile: "", mir_hash: "", mir_json: "",
+    }
+    ^items: [ProveFrontItem]{}
+    ^declared: [ProveContract]{}
+    prove_facts(identity, member, ^items, ^declared)
+    assert_eq(declared.len(), 3)
+    seen: ProveObserved{marker: "Ensures", path: "probe.jet", line: 4, column: 14, held: false, expected: false, evidence: "exit", message: ""}
+    settled: prove_contracts_settle(declared, [ProveObserved]{seen})
+    ^lines: [Int]{}
+    loop clause in settled {
+        lines.push(clause.line)
+        assert_eq(clause.marker, if clause.line == 3 { "Requires" } else { "Ensures" })
+        assert_eq(clause.state, if clause.line == 4 { 1 } else { -1 })
+    }
+    lines.sort()
+    assert_eq(lines, [Int]{1, 3, 4})
 }
 
 #Test("prove property seeds follow the target's inputs") {
