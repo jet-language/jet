@@ -56,12 +56,12 @@ read_record: fn(calls: Shared<Int>, ready: Int, missing: Bool) -> Int StoreError
 }
 
 #[Deadline(200ms), Retry(attempts: 3, backoff: 1ms)]
-read_with_deadline: fn(calls: Shared<Int>, ready: Int) -[IO, Time.Wait, Context.Read, State.Replace]> Int StoreError! {
+read_with_deadline: fn(calls: Shared<Int>, ready: Int) -[IO, Time.Wait, Context.Read, State.Replace]> Int (StoreError | TimeoutError)! {
     read_record(calls, ready, false)!
 }
 
 #[Deadline(20ms), Retry(attempts: 5, backoff: 500ms)]
-read_past_budget: fn(calls: Shared<Int>) -[IO, Time.Wait, Context.Read, State.Replace]> Int StoreError! {
+read_past_budget: fn(calls: Shared<Int>) -[IO, Time.Wait, Context.Read, State.Replace]> Int (StoreError | TimeoutError)! {
     read_record(calls, 9, false)!
 }
 
@@ -162,14 +162,20 @@ run: fn() {
 
     fn_calls: Shared{0}
     fn_value: read_with_deadline(fn_calls, 3) !! {
-        print("gave up: {err}")
+        if err == {
+            .StoreError(reason) -> print("gave up: {reason}")
+            .TimeoutError(reason) -> print("gave up: {reason}")
+        }
         0
     }
     print("fn value: {fn_value}")
 
     short_budget: Shared{0}
     _: read_past_budget(short_budget) !! {
-        print("budget stopped: {err}")
+        if err == {
+            .StoreError(reason) -> print("budget stopped: {reason}")
+            .TimeoutError(reason) -> print("budget stopped: {reason}")
+        }
         0
     }
 }

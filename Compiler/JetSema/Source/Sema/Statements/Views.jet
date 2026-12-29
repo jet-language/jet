@@ -108,11 +108,11 @@ stmt_record_static_view_return: fn(provenance: ^foundation.ViewProvenanceMap, sl
     true
 }
 
-stmt_call_return_views_at: fn(span: foundation.Span, context: shared3.CheckContext) -> [shared3.CallReturnViewFact] {
+stmt_call_return_views_at: fn(span: foundation.Span, context: shared3.CheckContext, arm_id: U32?{None}) -> [shared3.CallReturnViewFact] {
     ^index: context.call_return_views.len() - 1
     loop index >= 0 {
         row: context.call_return_views[index]
-        if row.span.start == span.start && row.span.end == span.end { return row.facts.copy() }
+        if row.span.start == span.start && row.span.end == span.end && row.arm_id == arm_id { return row.facts.copy() }
         index -= 1
     }
     [shared3.CallReturnViewFact]{}
@@ -589,9 +589,12 @@ stmt_local_view_facts_inner: fn(type_delta: [foundation.InternerDelta], type_tab
         .If -> {
             then_value: foundation.ast_over_expr_if(tables, own, expr).then_value
             else_value: foundation.ast_over_expr_if(tables, own, expr).else_value
-            ^result: stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, then_value, scopes, ^state, ^context, aggregate, allow_aggregate, elements)
-            loop fact in stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, else_value, scopes, ^state, ^context, aggregate, allow_aggregate, elements) {
-                result.push(fact)
+            ^result: [shared3.CallReturnViewFact]{}
+            loop arm in [then_value, else_value] {
+                // Each child saved its owners while its bindings were live.
+                // The enclosing arm checks them again before its own rollback.
+                kept: stmt_call_return_views_at(overlay.ast_over_expr_span(tables, own, arm), context, arm_id: Val(arm.id))
+                loop fact in kept { result.push(fact) }
             }
             return result
         }
@@ -1131,6 +1134,21 @@ stmt_ident_is_collection: fn(type_table: foundation.Interner, type_delta: [found
 }
 
 shared3: module {
+stmt_record_local_arm_views: fn(type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, arm_value: foundation.ExprNode, ty: foundation.TypeID, program: ProgramTables, check: ^BodyCheck) {
+    table: program.registration_graph.interner
+    span: overlay.ast_over_expr_span(tables, check.tables_own, arm_value)
+    // Call facts already survive rollback. Preserve the local part of the
+    // same stored value here, including a pattern name such as `.Full(v)`.
+    value: stmt_copy_operand(tables, check.tables_own, arm_value) ?? arm_value
+    local: stmt_local_view_facts_inner(type_delta, table, table.names, tables, ^check.tables_own, value, check.scopes, ^check.state, ^check.context, true, true, true)
+    facts: stmt_view_facts_of_type(table, type_delta, local, ty)
+    depth: check.state.scope_depth - 1
+    calls: stmt_view_facts_of_type(table, type_delta, stmt_call_return_views_for_expr(table.names, tables, check.tables_own, value, check.scopes, check.context), ty)
+    if calls.len() > 0 && stmt_refuse_view_escape(table, type_delta, "arm result", foundation.symbol_none(), depth, calls, span, check.scopes, check.state, ^check.diagnostics) { return }
+    if facts.len() == 0 || stmt_refuse_view_escape(table, type_delta, "arm result", foundation.symbol_none(), depth, facts, span, check.scopes, check.state, ^check.diagnostics) { return }
+    check.context.call_return_views.push(CallReturnView{span: span, arm_id: Val(arm_value.id), facts: facts})
+}
+
 stmt_type_may_hold_view: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID) -> Bool {
     module_row: names.module_index(module_identity)
     kept: type_facts_kept(type_delta, ty, module_row)
@@ -2116,7 +2134,12 @@ stmt_record_assignment_views: fn(type_table: foundation.Interner, type_delta: [f
 // type is a view owns no storage, so it is never the owner that ends.
 stmt_refuse_outliving_owner: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], carrier: String, carrier_id: foundation.SymbolID, facts: [CallReturnViewFact], span: foundation.Span, scopes: ScopeTable, state: OwnershipState, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     carrier_row: ownership_declaration_index(state, carrier_id) ?? return false
-    carrier_depth: state.declarations[carrier_row].scope_depth
+    stmt_refuse_view_escape(type_table, type_delta, carrier, carrier_id, state.declarations[carrier_row].scope_depth, facts, span, scopes, state, ^diagnostics)
+}
+
+// An arm hands its value to the enclosing scope, just as a store hands
+// its value to the destination's scope. Follow intervening carriers first.
+stmt_refuse_view_escape: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], carrier: String, carrier_id: foundation.SymbolID, carrier_depth: Int, facts: [CallReturnViewFact], span: foundation.Span, scopes: ScopeTable, state: OwnershipState, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     ^pending: [foundation.SymbolID]{}
     loop fact in facts {
         loop place in fact.places {

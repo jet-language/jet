@@ -144,12 +144,12 @@ priv attempt_flaky: fn(counter: Shared<Int>, ready: Int) -> Int Flaky! {
 }
 
 #[Deadline(200ms), Retry(attempts: 3, backoff: 1ms)]
-priv wrapped_deadline_retry_fn: fn(counter: Shared<Int>, ready: Int) -[Time.Wait, Context.Read, State.Replace]> Int Flaky! {
+priv wrapped_deadline_retry_fn: fn(counter: Shared<Int>, ready: Int) -[Time.Wait, Context.Read, State.Replace]> Int (Flaky | TimeoutError)! {
     attempt_flaky(counter, ready)!
 }
 
 #[Deadline(20ms), Retry(attempts: 5, backoff: 500ms)]
-priv wrapped_short_deadline_fn: fn(counter: Shared<Int>) -[Time.Wait, Context.Read, State.Replace]> Int Flaky! {
+priv wrapped_short_deadline_fn: fn(counter: Shared<Int>) -[Time.Wait, Context.Read, State.Replace]> Int (Flaky | TimeoutError)! {
     attempt_flaky(counter, 9)!
 }
 
@@ -208,7 +208,10 @@ priv wrapped_short_deadline_fn: fn(counter: Shared<Int>) -[Time.Wait, Context.Re
     short_calls: Shared{0}
     before_short: time.instant()
     short_got: wrapped_short_deadline_fn(short_calls) !! {
-        assert(err == .Busy)
+        if err == {
+            .Flaky(reason) -> assert(reason == .Busy)
+            .TimeoutError(_) -> panic("the retry must return the busy failure before sleeping")
+        }
         0
     }
     elapsed_short: time.instant().difference(before_short)

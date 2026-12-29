@@ -1009,13 +1009,17 @@ stmt_check_returned_value: fn(type_delta: ^[foundation.InternerDelta], tables: f
     Val(checked)
 }
 
-// One arm of a value `if` handed back whole (SemaCheckContext.returned_if_span):
-// an arm that reaches the end hands back its own value, so it records that
-// value's views here, where its names are live. A nested `if` arm records
-// its own arms, and an arm that leaves hands back nothing.
-stmt_record_returned_arm_views: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, arm_value: foundation.ExprNode, checked: TExpr, reaches_end: Bool, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
-    if !reaches_end || foundation.ast_over_expr_kind(tables, check.tables_own, arm_value) == .If || foundation.ast_over_expr_kind(tables, check.tables_own, arm_value) == .NoElse { return }
-    ^_: stmt_record_returned_value_views(^type_delta, tables, arm_value, checked, return_type, program, environment, ^check)
+// Returned leaves publish directly. A stored value crosses each enclosing
+// arm boundary, including the one that owns a nested conditional's source.
+stmt_record_arm_views: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, arm_value: foundation.ExprNode, checked: TExpr, reaches_end: Bool, returned: Bool, return_type: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+    if !reaches_end || foundation.ast_over_expr_kind(tables, check.tables_own, arm_value) == .NoElse { return }
+    if returned {
+        if foundation.ast_over_expr_kind(tables, check.tables_own, arm_value) == .If { return }
+        ^_: stmt_record_returned_value_views(^type_delta, tables, arm_value, checked, return_type, program, environment, ^check)
+        return
+    }
+    if foundation.type_is_none(checked.ty) || stmt_materializes_view(check.context.arena.tree, checked) || !stmt_type_may_hold_view(^type_delta, program, environment.module_identity, checked.ty) { return }
+    stmt_record_local_arm_views(type_delta, tables, arm_value, checked.ty, program, ^check)
 }
 
 // A `Never!` contract denies failure, so an `Err(…)` it returns (a `return`

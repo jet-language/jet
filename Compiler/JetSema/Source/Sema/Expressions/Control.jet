@@ -2300,7 +2300,7 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     }
     // A value `if` handed back whole (SemaCheckContext.returned_if_span) has no
     // value of its own: each arm records the views it hands back, in its own
-    // scope (sema_stmt_record_returned_arm_views). A nested `if` arm is handed
+    // scope (sema_stmt_record_arm_views). A nested `if` arm is handed
     // back whole in turn; an `else if` link shares this level's span.
     returned: check.context.returned_if_span == (Val(span))
     // Each arm runs in its own frame on the live scope table and on the live
@@ -2339,6 +2339,7 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     defer_then_err: foundation.type_is_none(expected) && expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_value, check.scopes)
     defer_then: defer_then_err || (sibling_rule && expression_bare_absent_arm(program.registration_graph.interner.names, tables, check.tables_own, then_value, false))
     ^then_first: shared3.TExpr?{None}
+    then_falls_through: !shared3.stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body)
     ^deferred_then_scopes: [shared3.ScopeDelta]{}
     ^deferred_then_state: [shared3.OwnershipState]{}
     ^saved_then_path: shared3.OwnershipPath?{None}
@@ -2362,9 +2363,8 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
             }
             return None
         }
-        if returned && !quiet_then {
-            no_fallthrough: shared3.stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body)
-            shared3.stmt_record_returned_arm_views(^type_delta, tables, then_value, first, !no_fallthrough && first.ty != foundation.TYPE_ID_NEVER, then_mark.return_type, program, environment, ^check)
+        if !quiet_then {
+            shared3.stmt_record_arm_views(^type_delta, tables, then_value, first, then_falls_through && first.ty != foundation.TYPE_ID_NEVER, returned, then_mark.return_type, program, environment, ^check)
         }
         then_first = Val(first)
         shared3.check_scope_end(check.state, ^then_end_diagnostics)
@@ -2429,7 +2429,7 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         return None
     }
     else_reaches_merge: !shared3.stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, else_body) && else_checked.ty != foundation.TYPE_ID_NEVER
-    if returned { shared3.stmt_record_returned_arm_views(^type_delta, tables, else_value, else_checked, else_reaches_merge, else_mark.return_type, program, environment, ^check) }
+    shared3.stmt_record_arm_views(^type_delta, tables, else_value, else_checked, else_reaches_merge, returned, else_mark.return_type, program, environment, ^check)
     shared3.leave_scope(^check)
     shared3.scope_rollback(^check.scopes, else_mark)
     else_path: shared3.ownership_fork_path(check.state, fork)
@@ -2441,9 +2441,8 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         shared3.body_check_swap_state(^check, ^deferred_then_state[0])
         resume: shared3.scope_resume(^check.scopes, ^deferred_then_scopes[0])
         ^deferred_checked: shared3.check_expression(^type_delta, tables, then_value, deferred_expected, program, environment, ^check)
-        if returned && !quiet_then && deferred_checked == .Val(deferred_arm) {
-            no_fallthrough2: shared3.stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body)
-            shared3.stmt_record_returned_arm_views(^type_delta, tables, then_value, deferred_arm, !no_fallthrough2 && deferred_arm.ty != foundation.TYPE_ID_NEVER, then_mark.return_type, program, environment, ^check)
+        if !quiet_then && deferred_checked == .Val(deferred_arm) {
+            shared3.stmt_record_arm_views(^type_delta, tables, then_value, deferred_arm, then_falls_through && deferred_arm.ty != foundation.TYPE_ID_NEVER, returned, then_mark.return_type, program, environment, ^check)
         }
         shared3.scope_end_resume(^check.scopes, resume)
         shared3.body_check_swap_state(^check, ^deferred_then_state[0])
@@ -2465,7 +2464,7 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     if deferred_then_state.len() > 0 {
         shared3.ownership_keep_mutations(^check.state, deferred_then_state[0])
     }
-    then_reaches_merge: !shared3.stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body) && then_checked.ty != foundation.TYPE_ID_NEVER
+    then_reaches_merge: then_falls_through && then_checked.ty != foundation.TYPE_ID_NEVER
     if defer_then {
         shared3.check_scope_end(deferred_then_state[0], ^check.diagnostics)
         shared3.ownership_leave_scope(^deferred_then_state[0])
