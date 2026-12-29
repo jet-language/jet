@@ -15,17 +15,25 @@ use {
     shared4: jet_driver.shared4
 }
 
-// The constructor compiled into every dynamically linked Jet executable: it
-// hands glibc's pthread functions to the Jet runtime before `main` runs so
-// tasks and C code share glibc threads and TLS.
+// Install the runtime hooks before constructors can start tasks. The runtime
+// passes (id, entry, start, bytes), while pthread_create takes attributes.
 dynamic_threads_c: fn() -> String {
     lines: [String]{
         "#include <pthread.h>",
-        "/* Register glibc pthread hooks with the Jet runtime before main. */",
-        "extern void jet_rt_thread_libc(void*, void*, void*, void*, void*, void*);",
-        "__attribute__((constructor)) static void jet_dyn_thread_init(void) {{",
-        "    jet_rt_thread_libc((void*)pthread_create, (void*)pthread_join, (void*)pthread_detach, (void*)pthread_attr_init, (void*)pthread_attr_setstacksize, (void*)pthread_attr_destroy);",
+        "extern void jet_rt_thread_libc(void*, void*, void*);",
+        "static int jet_dyn_create(pthread_t *id, void *(*entry)(void *), void *start, size_t bytes) {{",
+        "    pthread_attr_t attr;",
+        "    int err = pthread_attr_init(&attr);",
+        "    if (err) return err;",
+        "    err = pthread_attr_setstacksize(&attr, bytes);",
+        "    if (!err) err = pthread_create(id, &attr, entry, start);",
+        "    pthread_attr_destroy(&attr);",
+        "    return err;",
         "}}",
+        "static void jet_dyn_thread_init(void) {{",
+        "    jet_rt_thread_libc((void*)jet_dyn_create, (void*)pthread_join, (void*)pthread_detach);",
+        "}}",
+        "static void (*const jet_dyn_preinit)(void) __attribute__((used, section(\".preinit_array\"))) = jet_dyn_thread_init;",
     }
     "{lines.join("\n")}\n"
 }
