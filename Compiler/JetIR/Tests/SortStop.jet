@@ -4,7 +4,14 @@ use {
 }
 
 #Test("a comparator stop leaves all merge passes through copy-back and scratch release") {
+    check_sort_cleanup(false)
+    check_sort_cleanup(true)
+}
+
+priv check_sort_cleanup: fn(quiet_free: Bool) {
     ^m: shared3.module_new()
+    if quiet_free { m.quiet_exports = "jet_rt_free\njet_rt_mem_move\n".bytes() }
+    assert(shared3.route_can_stop(m, "jet_rt_free") == !quiet_free)
     m.stop_points = true
     p: shared3.program_standalone()
     ^b: shared3.builder_new(shared3.function_new(^m, "sort", "test:sort", "", "sort.jet", 1))
@@ -51,5 +58,14 @@ use {
     assert_eq(b.f.args[b.f.b[restore] + 1], b.f.a[cleanup])
     assert_eq(b.f.c[cleanup + 1] + 1, free)
     assert_eq(b.f.args[b.f.b[free]], b.f.dst[alloc])
+    assert(b.f.op[free + 1] == .Call && shared3.name2(m, m.functions[b.f.a[free + 1]].key) == shared3.STOP_POLL_KEY)
+    assert(b.f.op[free + 2] == .If)
+    // The helper returns directly. The caller owns the list and its cleanup.
+    assert(b.f.op[free + 3] == .Return && b.f.c[free + 2] == free + 4)
+    poll: b.f.a[free + 1]
+    trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -1
+    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -1
+    checked: shared3.opt_polls_checked(m, b.f, poll, trap, turn, free + 1)
+    assert_eq(checked, if quiet_free { cleanup - 1 } else { free })
     loop at in cleanup..<free { assert(b.f.op[at] != .Return) }
 }
