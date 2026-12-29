@@ -11,7 +11,7 @@ priv wait_under_lock_row_waits: fn(row: [String]) -> Bool {
     false
 }
 
-priv wait_under_lock_module_suppressed: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], functions: [foundation.FnBody], span: foundation.Span, calls: shared3.EffectCallIndex, solved: [[String]], waits: [Int:Int]) -> Bool {
+priv wait_under_lock_module_suppressed: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], functions: [foundation.FnBody], input_position: Int, span: foundation.Span, calls: shared3.EffectCallIndex, solved: [[String]], facts: [shared3.CallSiteFact]) -> Bool {
     loop function in functions {
         if function.stand_in { skip }
         tree: function.tree
@@ -19,11 +19,11 @@ priv wait_under_lock_module_suppressed: fn(type_table: foundation.Interner, type
             stmt: body_mod.stmt_at(tree, stmt_row)
             if stmt == .While(_, condition, body, loop_span) {
                 if wait_under_lock_matches_loop(tree, condition, loop_span, span) {
-                    return wait_under_lock_stmts_wait(type_table, type_delta, tree, body, calls, solved, waits)
+                    return wait_under_lock_stmts_wait(type_table, type_delta, tree, body, calls, solved, facts, shared3.effect_caller_slot(calls, input_position, function.key))
                 }
             } else if stmt == .CountedLoop(_, _, condition, _, _, body, loop_span) {
                 if wait_under_lock_matches_loop(tree, condition, loop_span, span) {
-                    return wait_under_lock_stmts_wait(type_table, type_delta, tree, body, calls, solved, waits)
+                    return wait_under_lock_stmts_wait(type_table, type_delta, tree, body, calls, solved, facts, shared3.effect_caller_slot(calls, input_position, function.key))
                 }
             }
         }
@@ -38,7 +38,7 @@ priv wait_under_lock_matches_loop: fn(tree: foundation.Tree, condition: Int, loo
     cond_span.end == diag_span.end || foundation.template_within(tree.templates, cond_span, diag_span)
 }
 
-priv wait_under_lock_stmts_wait: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, body: [Int], calls: shared3.EffectCallIndex, solved: [[String]], waits: [Int:Int]) -> Bool {
+priv wait_under_lock_stmts_wait: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, body: [Int], calls: shared3.EffectCallIndex, solved: [[String]], facts: [shared3.CallSiteFact], caller: shared3.EffectCaller) -> Bool {
     ^work: [Int]{}
     loop stmt_id in body {
         stmt_index: stmt_id - tree.stmt_base
@@ -49,11 +49,49 @@ priv wait_under_lock_stmts_wait: fn(type_table: foundation.Interner, type_delta:
         node_id: work.pop() ?? break
         node: body_mod.node_at(tree, body_mod.node_index(tree, node_id))
         if node.kind == .Lambda(_) { skip }
-        if waits.get(node.span.start) == Val(node.span.end) { return true }
+        if shared3.effect_is_call(node.kind) && wait_under_lock_site_waits(calls, facts, caller, node.span, shared3.effect_node_callee(calls, tree, node), solved) { return true }
         if wait_under_lock_node_waits(type_table, type_delta, node.kind, calls, solved) { return true }
         body_mod.each_expr_child(tree, node, fn(^work, child: Int) { work.push(child) })
     }
     false
+}
+
+// A nested call can share a start offset with its enclosing expression.
+// Match only this caller and exact site, including repeated matching facts.
+priv wait_under_lock_site_waits: fn(calls: shared3.EffectCallIndex, facts: [shared3.CallSiteFact], caller: shared3.EffectCaller, span: foundation.Span, expected: foundation.SymbolID?, solved: [[String]]) -> Bool {
+    if caller.slot < 0 { return false }
+    sites: calls.modules[caller.module_index]
+    ^at: shared3.effect_exact_slot_at(sites, facts, caller.slot, span, expected)
+    if at < 0 { return false }
+    first_callee: facts[sites.positions[at]].callee.copy()
+    loop at >= 0 {
+        site: facts[sites.positions[at]]
+        if shared3.effects_cover_wait(site.facts.effect_bound) { return true }
+        if site.callee == .Val(symbol) && shared3.effect_node_index_symbol(calls.node_by_key, symbol) == .Val(target) {
+            if target >= 0 && target < solved.len() && wait_under_lock_row_waits(solved[target]) { return true }
+        }
+        at = shared3.effect_next_exact_slot(sites, facts, caller.slot, span, expected, first_callee, at + 1)
+    }
+    false
+}
+
+#Test("busy wait filtering isolates callers, spans and callees") {
+    span: foundation.Span{start: 20, end: 30}
+    outer: foundation.Span{start: 20, end: 42}
+    first: foundation.SymbolID{id: U32{11}}
+    second: foundation.SymbolID{id: U32{22}}
+    facts: [shared3.CallSiteFact]{
+        shared3.CallSiteFact{span: span, caller_key: "work", callee: Val(first), facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+        shared3.CallSiteFact{span: span, caller_key: "work", callee: Val(first), facts: shared3.CallSiteFacts{effect_bound: Val([foundation.EffectRowEntry]{foundation.EffectRowEntry{name: "Time.Wait", span: span}})}, discarded: false},
+        shared3.CallSiteFact{span: span, caller_key: "other", callee: Val(first), facts: shared3.CallSiteFacts{effect_bound: None}, discarded: false},
+    }
+    calls: shared3.EffectCallIndex{modules: [shared3.EffectModuleCalls]{shared3.effect_module_calls(facts)}, node_by_key: shared3.EffectNodeKeys{}}
+    caller: shared3.effect_caller_slot(calls, 0, "work")
+    other: shared3.effect_caller_slot(calls, 0, "other")
+    assert(wait_under_lock_site_waits(calls, facts, caller, span, Val(first), [[String]]{}))
+    assert(!wait_under_lock_site_waits(calls, facts, other, span, Val(first), [[String]]{}))
+    assert(!wait_under_lock_site_waits(calls, facts, caller, outer, Val(first), [[String]]{}))
+    assert(!wait_under_lock_site_waits(calls, facts, caller, span, Val(second), [[String]]{}))
 }
 
 priv wait_under_lock_node_waits: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], kind: foundation.NodeKind, calls: shared3.EffectCallIndex, solved: [[String]]) -> Bool {
@@ -91,8 +129,9 @@ priv wait_under_lock_node_waits: fn(type_table: foundation.Interner, type_delta:
 }
 
 shared3: module {
-effect_check_wait_under_lock: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: ^[GraphModuleResult], calls: EffectCallIndex, solved: [[String]]) {
-    loop module_index in 0..<modules.len() {
+effect_check_wait_under_lock: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: ^[GraphModuleResult], inputs: [EffectModuleInput], calls: EffectCallIndex, solved: [[String]]) {
+    loop (input_position, input) in inputs {
+        module_index: input.module_index
         ^has_candidate: false
         loop diagnostic in modules[module_index].diagnostics {
             if diagnostic.code == "L0207" {
@@ -101,26 +140,12 @@ effect_check_wait_under_lock: fn(type_table: foundation.Interner, type_delta: [f
             }
         }
         if !has_candidate { skip }
-        // A checked call can carry a bound, or resolve by symbol even when
-        // its declaration has no local node. Only visit sites in the body
-        // (not the loop condition or a nested lambda's deferred body).
-        ^waits: [Int:Int]{}
-        loop site in modules[module_index].call_facts {
-            if effects_cover_wait(site.facts.effect_bound) {
-                waits[site.span.start] = site.span.end
-            } else if site.callee == .Val(symbol) {
-                target: effect_node_index_symbol(calls.node_by_key, symbol) ?? skip
-                if target >= 0 && target < solved.len() && wait_under_lock_row_waits(solved[target]) {
-                    waits[site.span.start] = site.span.end
-                }
-            }
-        }
         ^index: modules[module_index].diagnostics.len()
         loop index > 0 {
             index -= 1
             if modules[module_index].diagnostics[index].code != "L0207" { skip }
             diag_span: modules[module_index].diagnostics[index].span ?? skip
-            if wait_under_lock_module_suppressed(type_table, type_delta, modules[module_index].functions, diag_span, calls, solved, waits) {
+            if wait_under_lock_module_suppressed(type_table, type_delta, modules[module_index].functions, input_position, diag_span, calls, solved, modules[module_index].call_facts) {
                 ^_: modules[module_index].diagnostics.remove(index, .Slot)
             }
         }
