@@ -1,0 +1,584 @@
+// A value that compile-time code computed, copied out of its child straight
+// into the bytes the program will hold: no tree of the value in between.
+//
+// The caller fills one shape per type (what its bytes are and where a pointer
+// stands in them), then feeds memory: `value_start` asks for the value's own
+// bytes, and each `value_feed` answers the last ask (`wants`) and may ask for
+// what those bytes point at. All open asks can be read in one system call.
+//
+// What a program holds differs from what the child holds in five ways: a text
+// up to 23 bytes stands in place, a longer one has no owner; a list has no
+// spare room; a box has a zero header, so nothing frees it; a node of a large
+// exact Int counts so high that it never ends; and gaps between fields are 0.
+priv SHAPE_OPEN: 0
+
+// `size` bytes as they stand.
+priv SHAPE_PLAIN: 1
+
+// An exact Int: a word, or a node behind the tag.
+priv SHAPE_INT: 2
+
+priv SHAPE_TEXT: 3
+
+// `count` 0, room, items: `to` at `stride`.
+priv SHAPE_LIST: 4
+
+// A word: 0, or a box of `to`.
+priv SHAPE_BOX: 5
+
+// Its parts, `first` to `end`: only gaps and what isn't plain.
+priv SHAPE_RECORD: 6
+
+// A number of its case, then the bytes of that case, in place.
+priv SHAPE_CASES: 7
+
+// The same in a box of its own, as large as the case needs.
+priv SHAPE_CASE_BOX: 8
+
+// `count` items of `to` at `stride`, in place.
+priv SHAPE_FIXED: 9
+
+// A map: all zero when the word at `stride` is 0, else its table is made by code.
+priv SHAPE_MAP: 10
+
+priv SHAPE_GAP: 11
+
+BOX_HEAD: 16
+
+TEXT_IN_PLACE: 23
+
+INT_COUNT: 4611686018427387904
+
+// Why a value has no bytes here.
+VALUE_WHOLE: 0
+// A map with entries: the program makes it when it starts, as today.
+VALUE_MAP: 1
+// A list longer than the limit for compile-time lists.
+VALUE_LONG: 2
+// The child's memory holds no such value (a defect, never the user's fault).
+VALUE_BROKEN: 3
+
+Part: struct {
+    at: Int,
+    shape: Int,
+}
+
+Shapes: struct {
+    kind: [Int]{[Int]{}},
+    size: [Int]{[Int]{}},
+    to: [Int]{[Int]{}},
+    count: [Int]{[Int]{}},
+    stride: [Int]{[Int]{}},
+    first: [Int]{[Int]{}},
+    end: [Int]{[Int]{}},
+    parts: [Part]{[Part]{}},
+    // the shape of each case's bytes, as large as its box, counted from its number on
+    cases: [Int]{[Int]{}},
+}
+
+priv WANT_ITEMS: 0
+priv WANT_TEXT: 1
+priv WANT_NODE: 2
+priv WANT_LIMBS: 3
+// A box of cases: first the number, then the box.
+priv WANT_CASE: 4
+
+Want: struct {
+    kind: Int,
+    // what to read in the child
+    at: Int,
+    count: Int,
+    shape: Int,
+    // the place in `bytes` that points at it
+    place: Int,
+    negative: Bool{false},
+}
+
+FinalValue: struct {
+    bytes: [U8]{[U8]{}},
+    // each place that holds an address inside `bytes`, and that address
+    fix_at: [Int]{[Int]{}},
+    fix_to: [Int]{[Int]{}},
+    // each place that holds the address of a text, which equal texts share
+    text_at: [Int]{[Int]{}},
+    text_start: [Int]{[Int]{}},
+    text_end: [Int]{[Int]{}},
+    texts: [U8]{[U8]{}},
+    wants: [Want]{[Want]{}},
+    limit: Int{0},
+    state: Int{0},
+}
+
+// A shape without its bytes yet, so that a type can name itself.
+shape_open: fn(s: ^Shapes) -> Int {
+    s.kind.push(SHAPE_OPEN)
+    s.size.push(0)
+    s.to.push(0)
+    s.count.push(0)
+    s.stride.push(0)
+    s.first.push(0)
+    s.end.push(0)
+    s.kind.len() - 1
+}
+
+priv shape_set: fn(s: ^Shapes, row: Int, kind: Int, size: Int, to: Int, count: Int, stride: Int) {
+    s.kind[row] = kind
+    s.size[row] = size
+    s.to[row] = to
+    s.count[row] = count
+    s.stride[row] = stride
+}
+
+shape_plain: fn(s: ^Shapes, row: Int, size: Int) { shape_set(^s, row, SHAPE_PLAIN, size, 0, 0, 0) }
+
+shape_int: fn(s: ^Shapes, row: Int) { shape_set(^s, row, SHAPE_INT, 8, 0, 0, 0) }
+
+shape_text: fn(s: ^Shapes, row: Int) { shape_set(^s, row, SHAPE_TEXT, 24, 0, 0, 0) }
+
+shape_list: fn(s: ^Shapes, row: Int, item: Int, stride: Int) { shape_set(^s, row, SHAPE_LIST, 24, item, 0, stride) }
+
+shape_box: fn(s: ^Shapes, row: Int, inner: Int) { shape_set(^s, row, SHAPE_BOX, 8, inner, 0, 0) }
+
+shape_map: fn(s: ^Shapes, row: Int, size: Int, count_at: Int) { shape_set(^s, row, SHAPE_MAP, size, 0, 0, count_at) }
+
+shape_fixed: fn(s: ^Shapes, row: Int, item: Int, count: Int, stride: Int) {
+    if s.kind[item] == SHAPE_PLAIN && s.size[item] == stride {
+        shape_plain(^s, row, count * stride)
+        return
+    }
+    shape_set(^s, row, SHAPE_FIXED, count * stride, item, count, stride)
+}
+
+priv shape_gap: fn(s: ^Shapes, at: Int, size: Int) {
+    row: shape_open(^s)
+    shape_set(^s, row, SHAPE_GAP, size, 0, 0, 0)
+    s.parts.push(Part{at: at, shape: row})
+}
+
+// A record of `size` bytes; `parts` in the order of their places.
+shape_record: fn(s: ^Shapes, row: Int, size: Int, parts: [Part]) {
+    first: s.parts.len()
+    ^at: 0
+    loop part in parts {
+        if part.at < at { panic("the parts of a value's shape overlap") }
+        if part.at > at { shape_gap(^s, at, part.at - at) }
+        if s.kind[part.shape] != SHAPE_PLAIN { s.parts.push(part.copy()) }
+        at = part.at + s.size[part.shape]
+    }
+    if at > size { panic("a part stands outside its value's shape") }
+    if at < size { shape_gap(^s, at, size - at) }
+    if s.parts.len() == first {
+        shape_plain(^s, row, size)
+        return
+    }
+    shape_set(^s, row, SHAPE_RECORD, size, 0, 0, 0)
+    s.first[row] = first
+    s.end[row] = s.parts.len()
+}
+
+// An enum whose cases carry values: `cases` are records that begin with the
+// 8 bytes of the number. `size` is 0 when the value is a box.
+shape_cases: fn(s: ^Shapes, row: Int, size: Int, cases: [Int]) {
+    shape_set(^s, row, if size > 0 { SHAPE_CASES } else { SHAPE_CASE_BOX }, if size > 0 { size } else { 8 }, 0, cases.len(), 0)
+    s.first[row] = s.cases.len()
+    s.cases.extend(cases[0..<cases.len()])
+    s.end[row] = s.cases.len()
+}
+
+word_read: fn(bytes: [U8], at: Int) -> Int {
+    ^word: 0
+    loop i in 0..<8 { word |= Int{bytes[at + i]} << (8 * i) }
+    word
+}
+
+word_put: fn(bytes: ^[U8], at: Int, word: Int) {
+    loop i in 0..<8 { bytes[at + i] = U8{(word >> (8 * i)) & 255} }
+}
+
+zero: fn(bytes: ^[U8], at: Int, count: Int) {
+    loop i in at..<at + count { bytes[i] = U8{0} }
+}
+
+room: fn(v: ^FinalValue, align: Int, size: Int) -> Int {
+    loop v.bytes.len() % align != 0 { v.bytes.push(U8{0}) }
+    at: v.bytes.len()
+    loop _ in 0..<size { v.bytes.push(U8{0}) }
+    at
+}
+
+point: fn(v: ^FinalValue, place: Int, to: Int) {
+    v.fix_at.push(place)
+    v.fix_to.push(to)
+}
+
+// Asks for a value of `shape` at `address` in the child.
+value_start: fn(s: Shapes, shape: Int, address: Int, limit: Int) -> FinalValue {
+    ^v: FinalValue{limit: limit}
+    v.wants.push(Want{kind: WANT_ITEMS, at: address, count: s.size[shape], shape: shape, place: -1})
+    v
+}
+
+// Settles `bytes[at..]`, which hold the child's bytes of one `shape`.
+priv settle: fn(s: Shapes, v: ^FinalValue, shape: Int, at: Int) {
+    kind: s.kind[shape]
+    if kind == SHAPE_PLAIN || v.state != VALUE_WHOLE { return }
+    if kind == SHAPE_GAP {
+        zero(^v.bytes, at, s.size[shape])
+        return
+    }
+    if kind == SHAPE_RECORD {
+        loop i in s.first[shape]..<s.end[shape] { settle(s, ^v, s.parts[i].shape, at + s.parts[i].at) }
+        return
+    }
+    if kind == SHAPE_FIXED {
+        loop i in 0..<s.count[shape] { settle(s, ^v, s.to[shape], at + i * s.stride[shape]) }
+        return
+    }
+    if kind == SHAPE_INT {
+        word: word_read(v.bytes, at)
+        // the tag of a node: bit 62 set, bit 63 clear
+        // (node 0 is an option's None, which stays a word)
+        if word >> 62 == 1 && word != INT_COUNT {
+            word_put(^v.bytes, at, 0)
+            v.wants.push(Want{kind: WANT_NODE, at: word & (INT_COUNT - 1), count: 40, shape: shape, place: at})
+        }
+        return
+    }
+    if kind == SHAPE_TEXT {
+        tag: Int{v.bytes[at + 23]}
+        if tag >= 192 && tag < 216 {
+            length: tag - 192
+            zero(^v.bytes, at + length, 24 - length)
+            if length > 0 { v.bytes[at + 23] = U8{tag} }
+            return
+        }
+        data: word_read(v.bytes, at)
+        length: word_read(v.bytes, at + 8)
+        zero(^v.bytes, at, 24)
+        if length > 0 { v.wants.push(Want{kind: WANT_TEXT, at: data, count: length, shape: shape, place: at}) }
+        return
+    }
+    if kind == SHAPE_LIST {
+        length: word_read(v.bytes, at)
+        data: word_read(v.bytes, at + 16)
+        zero(^v.bytes, at, 24)
+        if length == 0 { return }
+        if v.limit > 0 && length > v.limit {
+            v.state = VALUE_LONG
+            return
+        }
+        word_put(^v.bytes, at, length)
+        v.wants.push(Want{kind: WANT_ITEMS, at: data, count: length * s.stride[shape], shape: shape, place: at + 16})
+        return
+    }
+    if kind == SHAPE_BOX || kind == SHAPE_CASE_BOX {
+        address: word_read(v.bytes, at)
+        if address == 0 {
+            if kind == SHAPE_CASE_BOX { v.state = VALUE_BROKEN }
+            return
+        }
+        word_put(^v.bytes, at, 0)
+        if kind == SHAPE_BOX {
+            v.wants.push(Want{kind: WANT_ITEMS, at: address, count: s.size[s.to[shape]], shape: shape, place: at})
+        } else {
+            v.wants.push(Want{kind: WANT_CASE, at: address, count: 8, shape: shape, place: at})
+        }
+        return
+    }
+    if kind == SHAPE_CASES {
+        row: case_shape(s, ^v, shape, word_read(v.bytes, at)) ?? return
+        settle(s, ^v, row, at)
+        zero(^v.bytes, at + s.size[row], s.size[shape] - s.size[row])
+        return
+    }
+    if kind == SHAPE_MAP {
+        if word_read(v.bytes, at + s.stride[shape]) != 0 {
+            v.state = VALUE_MAP
+            return
+        }
+        zero(^v.bytes, at, s.size[shape])
+        return
+    }
+    panic("a value's shape was asked for before it was filled")
+}
+
+priv case_shape: fn(s: Shapes, v: ^FinalValue, shape: Int, number: Int) -> Int? {
+    if number < 0 || number >= s.count[shape] {
+        v.state = VALUE_BROKEN
+        return None
+    }
+    Val(s.cases[s.first[shape] + number])
+}
+
+// Answers the last of `wants`, taken off by the caller, with its bytes.
+value_feed: fn(s: Shapes, v: ^FinalValue, want: Want, got: [U8]) {
+    if v.state != VALUE_WHOLE { return }
+    if got.len() != want.count {
+        v.state = VALUE_BROKEN
+        return
+    }
+    if want.kind == WANT_ITEMS {
+        kind: s.kind[want.shape]
+        boxed: want.place >= 0 && kind != SHAPE_LIST
+        ^at: 0
+        if want.place >= 0 {
+            // a box begins with its head, a list's items with the first of them
+            head: room(^v, if boxed { 16 } else { 8 }, if boxed { BOX_HEAD } else { 0 })
+            at = if boxed { head + BOX_HEAD } else { head }
+            point(^v, want.place, at)
+        }
+        v.bytes.extend(got[0..<got.len()])
+        if kind == SHAPE_LIST && want.place >= 0 {
+            item: s.to[want.shape]
+            stride: s.stride[want.shape]
+            if s.kind[item] == SHAPE_PLAIN && s.size[item] == stride { return }
+            loop i in 0..<want.count /% stride {
+                settle(s, ^v, item, at + i * stride)
+                if stride > s.size[item] { zero(^v.bytes, at + i * stride + s.size[item], stride - s.size[item]) }
+            }
+            return
+        }
+        ^inner: want.shape
+        if boxed && kind == SHAPE_BOX {
+            inner = s.to[want.shape]
+        } else if boxed { inner = case_shape(s, ^v, want.shape, word_read(got, 0)) ?? return }
+        settle(s, ^v, inner, at)
+        loop v.bytes.len() % 8 != 0 { v.bytes.push(U8{0}) }
+        return
+    }
+    if want.kind == WANT_CASE {
+        row: case_shape(s, ^v, want.shape, word_read(got, 0)) ?? return
+        v.wants.push(Want{kind: WANT_ITEMS, at: want.at, count: s.size[row], shape: want.shape, place: want.place})
+        return
+    }
+    if want.kind == WANT_TEXT {
+        start: v.texts.len()
+        v.texts.extend(got[0..<got.len()])
+        text_done(^v, want.place, start)
+        return
+    }
+    if want.kind == WANT_NODE {
+        length: word_read(got, 32)
+        if length <= 0 {
+            v.state = VALUE_BROKEN
+            return
+        }
+        v.wants.push(Want{kind: WANT_LIMBS, at: word_read(got, 24), count: 4 * length, shape: want.shape, place: want.place, negative: word_read(got, 16) != 0})
+        return
+    }
+    // [count, 0, sign, limbs, length, room]
+    limbs: room(^v, 8, 0)
+    v.bytes.extend(got[0..<got.len()])
+    large_int(^v, want.place, limbs, want.count /% 4, want.negative)
+}
+
+// The node of an exact Int past the word, over its limbs in base 10^9.
+large_int: fn(v: ^FinalValue, place: Int, limbs: Int, length: Int, negative: Bool) {
+    node: room(^v, 8, 48)
+    word_put(^v.bytes, node, INT_COUNT)
+    if negative { word_put(^v.bytes, node + 16, 1) }
+    point(^v, node + 24, limbs)
+    word_put(^v.bytes, node + 32, length)
+    word_put(^v.bytes, node + 40, length)
+    // the tag stands in the address
+    point(^v, place, node + INT_COUNT)
+}
+
+// Keeps the first `count` rows.
+cut: fn<T>(rows: ^[T], count: Int) { loop rows.len() > count { _: rows.pop() } }
+
+// Text `texts[start..]` becomes the value at `place`, where all is zero.
+text_done: fn(v: ^FinalValue, place: Int, start: Int) {
+    count: v.texts.len() - start
+    if count <= TEXT_IN_PLACE {
+        loop i in 0..<count { v.bytes[place + i] = v.texts[start + i] }
+        if count > 0 { v.bytes[place + 23] = U8{192 + count} }
+        cut(^v.texts, start)
+        return
+    }
+    word_put(^v.bytes, place + 8, count)
+    v.bytes[place + 23] = U8{144}
+    v.text_at.push(place)
+    v.text_start.push(start)
+    v.text_end.push(v.texts.len())
+}
+
+// Whether the value of `shape` at `x` of `a` is the one at `y` of `b`, byte for
+// byte, whatever the order its parts lie in.
+same: fn(s: Shapes, shape: Int, a: FinalValue, x: Int, b: FinalValue, y: Int) -> Bool {
+    kind: s.kind[shape]
+    if kind == SHAPE_RECORD {
+        ^at: 0
+        loop i in s.first[shape]..<s.end[shape] {
+            part: s.parts[i]
+            loop k in at..<part.at { if a.bytes[x + k] != b.bytes[y + k] { return false } }
+            if !same(s, part.shape, a, x + part.at, b, y + part.at) { return false }
+            at = part.at + s.size[part.shape]
+        }
+        loop k in at..<s.size[shape] { if a.bytes[x + k] != b.bytes[y + k] { return false } }
+        return true
+    }
+    if kind == SHAPE_FIXED {
+        loop i in 0..<s.count[shape] { if !same(s, s.to[shape], a, x + i * s.stride[shape], b, y + i * s.stride[shape]) { return false } }
+        return true
+    }
+    loop k in 0..<s.size[shape] { if a.bytes[x + k] != b.bytes[y + k] { return false } }
+    if kind == SHAPE_TEXT { return pointed_text(a, x) == pointed_text(b, y) }
+    ^to_a: pointed(a, if kind == SHAPE_LIST { x + 16 } else { x })
+    ^to_b: pointed(b, if kind == SHAPE_LIST { y + 16 } else { y })
+    if to_a < 0 || to_b < 0 { return to_a == to_b }
+    if kind == SHAPE_LIST {
+        loop i in 0..<word_read(a.bytes, x) { if !same(s, s.to[shape], a, to_a + i * s.stride[shape], b, to_b + i * s.stride[shape]) { return false } }
+        return true
+    }
+    if kind == SHAPE_BOX {
+        loop k in 1..BOX_HEAD { if a.bytes[to_a - k] != b.bytes[to_b - k] { return false } }
+        return same(s, s.to[shape], a, to_a, b, to_b)
+    }
+    if kind == SHAPE_INT {
+        to_a -= INT_COUNT
+        to_b -= INT_COUNT
+        loop k in 0..<48 { if a.bytes[to_a + k] != b.bytes[to_b + k] { return false } }
+        from: pointed(a, to_a + 24)
+        with: pointed(b, to_b + 24)
+        loop k in 0..<4 * word_read(a.bytes, to_a + 32) { if a.bytes[from + k] != b.bytes[with + k] { return false } }
+        return true
+    }
+    false
+}
+
+// What the address at `place` names, -1 for none.
+priv pointed: fn(v: FinalValue, place: Int) -> Int {
+    loop (i, at) in v.fix_at { if at == place { return v.fix_to[i] } }
+    -1
+}
+
+priv pointed_text: fn(v: FinalValue, place: Int) -> [U8] {
+    loop (i, at) in v.text_at { if at == place { return v.texts.slice(v.text_start[i], v.text_end[i]) } }
+    [U8]{}
+}
+
+priv test_bytes: fn(words: [Int]) -> [U8] {
+    ^bytes: [U8]{}
+    loop word in words {
+        loop i in 0..<8 { bytes.push(U8{(word >> (8 * i)) & 255}) }
+    }
+    bytes
+}
+
+// A text as the child holds it: in place up to 23 bytes, else with an owner.
+priv test_text: fn(address: Int, text: String) -> [U8] {
+    if text.len() <= 23 {
+        ^bytes: text.bytes().copy()
+        loop bytes.len() < 23 { bytes.push(U8{170}) }
+        bytes.push(U8{192 + text.len()})
+        return bytes
+    }
+    ^bytes: test_bytes([Int]{address, text.len(), 77})
+    bytes[23] = U8{128}
+    bytes
+}
+
+priv test_read: fn(shapes: Shapes, shape: Int, limit: Int, at: [Int], held: [[U8]]) -> FinalValue {
+    ^v: value_start(shapes, shape, at[0], limit)
+    loop {
+        want: v.wants.pop() ?? break
+        row: loop (i, start) in at { if start == want.at { break i } } ?? panic("the value asks for address {want.at}, where nothing stands")
+        value_feed(shapes, ^v, want, held[row].slice(0, want.count))
+    }
+    v
+}
+
+#Test("a computed value becomes final bytes: texts, lists, boxes, large numbers and gaps") {
+    long: "a text that is longer than twenty-three bytes"
+    ^s: Shapes{}
+    byte: shape_open(^s)
+    shape_plain(^s, byte, 1)
+    number: shape_open(^s)
+    shape_int(^s, number)
+    text: shape_open(^s)
+    shape_text(^s, text)
+    // Row{next: Row?, name: String, n: Int, flag: Bool}: it names itself
+    record: shape_open(^s)
+    next: shape_open(^s)
+    shape_box(^s, next, record)
+    shape_record(^s, record, 48, [Part]{Part{at: 0, shape: next}, Part{at: 8, shape: text}, Part{at: 32, shape: number}, Part{at: 40, shape: byte}})
+    rows: shape_open(^s)
+    shape_list(^s, rows, record, 48)
+    ^one: test_bytes([Int]{900})
+    one.extend(test_text(0, "short"))
+    // the last word: a flag, then rubbish in the gap
+    one.extend(test_bytes([Int]{4611686018427387904 + 500, 1 + (255 << 8)}))
+    ^two: test_bytes([Int]{0})
+    two.extend(test_text(600, long))
+    two.extend(test_bytes([Int]{-5, 0}))
+    ^items: one.copy()
+    items.extend(two)
+    ^inner: test_bytes([Int]{0})
+    inner.extend(test_text(0, ""))
+    inner.extend(test_bytes([Int]{4611686018427387904, 1}))
+    at: [Int]{100, 200, 900, 600, 500, 700}
+    held: [[U8]]{test_bytes([Int]{2, 9, 200}), items, inner, long.bytes().copy(), test_bytes([Int]{3, 0, 1, 700, 3, 8}), test_bytes([Int]{7 + (8 << 32), 9})}
+    v: test_read(s, rows, 0, at, held)
+    assert_eq(v.state, VALUE_WHOLE)
+    assert_eq(v.wants.len(), 0)
+    assert_eq(v.bytes.slice(0, 16), test_bytes([Int]{2, 0}))
+    ^to: [Int:Int]{}
+    loop (i, place) in v.fix_at {
+        assert_eq(word_read(v.bytes, place), 0)
+        to[place] = v.fix_to[i]
+    }
+    first: to[16]
+    assert_eq(first, 24)
+    // the short text stands in place, with zeros behind it
+    assert_eq(v.bytes.slice(first + 8, first + 13), "short".bytes().copy())
+    assert_eq(Int{v.bytes[first + 13]}, 0)
+    assert_eq(Int{v.bytes[first + 31]}, 197)
+    // the flag stays, the gap is cleared
+    assert_eq(word_read(v.bytes, first + 40), 1)
+    // the large number: its tag, then its node over three limbs
+    node: to[first + 32] - INT_COUNT
+    assert_eq(v.bytes.slice(node, node + 48), test_bytes([Int]{INT_COUNT, 0, 1, 0, 3, 3}))
+    assert_eq(v.bytes.slice(to[node + 24], to[node + 24] + 12), held[5].slice(0, 12))
+    // the box: a head of zeros; an empty text is all zero, None stays None
+    boxed: to[first]
+    assert_eq(boxed % 16, 0)
+    assert_eq(v.bytes.slice(boxed - 16, boxed + 48), test_bytes([Int]{0, 0, 0, 0, 0, 0, 4611686018427387904, 1}))
+    // the second row: a long text without an owner
+    second: first + 48
+    assert_eq(v.text_at, [Int]{second + 8})
+    assert_eq(v.texts, long.bytes().copy())
+    assert_eq(word_read(v.bytes, second + 16), long.len())
+    assert_eq(word_read(v.bytes, second + 24), 144 << 56)
+    assert_eq(word_read(v.bytes, second + 32), 18446744073709551611)
+    assert_eq(test_read(s, rows, 1, at, held).state, VALUE_LONG)
+}
+
+#Test("cases clear what the last case left behind, and a map with entries is refused") {
+    ^s: Shapes{}
+    text: shape_open(^s)
+    shape_text(^s, text)
+    word: shape_open(^s)
+    shape_plain(^s, word, 8)
+    none: shape_open(^s)
+    shape_record(^s, none, 8, [Part]{Part{at: 0, shape: word}})
+    named: shape_open(^s)
+    shape_record(^s, named, 32, [Part]{Part{at: 0, shape: word}, Part{at: 8, shape: text}})
+    placed: shape_open(^s)
+    shape_cases(^s, placed, 32, [Int]{none, named})
+    boxed: shape_open(^s)
+    shape_cases(^s, boxed, 0, [Int]{none, named})
+    map: shape_open(^s)
+    shape_map(^s, map, 24, 8)
+    rubbish: test_read(s, placed, 0, [Int]{100}, [[U8]]{test_bytes([Int]{0, 5, 6, 7})})
+    assert_eq(rubbish.bytes, test_bytes([Int]{0, 0, 0, 0}))
+    ^case: test_bytes([Int]{1})
+    case.extend(test_text(0, "abc"))
+    v: test_read(s, boxed, 0, [Int]{100, 200}, [[U8]]{test_bytes([Int]{200}), case})
+    assert_eq(v.fix_to, [Int]{32})
+    assert_eq(word_read(v.bytes, 32), 1)
+    assert_eq(Int{v.bytes[32 + 31]}, 195)
+    assert_eq(test_read(s, placed, 0, [Int]{100}, [[U8]]{test_bytes([Int]{2, 0, 0, 0})}).state, VALUE_BROKEN)
+    assert_eq(test_read(s, map, 0, [Int]{100}, [[U8]]{test_bytes([Int]{9, 0, 3})}).bytes, test_bytes([Int]{0, 0, 0}))
+    assert_eq(test_read(s, map, 0, [Int]{100}, [[U8]]{test_bytes([Int]{9, 2, 3})}).state, VALUE_MAP)
+}

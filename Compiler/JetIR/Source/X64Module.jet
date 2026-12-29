@@ -1937,6 +1937,71 @@ priv x64_owned_tail_module: fn() -> shared3.Module {
     }
 }
 
+#Test("an unmapped retained row refuses before creating a feeder") {
+    m: x64_owned_tail_module()
+    ^fast: shared3.x64_fast_module_empty()
+    fast.join.part_of = [Int]{-1}
+    ^seat: shared3.JoinWorkspace{}
+    points: shared3.FlatPoints{poll: -1, trap: -1, turn: -1}
+    ^log: [String]{}
+    loop row in 0..<2 {
+        assert(shared3.join_made(^seat, m, fast, row, points, ^log) == None, "an absent mapping must decline")
+    }
+    assert_eq(seat.joins.len(), 0)
+    assert_eq(log.len(), 0)
+}
+
+#Test("a closed retained selector preserves full selection with a packet present") {
+    assert(!shared3.retained_selection_enabled(), "retained dispatch requires a separate admission")
+    threads: threads_mod.compiler_threads_single()
+    loop fast in [Bool]{false, true} {
+        ^plain: x64_owned_tail_module()
+        plain.fast_o0 = fast
+        ^given: x64_owned_tail_module()
+        given.fast_o0 = fast
+        packet: shared3_mod.CoreKept{
+            parts: [shared3_mod.CorePart]{}, key: [String]{}, method: [String]{},
+            type_id: [foundation.TypeID]{}, names: [String]{}, source: [[U8]]{},
+            constant: [Int]{}, settled: [Bool]{}, values: shared3_mod.CoreValues{},
+        }
+        expected: shared3.x64_compile_module_logged(plain, threads, [String]{}, program_only: true)
+        actual: shared3.x64_compile_module_logged(given, threads, [String]{}, program_only: true, kept: [shared3_mod.CoreKept]{packet})
+        assert(expected.errors.is_empty(), expected.errors.join("; "))
+        assert(actual.errors.is_empty(), actual.errors.join("; "))
+        assert(expected.functions.len() > 0, "the selector must emit the entry")
+        assert_eq(actual.functions.len(), expected.functions.len())
+        assert_eq(actual.debug.len(), expected.functions.len())
+        assert_eq(expected.debug.len(), expected.functions.len())
+        assert_eq(actual.log, expected.log)
+        loop (i, f) in expected.functions {
+            other: actual.functions[i]
+            assert_eq(other.id.value, f.id.value)
+            assert_eq(other.code, f.code)
+            assert_eq(other.relocs.len(), f.relocs.len())
+            loop (at, reloc) in f.relocs {
+                assert_eq(other.relocs[at].at, reloc.at)
+                assert_eq(other.relocs[at].kind, reloc.kind)
+                assert_eq(other.relocs[at].target, reloc.target)
+                assert_eq(other.relocs[at].symbol, reloc.symbol)
+            }
+            a: expected.debug[i]
+            b: actual.debug[i]
+            assert_eq(b.cfi, a.cfi)
+            assert_eq(b.body, a.body)
+            assert_eq(b.stack, a.stack)
+            assert_eq(b.finished.rows.len(), 0)
+            assert_eq(b.finished.steps.len(), 0)
+            assert_eq(b.lines.len(), a.lines.len())
+            loop (at, line) in a.lines {
+                assert_eq(b.lines[at].at, line.at)
+                assert_eq(b.lines[at].line, line.line)
+                assert_eq(b.lines[at].column, line.column)
+                assert_eq(b.lines[at].call, line.call)
+            }
+        }
+    }
+}
+
 #Test("a frame-bound O0 caller is fully lowered before the full selector sees it") {
     ^m: x64_owned_tail_module()
     m.functions[1].frame_bound = 4096
@@ -2298,8 +2363,14 @@ x64_program_live: fn(m: Module, names: [String], poll: Int, trap: Int, turn: Int
 // names (ir_x64_log_names) in IRX64Result.log, after the members of the
 // module's structs (IRModule.struct_fields), so a reader of the log names
 // the member an `offset` or `load` reaches.
-x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}) -> IRX64Result {
+x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}, kept: ^^[shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}) -> IRX64Result {
     ^m: program.move()
+    joining: retained_selection_enabled() && program_only && !m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
+    ^values: JoinedValues{}
+    if joining {
+        join_names(^m, kept)
+        values = join_values(^m, kept)
+    }
     // A program selected without the optimizer still holds the builder's lists.
     drop_lists_module(^m, options2(0), threads)
     // A fast O0 module moves its Drops per body (Opt.jet ir_opt_o0_bodies,
@@ -2342,7 +2413,9 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     turn: keyed_function(m, STOP_TURN_KEY) ?? -1
     zone_plot: interned_name(m, "jet_perf_plot_float") ?? -1
     zone_frame: interned_name(m, "jet_perf_frame") ?? -1
-    live: if program_only { x64_program_live(m, names, poll, trap, turn) } else { [Bool]{} }
+    roots: if joining { join_roots(m, kept) } else { [Int]{} }
+    live: if program_only { x64_program_live(m, names, poll, trap, turn, roots) } else { [Bool]{} }
+    ^joined: if joining { join_inputs(m, kept, live, values) } else { JoinInputs{} }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.select", "", -1, -1) }
     ^weights: [Int]{}
     weights.try_reserve(count) !! ()
@@ -2371,7 +2444,8 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     ^variables: [[emission.X64DebugVariable]]{}
     ^errors: [String]{}
     if workers <= 1 {
-        fast: if m.fast_o0 { x64_fast_module_new(m, true) } else { x64_fast_module_empty() }
+        ^fast: if m.fast_o0 || joining { x64_fast_module_new(m, true) } else { x64_fast_module_empty() }
+        if joining { fast.join = joined.move() }
         ^tables: x64_tables_start(m)
         ^patch: patch_emitter_new()
         ^rows: [Int]{}
@@ -2425,7 +2499,8 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         loop row in order { if live[row] { selected.push(row) } }
         order = selected.move()
     }
-    ^fast: if m.fast_o0 { x64_fast_module_new(m, true) } else { x64_fast_module_empty() }
+    ^fast: if m.fast_o0 || joining { x64_fast_module_new(m, true) } else { x64_fast_module_empty() }
+    if joining { fast.join = joined.move() }
     fast.tails = tails.move()
     ^inputs: IRX64Inputs{fast: fast.move(), order: order.move(), next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
     ^stops: [String]{}
@@ -2641,6 +2716,7 @@ O0_RT_PERF_ZONES: 37
 O0_RT_COMPTIME_STEPS: 38
 
 IRX64FastModule: struct {
+    join: JoinInputs{JoinInputs{}},
     type_class: [U8],
     type_kind: [U8],
     type_size: [Int],

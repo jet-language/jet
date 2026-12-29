@@ -1,0 +1,159 @@
+// What a loop writes, known before its first row. The caller tells every
+// instruction once before the walk (`w_writes`) and where the loops are; at a
+// loop's row each value written inside it takes the bounds that hold in every
+// turn. One that is only counted up keeps its lower bound, one that is only
+// counted down its upper bound.
+machine: module {
+
+WRITE_WORDS: I64{4}
+
+// Instruction `op` writes d. Only a constant, a move of a, and a + b or a - b
+// say something; `op` is O_NOP for the others and for a sum that may wrap.
+w_writes: fn(w: ^Work, op: I64, d: I64, a: I64, b: I64) {
+    if d < 0 { return }
+    w.vals[d].defs += 1
+    if op == {
+        O_CONST -> {
+            w.vals[d].from = -2
+            w.vals[d].by = a
+        }
+        O_ADD | O_SUB -> {
+            w.vals[d].from = a
+            w.vals[d].by = if op == O_ADD { b } else { -1 - b }
+        }
+        else -> w.vals[d].from = -1
+    }
+    // a value's first write needs no note: before it, it has no bounds
+    if w.f.turning.len() == 0 || (w.vals[d].defs < 2 && d >= w.params) { return }
+    through: if op == O_MOVE { a } else { -1 }
+    source: if op == O_MOVE { a } else { d }
+    from: w.vals[source].from
+    by: w.vals[source].by
+    w.f.writes.push(d)
+    w.f.writes.push(from)
+    w.f.writes.push(by)
+    w.f.writes.push(through)
+}
+
+// one write, for a caller that says nothing more and opens its loops at -1
+w_made: fn(w: ^Work, d: I64) {
+    if w.f.turning.len() > 0 { return w_writes(^w, O_NOP, d, -1, -1) }
+    if d < 0 { return }
+    w.vals[d].defs += 1
+    w.vals[d].from = -1
+}
+
+// a loop begins at instruction `at`, or the innermost open one ends
+w_turns: fn(w: ^Work, at: I64) {
+    w.f.turning.push(Int{w.f.turns.len()})
+    w.f.turns.push(at)
+    w.f.turns.push(w.f.writes.len())
+    w.f.turns.push(0)
+}
+w_turned: fn(w: ^Work) {
+    k: I64{w.f.turning.pop() ?? 0}
+    w.f.turns[k + 2] = w.f.writes.len()
+}
+
+// The loop at instruction `at` opens: what it writes loses what a turn may change.
+facts_turn: fn(w: ^Work, at: I64) {
+    if at < 0 {
+        loop d_at in 0..<Int{w.vals.len()} {
+            d: I64{d_at}
+            if w.vals[d].defs > 1 {
+                lo: w.vals[d].lo
+                hi: w.vals[d].hi
+                written(^w, d, lo, hi)
+            }
+        }
+        return
+    }
+    loop w.f.turn < w.f.turns.len() && w.f.turns[w.f.turn] < at { w.f.turn += 3 }
+    if w.f.turn >= w.f.turns.len() || w.f.turns[w.f.turn] != at { return }
+    ^q: w.f.turns[w.f.turn + 1]
+    end: w.f.turns[w.f.turn + 2]
+    loop q < end {
+        d: w.f.writes[q]
+        from: w.f.writes[q + 1]
+        by: w.f.writes[q + 2]
+        through: w.f.writes[q + 3]
+        q += WRITE_WORDS
+        if w.vals[d].defs < 2 { skip }
+        sure: through < 0 || w.vals[through].defs == 1
+        ^lo: w.vals[d].now_lo
+        ^hi: w.vals[d].now_hi
+        step: if sure && from == d { step_of(w, by) } else { 0 }
+        if sure && from == -2 && by > LO && by < HI && (by >= 0 || !unsigned_word(w, d)) {
+            if by < lo { lo = by }
+            if by > hi { hi = by }
+        } else if step > 0 { hi = w.vals[d].hi } else if step < 0 { lo = w.vals[d].lo } else {
+            lo = w.vals[d].lo
+            hi = w.vals[d].hi
+        }
+        written(^w, d, lo, hi)
+    }
+}
+
+// which way a step goes: 1 up, -1 down, 0 unknown
+step_of: fn(w: Work, by: I64) -> I64 {
+    k: if by >= 0 { by } else { -1 - by }
+    if w.vals[k].defs != 1 || w.vals[k].from != -2 || k < w.params { return 0 }
+    v: w.vals[k].by
+    if v == 0 || (v < 0 && w.vals[k].sign == 0 && w.vals[k].kind != KIND_INT) { return 0 }
+    if (v > 0) == (by >= 0) { 1 } else { -1 }
+}
+
+// ---- a counted loop's stop point
+
+// The loop at row h whose jump back at row `back` asks its first question, row
+// q, again: when it only counts up to a number nothing in it changes, and no
+// turn can take long, its stop point is asked once in many turns. Both copies
+// of the loop (Fast.jet) do the same.
+once_in_many: fn(w: ^Work, h: I64, q: I64, back: I64) {
+    stop: below(w, q)
+    test: above(w, q)
+    if w.rows[stop].op != O_STOP || w.rows[stop].b != ASK_ARMED || w.rows[stop].a < 0 || above(w, test) != h { return }
+    // left when the count has reached the end
+    if w.rows[test].op != O_GE || w.rows[q].a != w.rows[test].d || w.rows[q].c & TURNED != 0 { return }
+    n: w.rows[test].a
+    end: w.rows[test].b
+    if is_made(w, n) || w.vals[n].bits != 64 || (w.vals[n].kind == KIND_WORD && w.vals[n].sign == 0) { return }
+    if w.vals[n].kind == KIND_INT && !(small(w, n) && small(w, end)) { return }
+    ^step: I64{0}
+    ^depth: I64{0}
+    ^k: stop + 1
+    loop k < back {
+        op: w.rows[k].op
+        if op == O_IF && w.rows[k].b == 1 {
+            // an arm that never comes back
+            k = skip_arm(w, k) + 1
+            skip
+        }
+        if op == O_BLOCK || op == O_IF { depth += 1 } else if op == O_END { depth -= 1 }
+        if w.rows[k].d == end && op != O_STOP { return }
+        if w.rows[k].d == n && op != O_NOP {
+            by: w.rows[k].b
+            if op != O_ADD || depth != 0 || step > 0 || w.rows[k].a != n || w.rows[k].c != MODE_WRAP || !is_const(w, by) { return }
+            step = w.vals[by].val
+            if step < 1 || step > 262144 { return }
+        }
+        if !quick(w, k) { return }
+        k += 1
+    }
+    if step == 0 { return }
+    w.rows[stop].b = ASK_TURNS
+    w.rows[stop].d = step
+    w.turn_at = 0
+}
+
+// Whether row k takes a few steps whatever its numbers are.
+quick: fn(w: Work, k: I64) -> Bool {
+    op: w.rows[k].op
+    if op == O_LOOP || op == O_CALL || op == O_UNIQUE || op == O_BLOCK_TEST || op == O_TAIL || op == O_COPY_BYTES { return false }
+    if op == O_DROP { return w.rows[k].c == DROP_INT }
+    if op == O_STOP { return w.rows[k].b == ASK_COLD || w.rows[k].b == ASK_NUMBER }
+    // big numbers are added and compared, never multiplied, here
+    if (op >= O_MUL && op <= O_MOD) || op == O_SHL || op == O_SHR { return w.vals[w.rows[k].a].kind != KIND_INT || w.rows[k].c == MODE_WRAP || w.rows[k].c == MODE_NONNEG || w.rows[k].c == MODE_SMALL }
+    op <= O_FWIDEN || op == O_INDEX
+}
+}

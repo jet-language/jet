@@ -1,0 +1,130 @@
+// The values the kept bodies name, checked by the core like the bodies: the
+// program's constants, and what a record's field gets when a literal leaves it
+// out. JetIR's JoinValues.jet writes their bytes; nothing is generated for them.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    types: jet_foundation.types
+}
+
+shared3: module {
+// One row for each constant of the core's table, then one for each field of its
+// records. Type numbers are those of its own `program`.
+CoreValues: struct {
+    program: [shared5.Program]{[shared5.Program]{}},
+    body: [shared5.Body]{[shared5.Body]{}},
+    trees: [foundation.ASTTables]{[foundation.ASTTables]{}},
+    constants: Int{0},
+    ty: [U32]{[U32]{}},
+    // the checked value's row in `body`, -1 for one no kept body needs or the
+    // core doesn't take; `tree` is the one of `trees` it stands in
+    node: [Int]{[Int]{}},
+    tree: [Int]{[Int]{}},
+    // For a value known only after evaluation, store
+    // its scalar or list of numbers.
+    ran: [[Int]]{[[Int]]{}},
+    has_run: [Bool]{[Bool]{}},
+}
+
+// Where a value stands: its module, the item there, the field, -1 for a constant.
+CoreValueAt: struct { at_module: Int, item: Int, field: Int }
+
+core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], parts: [CorePart]) -> CoreValues {
+    ^at: [CoreValueAt]{}
+    ^fields: [CoreValueAt]{}
+    loop at_module in 0..<graph.modules.len() {
+        // Core's modules have no rows in the core's table.
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
+        loop i in 0..<graph.modules[at_module].program.items.len() {
+            if graph.modules[at_module].program.items[i] == .Const(_) { at.push(CoreValueAt{at_module: at_module, item: i, field: -1}) }
+            if graph.modules[at_module].program.items[i] == .Struct(def) { loop k in 0..<def.fields.len() { fields.push(CoreValueAt{at_module: at_module, item: i, field: k}) } }
+        }
+    }
+    // Records without a declaration follow the declared ones. Another count means another order: then no value has a row.
+    if at.len() != facts.program.const_type.len() || fields.len() > facts.program.field_name.len() || fields.len() > facts.program.field_type.len() || at.len() != facts.const_symbol.len() { return CoreValues{} }
+    ^worker: core_worker(facts)
+    ^out: CoreValues{constants: at.len()}
+    out.ty.extend(facts.program.const_type.copy())
+    out.ty.extend(facts.program.field_type[0..<fields.len()])
+    loop _ in out.ty {
+        out.node.push(-1)
+        out.tree.push(-1)
+        out.ran.push([Int]{})
+        out.has_run.push(false)
+    }
+    at.extend(fields.move())
+    ^seen: [loop _ in out.ty { false }]
+    ^wanted: [Int]{}
+    loop part in parts { loop kept in part.bodies { if !core_values_named(kept.body, 0, out.constants, ^seen, ^wanted) { return CoreValues{} } } }
+    ^tree_of: [Int:Int]{}
+    shared5.body_reset(^worker.body, facts.names.texts.len())
+    ^next: 0
+    loop next < wanted.len() {
+        row: wanted[next]
+        next += 1
+        place: at[row]
+        ^node: Int?{None}
+        if graph.modules[place.at_module].program.items[place.item] == {
+            .Const(def) -> {
+                if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { return CoreValues{} }
+                if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) {
+                    out.ran[row] = numbers
+                    out.has_run[row] = true
+                    skip
+                }
+                if def.resolved_output != None || def.is_comptime { return CoreValues{} }
+                node = Val(Int{def.value.id})
+            }
+            .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
+            else -> {}
+        }
+        written: node ?? return CoreValues{}
+        tree: tree_of.get(place.at_module) ?? out.trees.len()
+        if tree == out.trees.len() {
+            tree_of[place.at_module] = tree
+            out.trees.push(graph.modules[place.at_module].program.tables.copy())
+        }
+        first: worker.body.node_kind.len()
+        out.tree[row] = tree
+        out.node[row] = shared5.value_checked(^worker.body, ^worker.program, facts.files[place.at_module], facts.names, out.trees[tree], U32{written}, out.ty[row])
+        if out.node[row] < 0 || worker.body.reports.len() > 0 { return CoreValues{} }
+        if !core_values_named(worker.body, first, out.constants, ^seen, ^wanted) { return CoreValues{} }
+    }
+    if core_map_index(worker.body, worker.program) { return CoreValues{} }
+    out.program.push(worker.program.move())
+    out.body.push(worker.body.move())
+    out
+}
+
+// Adds to `wanted` what `body` names from row `first` on.
+core_values_named: fn(body: shared5.Body, first: Int, constants: Int, seen: ^[Bool], wanted: ^[Int]) -> Bool {
+    loop at in first..<body.node_kind.len() {
+        kind: body.node_kind[at]
+        default: kind == shared5.NODE_DEFAULT && body.node_b[at] == U32{0}
+        if kind != shared5.NODE_CONST && !default { skip }
+        row: Int{body.node_a[at]} + (if default { constants } else { 0 })
+        if row >= seen.len() || (!default && row >= constants) { return false }
+        if seen[row] { skip }
+        seen[row] = true
+        wanted.push(row)
+    }
+    true
+}
+
+// The numbers a run gave, None for a value that is anything else.
+core_value_numbers: fn(value: foundation.TComptimeValue) -> [Int]? {
+    if value == {
+        .Int(number) -> Val([Int]{number})
+        .Bool(yes) -> Val([Int]{if yes { 1 } else { 0 }})
+        .Bytes(bytes) -> Val([loop byte in bytes { Int{byte} }])
+        .List(items) -> {
+            ^out: [Int]{}
+            loop item in items { out.push(core_landed_number(item) ?? return None) }
+            Val(out)
+        }
+        else -> None
+    }
+}
+}
+
+shared5: module {}

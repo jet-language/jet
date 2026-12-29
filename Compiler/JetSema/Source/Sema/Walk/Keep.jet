@@ -1,0 +1,162 @@
+// What an optimized build keeps of the bodies the checker core took: their
+// rows, the table their numbers mean, and the syntax the rows still point
+// into. Full checked bodies remain available for every function.
+use {
+    foundation: jet_foundation.common
+    tasks: core.tasks
+    types: jet_foundation.types
+}
+
+shared3: module {
+// One worker's bodies. Type numbers are those of its own `program`.
+CorePart: struct {
+    program: [shared5.Program]{[shared5.Program]{}},
+    bodies: [CoreKeptBody]{[CoreKeptBody]{}},
+    trees: [foundation.ASTTables]{[foundation.ASTTables]{}},
+    // The module each of `trees` belongs to.
+    tree_module: [Int]{[Int]{}},
+}
+
+// `function` is the row in the core's table, `at_module` the file's.
+CoreKeptBody: struct {
+    body: shared5.Body,
+    function: Int,
+    at_module: Int,
+    tree: Int,
+    start: Int,
+    end: Int,
+    check_ns: Int,
+}
+
+// All workers' parts, and what the core's numbers mean to the module.
+CoreKept: struct {
+    parts: [CorePart],
+    key: [String],
+    // The key of the Core function behind each row of the method table, "" for
+    // a built-in operation.
+    method: [String],
+    type_id: [foundation.TypeID],
+    names: [String],
+    // The text of each module a kept body stands in, empty for any other.
+    source: [[U8]],
+    // The number of each constant row, where it is known.
+    constant: [Int],
+    settled: [Bool],
+    // The values the bodies name, for JetIR to write (KeepValues.jet).
+    values: CoreValues,
+}
+
+// Store the original syntax identity, never worker-local type numbers.
+CoreCandidate: struct {
+    at_module: Int,
+    function: Int,
+    func: foundation.Func,
+}
+
+core_candidate: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, func: foundation.Func, key: String, kind: foundation.TFuncKind, generics: Int) {
+    at_module: scope_caller_row(environment, program.registration_graph)
+    if at_module < 0 || at_module >= program.registration_graph.modules.len() { return }
+    if program.registration_graph.modules[at_module].package.name != "jet_lexer" { return }
+    // Failure inference can intern a type. Never write to the full check's delta.
+    ^probe: [foundation.InternerDelta]{foundation.interner_fork_delta(program.registration_graph.interner)}
+    row: core_function_row(^worker, program, environment, func, key, kind, generics, ^probe)
+    if row < 0 { return }
+    worker[0].marks.candidates.push(CoreCandidate{at_module: at_module, function: row, func: func.copy()})
+}
+
+// A single ordered pass gives each tree and each newly interned type the
+// same index regardless of work stealing. Ambiguous rows keep full lowering.
+core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], rows: ^^[CoreCandidate]) -> [CoreKept] {
+    ^ordered: rows.move()
+    if ordered.len() == 0 { return [CoreKept]{} }
+    ordered.sort_by(fn(x: CoreCandidate, y: CoreCandidate) {
+        if x.at_module != y.at_module { x.at_module <=> y.at_module } else if x.func.span.start != y.func.span.start { x.func.span.start <=> y.func.span.start } else { x.function <=> y.function }
+    })
+    ^seen: [Int:Bool]{}
+    loop candidate in ordered {
+        if candidate.at_module < 0 || candidate.at_module >= facts.files.len() || candidate.at_module >= graph.modules.len() { return [CoreKept]{} }
+        if candidate.function < 0 || candidate.function >= facts.func_symbol.len() || seen.has_key(candidate.function) { return [CoreKept]{} }
+        seen[candidate.function] = true
+    }
+    ^worker: core_worker(facts)
+    ^part: CorePart{}
+    loop candidate in ordered {
+        at_module: candidate.at_module
+        func: candidate.func
+        row: candidate.function
+        if func.span.start < 0 || func.span.end <= func.span.start || func.span.end > facts.files[at_module].source.len() { skip }
+        tables: graph.modules[at_module].program.tables
+        shared5.body_reset(^worker.body, facts.names.texts.len())
+        begun: tasks.cpu_ns()
+        taken: shared5.check_one(^worker.body, ^worker.program, facts.files[at_module], facts.names, tables, row, func)
+        spent: tasks.cpu_ns() - begun
+        if !taken || worker.body.reports.len() > 0 || core_map_index(worker.body, worker.program) { skip }
+        if core_tidy_owed(worker.body, worker.program, tables) != 0 || core_keyed(worker.body, worker.program) { skip }
+        if part.tree_module.len() == 0 || part.tree_module[part.tree_module.len() - 1] != at_module {
+            part.trees.push(tables.copy())
+            part.tree_module.push(at_module)
+        }
+        part.bodies.push(CoreKeptBody{body: worker.body.copy(), function: row, at_module: at_module, tree: part.trees.len() - 1, start: func.span.start, end: func.span.end, check_ns: spent})
+    }
+    if part.bodies.len() == 0 { return [CoreKept]{} }
+    part.program.push(worker.program.move())
+    kept: core_kept(graph, facts, landed, [CorePart]{part.move()})
+    if kept.values.body.len() != 1 || kept.values.program.len() != 1 { return [CoreKept]{} }
+    [CoreKept]{kept}
+}
+
+core_kept: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], parts: ^^[CorePart]) -> CoreKept {
+    ^key: [String]{}
+    loop symbol in facts.func_symbol { key.push(if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) }) }
+    ^method: [String]{}
+    loop symbol in facts.row_symbol { method.push(if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) }) }
+    ^source: [loop _ in graph.modules { [U8]{} }]
+    loop part in parts { loop at_module in part.tree_module { if source[at_module].len() == 0 { source[at_module] = facts.files[at_module].source.copy() } } }
+    ^known: [U32:Int]{}
+    loop at_module in 0..<graph.modules.len() {
+        loop constant in graph.modules[at_module].constants {
+            def: constant.declaration
+            if def.mutable || def.is_persist || def.is_comptime { skip }
+            number: if landed.get(constant.symbol.id.id) == .Val(value) { core_landed_number(value) } else { core_written_number(graph.modules[at_module].program.tables, def.value.id) }
+            if number == .Val(it) { known[constant.symbol.id.id] = it }
+        }
+    }
+    ^constant: [Int]{}
+    ^settled: [Bool]{}
+    loop symbol in facts.const_symbol {
+        number: if types.symbol_is_none(symbol) { Int?{None} } else { known.get(symbol.id) }
+        settled.push(number != None)
+        constant.push(number ?? 0)
+    }
+    values: core_values(graph, facts, landed, parts)
+    CoreKept{values: values, parts: parts, key: key.move(), method: method.move(), type_id: facts.type_id.copy(), names: facts.names.texts.copy(), source: source.move(), constant: constant.move(), settled: settled.move()}
+}
+
+// A number or a Bool the compile worked out.
+core_landed_number: fn(value: foundation.TComptimeValue) -> Int? {
+    if value == {
+        .Int(number) -> Val(number)
+        .Bool(yes) -> Val(if yes { 1 } else { 0 })
+        .Float(_, _) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
+    }
+}
+
+// A number or a Bool as the source writes it.
+core_written_number: fn(tables: foundation.ASTTables, node: U32) -> Int? {
+    if node < tables.expr_base || Int{node - tables.expr_base} >= tables.expr_tag.len() { return None }
+    row: Int{node - tables.expr_base}
+    kind: tables.expr_tag[row]
+    a: tables.expr_a[row]
+    if kind == .Paren { return core_written_number(tables, a) }
+    if kind == .Int && tables.extra[Int{a} + 1] == U32{0} { return Val(tables.ints[Int{tables.extra[Int{a}]}]) }
+    if kind == .Bool { return Val(Int{a}) }
+    if kind == .Unary && a == U32{0} {
+        number: core_written_number(tables, tables.expr_b[row]) ?? return None
+        return Val(0 - number)
+    }
+    if kind == .TypedLit && tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return core_written_number(tables, inner.id) }
+    None
+}
+}
+
+shared5: module {}

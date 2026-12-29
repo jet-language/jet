@@ -1,0 +1,471 @@
+// A constant that is written out (a number, a text, a table of records) goes
+// from its checked rows straight into the bytes the program will hold: nothing
+// is generated for it and nothing runs. What only code can work out says so,
+// and the build runs it; both ways end in the same bytes (FinalBytes.jet).
+use {
+    check: jet_sema.shared5
+    final_bytes
+    foundation: jet_foundation.common
+}
+
+feed: module {
+WRITTEN_OPEN: 0
+WRITTEN_DONE: 1
+// Only code can work it out, or tell why it stops.
+WRITTEN_RUN: 2
+// It names another constant that has no bytes yet: `wanted`.
+WRITTEN_WAITS: 3
+// The bytes of one of its types aren't known here.
+WRITTEN_TYPE: 4
+
+// Every constant's value, one row each, all bytes in one place.
+Written: struct {
+    v: final_bytes.FinalValue{final_bytes.FinalValue{}},
+    state: [Int]{[Int]{}},
+    // the first row that is a record field's default, the field's number after it
+    defaults: Int{0},
+    at: [Int]{[Int]{}},
+    // its rows of `v.fix_at` and of `v.text_at`: from here to the next one's
+    fix: [Int]{[Int]{}},
+    text: [Int]{[Int]{}},
+    fix_end: [Int]{[Int]{}},
+    text_end: [Int]{[Int]{}},
+    // the finished ones as their bytes lie, and where each one's end
+    order: [Int]{[Int]{}},
+    end: [Int]{[Int]{}},
+    // what the open constant came upon
+    why: Int{0},
+    wanted: Int{0},
+    // the row that only code can work out
+    stuck: Int{0},
+}
+
+// `constants` rows, then one for each field a record has a default for or not.
+written_new: fn(constants: Int, fields: Int) -> Written {
+    ^out: Written{defaults: constants}
+    loop _ in 0..<constants + fields {
+        out.state.push(WRITTEN_OPEN)
+        out.at.push(0)
+        out.fix.push(0)
+        out.text.push(0)
+        out.fix_end.push(0)
+        out.text_end.push(0)
+        out.end.push(0)
+    }
+    out
+}
+
+// Writes constant `row`, whose checked value is row `node` of type `ty`, and
+// answers its state. One that can't be written leaves nothing behind.
+constant_write: fn(o: ^Written, f: ^Feed, body: check.Body, program: check.Program, names: [String], tables: foundation.ASTTables, row: Int, node: Int, ty: U32) -> Int {
+    o.why = WRITTEN_DONE
+    bytes: o.v.bytes.len()
+    texts: o.v.texts.len()
+    o.fix[row] = o.v.fix_at.len()
+    o.text[row] = o.v.text_at.len()
+    if !lay(^f.lay, program, ty) && !simple(ty) { o.why = WRITTEN_TYPE } else {
+        at: final_bytes.room(^o.v, 16, f.lay.size[Int{ty}])
+        o.at[row] = at
+        _: value_put(^o, ^f, body, program, names, tables, node, ty, at)
+    }
+    if o.why != WRITTEN_DONE {
+        final_bytes.cut(^o.v.bytes, bytes)
+        final_bytes.cut(^o.v.texts, texts)
+        final_bytes.cut(^o.v.fix_at, o.fix[row])
+        final_bytes.cut(^o.v.fix_to, o.fix[row])
+        final_bytes.cut(^o.v.text_at, o.text[row])
+        final_bytes.cut(^o.v.text_start, o.text[row])
+        final_bytes.cut(^o.v.text_end, o.text[row])
+    } else { o.order.push(row) }
+    o.end[row] = o.v.bytes.len()
+    o.fix_end[row] = o.v.fix_at.len()
+    o.text_end[row] = o.v.text_at.len()
+    o.state[row] = o.why
+    o.why
+}
+
+left_to: fn(o: ^Written, why: Int, node: Int) -> Bool {
+    if o.why == WRITTEN_DONE {
+        o.why = why
+        o.stuck = node
+    }
+    false
+}
+
+// The row whose finished value row `node` stands for: a constant's, or that of
+// the default a record's literal leaves out. -1 for none.
+named_row: fn(o: Written, body: check.Body, node: Int) -> Int {
+    if body.node_kind[node] == check.NODE_CONST { return Int{body.node_a[node]} }
+    if body.node_kind[node] == check.NODE_DEFAULT && body.node_b[node] == U32{0} { return o.defaults + Int{body.node_a[node]} }
+    -1
+}
+
+// The low `size` bytes of `word`.
+low_put: fn(bytes: ^[U8], at: Int, word: Int, size: Int) {
+    loop i in 0..<size { bytes[at + i] = U8{(word >> (8 * i)) & 255} }
+}
+
+number_put: fn(o: ^Written, f: Feed, at: Int, ty: U32, number: Int) {
+    if ty != check.TYPE_INT { return low_put(^o.v.bytes, at, number, f.lay.size[Int{ty}]) }
+    if number >= -final_bytes.INT_COUNT && number < final_bytes.INT_COUNT { return final_bytes.word_put(^o.v.bytes, at, number) }
+    ^rest: if number < 0 { -number } else { number }
+    limbs: final_bytes.room(^o.v, 8, 0)
+    ^count: 0
+    loop rest > 0 {
+        _: final_bytes.room(^o.v, 4, 4)
+        low_put(^o.v.bytes, limbs + 4 * count, rest % 1000000000, 4)
+        rest = rest /% 1000000000
+        count += 1
+    }
+    final_bytes.large_int(^o.v, at, limbs, count, number < 0)
+}
+
+// A type whose value is one number that arithmetic can be done with here.
+counted: fn(ty: U32) -> Bool { simple(ty) || ty == check.TYPE_CHAR }
+
+in_reach: fn(ty: U32, number: Int) -> Bool {
+    if ty == check.TYPE_INT { return true }
+    if ty == check.TYPE_BOOL { return number == 0 || number == 1 }
+    if !check.type_sized(ty) { return number >= 0 }
+    step: Int{ty - check.TYPE_SIZED}
+    bits: 8 << (step >> 1)
+    if step & 1 == 0 { return number >= 0 && number < 1 << bits }
+    number >= -(1 << (bits - 1)) && number < 1 << (bits - 1)
+}
+
+// The number finished row `row` of type `ty` holds, None for one too large.
+number_in: fn(o: Written, f: Feed, row: Int, ty: U32) -> Int? {
+    ^out: 0
+    size: f.lay.size[Int{ty}]
+    loop i in 0..<size { out |= Int{o.v.bytes[o.at[row] + i]} << (8 * i) }
+    if ty == check.TYPE_INT && out >> 62 == 1 { return None }
+    if (ty == check.TYPE_INT || (check.type_sized(ty) && ty & U32{1} != U32{0})) && out >> (8 * size - 1) == 1 { out -= 1 << (8 * size) }
+    Val(out)
+}
+
+// The number row `node` stands for; None when only code can tell.
+number_at: fn(o: ^Written, f: Feed, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int) -> Int? {
+    kind: body.node_kind[node]
+    ty: body.node_type[node]
+    a: Int{body.node_a[node]}
+    b: body.node_b[node]
+    named: named_row(o, body, node)
+    ^out: 0
+    if kind == check.NODE_LITERAL && b & check.NUMBER_WIDE == U32{0} {
+        out = if b & check.NUMBER_MINUS != U32{0} { 0 - tables.ints[a] } else { tables.ints[a] }
+    } else if kind == check.NODE_CHAR { out = a } else if named >= 0 && counted(ty) {
+        if !finished(^o, named, node) { return None }
+        out = number_in(o, f, named, ty) ?? {
+            _: left_to(^o, WRITTEN_RUN, node)
+            return None
+        }
+    } else if kind == check.NODE_CONVERT && counted(ty) && counted(body.node_type[a]) { out = number_at(^o, f, body, program, tables, a) ?? return None } else if kind == check.NODE_VALUE && counted(ty) {
+        if ty == check.TYPE_BOOL && b == U32{0} { return Val(a) }
+        x: number_at(^o, f, body, program, tables, a) ?? return None
+        out = if b == U32{1} { 1 - x } else if b == U32{0} { 0 - x } else if ty == check.TYPE_INT { -1 - x } else {
+            _: left_to(^o, WRITTEN_RUN, node)
+            return None
+        }
+    } else if check.binary_kind(kind) && counted(body.node_type[a]) && counted(body.node_type[Int{b}]) {
+        x: number_at(^o, f, body, program, tables, a) ?? return None
+        y: number_at(^o, f, body, program, tables, Int{b}) ?? return None
+        out = worked_out(Int{kind - check.NODE_BINARY}, x, y, body.node_type[a] == check.TYPE_INT) ?? {
+            _: left_to(^o, WRITTEN_RUN, node)
+            return None
+        }
+    } else {
+        _: left_to(^o, WRITTEN_RUN, node)
+        return None
+    }
+    // a number its type can't hold stops, and the run says so
+    if !in_reach(ty, out) {
+        _: left_to(^o, WRITTEN_RUN, node)
+        return None
+    }
+    Val(out)
+}
+
+// `x op y` (the parser's code) where the answer is the same for every width.
+worked_out: fn(op: Int, x: Int, y: Int, exact: Bool) -> Int? {
+    truth: fn(yes: Bool) -> Int { if yes { 1 } else { 0 } }
+    if op == {
+        0 -> Val(x + y)
+        1 -> Val(x - y)
+        2 -> Val(x * y)
+        8 -> Val(x & y)
+        9 -> Val(x | y)
+        11 -> if exact && y >= 0 && y < 4096 { Val(x << y) } else { None }
+        12 -> if exact && y >= 0 && y < 4096 { Val(x >> y) } else { None }
+        13 -> Val(truth(x == y))
+        14 -> Val(truth(x != y))
+        15 -> Val(truth(x < y))
+        16 -> Val(truth(x > y))
+        17 -> Val(truth(x <= y))
+        18 -> Val(truth(x >= y))
+        else -> None
+    }
+}
+
+// Whether constant `row` has its bytes; else the open one waits, or needs code
+// because that one does.
+finished: fn(o: ^Written, row: Int, node: Int) -> Bool {
+    if o.state[row] == WRITTEN_DONE { return true }
+    o.wanted = row
+    left_to(^o, if o.state[row] == WRITTEN_OPEN || o.state[row] == WRITTEN_WAITS { WRITTEN_WAITS } else { WRITTEN_RUN }, node)
+}
+
+// Adds the text of row `node` to `v.texts`.
+text_of: fn(o: ^Written, f: Feed, body: check.Body, program: check.Program, names: [String], tables: foundation.ASTTables, node: Int) -> Bool {
+    kind: body.node_kind[node]
+    a: named_row(o, body, node)
+    if a >= 0 && body.node_type[node] == check.TYPE_STRING {
+        if !finished(^o, a, node) { return false }
+        place: o.at[a]
+        tag: Int{o.v.bytes[place + 23]}
+        if tag >= 192 { loop i in 0..<tag - 192 { o.v.texts.push(o.v.bytes[place + i]) } } else if tag != 0 {
+            loop i in o.v.text_start[o.text[a]]..<o.v.text_end[o.text[a]] { o.v.texts.push(o.v.texts[i]) }
+        }
+        return true
+    }
+    if counted(body.node_type[node]) && body.node_type[node] != check.TYPE_CHAR && body.node_type[node] != check.TYPE_BOOL {
+        number: number_at(^o, f, body, program, tables, node) ?? return false
+        o.v.texts.extend("{number}".bytes().copy())
+        return true
+    }
+    if kind != check.NODE_TEXT { return left_to(^o, WRITTEN_RUN, node) }
+    ^row: Int{body.node_expr[node] - tables.expr_base}
+    loop tables.expr_tag[row] == .Paren { row = Int{tables.expr_a[row] - tables.expr_base} }
+    if tables.expr_tag[row] != .Str { return left_to(^o, WRITTEN_RUN, node) }
+    first: Int{tables.expr_a[row]}
+    end: first + Int{tables.expr_b[row]}
+    ^slot: Int{body.node_a[node]}
+    loop part in first..<end {
+        if tables.list_str_part[part] == {
+            .Lit(piece) -> {
+                text: names[Int{piece.id}]
+                // in a text over several lines a value takes the indent before it
+                if end - first > 1 && text.contains("\n") { return left_to(^o, WRITTEN_RUN, node) }
+                o.v.texts.extend(text.bytes().copy())
+            }
+            .Byte(_) -> { return left_to(^o, WRITTEN_RUN, node) }
+            .Interp(_, format) -> {
+                if format != None { return left_to(^o, WRITTEN_RUN, node) }
+                if !text_of(^o, f, body, program, names, tables, Int{body.list[slot]}) { return false }
+                slot += 1
+            }
+        }
+    }
+    true
+}
+
+// Writes the value of row `node`, given to a place of type `ty`, at `at`,
+// where all is zero.
+value_put: fn(o: ^Written, f: ^Feed, body: check.Body, program: check.Program, names: [String], tables: foundation.ASTTables, node: Int, ty: U32, at: Int) -> Bool {
+    kind: body.node_kind[node]
+    a: Int{body.node_a[node]}
+    b: Int{body.node_b[node]}
+    if kind == check.NODE_MOVE || kind == check.NODE_COPY { return value_put(^o, ^f, body, program, names, tables, a, ty, at) }
+    if !lay(^f.lay, program, ty) && !simple(ty) { return left_to(^o, WRITTEN_TYPE, node) }
+    if counted(ty) {
+        number: number_at(^o, f, body, program, tables, node) ?? return false
+        number_put(^o, f, at, ty, number)
+        return true
+    }
+    named: named_row(o, body, node)
+    if named >= 0 {
+        // its lists, texts and boxes are nobody's, so both can share them
+        if !finished(^o, named, node) { return false }
+        from: o.at[named]
+        size: f.lay.size[Int{ty}]
+        loop i in 0..<size { o.v.bytes[at + i] = o.v.bytes[from + i] }
+        loop k in o.fix[named]..<o.fix_end[named] { if o.v.fix_at[k] >= from && o.v.fix_at[k] < from + size { final_bytes.point(^o.v, at + o.v.fix_at[k] - from, o.v.fix_to[k]) } }
+        loop k in o.text[named]..<o.text_end[named] {
+            if o.v.text_at[k] < from || o.v.text_at[k] >= from + size { skip }
+            o.v.text_at.push(at + o.v.text_at[k] - from)
+            o.v.text_start.push(o.v.text_start[k])
+            o.v.text_end.push(o.v.text_end[k])
+        }
+        return true
+    }
+    if ty == check.TYPE_STRING {
+        start: o.v.texts.len()
+        if !text_of(^o, f, body, program, names, tables, node) { return false }
+        final_bytes.text_done(^o.v, at, start)
+        return true
+    }
+    if ty == check.TYPE_FLOAT { return left_to(^o, WRITTEN_RUN, node) }
+    if kind == check.NODE_MAP && b == 0 { return true }
+    if kind != check.NODE_VALUE && kind != check.NODE_LIST { return left_to(^o, WRITTEN_RUN, node) }
+    row: Int{program.type_row[Int{ty}]}
+    what: program.type_kind[Int{ty}]
+    if what == check.KIND_LIST {
+        if b == 0 { return true }
+        item: program.type_row[Int{ty}]
+        if !lay(^f.lay, program, item) && !simple(item) { return left_to(^o, WRITTEN_TYPE, node) }
+        step: stride(f.lay, item)
+        items: final_bytes.room(^o.v, 8, b * step)
+        final_bytes.word_put(^o.v.bytes, at, b)
+        final_bytes.point(^o.v, at + 16, items)
+        loop k in 0..<b { if !value_put(^o, ^f, body, program, names, tables, Int{body.list[a + k]}, item, items + k * step) { return false } }
+        return true
+    }
+    if what == check.KIND_STRUCT {
+        first: Int{program.struct_start[row]}
+        loop k in 0..<b {
+            child: body.list[a + k]
+            if child == check.FIELD_OPEN { return left_to(^o, WRITTEN_RUN, node) }
+            if !value_put(^o, ^f, body, program, names, tables, Int{child}, program.field_type[first + k], at + f.lay.offset[first + k]) { return false }
+        }
+        return true
+    }
+    if what == check.KIND_OPTION {
+        inner: program.type_row[Int{ty}]
+        if !lay(^f.lay, program, inner) && !simple(inner) { return left_to(^o, WRITTEN_TYPE, node) }
+        word: option_word(program, inner)
+        if b == 0 {
+            if word { final_bytes.word_put(^o.v.bytes, at, final_bytes.INT_COUNT) }
+            return true
+        }
+        if word { return value_put(^o, ^f, body, program, names, tables, a, inner, at) }
+        _: final_bytes.room(^o.v, 16, 16)
+        box: final_bytes.room(^o.v, 16, f.lay.size[Int{inner}])
+        final_bytes.point(^o.v, at, box)
+        return value_put(^o, ^f, body, program, names, tables, a, inner, box)
+    }
+    if what == check.KIND_ENUM {
+        // a case without parts is its number
+        final_bytes.word_put(^o.v.bytes, at, b - Int{program.enum_start[row]})
+        return true
+    }
+    left_to(^o, WRITTEN_TYPE, node)
+}
+
+// Whether an option of `inner` is its value's own word (JetIR BuildTypes.jet
+// option_scalar_payload), not a box.
+option_word: fn(program: check.Program, inner: U32) -> Bool {
+    if inner == check.TYPE_INT || inner == check.TYPE_BOOL || inner == check.TYPE_CHAR { return true }
+    if check.type_sized(inner) { return Int{inner - check.TYPE_SIZED} & 1 == 0 && Int{inner - check.TYPE_SIZED} < 6 }
+    program.type_kind[Int{inner}] == check.KIND_ENUM
+}
+
+// What there is to write: one row for each constant of the program, then one
+// for each field of its records (the field's default). `node` is the row of
+// the checked value in `body`, -1 for one that has none; `tree` says which of
+// `trees` it was read from.
+Values: struct {
+    ty: [U32]{[U32]{}},
+    node: [Int]{[Int]{}},
+    tree: [Int]{[Int]{}},
+}
+
+// Writes every row of `values` that can be written; one that names another
+// comes after it.
+values_write: fn(o: ^Written, f: ^Feed, body: check.Body, program: check.Program, names: [String], trees: [foundation.ASTTables], values: Values) {
+    ^stack: [Int]{}
+    loop first in 0..<values.node.len() {
+        stack.push(first)
+        loop stack.len() > 0 {
+            row: stack[stack.len() - 1]
+            if o.state[row] == WRITTEN_OPEN && values.node[row] < 0 { o.state[row] = WRITTEN_RUN }
+            if o.state[row] != WRITTEN_OPEN && o.state[row] != WRITTEN_WAITS {
+                ^_: stack.pop()
+                skip
+            }
+            if constant_write(^o, ^f, body, program, names, trees[values.tree[row]], row, values.node[row], values.ty[row]) == WRITTEN_WAITS {
+                // each needs the other: the run has the words for that
+                if stack.contains(o.wanted) { o.state[row] = WRITTEN_RUN } else { stack.push(o.wanted) }
+            }
+        }
+    }
+}
+
+// What FromRows.jet puts where a literal leaves a field out: nothing yet for a
+// default that is neither a number nor an empty list.
+Default: struct { kind: Int, number: Int }
+
+default_of: fn(o: Written, f: Feed, program: check.Program, row: Int, ty: U32) -> Default {
+    if o.state[row] != WRITTEN_DONE { return Default{kind: 0, number: 0} }
+    if simple(ty) {
+        number: number_in(o, f, row, ty) ?? return Default{kind: 0, number: 0}
+        return Default{kind: DEFAULT_NUMBER, number: number}
+    }
+    empty: program.type_kind[Int{ty}] == check.KIND_LIST && o.fix_end[row] == o.fix[row]
+    Default{kind: if empty { DEFAULT_EMPTY } else { 0 }, number: 0}
+}
+
+// SCAFFOLD until the runs of constants end in final bytes themselves
+// (FinalBytes.jet): constant `row`, a number or a list of numbers of type
+// `ty`, from the numbers its run gave. Before values_write.
+numbers_write: fn(o: ^Written, f: ^Feed, program: check.Program, row: Int, ty: U32, numbers: [Int]) {
+    list: program.type_kind[Int{ty}] == check.KIND_LIST
+    item: if list { program.type_row[Int{ty}] } else { ty }
+    if !simple(item) || (!lay(^f.lay, program, ty) && !simple(ty)) || (!list && numbers.len() != 1) || !numbers.all(fn(number) { in_reach(item, number) }) { return }
+    if !lay(^f.lay, program, item) { return }
+    at: final_bytes.room(^o.v, 16, f.lay.size[Int{ty}])
+    o.at[row] = at
+    o.fix[row] = o.v.fix_at.len()
+    o.text[row] = o.v.text_at.len()
+    ^first: at
+    if list && numbers.len() > 0 {
+        first = final_bytes.room(^o.v, 8, numbers.len() * stride(f.lay, item))
+        final_bytes.word_put(^o.v.bytes, at, numbers.len())
+        final_bytes.point(^o.v, at + 16, first)
+    }
+    loop k in 0..<numbers.len() { number_put(^o, f, first + k * stride(f.lay, item), item, numbers[k]) }
+    o.order.push(row)
+    o.end[row] = o.v.bytes.len()
+    o.fix_end[row] = o.v.fix_at.len()
+    o.text_end[row] = o.v.text_at.len()
+    o.state[row] = WRITTEN_DONE
+}
+
+// The finished constant whose bytes hold byte `place`.
+constant_of: fn(o: Written, place: Int) -> Int {
+    ^low: 0
+    ^high: o.order.len()
+    loop high - low > 1 {
+        middle: (low + high) >> 1
+        if o.at[o.order[middle]] <= place { low = middle } else { high = middle }
+    }
+    o.order[low]
+}
+
+// The shape FinalBytes.jet reads a value of type `ty` by, -1 where its bytes
+// aren't known; `known` holds each type's shape plus one, 0 for none yet.
+shape_of: fn(s: ^final_bytes.Shapes, known: ^[Int], f: ^Feed, program: check.Program, ty: U32) -> Int {
+    loop known.len() <= Int{ty} { known.push(0) }
+    if known[Int{ty}] != 0 { return known[Int{ty}] - 1 }
+    if !lay(^f.lay, program, ty) && !simple(ty) { return -1 }
+    row: final_bytes.shape_open(^s)
+    known[Int{ty}] = row + 1
+    kind: program.type_kind[Int{ty}]
+    if ty == check.TYPE_INT { final_bytes.shape_int(^s, row) } else if simple(ty) || ty == check.TYPE_CHAR || ty == check.TYPE_FLOAT || kind == check.KIND_ENUM {
+        final_bytes.shape_plain(^s, row, f.lay.size[Int{ty}])
+    } else if ty == check.TYPE_STRING { final_bytes.shape_text(^s, row) } else if kind == check.KIND_LIST {
+        item: shape_of(^s, ^known, ^f, program, program.type_row[Int{ty}])
+        if item < 0 { return shape_none(^known, ty) }
+        final_bytes.shape_list(^s, row, item, stride(f.lay, program.type_row[Int{ty}]))
+    } else if kind == check.KIND_OPTION {
+        inner: program.type_row[Int{ty}]
+        item: shape_of(^s, ^known, ^f, program, inner)
+        if item < 0 { return shape_none(^known, ty) }
+        if inner == check.TYPE_INT { final_bytes.shape_int(^s, row) } else if option_word(program, inner) { final_bytes.shape_plain(^s, row, 8) } else { final_bytes.shape_box(^s, row, item) }
+    } else if kind == check.KIND_STRUCT {
+        ^parts: [final_bytes.Part]{}
+        loop field in Int{program.struct_start[Int{program.type_row[Int{ty}]}]}..<Int{program.struct_start[Int{program.type_row[Int{ty}]} + 1]} {
+            part: shape_of(^s, ^known, ^f, program, program.field_type[field])
+            if part < 0 { return shape_none(^known, ty) }
+            parts.push(final_bytes.Part{at: f.lay.offset[field], shape: part})
+        }
+        parts.sort_by(fn(left, right) { left.at <=> right.at })
+        final_bytes.shape_record(^s, row, f.lay.size[Int{ty}], parts)
+    } else { return shape_none(^known, ty) }
+    row
+}
+
+shape_none: fn(known: ^[Int], ty: U32) -> Int {
+    // -1 for whoever asks again
+    known[Int{ty}] = 0
+    return -1
+}
+}

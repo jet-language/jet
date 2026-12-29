@@ -171,6 +171,11 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
             if precomputed { shared3.check_registration_module_scopes(program, module_index_value, ^scopes) }
             ^_: shared3.check_view_summaries(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, ^environment, program, ^scopes, module_index_value, shared3.host_services(host_hooks), memory_plan, view_jobs, counter_phase, trace_sink)
         }
+        // The serial module loop owns a worker for this scope. Parallel
+        // tickets already use the scratch owned by their stream worker.
+        if program.core.len() == 1 && program.registration_graph.walk_workers <= 1 && threads != None {
+            scopes.scratch.core.push(shared3.core_worker(program.core[0]))
+        }
         // The static-product markers bind their signatures in module scope.
         shared3.check_static_sites(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, environment, program, module_index_value, ^scopes, ^module_result.diagnostics)
         // A distinct type's forwarded traits must exist on its base.
@@ -304,6 +309,10 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
             module_result.injected_function_keys.push(module_result.functions[index].key.copy())
         }
         shared3.check_record_unusable_bodies(^type_delta, program, module_index_value, ^module_result)
+    }
+    if scopes.scratch.core.len() == 1 {
+        ^marks: program.walk_marks[0].guard_edit()
+        shared3.core_marks_join(^marks.value, scopes.scratch.core[0].marks)
     }
     shared3.check_registration_module_foreign(^type_delta, environment, program, module_index_value, ^module_result)
     shared3.check_soft_public_uses(program, module_index_value, generated_references, generated_calls, ^module_result)

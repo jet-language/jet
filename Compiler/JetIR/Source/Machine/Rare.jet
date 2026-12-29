@@ -1,0 +1,235 @@
+// The rare rows: words other threads share, stores past the cache, profiler
+// zones, the pair a C function gives back, and code templates in a call's
+// place. Their walk calls stand first, then their bytes.
+machine: module {
+
+// a fresh function has none of what the lists here hold
+rare_start: fn(w: ^Work) {
+    w.streams = false
+    w.zones.clear()
+    w.alloc_rows.clear()
+    w.allocs.clear()
+    w.template_code.clear()
+    w.templates.clear()
+}
+
+// ---- the walk
+
+// the aggregate at a gets what the C function before gave back: t and rdx
+w_pair: fn(w: ^Work, a: I64, t: I64, size: I64) {
+    x: from(^w, a)
+    y: from(^w, t)
+    read(^w, x)
+    read(^w, y)
+    row(^w, O_PAIR, -1, x, y, size)
+}
+
+// one of ATOMIC_* on the word at the first of the last `count` arguments
+w_atomic: fn(w: ^Work, d: I64, which: I64, count: I64) {
+    base: w.list.len() - count
+    loop k_at in Int{base}..<Int{base + count} {
+        s: w.list[I64{k_at}]
+        read(^w, s)
+    }
+    if d >= 0 { set_state(^w, d, 1) }
+    row(^w, O_ATOMIC, d, w.list[base], which, base + 1)
+}
+
+// [a + offset] = v past the cache; only four and eight bytes have such a store
+w_stream: fn(w: ^Work, a: I64, offset: I64, v: I64) {
+    w_store(^w, a, offset, v)
+    n: stream_width(w, real(w, v))
+    if n != 4 && n != 8 { return }
+    w.rows[w.rows.len() - 1].op = O_STREAM
+    w.streams = true
+}
+
+// a call of `routine` with the last `count` arguments, passed by while no
+// profiler records zones; the row before gave d its value for that
+w_zone: fn(w: ^Work, d: I64, routine: I64, count: I64) {
+    base: w.list.len() - count
+    loop k_at in Int{base}..<Int{base + count} {
+        s: w.list[I64{k_at}]
+        read(^w, s)
+    }
+    down: stacked(w, base, count, 0)
+    if down > w.out_args { w.out_args = down }
+    if d >= 0 { set_state(^w, d, 1) }
+    row(^w, O_ZONE, d, routine, base, count)
+}
+
+// A template by its bytes and the register its answer stands in: the symbol a
+// `w_call` takes for it.
+w_template: fn(w: ^Work, bytes: [U8], result: I64) -> I64 {
+    w.templates.push(w.template_code.len())
+    w.template_code.extend(bytes[0..<bytes.len()])
+    w.templates.push(w.template_code.len())
+    w.templates.push(result)
+    symbol(w.templates.len() /% 3 - 1, SYM_DATA)
+}
+
+// the call just walked makes a block whose content type row `ty` names
+w_allocates: fn(w: ^Work, ty: I64) {
+    w.alloc_rows.push(w.rows.len() - 1)
+    w.alloc_rows.push(ty)
+}
+
+// ---- bytes
+
+rare: fn(w: ^Work, i: I64, colds: I64) -> I64 {
+    a: w.rows[i].a
+    if w.rows[i].op == {
+        O_PAIR -> {
+            framed: in_frame(w, a)
+            base: if framed { RBP } else { in_reg(^w, a, RCX) }
+            at: if framed { frame_part(w, a) } else { 0 }
+            // rdx is a scratch register of nearly everything, so it goes first
+            if w.rows[i].c > 8 { mem(^w, 137, RDX, base, at + 8) }
+            t: in_reg(^w, w.rows[i].b, RAX)
+            mem(^w, 137, t, base, at)
+        }
+        O_ATOMIC -> return atomic(^w, i, colds)
+        O_STREAM -> stream(^w, i)
+        O_ZONE -> zone_site(^w, i)
+        else -> {
+            b1(^w, 15)
+            b1(^w, 11)
+        }
+    }
+    0
+}
+
+atomic: fn(w: ^Work, i: I64, colds: I64) -> I64 {
+    a: w.rows[i].a
+    d: if w.rows[i].d >= 0 && w.vals[w.rows[i].d].uses == 0 { -1 } else { w.rows[i].d }
+    framed: in_frame(w, a)
+    base: if framed { RBP } else { in_reg(^w, a, RDX) }
+    at: if framed { frame_part(w, a) } else { 0 }
+    v: if w.rows[i].b == ATOMIC_LOAD { -1 } else { w.list[w.rows[i].c] }
+    if w.rows[i].b == {
+        ATOMIC_INIT -> {
+            r: in_reg(^w, v, RAX)
+            mem(^w, 137, r, base, at)
+        }
+        ATOMIC_LOAD -> {
+            r: target(w, d)
+            mem(^w, 139, r, base, at)
+            put(^w, d, r)
+        }
+        ATOMIC_STORE -> {
+            // a swap: a store every thread sees in one order
+            load_to(^w, v, RAX)
+            mem(^w, 135, RAX, base, at)
+        }
+        ATOMIC_ADD -> {
+            step: if is_const(w, v) { w.vals[v].val } else { 0 }
+            if d < 0 && (step == 1 || step == -1) {
+                b1(^w, 240)
+                mem(^w, 255, if step == 1 { 0 } else { 1 }, base, at)
+                return 0
+            }
+            load_to(^w, v, RAX)
+            locked(^w, 193, RAX, base, at)
+            put(^w, d, RAX)
+        }
+        else -> {
+            load_to(^w, v, RAX)
+            r: in_reg(^w, w.list[w.rows[i].c + 1], RCX)
+            locked(^w, 177, r, base, at)
+            if d >= 0 { return answer(^w, i, 4, colds) }
+        }
+    }
+    0
+}
+
+// lock, then a two-byte operation on reg and the word at [base + disp]
+locked: fn(w: ^Work, op: I64, reg: I64, base: I64, disp: I64) {
+    b1(^w, 240)
+    b1(^w, 72 | (reg >> 3 << 2) | (base >> 3))
+    b1(^w, 15)
+    b1(^w, op)
+    modrm(^w, reg, base, disp)
+}
+
+stream_width: fn(w: Work, s: I64) -> I64 { if w.vals[s].kind == KIND_FLOAT32 { 4 } else { width(w, s) } }
+
+stream: fn(w: ^Work, i: I64) {
+    a: w.rows[i].a
+    s: w.rows[i].c
+    n: stream_width(w, s)
+    framed: in_frame(w, a)
+    base: if framed { RBP } else { in_reg(^w, a, RCX) }
+    offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
+    ^r: RAX
+    if is_float(w, s) {
+        x: in_xmm(^w, s, 0)
+        sse(^w, 102, n == 8, 126, x, RAX)
+    } else { r = in_reg(^w, s, RAX) }
+    b1(^w, (if n == 8 { 72 } else { 64 }) | (r >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 }))
+    b1(^w, 15)
+    b1(^w, 195)
+    modrm(^w, r, base, offset)
+    w.index = -1
+}
+
+// Before the function hands on, every store past the cache is made visible.
+fence: fn(w: ^Work) {
+    b1(^w, 15)
+    b1(^w, 174)
+    b1(^w, 248)
+}
+
+// The site of a zone: in code an image lists the sites of, `test eax, imm32`
+// over the way to its call, whose first byte the runtime turns into a jump
+// while a profiler records (JetRuntime PerfSamples.jet); else a test of the
+// runtime's word.
+ZONE_SITE: I64{169}
+zone_site: fn(w: ^Work, i: I64) {
+    l: note(^w, i, C_ZONE, w.rows[i].b, w.rows[i].c, w.rows[i].d)
+    if w.zone_cell >= 0 {
+        cell(^w, RAX, w.zone_cell)
+        test(^w, RAX)
+        jcc(^w, 5, l)
+    } else {
+        w.zones.push(w.code.len())
+        b1(^w, ZONE_SITE)
+        w.fix.push(w.code.len())
+        w.fix.push(l)
+        b4(^w, 0)
+    }
+    back_here(^w)
+}
+
+// The slow path of a zone; what the call may change is saved already.
+zone_call: fn(w: ^Work, i: I64, from: I64, n: I64, d: I64) {
+    pass(^w, from, n, 0)
+    call(^w, i, w.rows[i].a)
+    saves(^w, true)
+    if d >= 0 && w.vals[d].uses > 0 {
+        normal(^w, d, RAX)
+        put(^w, d, RAX)
+    }
+}
+
+// template k where its call would stand: the arguments are in place, and it
+// changes nothing a call would keep
+template: fn(w: ^Work, k: I64) {
+    if w.streams { fence(^w) }
+    w.code.extend(w.template_code[w.templates[k * 3]..<w.templates[k * 3 + 1]])
+    result: w.templates[k * 3 + 2]
+    if result > 0 { mov(^w, RAX, result) }
+}
+
+// The call of row i just ended: where its block's type is noted.
+allocated: fn(w: ^Work, i: I64) {
+    ^k: I64{0}
+    loop k < w.alloc_rows.len() {
+        if w.alloc_rows[k] == i {
+            w.allocs.push(w.code.len())
+            w.allocs.push(w.alloc_rows[k + 1])
+            return
+        }
+        k += 2
+    }
+}
+}

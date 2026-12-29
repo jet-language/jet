@@ -10864,7 +10864,16 @@ run_tidy_lints: fn(load: shared4.LoadResult, checked_functions: [foundation.FnBo
         }
     }
     ^tidy: if collect_cost { shared4.cost_sites_to_lints(load, cost_sites) } else { [foundation.Diagnostic]{} }
-    loop lint in shared4.lints_from_calls(load, checked_functions, bodies, registration_graph.decls, calls, threads)! {
+    ^always: [shared4.AlwaysCall]{}
+    loop call in registration_graph.walk_always {
+        caller: types_mod.decl_table_find_symbol(registration_graph.decls, call.caller) ?? skip
+        callee: types_mod.decl_table_find_symbol(registration_graph.decls, call.callee) ?? skip
+        from: bodies[caller.row.index()] ?? skip
+        to: bodies[callee.row.index()] ?? skip
+        calls[from].push(to)
+        always.push(shared4.AlwaysCall{from: from, to: to, span: call.span.copy()})
+    }
+    loop lint in shared4.lints_from_calls(load, checked_functions, bodies, registration_graph.decls, calls, threads, always)! {
         tidy.push(lint)
     }
     loop lint in shared4.hits_to_lints(load, checked_functions, float_hits) {
@@ -11835,6 +11844,14 @@ HeldState: struct {
 }
 
 CheckedProjectionCapture: struct {
+    // Comparison harness only. Ordinary compiles have no lending input.
+    walk_lending: String{""},
+    // The fixture can inspect retained rows without selecting a backend.
+    keep_lending: String{""},
+    walk_attempts: Int{0},
+    walk_retries: Int{0},
+    walk_taken: Int{0},
+    walk_workers: Int{0},
     source_modules: [Int]{[Int]{}},
     entry_module: Int?{None},
     schema_ingress: Ingress?{None},
@@ -11865,6 +11882,7 @@ CheckedProjectionCapture: struct {
 // compile has no entry: it carries the tests and Check
 // Outputs its harness runs (jet_driver_test_plan) instead.
 LoweringInputs: struct {
+    core_kept: [shared3.CoreKept]{[shared3.CoreKept]{}},
     functions: [foundation.FnBody],
     modules: [shared3.GraphModuleResult],
     // The run's declaration table: every direct call's callee is a row.
@@ -12386,6 +12404,22 @@ StagesPass: enum {
     ComptimeBatch,
 }
 
+walk_request_allowed: fn(request: CompileRequest) -> Bool {
+    request.mode == CompileMode.Check && walk_cold_request(request)
+}
+
+walk_cold_request: fn(request: CompileRequest) -> Bool {
+    request.receipt_dir == "" && request.incremental_dir == "" &&
+        request.target_body_dir == "" && request.target_body_identity == "" && request.preloaded.len() == 0 &&
+        request.host_hooks.core_bodies == None && request.host_hooks.core_seal == None &&
+        !request.hold_check_state && !request.release_state_aside && !request.recheck_verify && !request.settled_verify &&
+        !request.capture_cost_report && !request.compiler_events && !request.capture_build_nodes &&
+        !request.capture_build_program && !request.read_build_program && !request.capture_gate_ledger &&
+        !request.core_seal && !request.every_core_body && request.core_tests == "" && request.rooted_source == "" &&
+        request.eval_ask == None && request.settled_projection == None && request.trace_sink == None &&
+        !request.doc_core_on_demand && !request.preserve_rule_edits && !request.artifact_build
+}
+
 // The checked front-end stages every compile runs. `owned_loop_values` are
 // the module values root `#loop` declarations wait on
 // (jet_driver_compile_stages): on a first pass (`pass`) the loops are left
@@ -12869,7 +12903,24 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // check Core functions from their bodies.
     finalize_graph.core_seal_pending = core_seal.offered2(request.host_hooks) && !entry_harden(load) && !has_forbid_checks_policy(finalize_graph.modules)
     ^rerun_start: local_splice.Demand?{None}
-    if finalize_graph.core_seal_pending {
+    compare_walk: capture.walk_lending != "" && capture.walk_attempts == 0 && walk_request_allowed(request) &&
+        !comptime_batch && !loop_probe && !checked_projection && !kg.enabled && kg.skip.len() == 0 &&
+        !capture.stop_before_lowering && !capture.observe_bodies && !capture.budget && !capture.inc_check_tainted &&
+        !has_errors2(load.diagnostics) && finalize_graph.complete && !finalize_graph.retain_programs &&
+        !entry_harden(load) && !has_forbid_checks_policy(finalize_graph.modules) && !shared3.target_heap_free(finalize_graph)
+    if compare_walk {
+        capture.walk_attempts += 1
+        finalize_graph.walk_lending = capture.walk_lending.copy()
+    }
+    // Side-by-side only. No CLI request sets keep_lending.
+    compare_keep: capture.keep_lending != "" && capture.walk_lending == "" && capture.stop_before_lowering &&
+        request.mode == CompileMode.Program && walk_cold_request(request) && !request.lower_reached_only &&
+        !request.expanded_companions && request.output_hooks == None && !comptime_batch && !loop_probe &&
+        !checked_projection && !kg.enabled && kg.skip.len() == 0 && !capture.observe_bodies && !capture.budget &&
+        !capture.inc_check_tainted && !has_errors2(load.diagnostics) && finalize_graph.complete && !finalize_graph.retain_programs &&
+        !entry_harden(load) && !has_forbid_checks_policy(finalize_graph.modules) && !shared3.target_heap_free(finalize_graph)
+    if compare_keep { finalize_graph.keep_lending = capture.keep_lending.copy() }
+    if finalize_graph.core_seal_pending || compare_walk {
         rerun_start = Val(local_splice.demand_snapshot(^finalize_graph))
     }
     finalize_mark: trail.entries.len()
@@ -12890,7 +12941,12 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     }
     ^landed_diagnostics: [foundation.Diagnostic]{}
     ^finalized: finalize_program(finalize_graph, ^trail, comptime_stage, ^comptime_run.values, ^comptime_run.functions, ^trace, request, ^comptime_run.carried_staging, ^core_cache, ^capture.inc_check_tainted, ^landed_diagnostics, inc_core_plan.loaded.move())!
-    if finalized.result.core_stand_in_rerun != "" {
+    if compare_walk {
+        capture.walk_taken = finalized.graph.walk_taken
+        capture.walk_workers = finalized.graph.walk_workers
+    }
+    if compare_keep { capture.walk_workers = finalized.graph.walk_workers }
+    if finalized.result.core_stand_in_rerun != "" || (compare_walk && (!finalized.result.complete || has_errors2(landed_diagnostics) || finalized.result.modules.len() != registration_module_count)) {
         // The first run's checked bodies go before the second makes its own:
         // of a program the compiler's size, both don't fit side by side.
         finalized.result.modules = [shared3.GraphModuleResult]{}
@@ -12905,6 +12961,19 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         }
         rerun_graph.core_seal_pending = false
         rerun_graph.core_stand_ins = None
+        if compare_keep {
+            rerun_graph.keep_lending = ""
+            rerun_graph.core_kept = [shared3.CoreKept]{}
+        }
+        if compare_walk {
+            capture.walk_retries += 1
+            rerun_graph.walk_lending = ""
+            rerun_graph.walk_dirty = false
+            rerun_graph.walk_taken = 0
+            rerun_graph.walk_workers = 0
+            rerun_graph.walk_uses = [shared3.MemberUses]{}
+            rerun_graph.walk_always = [shared3.CoreAlways]{}
+        }
         loop comptime_run.values.len() > staged_values { ^_: comptime_run.values.pop() }
         loop comptime_run.functions.len() > staged_functions { ^_: comptime_run.functions.pop() }
         loop trace.stdout.len() > printed_stdout { ^_: trace.stdout.pop() }
@@ -12951,6 +13020,15 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // Finalization returns the same graph; undo the staged edits before
     // subsequent passes read the registration facts.
     registration_graph = finalized.graph.move()
+    if compare_walk { registration_graph.walk_lending = "" }
+    ^kept_for_lowering: [shared3.CoreKept]{}
+    if compare_keep {
+        if registration_graph.keep_lending != "" && checked_graph.complete && !capture.inc_check_tainted && !has_errors2(load.diagnostics) && !has_errors2(checked_graph.diagnostics) {
+            kept_for_lowering = foundation.compiler_take_rows<shared3.CoreKept>(^registration_graph.core_kept)
+        }
+        registration_graph.keep_lending = ""
+        registration_graph.core_kept = [shared3.CoreKept]{}
+    }
     registration_graph.inc_held_modules = [Bool]{}
     registration_graph.inc_capture_modules = [Bool]{}
     comptime_precheck.graph_trail_undo(^registration_graph, ^trail)
@@ -13778,7 +13856,10 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         trace_step_begin(request.trace_sink, "driver.result.capture")
         sources: captured_sources.pop() ?? build_mod.source_texts(load.source_files)
         companions: if request.expanded_companions { expand_source.expand_companions(registration_graph.modules, interner.names, sema_functions) } else { [expand_source.Companion]{} }
-        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), provider_effects: provider_effects, deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
+        if failed_stage != None || !result.complete || result.internal_problem != None || capture.inc_check_tainted {
+            kept_for_lowering = [shared3.CoreKept]{}
+        }
+        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), core_kept: kept_for_lowering.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), provider_effects: provider_effects, deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
         trace_step_end(request.trace_sink, "driver.result.capture", -1)
     } else { doc_interner = Val(interner.move()) }
     result.entry_effects = entry_effects.required.move()

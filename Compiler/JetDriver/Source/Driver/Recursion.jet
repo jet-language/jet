@@ -524,6 +524,13 @@ require: fn(tree: foundation.Tree, hits: [Int:Int], kind: body_mod.RequireKind) 
 }
 
 shared4: module {
+// Function `from` calls function `to` on every way out, first at `span`.
+AlwaysCall: struct {
+    from: Int,
+    to: Int,
+    span: foundation.Span,
+}
+
 // Direct call edges for `functions[start..<end]` among reported functions.
 calls_range: fn(functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, start: Int, end: Int) -> [[Int]] {
     ^calls: [[Int]]{}
@@ -546,7 +553,7 @@ calls_range: fn(functions: [foundation.FnBody], bodies: [Int?], decls: types.Dec
 }
 
 // Finishes L0305 recursion lints from a precomputed `calls` adjacency list.
-lints_from_calls: fn(load: LoadResult, functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, calls: [[Int]], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [foundation.Diagnostic] Err! {
+lints_from_calls: fn(load: LoadResult, functions: [foundation.FnBody], bodies: [Int?], decls: types.DeclTable, calls: [[Int]], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, always: [AlwaysCall]{[AlwaysCall]{}}) -> [foundation.Diagnostic] Err! {
     groups: components2(calls)
     ^cyclic: [Int]{}
     ^must: ([loop _ in functions { [Int]{} }])
@@ -581,6 +588,11 @@ lints_from_calls: fn(load: LoadResult, functions: [foundation.FnBody], bodies: [
                 spans[pos] = part.spans[i].copy()
             }
         }
+    }
+    loop call in always {
+        if groups[call.to] != groups[call.from] { skip }
+        must[call.from].push(call.to)
+        spans[call.from].push(call.span.copy())
     }
     cycles: components2(must)
     ^lints: [foundation.Diagnostic]{}

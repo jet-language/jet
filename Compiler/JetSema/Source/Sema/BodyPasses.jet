@@ -918,6 +918,9 @@ priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Comp
         inputs: shared.guard_read()
         prog: inputs.value.program_shared.guard_read()
         part.keep_going = prog.value.program.registration_graph.keep_going
+        if prog.value.program.core.len() == 1 {
+            part.scopes.scratch.core.push(shared3.core_worker(prog.value.program.core[0]))
+        }
     }
     ^stats: StreamNote{slot: -1, worker: id}
     loop {
@@ -936,6 +939,12 @@ priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Comp
         } else {
             stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
         }
+    }
+    if part.scopes.scratch.core.len() == 1 {
+        inputs: shared.guard_read()
+        prog: inputs.value.program_shared.guard_read()
+        ^marks: prog.value.program.walk_marks[0].guard_edit()
+        shared3.core_marks_join(^marks.value, part.scopes.scratch.core[0].marks)
     }
     stats
 }
@@ -2163,6 +2172,7 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     deferred: kind == WaveKind.Modules && starts.len() == 0
     ^declaration_weights: [Int]{}
     workers: stream_workers(threads, admit_jobs, admit_work, scope_rows, pass.program, selected, deferred, ^declaration_weights)
+    if pass.program.core.len() == 1 { pass.program.registration_graph.walk_workers = workers }
     if trace_sink == .Val(sink) {
         sink.progress("counters.{phase}.wave_workers", workers, -1)
     }

@@ -1,0 +1,811 @@
+// One checked value, from its row down, to the walk (see FromRows.jet).
+use {
+    check: jet_sema.shared5
+    foundation: jet_foundation.common
+}
+
+feed: module {
+// Works out row `node` and answers its value, -1 for none. An Int made here is
+// left on `owned`, so at most one more value stands there afterwards; a name's
+// value is the name itself.
+eval: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int) -> Int {
+    kind: body.node_kind[node]
+    d: f.value[node]
+    a: Int{body.node_a[node]}
+    if kind == check.NODE_MOVE && body.node_kind[a] != check.NODE_LOCAL { return eval(^f, ^w, body, program, tables, a) }
+    if kind == check.NODE_LOCAL || kind == check.NODE_MOVE { return d }
+    if kind == check.NODE_LITERAL {
+        magnitude: tables.ints[a]
+        machine.w_constant(^w, d, if body.node_b[node] & check.NUMBER_MINUS != U32{0} { 0 - magnitude } else { magnitude })
+        return d
+    }
+    if kind == check.NODE_CONST && (!simple(body.node_type[node]) || !f.settled[a]) {
+        bytes: machine.symbol(f.constants + a, machine.SYM_DATA)
+        if !simple(body.node_type[node]) {
+            machine.w_address(^w, d, bytes)
+            return d
+        }
+        machine.w_address(^w, d + 1, bytes)
+        machine.w_load(^w, d, d + 1, 0)
+        return d
+    }
+    if kind == check.NODE_CONST {
+        machine.w_constant(^w, d, f.constant[a])
+        return d
+    }
+    if kind == check.NODE_CALL { return call(^f, ^w, body, program, tables, node, d) }
+    if kind == check.NODE_METHOD { return method(^f, ^w, body, program, tables, node, d) }
+    if check.binary_kind(kind) {
+        op: Int{kind - check.NODE_BINARY}
+        if op >= 20 { return both(^f, ^w, body, program, tables, node, op, d) }
+        mark: f.owned.len()
+        x: eval(^f, ^w, body, program, tables, a)
+        y: eval(^f, ^w, body, program, tables, Int{body.node_b[node]})
+        if f.more[node] == WRAPS {
+            machine.w_math(^w, operation(op), d, x, y, machine.MODE_WRAP)
+            let_go(^f, ^w, mark)
+        } else { math(^f, ^w, op, d, x, y, mark) }
+        if w.vals[d].kind == machine.KIND_INT { f.owned.push(d) }
+        return d
+    }
+    if kind == check.NODE_DEFAULT {
+        if simple(body.node_type[node]) { machine.w_constant(^w, d, f.default_number[a]) } else {
+            // an empty list: no items, no room, no address
+            none: word(f, 0)
+            machine.w_stack(^w, d, 24, 8)
+            loop at in 0..<3 { machine.w_store(^w, d, at * 8, none) }
+            hold(^f, w, d)
+        }
+        return d
+    }
+    if kind == check.NODE_OVERFLOW { return eval(^f, ^w, body, program, tables, a) }
+    if kind == check.NODE_CHOICE {
+        if w.vals[d].kind == machine.KIND_INT { f.owned.push(d) }
+        return d
+    }
+    if kind == check.NODE_CONVERT { return convert(^f, ^w, body, program, tables, node, a, d) }
+    if kind == check.NODE_FIELD || kind == check.NODE_INDEX {
+        // what is taken out of a list on the way must not be another's too
+        at: place(^f, ^w, body, program, tables, node, body.node_taken[node] == U8{1} && !simple(body.node_type[node]))
+        off: f.off
+        if simple(body.node_type[node]) { machine.w_load(^w, d, at, off) } else {
+            if off == 0 { return at }
+            machine.w_offset(^w, d, at, off)
+        }
+        return d
+    }
+    if kind == check.NODE_COPY { return copied(^f, ^w, body, program, tables, node, a, d) }
+    if kind == check.NODE_LIST || !simple(body.node_type[node]) { return written(^f, ^w, body, program, tables, node, d) }
+    // what is left is NODE_VALUE: `true`, `!x`, `-x` and `~x`
+    b: Int{body.node_b[node]}
+    if b == 0 && w.vals[d].kind == machine.KIND_BOOL {
+        machine.w_constant(^w, d, a)
+        return d
+    }
+    if b == 3 {
+        // a list's length stands first in it
+        at: place(^f, ^w, body, program, tables, a, false)
+        off: f.off
+        if w.vals[d].kind == machine.KIND_INT { machine.w_load(^w, d, at, off) } else {
+            n: f.more[node]
+            machine.w_load(^w, n, at, off)
+            none: word(f, 0)
+            machine.w_math(^w, machine.O_EQ, d, n, none, 0)
+        }
+        return d
+    }
+    mark: f.owned.len()
+    x: eval(^f, ^w, body, program, tables, a)
+    if b == 2 {
+        // `~x` is `x ~| -1`; `!x` needs no number
+        machine.w_constant(^w, d + 1, -1)
+        machine.w_math(^w, machine.O_BITXOR, d, x, d + 1, 0)
+    } else if b == 1 { machine.w_unary(^w, machine.O_NOT, d, x, 0) } else {
+        machine.w_unary(^w, machine.O_NEG, d, x, 0)
+        if w.vals[d].kind == machine.KIND_WORD {
+            routine: f.trap
+            stop(^f, ^w, machine.ASK_NUMBER, routine)
+        }
+    }
+    let_go(^f, ^w, mark)
+    if w.vals[d].kind == machine.KIND_INT { f.owned.push(d) }
+    d
+}
+
+operation: fn(op: Int) -> I64 {
+    if op == {
+        0 -> machine.O_ADD
+        1 -> machine.O_SUB
+        2 -> machine.O_MUL
+        3 -> machine.O_DIV
+        4 -> machine.O_FLOORDIV
+        5 -> machine.O_MOD
+        6 -> machine.O_REM
+        8 -> machine.O_BITAND
+        9 -> machine.O_BITOR
+        10 -> machine.O_BITXOR
+        11 -> machine.O_SHL
+        12 -> machine.O_SHR
+        13 -> machine.O_EQ
+        14 -> machine.O_NE
+        15 -> machine.O_LT
+        16 -> machine.O_GT
+        17 -> machine.O_LE
+        else -> machine.O_GE
+    }
+}
+
+// d = x op y (the parser's code), its stop, and the end of what the step made
+// for it from `mark` on.
+math: fn(f: ^Feed, w: ^machine.Work, op: Int, d: Int, x: Int, y: Int, mark: Int) {
+    row: operation(op)
+    machine.w_math(^w, row, d, x, y, 0)
+    // an exact Int grows; it stops only at a zero divisor or a bad count
+    if op <= 12 && (op < 8 || op > 10) && (op > 2 || w.vals[x].kind != machine.KIND_INT) {
+        routine: f.trap
+        stop(^f, ^w, machine.ASK_NUMBER, routine)
+    }
+    let_go(^f, ^w, mark)
+}
+
+// `a && b` and `a || b`: b runs only when it still counts.
+both: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, op: Int, d: Int) -> Int {
+    x: eval(^f, ^w, body, program, tables, Int{body.node_a[node]})
+    machine.w_transfer(^w, d, x, false, false, 0)
+    ^test: x
+    if op == 21 {
+        test = d + 1
+        machine.w_unary(^w, machine.O_NOT, test, x, 0)
+    }
+    if machine.w_branch(^w, test, false, false) {
+        y: eval(^f, ^w, body, program, tables, Int{body.node_b[node]})
+        machine.w_transfer(^w, d, y, false, false, 0)
+        machine.w_close(^w)
+    }
+    d
+}
+
+convert: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, a: Int, d: Int) -> Int {
+    mark: f.owned.len()
+    x: eval(^f, ^w, body, program, tables, a)
+    if w.vals[d].kind == machine.KIND_INT {
+        // only a signed word of 64 bits may not fit an Int's own word
+        wide: w.vals[x].bits == 64
+        routine: f.from_word
+        machine.w_transfer(^w, d, x, false, wide, routine)
+        f.owned.push(d)
+        return d
+    }
+    if w.vals[x].kind == machine.KIND_INT {
+        step: Int{body.node_type[node] - check.TYPE_SIZED}
+        sort: (step >> 1) + (if step & 1 == 1 { 0 } else { 4 })
+        line: machine.source_line(w.code_line)
+        machine.w_constant(^w, d + 1, sort)
+        machine.w_constant(^w, d + 2, line)
+        machine.w_argument(^w, x)
+        machine.w_argument(^w, d + 1)
+        machine.w_argument(^w, f.path)
+        machine.w_argument(^w, f.path_len)
+        machine.w_argument(^w, d + 2)
+        machine.w_fixed(^w, d, x, sort, f.to_fixed, 5)
+        routine: f.poll
+        stop(^f, ^w, machine.ASK_COLD, routine)
+        let_go(^f, ^w, mark)
+        return d
+    }
+    machine.w_transfer(^w, d, x, false, false, 0)
+    d
+}
+
+// A call of a function of the program.
+call: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, d: Int) -> Int {
+    if f.more[node] >= 0 {
+        list_change(^f, ^w, body, program, tables, node)
+        return -1
+    }
+    first: Int{body.node_a[node]}
+    callee: Int{body.node_b[node]}
+    head: Int{program.func_start[callee]}
+    base: f.given.len()
+    loop at in head..<Int{program.func_start[callee + 1]} {
+        how: program.param_type[at]
+        f.given.push(Int{body.list[first + at - head]})
+        f.given.push(if how & check.PARAM_WRITE != U32{0} { GIVEN_WRITE } else if how & check.PARAM_TAKE != U32{0} { GIVEN_TAKE } else { GIVEN_READ })
+    }
+    call_given(^f, ^w, body, program, tables, node, d, machine.symbol(callee, machine.SYM_FUNCTION), base)
+}
+
+// A call of one of Core's own: the method table says what it does to its
+// receiver and arguments, and `method_of` which routine it is.
+method: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, d: Int) -> Int {
+    row: Int{body.node_a[node]}
+    start: Int{body.node_b[node]}
+    base: f.given.len()
+    receiver: Int{body.list[start]}
+    ^held: check.TYPE_UNIT
+    if body.node_type[receiver] != check.TYPE_UNIT {
+        held = body.node_type[receiver]
+        f.given.push(receiver)
+        f.given.push(given_access(program.methods.row_access[row]))
+    }
+    loop at in 0..<method_count(body, program, node) {
+        f.given.push(Int{body.list[start + 1 + at]})
+        f.given.push(given_access(program.methods.arg_access[Int{program.methods.row_start[row]} + at]))
+    }
+    number: method_of(^f, row, Int{held})
+    routine: machine.symbol(f.methods + number, machine.SYM_FUNCTION)
+    call_given(^f, ^w, body, program, tables, node, d, routine, base)
+}
+
+GIVEN_READ: 0
+GIVEN_WRITE: 1
+GIVEN_TAKE: 2
+
+given_access: fn(access: U8) -> Int { if access == check.ACCESS_CHANGE { GIVEN_WRITE } else if access == check.ACCESS_TAKE { GIVEN_TAKE } else { GIVEN_READ } }
+
+// The number of method `row` on a receiver of type `ty`: the pairs a worker met, in order.
+method_of: fn(f: ^Feed, row: Int, ty: Int) -> Int {
+    key: (row << 32) | ty
+    known: f.method_at.get(key) ?? -1
+    if known >= 0 { return known }
+    f.method_key.push(key)
+    f.method_at[key] = f.method_key.len() - 1
+    f.method_key.len() - 1
+}
+
+// A call: it borrows its arguments, and what the step made for it ends after
+// it. What a `^^` parameter gets is the callee's from the call on. `given` has
+// from `base` on each argument's row and how it is handed over.
+call_given: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, d: Int, symbol: I64, base: Int) -> Int {
+    mark: f.owned.len()
+    end: f.given.len()
+    ^taken: false
+    loop k in base >> 1..<end >> 1 {
+        row: f.given[k * 2]
+        how: f.given[k * 2 + 1]
+        ^v: 0
+        if how == GIVEN_WRITE { v = place_of(^f, ^w, body, program, tables, row) } else {
+            here: f.owned.len()
+            v = eval(^f, ^w, body, program, tables, row)
+            if how == GIVEN_TAKE && !simple(body.node_type[row]) {
+                taken = true
+                v = own_part(^f, ^w, body, program, row, v, here)
+            }
+        }
+        // from here on the cell holds the argument's value
+        f.given[k * 2] = v
+    }
+    // a call inside an argument lists its own first
+    loop k in base >> 1..<end >> 1 {
+        v: f.given[k * 2]
+        machine.w_argument(^w, v)
+    }
+    // the statement's line, and this call's row of the place table
+    line: w.code_line
+    start: Int{tables.expr_span_start[Int{body.node_expr[node] - tables.expr_base}]}
+    row: line_of(^f, start)
+    f.sites.push(row)
+    f.sites.push(start - f.lines[row - 1] + 1)
+    w.code_line = line | ((f.sites.len() >> 1) << 24)
+    machine.w_call(^w, d, symbol, (end - base) >> 1)
+    if taken { loop k in base >> 1..<end >> 1 { if f.given[k * 2 + 1] == GIVEN_TAKE {
+        v: f.given[k * 2]
+        if w.vals[v].drop != machine.DROP_NONE && w.vals[v].kind != machine.KIND_INT { machine.set_state(^w, v, 2) }
+    } } }
+    loop f.given.len() > base { ^_: f.given.pop() }
+    routine: f.poll
+    // a stop ends what the step made for the call as the call's end does, in
+    // the order it was made
+    turned(^f, mark)
+    stop(^f, ^w, machine.ASK_EDX, routine)
+    turned(^f, mark)
+    w.code_line = line
+    let_go(^f, ^w, mark)
+    if d >= 0 { hold(^f, w, d) }
+    d
+}
+
+// What the step made from `mark` on, the other way round.
+turned: fn(f: ^Feed, mark: Int) {
+    ^low: mark
+    ^high: f.owned.len() - 1
+    loop low < high {
+        held: f.owned[low]
+        f.owned[low] = f.owned[high]
+        f.owned[high] = held
+        low += 1
+        high -= 1
+    }
+}
+
+// ---- places
+
+// Where row `node`, a place, stands: the value it is reached from; `f.off` is
+// how many bytes behind it. To be written (`write`), each list on the way is
+// made this owner's alone first.
+place: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, write: Bool) -> Int {
+    kind: body.node_kind[node]
+    if kind == check.NODE_FIELD {
+        at: place(^f, ^w, body, program, tables, Int{body.node_a[node]}, write)
+        f.off += f.lay.offset[Int{body.node_b[node]}]
+        return at
+    }
+    if kind != check.NODE_INDEX {
+        f.off = 0
+        return eval(^f, ^w, body, program, tables, node)
+    }
+    room: f.more[node] + 1
+    from: Int{body.node_a[node]}
+    list: place(^f, ^w, body, program, tables, from, write)
+    off: f.off
+    if write { alone(^f, ^w, body, from, list, off, room + 7) }
+    mark: f.owned.len()
+    number: eval(^f, ^w, body, program, tables, Int{body.node_b[node]})
+    if machine.small(w, machine.real(w, number)) { machine.w_transfer(^w, room, number, false, false, 0) } else {
+        machine.w_argument(^w, number)
+        machine.w_fixed(^w, room, number, 3, f.to_word, 1)
+        routine: f.poll
+        stop(^f, ^w, machine.ASK_COLD, routine)
+    }
+    machine.w_load(^w, room + 1, list, off)
+    machine.w_math(^w, machine.O_GE, room + 2, room, room + 1, 0)
+    if machine.w_branch(^w, room + 2, false, true) {
+        // ponytail: the message's names and their words aren't passed yet
+        site: machine.symbol(f.sites.len() >> 1, machine.SYM_DATA)
+        machine.w_address(^w, room + 6, site)
+        none: word(f, 0)
+        machine.w_argument(^w, room + 1)
+        machine.w_argument(^w, room)
+        machine.w_argument(^w, room + 6)
+        loop _ in 0..<3 { machine.w_argument(^w, none) }
+        routine: f.out_of_bounds
+        machine.w_call(^w, -1, routine, 6)
+        // a routine of the runtime: only the poll knows that it failed
+        poll: f.poll
+        stop(^f, ^w, machine.ASK_CALL, poll)
+        machine.w_unreachable(^w)
+        machine.w_close(^w)
+    }
+    let_go(^f, ^w, mark)
+    machine.w_load(^w, room + 3, list, off + 16)
+    bytes: stride(f.lay, body.node_type[node])
+    item(^f, ^w, bytes, room + 3, room, room + 4, room + 5)
+    f.off = 0
+    room + 5
+}
+
+// to = data + at * bytes
+item: fn(f: ^Feed, w: ^machine.Work, bytes: Int, data: Int, at: Int, scaled: Int, to: Int) {
+    ^step: at
+    if bytes != 1 {
+        by: word(f, bytes)
+        machine.w_math(^w, machine.O_MUL, scaled, at, by, machine.MODE_WRAP)
+        step = scaled
+    }
+    machine.w_math(^w, machine.O_ADD, to, data, step, machine.MODE_WRAP)
+}
+
+// The list `off` bytes behind `at` becomes this owner's alone.
+alone: fn(f: ^Feed, w: ^machine.Work, body: check.Body, row: Int, at: Int, off: Int, room: Int) {
+    ^list: at
+    if off != 0 {
+        machine.w_offset(^w, room, at, off)
+        list = room
+    }
+    routine: glue(f.lay, body.node_type[row], GLUE_UNIQUE)
+    machine.w_unique(^w, list, routine)
+    stop(^f, ^w, machine.ASK_COLD, -1)
+}
+
+// The address of place `node`, handed over to be changed.
+place_of: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int) -> Int {
+    at: place(^f, ^w, body, program, tables, node, true)
+    off: f.off
+    if off == 0 { return at }
+    machine.w_offset(^w, f.value[node], at, off)
+    f.value[node]
+}
+
+// ---- lists and records as a whole
+
+// The list or record `v` of row `node` for a new owner: one this step made
+// stands last on `owned`; a name given away is marked by who takes it; any
+// other place gives a copy, which then stands there too.
+own: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, row: Int, v: Int, mark: Int) -> Int {
+    // an arm's value stands under a NODE_MOVE, a plain one as well
+    ^node: row
+    loop body.node_kind[node] == check.NODE_MOVE { node = Int{body.node_a[node]} }
+    if f.owned.len() > mark || f.more[node] < 0 { return v }
+    kind: body.node_kind[node]
+    if !stands(body, node) { return v }
+    to: f.more[node]
+    if body.node_taken[node] == U8{1} {
+        // the checker gave it away: only its owner's mark is left to set
+        if kind == check.NODE_LOCAL && !f.some[Int{body.node_a[node]}] { return v }
+        // a part, or a name that keeps it on another way
+        empty_out(^f, ^w, body.node_type[node], to, v)
+        return to
+    }
+    copy(^f, ^w, program, body.node_type[node], to, v)
+    to
+}
+
+// The list or record at `from` goes over to `to` and leaves zeros behind: its
+// owner still ends it on every way, and to end zeros does nothing.
+empty_out: fn(f: ^Feed, w: ^machine.Work, ty: U32, to: Int, from: Int) {
+    size: f.lay.size[Int{ty}]
+    machine.w_stack(^w, to, size, 8)
+    machine.w_copy_bytes(^w, to, from, size)
+    none: word(f, 0)
+    loop at in 0..<size >> 3 { machine.w_store(^w, from, at * 8, none) }
+    hold(^f, w, to)
+}
+
+// List or record `v` goes over to `to`. The walk takes the two for one thing
+// with two names; here the old name is done with, and `owned` asks for that.
+take_over: fn(w: ^machine.Work, to: Int, v: Int) {
+    machine.w_transfer(^w, to, v, true, false, 0)
+    machine.set_state(^w, v, 2)
+}
+
+// The same for a part of a list or a record, or an argument, which waits while
+// others are worked out: a name given away waits among them, no longer in its
+// own place, so a stop ends it in that order.
+own_part: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, row: Int, v: Int, mark: Int) -> Int {
+    part: own(^f, ^w, body, program, row, v, mark)
+    if part != v || f.owned.len() > mark { return part }
+    ^node: row
+    loop body.node_kind[node] == check.NODE_MOVE { node = Int{body.node_a[node]} }
+    if f.more[node] < 0 || body.node_taken[node] != U8{1} { return v }
+    to: f.more[node]
+    take_over(^w, to, v)
+    hold(^f, w, to)
+    to
+}
+
+copied: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, a: Int, d: Int) -> Int {
+    mark: f.owned.len()
+    v: eval(^f, ^w, body, program, tables, a)
+    ty: body.node_type[node]
+    if simple(ty) {
+        hand(^f, ^w, v, d, mark)
+        hold(^f, w, d)
+        return d
+    }
+    copy(^f, ^w, program, ty, d, v)
+    d
+}
+
+// Bytes of its own for `to`, with what they own; it stands on `owned` after it.
+copy: fn(f: ^Feed, w: ^machine.Work, program: check.Program, ty: U32, to: Int, from: Int) {
+    size: f.lay.size[Int{ty}]
+    machine.w_stack(^w, to, size, 8)
+    machine.w_copy_bytes(^w, to, from, size)
+    if f.lay.ints[Int{ty}] > 0 { copy_ints(^f, ^w, program, ty, to, 0) }
+    if f.lay.ints[Int{ty}] < 0 {
+        machine.w_argument(^w, to)
+        routine: glue(f.lay, ty, GLUE_COPY)
+        machine.w_call(^w, -1, routine, 1)
+        // a copy that stops has ended its own parts
+        poll: f.poll
+        stop(^f, ^w, machine.ASK_EDX, poll)
+    }
+    hold(^f, w, to)
+}
+
+copy_ints: fn(f: ^Feed, w: ^machine.Work, program: check.Program, ty: U32, to: Int, off: Int) {
+    if ty == check.TYPE_INT {
+        machine.w_load(^w, f.part, to, off)
+        clone: w.routine[machine.R_CLONE]
+        machine.w_transfer(^w, f.part + 1, f.part, false, true, clone)
+        machine.w_store(^w, to, off, f.part + 1)
+        return
+    }
+    if f.lay.ints[Int{ty}] == 0 { return }
+    row: Int{program.type_row[Int{ty}]}
+    loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+        at: off + f.lay.offset[field]
+        copy_ints(^f, ^w, program, program.field_type[field], to, at)
+    }
+}
+
+// `[T]{…}` and `T{…}`: every part is worked out, then all are stored.
+written: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, d: Int) -> Int {
+    ty: body.node_type[node]
+    row: Int{program.type_row[Int{ty}]}
+    listed: program.type_kind[Int{ty}] == check.KIND_LIST
+    start: Int{body.node_a[node]}
+    count: Int{body.node_b[node]}
+    mark: f.owned.len()
+    base: f.args.len()
+    ^room: f.more[node]
+    loop _ in 0..<count { f.args.push(0) }
+    // worked out in the order they are written, which a record's fields needn't follow
+    ^last: -1
+    loop k in 0..<count {
+        slot: if listed { k } else { row_after(body, start, count, last) }
+        child: Int{body.list[start + slot]}
+        last = child
+        if !listed { room = f.more[node] + slot }
+        here: f.owned.len()
+        ^v: eval(^f, ^w, body, program, tables, child)
+        part: body.node_type[child]
+        if part == check.TYPE_INT {
+            if f.owned.len() == here {
+                hand(^f, ^w, v, room, here)
+                v = room
+                f.owned.push(v)
+            }
+        } else if !simple(part) { v = own_part(^f, ^w, body, program, child, v, here) }
+        if listed && (part == check.TYPE_INT || !simple(part)) { room += 1 }
+        f.args[base + slot] = v
+    }
+    size: f.lay.size[Int{ty}]
+    ^to: d
+    if listed && count > 0 {
+        to = d + 1
+        bytes: word(f, count * stride(f.lay, program.type_row[Int{ty}]))
+        eight: word(f, 8)
+        machine.w_argument(^w, bytes)
+        machine.w_argument(^w, eight)
+        routine: f.alloc
+        machine.w_call(^w, to, routine, 2)
+    }
+    machine.w_stack(^w, d, size, 8)
+    if listed {
+        n: word(f, count)
+        data: if count == 0 { n } else { to }
+        machine.w_store(^w, d, 0, n)
+        machine.w_store(^w, d, 8, n)
+        machine.w_store(^w, d, 16, data)
+    }
+    room = f.more[node]
+    loop k in 0..<count {
+        child: Int{body.list[start + k]}
+        part: body.node_type[child]
+        off: if listed { k * f.lay.size[Int{part}] } else { f.lay.offset[Int{program.struct_start[row]} + k] }
+        v: f.args[base + k]
+        put(^f, ^w, part, to, off, v, room)
+        if !listed || part == check.TYPE_INT || !simple(part) { room += 1 }
+        if !simple(part) && w.vals[v].drop != machine.DROP_NONE { machine.set_state(^w, v, 2) }
+    }
+    loop f.args.len() > base { ^_: f.args.pop() }
+    forget(^f, mark)
+    hold(^f, w, d)
+    d
+}
+
+// Which of the `count` rows listed from `start` on is the next one after row `last`.
+row_after: fn(body: check.Body, start: Int, count: Int, last: Int) -> Int {
+    ^best: -1
+    loop k in 0..<count {
+        row: Int{body.list[start + k]}
+        if row > last && (best < 0 || row < Int{body.list[start + best]}) { best = k }
+    }
+    best
+}
+
+// The value `v` into the empty place `off` bytes behind `to`; `room` names it.
+put: fn(f: ^Feed, w: ^machine.Work, ty: U32, to: Int, off: Int, v: Int, room: Int) {
+    if simple(ty) { return machine.w_store(^w, to, off, v) }
+    size: f.lay.size[Int{ty}]
+    if off == 0 { return machine.w_copy_bytes(^w, to, v, size) }
+    machine.w_offset(^w, room, to, off)
+    machine.w_copy_bytes(^w, room, v, size)
+}
+
+// `name: value` of a list or a record.
+let_placed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, value: Int, local: Int) {
+    ty: body.local_type[local]
+    mark: f.owned.len()
+    v: eval(^f, ^w, body, program, tables, value)
+    if body.local_flags[local] & check.LOCAL_BORROWED != U8{0} && !check.plain_value(body, ty) {
+        // a name for a place of another's
+        machine.w_transfer(^w, local, v, false, false, 0)
+        return
+    }
+    whole: own(^f, ^w, body, program, value, v, mark)
+    if whole < body.local_type.len() {
+        // a name's bytes may be filled again later
+        size: f.lay.size[Int{ty}]
+        machine.w_stack(^w, local, size, 8)
+        machine.w_copy_bytes(^w, local, whole, size)
+        machine.set_state(^w, whole, 2)
+    } else { take_over(^w, local, whole) }
+    forget(^f, mark)
+    hold(^f, w, local)
+}
+
+// `place = value` and `place += value` where the place is part of another
+// value, or a whole list or record.
+set_placed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, s: Int, value: Int, target: Int) {
+    ty: body.node_type[target]
+    mark: f.owned.len()
+    v: eval(^f, ^w, body, program, tables, value)
+    if simple(ty) {
+        op: set_op(body, tables, s)
+        room: f.extra[s]
+        at: place(^f, ^w, body, program, tables, target, true)
+        off: f.off
+        if op > 0 {
+            machine.w_load(^w, room + 1, at, off)
+            math(^f, ^w, op - 1, room, room + 1, v, mark)
+        } else {
+            hand(^f, ^w, v, room, mark)
+            if ty == check.TYPE_INT { machine.w_load(^w, room + 1, at, off) }
+        }
+        end_value(^w, room + 1)
+        machine.w_store(^w, at, off, room)
+        return
+    }
+    to: place_of(^f, ^w, body, program, tables, target)
+    // the copy of a value that stands elsewhere, once nothing here can fail
+    whole: own(^f, ^w, body, program, value, v, mark)
+    // by the place's own type: `to` may be the value the place is a part of
+    how: f.lay.drop[Int{ty}]
+    named: body.node_kind[target] == check.NODE_LOCAL
+    // a name whose value is gone has none to end, and owns one again
+    if how != machine.DROP_NONE && !(named && w.vals[to].state == 2) { machine.w_drop(^w, to, how) }
+    size: f.lay.size[Int{ty}]
+    machine.w_copy_bytes(^w, to, whole, size)
+    if w.vals[whole].drop != machine.DROP_NONE { machine.set_state(^w, whole, 2) }
+    if named && how != machine.DROP_NONE { machine.set_state(^w, to, 1) }
+    forget(^f, mark)
+    // bytes behind another's list or parameter follow its allocator
+    if far(body, target) { settle(^f, ^w, ty, to) }
+}
+
+// Whether place `node` may lie outside this body's own frame.
+far: fn(body: check.Body, node: Int) -> Bool {
+    ^at: node
+    loop body.node_kind[at] == check.NODE_FIELD { at = Int{body.node_a[at]} }
+    body.node_kind[at] != check.NODE_LOCAL || body.local_flags[Int{body.node_a[at]}] & check.LOCAL_BORROWED != U8{0}
+}
+
+settle: fn(f: ^Feed, w: ^machine.Work, ty: U32, at: Int) {
+    if f.lay.ints[Int{ty}] >= 0 { return }
+    machine.w_argument(^w, at)
+    routine: glue(f.lay, ty, GLUE_SETTLE)
+    machine.w_call(^w, -1, routine, 1)
+    poll: f.poll
+    stop(^f, ^w, machine.ASK_EDX, poll)
+}
+
+// `list.push(value)` and `list.clear()`.
+list_change: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int) {
+    target: Int{body.node_a[node]}
+    argument: Int{body.node_b[node]} - 1
+    listed: body.node_type[target]
+    ty: program.type_row[Int{listed}]
+    room: f.more[node]
+    mark: f.owned.len()
+    ^v: 0
+    if argument >= 0 {
+        v = eval(^f, ^w, body, program, tables, argument)
+        if !simple(ty) { v = own(^f, ^w, body, program, argument, v, mark) }
+    }
+    list: place_of(^f, ^w, body, program, tables, target)
+    alone(^f, ^w, body, target, list, 0, 0)
+    if argument < 0 {
+        if f.lay.drop[Int{ty}] == machine.DROP_NONE {
+            none: word(f, 0)
+            return machine.w_store(^w, list, 0, none)
+        }
+        machine.w_argument(^w, list)
+        routine: glue(f.lay, listed, GLUE_CLEAR)
+        machine.w_call(^w, -1, routine, 1)
+        return
+    }
+    machine.w_load(^w, room, list, 0)
+    machine.w_load(^w, room + 1, list, 8)
+    machine.w_math(^w, machine.O_EQ, room + 2, room, room + 1, 0)
+    if machine.w_branch(^w, room + 2, false, false) {
+        grow(^f, ^w, ty, list, room)
+        machine.w_close(^w)
+    }
+    machine.w_load(^w, room + 3, list, 16)
+    bytes: stride(f.lay, ty)
+    item(^f, ^w, bytes, room + 3, room, room + 4, room + 5)
+    if ty == check.TYPE_INT {
+        hand(^f, ^w, v, room + 7, mark)
+        machine.w_store(^w, room + 5, 0, room + 7)
+    } else {
+        put(^f, ^w, ty, room + 5, 0, v, 0)
+        if !simple(ty) && w.vals[v].drop != machine.DROP_NONE { machine.set_state(^w, v, 2) }
+    }
+    forget(^f, mark)
+    one: word(f, 1)
+    machine.w_math(^w, machine.O_ADD, room + 6, room, one, machine.MODE_WRAP)
+    machine.w_store(^w, list, 0, room + 6)
+    if !simple(ty) { settle(^f, ^w, ty, room + 5) }
+}
+
+// A full list moves to a buffer twice as large, in the steps of JetIR's
+// list_slot. `room` holds the length and the capacity.
+grow: fn(f: ^Feed, w: ^machine.Work, ty: U32, list: Int, room: Int) {
+    wide: stride(f.lay, ty)
+    growth: list_growth(wide)
+    own: room + if ty == check.TYPE_INT { 8 } else { 7 }
+    to: own + 2
+    bytes: own + 4
+    by: word(f, wide)
+    none: word(f, 0)
+    first: word(f, growth.first)
+    machine.w_math(^w, machine.O_ADD, own, room + 1, room + 1, machine.MODE_WRAP)
+    ^twice: own
+    if growth.step > 0 {
+        step: word(f, growth.step)
+        machine.w_math(^w, machine.O_ADD, own + 1, own, step, machine.MODE_WRAP)
+        twice = own + 1
+    }
+    machine.w_transfer(^w, to, twice, false, false, 0)
+    machine.w_math(^w, machine.O_LT, own + 3, room + 1, first, 0)
+    if machine.w_branch(^w, own + 3, false, false) {
+        machine.w_transfer(^w, to, first, false, false, 0)
+        machine.w_close(^w)
+    }
+    machine.w_math(^w, machine.O_MUL, bytes, to, by, machine.MODE_WRAP)
+    machine.w_load(^w, own + 5, list, 16)
+    machine.w_argument(^w, bytes)
+    machine.w_argument(^w, own + 5)
+    machine.w_argument(^w, list)
+    data: own + 6
+    larger: f.larger
+    machine.w_call(^w, data, larger, 3)
+    // the routine may have moved the old one
+    old: own + 7
+    machine.w_load(^w, old, list, 16)
+    machine.w_math(^w, machine.O_MUL, own + 8, room, by, machine.MODE_WRAP)
+    machine.w_argument(^w, data)
+    machine.w_argument(^w, old)
+    machine.w_argument(^w, own + 8)
+    moved: f.moved
+    machine.w_call(^w, -1, moved, 3)
+    machine.w_store(^w, list, 16, data)
+    machine.w_store(^w, list, 8, to)
+    machine.w_math(^w, machine.O_GT, own + 9, room + 1, none, 0)
+    if machine.w_branch(^w, own + 9, false, false) {
+        eight: word(f, 8)
+        machine.w_math(^w, machine.O_MUL, own + 10, room + 1, by, machine.MODE_WRAP)
+        machine.w_argument(^w, old)
+        machine.w_argument(^w, own + 10)
+        machine.w_argument(^w, eight)
+        freed: f.freed
+        machine.w_call(^w, -1, freed, 3)
+        machine.w_close(^w)
+    }
+}
+
+// Opens `loop item in list` and `loop (at, item) in list`.
+each_open: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, s: Int, source: Int, name: Int) {
+    outer: f.owned.len()
+    ty: program.type_row[Int{body.node_type[source]}]
+    room: f.extra[s]
+    // a list just made lives until the loop is over
+    list: place(^f, ^w, body, program, tables, source, false)
+    off: f.off
+    machine.w_load(^w, room + 1, list, off)
+    machine.w_load(^w, room + 2, list, off + 16)
+    machine.w_constant(^w, room + 3, 0)
+    machine.w_open(^w, machine.O_BLOCK, -1)
+    machine.w_open(^w, machine.O_LOOP, -1)
+    machine.w_math(^w, machine.O_GE, room, room + 3, room + 1, 0)
+    machine.w_jump_if(^w, room, 1)
+    machine.w_open(^w, machine.O_BLOCK, -1)
+    out: depth(w)
+    frame(^f, FRAME_LOOP, s, out - 1, out - 3)
+    h: f.frames.len() - FRAME
+    f.frames[h + 3] = outer
+    turn(^f, ^w)
+    bytes: stride(f.lay, ty)
+    item(^f, ^w, bytes, room + 2, room + 3, room + 4, room + 5)
+    ^to: name
+    if f.test[s] == 1 {
+        machine.w_transfer(^w, name, room + 3, false, false, 0)
+        to += 1
+    }
+    if simple(ty) { machine.w_load(^w, to, room + 5, 0) } else { machine.w_offset(^w, to, room + 5, 0) }
+}
+}
+
+machine: module {}

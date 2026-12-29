@@ -1,0 +1,180 @@
+// Cold driver comparisons against independently constructed full checks.
+use {
+    files: core.files
+    sys: core.sys
+    shared4: jet_driver.shared4
+    pipeline: jet_driver.pipeline
+    shared5: jet_cli.shared5
+    shared3: jet_sema.shared3
+}
+
+comparison_request: fn(source: String, workers: Int) -> shared4.CompileRequest {
+    snapshot: shared4.AuthorizedSourceSnapshot{
+        roots: [shared4.AuthorizedSourceRoot]{
+            shared4.AuthorizedSourceRoot{
+                canonical_path: "/seams-fixture",
+                identity: "seams-root",
+                allow_hardlinks: false,
+                files: [shared4.AuthorizedSourceFile]{shared4.AuthorizedSourceFile{path: "/seams-fixture/main.jet", relative_path: "main.jet", identity: "seams-file", source: source.copy()}},
+            },
+        },
+        entry_root_identity: "seams-root",
+        entry_path: "/seams-fixture/main.jet",
+    }
+    ^request: shared5.driver_request(snapshot, [shared4.CoreSource]{}, Val(workers), shared4.CompileMode.Check)
+    request.receipt_dir = ""
+    request.host_hooks.core_bodies = None
+    request.host_hooks.core_seal = None
+    request.incremental_dir = ""
+    request.target_body_dir = ""
+    request.target_body_identity = ""
+    request.recheck_verify = false
+    request.settled_verify = false
+    request.schema_snapshots = Val(shared3.Snapshots{})
+    request
+}
+
+compare: fn(source: String, lending: String, workers: Int, retry: Bool, require_taken: Bool, stream: Bool{false}) Err! {
+    full: pipeline.compile2(comparison_request(source, workers))!
+    request: comparison_request(source, workers)
+    ^inputs: [shared4.Preloaded]{}
+    ^log: shared4.keep_going_log(None)
+    ^capture: shared4.CheckedProjectionCapture{walk_lending: lending.copy()}
+    checked: pipeline.compile_stages(request, ^inputs, ^log, false, ^capture)!
+    assert_eq(capture.walk_attempts, 1)
+    assert_eq(capture.walk_retries, if retry { 1 } else { 0 })
+    if !require_taken { assert_eq(capture.walk_taken, 0) }
+    if stream { assert(capture.walk_workers > 1, "parallel stream was not admitted") }
+    if require_taken { assert(capture.walk_taken > 0, "comparison checked no Walk body") }
+    assert(full.internal_problem == None && checked.internal_problem == None, "internal failure during comparison")
+    assert_eq(full.complete, !retry)
+    assert_eq(checked.complete, full.complete)
+    assert(checked.failed_stage == full.failed_stage, "failure stage changed")
+    assert(checked.diagnostics == full.diagnostics, "diagnostics or edits changed")
+    assert(checked.advice == full.advice, "lint advice changed")
+    assert(checked.entry_effects == full.entry_effects, "entry effects changed")
+    assert(checked.package_effects == full.package_effects, "package effects changed")
+    assert_eq(checked.comptime_stdout, full.comptime_stdout)
+    assert_eq(checked.comptime_stderr, full.comptime_stderr)
+    assert_eq(checked.comptime_debug_trace, full.comptime_debug_trace)
+    assert(checked.soft_stop == full.soft_stop && checked.exit_code == full.exit_code, "trace termination changed")
+}
+
+// The same synthetic module must still have all ordinary checked bodies.
+keep_request: fn(source: String, package_name: String, workers: Int) -> shared4.CompileRequest {
+    ^request: comparison_request(source, workers)
+    request.mode = shared4.CompileMode.Program
+    manifest: "name: \"{package_name}\"\nversion: \"0.0.1\"\nedition: \"2026\"\n"
+    request.authorized_sources.roots[0].files.push(shared4.AuthorizedSourceFile{path: "/seams-fixture/package.jet", relative_path: "package.jet", identity: "seams-manifest", source: manifest})
+    request
+}
+
+kept_inputs: fn(source: String, package_name: String, lending: String, workers: Int) -> shared4.LoweringInputs Err! {
+    request: keep_request(source, package_name, workers)
+    ^inputs: [shared4.Preloaded]{}
+    ^log: shared4.keep_going_log(None)
+    ^capture: shared4.CheckedProjectionCapture{stop_before_lowering: true, keep_lending: lending.copy()}
+    result: pipeline.compile_stages(request, ^inputs, ^log, false, ^capture)!
+    assert(result.complete && result.internal_problem == None, "retention comparison did not compile")
+    assert_eq(capture.walk_attempts, 0)
+    if workers > 1 { assert(capture.walk_workers > 1, "retention stream not admitted") }
+    checked: capture.lowering_inputs.move() ?? panic("no lowering inputs")
+    ^map_body: false
+    ^step_body: false
+    loop function in checked.functions {
+        if function.name == "read_map" { map_body = true }
+        if function.name == "step1" { step_body = true }
+        if function.name == "read_map" || function.name == "step1" {
+            assert(!function.stand_in, "retention replaced a checked body")
+        }
+    }
+    assert(map_body && step_body, "lost ordinary lowering inputs")
+    checked
+}
+
+kept_rows: fn(source: String, lending: String, workers: Int) -> [String] Err! {
+    inputs: kept_inputs(source, "jet_lexer", lending, workers)!
+    assert_eq(inputs.core_kept.len(), 1)
+    kept: inputs.core_kept[0]
+    assert_eq(kept.parts.len(), 1)
+    part: kept.parts[0]
+    assert_eq(part.program.len(), 1)
+    assert_eq(part.tree_module.len(), part.trees.len())
+    assert_eq(kept.values.body.len(), 1)
+    assert(kept.values.constants > 0, "lost constant rows")
+    ^default_seen: false
+    ^constant_seen: false
+    loop (row, node) in kept.values.node {
+        if row >= kept.values.constants && node >= 0 { default_seen = true }
+        if row < kept.values.constants && (node >= 0 || kept.values.has_run[row]) { constant_seen = true }
+    }
+    assert(default_seen && constant_seen, "lost field default or transitive constant")
+    ^keys: [String:String]{}
+    loop function in inputs.functions { keys[function.key.copy()] = function.name.copy() }
+    ^rows: [String]{}
+    ^found: false
+    loop body in part.bodies {
+        assert_eq(part.tree_module[body.tree], body.at_module)
+        assert(body.end <= kept.source[body.at_module].len(), "body outside source")
+        key: kept.key[body.function]
+        name: keys.get(key) ?? panic("no matching full body")
+        if name == "step1" { found = true }
+        assert(name != "read_map", "indexed map lost fallback")
+        rows.push("{key} {body.function} {body.at_module} {body.tree} {body.start} {body.end} {body.body.node_type}")
+    }
+    assert(found, "no retained witness")
+    rows.push("{kept.values.node} {kept.values.tree} {kept.values.has_run}")
+    rows
+}
+
+retention_controls: fn(lending: String) Err! {
+    ^rows: [String]{"LIMIT: 40", "Rules: struct {{ limit: Int{{LIMIT}} }}", "fresh: fn() -> Rules {{ Rules{{}} }}", "read_map: fn(m: [Int:Int]) -> Int {{ m[0] }}"}
+    loop i in 0..<512 { rows.push("step{i}: fn(value: Int) -> Int {{ value + {i} }}") }
+    rows.push("main: fn() {{ assert_eq(step1(2), 3) }}")
+    source: rows.join("\n")
+    plain: kept_inputs(source, "jet_lexer", "", 1)!
+    assert_eq(plain.core_kept.len(), 0)
+    other: kept_inputs(source, "other", lending, 1)!
+    assert_eq(other.core_kept.len(), 0)
+    serial: kept_rows(source, lending, 1)!
+    parallel: kept_rows(source, lending, 2)!
+    assert(serial == parallel, "retained order or type numbering changed")
+    invalid: keep_request("bad: fn() -> Int {{ \"wrong\" }}\nmain: fn() {{}}", "jet_lexer", 1)
+    ^inputs: [shared4.Preloaded]{}
+    ^log: shared4.keep_going_log(None)
+    ^capture: shared4.CheckedProjectionCapture{stop_before_lowering: true, keep_lending: lending.copy()}
+    failed: pipeline.compile_stages(invalid, ^inputs, ^log, false, ^capture)!
+    assert(!failed.complete && failed.internal_problem == None && failed.diagnostics.len() > 0, "missing full checker error")
+    if capture.lowering_inputs == .Val(checked) { assert_eq(checked.core_kept.len(), 0) }
+}
+
+run: fn() Err! {
+    path: sys.get("JET_CORE_LENDING") ?? panic("supply lending rows generated by the matching Walk fixture")
+    lending: files.read(path)!
+    assert(lending.len() > 0, "empty lending rows")
+    retention_controls(lending)!
+    ^request: comparison_request("", 1)
+    assert(shared4.walk_request_allowed(request), "cold check excluded")
+    request.receipt_dir = "receipt"
+    assert(!shared4.walk_request_allowed(request), "receipt reuse")
+    request.receipt_dir = ""
+    request.incremental_dir = "incremental"
+    assert(!shared4.walk_request_allowed(request), "incremental reuse")
+    request.incremental_dir = ""
+    request.target_body_dir = "target"
+    assert(!shared4.walk_request_allowed(request), "target body reuse")
+    request.target_body_dir = ""
+    request.hold_check_state = true
+    assert(!shared4.walk_request_allowed(request), "held session state")
+    ^rows: [String]{}
+    loop i in 0..<512 { rows.push("step{i}: fn(value: Int) -> Int {{ value + {i} }}") }
+    rows.push("main: fn() {{ assert_eq(step1(2), 3) }}")
+    large: rows.join("\n")
+    loop workers in [1, 2] {
+        compare(large, lending, workers, false, true, workers > 1)!
+        compare("double: fn(n: Int) -> Int {{ n + n }}\nmain: fn() {{ assert_eq(double(2), 4) }}", lending, workers, false, true)!
+        compare("read: fn(m: [Int:Int]) -> Int {{ m[0] }}", lending, workers, false, false)!
+        compare("identity: fn<T>(n: T) -> T {{ n }}", lending, workers, false, false)!
+        compare("good: fn() -> Int {{ 1 }}\nbad: fn() -> Int {{ \"wrong\" }}\nmain: fn() {{}}", lending, workers, true, true)!
+    }
+}

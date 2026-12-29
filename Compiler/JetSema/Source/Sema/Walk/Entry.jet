@@ -29,6 +29,7 @@ CoreMarks: struct {
     variant: [U8]{[U8]{}},
     ty: [U8]{[U8]{}},
     always: [CoreAlways]{[CoreAlways]{}},
+    candidates: [CoreCandidate]{[CoreCandidate]{}},
     // For the trace: bodies and bytes of source by the reason the full checker
     // took them (0: the core did; from 1000 on core_function_row's and
     // core_take's own reasons).
@@ -53,6 +54,7 @@ core_marks_join: fn(into: ^CoreMarks, part: CoreMarks) {
     loop (at, seen) in part.variant { if seen != U8{0} { core_mark(^into.variant, at) } }
     loop (at, seen) in part.ty { if seen != U8{0} { core_mark(^into.ty, at) } }
     loop call in part.always { into.always.push(call.copy()) }
+    loop candidate in part.candidates { into.candidates.push(candidate.copy()) }
     loop (why, count) in part.bodies { into.bodies[why] = (into.bodies.get(why) ?? 0) + count }
     loop (why, count) in part.bytes { into.bytes[why] = (into.bytes.get(why) ?? 0) + count }
 }
@@ -152,6 +154,7 @@ core_function_row: fn(worker: ^[CoreWorker], program: ProgramTables, environment
         Int{decl >> 3}
     }
     if row < 0 || row >= program.core[0].func_symbol.len() { return -1 }
+    if types.symbol_is_none(program.core[0].func_symbol[row]) { return -1 }
     if types.symbol_table_key(program.registration_graph.symbols, program.core[0].func_symbol[row]) != owner_key { return core_left(^worker, func, 1007) }
     // What an inferred `Err!` holds is `Err` alone where the core is sure of
     // it; the full checker says the rest.
@@ -397,6 +400,19 @@ core_maybe_rows: fn(body: shared5.Body, program: shared5.Program, tables: founda
     maybe
 }
 
+core_map_index: fn(body: shared5.Body, program: shared5.Program) -> Bool {
+    // An index row alone cannot distinguish a missing read from a write
+    // that starts an entry. Leave its effects and diagnostics to full sema.
+    loop (at, kind) in body.node_kind {
+        if kind != shared5.NODE_INDEX { skip }
+        place: Int{body.node_a[at]}
+        ty: body.node_type[place]
+        if ty == shared5.TYPE_ABSENT { return true }
+        if program.type_kind[Int{ty}] == shared5.KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map { return true }
+    }
+    false
+}
+
 // Checks the body and says what the whole-program rules need of it; None
 // leaves it to the full checker.
 core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, func: foundation.Func, row: Int, owner_key: String, calls: ^[CallSiteFact], references: ^[NameReferenceFact]) -> CoreStandIn? {
@@ -411,15 +427,7 @@ core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeE
     }
     // The full checker owns diagnostics. Decline before exporting any facts.
     if worker[0].body.reports.len() != 0 { return None }
-    // An index row alone cannot distinguish a missing read from a write
-    // that starts an entry. Leave its effects and diagnostics to full sema.
-    loop (at, kind) in worker[0].body.node_kind {
-        if kind != shared5.NODE_INDEX { skip }
-        place: Int{worker[0].body.node_a[at]}
-        ty: worker[0].body.node_type[place]
-        if ty == shared5.TYPE_ABSENT { return None }
-        if worker[0].program.type_kind[Int{ty}] == shared5.KIND_CORE && worker[0].program.core_head[Int{worker[0].program.type_row[Int{ty}]}] == worker[0].program.heads.map { return None }
-    }
+    if core_map_index(worker[0].body, worker[0].program) { return None }
     ^owed: core_tidy_owed(worker[0].body, worker[0].program, tables)
     if owed == 0 && core_keyed(worker[0].body, worker[0].program) { owed = 1107 }
     if owed != 0 {

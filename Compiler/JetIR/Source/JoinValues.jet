@@ -1,0 +1,65 @@
+// The program's constants as data of the module: finished bytes straight from
+// their checked rows (Machine/Written.jet), one static object for each that a
+// kept body names and for what these share with another.
+use {
+    final_bytes
+    shared3_mod: jet_sema.shared3
+}
+
+shared3: module {
+// Of each constant of the core's table its data row, -1 for one without; of
+// each field of its records what a literal that leaves it out puts there.
+JoinedValues: struct {
+    data: [Int]{[Int]{}},
+    default_kind: [Int]{[Int]{}},
+    default_number: [Int]{[Int]{}},
+}
+
+join_values: fn(m: ^Module, kept: [shared3_mod.CoreKept]) -> JoinedValues {
+    ^out: JoinedValues{}
+    if kept.len() == 0 { return out }
+    out.data = [loop _ in kept[0].constant { -1 }]
+    if kept[0].values.body.len() == 0 { return out }
+    program: kept[0].values.program[0]
+    count: kept[0].values.constants
+    fields: kept[0].values.ty.len() - count
+    ^f: feed.feed_new()
+    ^o: feed.written_new(count, fields)
+    loop row in 0..<count { if kept[0].values.has_run[row] { feed.numbers_write(^o, ^f, program, row, kept[0].values.ty[row], kept[0].values.ran[row]) } }
+    feed.values_write(^o, ^f, kept[0].values.body[0], program, kept[0].names, kept[0].values.trees, feed.Values{ty: kept[0].values.ty.copy(), node: kept[0].values.node.copy(), tree: kept[0].values.tree.copy()})
+    // A default's own row is data only where a constant shares its list.
+    ^rows: [loop _ in 0..<count + fields { -1 }]
+    loop row in 0..<count { constant_data(^m, o, ^rows, row) }
+    loop row in 0..<count { out.data[row] = rows[row] }
+    loop field in 0..<fields {
+        default: feed.default_of(o, f, program, count + field, kept[0].values.ty[count + field])
+        out.default_kind.push(default.kind)
+        out.default_number.push(default.number)
+    }
+    out
+}
+
+// Fills `rows[c]`, the data row of value `c`, for `c` and all it points at.
+constant_data: fn(m: ^Module, o: feed.Written, rows: ^[Int], c: Int) {
+    if rows[c] >= 0 || o.state[c] != feed.WRITTEN_DONE { return }
+    at: o.at[c]
+    row: data_add(^m, o.v.bytes[at..<o.end[c]])
+    rows[c] = row
+    ^relocs: [DataReloc]{}
+    loop k in o.fix[c]..<o.fix_end[c] {
+        // a large Int's address carries its tag
+        tag: if o.v.fix_to[k] >= final_bytes.INT_COUNT { final_bytes.INT_COUNT } else { 0 }
+        place: o.v.fix_to[k] - tag
+        of: feed.constant_of(o, place)
+        constant_data(^m, o, ^rows, of)
+        relocs.push(DataReloc{offset: o.v.fix_at[k] - at, target: rows[of], addend: place - o.at[of] + tag})
+    }
+    loop k in o.text[c]..<o.text_end[c] {
+        text: intern_bytes(^m, o.v.texts[o.v.text_start[k]..<o.v.text_end[k]])
+        relocs.push(DataReloc{offset: o.v.text_at[k] - at, target: text, addend: 0})
+    }
+    data_object(^m, row, relocs)
+}
+}
+
+feed: module {}
