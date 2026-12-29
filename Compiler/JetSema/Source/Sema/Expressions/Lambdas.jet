@@ -9,6 +9,7 @@ use {
     effect_scope: jet_foundation.effect_scope
     expressions: jet_foundation.expressions
     lib: jet_foundation.jet_lib
+    marker_names: jet_foundation.marker_names
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
     type_i_ds: jet_foundation.type_i_ds
@@ -674,7 +675,15 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                         return true
                     }
                 }
-                .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+                .Switched(marker) -> {
+                    marker_name: foundation.ast_over_name_text(ast_names, own, marker.name)
+                    if marker_name == marker_names.MARKER_PRE || marker_name == marker_names.MARKER_POST {
+                        loop arg in marker.args {
+                            if arg == .Expr(value) && expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, value, frame, params, ^scopes) { return true }
+                        }
+                    }
+                }
+                .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
             }
             expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
         }
@@ -870,7 +879,15 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
                 .AssumeDet(_, reason) -> {
                     if shared3.expression_lambda_bound_expr_use(ast_names, tables, own, reason, name) { return true }
                 }
-                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+                .Switched(marker) -> {
+                    marker_name: foundation.ast_over_name_text(ast_names, own, marker.name)
+                    if marker_name == marker_names.MARKER_PRE || marker_name == marker_names.MARKER_POST {
+                        loop arg in marker.args {
+                            if arg == .Expr(value) && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, value, name) { return true }
+                        }
+                    }
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
             }
             return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
         }
@@ -1331,7 +1348,15 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
                 .AssumeDet(_, reason) -> {
                     if expression_lambda_bound_expr_mut_use(ast_names, tables, own, reason, name) { return true }
                 }
-                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Switched(_) | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+                .Switched(marker) -> {
+                    marker_name: foundation.ast_over_name_text(ast_names, own, marker.name)
+                    if marker_name == marker_names.MARKER_PRE || marker_name == marker_names.MARKER_POST {
+                        loop arg in marker.args {
+                            if arg == .Expr(value) && expression_lambda_bound_expr_mut_use(ast_names, tables, own, value, name) { return true }
+                        }
+                    }
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
             }
             return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
         }
@@ -2074,9 +2099,42 @@ expression_lambda_collect_tree_statements: fn(statements: [shared3.TStmt], frame
                 expression_lambda_collect_tree_optional_expr(step, frame, ^scopes, ^keys)
                 expression_lambda_collect_tree_statements(body, frame, ^scopes, ^keys)
             }
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .DeferClose(_, _, _) | .Break(_, _) | .Continue(_, _) -> {}
+            .Contract(contract) -> {
+                expression_lambda_collect_tree_expr(contract.condition, frame, ^scopes, ^keys)
+                expression_lambda_collect_tree_expr(contract.message, frame, ^scopes, ^keys)
+            }
+            .ContractScope(pre, body, post, _, _) -> {
+                loop contract in pre {
+                    expression_lambda_collect_tree_expr(contract.condition, frame, ^scopes, ^keys)
+                    expression_lambda_collect_tree_expr(contract.message, frame, ^scopes, ^keys)
+                }
+                expression_lambda_collect_tree_statements(body, frame, ^scopes, ^keys)
+                loop contract in post {
+                    expression_lambda_collect_tree_expr(contract.condition, frame, ^scopes, ^keys)
+                    expression_lambda_collect_tree_expr(contract.message, frame, ^scopes, ^keys)
+                }
+            }
+            .DeferClose(_, _, _) | .Break(_, _) | .Continue(_, _) -> {}
         }
     }
+}
+
+#Test("lambda capture roots include both contract clauses and the protected body") {
+    span: foundation.Span{start: 0, end: 1}
+    site: foundation.TContractSite{file: "capture", line: 1, column: 1, core: false}
+    before: shared3.TContract{kind: foundation.TContractKind.Pre, condition: shared3.TExpr{ty: foundation.TYPE_ID_UNIT, kind: shared3.TExprKind.Flat{index: 1}, span: span}, message: shared3.TExpr{ty: foundation.TYPE_ID_UNIT, kind: shared3.TExprKind.Flat{index: 2}, span: span}, file: "capture", line: 1, span: span, disposition: foundation.TContractDisposition.Check, site: site}
+    after: shared3.TContract{kind: foundation.TContractKind.Post, condition: shared3.TExpr{ty: foundation.TYPE_ID_UNIT, kind: shared3.TExprKind.Flat{index: 4}, span: span}, message: shared3.TExpr{ty: foundation.TYPE_ID_UNIT, kind: shared3.TExprKind.Flat{index: 5}, span: span}, file: "capture", line: 1, span: span, disposition: foundation.TContractDisposition.Check, site: site}
+    scope: shared3.TStmt.ContractScope{
+        pre: [shared3.TContract]{before},
+        body: [shared3.TStmt]{shared3.TStmt.ExprStmt{value: shared3.TExpr{ty: foundation.TYPE_ID_UNIT, kind: shared3.TExprKind.Flat{index: 3}, span: span}, span: span}},
+        post: [shared3.TContract]{after},
+        result: shared3.contract_block_result(foundation.TYPE_ID_UNIT, foundation.TContractResultMode.Direct, span),
+        span: span,
+    }
+    ^scopes: shared3.scope_init(names_mod.module_none())
+    ^keys: LambdaTreeKeys{symbols: [foundation.SymbolID]{}, rows: [Int]{}}
+    expression_lambda_collect_tree_statements([shared3.TStmt]{scope}, 1, ^scopes, ^keys)
+    assert_eq(keys.rows, [Int]{1, 2, 3, 4, 5})
 }
 
 expression_lambda_name_contains: fn(names: [String], name: String) -> Bool {
