@@ -453,6 +453,25 @@ add_builtin_tags: fn(ast_names: names_mod.NameTable, catalog: ^shared3.Catalog) 
     loop row in origin_rows { catalog.tags.push(row) }
 }
 
+#Test("raw sinks from separate ranges reach every origin once") {
+    graph: shared3.registration_graph_snapshot()
+    ^delta: [foundation.InternerDelta]{}
+    ^first: shared3.prepare_range(^delta, graph, 0, 0, false)
+    ^second: shared3.prepare_range(^delta, graph, 0, 0, false)
+    first.raw_sinks.push("First.raw")
+    second.raw_sinks.push("Second.raw")
+    second.raw_sinks.push("First.raw")
+    parts: [shared3.Part2]{first, second}
+    prepared: shared3.prepare2(graph, [Int]{}, ^^parts)
+    ^origins: 0
+    loop tag in prepared.catalog.tags {
+        if !is_origin(tag.name) { skip }
+        origins += 1
+        assert_eq(tag.deny, [String]{"First.raw", "Second.raw"})
+    }
+    assert_eq(origins, 5)
+}
+
 priv taint_catalog_empty: fn() -> shared3.Catalog {
     shared3.Catalog{tags: [TagFact]{}, callables: [CallableFact]{}, fields: [FieldFact]{}, known_sources: [String]{}, callable_index: index5(), field_index: index5(), struct_index: index5(), known_source_slots: slots3()}
 }
