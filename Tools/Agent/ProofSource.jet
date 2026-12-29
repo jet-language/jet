@@ -70,9 +70,10 @@ tool: fn(argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
 
 // The export of `expected`, made once: an existing export is checked and reused.
 export_source: fn(repository: String, expected: String, candidates: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String? {
-    resolved: git(repository, [String]{"rev-parse", "{expected}^{{commit}}"}) ?? return None
+    if !is_full_sha(expected) { return None }
+    resolved: git(repository, [String]{"rev-parse", "--verify", "--end-of-options", "{expected}^{{commit}}"}) ?? return None
     commit: resolved.trim().copy()
-    if !is_full_sha(expected) || commit != expected { return None }
+    if commit != expected { return None }
     destination: "{candidates}/source-{commit}"
     source: "{destination}/source"
     if files.exists(destination) {
@@ -106,13 +107,13 @@ publish: fn(repository: String, commit: String, temporary: String, destination: 
         tracked.push(Dyn.Object([String:Dyn]{"path": Dyn.Text(path), "mode": Dyn.Text(fields[0].copy()), "blob": Dyn.Text(fields[2].copy())}))
     }
     archive: "{temporary}/source.tar"
-    failed: tool([String]{"git", "-C", repository, "archive", "--format=tar", "--output={archive}", commit}) ?? tool([String]{"tar", "-xf", archive.copy(), "-C", "{temporary}/source"}) ?? ""
+    failed: tool([String]{"git", "-C", repository, "archive", "--format=tar", "--output={archive}", "--end-of-options", commit}) ?? tool([String]{"tar", "-xf", archive.copy(), "-C", "{temporary}/source"}) ?? ""
     if failed != "" {
         term.eprint("proof-source: {failed}")
         return false
     }
     files.remove(archive) !! return false
-    tree: git(repository, [String]{"rev-parse", "{commit}^{{tree}}"}) ?? return false
+    tree: git(repository, [String]{"rev-parse", "--verify", "--end-of-options", "{commit}^{{tree}}"}) ?? return false
     manifest: Dyn.Object([String:Dyn]{"schema": Dyn.Text(SOURCE_SCHEMA), "commit": Dyn.Text(commit.copy()), "tree": Dyn.Text(tree.trim().copy()), "files": Dyn.Array(tracked.copy())})
     text: json.dumps(manifest) !! return false
     files.write("{temporary}/source.manifest.json", "{text}\n") !! return false
@@ -263,9 +264,9 @@ guard_fixture: fn(name: String) -[Env, FS, Time]> String {
     // A command fixture: no Git branch or ref is created for this proof.
     rows: "'100755 blob {blob_hash(text.bytes())}\\tentry.jet' '120000 blob {blob_hash("entry.jet".bytes())}\\talias.jet'"
     ^fake: "#!/usr/bin/env bash\nset -eu\nprintf '%s\\n' \"$3\" >> '{log}'\n"
-    fake = "{fake}case \"$3\" in\n  rev-parse) case \"$4\" in *'^{{tree}}') echo {tree} ;; *) echo {commit} ;; esac ;;\n"
+    fake = "{fake}case \"$3\" in\n  rev-parse) [ \"$4\" = --verify ] && [ \"$5\" = --end-of-options ] || exit 9; case \"$6\" in *'^{{tree}}') echo {tree} ;; *) echo {commit} ;; esac ;;\n"
     fake = "{fake}  ls-tree) printf '%b\\0' {rows} ;;\n"
-    fake = "{fake}  archive) [ \"$4\" = --format=tar ] || exit 9; tar -cf \"${{5#--output=}}\" -C '{input}' entry.jet alias.jet ;;\n  *) exit 9 ;;\nesac\n"
+    fake = "{fake}  archive) [ \"$4\" = --format=tar ] && [ \"$6\" = --end-of-options ] && [ \"$7\" = {commit} ] || exit 9; tar -cf \"${{5#--output=}}\" -C '{input}' entry.jet alias.jet ;;\n  *) exit 9 ;;\nesac\n"
     files.write("{bin}/git", fake) !! panic("git: {err:Debug}")
     files.set_mode("{bin}/git", 0o755) !! panic("git mode: {err:Debug}")
     first: run_export(jet, checkout, commit, dir, bin, scratch)

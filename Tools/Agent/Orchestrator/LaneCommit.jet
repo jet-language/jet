@@ -59,7 +59,7 @@ short_head: fn(l: Lander) -> String Err! {
 NUMSTAT_COUNTS: Regex{^[^\t]*\t[^\t]*\t}
 
 files_of: fn(l: Lander, patch: String) -> [String] Err! {
-    numstat: command(l, Sh{git apply --numstat -z {patch}}).stderr(.Capture).run()!.output.split(String.from_bytes([U8]{"\x00"}) !! panic("NUL is ASCII")).map(fn(part) { NUMSTAT_COUNTS.replace(part, "", limit: 1) }).to_list()
+    numstat: command(l, Sh{git apply --numstat -z -- {patch}}).stderr(.Capture).run()!.output.split(String.from_bytes([U8]{"\x00"}) !! panic("NUL is ASCII")).map(fn(part) { NUMSTAT_COUNTS.replace(part, "", limit: 1) }).to_list()
     renames: files.read_or(patch, "").lines().filter(fn(line) { line.starts_with("rename from ") }).map(fn(line) { line.removeprefix("rename from ") })
     [String]{}.union(numstat.concat(renames).filter(fn(path) { path != "" }))
 }
@@ -77,7 +77,7 @@ finish: fn(job: String, code: Int, text: String) Err! {
 }
 
 revert_job: fn(l: Lander, job: String) Err! {
-    ^_: command(l, Sh{git apply -R {"{job}/patch"}}).run()!
+    ^_: command(l, Sh{git apply -R -- {"{job}/patch"}}).run()!
     loop path in files.read("{job}/files")!.lines() {
         target: "{l.worktree}/{path}"
         if path != "" && files.exists(target) && !quiet(l, Sh{git ls-files --error-unmatch -- {path}})! {
@@ -188,12 +188,12 @@ apply_job: fn(l: Lander, stop: Shared<Interrupt>, job: String) -> [String]? Err!
             return None
         }
     }
-    if !quiet(l, Sh{git apply --check {"{job}/patch"}})! {
+    if !quiet(l, Sh{git apply --check -- {"{job}/patch"}})! {
         finish(job, 4, "lane-commit: patch does not apply to HEAD {short_head(l)!}; rebase your export")!
         return None
     }
     files.touch("{job}/applied")!
-    if command(l, Sh{git apply {"{job}/patch"}}).run()!.code != 0 {
+    if command(l, Sh{git apply -- {"{job}/patch"}}).run()!.code != 0 {
         finish(job, 4, "lane-commit: patch failed to apply")!
         return None
     }
