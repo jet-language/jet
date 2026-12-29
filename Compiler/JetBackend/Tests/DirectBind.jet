@@ -224,6 +224,31 @@ holds: fn(bytes: [U8], name: String) -> Bool {
     }
 }
 
+#Test("Object section writes pad from the section start, append RELA and preserve the header") {
+    ^section: backend.X64ObjectSection{
+        name: ".text", kind: 1, flags: 6, link: 4, info: 3, align: 16, entry_size: 24,
+        bytes: [U8]{0x55, 0x48}, fill: 0xcc,
+        pieces: [backend.X64ObjectPiece]{
+            backend.X64ObjectPiece{at: 4, bytes: [U8]{0x89, 0xe5}},
+            backend.X64ObjectPiece{at: 7, bytes: [U8]{0xc3}},
+        },
+        relas: [backend.X64ObjectRela]{backend.X64ObjectRela{at: 0x1234, symbol: 0x5678, kind: 2, addend: -4}},
+    }
+    ^out: [U8]{0xaa, 0xbb}
+    assert_eq(backend.x64_object_section_size(section), 32)
+    backend.x64_object_section_write_take(^out, 2, ^section)
+    assert_eq(out, [U8]{
+        0xaa, 0xbb,
+        0x55, 0x48, 0xcc, 0xcc, 0x89, 0xe5, 0xcc, 0xc3,
+        0x34, 0x12, 0, 0, 0, 0, 0, 0,
+        2, 0, 0, 0, 0x78, 0x56, 0, 0,
+        0xfc, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    })
+    assert(section.bytes.len() == 0 && section.pieces.len() == 2 && section.pieces[0].bytes.len() == 0 && section.pieces[1].bytes.len() == 0)
+    assert(section.name == ".text" && section.kind == 1 && section.flags == 6)
+    assert(section.link == 4 && section.info == 3 && section.align == 16 && section.entry_size == 24)
+}
+
 #Test("x64_object_section_write_take produces byte-identical output to borrowed section write") {
     ^large_piece: [U8]{}
     loop i in 0..<256 { large_piece.push(U8{(i * 7 + 3) & 255}) }

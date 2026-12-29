@@ -551,3 +551,85 @@ priv tgr_check_miss_stop: fn(m: shared3.Module, f: shared3.Function, poll: Int, 
         assert(compiled.errors.len() == 0, "x64 compile failed at O{level}: {compiled.errors.join("; ")}")
     }
 }
+
+#Test("a Shared holder hands off its candidate and lends its clone to guard acquisition") {
+    key: "constant:demo.counter"
+    ^symbols: types_mod.symbol_table()
+    symbol: types_mod.symbol_intern(^symbols, key)
+    ^types: foundation.interner()
+    shared: foundation.type_intern_syntax(^types, foundation.Type.Shared{inner: foundation.Type.Int})
+    holder: tgr_storage_def(key, "counter", shared, foundation.TComptimeValue.Int{value: 10}, true)
+    p: shared3.program_declared([foundation.TTypeDef]{}, [foundation.TImplDef]{}, [foundation.TConstantDef]{holder}, [foundation.FnBody]{}, ^^symbols, ^^types)
+    ^m: shared3.module_new()
+    m.user_values = true
+    m.stop_points = true
+    span: foundation.Span{start: 0, end: 1}
+    ^b: shared3.builder_new(shared3.function_new(^m, "edit", "test:edit", "", "counter.jet", 1))
+    receiver: shared3.node2(^m, p, ^b, shared, foundation.NodeKind.ConstRef{symbol: symbol}, span)
+    permit: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "SharedGuard", args: [foundation.TypeID]{foundation.TYPE_ID_INT}})
+    marker: foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit}
+    ty: shared3.type_make2(^m, p, foundation.TypeView.Tagged{marker: marker, inner: permit})
+    guard: shared3.shared_guard(^m, p, ^b, ty, receiver, true, false, span)
+    assert(guard >= 0, b.error)
+    _: shared3.emit2(^b.f, shared3.Op2.Drop, -1, guard, -1, -1, 1)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    id: m.functions.len()
+    m.functions.push(b.f.move())
+    shared3.drop_glues(^m, p)
+    clean: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    assert(clean.len() == 0, lint_mod.text2(clean))
+
+    // Neither the later handoff nor the normal release covers an early exit.
+    loop route in ([String]{"jet_rt_move_leave", "jet_rt_native_shared_guard_edit_direct"}) {
+        ^seen: false
+        ^cleanup: -1
+        ^exit_at: -1
+        loop (at, op) in m.functions[id].op {
+            if op == .CallRuntime && shared3.name_at(m, m.functions[id].a[at]) == route { seen = true }
+            if !seen { skip }
+            if op == .Drop { cleanup = at }
+            if op == .Return {
+                exit_at = at
+                break
+            }
+        }
+        assert(cleanup >= 0 && exit_at > cleanup, route)
+        slot: m.functions[id].a[cleanup]
+        m.functions[id].op[cleanup] = shared3.Op2.Nop
+        bad: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+        assert_eq(bad.len(), 1)
+        assert_eq(bad[0].rule, shared3.LEAK)
+        assert(bad[0].message.contains("at {exit_at} return: temp s{slot} "), lint_mod.text2(bad))
+        m.functions[id].op[cleanup] = shared3.Op2.Drop
+    }
+
+    // Erase just the publish transfer: the candidate must now leak on
+    // publication's own stop edge, before the first-reader branch rejoins.
+    ^publish: -1
+    ^candidate: -1
+    ^stopped: -1
+    loop (at, op) in m.functions[id].op {
+        if op == .CallRuntime && shared3.name_at(m, m.functions[id].a[at]) == "jet_rt_shared_site_publish" {
+            publish = at
+            candidate = m.functions[id].args[m.functions[id].b[at] + 1]
+        }
+        if candidate >= 0 && op == .Return {
+            stopped = at
+            break
+        }
+    }
+    assert(stopped >= 0)
+    ^mi: 0
+    loop mi + 1 < m.functions[id].call_move_masks.len() {
+        if m.functions[id].call_move_masks[mi] == publish && ((m.functions[id].call_move_masks[mi + 1] >> 1) & 1) != 0 {
+            m.functions[id].call_move_masks[mi + 1] = m.functions[id].call_move_masks[mi + 1] - 2
+        }
+        mi += 2
+    }
+    missing: shared3.module4(^m, "ir.build", threads.compiler_threads_single())
+    ^caught: false
+    loop finding in missing {
+        if finding.rule == shared3.LEAK && finding.message.contains("at {stopped} return: temp s{candidate} ") { caught = true }
+    }
+    assert(caught, lint_mod.text2(missing))
+}
