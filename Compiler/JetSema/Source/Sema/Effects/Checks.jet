@@ -10257,8 +10257,11 @@ effect_record_close: fn(type_table: foundation.Interner, type_delta: [foundation
 // ir_iterable_walk), so their effects are the loop's: edges to all three, the
 // close methods found by owner name as for `close(value)`. A lambda's rows
 // come from its call facts, which hold no loop, so its loops charge the
-// enclosing function (SemaEffectWalk.LambdaBody).
-effect_record_iterable_loop: fn(walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, iter_type: String, iter_symbol: String, next_symbol: String, span: foundation.Span, templates: [foundation.TemplateSpan]) {
+// enclosing function (SemaEffectWalk.LambdaBody). `cursor` is the type whose
+// `next` this is, where the source is its own iterator (none otherwise): its
+// type arguments bind what a generic cursor's `next` calls, so a cursor over
+// a user Iterator does that Iterator's work.
+effect_record_iterable_loop: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, cursor: foundation.TypeID, iter_type: String, iter_symbol: String, next_symbol: String, span: foundation.Span, templates: [foundation.TemplateSpan]) {
     node_index: if walk == {
         .Collect(index) | .TransactCollect(index) | .LambdaBody(index, _) -> index
         .Unsafe(_) | .PassChargeLambda(_) -> {
@@ -10270,6 +10273,9 @@ effect_record_iterable_loop: fn(walk: EffectWalk, nodes: ^[shared3.EffectNode], 
     }
     if iter_symbol != "" { shared3.effect_node_add_edge(^nodes, node_index, iter_symbol) }
     shared3.effect_node_add_edge(^nodes, node_index, next_symbol)
+    if !foundation.type_is_none(cursor) && foundation.types_view(type_table, type_delta, cursor) == .Apply(owner, args) {
+        nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: "{next_symbol}", owner_args: [loop arg in args { arg }], type_args: [foundation.TypeID]{}, label: "{foundation.symbol_key_leaf(owner)}.next", span: span, guards: effect_open_guards(nodes[node_index])})
+    }
     if names_mod.name_column_get(facts.close_method_names, facts.close_method_rows, foundation.symbol_key_leaf(iter_type)) == .Val(row) {
         loop key in facts.close_method_lists[row] {
             shared3.effect_node_add_edge(^nodes, node_index, key)
@@ -15738,10 +15744,10 @@ effect_walk_expr_children: fn(type_table: foundation.Interner, type_delta: ^[fou
             // every pull, so that `next`'s effects are this expression's; a
             // flatten over Iterator items calls theirs.
             if operation == .IteratorIter(next) {
-                effect_record_iterable_loop(walk, ^nodes, facts, "", "", next, node.span, tree.templates)
+                effect_record_iterable_loop(type_table, type_delta, walk, ^nodes, facts, body_mod.type(type_table, tree, receiver), "", "", next, node.span, tree.templates)
             }
             if operation == .IteratorFlatten(next) {
-                effect_record_iterable_loop(walk, ^nodes, facts, "", "", next, node.span, tree.templates)
+                effect_record_iterable_loop(type_table, type_delta, walk, ^nodes, facts, foundation.type_none(), "", "", next, node.span, tree.templates)
             }
             effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, receiver)
             loop value in args {
@@ -16022,7 +16028,8 @@ effect_walk_stmt_children: fn(type_table: foundation.Interner, type_delta: ^[fou
             }
             if method_kind == .Val(kind) {
                 if kind == .Iterable(_, iter_type, iter_symbol, next_symbol, _, _) {
-                    effect_record_iterable_loop(walk, ^nodes, facts, iter_type, iter_symbol, next_symbol, span, tree.templates)
+                    cursor: if iter_symbol == "" { body_mod.type(type_table, tree, collection) } else { foundation.type_none() }
+                    effect_record_iterable_loop(type_table, type_delta, walk, ^nodes, facts, cursor, iter_type, iter_symbol, next_symbol, span, tree.templates)
                 }
             }
             if step == .Val(step_value) {
