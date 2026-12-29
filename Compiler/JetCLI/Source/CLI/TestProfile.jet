@@ -171,6 +171,9 @@ corpus2: fn(profile: String, root: String, settings: [test_settings.TestSetting]
     options.others_selected = chosen.suites.contains(test_profiles.TEST_SUITE_TESTS)
     options.allow_empty = test_settings.settings_on(settings, "allow_empty")
     options.reuse = test_settings.settings_on(settings, "reuse")
+    if chosen.suites.len() == 1 && options.suite == "cases" && options.cases != "" {
+        test_case_isolation(^options)
+    }
     options.shard_index = test_settings.shard_index(settings)
     options.shard_count = test_settings.shard_count(settings)
     options.sharded = options.shard_count > 1
@@ -215,6 +218,13 @@ test_corpus_reports: fn(evidence: String, suites: [String]) -> [String:String] {
     reports
 }
 
+priv test_case_isolation: fn(options: ^testkit.Options) {
+    if cli_sys.get(environment_names.ENV_JET_TEST_EPHEMERAL_DIR) == .Val(isolated_scratch) {
+        options.ephemeral = true
+        options.scratch = isolated_scratch.copy()
+    }
+}
+
 // `jet test <file.case>`: the one case at `path`, through the same testkit pool
 // the `cases` suites of a profile use. Its row id is its path from the
 // checkout root (the nearest directory above it holding `.git`), else from
@@ -245,10 +255,7 @@ test_case_file: fn(path: String, settings: [test_settings.TestSetting], update: 
     options.jet = cli_files.realpath(compiler) !! compiler
     options.jetpack = test_settings.settings_get(settings, "jetpack") ?? shared5.find_engine_binary_for(shared5.JETPACK_BINARY, options.jet) ?? ""
     // The exact row id: it selects this case alone and runs an opt-in case.
-    if cli_sys.get(environment_names.ENV_JET_TEST_EPHEMERAL_DIR) == .Val(isolated_scratch) {
-        options.ephemeral = true
-        options.scratch = isolated_scratch.copy()
-    }
+    test_case_isolation(^options)
     options.filter = relative.copy()
     options.jobs = test_settings.settings_number(settings, "jobs")
     options.memory = test_settings.settings_number(settings, "memory")

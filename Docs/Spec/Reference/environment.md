@@ -388,7 +388,7 @@ test clocks.
 | `JET_INLINE_DEPS_FIXTURES` | `Jetpack/PackageModel` | path |  |  | Isolates the inline-dependency fixtures of repository tests from user state. |
 | `JET_RECHECK_VERIFY` | `Compiler/JetCLI` | `1` |  |  | **Internal** compiler test switch: each body comptime pass that lands its local values in the bodies holding them, instead of checking the whole program again (`Compiler/JetSema/Source/Sema/Comptime/LocalSplice.jet`), also checks the whole program again, and any difference between the two results stops the compile as an internal compiler problem that names the first differing rows. |
 | `JET_SCHEMA_CACHE_DIR` | `Compiler/JetDriver` | path |  |  | Isolates the schema cache of repository tests from user state. |
-| `JET_TEST_EPHEMERAL_DIR` | `Compiler/JetCLI` | path |  |  | Explicit memory-backed scratch outside the checkout for an isolated case. No persistent history, result reuse or expectation updates. |
+| `JET_TEST_EPHEMERAL_DIR` | `Compiler/JetCLI` | path |  |  | Explicit memory-backed scratch outside the checkout for a single case file or a cases-only profile with an exact case list. No persistent history, result reuse or expectation updates. |
 | `JET_TEST_SCRATCH_DIR` | `Compiler/JetTestKit` | path |  |  | The scratch directory of a test run. |
 | `JET_TEST_STATE_DIR` | `Compiler/JetTestKit` | path |  |  | Where the test kit keeps what outlives a run: suite measurements and the FFI directory, whose Cargo targets build Rust helpers incrementally. |
 | `JET_TOOLCHAIN_FIXTURE` | `Compiler/JetFoundation` | Hangar object path |  |  | Points toolchain realization at a Hangar object holding prebuilt ring artifacts. |
