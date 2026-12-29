@@ -6303,14 +6303,19 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         shared3.emit2(^b.f, shared3.Op2.Offset, address, target, 0, -1, b.line)
         return address
     }
-    // `^total` of a `#Persist` binding: its module storage cell, written in
-    // place (sema admits only `#Persist` module state as a write place).
+    // Module storage is addressed through a pointer. Forward aggregates
+    // under their own row, as for a field at offset zero.
     if node_kind == .ConstRef(symbol) {
         constant_key: shared3.body_symbol_key(p, b, symbol)
         at: shared3.constant_row(p, constant_key) ?? return shared3.fail_slot(^b, span, "constant {constant_key} without a declaration")
         if p.constant_defs[at].is_storage {
             definition: p.constant_defs[at]
-            return shared3.storage_address(^m, p, ^b, definition, span)
+            row: shared3.value_type2(^m, p, definition.ty) ?? return shared3.type_fail(m, p, ^b, span, definition.ty)
+            storage: shared3.storage_address(^m, p, ^b, definition, span)
+            if storage < 0 || m.types[row].kind != .Aggregate { return storage }
+            address: shared3.temp2(m, ^b, row)
+            shared3.emit2(^b.f, shared3.Op2.Offset, address, storage, 0, -1, b.line)
+            return address
         }
     }
     // `f(xs[a..b])`: the write window over the list's range, a list of
