@@ -205,32 +205,40 @@ defer_alloc_node: fn(m: ^shared3.Module, b: ^shared3.Builder, size: Int) -> Int 
 }
 
 // The lowest binding index whose locals the close of scope `scope_idx`
-// hands over to their Law C slots: a loop's header variables (its counter
-// or item, bound below its per-pass scope) end with each pass, so a pass
-// scope (an IRLoopFrame's `scope_stop`) also hands over those of the scope
-// just outside it.
+// hands over to their Law C slots: a loop's header variables (its counter,
+// or the item bound since its frame opened, both below its per-pass scope)
+// end with each pass, so a pass scope (an IRLoopFrame's `scope_stop`) hands
+// over those too. A loop without any hands over nothing of the pass it runs in.
 defer_handover_mark: fn(b: shared3.Builder, scope_idx: Int) -> Int {
+    // A cleanup a stop runs holds only what it bound itself. Some loops check
+    // their turn before the pass scope opens, so the cleanup's own scope can
+    // have the index the loop's frame keeps for that pass.
+    if b.defer_stops.len() > 0 && scope_idx == b.defer_stops[b.defer_stops.len() - 1].scopes { return b.scopes[scope_idx] }
     loop frame in b.loops {
-        if frame.scope_stop == scope_idx && scope_idx > 0 { return b.scopes[scope_idx - 1] }
+        if frame.scope_stop == scope_idx && scope_idx > 0 {
+            ^mark: frame.mark
+            loop mark > b.scopes[scope_idx - 1] && b.bindings[mark - 1].counter { mark -= 1 }
+            return mark
+        }
     }
     b.scopes[scope_idx]
 }
 
-// The binding of the local hand-over slot `b.handovers[row]` takes, at or
-// above binding index `mark` (by symbol, else by name), or -1.
-defer_handover_source: fn(p: shared3.Program, b: shared3.Builder, row: Int, mark: Int) -> Int {
+// The binding of the local hand-over slot `b.handovers[row]` takes, at a
+// binding index from `mark` to below `top` (by symbol, else by name), or -1.
+defer_handover_source: fn(p: shared3.Program, b: shared3.Builder, row: Int, mark: Int, top: Int) -> Int {
     decoded: shared3.body_stmt2(p, b, b.handovers[row].stmt)
     if decoded == .Defer(spec, _, _) {
         at: b.handovers[row].at
-        if at < spec.handovers.len() { return defer_binding_of(b, spec.handovers[at].local, mark) }
+        if at < spec.handovers.len() { return defer_binding_of(b, spec.handovers[at].local, mark, top) }
     }
     -1
 }
 
-// The binding of `local` at or above binding index `mark` (by symbol, else
-// by name), or -1.
-defer_binding_of: fn(b: shared3.Builder, local: foundation.TLocal, mark: Int) -> Int {
-    ^index: b.bindings.len() - 1
+// The binding of `local` at a binding index from `mark` to below `top` (by
+// symbol, else by name), or -1.
+defer_binding_of: fn(b: shared3.Builder, local: foundation.TLocal, mark: Int, top: Int) -> Int {
+    ^index: top - 1
     loop index >= mark {
         binding: b.bindings[index]
         if binding.slot >= 0 && binding.indirect < 0 {
@@ -250,6 +258,10 @@ defer_binding_of: fn(b: shared3.Builder, local: foundation.TLocal, mark: Int) ->
 defer_handover_outgoing: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, scope_idx: Int) {
     if scope_idx < 0 || scope_idx >= b.scope_meta.len() || b.handovers.len() == 0 { return }
     mark: defer_handover_mark(b, scope_idx)
+    // An unwind walks scopes whose bindings are all still listed. What the
+    // scopes inside this one held, and the header variables a pass took with
+    // it, are handed over already: a second move would use a value that left.
+    top: if scope_idx + 1 < b.scopes.len() { defer_handover_mark(b, scope_idx + 1) } else { b.bindings.len() }
     word_row: shared3.word_row2(^m)
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     zero: shared3.word_const(^m, ^b, 0)
@@ -260,7 +272,7 @@ defer_handover_outgoing: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.
     ^reached: [Int]{}
     loop index in 0..<b.handovers.len() {
         h: b.handovers[index]
-        source: if h.target_scope >= scope_idx || (h.multi == .Once && h.armed_slot < 0) { -1 } else { defer_handover_source(p, b, index, mark) }
+        source: if h.target_scope >= scope_idx || (h.multi == .Once && h.armed_slot < 0) { -1 } else { defer_handover_source(p, b, index, mark, top) }
         sources.push(source)
         if source < 0 {
             reached.push(-1)
