@@ -37,6 +37,7 @@ package: {
 use {
     base64: core.encoding.base64
     builtin: jet_builtins
+    math: core.math
     rt: jet.runtime.encoding
     stream: __core_encoding_stream
     time: core.time
@@ -577,7 +578,20 @@ impl F32.Decode {
     /// ```
     decode: fn(tree: Dyn) -> F32 [FieldError]! {
         value: tree.decode<Float>() !! return Err(err)
-        single: F32.from_float(value) !! return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
+        // Only a binary32 midpoint can lose the side of the original
+        // number when the first conversion rounds it to binary64.
+        ^rounded: value
+        if !(tree == .Float(_)) {
+            half: __Decoding.f32_half_step(value)
+            if half != 0.0 {
+                exact: tree.decode<Decimal>() !! return Err(err)
+                midpoint: Decimal.from_float(value)
+                if exact < midpoint { rounded -= half }
+                if exact > midpoint { rounded += half }
+                if value < 0.0 && rounded == 0.0 { rounded = -0.0 }
+            }
+        }
+        single: F32.from_float(rounded) !! return Err([FieldError]{FieldError{path: "", reason: "expected F32, found out-of-range Float"}})
         Ok(single)
     }
 }
@@ -766,6 +780,17 @@ priv __DecodeSource: trait {
 // spelled `T` (see json.__decode_typed).
 #Allow(Jet.StaticOnlyStruct, "JetIR lowers `read` and its siblings by its role (ir_decoding_read)")
 priv __Decoding: struct {
+    // Zero except halfway between adjacent binary32 values. Subnormals
+    // use the spacing of the smallest normal binade.
+    f32_half_step: fn(value: Float) -> Float {
+        exponent: ((math.to_bits(value) >> 52) & 2047) - 1023
+        if exponent < -150 || exponent > 127 { return 0.0 }
+        step: math.ldexp(1.0, if exponent < -126 { -149 } else { exponent - 23 })
+        units: math.abs(value) / step
+        if units - math.floor(units) == 0.5 { return step / 2.0 }
+        0.0
+    }
+
     #Builtin.Role(.TypedDecodeRead) read: fn<Target: Decode, Source: __DecodeSource>(reader: ^Source) -> Target [FieldError]! {
         value: reader.capture().decode<Target>() !! return Err(err)
         Ok(value)
