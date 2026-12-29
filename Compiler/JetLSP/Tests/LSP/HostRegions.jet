@@ -125,3 +125,28 @@ HOST_TWO_REGION_TEXT: "🙂\n<script lang=\"jet\">\nscale_val: fn() -> Int {{\n 
     assert_eq(diags.len(), 1)
     assert_eq(fixture.test_range(fixture.test_field(diags[0], "range")), "9:4-9:13")
 }
+
+#Test("outline and workspace symbols use host positions for notes and declarations") {
+    ^server: fixture.test_server()
+    text: "🙂\n<script lang=\"jet\">\n//@owner(team)\nrun: fn() {{}}\n</script>\n"
+    open: fixture.test_json("{{\"textDocument\":{{\"uri\":\"{HOST_ONE_REGION_URI}\",\"languageId\":\"html\",\"version\":1,\"text\":{json.quote2(text)}}}}}")
+    assert_eq(lsp.update_document(^server.diagnostic_state, Val(open), is_open: true), Val(HOST_ONE_REGION_URI))
+    fixture.test_publish(^server, HOST_ONE_REGION_URI)
+    outline: fixture.test_rows(fixture.test_result(^server, "textDocument/documentSymbol", "{{{fixture.test_text_document(HOST_ONE_REGION_URI)}}}"))
+    workspace: fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"\"}}"))
+    server.workspace_named = true
+    server.workspace_roots = [String]{"/w", "/w/"}
+    rooted: fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"run\"}}"))
+    assert_eq(rooted.len(), 1)
+    assert_eq(fixture.test_text(fixture.test_field(rooted[0], "location"), "uri"), HOST_ONE_REGION_URI)
+    loop rows in [outline, workspace] {
+        assert_eq(rows.len(), 2)
+        assert_eq(fixture.test_text(rows[0], "name"), "@owner(team)")
+        assert_eq(fixture.test_text(rows[1], "name"), "run")
+        loop (index, row) in rows {
+            location: fixture.test_field(row, "location")
+            assert_eq(fixture.test_text(location, "uri"), HOST_ONE_REGION_URI)
+            assert_eq(fixture.test_range(fixture.test_field(location, "range")), if index == 0 { "2:0-2:14" } else { "3:0-3:3" })
+        }
+    }
+}

@@ -18,9 +18,9 @@ use {
     uri_mod: uri
 }
 
-symbol_information_json: fn(def: types.SemDef, location: shared.Location, kind: Int) -> String {
+symbol_information_json: fn(def: types.SemDef, location: String, kind: Int) -> String {
     container: if shared.definition_parent(def.kind) == .Val(parent) { ",\"containerName\":{json_mod.quote2(parent)}" } else { "" }
-    "{{\"name\":{json_mod.quote2(def.name)},\"kind\":{kind},\"location\":{shared.location_json(location)}{container}}}"
+    "{{\"name\":{json_mod.quote2(def.name)},\"kind\":{kind},\"location\":{location}{container}}}"
 }
 
 // One answer row of a document, and where it starts.
@@ -32,21 +32,28 @@ SymbolRow: struct {
 // The LSP symbol kind a `//@name` note shows as: a key.
 NOTE_SYMBOL_KIND: 20
 
-note_information_json: fn(note: lexer.SourceNote, uri: String, source: String) -> String {
+note_information_json: fn(note: lexer.SourceNote, location: String) -> String {
     value: if note.value == .Val(text) { "({text})" } else { "" }
-    location: shared.Location{uri: uri.copy(), source: source.copy(), span: note.span.copy()}
-    "{{\"name\":{json_mod.quote2("@{note.tag}{value}")},\"kind\":{NOTE_SYMBOL_KIND},\"location\":{shared.location_json(location)}}}"
+    "{{\"name\":{json_mod.quote2("@{note.tag}{value}")},\"kind\":{NOTE_SYMBOL_KIND},\"location\":{location}}}"
 }
 
 // Adds the notes of one file whose `@tag` matches `wanted`. False once the
 // answer is full.
-note_rows_wanted: fn(uri: String, source: String, wanted: [U8], seen: ^[String:Bool], rows: ^[String]) -> Bool {
+note_rows_wanted: fn(server: shared.Server, uri: String, source: String, wanted: [U8], seen: ^[String:Bool], rows: ^[String]) -> Bool {
     loop note in lexer.source_notes(source) {
         if !fuzzy_match_wanted(wanted, "@{note.tag}") { skip }
-        key: "{uri}:{note.span.start}"
+        ^span: note.span.copy()
+        ^location: ""
+        if server.diagnostic_state.docs.get(uri) == .Val(doc) {
+            span = shared.doc_to_host_span(doc, note.span) ?? skip
+            location = shared.source_location_json(uri, doc.text, span)
+        } else {
+            location = shared.source_location_json(uri, source, span)
+        }
+        key: "{uri}:{span.start}"
         if seen.has_key(key) { skip }
         seen[key] = true
-        rows.push(note_information_json(note, uri, source))
+        rows.push(note_information_json(note, location))
         if rows.len() >= WORKSPACE_SYMBOL_LIMIT { return false }
     }
     true
@@ -97,7 +104,7 @@ fuzzy_match: fn(query: String, name: String) -> Bool {
 }
 
 // Fast sound prefilter for saved workspace files before parsing their AST:
-// every declaration `lsp_symbol_rows` can emit spells its name verbatim in
+// every declaration `symbol_rows_wanted` can emit spells its name verbatim in
 // `source`, so a file with no single identifier (or non-whitespace token when
 // `query` contains non-identifier bytes) matching `wanted` cannot produce any
 // matching symbol.
@@ -123,17 +130,17 @@ source_may_match_query: fn(source: String, wanted: [U8], ident_only: Bool) -> Bo
 root_symbol_rows: fn(server: shared.Server, root: String, wanted: [U8], ident_only: Bool, seen: ^[String:Bool], rows: ^[String]) -> Bool {
     loop (uri, doc) in server.diagnostic_state.docs {
         if !shared.path_below(doc.path, root) { skip }
-        if !note_rows_wanted(uri, shared.doc_jet_text(doc), wanted, ^seen, ^rows) { return false }
+        if !note_rows_wanted(server, uri, shared.doc_jet_text(doc), wanted, ^seen, ^rows) { return false }
         checked: server.published.get(uri) ?? server.check(doc)
-        slot: check.checked_module_at(checked, doc.path) ?? skip
-        if !symbol_rows_wanted(checked, slot, wanted, ^seen, ^rows) { return false }
+        slot: check.checked_module_at(checked, shared.doc_check_path(doc)) ?? skip
+        if !symbol_rows_wanted(server, checked, slot, wanted, ^seen, ^rows) { return false }
     }
     saved: server.checker.sources(root)
     loop source in saved.move() {
         if shared.path_open(server, source.path) { skip }
         if !source_may_match_query(source.source, wanted, ident_only) { skip }
-        if !note_rows_wanted(uri_mod.path_to_uri(source.path), source.source, wanted, ^seen, ^rows) { return false }
-        if !symbol_rows_wanted(shared.saved_outline(source), -1, wanted, ^seen, ^rows) { return false }
+        if !note_rows_wanted(server, uri_mod.path_to_uri(source.path), source.source, wanted, ^seen, ^rows) { return false }
+        if !symbol_rows_wanted(server, shared.saved_outline(source), -1, wanted, ^seen, ^rows) { return false }
     }
     true
 }
@@ -151,26 +158,24 @@ folder_paths: fn(rows: [Dyn]) -> [String] {
 // Adds the rows of `checked`'s declarations that match `wanted`, only those of
 // the module at `slot` when it is not -1. Each declaration is one row. False
 // once the answer is full.
-symbol_rows_wanted: fn(checked: check.Checked, slot: Int, wanted: [U8], seen: ^[String:Bool], rows: ^[String]) -> Bool {
+symbol_rows_wanted: fn(server: shared.Server, checked: check.Checked, slot: Int, wanted: [U8], seen: ^[String:Bool], rows: ^[String]) -> Bool {
     index: checked.index ?? return true
     loop definition in index.definitions {
         def: definition.def
         kind: shared.symbol_kind(def.kind) ?? skip
         if !fuzzy_match_wanted(wanted, def.name) { skip }
         if slot >= 0 && checked.modules[slot].path != def.module_path { skip }
-        location: shared.location2(checked, def.module_path, def.def_span) ?? skip
-        key: "{location.uri}:{def.def_span.start}"
+        module_ref: checked.modules[shared.module_index2(checked, def.module_path) ?? skip]
+        if module_ref.physical_path == "" { skip }
+        key: "{module_ref.physical_path}:{def.def_span.start}"
         if seen.has_key(key) { skip }
-        if !shared.source_spells(location.source, def.def_span, def.name) { skip }
+        if !shared.source_spells(module_ref.source, def.def_span, def.name) { skip }
+        location: shared.host_location_json(server, module_ref.physical_path, module_ref.source, def.def_span) ?? skip
         seen[key] = true
         rows.push(symbol_information_json(def, location, kind))
         if rows.len() >= WORKSPACE_SYMBOL_LIMIT { return false }
     }
     true
-}
-
-symbol_rows: fn(checked: check.Checked, slot: Int, query: String, seen: ^[String:Bool], rows: ^[String]) -> Bool {
-    symbol_rows_wanted(checked, slot, query_wanted(query), ^seen, ^rows)
 }
 
 // The spans enclosing `offset`, narrowest first, each once: the identifier
@@ -227,15 +232,21 @@ source_spells: fn(source: String, span: foundation.Span, name: String) -> Bool {
 document_symbol_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
     view: view2(server, params) ?? return response4(id, "null")
     text: doc_jet_text(view.doc)
-    ^found: [SymbolRow]{[loop note in lexer.source_notes(text) { SymbolRow{start: note.span.start, json: note_information_json(note, view.uri, text)} }]}
+    ^found: [SymbolRow]{}
+    loop note in lexer.source_notes(text) {
+        span: doc_to_host_span(view.doc, note.span) ?? skip
+        location: source_location_json(view.uri, view.doc.text, span)
+        found.push(SymbolRow{start: span.start, json: note_information_json(note, location)})
+    }
     if view.module_path == .Val(module_path) && view.checked.index == .Val(index) {
         loop definition in index.definitions {
             def: definition.def
             if def.module_path != module_path { skip }
             kind: symbol_kind(def.kind) ?? skip
-            if !source_spells(view.doc.text, def.def_span, def.name) { skip }
-            location: Location{uri: view.uri.copy(), source: view.doc.text.copy(), span: def.def_span.copy()}
-            found.push(SymbolRow{start: def.def_span.start, json: symbol_information_json(def, location, kind)})
+            if !source_spells(text, def.def_span, def.name) { skip }
+            span: doc_to_host_span(view.doc, def.def_span) ?? skip
+            location: source_location_json(view.uri, view.doc.text, span)
+            found.push(SymbolRow{start: span.start, json: symbol_information_json(def, location, kind)})
         }
     }
     found.sort_by(fn(left: SymbolRow, right: SymbolRow) { left.start <=> right.start })
@@ -243,7 +254,7 @@ document_symbol_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
     response4(id, "[{rows.join(",")}]")
 }
 
-// Declarations matching the query. With workspace folders: those of the files
+// Declarations and notes matching the query. With workspace folders: those of the files
 // below each folder, an open document's from the check of its open text and a
 // closed file's from its saved text. Without: those across every check the
 // open documents' publications read.
@@ -262,7 +273,10 @@ workspace_symbol_response: fn(server: Server, params: Dyn?, id: Dyn) -> String {
     ^uris: server.published.keys().to_list()
     uris.sort()
     loop uri in uris {
-        if !symbol_rows_wanted(server.published[uri], -1, wanted, ^seen, ^rows) { break }
+        if server.diagnostic_state.docs.get(uri) == .Val(doc) {
+            if !note_rows_wanted(server, uri, doc_jet_text(doc), wanted, ^seen, ^rows) { break }
+        }
+        if !symbol_rows_wanted(server, server.published[uri], -1, wanted, ^seen, ^rows) { break }
     }
     response4(id, "[{rows.join(",")}]")
 }
