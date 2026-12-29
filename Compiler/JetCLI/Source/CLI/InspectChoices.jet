@@ -482,23 +482,25 @@ host7: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
             if inputs.entry_key != None {
                 threads: threads_mod.CompilerThreads{cap: compiler_threads.cap.copy(), cores: compiler_threads.cores, memory_available: memory_available2()}
                 decisions: decisions2(inputs, build, threads, job.profile, front.compile.harden, false)
+                if inspect_optimizer_failure(decisions.report.lint) == .Val(failure) {
+                    finish4(job, failure.move())
+                }
                 inline_choices(decisions.report.inlines, ^choices, target: target)
                 loop row in decisions.layouts.move() {
                     choices.push(Choice{kind: "layout", file: "", line: 0, function: "", choice: row})
                 }
             }
             ^linkage_parts: [LinkPart]{}
-            if native_c_sources(sources, build) == .Ok(foreign_sources) {
-                if link_plan(front.compile.foreign_link, foreign_sources, build) == {
-                    .Refused(code, what, fix) -> {
-                        finish4(job, report_output("", code, what, why3(code), fix, job.color, verbs.EXIT_USAGE2))
+            foreign_sources: native_c_sources(sources, build) !! finish4(job, build_failed("couldn't realize C dependencies for `{job.file}`: {err.message}", why3("E2105"), "check the declared C source/library paths and the installed C toolchain", job.color))
+            if link_plan(front.compile.foreign_link, foreign_sources, build) == {
+                .Refused(code, what, fix) -> {
+                    finish4(job, report_output("", code, what, why3(code), fix, job.color, verbs.EXIT_USAGE2))
+                }
+                .Planned(parts, _) -> {
+                    loop part in parts {
+                        choices.push(Choice{kind: "linkage", file: "", line: 0, function: "{part.part}", choice: "{part.part} = {part.linkage} ({part.source})"})
                     }
-                    .Planned(parts, _) -> {
-                        loop part in parts {
-                            choices.push(Choice{kind: "linkage", file: "", line: 0, function: "{part.part}", choice: "{part.part} = {part.linkage} ({part.source})"})
-                        }
-                        linkage_parts = parts
-                    }
+                    linkage_parts = parts
                 }
             }
             // A closure comparator: a compiler older than JetIR's named-comparator fix frees a named one's result twice.
