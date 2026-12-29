@@ -6,6 +6,42 @@ use {
 }
 use threads: jet_foundation.threads
 
+#Test("retaining a closure publishes the new owner before polling and leaves the source alone") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "retain", "test:retain", "", "closure.jet", 1))
+    signature: shared3.type_make2(^m, p, foundation.TypeView.Fn{params: [foundation.TypeID]{}, ret: foundation.TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+    row: shared3.value_type2(^m, p, signature) ?? panic("missing closure row")
+    source: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "callback"))
+    copied: shared3.closure_copy(p, ^m, ^b, source, row)
+    assert_eq(b.error, "")
+    assert_eq(b.statement_guards.len(), 0)
+    assert(copied >= 0 && copied != source)
+    ^retains: 0
+    ^drops: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .CallRuntime && shared3.name_at(m, b.f.a[at]) == "jet_rt_native_closure_retain" {
+            retains += 1
+            assert_eq(b.f.c[at], 1)
+            assert_eq(b.f.args[b.f.b[at]], source)
+            assert(b.f.op[at + 1] == .Copy && b.f.dst[at + 1] == copied && b.f.a[at + 1] == source)
+            assert(b.f.op[at + 2] == .Call && shared3.name2(m, m.functions[b.f.a[at + 2]].key) == shared3.STOP_POLL_KEY)
+            assert(b.f.op[at + 3] == .If)
+        }
+        if b.f.op[at] == .Drop {
+            assert(b.f.a[at] != source)
+            if b.f.a[at] == copied {
+                assert_eq(retains, 1)
+                drops += 1
+            }
+        }
+    }
+    assert_eq(retains, 1)
+    assert_eq(drops, 1)
+}
+
 #Test("a forwarded closure stop skips the box, a new stop drops the completed box") {
     ^m: shared3.module_new()
     m.stop_points = true
