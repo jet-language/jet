@@ -16,6 +16,7 @@ use {
     support
     terminators: jet_lexer.terminators
     tokens: jet_lexer.tokens
+    views: jet_foundation.views
 }
 
 program2: fn(source: String) -> foundation.ParseResult { support.test_parsed(source) }
@@ -819,5 +820,28 @@ record: fn() {
         }
         assert_eq(parser.if_table_has_statement_arm(state), index < 3)
         assert_eq(state.position, 0)
+    }
+}
+
+#Test("a copied audited block retains each clause condition and message") {
+    source: `probe: fn() {
+    #Requires(1 == 1, "entry")
+    #Ensures(2 == 2, "after")
+    #Raw("local arithmetic") { print(1) }
+}
+`
+    parsed: program2(source)
+    assert_eq(parsed.diagnostics.len(), 0)
+    original: func2(parsed, "probe").body[0]
+    tables: parsed.program.tables
+    ^copy_tables: foundation.ASTTables{}
+    copied: views.ast_copy_stmt(tables, tables, original, ^copy_tables)
+    assert(views.ast_stmt_equal(tables, original, copy_tables, copied))
+    // Equal widths keep all the source spans identical.
+    loop changed in [source.replace("1 == 1", "1 == 0"), source.replace("2 == 2", "2 == 0"), source.replace("after", "later")] {
+        other: program2(changed)
+        assert_eq(other.diagnostics.len(), 0)
+        modified: func2(other, "probe").body[0]
+        assert(!views.ast_stmt_equal(copy_tables, copied, other.program.tables, modified))
     }
 }
