@@ -133,11 +133,13 @@ priv marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], body:
     timeout_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_TIMEOUT_ERROR})
     ^ok_ty: foundation.TYPE_ID_UNIT
     ^passes: false
+    ^unwrap_never: false
     if tail == .Val(checked_tail) {
         ok_ty = checked_tail.ty
         if foundation.types_view(graph.interner, type_delta, shared3.expr_unwrap_tag(graph.interner, type_delta, checked_tail.ty)) == .Result(ok, err) {
             if shared3.expr_unwrap_tag(graph.interner, type_delta, err) == foundation.TYPE_ID_NEVER {
                 ok_ty = ok
+                unwrap_never = true
             } else if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, err), foundation.types_syntax(graph.interner, type_delta, timeout_ty)) {
                 shown: shared3.type_show_quoted(graph.interner, type_delta, err)
                 check.diagnostics.push(shared3.error2("E1808", checked_tail.span, "this `#Deadline` block's value can fail with {shown}", "a value-position `#Deadline` block gives its value or a `TimeoutError`, so a failure of another kind has to be handled before the value leaves the block", "handle it inside the block: `value!` passes it to the function, `value !! fallback` replaces it"))
@@ -159,7 +161,12 @@ priv marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], body:
         if passes {
             finished = Val(checked_tail.copy())
         } else {
-            row: shared3.arena_adopt(graph.interner, ^check.context, checked_tail)
+            // A retained infallible result still has a success payload.
+            // The deadline supplies the only result wrapper here.
+            payload: if unwrap_never {
+                expression_propagated(graph.interner, type_delta, checked_tail, foundation.TTryConvert.Never, checked_tail.span) ?? return None
+            } else { checked_tail }
+            row: shared3.arena_adopt(graph.interner, ^check.context, payload)
             finished = Val(shared3.node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.Ok{value: row}, checked_tail.span))
         }
     } else if shared3.stmt_tree_block_can_fall_through(body) {
