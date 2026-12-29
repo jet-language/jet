@@ -592,6 +592,24 @@ priv pa_build_text_fallback_assert: fn() -> shared3.Result2 {
         run_id: pa_find_fn(m, "function:demo.run") ?? panic("expected function:demo.run")
         assert(pa_module_has_text(m, "diff:\n"))
         assert(pa_runtime_only_inside_branch(m, run_id, "jet_rt_assert_diff_text"), "jet_rt_assert_diff_text must only run inside the failing branch")
+        f: m.functions[run_id]
+        ^reports: 0
+        loop at in 0..<f.op.len() {
+            if f.op[at] != shared3.Op2.CallRuntime || shared3.name_at(m, f.a[at]) != "jet_rt_require_stop" { skip }
+            reports += 1
+            assert_eq(f.c[at], 6)
+            diff: f.args[f.b[at] + 2]
+            ^drops: 0
+            loop later in (at + 1)..<f.op.len() {
+                if f.op[later] == shared3.Op2.Unreachable { break }
+                if f.op[later] != shared3.Op2.CallRuntime { skip }
+                if shared3.name_at(m, f.a[later]) != "jet_rt_string_drop" { break }
+                assert_eq(f.c[later], 1)
+                if f.args[f.b[later]] == diff { drops += 1 }
+            }
+            assert_eq(drops, 1)
+        }
+        assert_eq(reports, 1)
         pre_lint: shared3.module2(^m, "pre-opt", threads.compiler_threads_single())
         assert(pre_lint.len() == 0, "pre-opt lint failed at O{level}: {lint.text2(pre_lint)}")
         if level > 0 {
