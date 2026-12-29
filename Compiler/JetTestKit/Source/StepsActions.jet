@@ -184,17 +184,17 @@ kit_steps_finish: fn(state: StepState, verdict: Verdict) -> Outcome {
     loop pending in state.children {
         if pending.joined { skip }
         exited: pending.child.exited() !! {
-            errors.push("cleanup status: {err:Debug}")
+            errors.push("{pending.label}: cleanup status: {err:Debug}")
             false
         }
         if !exited {
             pending.child.kill() !! {
-                errors.push("cleanup kill: {err:Debug}")
+                errors.push("{pending.label}: cleanup kill: {err:Debug}")
                 ()
             }
         }
         receipt: pending.child.wait() !! {
-            errors.push("cleanup wait: {err:Debug}")
+            errors.push("{pending.label}: cleanup wait: {err:Debug}")
             if pending.witness == .Val(path) {
                 allocations.push(if path == "" { KitAllocWitness.Unchecked } else { KitAllocWitness.Incomplete })
             }
@@ -206,7 +206,13 @@ kit_steps_finish: fn(state: StepState, verdict: Verdict) -> Outcome {
             if issue != "" { errors.push("{pending.label}: {issue}") }
         }
     }
-    final_verdict: if errors.len() > 0 { kit_expect_verdict("ERROR", "{verdict.detail}; {errors.join("; ")}") } else { verdict.copy() }
+    // Cleanup can escalate a failure without losing the failing step's diff.
+    ^final_verdict: verdict.copy()
+    if errors.len() > 0 {
+        final_verdict.status = "ERROR"
+        cleanup: errors.join("; ")
+        final_verdict.detail = if verdict.detail == "" { cleanup } else { "{verdict.detail}; {cleanup}" }
+    }
     Outcome{verdict: final_verdict, run: state.last.copy(), allocations: allocations, allocations_expected: expected}
 }
 }

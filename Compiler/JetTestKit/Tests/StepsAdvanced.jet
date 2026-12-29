@@ -211,6 +211,26 @@ use steps_tokens
     files.remove_all(root) !! panic("remove inventory scratch")
 }
 
+#Test("early cleanup retains the failed step's diff and the unjoined child's evidence") {
+    root: shared3.kit_test_core_scratch("cleanup-diff")
+    env: common.Env2{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 5s, memory_limit: 0}
+    bless: common.Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}
+    common.kit_exec_write(files.join(root, "run"), "read line\nexit 1\n")
+    failed: "step: printf wrong\nexit: 1\n"
+    plain: common.steps_execute(common.kit_steps_context(common.kit_steps_parse(failed), "case", env, root, root, root, bless), common.steps_hooks())!
+    assert_eq(plain.verdict.status, "FAIL")
+    assert(plain.verdict.diff.contains("stdout| wrong"))
+    plan: common.kit_steps_parse("session peer raw: jet run --checked-alloc\n{failed}close peer\n")
+    outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, bless), common.steps_hooks())!
+    assert_eq(outcome.verdict.status, "ERROR")
+    assert(outcome.verdict.detail.starts_with("{plain.verdict.detail}; peer: "))
+    assert_eq(outcome.verdict.diff, plain.verdict.diff)
+    assert_eq(outcome.allocations_expected.complete, 1)
+    assert_eq(outcome.allocations.len(), 1)
+    assert(outcome.allocations[0] == .Missing(_) || outcome.allocations[0] == .Incomplete)
+    files.remove_all(root) !! panic("remove cleanup diff scratch")
+}
+
 #Test("spawn and wait launch real concurrent children with independent bounds and receipts") {
     root: shared3.cases_test_root("advanced-spawn")
     directory: files.join(root, "Tests/Cases/group")
