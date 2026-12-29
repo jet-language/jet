@@ -19,7 +19,8 @@
 // it a role: what `+` or `[ ]` calls is the trait that fills the role. A role
 // fills at most one trait. The roles are the generated RoleKind block of
 // jet_builtins (Core/Builtins/Builtins.jet): one case per `#Builtin.Role(.X)`
-// marker, first those that start a Core function's, method's or trait's
+// marker (local #Role inside jet_builtins), first those that start a Core
+// function's, method's or trait's
 // declaration line or the `#[Builtin.Role(.X), …]` marker list right above
 // it (by path, then line), then the traits' here. A role two markers give is
 // refused.
@@ -842,15 +843,18 @@ RoleMark: struct {
 // The roles the function, method, trait, struct and enum markers of `text`,
 // the Core source at `path`, give, in line order.
 function_roles: fn(path: String, text: String, marks: ^[RoleMark]) {
-    if !text.contains(FUNCTION_ROLE_PREFIX) {
+    prefix: if path == BUILTINS_PATH { "Role(." } else { FUNCTION_ROLE_PREFIX }
+    if !text.contains(prefix) {
         return
     }
     lines: text.split("\n").to_list()
     loop (index, line) in lines {
-        marked: line.trim_start()
-        if !marked.starts_with("#{FUNCTION_ROLE_PREFIX}") && !marked.starts_with("#[{FUNCTION_ROLE_PREFIX}") {
+        head: line.trim_start()
+        if !head.starts_with("#{prefix}") && !head.starts_with("#[{prefix}") {
             skip
         }
+        // The marker belongs to jet_builtins itself. Other modules import it.
+        marked: if path == BUILTINS_PATH { head.replace(prefix, FUNCTION_ROLE_PREFIX) } else { head }
         if ROLE_MARKER.match(marked.trim()) == .Val(single) {
             if index + 1 < lines.len() && ROLE_DECLARATION.match(lines[index + 1].trim_start()) != None {
                 marks.push(RoleMark{role: single.groups[0].copy(), path: path.copy()})
@@ -1060,6 +1064,17 @@ HOME_SOURCE: "// A value read back.\nDecode: trait {{\n    decode: fn(tree: Dyn)
     dictionary: "a\n{DICTIONARY_OPEN}\nold\n{DICTIONARY_CLOSE}\nb\n"
     assert_eq(replace_block(dictionary, DICTIONARY_OPEN, DICTIONARY_CLOSE, DICTIONARY_PATH, "{DICTIONARY_OPEN}\nnew\n{DICTIONARY_CLOSE}\n") !! panic(err.message), "a\n{DICTIONARY_OPEN}\nnew\n{DICTIONARY_CLOSE}\nb\n")
     assert(replace_block("a\n", DICTIONARY_OPEN, DICTIONARY_CLOSE, DICTIONARY_PATH, "") == .Err(_))
+}
+
+#Test("only the module declaring Role contributes unqualified role markers") {
+    ^marks: [RoleMark]{}
+    source: "#Role(.Probe) probe: fn() {{}}\n#[Role(.Read)]\nread: fn() {{}}\n"
+    function_roles("Core/Math/Math.jet", source, ^marks)
+    assert_eq(marks.len(), 0)
+    function_roles(BUILTINS_PATH, source, ^marks)
+    assert_eq(marks.len(), 2)
+    assert_eq(marks[0].role, "Probe")
+    assert_eq(marks[1].role, "Read")
 }
 
 #Test("the role markers give RoleKind one case each, Core functions first") {
