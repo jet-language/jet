@@ -33,7 +33,9 @@ use {
     syntax_registry: jet_foundation.syntax_registry
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
+    type_i_ds: jet_foundation.type_i_ds
     type_id_ops: jet_foundation.type_id_ops
+    type_nodes: jet_foundation.type_nodes
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
 }
@@ -167,10 +169,7 @@ MemoryArena: struct {
 }
 
 effect_is_fixed_list: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .FixedList(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.FixedList
 }
 
 // A named function value in a slot with a closed effect row: the value took
@@ -3665,7 +3664,7 @@ priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
         weights.push(weight)
         work += weight
     }
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 2048, nodes.len() * 17, 0)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 512, nodes.len() * 17, 0)
     if workers <= 1 {
         effect_storage_range(modules, inputs, function_nodes, nodes, calls, raw_words, tracked_names, 0, inputs.len(), ^state_seen, ^state_visited, ^diagnostics)
         return
@@ -3926,10 +3925,9 @@ priv effect_implicit_method_index: fn(type_table: foundation.Interner, type_delt
                 .TraitMethod(_, _, ty, _, _) -> ty
                 .TopLevel -> skip
             }
-            owner_name: if foundation.types_view(type_table, type_delta, owner_type) == {
-                .Named(name) | .Apply(name, _) -> "{name}"
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> skip
-            }
+            owner_kind: foundation.types_kind(type_table, type_delta, owner_type)
+            if owner_kind != foundation.TypeKind.Named && owner_kind != foundation.TypeKind.Apply { skip }
+            owner_name: type_i_ds.types_a_name_text(type_table, type_delta, owner_type)
             owner_leaf: foundation.symbol_key_leaf(owner_name)
             nom_found: effect_implicit_resolve_nominal(modules, registration_modules, ^nominal_index, calls.symbols, graph_module, owner_name, owner_leaf)
             owner_key: effect_implicit_owner_key(nom_found, owner_name)
@@ -3981,8 +3979,9 @@ priv effect_type_param_hooks: fn(type_table: foundation.Interner, type_delta: [f
     mask: seen.get(ty.id) ?? 0
     if (mask & bit) != 0 { return }
     seen[ty.id] = mask | bit
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(name) -> {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Named -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             loop i in 0..<params.len() {
                 if params[i] == name {
                     ^_: effect_add_implicit_param_hook(^out, i, kind)
@@ -3990,21 +3989,26 @@ priv effect_type_param_hooks: fn(type_table: foundation.Interner, type_delta: [f
                 }
             }
         }
-        .Tagged(_, inner) | .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> {
-            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, inner, kind, params, ^out, ^seen)
+        .Tagged | .List | .FixedList | .Option | .Shared | .Quantity | .InlineRange -> {
+            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_a_type(type_table, type_delta, ty), kind, params, ^out, ^seen)
         }
-        .Map(k, _, v) -> {
-            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, k, kind, params, ^out, ^seen)
-            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, v, kind, params, ^out, ^seen)
+        .Case -> {
+            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_b_type(type_table, type_delta, ty), kind, params, ^out, ^seen)
         }
-        .Result(ok, err) -> {
-            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, ok, kind, params, ^out, ^seen)
-            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, err, kind, params, ^out, ^seen)
+        .Map | .Result -> {
+            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_a_type(type_table, type_delta, ty), kind, params, ^out, ^seen)
+            effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_b_type(type_table, type_delta, ty), kind, params, ^out, ^seen)
         }
-        .Tuple(fields) -> {
-            loop f in fields { effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, f.ty, kind, params, ^out, ^seen) }
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, i), kind, params, ^out, ^seen)
+            }
         }
-        .Apply(name, args) -> {
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+            arg_count: foundation.types_child_count(type_table, type_delta, ty)
             if kind != IMPLICIT_KIND_CLOSE {
                 leaf: foundation.symbol_key_leaf(name)
                 nom_found: effect_implicit_resolve_nominal(modules, registration_modules, ^nominal_index, calls.symbols, graph_module, name, leaf)
@@ -4014,20 +4018,20 @@ priv effect_type_param_hooks: fn(type_table: foundation.Interner, type_delta: [f
                     loop target in matched_targets {
                         loop h_idx in 0..<param_hooks[target].len() {
                             sub_hook: param_hooks[target][h_idx]
-                            if sub_hook.param_index < args.len() {
-                                effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, args[sub_hook.param_index], sub_hook.kind, params, ^out, ^seen)
+                            if sub_hook.param_index < arg_count {
+                                effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, sub_hook.param_index), sub_hook.kind, params, ^out, ^seen)
                             }
                         }
                     }
                     return
                 }
             }
-            loop arg in args { effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, arg, kind, params, ^out, ^seen) }
+            loop i in 0..<arg_count { effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, i), kind, params, ^out, ^seen) }
         }
-        .Union(members) -> {
-            loop member in members { effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, member, kind, params, ^out, ^seen) }
+        .Union -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) { effect_type_param_hooks(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, param_hooks, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, i), kind, params, ^out, ^seen) }
         }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Fn | .Never | .TraitObject | .IntN | .Float32 | .Measure -> {}
     }
 }
 
@@ -4061,29 +4065,31 @@ priv effect_implicit_push_applied: fn(applied: ^[EffectImplicitApplied], owner: 
 priv effect_record_implicit_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: ^shared3.EffectNominalIndex, calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, nodes: ^[shared3.EffectNode], param_hooks: ^[[EffectImplicitParamHook]], applied: ^[EffectImplicitApplied], any_hooks: ^Bool, hit_any: ^Bool, owner: Int, graph_module: Int, ty: foundation.TypeID, kind: Int, span: foundation.Span, record_hooks: Bool, in_callee: Bool, seen: ^[U32:Bool], seen_nominals: ^[Int:Bool]) {
     if foundation.type_is_none(ty) || ty.id <= U32{16} || seen.has_key(ty.id) { return }
     seen[ty.id] = true
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) | .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> {
-            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, inner, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Tagged | .List | .FixedList | .Option | .Shared | .Quantity | .InlineRange -> {
+            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_a_type(type_table, type_delta, ty), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
         }
-        .Map(k, _, v) -> {
-            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, k, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
-            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, v, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        .Case -> {
+            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_b_type(type_table, type_delta, ty), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
         }
-        .Result(ok, err) -> {
-            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, ok, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
-            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, err, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        .Map | .Result -> {
+            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_a_type(type_table, type_delta, ty), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_b_type(type_table, type_delta, ty), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
         }
-        .Tuple(fields) -> {
-            loop f in fields {
-                effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, f.ty, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, i), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
             }
         }
-        .Union(members) -> {
-            loop member in members {
-                effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, member, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        .Union -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, i), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
             }
         }
-        .Named(name) -> {
+        .Named -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             if record_hooks {
                 loop p_idx in 0..<nodes[owner].type_params.len() {
                     if nodes[owner].type_params[p_idx] == name {
@@ -4122,7 +4128,9 @@ priv effect_record_implicit_type: fn(type_table: foundation.Interner, type_delta
                 }
             }
         }
-        .Apply(name, args) -> {
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+            arg_count: foundation.types_child_count(type_table, type_delta, ty)
             leaf: foundation.symbol_key_leaf(name)
             nom_found: effect_implicit_resolve_nominal(modules, registration_modules, ^nominal_index, calls.symbols, graph_module, name, leaf)
             owner_key: effect_implicit_owner_key(nom_found, name)
@@ -4133,15 +4141,16 @@ priv effect_record_implicit_type: fn(type_table: foundation.Interner, type_delta
                 // Custom Display/Debug owns how (or whether) its type arguments
                 // are formatted: only propagate arguments whose own method body
                 // formats that type parameter.
-                if args.len() > 0 {
+                if arg_count > 0 {
+                    args: [loop i in 0..<arg_count { type_i_ds.types_child_type(type_table, type_delta, ty, i) }]
                     loop target in matched_targets {
                         effect_implicit_push_applied(^applied, owner, graph_module, target, args, span, in_callee)
                     }
                 }
                 return
             }
-            loop arg in args {
-                effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, arg, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            loop i in 0..<arg_count {
+                effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, type_i_ds.types_child_type(type_table, type_delta, ty, i), kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
             }
             if nom_found == .Val(nom_ref) {
                 packed: (nom_ref.module_index << 32) | nom_ref.nominal_index
@@ -4164,7 +4173,7 @@ priv effect_record_implicit_type: fn(type_table: foundation.Interner, type_delta
                 }
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Fn | .Never | .TraitObject | .IntN | .Float32 | .Measure -> {}
     }
 }
 
@@ -4900,7 +4909,7 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
         weights.push(weight)
         total_work += weight
     }
-    ways: threads_mod.compiler_threads_admit(threads, inputs.len(), total_work, 2048, 0, 0)
+    ways: threads_mod.compiler_threads_admit(threads, inputs.len(), total_work, 512, 0, 0)
     ^parts: [EffectImplicitWorkerOut]{}
     if ways > 1 {
         bounds: threads_mod.compiler_threads_partition(weights, ways)
@@ -5642,7 +5651,8 @@ effect_check_compiler_hooks: fn(type_table: foundation.Interner, type_delta: [fo
         loop (function_index, function) in modules[module_row.module_index].functions {
             ^taken: String?{None}
             loop parameter in function.params {
-                if foundation.types_view(type_table, type_delta, parameter.ty) == .Named(name) {
+                if foundation.types_kind(type_table, type_delta, parameter.ty) == .Named {
+                    name: type_i_ds.types_a_name_text(type_table, type_delta, parameter.ty)
                     if name == "Compiler" {
                         taken = Val("Compiler")
                         break
@@ -5702,7 +5712,24 @@ effect_check_compiler_hooks: fn(type_table: foundation.Interner, type_delta: [fo
 // module-qualified, so it is neither.
 effect_compiler_hook_param: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], params: [foundation.TypeID]) -> String? {
     loop param in params {
-        if foundation.types_view(type_table, type_delta, param) == .Named(name) {
+        if foundation.types_kind(type_table, type_delta, param) == .Named {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, param)
+            if name == "Compiler" { return Val("Compiler") }
+            if foundation.type_nominal_heads_equal(name, core_heads.CORE_COMPILER_EVENT) {
+                return Val("CompilerEvent")
+            }
+        }
+    }
+    None
+}
+
+priv effect_compiler_hook_fn_param: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
+    if foundation.types_kind(type_table, type_delta, ty) != .Fn { return None }
+    param_count: foundation.types_child_count(type_table, type_delta, ty)
+    loop param_i in 0..<param_count {
+        param: type_i_ds.types_child_type(type_table, type_delta, ty, param_i)
+        if foundation.types_kind(type_table, type_delta, param) == .Named {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, param)
             if name == "Compiler" { return Val("Compiler") }
             if foundation.type_nominal_heads_equal(name, core_heads.CORE_COMPILER_EVENT) {
                 return Val("CompilerEvent")
@@ -6254,7 +6281,7 @@ priv effect_function_row: fn(calls: shared3.EffectCallIndex, input: Int, positio
 // A compiler thread is admitted for at least this many key lookups (about a
 // millisecond of them), so a small program looks its keys up on the calling
 // thread.
-EFFECT_LOOKUPS_PER_THREAD: 2048
+EFFECT_LOOKUPS_PER_THREAD: 512
 
 // One node's call edges, value edges, instance reaches and
 // instantiations as node indices (-1 for a key without a node).
@@ -7008,8 +7035,9 @@ effect_record_method_or_static_instantiation: fn(type_table: foundation.Interner
     ^owner_args: [foundation.TypeID]{}
     ^owner_label: ""
     if !foundation.type_is_none(owner_type) {
-        if foundation.types_view(type_table, type_delta, owner_type) == .Apply(_, values) {
-            owner_args = [loop each_type in values { each_type }]
+        if foundation.types_kind(type_table, type_delta, owner_type) == .Apply {
+            arg_count: foundation.types_child_count(type_table, type_delta, owner_type)
+            owner_args = [loop arg_i in 0..<arg_count { type_i_ds.types_child_type(type_table, type_delta, owner_type, arg_i) }]
             owner_label = foundation.type_name(foundation.types_syntax(type_table, type_delta, owner_type))
         } else if method.trait_owner == .Val(trait_owner) {
             trait_key: types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner)
@@ -7112,8 +7140,8 @@ effect_callback_library: fn(node: shared3.EffectNode, written: String) -> shared
 effect_record_callback_libraries: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], node: ^shared3.EffectNode, function: foundation.FnBody, library: [shared3.EffectName]) {
     if library.len() == 0 { return }
     loop parameter in function.params {
-        if foundation.types_view(type_table, type_delta, parameter.ty) == .Fn(_, _, bound, _, _, _) {
-            row: bound ?? skip
+        if foundation.types_kind(type_table, type_delta, parameter.ty) == foundation.TypeKind.Fn && foundation.types_side(type_table, type_delta, parameter.ty) != U32{0} {
+            row: type_nodes.types_call_metadata(type_table, type_delta, parameter.ty, type_nodes.TypeFnPart.Effects).effect_bound ?? skip
             loop entry in row {
                 if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
                 if shared3.effect_parse_name(entry.name) != None { skip }
@@ -7212,30 +7240,26 @@ priv effect_push_lambda_bound_dedup: fn(nodes: ^[shared3.EffectNode], node_index
 
 effect_type_has_closed_fn_row: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ty) { return false }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(_, _, _, _, _, _) -> shared3.effect_callback_row(type_table, type_delta, ty) != None
-        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) -> effect_type_has_closed_fn_row(type_table, type_delta, inner)
-        .Result(ok, err) -> effect_type_has_closed_fn_row(type_table, type_delta, ok) || effect_type_has_closed_fn_row(type_table, type_delta, err)
-        .Map(key, _, value) -> effect_type_has_closed_fn_row(type_table, type_delta, key) || effect_type_has_closed_fn_row(type_table, type_delta, value)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if effect_type_has_closed_fn_row(type_table, type_delta, field.ty) { return true }
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Fn -> shared3.effect_callback_row(type_table, type_delta, ty) != None
+        .List | .FixedList | .Option | .Shared | .Tagged -> effect_type_has_closed_fn_row(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Case -> effect_type_has_closed_fn_row(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Result | .Map -> effect_type_has_closed_fn_row(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) || effect_type_has_closed_fn_row(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                if effect_type_has_closed_fn_row(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, i)) { return true }
             }
             false
         }
-        .Union(members) -> {
-            loop member in members {
-                if effect_type_has_closed_fn_row(type_table, type_delta, member) { return true }
+        .Union | .Apply -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_type_has_closed_fn_row(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, i)) { return true }
             }
             false
         }
-        .Apply(_, args) -> {
-            loop arg in args {
-                if effect_type_has_closed_fn_row(type_table, type_delta, arg) { return true }
-            }
-            false
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> false
     }
 }
 
@@ -7244,9 +7268,10 @@ effect_type_has_closed_fn_row: fn(type_table: foundation.Interner, type_delta: [
 // that `actual_ty` does not satisfy at the corresponding position.
 priv effect_record_type_row_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, expected_ty: foundation.TypeID, actual_ty: foundation.TypeID, span: foundation.Span) {
     if foundation.type_is_none(expected_ty) || foundation.type_is_none(actual_ty) { return }
-    if foundation.types_view(type_table, type_delta, actual_ty) == .Never { return }
-    if foundation.types_view(type_table, type_delta, expected_ty) == {
-        .Fn(_, _, _, _, _, _) -> {
+    act_kind: foundation.types_kind(type_table, type_delta, actual_ty)
+    if act_kind == foundation.TypeKind.Never { return }
+    if foundation.types_kind(type_table, type_delta, expected_ty) == {
+        .Fn -> {
             row: shared3.effect_callback_row(type_table, type_delta, expected_ty) ?? return
             if shared3.effect_callback_row(type_table, type_delta, actual_ty) == .Val(actual_row) {
                 if effect_callback_row_satisfies(actual_row, row) { return }
@@ -7259,71 +7284,73 @@ priv effect_record_type_row_mismatch: fn(type_table: foundation.Interner, type_d
             }
             effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: [String]{}, call_edges: [String]{}, maximal: true, row: row, span: span})
         }
-        .List(exp_inner) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .List(act_inner) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
-            } else if foundation.types_view(type_table, type_delta, actual_ty) == .FixedList(act_inner, _) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        .List -> {
+            if act_kind == foundation.TypeKind.List || act_kind == foundation.TypeKind.FixedList {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), type_i_ds.types_a_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .FixedList(exp_inner, _) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .FixedList(act_inner, _) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        .FixedList -> {
+            if act_kind == foundation.TypeKind.FixedList {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), type_i_ds.types_a_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .Option(exp_inner) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Option(act_inner) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        .Option -> {
+            if act_kind == foundation.TypeKind.Option {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), type_i_ds.types_a_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .Shared(exp_inner) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Shared(act_inner) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        .Shared -> {
+            if act_kind == foundation.TypeKind.Shared {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), type_i_ds.types_a_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .Result(exp_ok, exp_err) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Result(act_ok, act_err) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_ok, act_ok, span)
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_err, act_err, span)
+        .Result -> {
+            if act_kind == foundation.TypeKind.Result {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), type_i_ds.types_a_type(type_table, type_delta, actual_ty), span)
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_b_type(type_table, type_delta, expected_ty), type_i_ds.types_b_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .Map(exp_key, _, exp_val) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Map(act_key, _, act_val) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_key, act_key, span)
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_val, act_val, span)
+        .Map -> {
+            if act_kind == foundation.TypeKind.Map {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), type_i_ds.types_a_type(type_table, type_delta, actual_ty), span)
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_b_type(type_table, type_delta, expected_ty), type_i_ds.types_b_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .Tuple(exp_fields) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Tuple(act_fields) && exp_fields.len() == act_fields.len() {
-                loop i in 0..<exp_fields.len() {
-                    effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_fields[i].ty, act_fields[i].ty, span)
+        .Tuple -> {
+            exp_count: foundation.types_child_count(type_table, type_delta, expected_ty)
+            if act_kind == foundation.TypeKind.Tuple && exp_count == foundation.types_child_count(type_table, type_delta, actual_ty) {
+                loop i in 0..<exp_count {
+                    if i % 2 == 0 { skip }
+                    effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_child_type(type_table, type_delta, expected_ty, i), type_i_ds.types_child_type(type_table, type_delta, actual_ty, i), span)
                 }
             }
         }
-        .Apply(exp_name, exp_args) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Apply(act_name, act_args) && exp_name == act_name && exp_args.len() == act_args.len() {
-                loop i in 0..<exp_args.len() {
-                    effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_args[i], act_args[i], span)
+        .Apply -> {
+            exp_count: foundation.types_child_count(type_table, type_delta, expected_ty)
+            if act_kind == foundation.TypeKind.Apply && exp_count == foundation.types_child_count(type_table, type_delta, actual_ty) && type_i_ds.types_same_named(type_table, type_delta, expected_ty, actual_ty) {
+                loop i in 0..<exp_count {
+                    effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_child_type(type_table, type_delta, expected_ty, i), type_i_ds.types_child_type(type_table, type_delta, actual_ty, i), span)
                 }
             }
         }
-        .Union(exp_members) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Union(act_members) && exp_members.len() == act_members.len() {
-                loop i in 0..<exp_members.len() {
-                    effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_members[i], act_members[i], span)
+        .Union -> {
+            exp_count: foundation.types_child_count(type_table, type_delta, expected_ty)
+            if act_kind == foundation.TypeKind.Union && exp_count == foundation.types_child_count(type_table, type_delta, actual_ty) {
+                loop i in 0..<exp_count {
+                    effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_child_type(type_table, type_delta, expected_ty, i), type_i_ds.types_child_type(type_table, type_delta, actual_ty, i), span)
                 }
             }
         }
-        .Tagged(_, exp_inner) -> {
-            act_inner: if foundation.types_view(type_table, type_delta, actual_ty) == .Tagged(_, inner) { inner } else { actual_ty }
-            effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        .Tagged -> {
+            act_inner: if act_kind == foundation.TypeKind.Tagged { type_i_ds.types_a_type(type_table, type_delta, actual_ty) } else { actual_ty }
+            effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_a_type(type_table, type_delta, expected_ty), act_inner, span)
         }
-        .Case(_, exp_inner) -> {
-            if foundation.types_view(type_table, type_delta, actual_ty) == .Case(_, act_inner) {
-                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, exp_inner, act_inner, span)
+        .Case -> {
+            if act_kind == foundation.TypeKind.Case {
+                effect_record_type_row_mismatch(type_table, type_delta, ^nodes, node_index, type_i_ds.types_b_type(type_table, type_delta, expected_ty), type_i_ds.types_b_type(type_table, type_delta, actual_ty), span)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> {}
     }
 }
 
@@ -7331,7 +7358,7 @@ priv effect_record_fn_leaf_obligation: fn(type_table: foundation.Interner, type_
     leaf_idx: shared3.effect_pass_node_index(tree, leaf_expr)
     if leaf_idx < 0 { return }
     leaf_ty: body_mod.type_id(tree, leaf_expr)
-    if !foundation.type_is_none(leaf_ty) && foundation.types_view(type_table, type_delta, leaf_ty) == .Never { return }
+    if !foundation.type_is_none(leaf_ty) && foundation.types_kind(type_table, type_delta, leaf_ty) == foundation.TypeKind.Never { return }
     // If this leaf's own type already carries a row at least as strict as `row`,
     // its own node visit already recorded the obligation.
     ^leaf_row_ok: false
@@ -7420,11 +7447,12 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             if fallback == .Value(fb_val) {
                 base_ty: body_mod.type_id(tree, base)
                 if !foundation.type_is_none(base_ty) {
-                    if foundation.types_view(type_table, type_delta, base_ty) == .Option(_) {
+                    base_kind: foundation.types_kind(type_table, type_delta, base_ty)
+                    if base_kind == foundation.TypeKind.Option {
                         opt_expected: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: expected_ty})
                         effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, base, opt_expected, span, depth + 1)
-                    } else if foundation.types_view(type_table, type_delta, base_ty) == .Result(_, err_ty) {
-                        res_expected: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: expected_ty, err: err_ty})
+                    } else if base_kind == foundation.TypeKind.Result {
+                        res_expected: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: expected_ty, err: type_i_ds.types_b_type(type_table, type_delta, base_ty)})
                         effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, base, res_expected, span, depth + 1)
                     }
                 }
@@ -7442,11 +7470,8 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             return
         }
         node.kind == .List(values, _) -> {
-            elem_ty: if foundation.types_view(type_table, type_delta, expected_ty) == {
-                .List(inner) -> inner
-                .FixedList(inner, _) -> inner
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> foundation.type_none()
-            }
+            exp_kind: foundation.types_kind(type_table, type_delta, expected_ty)
+            elem_ty: if exp_kind == foundation.TypeKind.List || exp_kind == foundation.TypeKind.FixedList { type_i_ds.types_a_type(type_table, type_delta, expected_ty) } else { foundation.type_none() }
             if !foundation.type_is_none(elem_ty) {
                 loop item in values {
                     effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, item, elem_ty, span, depth + 1)
@@ -7455,11 +7480,8 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             return
         }
         node.kind == .ListLit(values) -> {
-            elem_ty: if foundation.types_view(type_table, type_delta, expected_ty) == {
-                .List(inner) -> inner
-                .FixedList(inner, _) -> inner
-                .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> foundation.type_none()
-            }
+            exp_kind: foundation.types_kind(type_table, type_delta, expected_ty)
+            elem_ty: if exp_kind == foundation.TypeKind.List || exp_kind == foundation.TypeKind.FixedList { type_i_ds.types_a_type(type_table, type_delta, expected_ty) } else { foundation.type_none() }
             if !foundation.type_is_none(elem_ty) {
                 loop item in values {
                     effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, item, elem_ty, span, depth + 1)
@@ -7468,7 +7490,7 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             return
         }
         node.kind == .ListSpread(parts) -> {
-            elem_ty: if foundation.types_view(type_table, type_delta, expected_ty) == .List(inner) { inner } else { foundation.type_none() }
+            elem_ty: if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.List { type_i_ds.types_a_type(type_table, type_delta, expected_ty) } else { foundation.type_none() }
             if !foundation.type_is_none(elem_ty) {
                 loop part in parts {
                     if part == {
@@ -7480,7 +7502,9 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             return
         }
         node.kind == .Map(entries) -> {
-            if foundation.types_view(type_table, type_delta, expected_ty) == .Map(key_ty, _, val_ty) {
+            if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Map {
+                key_ty: type_i_ds.types_a_type(type_table, type_delta, expected_ty)
+                val_ty: type_i_ds.types_b_type(type_table, type_delta, expected_ty)
                 loop entry in entries {
                     effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.key, key_ty, span, depth + 1)
                     effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.value, val_ty, span, depth + 1)
@@ -7489,7 +7513,9 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             return
         }
         node.kind == .MapLit(entries) -> {
-            if foundation.types_view(type_table, type_delta, expected_ty) == .Map(key_ty, _, val_ty) {
+            if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Map {
+                key_ty: type_i_ds.types_a_type(type_table, type_delta, expected_ty)
+                val_ty: type_i_ds.types_b_type(type_table, type_delta, expected_ty)
                 loop entry in entries {
                     effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.key, key_ty, span, depth + 1)
                     effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, entry.value, val_ty, span, depth + 1)
@@ -7498,28 +7524,28 @@ effect_record_value_row_obligations: fn(type_table: foundation.Interner, type_de
             return
         }
         node.kind == .Present(inner) -> {
-            if foundation.types_view(type_table, type_delta, expected_ty) == .Option(inner_ty) {
-                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, inner_ty, span, depth + 1)
+            if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Option {
+                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, type_i_ds.types_a_type(type_table, type_delta, expected_ty), span, depth + 1)
             }
             return
         }
         node.kind == .Absent -> return
         node.kind == .Ok(inner) -> {
-            if foundation.types_view(type_table, type_delta, expected_ty) == .Result(ok_ty, _) {
-                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, ok_ty, span, depth + 1)
+            if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Result {
+                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, type_i_ds.types_a_type(type_table, type_delta, expected_ty), span, depth + 1)
             }
             return
         }
         node.kind == .Err(inner) -> {
-            if foundation.types_view(type_table, type_delta, expected_ty) == .Result(_, err_ty) {
-                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, err_ty, span, depth + 1)
+            if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Result {
+                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, inner, type_i_ds.types_b_type(type_table, type_delta, expected_ty), span, depth + 1)
             }
             return
         }
         node.kind == .Tuple(items) -> {
-            if foundation.types_view(type_table, type_delta, expected_ty) == .Tuple(fields) && items.len() == fields.len() {
+            if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Tuple && foundation.types_child_count(type_table, type_delta, expected_ty) == items.len() * 2 {
                 loop i in 0..<items.len() {
-                    effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, items[i], fields[i].ty, span, depth + 1)
+                    effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, items[i], type_i_ds.types_child_type(type_table, type_delta, expected_ty, i * 2 + 1), span, depth + 1)
                 }
             }
             return
@@ -7712,7 +7738,7 @@ effect_route_is_idempotent: fn(verb: String) -> Bool { verb == "PUT" || verb == 
 
 effect_record_lambda_bound: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller: shared3.EffectCaller, tree: foundation.Tree, lambda: foundation.Lambda2, ty: foundation.TypeID, span: foundation.Span, lambda_node_id: Int{-1}) {
     row: shared3.effect_callback_row(type_table, type_delta, ty)
-    hook: effect_compiler_hook_param(type_table, type_delta, if foundation.types_view(type_table, type_delta, ty) == .Fn(params, _, _, _, _, _) { params } else { [foundation.TypeID]{} })
+    hook: effect_compiler_hook_fn_param(type_table, type_delta, ty)
     if row == None && hook == None {
         return
     }
@@ -8112,8 +8138,9 @@ priv effect_subst_type_params: fn(type_table: foundation.Interner, type_delta: ^
 
 effect_constant_field_ty_subst: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nominal: shared3.RegistrationNominal, field_ty: foundation.TypeID, expected_ty: foundation.TypeID) -> foundation.TypeID {
     if nominal.generic_params.len() == 0 || foundation.type_is_none(expected_ty) || foundation.type_is_none(field_ty) { return field_ty }
-    eff_expected: if foundation.types_view(type_table, type_delta, expected_ty) == .Tagged(_, inner) { inner } else { expected_ty }
-    if foundation.types_view(type_table, type_delta, eff_expected) == .Apply(_, type_args) {
+    eff_expected: if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Tagged { type_i_ds.types_a_type(type_table, type_delta, expected_ty) } else { expected_ty }
+    if foundation.types_kind(type_table, type_delta, eff_expected) == foundation.TypeKind.Apply {
+        type_args: [loop i in 0..<foundation.types_child_count(type_table, type_delta, eff_expected) { type_i_ds.types_child_type(type_table, type_delta, eff_expected, i) }]
         return effect_subst_type_params(type_table, ^type_delta, nominal.generic_params, type_args, field_ty, 0)
     }
     field_ty
@@ -8165,8 +8192,8 @@ effect_check_module_constant_rows: fn(type_table: foundation.Interner, type_delt
         loop constant in modules[graph_module].declarations.constants {
             ^expected_ty: constant.ty
             if constant.shared_holder && !foundation.type_is_none(expected_ty) {
-                if foundation.types_view(type_table, type_delta, expected_ty) == .Shared(inner) {
-                    expected_ty = inner
+                if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Shared {
+                    expected_ty = type_i_ds.types_a_type(type_table, type_delta, expected_ty)
                 }
             }
             if foundation.type_is_none(expected_ty) || !shared3.effect_type_may_hold_fn(type_table, type_delta, expected_ty) { skip }
@@ -8198,8 +8225,8 @@ effect_check_state_arguments: fn(type_table: foundation.Interner, type_delta: [f
         }
         loop nominal in modules[input.module_index].nominals {
             loop field in nominal.fields {
-                if foundation.types_view(type_table, type_delta, field.ty) == .Fn(_, _, bound, _, _, _) {
-                    row: bound ?? skip
+                if foundation.types_kind(type_table, type_delta, field.ty) == foundation.TypeKind.Fn && foundation.types_side(type_table, type_delta, field.ty) != U32{0} {
+                    row: type_nodes.types_call_metadata(type_table, type_delta, field.ty, type_nodes.TypeFnPart.Effects).effect_bound ?? skip
                     loop entry in row {
                         effect_check_state_argument(modules, input.module_index, "", "", entry, ^batch)
                     }
@@ -8391,40 +8418,41 @@ priv effect_check_comptime_value_rows: fn(type_table: foundation.Interner, type_
 
 priv effect_type_check_rule: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], graph_module: Int, nominals: shared3.EffectNominalIndex, ty: foundation.TypeID, seen: ^[U32:Bool]) -> shared3.CheckRule? {
     if foundation.type_is_none(ty) || registration_modules.len() == 0 { return None }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) -> {
-            return effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, inner, ^seen)
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Tagged | .Option | .List | .FixedList | .Shared | .Quantity -> {
+            return effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_type(type_table, type_delta, ty), ^seen)
         }
-        .Result(ok, err) -> {
-            if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, ok, ^seen) == .Val(rule) { return Val(rule) }
-            return effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, err, ^seen)
+        .Case -> {
+            return effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_b_type(type_table, type_delta, ty), ^seen)
         }
-        .Map(key, _, value) -> {
-            if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, key, ^seen) == .Val(rule) { return Val(rule) }
-            return effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, value, ^seen)
+        .Result | .Map -> {
+            if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_type(type_table, type_delta, ty), ^seen) == .Val(rule) { return Val(rule) }
+            return effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_b_type(type_table, type_delta, ty), ^seen)
         }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, field.ty, ^seen) == .Val(rule) { return Val(rule) }
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^seen) == .Val(rule) { return Val(rule) }
             }
             return None
         }
-        .Union(members) -> {
-            loop member in members {
-                if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, member, ^seen) == .Val(rule) { return Val(rule) }
+        .Union -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^seen) == .Val(rule) { return Val(rule) }
             }
             return None
         }
-        .Apply(name, args) -> {
-            loop arg in args {
-                if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, arg, ^seen) == .Val(rule) { return Val(rule) }
+        .Apply -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_type_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^seen) == .Val(rule) { return Val(rule) }
             }
-            return effect_nominal_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, name, ^seen)
+            return effect_nominal_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_name_text(type_table, type_delta, ty), ^seen)
         }
-        .Named(name) -> {
-            return effect_nominal_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, name, ^seen)
+        .Named -> {
+            return effect_nominal_check_rule(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_name_text(type_table, type_delta, ty), ^seen)
         }
-        .Int | .Float | .Bool | .String | .Char | .Never | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> return None
+        .Int | .Float | .Bool | .String | .Char | .Never | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure -> return None
     }
     None
 }
@@ -8477,41 +8505,43 @@ priv effect_nominal_check_rule: fn(type_table: foundation.Interner, type_delta: 
 priv effect_type_holds_view_in: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], graph_module: Int, nominals: shared3.EffectNominalIndex, ty: foundation.TypeID, seen: ^[U32:Bool], memo: ^[U32:Bool]) -> Bool {
     if foundation.type_is_none(ty) { return false }
     if shared3.ownership_is_allocator_view(type_table, type_delta, ty) { return true }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             if shared3.expr_is_view_head(name) { return true }
-            loop arg in args {
-                if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, arg, ^seen, ^memo) { return true }
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^seen, ^memo) { return true }
             }
             return effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, name, ^seen, ^memo)
         }
-        .Named(name) -> {
-            return effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, name, ^seen, ^memo)
+        .Named -> {
+            return effect_nominal_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_name_text(type_table, type_delta, ty), ^seen, ^memo)
         }
-        .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
-            return effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, inner, ^seen, ^memo)
+        .Option | .List | .Shared | .Tagged | .FixedList | .Quantity -> {
+            return effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_type(type_table, type_delta, ty), ^seen, ^memo)
         }
-        .Result(ok, err) -> {
-            if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, ok, ^seen, ^memo) { return true }
-            return effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, err, ^seen, ^memo)
+        .Case -> {
+            return effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_b_type(type_table, type_delta, ty), ^seen, ^memo)
         }
-        .Map(key, _, value) -> {
-            if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, key, ^seen, ^memo) { return true }
-            return effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, value, ^seen, ^memo)
+        .Result | .Map -> {
+            if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_a_type(type_table, type_delta, ty), ^seen, ^memo) { return true }
+            return effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_b_type(type_table, type_delta, ty), ^seen, ^memo)
         }
-        .Tuple(fields) -> {
-            loop field in fields {
-                if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, field.ty, ^seen, ^memo) { return true }
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^seen, ^memo) { return true }
             }
             return false
         }
-        .Union(members) -> {
-            loop member in members {
-                if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, member, ^seen, ^memo) { return true }
+        .Union -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_type_holds_view_in(type_table, ^type_delta, modules, registration_modules, graph_module, nominals, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^seen, ^memo) { return true }
             }
             return false
         }
-        .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> return false
+        .Fn | .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure -> return false
     }
     false
 }
@@ -8627,97 +8657,73 @@ priv effect_bind_param_from_arg: fn(type_table: foundation.Interner, type_delta:
     if foundation.type_is_none(pattern) || foundation.type_is_none(actual) { return foundation.type_none() }
     ^p: pattern
     ^a: actual
-    if foundation.types_view(type_table, type_delta, p) == .Tagged(_, inner) { p = inner }
-    if foundation.types_view(type_table, type_delta, a) == .Tagged(_, inner) { a = inner }
-    if foundation.types_view(type_table, type_delta, p) == {
-        .Named(name) -> {
-            if name == target_param { return a }
-            return foundation.type_none()
+    if foundation.types_kind(type_table, type_delta, p) == foundation.TypeKind.Tagged { p = type_i_ds.types_a_type(type_table, type_delta, p) }
+    if foundation.types_kind(type_table, type_delta, a) == foundation.TypeKind.Tagged { a = type_i_ds.types_a_type(type_table, type_delta, a) }
+    p_kind: foundation.types_kind(type_table, type_delta, p)
+    if p_kind == foundation.TypeKind.Named {
+        if type_i_ds.types_a_name_text(type_table, type_delta, p) == target_param { return a }
+        return foundation.type_none()
+    }
+    a_kind: foundation.types_kind(type_table, type_delta, a)
+    if p_kind != a_kind { return foundation.type_none() }
+    if p_kind == {
+        .Option | .List | .FixedList | .Shared -> {
+            return effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, p), type_i_ds.types_a_type(type_table, type_delta, a), target_param)
         }
-        .Option(p_inner) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Option(a_inner) {
-                return effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
-            }
-            return foundation.type_none()
+        .Result | .Map -> {
+            found_a: effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, p), type_i_ds.types_a_type(type_table, type_delta, a), target_param)
+            if !foundation.type_is_none(found_a) { return found_a }
+            return effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, p), type_i_ds.types_b_type(type_table, type_delta, a), target_param)
         }
-        .List(p_inner) -> {
-            if foundation.types_view(type_table, type_delta, a) == .List(a_inner) {
-                return effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
-            }
-            return foundation.type_none()
-        }
-        .FixedList(p_inner, _) -> {
-            if foundation.types_view(type_table, type_delta, a) == .FixedList(a_inner, _) {
-                return effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
-            }
-            return foundation.type_none()
-        }
-        .Shared(p_inner) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Shared(a_inner) {
-                return effect_bind_param_from_arg(type_table, type_delta, p_inner, a_inner, target_param)
-            }
-            return foundation.type_none()
-        }
-        .Result(p_ok, p_err) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Result(a_ok, a_err) {
-                found_ok: effect_bind_param_from_arg(type_table, type_delta, p_ok, a_ok, target_param)
-                if !foundation.type_is_none(found_ok) { return found_ok }
-                return effect_bind_param_from_arg(type_table, type_delta, p_err, a_err, target_param)
-            }
-            return foundation.type_none()
-        }
-        .Apply(p_name, p_args) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Apply(a_name, a_args) && p_name == a_name && p_args.len() == a_args.len() {
-                loop i in 0..<p_args.len() {
-                    found: effect_bind_param_from_arg(type_table, type_delta, p_args[i], a_args[i], target_param)
+        .Apply -> {
+            p_count: foundation.types_child_count(type_table, type_delta, p)
+            if p_count == foundation.types_child_count(type_table, type_delta, a) && type_i_ds.types_same_named(type_table, type_delta, p, a) {
+                loop i in 0..<p_count {
+                    found: effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, p, i), type_i_ds.types_child_type(type_table, type_delta, a, i), target_param)
                     if !foundation.type_is_none(found) { return found }
                 }
             }
             return foundation.type_none()
         }
-        .Tuple(p_fields) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Tuple(a_fields) && p_fields.len() == a_fields.len() {
-                loop i in 0..<p_fields.len() {
-                    found: effect_bind_param_from_arg(type_table, type_delta, p_fields[i].ty, a_fields[i].ty, target_param)
+        .Tuple -> {
+            p_count: foundation.types_child_count(type_table, type_delta, p)
+            if p_count == foundation.types_child_count(type_table, type_delta, a) {
+                loop i in 0..<p_count {
+                    if i % 2 == 0 { skip }
+                    found: effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, p, i), type_i_ds.types_child_type(type_table, type_delta, a, i), target_param)
                     if !foundation.type_is_none(found) { return found }
                 }
             }
             return foundation.type_none()
         }
-        .Map(pk, _, pv) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Map(ak, _, av) {
-                found: effect_bind_param_from_arg(type_table, type_delta, pk, ak, target_param)
-                if !foundation.type_is_none(found) { return found }
-                return effect_bind_param_from_arg(type_table, type_delta, pv, av, target_param)
-            }
-            return foundation.type_none()
-        }
-        .Union(p_members) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Union(a_members) && p_members.len() == a_members.len() {
-                loop i in 0..<p_members.len() {
-                    found: effect_bind_param_from_arg(type_table, type_delta, p_members[i], a_members[i], target_param)
+        .Union -> {
+            p_count: foundation.types_child_count(type_table, type_delta, p)
+            if p_count == foundation.types_child_count(type_table, type_delta, a) {
+                loop i in 0..<p_count {
+                    found: effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, p, i), type_i_ds.types_child_type(type_table, type_delta, a, i), target_param)
                     if !foundation.type_is_none(found) { return found }
                 }
             }
             return foundation.type_none()
         }
-        .Case(p_name, p_payload) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Case(a_name, a_payload) && p_name == a_name {
-                return effect_bind_param_from_arg(type_table, type_delta, p_payload, a_payload, target_param)
+        .Case -> {
+            if type_i_ds.types_same_named(type_table, type_delta, p, a) {
+                return effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, p), type_i_ds.types_b_type(type_table, type_delta, a), target_param)
             }
             return foundation.type_none()
         }
-        .Fn(p_params, p_ret, _, _, _, _) -> {
-            if foundation.types_view(type_table, type_delta, a) == .Fn(a_params, a_ret, _, _, _, _) && p_params.len() == a_params.len() {
-                loop i in 0..<p_params.len() {
-                    found: effect_bind_param_from_arg(type_table, type_delta, p_params[i], a_params[i], target_param)
+        .Fn -> {
+            p_count: foundation.types_child_count(type_table, type_delta, p)
+            if p_count == foundation.types_child_count(type_table, type_delta, a) {
+                loop i in 0..<p_count {
+                    found: effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, p, i), type_i_ds.types_child_type(type_table, type_delta, a, i), target_param)
                     if !foundation.type_is_none(found) { return found }
                 }
-                return effect_bind_param_from_arg(type_table, type_delta, p_ret, a_ret, target_param)
+                return effect_bind_param_from_arg(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, p), type_i_ds.types_a_type(type_table, type_delta, a), target_param)
             }
             return foundation.type_none()
         }
-        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return foundation.type_none()
+        .Named | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .InlineRange | .Float32 | .Tagged | .Quantity | .Measure | .Never -> return foundation.type_none()
     }
 }
 
@@ -8775,57 +8781,59 @@ priv effect_inst_subst_type: fn(type_table: foundation.Interner, type_delta: ^[f
 // `.Case`, `.Quantity`, `.Tuple`, `.Map`, `.Result`, `.Union`).
 priv effect_collect_node_type_params: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], node: shared3.EffectNode, ty: foundation.TypeID, out: ^[String]) -> Bool {
     if foundation.type_is_none(ty) { return false }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(param_name) -> {
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Named -> {
+            param_name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             if node.type_params.contains(param_name) || node.owner_params.contains(param_name) || param_name == "Self" {
                 if !out.contains(param_name) {
-                    out.push(param_name.copy())
+                    out.push(param_name)
                     return true
                 }
             }
             return false
         }
-        .Apply(name, args) -> {
+        .Apply -> {
             ^added: false
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             if node.type_params.contains(name) || node.owner_params.contains(name) || name == "Self" {
                 if !out.contains(name) {
-                    out.push(name.copy())
+                    out.push(name)
                     added = true
                 }
             }
-            loop arg in args {
-                if effect_collect_node_type_params(type_table, type_delta, node, arg, ^out) { added = true }
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^out) { added = true }
             }
             return added
         }
-        .Tagged(_, inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) -> {
-            return effect_collect_node_type_params(type_table, type_delta, node, inner, ^out)
+        .Tagged | .Option | .List | .FixedList | .Shared | .Quantity -> {
+            return effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_a_type(type_table, type_delta, ty), ^out)
         }
-        .Result(ok, err) -> {
-            ^added: effect_collect_node_type_params(type_table, type_delta, node, ok, ^out)
-            if effect_collect_node_type_params(type_table, type_delta, node, err, ^out) { added = true }
+        .Case -> {
+            return effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_b_type(type_table, type_delta, ty), ^out)
+        }
+        .Result | .Map -> {
+            ^added: effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_a_type(type_table, type_delta, ty), ^out)
+            if effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_b_type(type_table, type_delta, ty), ^out) { added = true }
             return added
         }
-        .Map(key, _, value) -> {
-            ^added: effect_collect_node_type_params(type_table, type_delta, node, key, ^out)
-            if effect_collect_node_type_params(type_table, type_delta, node, value, ^out) { added = true }
-            return added
-        }
-        .Tuple(fields) -> {
+        .Tuple -> {
             ^added: false
-            loop field in fields {
-                if effect_collect_node_type_params(type_table, type_delta, node, field.ty, ^out) { added = true }
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                if effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^out) { added = true }
             }
             return added
         }
-        .Union(members) -> {
+        .Union -> {
             ^added: false
-            loop member in members {
-                if effect_collect_node_type_params(type_table, type_delta, node, member, ^out) { added = true }
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_collect_node_type_params(type_table, type_delta, node, type_i_ds.types_child_type(type_table, type_delta, ty, i), ^out) { added = true }
             }
             return added
         }
-        .Int | .Float | .Bool | .String | .Char | .Never | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> return false
+        .Int | .Float | .Bool | .String | .Char | .Never | .Fn | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure -> return false
     }
     false
 }
@@ -8840,18 +8848,12 @@ priv effect_closure_mutates_receiver: fn(op: foundation.TClosureOp) -> Bool {
 priv effect_field_check_rule: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], graph_module: Int, nominals: shared3.EffectNominalIndex, owner_ty: foundation.TypeID, field_name: String, seen: ^[U32:Bool]) -> shared3.CheckRule? {
     if foundation.type_is_none(owner_ty) || registration_modules.len() == 0 { return None }
     ^unwrapped: owner_ty
-    loop {
-        if foundation.types_view(type_table, type_delta, unwrapped) == .Tagged(_, inner) {
-            unwrapped = inner
-        } else {
-            break
-        }
+    loop foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Tagged {
+        unwrapped = type_i_ds.types_a_type(type_table, type_delta, unwrapped)
     }
-    qualified_name: if foundation.types_view(type_table, type_delta, unwrapped) == {
-        .Named(name) -> name
-        .Apply(name, _) -> name
-        .Int | .Float | .Bool | .String | .Char | .Never | .List(_) | .FixedList(_, _) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
-    }
+    unwrapped_kind: foundation.types_kind(type_table, type_delta, unwrapped)
+    if unwrapped_kind != foundation.TypeKind.Named && unwrapped_kind != foundation.TypeKind.Apply { return None }
+    qualified_name: type_i_ds.types_a_name_text(type_table, type_delta, unwrapped)
     nom_ref: effect_nominal_lookup(nominals, graph_module, qualified_name, foundation.symbol_key_leaf(qualified_name)) ?? return None
     nominal: registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index]
     if seen.get(nominal.symbol.id.id) != None { return None }
@@ -8955,9 +8957,10 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
             loop node in function.tree.nodes {
                 if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .MethodCall(receiver, method, type_args, call_args) {
                     ^recv_ty: body_mod.type(type_table, function.tree, receiver)
-                    if !foundation.type_is_none(recv_ty) && foundation.types_view(type_table, local_delta, recv_ty) == .Tagged(_, inner) { recv_ty = inner }
+                    if !foundation.type_is_none(recv_ty) && foundation.types_kind(type_table, local_delta, recv_ty) == foundation.TypeKind.Tagged { recv_ty = type_i_ds.types_a_type(type_table, local_delta, recv_ty) }
                     if fn_node >= 0 && method.trait_owner == .Val(trait_owner) && !foundation.type_is_none(recv_ty) {
-                        if foundation.types_view(type_table, local_delta, recv_ty) == .Named(param) {
+                        if foundation.types_kind(type_table, local_delta, recv_ty) == foundation.TypeKind.Named {
+                            param: type_i_ds.types_a_name_text(type_table, local_delta, recv_ty)
                             trait_key: types_mod.symbol_key(calls.symbols, function.tree.symbols, trait_owner)
                             trait_leaf: foundation.symbol_key_leaf(trait_key)
                             if nodes[fn_node].type_params.contains(param) || nodes[fn_node].owner_params.contains(param) || param == "Self" || param == trait_leaf {
@@ -8975,8 +8978,36 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
                         }
                     }
                     if any_check_rules && (method.name == "set" || method.name == "modify") {
-                        if !foundation.type_is_none(recv_ty) && foundation.types_view(type_table, local_delta, recv_ty) == .Apply(kp_name, kp_args) && kp_args.len() == 2 && (shared3.key_path_name(kp_name) || kp_name == "KeyPath") {
-                            root_ty: kp_args[0]
+                        if !foundation.type_is_none(recv_ty) && foundation.types_kind(type_table, local_delta, recv_ty) == foundation.TypeKind.Apply && foundation.types_child_count(type_table, local_delta, recv_ty) == 2 {
+                            kp_name: type_i_ds.types_a_name_text(type_table, local_delta, recv_ty)
+                            if shared3.key_path_name(kp_name) || kp_name == "KeyPath" {
+                                root_ty: type_i_ds.types_child_type(type_table, local_delta, recv_ty, 0)
+                                ^seen: [U32:Bool]{}
+                                if effect_type_check_rule(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, root_ty, ^seen) == .Val(rule) {
+                                    batch.push(shared3.key_path_check_write_diagnostic(rule, node.span))
+                                } else if fn_node >= 0 {
+                                    ^kp_params: [String]{}
+                                    if effect_collect_node_type_params(type_table, local_delta, nodes[fn_node], root_ty, ^kp_params) {
+                                        loop param_name in kp_params {
+                                            if !fn_mutating.contains(param_name) {
+                                                fn_mutating.push(param_name.copy())
+                                                any_generic_kp = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .OptMethodCall(receiver, method, _, _) {
+                    if !any_check_rules || (method.name != "set" && method.name != "modify") { skip }
+                    ^recv_ty: body_mod.type(type_table, function.tree, receiver)
+                    if !foundation.type_is_none(recv_ty) && foundation.types_kind(type_table, local_delta, recv_ty) == foundation.TypeKind.Tagged { recv_ty = type_i_ds.types_a_type(type_table, local_delta, recv_ty) }
+                    if !foundation.type_is_none(recv_ty) && foundation.types_kind(type_table, local_delta, recv_ty) == foundation.TypeKind.Option { recv_ty = type_i_ds.types_a_type(type_table, local_delta, recv_ty) }
+                    if !foundation.type_is_none(recv_ty) && foundation.types_kind(type_table, local_delta, recv_ty) == foundation.TypeKind.Apply && foundation.types_child_count(type_table, local_delta, recv_ty) == 2 {
+                        kp_name: type_i_ds.types_a_name_text(type_table, local_delta, recv_ty)
+                        if shared3.key_path_name(kp_name) || kp_name == "KeyPath" {
+                            root_ty: type_i_ds.types_child_type(type_table, local_delta, recv_ty, 0)
                             ^seen: [U32:Bool]{}
                             if effect_type_check_rule(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, root_ty, ^seen) == .Val(rule) {
                                 batch.push(shared3.key_path_check_write_diagnostic(rule, node.span))
@@ -8988,28 +9019,6 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
                                             fn_mutating.push(param_name.copy())
                                             any_generic_kp = true
                                         }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .OptMethodCall(receiver, method, _, _) {
-                    if !any_check_rules || (method.name != "set" && method.name != "modify") { skip }
-                    ^recv_ty: body_mod.type(type_table, function.tree, receiver)
-                    if !foundation.type_is_none(recv_ty) && foundation.types_view(type_table, local_delta, recv_ty) == .Tagged(_, inner) { recv_ty = inner }
-                    if !foundation.type_is_none(recv_ty) && foundation.types_view(type_table, local_delta, recv_ty) == .Option(inner) { recv_ty = inner }
-                    if !foundation.type_is_none(recv_ty) && foundation.types_view(type_table, local_delta, recv_ty) == .Apply(kp_name, kp_args) && kp_args.len() == 2 && (shared3.key_path_name(kp_name) || kp_name == "KeyPath") {
-                        root_ty: kp_args[0]
-                        ^seen: [U32:Bool]{}
-                        if effect_type_check_rule(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, root_ty, ^seen) == .Val(rule) {
-                            batch.push(shared3.key_path_check_write_diagnostic(rule, node.span))
-                        } else if fn_node >= 0 {
-                            ^kp_params: [String]{}
-                            if effect_collect_node_type_params(type_table, local_delta, nodes[fn_node], root_ty, ^kp_params) {
-                                loop param_name in kp_params {
-                                    if !fn_mutating.contains(param_name) {
-                                        fn_mutating.push(param_name.copy())
-                                        any_generic_kp = true
                                     }
                                 }
                             }
@@ -9029,7 +9038,7 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
                     }
                 } else if node.kind == .TraitBox(boxed_val, target_ty) {
                     inner_ty: body_mod.type(type_table, function.tree, boxed_val)
-                    if !foundation.type_is_none(inner_ty) && !(foundation.types_view(type_table, local_delta, inner_ty) == .TraitObject(_)) {
+                    if !foundation.type_is_none(inner_ty) && foundation.types_kind(type_table, local_delta, inner_ty) != foundation.TypeKind.TraitObject {
                         ^view_seen: [U32:Bool]{}
                         if effect_type_holds_view_in(type_table, ^local_delta, modules, registration_modules, graph_module, nominals, inner_ty, ^view_seen, ^view_memo) {
                             batch.push(shared3.expr_trait_box_view_diagnostic(type_table, local_delta, inner_ty, target_ty, node.span))
@@ -9118,7 +9127,7 @@ effect_check_key_path_writes_and_trait_boxes: fn(type_table: foundation.Interner
         weights.push(mod_nodes)
         total_nodes += mod_nodes
     }
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), total_nodes, 2048, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), total_nodes, 512, 0, 0)
     ^parts: if workers <= 1 {
         [KeyPathScanPart]{effect_key_path_scan_range(type_table, type_delta, modules, registration_modules, inputs, nodes, calls, nominals, any_check_rules, 0, inputs.len())}
     } else {
@@ -9236,16 +9245,20 @@ effect_check_key_path_writes_and_trait_boxes: fn(type_table: foundation.Interner
                         disp: trait_dispatches[callee_idx][disp_idx].copy()
                         ^bound: effect_param_binding(nodes[callee_idx], inst, disp.param)
                         if foundation.type_is_none(bound) { skip }
-                        if foundation.types_view(type_table, type_delta, bound) == .Tagged(_, inner) { bound = inner }
-                        if foundation.types_view(type_table, type_delta, bound) == .TraitObject(_) { skip }
+                        if foundation.types_kind(type_table, type_delta, bound) == foundation.TypeKind.Tagged { bound = type_i_ds.types_a_type(type_table, type_delta, bound) }
+                        bound_kind: foundation.types_kind(type_table, type_delta, bound)
+                        if bound_kind == foundation.TypeKind.TraitObject { skip }
                         ^sub_targs: [loop ta in disp.type_args { effect_inst_subst_type(type_table, ^type_delta, nodes[callee_idx], inst, ta) }]
                         sub_args: [loop aty in disp.arg_types { effect_inst_subst_type(type_table, ^type_delta, nodes[callee_idx], inst, aty) }]
-                        if foundation.types_view(type_table, type_delta, bound) == .Named(caller_param) && (nodes[caller_idx].type_params.contains(caller_param) || nodes[caller_idx].owner_params.contains(caller_param) || caller_param == "Self") {
-                            if !effect_view_trait_dispatches_has(trait_dispatches[caller_idx], caller_param, disp.method_row, sub_targs, sub_args) {
-                                trait_dispatches[caller_idx].push(EffectViewTraitDispatch{param: caller_param.copy(), method_row: disp.method_row, type_args: sub_targs.move(), arg_types: sub_args.move()})
-                                disp_changed = true
+                        if bound_kind == foundation.TypeKind.Named {
+                            caller_param: type_i_ds.types_a_name_text(type_table, type_delta, bound)
+                            if nodes[caller_idx].type_params.contains(caller_param) || nodes[caller_idx].owner_params.contains(caller_param) || caller_param == "Self" {
+                                if !effect_view_trait_dispatches_has(trait_dispatches[caller_idx], caller_param, disp.method_row, sub_targs, sub_args) {
+                                    trait_dispatches[caller_idx].push(EffectViewTraitDispatch{param: caller_param, method_row: disp.method_row, type_args: sub_targs.move(), arg_types: sub_args.move()})
+                                    disp_changed = true
+                                }
+                                skip
                             }
-                            skip
                         }
                         owner: foundation.symbol_key_leaf(foundation.type_written_head(foundation.types_syntax(type_table, type_delta, bound)))
                         ^resolved_impl: String?{None}
@@ -9283,8 +9296,8 @@ effect_check_key_path_writes_and_trait_boxes: fn(type_table: foundation.Interner
                         }
                         ^impl_owner_args: [foundation.TypeID]{}
                         if nodes[impl_idx].owner_params.len() > 0 {
-                            if foundation.types_view(type_table, type_delta, bound) == .Apply(_, bargs) {
-                                impl_owner_args = [loop ba in bargs { ba }]
+                            if bound_kind == foundation.TypeKind.Apply {
+                                impl_owner_args = [loop bi in 0..<foundation.types_child_count(type_table, type_delta, bound) { type_i_ds.types_child_type(type_table, type_delta, bound, bi) }]
                             }
                         } else {
                             impl_owner_args.push(bound)
@@ -9494,7 +9507,7 @@ priv effect_generic_checks: fn(type_table: foundation.Interner, local_delta: ^[f
                 loop req in scan.trait_box_params[callee_idx] {
                     bound: effect_param_binding(nodes[callee_idx], inst, req.param)
                     if foundation.type_is_none(bound) { skip }
-                    if foundation.types_view(type_table, local_delta, bound) == .TraitObject(_) { skip }
+                    if foundation.types_kind(type_table, local_delta, bound) == foundation.TypeKind.TraitObject { skip }
                     ^view_seen: [U32:Bool]{}
                     if effect_type_holds_view_in(type_table, ^local_delta, modules, registration_modules, caller_mod, nominals, bound, ^view_seen, ^view_memo) {
                         tb_batch.push(shared3.expr_trait_box_view_diagnostic(type_table, local_delta, bound, req.target_ty, inst.span))
@@ -9623,10 +9636,7 @@ effect_record_dispatch: fn(type_table: foundation.Interner, type_delta: [foundat
     if expression.kind == {
         .MethodCall(receiver, method, _, _) -> {
             trait_owner: method.trait_owner ?? return
-            if foundation.types_view(type_table, type_delta, body_mod.type(type_table, tree, receiver)) == {
-                .TraitObject(_) -> {}
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return
-            }
+            if foundation.types_kind(type_table, type_delta, body_mod.type(type_table, tree, receiver)) != foundation.TypeKind.TraitObject { return }
             owner_key: types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner)
             if facts.trait_caps.get(trait_owner.id) == .Val(found) {
                 // A bare `#FX` above the trait is the empty ceiling, and a
@@ -9698,7 +9708,8 @@ effect_record_static_dispatch: fn(type_table: foundation.Interner, type_delta: [
         .MethodCall(receiver, method, _, _) -> {
             trait_owner: method.trait_owner ?? return false
             receiver_type: body_mod.type(type_table, tree, receiver)
-            if foundation.types_view(type_table, type_delta, receiver_type) == .TraitObject(_) { return false }
+            recv_kind: foundation.types_kind(type_table, type_delta, receiver_type)
+            if recv_kind == foundation.TypeKind.TraitObject { return false }
             trait_key: types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner)
             trait_leaf: foundation.symbol_key_leaf(trait_key)
             method_row: shared3.effect_method_row(facts.impls, trait_key, method.name)
@@ -9706,7 +9717,8 @@ effect_record_static_dispatch: fn(type_table: foundation.Interner, type_delta: [
             // `facts.node_by_key`: a trait default method has a body in
             // `node_by_key`, yet must still dispatch through the concrete
             // implementing type at each call site.
-            if foundation.types_view(type_table, type_delta, receiver_type) == .Named(param) {
+            if recv_kind == foundation.TypeKind.Named {
+                param: type_i_ds.types_a_name_text(type_table, type_delta, receiver_type)
                 if nodes[node_index].type_params.contains(param) || param == "Self" || param == trait_leaf {
                     dispatch_param: if nodes[node_index].type_params.contains(param) { "{param}" } else { "Self" }
                     shared3.effect_record_memory_open(^nodes, node_index, fact.span, "generic trait dispatch has no sealed target set")
@@ -9738,8 +9750,8 @@ effect_record_static_dispatch: fn(type_table: foundation.Interner, type_delta: [
                 if names_mod.name_find(facts.impls.names, owner) == .Val(owner_id) {
                     if shared3.effect_trait_impl_of(facts.impls, method_row, names_mod.name_index(owner_id)) == .Val(impl_key) {
                         shared3.effect_node_add_edge(^nodes, node_index, impl_key)
-                        if foundation.types_view(type_table, type_delta, receiver_type) == .Apply(_, args) {
-                            nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: "{impl_key}", owner_args: [loop arg in args { arg }], type_args: [foundation.TypeID]{}, label: "{owner}.{method.name}", span: fact.span})
+                        if recv_kind == foundation.TypeKind.Apply {
+                            nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: "{impl_key}", owner_args: [loop i in 0..<foundation.types_child_count(type_table, type_delta, receiver_type) { type_i_ds.types_child_type(type_table, type_delta, receiver_type, i) }], type_args: [foundation.TypeID]{}, label: "{owner}.{method.name}", span: fact.span})
                         }
                         return true
                     }
@@ -9789,29 +9801,30 @@ effect_add_unbounded_trait_dispatch: fn(nodes: ^[shared3.EffectNode], facts: sha
 // with its type arguments.
 effect_record_instantiation: fn(type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, expression: body_mod.Node, fact: shared3.CallSiteFact, symbols: types_mod.SymbolTable, interner: foundation.Interner) {
     callee: fact.callee ?? return
-    ^owner_args: [foundation.Type]{}
-    ^type_args: [foundation.Type]{}
+    ^owner_args: [foundation.TypeID]{}
+    ^type_args: [foundation.TypeID]{}
     ^owner_label: ""
     if expression.kind == {
         .MethodCall(receiver, _, args, _) -> {
             receiver_type: body_mod.type(interner, tree, receiver)
-            if foundation.types_view(interner, type_delta, receiver_type) == .Apply(_, values) {
-                owner_args = [loop each_type in values { foundation.types_syntax(interner, type_delta, each_type) }]
+            if foundation.types_kind(interner, type_delta, receiver_type) == foundation.TypeKind.Apply {
+                arg_count: foundation.types_child_count(interner, type_delta, receiver_type)
+                owner_args = [loop i in 0..<arg_count { type_i_ds.types_child_type(interner, type_delta, receiver_type, i) }]
                 owner_label = foundation.type_name(foundation.types_syntax(interner, type_delta, receiver_type))
             }
-            type_args = [loop each_type in args { foundation.types_syntax(interner, type_delta, each_type) }]
+            if args.len() > 0 { type_args = [loop each_type in args { each_type }] }
         }
         .StaticCall(_, owner_type, _, args, _) -> {
-            if !foundation.type_is_none(owner_type) {
-                owner: owner_type
-                if foundation.types_view(interner, type_delta, owner) == .Apply(_, values) {
-                    owner_args = [loop each_type in values { foundation.types_syntax(interner, type_delta, each_type) }]
-                    owner_label = foundation.type_name(foundation.types_syntax(interner, type_delta, owner))
-                }
+            if !foundation.type_is_none(owner_type) && foundation.types_kind(interner, type_delta, owner_type) == foundation.TypeKind.Apply {
+                arg_count: foundation.types_child_count(interner, type_delta, owner_type)
+                owner_args = [loop i in 0..<arg_count { type_i_ds.types_child_type(interner, type_delta, owner_type, i) }]
+                owner_label = foundation.type_name(foundation.types_syntax(interner, type_delta, owner_type))
             }
-            type_args = [loop each_type in args { foundation.types_syntax(interner, type_delta, each_type) }]
+            if args.len() > 0 { type_args = [loop each_type in args { each_type }] }
         }
-        .Call(_, args, _) -> type_args = [loop each_type in args { foundation.types_syntax(interner, type_delta, each_type) }]
+        .Call(_, args, _) -> {
+            if args.len() > 0 { type_args = [loop each_type in args { each_type }] }
+        }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return
     }
     if owner_args.len() == 0 && type_args.len() == 0 {
@@ -9819,11 +9832,11 @@ effect_record_instantiation: fn(type_delta: ^[foundation.InternerDelta], nodes: 
     }
     ^label: owner_label.copy()
     if type_args.len() > 0 {
-        shown: ([loop arg in type_args { foundation.type_name(arg) }]).join(", ")
+        shown: ([loop arg in type_args { foundation.type_name(foundation.types_syntax(interner, type_delta, arg)) }]).join(", ")
         name: foundation.symbol_key_leaf(types_mod.symbol_key(symbols, tree.symbols, callee))
         label = if owner_label == "" { "{name}<{shown}>" } else { "{owner_label}.{name}<{shown}>" }
     }
-    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: types_mod.symbol_key(symbols, tree.symbols, callee), owner_args: [loop each_type in owner_args { foundation.types_intern_syntax(interner, ^type_delta, each_type) }], type_args: [loop each_type in type_args { foundation.types_intern_syntax(interner, ^type_delta, each_type) }], label: label, span: fact.span, guards: effect_open_guards(nodes[node_index])})
+    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: types_mod.symbol_key(symbols, tree.symbols, callee), owner_args: owner_args.move(), type_args: type_args.move(), label: label, span: fact.span, guards: effect_open_guards(nodes[node_index])})
 }
 
 // The owner type's parameters of a method, in the order a receiver's type
@@ -9838,9 +9851,12 @@ effect_owner_params: fn(type_table: foundation.Interner, type_delta: [foundation
         }
     }
     ^names: [String]{}
-    if foundation.types_view(type_table, type_delta, owner_type) == .Apply(_, args) {
-        loop arg in args {
-            if foundation.types_view(type_table, type_delta, arg) == .Named(name) { names.push(name) } else { return [String]{} }
+    if foundation.types_kind(type_table, type_delta, owner_type) == foundation.TypeKind.Apply {
+        loop i in 0..<foundation.types_child_count(type_table, type_delta, owner_type) {
+            arg: type_i_ds.types_child_type(type_table, type_delta, owner_type, i)
+            if foundation.types_kind(type_table, type_delta, arg) == foundation.TypeKind.Named {
+                names.push(type_i_ds.types_a_name_text(type_table, type_delta, arg))
+            } else { return [String]{} }
         }
     }
     names
@@ -9960,14 +9976,22 @@ priv EffectBoundDispatch: struct {
 // wrapper, a caller parameter, or an iterator with effects of its own.
 priv effect_bind_dispatch: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, open: [[EffectParamDispatch]], caller: Int, dispatch: EffectParamDispatch, receiver: foundation.TypeID, rows: ^[EffectBoundDispatch]) {
     ^bound: receiver
-    if !foundation.type_is_none(bound) && foundation.types_view(type_table, type_delta, bound) == .Tagged(_, inner) { bound = inner }
-    if foundation.type_is_none(bound) || foundation.types_view(type_table, type_delta, bound) == .TraitObject(_) {
+    if !foundation.type_is_none(bound) && foundation.types_kind(type_table, type_delta, bound) == foundation.TypeKind.Tagged { bound = type_i_ds.types_a_type(type_table, type_delta, bound) }
+    if foundation.type_is_none(bound) {
         rows.push(EffectBoundDispatch{dispatch: dispatch.copy(), bound: bound})
         return
     }
-    if foundation.types_view(type_table, type_delta, bound) == .Named(name) && nodes[caller].type_params.contains(name) {
-        rows.push(EffectBoundDispatch{dispatch: dispatch.copy(), bound: bound, forwarded: "{name}"})
+    bound_kind: foundation.types_kind(type_table, type_delta, bound)
+    if bound_kind == foundation.TypeKind.TraitObject {
+        rows.push(EffectBoundDispatch{dispatch: dispatch.copy(), bound: bound})
         return
+    }
+    if bound_kind == foundation.TypeKind.Named {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, bound)
+        if nodes[caller].type_params.contains(name) {
+            rows.push(EffectBoundDispatch{dispatch: dispatch.copy(), bound: bound, forwarded: name})
+            return
+        }
     }
     owner: foundation.symbol_key_leaf(foundation.type_written_head(foundation.types_syntax(type_table, type_delta, bound)))
     ^target: String?{None}
@@ -9989,9 +10013,9 @@ priv effect_bind_dispatch: fn(type_table: foundation.Interner, type_delta: [foun
             ^arg: foundation.type_none()
             if sub.param == "Self" {
                 arg = bound
-            } else if foundation.types_view(type_table, type_delta, bound) == .Apply(_, args) && args.len() == nodes[at].owner_params.len() {
+            } else if bound_kind == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, bound) == nodes[at].owner_params.len() {
                 loop (position, param) in nodes[at].owner_params {
-                    if param == sub.param { arg = args[position] }
+                    if param == sub.param { arg = type_i_ds.types_child_type(type_table, type_delta, bound, position) }
                 }
             }
             ^nested: sub.copy()
@@ -10615,10 +10639,11 @@ effect_call_scope: fn(tree: foundation.Tree, node: body_mod.Node, published: Str
 // name, so a same-named type in another module adds its method too: the row
 // may only grow, never miss one.
 effect_record_close: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, node_index: Int, value_type: foundation.TypeID) {
-    owner: if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, value_type)) == {
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, value_type)
+    owner: if foundation.types_kind(type_table, type_delta, unwrapped) == {
         .Never -> foundation.symbol_key_leaf("Never")
-        .Named(name) | .Apply(name, _) -> foundation.symbol_key_leaf(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+        .Named | .Apply -> foundation.symbol_key_leaf(type_i_ds.types_a_name_text(type_table, type_delta, unwrapped))
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {
             return
         }
     }
@@ -10650,8 +10675,9 @@ effect_record_iterable_loop: fn(type_table: foundation.Interner, type_delta: [fo
     }
     if iter_symbol != "" { shared3.effect_node_add_edge(^nodes, node_index, iter_symbol) }
     shared3.effect_node_add_edge(^nodes, node_index, next_symbol)
-    if !foundation.type_is_none(cursor) && foundation.types_view(type_table, type_delta, cursor) == .Apply(owner, args) {
-        nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: "{next_symbol}", owner_args: [loop arg in args { arg }], type_args: [foundation.TypeID]{}, label: "{foundation.symbol_key_leaf(owner)}.next", span: span, guards: effect_open_guards(nodes[node_index])})
+    if !foundation.type_is_none(cursor) && foundation.types_kind(type_table, type_delta, cursor) == foundation.TypeKind.Apply {
+        owner: type_i_ds.types_a_name_text(type_table, type_delta, cursor)
+        nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: "{next_symbol}", owner_args: [loop i in 0..<foundation.types_child_count(type_table, type_delta, cursor) { type_i_ds.types_child_type(type_table, type_delta, cursor, i) }], type_args: [foundation.TypeID]{}, label: "{foundation.symbol_key_leaf(owner)}.next", span: span, guards: effect_open_guards(nodes[node_index])})
     }
     if names_mod.name_column_get(facts.close_method_names, facts.close_method_rows, foundation.symbol_key_leaf(iter_type)) == .Val(row) {
         loop key in facts.close_method_lists[row] {
@@ -10894,11 +10920,15 @@ effect_walk_expr_enter: fn(type_table: foundation.Interner, type_delta: ^[founda
                     pass_trait_handled = shared3.effect_pass_record_trait_call(type_table, type_delta, ^nodes, facts, node_index, tree, receiver, method.name, trait_owner, node.span, has_bound)
                     cap_denies_panic: if facts.trait_caps.get(trait_owner.id) == .Val(found) { shared3.ownership_effects_deny_panic(Val(found.cap.cap.entries.copy())) } else { false }
                     if !pass_trait_handled && has_bound && !all_deny_panic && !cap_denies_panic {
-                        receiver_view: foundation.types_view(type_table, type_delta, body_mod.type(type_table, tree, receiver))
-                        trait_leaf: foundation.symbol_key_leaf(types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner))
+                        recv_ty: body_mod.type(type_table, tree, receiver)
+                        recv_kind: foundation.types_kind(type_table, type_delta, recv_ty)
                         is_abstract: if {
-                            receiver_view == .TraitObject(_) -> true
-                            receiver_view == .Named(param) -> nodes[node_index].type_params.contains(param) || param == "Self" || param == trait_leaf
+                            recv_kind == foundation.TypeKind.TraitObject -> true
+                            recv_kind == foundation.TypeKind.Named -> {
+                                param: type_i_ds.types_a_name_text(type_table, type_delta, recv_ty)
+                                trait_leaf: foundation.symbol_key_leaf(types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner))
+                                nodes[node_index].type_params.contains(param) || param == "Self" || param == trait_leaf
+                            }
                             else -> false
                         }
                         if is_abstract {
@@ -10976,12 +11006,12 @@ effect_walk_expr_enter: fn(type_table: foundation.Interner, type_delta: ^[founda
             // The owner is the nominal as declared and the result as its Core
             // identity resolves it, so they meet by family.
             raw_result: body_mod.type(type_table, tree, expression)
-            result: if foundation.types_view(type_table, type_delta, raw_result) == .Result(ok, _) { ok } else { raw_result }
+            result: if foundation.types_kind(type_table, type_delta, raw_result) == foundation.TypeKind.Result { type_i_ds.types_a_type(type_table, type_delta, raw_result) } else { raw_result }
             allocator: shared3.call_memory_allocator_name(type_table, type_delta, result) ?? ""
             owner_matches: if {
                 effect_byte_allocator_ctor(allocator) == None || foundation.type_is_none(owner_type) -> false
                 shared3.call_memory_allocator_name(type_table, type_delta, owner_type) == .Val(owner_allocator) && owner_allocator == allocator -> true
-                foundation.types_view(type_table, type_delta, owner_type) == .Named(owner_name) && owner_name == allocator -> true
+                foundation.types_kind(type_table, type_delta, owner_type) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(type_table, type_delta, owner_type) == allocator -> true
                 else -> false
             }
             if owner_matches {
@@ -11096,7 +11126,7 @@ effect_walk_expr_enter: fn(type_table: foundation.Interner, type_delta: ^[founda
         .ExplicitCopy(_) -> {
             effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
             ty: body_mod.type(type_table, tree, expression)
-            if foundation.types_view(type_table, type_delta, ty) == .Shared(_) {
+            if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Shared {
                 effect_push_memory_event(^nodes, node_index, node.span, "`copy` of `{foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))}` retains a shared reference", "rc", None)
             }
         }
@@ -11106,7 +11136,7 @@ effect_walk_expr_enter: fn(type_table: foundation.Interner, type_delta: ^[founda
             }
             effect_walk_record_exact_fact(type_table, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller)
             ty: body_mod.type(type_table, tree, expression)
-            if foundation.types_view(type_table, type_delta, ty) == .Shared(_) {
+            if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Shared {
                 effect_push_memory_event(^nodes, node_index, node.span, "implicit copy of `{foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))}` retains a shared reference", "rc", None)
             }
         }
@@ -12732,7 +12762,7 @@ effect_stack_frames: fn(nodes: [shared3.EffectNode], bodies: StackBodies, closed
 
 // A compiler thread is admitted for at least this many bytes of function
 // source, so a small program sizes its frames on the calling thread.
-EFFECT_STACK_MIN_BYTES_PER_THREAD: 65536
+EFFECT_STACK_MIN_BYTES_PER_THREAD: 16384
 
 // Every function's row of `bodies` (SemaStackBodies), on up to `threads`
 // compiler threads. A function's row reads only its own body, the frame
@@ -14368,7 +14398,7 @@ effect_solve_reaches: fn(nodes: [shared3.EffectNode], callers: [[Int]], inputs: 
     // worklists and masks; each lane may walk the same reverse edges.
     held: if reach_workers >= 4 { 3 } else { 1 }
     available: threads_mod.compiler_threads_beside(threads, held)
-    lanes: threads_mod.compiler_threads_admit(available, threads_mod.compiler_threads_limit(available), nodes.len(), 2048, nodes.len() * 64, 0)
+    lanes: threads_mod.compiler_threads_admit(available, threads_mod.compiler_threads_limit(available), nodes.len(), 512, nodes.len() * 64, 0)
     sema_effect_reaches: #Task(.Group) {
         solve_task: #Task effect_solve(nodes, callers, lanes)
         if reach_workers >= 4 {
@@ -14595,7 +14625,7 @@ effect_check_trait_bounds_parallel: fn(type_table: foundation.Interner, type_del
         weights.push(weight)
         work += weight
     }
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 512, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 128, 0, 0)
     if workers <= 1 {
         diagnostics.extend(effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, 0, inputs.len()))
         return
@@ -14653,7 +14683,7 @@ effect_check_module_passes_parallel: fn(type_table: foundation.Interner, type_de
         weights.push(weight)
         work += weight
     }
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 1024, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 256, 0, 0)
     if workers <= 1 {
         done: effect_check_module_passes_range(type_table, modules, inputs, source_indices, solved, calls, nodes, 0, inputs.len())
         diagnostics.extend(done.region_diags.move())
@@ -14739,7 +14769,7 @@ effect_build_tfacts_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
         weights.push(count)
         work += count
     }
-    workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, 512, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, 128, 0, 0)
     ^parts: [[EffectStamp]]{}
     if workers <= 1 {
         parts.push(effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_touches, solved_unknown, 0, inputs.len()))
@@ -15043,7 +15073,7 @@ priv effect_collect_layout: fn(modules: [shared3.GraphModuleResult], inputs: [sh
         weights.push(weight)
         total += weight
     }
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), total, 512, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), total, 256, 0, 0)
     if workers <= 1 { return effect_layout_range(modules, inputs, calls, 0, inputs.len()) }
     ^parts: [EffectCollectLayout]{}
     effect_layout_parts(modules, inputs, calls, threads_mod.compiler_threads_partition(weights, workers), 0, ^parts)
@@ -15116,7 +15146,7 @@ priv effect_layout_range: fn(modules: [shared3.GraphModuleResult], inputs: [shar
 
 // A compiler thread is admitted for at least this many bytes of function
 // source, so a small program collects on the calling thread.
-EFFECT_COLLECT_MIN_BYTES_PER_THREAD: 65536
+EFFECT_COLLECT_MIN_BYTES_PER_THREAD: 16384
 
 // Estimated staging space per node while the original vector retains capacity.
 EFFECT_NODE_BYTES: 1024
@@ -15675,15 +15705,18 @@ effect_walk_enter: fn(type_table: foundation.Interner, type_delta: ^[foundation.
                     receiver_type: body_mod.type(type_table, tree, receiver)
                     if {
                         method.trait_owner == .Val(trait_owner) -> {
-                            receiver_view: foundation.types_view(type_table, type_delta, receiver_type)
+                            recv_kind: foundation.types_kind(type_table, type_delta, receiver_type)
                             trait_key: types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner)
                             trait_leaf: foundation.symbol_key_leaf(trait_key)
-                            is_trait_obj: receiver_view == .TraitObject(_)
-                            param_name: if {
-                                receiver_view == .Named(param) && nodes[node_index].type_params.contains(param) -> "{param}"
-                                receiver_view == .Named(param) && (param == "Self" || param == trait_leaf) -> "Self"
-                                else -> ""
-                            }
+                            is_trait_obj: recv_kind == foundation.TypeKind.TraitObject
+                            param_name: if recv_kind == foundation.TypeKind.Named {
+                                param: type_i_ds.types_a_name_text(type_table, type_delta, receiver_type)
+                                if {
+                                    nodes[node_index].type_params.contains(param) -> param
+                                    param == "Self" || param == trait_leaf -> "Self"
+                                    else -> ""
+                                }
+                            } else { "" }
                             is_type_param: param_name != ""
                             if {
                                 is_trait_obj || is_type_param -> {
@@ -19106,7 +19139,8 @@ effect_check_field_rows: fn(type_table: foundation.Interner, type_delta: [founda
         cap: EffectModuleCap{cap: found.cap.cap.copy(), site: None}
         ceiling: effect_cap_ceiling(cap.cap)
         loop field in nominal.fields {
-            row: if foundation.types_view(type_table, type_delta, field.ty) == .Fn(_, _, bound, _, _, _) { bound ?? skip } else { skip }
+            if foundation.types_kind(type_table, type_delta, field.ty) != .Fn || foundation.types_side(type_table, type_delta, field.ty) == U32{0} { skip }
+            row: type_nodes.types_call_metadata(type_table, type_delta, field.ty, type_nodes.TypeFnPart.Effects).effect_bound ?? skip
             ^declared: [String]{}
             loop entry in row {
                 if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
@@ -19884,37 +19918,36 @@ effect_local_lambda_call: fn(tree: foundation.Tree, kind: foundation.NodeKind) -
 // The closed effect row of a function-typed slot, or None for no row, an
 // open row (`-[..E]>`), or a row that is already its own error.
 effect_callback_row: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> EffectCallbackRow? {
-    if foundation.types_view(type_table, type_delta, ty) == .Fn(_, _, bound, _, _, _) {
-        row: bound ?? return None
-        ^parsed: EffectCallbackRow{bound: [String]{}, denied: [String]{}}
-        loop entry in row {
-            if entry.name.starts_with("..") { return None }
-            denial: entry.name.starts_with("!")
-            raw: if denial { entry.name.removeprefix("!") } else { entry.name.copy() }
-            // Library effect entries are resolved against the module's library
-            // view when obligations are checked (sema_effect_check_callback_bounds).
-            effect_name: effect_parse_name(raw) ?? {
-                if denial {
-                    effect_set_add(^parsed.library_denied, raw)
-                } else {
-                    effect_set_add(^parsed.library_bound, raw)
-                }
-                skip
-            }
+    if foundation.types_kind(type_table, type_delta, ty) != foundation.TypeKind.Fn { return None }
+    if foundation.types_side(type_table, type_delta, ty) == U32{0} { return None }
+    row: type_nodes.types_call_metadata(type_table, type_delta, ty, type_nodes.TypeFnPart.Effects).effect_bound ?? return None
+    ^parsed: EffectCallbackRow{bound: [String]{}, denied: [String]{}}
+    loop entry in row {
+        if entry.name.starts_with("..") { return None }
+        denial: entry.name.starts_with("!")
+        raw: if denial { entry.name.removeprefix("!") } else { entry.name.copy() }
+        // Library effect entries are resolved against the module's library
+        // view when obligations are checked (sema_effect_check_callback_bounds).
+        effect_name: effect_parse_name(raw) ?? {
             if denial {
-                // A memory denial is proved over memory events (E0921), not
-                // over rows, so a callback row does not hold it.
-                if effect_root2(effect_name) != "Mem" {
-                    effect_set_add(^parsed.denied, effect_name)
-                }
-                skip
+                effect_set_add(^parsed.library_denied, raw)
+            } else {
+                effect_set_add(^parsed.library_bound, raw)
             }
-            if effect_root2(effect_name) == "Panic" { return None }
-            ^_: effect_set_add(^parsed.bound, effect_name)
+            skip
         }
-        return Val(parsed)
+        if denial {
+            // A memory denial is proved over memory events (E0921), not
+            // over rows, so a callback row does not hold it.
+            if effect_root2(effect_name) != "Mem" {
+                effect_set_add(^parsed.denied, effect_name)
+            }
+            skip
+        }
+        if effect_root2(effect_name) == "Panic" { return None }
+        ^_: effect_set_add(^parsed.bound, effect_name)
     }
-    None
+    Val(parsed)
 }
 
 // A lambda whose value type carries a closed effect row (the row of the slot
@@ -20001,24 +20034,26 @@ effect_charge_isolated_lambda_pass_through: fn(type_table: foundation.Interner, 
 
 effect_type_may_hold_fn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ty) { return false }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) -> true
-        .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) -> effect_type_may_hold_fn(type_table, type_delta, inner)
-        .Result(ok, err) -> effect_type_may_hold_fn(type_table, type_delta, ok) || effect_type_may_hold_fn(type_table, type_delta, err)
-        .Map(_, _, val) -> effect_type_may_hold_fn(type_table, type_delta, val)
-        .Tuple(fields) -> {
-            loop f in fields {
-                if effect_type_may_hold_fn(type_table, type_delta, f.ty) { return true }
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Fn | .Named | .Apply | .TraitObject -> true
+        .List | .FixedList | .Option | .Shared | .Tagged -> effect_type_may_hold_fn(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Case | .Map -> effect_type_may_hold_fn(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Result -> effect_type_may_hold_fn(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) || effect_type_may_hold_fn(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<count {
+                if i % 2 == 0 { skip }
+                if effect_type_may_hold_fn(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, i)) { return true }
             }
             false
         }
-        .Union(members) -> {
-            loop m in members {
-                if effect_type_may_hold_fn(type_table, type_delta, m) { return true }
+        .Union -> {
+            loop i in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if effect_type_may_hold_fn(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, i)) { return true }
             }
             false
         }
-        .Int | .Float | .Bool | .String | .Char | .Never | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Never | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> false
     }
 }
 
@@ -20072,12 +20107,12 @@ effect_constant_span: fn(modules: [GraphModuleResult], graph_module: Int, symbol
 
 effect_constant_field_ty: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nominal: RegistrationNominal, field_ty: foundation.TypeID, expected_ty: foundation.TypeID) -> foundation.TypeID {
     if nominal.generic_params.len() == 0 || foundation.type_is_none(expected_ty) || foundation.type_is_none(field_ty) { return field_ty }
-    if foundation.types_view(type_table, type_delta, expected_ty) == .Apply(_, type_args) {
-        if foundation.types_view(type_table, type_delta, field_ty) == .Named(param_name) {
-            loop pi in 0..<nominal.generic_params.len() {
-                if pi < type_args.len() && nominal.generic_params[pi].name == param_name {
-                    return type_args[pi]
-                }
+    if foundation.types_kind(type_table, type_delta, expected_ty) == foundation.TypeKind.Apply && foundation.types_kind(type_table, type_delta, field_ty) == foundation.TypeKind.Named {
+        param_name: type_i_ds.types_a_name_text(type_table, type_delta, field_ty)
+        arg_count: foundation.types_child_count(type_table, type_delta, expected_ty)
+        loop pi in 0..<nominal.generic_params.len() {
+            if pi < arg_count && nominal.generic_params[pi].name == param_name {
+                return type_i_ds.types_child_type(type_table, type_delta, expected_ty, pi)
             }
         }
     }

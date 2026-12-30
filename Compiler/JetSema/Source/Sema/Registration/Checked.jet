@@ -284,11 +284,14 @@ effects2: fn(effects: [foundation.EffectRowEntry]?) -> [declarations_mod.TEffect
 failure2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TFailureCarrier {
     ty: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(ty) { return foundation.TFailureCarrier.Result{success: foundation.TYPE_ID_UNIT, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})} }
-    if foundation.types_view(type_table, type_delta, ty) == {
+    if foundation.types_kind(type_table, type_delta, ty) == {
         .Never -> foundation.TFailureCarrier.Diverges{value: ty}
-        .Option(value) -> foundation.TFailureCarrier.Optional{value: value}
-        .Result(ok, err) -> if err == (foundation.TYPE_ID_NEVER) { foundation.TFailureCarrier.Infallible } else { foundation.TFailureCarrier.Result{success: ok, error: err} }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.TFailureCarrier.Result{success: ty, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})}
+        .Option -> foundation.TFailureCarrier.Optional{value: type_i_ds.types_a_type(type_table, type_delta, ty)}
+        .Result -> {
+            err: type_i_ds.types_b_type(type_table, type_delta, ty)
+            if err == foundation.TYPE_ID_NEVER { foundation.TFailureCarrier.Infallible } else { foundation.TFailureCarrier.Result{success: type_i_ds.types_a_type(type_table, type_delta, ty), error: err} }
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Fn | .Named | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> foundation.TFailureCarrier.Result{success: ty, error: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})}
     }
 }
 
@@ -571,7 +574,7 @@ foreign_key: fn(module_identity: String, name: String) -> String {
 }
 
 foreign_parameter_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], parameter: shared3.RegistrationParameter) -> foundation.TypeID {
-    if parameter.variadic && foundation.types_view(type_table, type_delta, parameter.ty) == .List(inner) { inner } else { parameter.ty }
+    if parameter.variadic && foundation.types_kind(type_table, type_delta, parameter.ty) == foundation.TypeKind.List { type_i_ds.types_a_type(type_table, type_delta, parameter.ty) } else { parameter.ty }
 }
 
 foreign_params: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, parameters: [shared3.RegistrationParameter]) -> [ForeignParam] {
@@ -3645,12 +3648,10 @@ constant2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTab
 // holds it, and a mutable global's storage starts from it, laid out while
 // building. A `#Persist` cell keeps the portable scalar carriers.
 runtime_tvalue_supported: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], definition: foundation.ConstDef, value: foundation.TComptimeValue) -> Bool {
-    if definition.is_comptime { return true }
-    ty: if definition.ty == .Val(written_ty) { foundation.types_intern_syntax(type_table, ^type_delta, written_ty) } else { foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: ""}) }
-    if foundation.types_view(type_table, type_delta, ty) == (foundation.TypeView.Named{name: "Output"}) || foundation.types_view(type_table, type_delta, ty) == (foundation.TypeView.Named{name: "__OutputDefaults"}) {
+    if definition.is_comptime || !definition.is_persist { return true }
+    if definition.ty == .Val(written_ty) && written_ty == .Named(name) && (name == "Output" || name == "__OutputDefaults") {
         return true
     }
-    if !definition.is_persist { return true }
     if value == {
         .Int(_) | .Float(_, _) | .Bool(_) -> true
         .Char(_) | .String(_) -> !definition.mutable
@@ -3680,7 +3681,7 @@ constant_from_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
         return None
     }
     ^ty: if constant.declaration.ty == .Val(written_ty) { foundation.types_intern_syntax(graph.interner, ^type_delta, written_ty) } else { value.ty }
-    if foundation.types_view(graph.interner, type_delta, ty) == (foundation.TypeView.Named{name: ""}) {
+    if foundation.types_kind(graph.interner, type_delta, ty) == foundation.TypeKind.Named && type_i_ds.types_a_name(graph.interner, type_delta, ty).id == U32{0} {
         ty = constant_type(graph.interner, ^type_delta, tables, constant.declaration)
         if foundation.type_is_none(ty) {
             diagnostics.push(shared3.error2("E0109", constant.declaration.span, "this constant has no checked type", "constant declarations need a stable value type", "provide a supported constant literal"))

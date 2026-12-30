@@ -145,7 +145,7 @@ priv x64_object_append_bytes: fn(dst: ^[U8], src: [U8]) {
         loop b in src { dst.push(b) }
         return
     }
-    dst.extend(src.copy())
+    dst.extend(src[0..<n])
 }
 
 // Appends `section`'s contents to `bytes`, where the section starts at `start`.
@@ -323,7 +323,7 @@ x64_object_rela_bytes_section: fn(name: String, bytes: ^^[U8], target: Int) -> c
 
 // Fewest weight units (a function, each of its relocations and each 64 code
 // bytes count one) a `.text` thread is admitted for.
-X64_OBJECT_MIN_WEIGHT_PER_THREAD: 20000
+X64_OBJECT_MIN_WEIGHT_PER_THREAD: 4096
 
 // A function's `.text` weight: one, one per relocation and one per 64 code
 // bytes.
@@ -1077,7 +1077,7 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
     }
     // The data relocations in data order; with own sections each object's
     // end in them is in `data_rela_ends`.
-    lanes: threads_mod.compiler_threads_admit(threads, data_count, data_count, 4096, 0, 0)
+    lanes: threads_mod.compiler_threads_admit(threads, data_count, data_count, 512, 0, 0)
     relocated: x64_object_data_relocations(program.data, placed, data_offsets, data_symbols, own_sections, 0, data_count, lanes)
     if relocated.errors.len() > 0 { return X64ObjectLaid{errors: relocated.errors.move()} }
     ^data_relas: relocated.rows.move()
@@ -1384,7 +1384,7 @@ priv x64_object_encode_sections: fn(sections: ^[common.X64ObjectSection], worker
         if section.relas.len() > 0 && (section.bytes.len() > 0 || section.pieces.len() > 0) { return }
         count += section.relas.len()
     }
-    lanes: count.div_nonneg(8192)
+    lanes: count.div_nonneg(2048)
     if lanes < 2 { return }
     ^pieces: x64_object_rela_parts(sections, count, if lanes < workers { lanes } else { workers }, 0)
     pieces.reverse()
@@ -1466,7 +1466,7 @@ x64_object_split_flatten: fn(header: ^^[U8], split_bufs: [[U8]], split_sec_buf: 
         common.elf64_pad(^out, align)
         buf_idx: if k < split_sec_buf.len() { split_sec_buf[k] } else { -1 }
         if {
-            buf_idx >= 0 -> out.extend(split_bufs[buf_idx].copy())
+            buf_idx >= 0 -> out.extend(split_bufs[buf_idx][0..<split_bufs[buf_idx].len()])
             size > 0 -> {
                 old_off: x64_object_test_field(header, h + 24, 8)
                 out.extend(header[old_off..<old_off + size])

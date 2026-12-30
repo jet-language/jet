@@ -44,11 +44,12 @@ SCHEDULER_SCOPE_MASK_KIND: I64{1792}
 // of these runs its loops unarmed.
 ^scheduler_checks_armed: I64{0}
 
-// Nonzero once a request other than a turn armed the polls (stops, cancels,
-// pauses, passed deadlines: scheduler_checks_arm). Those stay pending on a task's
-// own control, which no other task can see, so they keep the polls armed for
-// good. Turn requests alone are the monitor's, which settles the word once
-// no work waits (scheduler_checks_settle).
+// Nonzero once a request other than a turn or control attention armed the polls
+// (cross-task stop publication, memory-hook stop: scheduler_checks_arm). Those
+// stay pending on a task's own control with no matching clear, so they keep
+// the polls armed for good. Turn requests (SCHEDULER_TURN_STATE) and control
+// attention bits (SCHEDULER_ATTEND_ACTIVE) are counted on the scheduler root
+// and settle the armed word as soon as the last pending request is consumed.
 ^scheduler_checks_held: I64{0}
 
 scheduler_checks_arm: fn() {
@@ -58,28 +59,60 @@ scheduler_checks_arm: fn() {
     }
 }
 
-// The monitor asked a busy fiber for its turn (scheduler_monitor_scan): its
-// loops must enter the poll's routine to give the carrier up.
+// The monitor asked a busy fiber for its turn (scheduler_monitor_scan) or a
+// control raised an attention bit (scheduler_attention_set): loops must enter
+// the poll's routine until those requests settle.
 scheduler_checks_arm_turns: fn() {
     #Raw("an idempotent flag: every writer stores the same 1") {
         scheduler_checks_armed = I64{1}
     }
 }
 
-// The monitor found no work waiting for a carrier: a turn it asked for
-// earlier would give the carrier to nobody, so unless another request holds
-// the polls armed, the loops run unarmed again. The locked add on `root`'s
-// monitor word orders the cleared word before the held flag's read, so an
-// arm racing the clear has either been seen here or stores its 1 after it.
+// Whether `root` (or the global scheduler root) still has an active turn
+// request or control attention bit that requires polls to stay armed.
+scheduler_checks_active: fn(root: I64) -> Bool {
+    if ((sync_load(wrapping(root + SCHEDULER_TURN_STATE)) & SCHEDULER_TURN_MASK) != I64{0}) {
+        return true
+    }
+    if (sync_load(wrapping(root + SCHEDULER_ATTEND_ACTIVE)) != I64{0}) {
+        return true
+    }
+    global_root: scheduler_root
+    global_root != I64{0} && global_root != root && sync_load(wrapping(global_root + SCHEDULER_ATTEND_ACTIVE)) != I64{0}
+}
+
+// Clears the loops' armed word when nothing holds it armed and no turn request
+// or control attention bit remains active. The locked add on `root`'s monitor
+// word orders the cleared word before the re-reads of `scheduler_checks_held`
+// and the active counts, so an arm racing the clear has either been seen here
+// (and restores the flag) or stores its 1 after it.
 scheduler_checks_settle: fn(root: I64) {
-    if (scheduler_checks_held != I64{0} || scheduler_checks_armed == I64{0}) {
+    if (scheduler_checks_held != I64{0} || scheduler_checks_armed == I64{0} || scheduler_checks_active(root)) {
         return
     }
-    #Raw("the monitor is the only thread that clears the flag; an arm it races restores it") {
+    #Raw("an arm racing this clear either stores 1 after it or is seen past the fence below") {
         scheduler_checks_armed = I64{0}
     }
     ^_: sync_add(wrapping(root + I64{216}), I64{0})
-    if (scheduler_checks_held != I64{0}) { scheduler_checks_arm() }
+    if (scheduler_checks_held != I64{0}) {
+        scheduler_checks_arm()
+    } else if scheduler_checks_active(root) {
+        scheduler_checks_arm_turns()
+    }
+}
+
+// Drops any stale turn-pending count (e.g. from a fiber that exited FIBER_DONE
+// without hitting a stop poll) by advancing the turn epoch with count 0. The
+// root lock is held by the monitor, which is the only writer of the epoch.
+scheduler_turns_clear: fn(root: I64) {
+    state_addr: wrapping(root + SCHEDULER_TURN_STATE)
+    state: sync_load(state_addr)
+    if ((state & SCHEDULER_TURN_MASK) == I64{0}) {
+        return
+    }
+    ^next_epoch: ((state >> I64{20}) + I64{1}) & SCHEDULER_TURN_EPOCH_MASK
+    if (next_epoch == I64{0}) { next_epoch = I64{1} }
+    ^_: sync_swap(state_addr, next_epoch << I64{20})
 }
 
 // A control's attention word (+24): what its stop polls take beyond a
@@ -103,7 +136,9 @@ SCHEDULER_TCB_TURN: I64{448}
 
 // Gives up the carrier once the monitor asked for this fiber's turn: the
 // fiber joins the back of the ready queue and continues when a carrier takes
-// it again. The word is cleared first, so one request yields once.
+// it again. The word is cleared first, so one request yields once; when the
+// last pending turn of the current monitor epoch is consumed, the loops' armed
+// word settles immediately instead of staying armed for the rest of the tick.
 scheduler_turn_give: fn() {
     base: thread_base()
     if (base == I64{0}) {
@@ -113,26 +148,69 @@ scheduler_turn_give: fn() {
     if (sync_load(turn) == I64{0}) {
         return
     }
-    sync_store(turn, I64{0})
+    epoch: sync_swap(turn, I64{0})
+    if (epoch == I64{0}) {
+        return
+    }
+    root: scheduler_root
+    if (root != I64{0}) {
+        state_addr: wrapping(root + SCHEDULER_TURN_STATE)
+        loop {
+            state: sync_load(state_addr)
+            if ((state >> I64{20}) != epoch) { break }
+            left: state & SCHEDULER_TURN_MASK
+            if (left <= I64{0}) { break }
+            if (sync_cas(state_addr, state, wrapping(state - I64{1})) == state) {
+                if (left == I64{1}) { scheduler_checks_settle(root) }
+                break
+            }
+        }
+    }
     fiber: sync_load(wrapping(base + I64{56}))
     if (fiber != I64{0}) { fiber_yield(fiber) }
 }
 
-// Raises (on) or clears the attention bits of a control. Raising arms the
-// loops' polls first, so a poll that sees the bits also enters its routine;
-// bits already raised were armed by their first raise.
+// Raises (on) or clears the attention bits of a control. Raising increments
+// SCHEDULER_ATTEND_ACTIVE and arms the loops' polls before publishing the bits,
+// so any poll that sees the bits also enters its routine. Clearing the last
+// bit on a control decrements SCHEDULER_ATTEND_ACTIVE and settles the armed
+// word once no control still has attention raised.
 scheduler_attention_set: fn(control: I64, bits: I64, on: Bool) {
     address: wrapping(control + I64{24})
     if on {
         if (sync_load(address) & bits == bits) {
             return
         }
-        scheduler_checks_arm()
+        root: scheduler_root
+        if (root == I64{0}) {
+            scheduler_checks_arm()
+        } else {
+            ^_: sync_add(wrapping(root + SCHEDULER_ATTEND_ACTIVE), I64{1})
+            scheduler_checks_arm_turns()
+        }
+        loop {
+            old: sync_load(address)
+            new: old | bits
+            if (old == new) || (sync_cas(address, old, new) == old) {
+                if (root != I64{0} && old != I64{0}) {
+                    if (sync_add(wrapping(root + SCHEDULER_ATTEND_ACTIVE), I64{-1}) == I64{1}) {
+                        scheduler_checks_settle(root)
+                    }
+                }
+                return
+            }
+        }
     }
     loop {
         old: sync_load(address)
-        new: if on { old | bits } else { old & (bits ~ I64{-1}) }
+        new: old & (bits ~ I64{-1})
         if (old == new) || (sync_cas(address, old, new) == old) {
+            if (old != I64{0} && new == I64{0}) {
+                root: scheduler_root
+                if (root != I64{0} && sync_add(wrapping(root + SCHEDULER_ATTEND_ACTIVE), I64{-1}) == I64{1}) {
+                    scheduler_checks_settle(root)
+                }
+            }
             return
         }
     }
@@ -330,6 +408,12 @@ scheduler_control_drop: fn(control: I64) {
     jet_rt_string_drop(scheduler_root_capture_take(control))
     sync_park_drop(sync_load(wrapping(control + I64{64})))
     scheduler_deadline_unwatch(control)
+    if (sync_load(wrapping(control + I64{24})) != I64{0}) {
+        root: scheduler_root
+        if (root != I64{0} && sync_add(wrapping(root + SCHEDULER_ATTEND_ACTIVE), I64{-1}) == I64{1}) {
+            scheduler_checks_settle(root)
+        }
+    }
     // Scoped waiter/callback guards retain the control and unregister first;
     // an open group retains its opener until it closes.
     if (sync_load(wrapping(control + I64{80})) != I64{0} || sync_load(wrapping(control + I64{88})) != I64{0} || sync_load(wrapping(control + I64{128})) != I64{0}) {
@@ -1376,10 +1460,25 @@ scheduler_yield_wait: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: B
 // starting, -2: its start was refused, and the pool goes on without it).
 ^scheduler_root: I64{0}
 
-SCHEDULER_ROOT_BYTES: I64{336}
+SCHEDULER_ROOT_BYTES: I64{352}
 
 // The Scheduler word counting the living children tied to this process.
 SCHEDULER_TIED: I64{328}
+
+// Packed turn-request state: `(epoch << 20) | pending_count`. The monitor
+// advances `epoch` (1..SCHEDULER_TURN_EPOCH_MASK) on each turn wave and writes
+// `epoch` into each armed fiber's SCHEDULER_TCB_TURN; fibers decrement the low
+// 20-bit count when consuming their own epoch and settle scheduler_checks_armed
+// as soon as the count hits 0.
+SCHEDULER_TURN_STATE: I64{336}
+
+SCHEDULER_TURN_MASK: I64{1048575}
+
+SCHEDULER_TURN_EPOCH_MASK: I64{4398046511103}
+
+// Count of live controls with nonzero attention word (+24), plus in-flight
+// scheduler_attention_set(..., true) callers.
+SCHEDULER_ATTEND_ACTIVE: I64{344}
 
 SCHEDULER_CONTROL_BYTES: I64{272}
 
@@ -1962,10 +2061,15 @@ scheduler_thread_blocked: fn(tid: I64, buffer: I64, allow_futex: Bool{false}) ->
 // clears fiber64 before it takes the lock to unmap it (Fiber.jet fiber_run).
 scheduler_monitor_scan: fn(root: I64, buffer: I64, turns: Bool) -> I64 {
     list: sync_load(wrapping(root + I64{128}))
-    if (list == I64{0}) { return I64{0} }
+    if (list == I64{0}) {
+        scheduler_turns_clear(root)
+        scheduler_checks_settle(root)
+        return I64{0}
+    }
     length: sync_load(list)
     data_value: sync_load(wrapping(list + I64{16}))
     ^blocked: I64{0}
+    ^epoch: I64{0}
     ^at: I64{0}
     loop at < length {
         record: sync_load(wrapping(data_value + at * I64{8}))
@@ -1977,18 +2081,39 @@ scheduler_monitor_scan: fn(root: I64, buffer: I64, turns: Bool) -> I64 {
             seen: sync_load(wrapping(record + I64{56}))
             same: runs == sync_load(wrapping(record + I64{48}))
             inline_job: sync_load(wrapping(record + SCHEDULER_CARRIER_INLINE)) != I64{0}
-            if (same && cpu >= I64{0} && seen >= I64{0} && wrapping(cpu - seen) < SCHEDULER_MONITOR_TICK_NS / I64{2} && scheduler_thread_blocked(tid, buffer, inline_job)) {
+            is_blocked: same && cpu >= I64{0} && seen >= I64{0} && wrapping(cpu - seen) < SCHEDULER_MONITOR_TICK_NS / I64{2} && scheduler_thread_blocked(tid, buffer, inline_job)
+            if is_blocked {
                 blocked += I64{1}
             }
             fiber: sync_load(wrapping(record + I64{64}))
-            if (turns && same && fiber != I64{0}) {
-                scheduler_checks_arm_turns()
-                sync_store(wrapping(sync_load(wrapping(fiber + I64{24})) + SCHEDULER_TCB_TURN), I64{1})
+            if (turns && same && !is_blocked && fiber != I64{0}) {
+                state_addr: wrapping(root + SCHEDULER_TURN_STATE)
+                if (epoch == I64{0}) {
+                    ^next_epoch: ((sync_load(state_addr) >> I64{20}) + I64{1}) & SCHEDULER_TURN_EPOCH_MASK
+                    if (next_epoch == I64{0}) { next_epoch = I64{1} }
+                    epoch = next_epoch
+                    // Publish the new epoch with sentinel count 1 before arming
+                    // scheduler_checks_armed, so no concurrent settle can clear it.
+                    ^_: sync_swap(state_addr, (epoch << I64{20}) | I64{1})
+                    scheduler_checks_arm_turns()
+                }
+                ^_: sync_add(state_addr, I64{1})
+                sync_store(wrapping(sync_load(wrapping(fiber + I64{24})) + SCHEDULER_TCB_TURN), epoch)
             }
         }
         sync_store(wrapping(record + I64{48}), runs)
         sync_store(wrapping(record + I64{56}), cpu)
         at += I64{1}
+    }
+    if (epoch != I64{0}) {
+        // Release the monitor's sentinel count; if every armed fiber already
+        // yielded during the loop, settle immediately.
+        if ((sync_add(wrapping(root + SCHEDULER_TURN_STATE), I64{-1}) & SCHEDULER_TURN_MASK) == I64{1}) {
+            scheduler_checks_settle(root)
+        }
+    } else {
+        scheduler_turns_clear(root)
+        scheduler_checks_settle(root)
     }
     blocked
 }
@@ -2064,6 +2189,7 @@ scheduler_monitor_starts: fn(root: I64) -> I64 {
         }
         if !scheduler_monitor_needed(root) {
             sync_store(wrapping(root + I64{208}), I64{0})
+            scheduler_turns_clear(root)
             scheduler_checks_settle(root)
             ^_: sync_swap(armed, I64{0})
             // A ring's submit that loaded the word armed before this swap
@@ -2831,6 +2957,7 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     sync_store(wrapping(root + I64{208}), I64{0})
     sync_store(wrapping(root + I64{216}), I64{0})
     sync_store(wrapping(root + I64{224}), I64{0})
+    sync_store(wrapping(root + SCHEDULER_TURN_STATE), I64{0})
     ^_: sync_swap(wrapping(root + I64{112}), I64{0})
     // Every thread that could wake a spare record is joined.
     ^spare: sync_swap(wrapping(root + I64{272}), I64{0})

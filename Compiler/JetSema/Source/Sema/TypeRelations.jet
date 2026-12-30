@@ -23,9 +23,64 @@ use {
     type_constraints: jet_foundation.type_constraints
     type_i_ds: jet_foundation.type_i_ds
     type_metadata
+    type_nodes: jet_foundation.type_nodes
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
     views: jet_foundation.views
+}
+
+priv rel_types_equal: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], left: foundation.TypeID, right: foundation.TypeID) -> Bool {
+    if left == right { return true }
+    if type_delta.len() == 0 {
+        foundation.type_id_identity_equal(type_table, left, right)
+    } else {
+        type_i_ds.delta_type_id_identity_equal(type_table, type_delta[0], left, right)
+    }
+}
+
+priv rel_tag_marker: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], id: foundation.TypeID) -> foundation.TagMarker {
+    side: foundation.types_side(type_table, type_delta, id)
+    if type_delta.len() == 0 {
+        foundation.type_tag_of(type_table, side)
+    } else {
+        foundation.delta_tag_of(type_table, type_delta[0], side)
+    }
+}
+
+priv rel_dimension: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], id: foundation.TypeID) -> foundation.Dimension {
+    side: foundation.types_side(type_table, type_delta, id)
+    if type_delta.len() == 0 {
+        foundation.type_dimension_of(type_table, side)
+    } else {
+        foundation.delta_dimension_of(type_table, type_delta[0], side)
+    }
+}
+
+priv rel_int_n_signed: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], id: foundation.TypeID) -> Bool {
+    a: if type_delta.len() == 0 { foundation.type_a(type_table, id) } else { foundation.delta_type_a(type_table, type_delta[0], id) }
+    a != U32{0}
+}
+
+priv rel_trait_bounds: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], id: foundation.TypeID) -> [String] {
+    count: foundation.types_child_count(type_table, type_delta, id)
+    [loop index in 0..<count {
+        type_i_ds.types_name_text(type_table, type_delta, names_mod.Name{id: type_i_ds.types_child(type_table, type_delta, id, index)})
+    }]
+}
+
+priv rel_is_unit_callable_return: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], id: foundation.TypeID) -> Bool {
+    if id == foundation.TYPE_ID_UNIT { return true }
+    kind: foundation.types_kind(type_table, type_delta, id)
+    if kind == foundation.TypeKind.Named {
+        return type_i_ds.types_a_name_text(type_table, type_delta, id) == "Unit"
+    }
+    if kind == foundation.TypeKind.Result {
+        ok: type_i_ds.types_a_type(type_table, type_delta, id)
+        err: type_i_ds.types_b_type(type_table, type_delta, id)
+        if err != foundation.TYPE_ID_NEVER { return false }
+        return ok == foundation.TYPE_ID_UNIT || (foundation.types_kind(type_table, type_delta, ok) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(type_table, type_delta, ok) == "Unit")
+    }
+    false
 }
 
 type_arguments_have_open_shape: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], types: [foundation.TypeID]) -> Bool {
@@ -43,20 +98,21 @@ type_tuple_fields_have_open_shape: fn(type_table: foundation.Interner, type_delt
 }
 
 union_member_has_open_shape: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .TraitObject(_) -> true
-        .Fn(_, _, _, _, _, _) -> true
-        .List(inner) -> union_member_has_open_shape(type_table, ^type_delta, inner)
-        .Shared(inner) -> union_member_has_open_shape(type_table, ^type_delta, inner)
-        .Option(inner) -> union_member_has_open_shape(type_table, ^type_delta, inner)
-        .Tagged(_, inner) | .Case(_, inner) -> union_member_has_open_shape(type_table, ^type_delta, inner)
-        .FixedList(inner, _) -> union_member_has_open_shape(type_table, ^type_delta, inner)
-        .Map(key, _, value) -> union_member_has_open_shape(type_table, ^type_delta, key) || union_member_has_open_shape(type_table, ^type_delta, value)
-        .Result(ok, err) -> union_member_has_open_shape(type_table, ^type_delta, ok) || union_member_has_open_shape(type_table, ^type_delta, err)
-        .Apply(_, args) -> type_arguments_have_open_shape(type_table, ^type_delta, args)
-        .Union(members) -> type_arguments_have_open_shape(type_table, ^type_delta, members)
-        .Tuple(fields) -> type_tuple_fields_have_open_shape(type_table, ^type_delta, fields)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == {
+        .TraitObject | .Fn -> true
+        .List | .Shared | .Option | .Tagged | .FixedList -> union_member_has_open_shape(type_table, ^type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Case -> union_member_has_open_shape(type_table, ^type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Map | .Result -> union_member_has_open_shape(type_table, ^type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) || union_member_has_open_shape(type_table, ^type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Apply | .Union | .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                if union_member_has_open_shape(type_table, ^type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index)) { return true }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> false
     }
 }
 
@@ -218,136 +274,123 @@ type_function_obligations_parts: fn(effect_bound: [foundation.EffectRowEntry]?, 
 }
 
 type_function_obligations: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> types_mod.FunctionObligations? {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(_, _, effect_bound, param_contract, call_metadata, return_view_provenance) -> type_function_obligations_parts(effect_bound, param_contract, call_metadata, return_view_provenance)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
+    if foundation.types_kind(type_table, type_delta, ty) != foundation.TypeKind.Fn { return None }
+    if foundation.types_side(type_table, type_delta, ty) == U32{0} { return None }
+    meta: type_nodes.types_call_metadata(type_table, type_delta, ty, type_nodes.TypeFnPart.All)
+    type_function_obligations_parts(meta.effect_bound, meta.param_contract, meta.call_metadata, meta.return_view_provenance)
 }
 
 type_obligations_nested: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, required) == {
-        .Fn(required_params, required_ret, _, _, _, _) -> {
-            if foundation.types_view(type_table, type_delta, offered) == {
-                .Fn(offered_params, offered_ret, _, _, _, _) -> {
-                    required_obligations: type_function_obligations(type_table, type_delta, required)
-                    if required_obligations == .Val(required_rows) {
-                        offered_obligations: type_function_obligations(type_table, type_delta, offered) ?? types_mod.FunctionObligations{effect_bound: None, param_contract: None, variadic: None, return_view_provenance: None}
-                        if !function_obligations_satisfy(offered_obligations, required_rows) {
-                            return false
-                        }
-                    }
-                    if required_params.len() != offered_params.len() { return false }
-                    loop (index, required_param) in required_params {
-                        if !type_obligations_nested(type_table, type_delta, required_param, offered_params[index]) {
-                            return false
-                        }
-                    }
-                    if fn_return_is_never(offered_ret) { return true }
-                    return if !foundation.type_is_none(required_ret) {
-                        if !foundation.type_is_none(offered_ret) {
-                            type_obligations_nested(type_table, type_delta, required_ret, offered_ret)
-                        } else {
-                            types_mod.type_is_unit_callable_return(foundation.types_syntax(type_table, type_delta, required_ret))
-                        }
-                    } else {
-                        if !foundation.type_is_none(offered_ret) {
-                            types_mod.type_is_unit_callable_return(foundation.types_syntax(type_table, type_delta, offered_ret))
-                        } else { true }
+    if required == offered { return true }
+    req_kind: foundation.types_kind(type_table, type_delta, required)
+    off_kind: foundation.types_kind(type_table, type_delta, offered)
+    if req_kind == {
+        .Fn -> {
+            if off_kind == foundation.TypeKind.Fn {
+                required_obligations: type_function_obligations(type_table, type_delta, required)
+                if required_obligations == .Val(required_rows) {
+                    offered_obligations: type_function_obligations(type_table, type_delta, offered) ?? types_mod.FunctionObligations{effect_bound: None, param_contract: None, variadic: None, return_view_provenance: None}
+                    if !function_obligations_satisfy(offered_obligations, required_rows) {
+                        return false
                     }
                 }
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                req_count: foundation.types_child_count(type_table, type_delta, required)
+                if req_count != foundation.types_child_count(type_table, type_delta, offered) { return false }
+                loop index in 0..<req_count {
+                    if !type_obligations_nested(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index)) {
+                        return false
+                    }
+                }
+                required_ret: type_i_ds.types_a_type(type_table, type_delta, required)
+                offered_ret: type_i_ds.types_a_type(type_table, type_delta, offered)
+                if fn_return_is_never(offered_ret) { return true }
+                return if !foundation.type_is_none(required_ret) {
+                    if !foundation.type_is_none(offered_ret) {
+                        type_obligations_nested(type_table, type_delta, required_ret, offered_ret)
+                    } else {
+                        rel_is_unit_callable_return(type_table, type_delta, required_ret)
+                    }
+                } else {
+                    if !foundation.type_is_none(offered_ret) {
+                        rel_is_unit_callable_return(type_table, type_delta, offered_ret)
+                    } else { true }
+                }
             }
             return true
         }
-        .List(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .List(offered_inner) {
-                return type_obligations_nested(type_table, type_delta, required_inner, offered_inner)
+        .List | .Option | .Shared | .FixedList | .Quantity -> {
+            if off_kind == req_kind {
+                return type_obligations_nested(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered))
             }
         }
-        .Case(required_name, required_payload) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Case(offered_name, offered_payload) {
-                return required_name == offered_name && type_obligations_nested(type_table, type_delta, required_payload, offered_payload)
+        .Case -> {
+            if off_kind == foundation.TypeKind.Case {
+                return type_i_ds.types_a_name(type_table, type_delta, required) == type_i_ds.types_a_name(type_table, type_delta, offered) && type_obligations_nested(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, required), type_i_ds.types_b_type(type_table, type_delta, offered))
             }
         }
-        .Option(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Option(offered_inner) {
-                return type_obligations_nested(type_table, type_delta, required_inner, offered_inner)
+        .Result -> {
+            if off_kind == foundation.TypeKind.Result {
+                return type_obligations_nested(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered)) && type_obligations_nested(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, required), type_i_ds.types_b_type(type_table, type_delta, offered))
             }
         }
-        .Shared(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Shared(offered_inner) {
-                return type_obligations_nested(type_table, type_delta, required_inner, offered_inner)
+        .Map -> {
+            required_key: type_i_ds.types_a_type(type_table, type_delta, required)
+            required_value: type_i_ds.types_b_type(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Map {
+                return type_obligations_nested(type_table, type_delta, required_key, type_i_ds.types_a_type(type_table, type_delta, offered)) && type_obligations_nested(type_table, type_delta, required_value, type_i_ds.types_b_type(type_table, type_delta, offered))
+            }
+            if off_kind == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, offered) == 2 && type_is_core_map_id(type_table, type_delta, type_i_ds.types_a_name(type_table, type_delta, offered)) {
+                return type_obligations_nested(type_table, type_delta, required_key, type_i_ds.types_child_type(type_table, type_delta, offered, 0)) && type_obligations_nested(type_table, type_delta, required_value, type_i_ds.types_child_type(type_table, type_delta, offered, 1))
             }
         }
-        .Result(required_ok, required_err) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Result(offered_ok, offered_err) {
-                return type_obligations_nested(type_table, type_delta, required_ok, offered_ok) && type_obligations_nested(type_table, type_delta, required_err, offered_err)
+        .Tuple -> {
+            if off_kind == foundation.TypeKind.Tuple {
+                count: foundation.types_child_count(type_table, type_delta, required)
+                if count != foundation.types_child_count(type_table, type_delta, offered) { return false }
+                ^index: 0
+                loop index < count {
+                    if type_i_ds.types_child(type_table, type_delta, required, index) != type_i_ds.types_child(type_table, type_delta, offered, index) || !type_obligations_nested(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index + 1), type_i_ds.types_child_type(type_table, type_delta, offered, index + 1)) {
+                        return false
+                    }
+                    index += 2
+                }
+                return true
             }
         }
-        .Map(required_key, _, required_value) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                return type_obligations_nested(type_table, type_delta, required_key, offered_key) && type_obligations_nested(type_table, type_delta, required_value, offered_value)
-            }
-            if foundation.types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) && offered_args.len() == 2 && type_is_core_map_head(offered_name) {
-                return type_obligations_nested(type_table, type_delta, required_key, offered_args[0]) && type_obligations_nested(type_table, type_delta, required_value, offered_args[1])
-            }
-        }
-        .Tuple(required_fields) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Tuple(offered_fields) {
-                if required_fields.len() != offered_fields.len() { return false }
-                loop (index, required_field) in required_fields {
-                    offered_field: offered_fields[index]
-                    if required_field.name != offered_field.name || !type_obligations_nested(type_table, type_delta, required_field.ty, offered_field.ty) {
+        .Union -> {
+            if off_kind == foundation.TypeKind.Union {
+                count: foundation.types_child_count(type_table, type_delta, required)
+                if count != foundation.types_child_count(type_table, type_delta, offered) { return false }
+                loop index in 0..<count {
+                    if !type_obligations_nested(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index)) {
                         return false
                     }
                 }
                 return true
             }
         }
-        .FixedList(required_elem, _) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .FixedList(offered_elem, _) {
-                return type_obligations_nested(type_table, type_delta, required_elem, offered_elem)
-            }
-        }
-        .Quantity(required_base, _) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Quantity(offered_base, _) {
-                return type_obligations_nested(type_table, type_delta, required_base, offered_base)
-            }
-        }
-        .Union(required_members) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Union(offered_members) {
-                if required_members.len() != offered_members.len() { return false }
-                loop (index, required_member) in required_members {
-                    if !type_obligations_nested(type_table, type_delta, required_member, offered_members[index]) {
+        .Apply -> {
+            req_count: foundation.types_child_count(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Apply {
+                if type_i_ds.types_a_name(type_table, type_delta, required) != type_i_ds.types_a_name(type_table, type_delta, offered) || req_count != foundation.types_child_count(type_table, type_delta, offered) { return false }
+                loop index in 0..<req_count {
+                    if !type_obligations_nested(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index)) {
                         return false
                     }
                 }
                 return true
             }
-        }
-        .Apply(required_name, required_args) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) {
-                if required_name != offered_name || required_args.len() != offered_args.len() { return false }
-                loop (index, required_arg) in required_args {
-                    if !type_obligations_nested(type_table, type_delta, required_arg, offered_args[index]) {
-                        return false
-                    }
-                }
-                return true
-            }
-            if required_args.len() == 2 && type_is_core_map_head(required_name) {
-                if foundation.types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                    return type_obligations_nested(type_table, type_delta, required_args[0], offered_key) && type_obligations_nested(type_table, type_delta, required_args[1], offered_value)
-                }
+            if req_count == 2 && off_kind == foundation.TypeKind.Map && type_is_core_map_id(type_table, type_delta, type_i_ds.types_a_name(type_table, type_delta, required)) {
+                return type_obligations_nested(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, 0), type_i_ds.types_a_type(type_table, type_delta, offered)) && type_obligations_nested(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, 1), type_i_ds.types_b_type(type_table, type_delta, offered))
             }
         }
-        .Tagged(marker, inner) -> return marker == foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal} || type_obligations_nested(type_table, type_delta, inner, offered)
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+        .Tagged -> return rel_tag_marker(type_table, type_delta, required) == foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal} || type_obligations_nested(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), offered)
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure -> {}
     }
-    if foundation.types_view(type_table, type_delta, offered) == {
-        .Tagged(marker, inner) -> marker == foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal} || type_obligations_nested(type_table, type_delta, required, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> true
+    if off_kind == foundation.TypeKind.Tagged {
+        return rel_tag_marker(type_table, type_delta, offered) == foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal} || type_obligations_nested(type_table, type_delta, required, type_i_ds.types_a_type(type_table, type_delta, offered))
     }
+    true
 }
 
 type_obligations_satisfy: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
@@ -422,11 +465,13 @@ fn_return_is_never: fn(ret: foundation.TypeID) -> Bool {
 // failure slot) fits any failure slot of the same success type; the fn-value
 // adapter supplies the slot's carrier.
 never_failing_return_fits: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, required) == .Result(required_ok, _) {
-        if foundation.types_view(type_table, type_delta, offered) == .Result(offered_ok, offered_err) {
-            return offered_err == (foundation.TYPE_ID_NEVER) && shared3.type_carrier_compatible(type_table, type_delta, required_ok, offered_ok)
+    if foundation.types_kind(type_table, type_delta, required) == foundation.TypeKind.Result {
+        required_ok: type_i_ds.types_a_type(type_table, type_delta, required)
+        off_kind: foundation.types_kind(type_table, type_delta, offered)
+        if off_kind == foundation.TypeKind.Result {
+            return type_i_ds.types_b_type(type_table, type_delta, offered) == foundation.TYPE_ID_NEVER && shared3.type_carrier_compatible(type_table, type_delta, required_ok, type_i_ds.types_a_type(type_table, type_delta, offered))
         }
-        if foundation.types_view(type_table, type_delta, offered) == .Option(_) { return shared3.type_carrier_compatible(type_table, type_delta, required_ok, offered) }
+        if off_kind == foundation.TypeKind.Option { return shared3.type_carrier_compatible(type_table, type_delta, required_ok, offered) }
     }
     false
 }
@@ -449,29 +494,29 @@ type_is_core_map_head: fn(name: String) -> Bool {
 // failing one, so the box alone can't tell them apart: a slot parameter
 // that lets an error escape never fills one that promises none either.
 type_parameter_fn_failure_gap: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool? {
-    if foundation.types_view(type_table, type_delta, required) == .Fn(required_params, required_ret, _, _, _, _) {
-        if foundation.types_view(type_table, type_delta, offered) == .Fn(offered_params, offered_ret, _, _, _, _) {
-            never: fn_return_is_never(required_ret) || fn_return_is_never(offered_ret)
-            if !never && fn_return_fails(type_table, type_delta, required_ret) && !fn_return_fails(type_table, type_delta, offered_ret) {
-                return Val(true)
-            }
-            if !never && fn_return_may_err(type_table, type_delta, required_ret) && !fn_return_may_err(type_table, type_delta, offered_ret) {
-                return Val(true)
-            }
-            if required_params.len() == offered_params.len() {
-                loop (index, required_param) in required_params {
-                    if shared3.type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true) == .Val(found) {
-                        return Val(found)
-                    }
+    if required == offered { return None }
+    if foundation.types_kind(type_table, type_delta, required) == foundation.TypeKind.Fn && foundation.types_kind(type_table, type_delta, offered) == foundation.TypeKind.Fn {
+        required_ret: type_i_ds.types_a_type(type_table, type_delta, required)
+        offered_ret: type_i_ds.types_a_type(type_table, type_delta, offered)
+        never: fn_return_is_never(required_ret) || fn_return_is_never(offered_ret)
+        if !never && fn_return_fails(type_table, type_delta, required_ret) && !fn_return_fails(type_table, type_delta, offered_ret) {
+            return Val(true)
+        }
+        if !never && fn_return_may_err(type_table, type_delta, required_ret) && !fn_return_may_err(type_table, type_delta, offered_ret) {
+            return Val(true)
+        }
+        req_count: foundation.types_child_count(type_table, type_delta, required)
+        if req_count == foundation.types_child_count(type_table, type_delta, offered) {
+            loop index in 0..<req_count {
+                if shared3.type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index), true) == .Val(found) {
+                    return Val(found)
                 }
             }
-            if !foundation.type_is_none(required_ret) && !foundation.type_is_none(offered_ret) {
-                offered_value: offered_ret
-                required_value: required_ret
-                return shared3.type_nested_fn_failure_gap(type_table, type_delta, shared3.fn_return_success(type_table, type_delta, required_value), shared3.fn_return_success(type_table, type_delta, offered_value), true, widens: false, narrows: true)
-            }
-            return None
         }
+        if !foundation.type_is_none(required_ret) && !foundation.type_is_none(offered_ret) {
+            return shared3.type_nested_fn_failure_gap(type_table, type_delta, shared3.fn_return_success(type_table, type_delta, required_ret), shared3.fn_return_success(type_table, type_delta, offered_ret), true, widens: false, narrows: true)
+        }
+        return None
     }
     shared3.type_nested_fn_failure_gap(type_table, type_delta, required, offered, true, widens: false, narrows: true)
 }
@@ -481,14 +526,19 @@ type_parameter_fn_failure_gap: fn(type_table: foundation.Interner, type_delta: [
 // effective `fn() -> Int Never!` form.
 fn_return_may_err: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ret: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ret) { return false }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ret)) == .Result(_, err) { return err != (foundation.TYPE_ID_NEVER) }
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ret)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        return type_i_ds.types_b_type(type_table, type_delta, unwrapped) != foundation.TYPE_ID_NEVER
+    }
     false
 }
 
 // A function type's return is its Result box: the representation a caller
 // of the value reads (IR ir_fn_widens).
 fn_return_fails: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ret: foundation.TypeID) -> Bool {
-    if !foundation.type_is_none(ret) { return foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ret)) == .Result(_, _) }
+    if !foundation.type_is_none(ret) {
+        return foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ret)) == foundation.TypeKind.Result
+    }
     false
 }
 
@@ -500,10 +550,15 @@ type_compute_tensor_compatible: fn(type_table: foundation.Interner, type_delta: 
 }
 
 type_is_erased_tensor: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == .Named(name) {
+    if foundation.types_kind(type_table, type_delta, ty) != foundation.TypeKind.Named { return false }
+    head: type_i_ds.types_a_name(type_table, type_delta, ty)
+    local: type_i_ds.types_name_local(type_delta, head)
+    if local == 0 {
+        name: type_table.names.texts[Int{head.id}]
         return name == "Tensor" || core_modules.core_identity_is(name, "core.compute", "Tensor")
     }
-    false
+    name: type_delta[0].names.texts[local]
+    name == "Tensor" || core_modules.core_identity_is(name, "core.compute", "Tensor")
 }
 
 type_graph_canonical_symbol_name: fn(graph: shared3.RegistrationGraph, resolved: shared3.RegistrationResolvedSymbol) -> String {
@@ -761,31 +816,43 @@ TypeAliasCycleRow: struct {
 }
 
 type_alias_references: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, names: ^[String]) {
-    if foundation.types_view(type_table, type_delta, ty) == {
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == {
         .Never -> { names.push("Never") }
-        .Named(name) -> { names.push(name.copy()) }
-        .Apply(name, args) -> {
-            names.push(name.copy())
-            loop arg in args { type_alias_references(type_table, type_delta, arg, ^names) }
+        .Named -> { names.push(type_i_ds.types_a_name_text(type_table, type_delta, ty)) }
+        .Apply -> {
+            names.push(type_i_ds.types_a_name_text(type_table, type_delta, ty))
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                type_alias_references(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), ^names)
+            }
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> {
-            type_alias_references(type_table, type_delta, inner, ^names)
+        .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Quantity -> {
+            type_alias_references(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), ^names)
         }
-        .Map(key, _, value) | .Result(key, value) -> {
-            type_alias_references(type_table, type_delta, key, ^names)
-            type_alias_references(type_table, type_delta, value, ^names)
+        .Case -> {
+            type_alias_references(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), ^names)
         }
-        .Tuple(fields) -> {
-            loop field in fields { type_alias_references(type_table, type_delta, field.ty, ^names) }
+        .Map | .Result -> {
+            type_alias_references(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), ^names)
+            type_alias_references(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), ^names)
         }
-        .Union(members) -> {
-            loop member in members { type_alias_references(type_table, type_delta, member, ^names) }
+        .Tuple | .Union -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                type_alias_references(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), ^names)
+            }
         }
-        .Fn(params, ret, _, _, _, _) -> {
-            loop parameter in params { type_alias_references(type_table, type_delta, parameter, ^names) }
+        .Fn -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                type_alias_references(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), ^names)
+            }
+            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
             if !foundation.type_is_none(ret) { type_alias_references(type_table, type_delta, ret, ^names) }
         }
-        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> {}
     }
 }
 
@@ -1201,7 +1268,7 @@ type_union_case_conflicts: fn(type_table: foundation.Interner, type_delta: [foun
                 if foundation.types_kind(type_table, type_delta, other) == foundation.TypeKind.Case {
                     if other_index >= index || type_i_ds.types_a_name(type_table, type_delta, other) != head { skip }
                     other_payload: type_i_ds.types_b_type(type_table, type_delta, other)
-                    if !foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, other_payload), foundation.types_syntax(type_table, type_delta, payload)) {
+                    if !rel_types_equal(type_table, type_delta, other_payload, payload) {
                         diagnostics.push(shared3.error2("E0363", span, "`{foundation.type_name(foundation.types_syntax(type_table, type_delta, member))}` can't be a union member", "the named case `{name}` already carries `{foundation.type_name(foundation.types_syntax(type_table, type_delta, other_payload))}` in this union", "give each named case one payload type"))
                     }
                 } else if foundation.type_union_member_tag(foundation.types_syntax(type_table, type_delta, other)) == name || type_union_member_leaf(type_table, type_delta, ast_names, items, other) == name {
@@ -1566,7 +1633,8 @@ type_alias_number_values: fn(type_delta: [foundation.InternerDelta], tables: ^fo
     ^values: shared3.InlineValues{}
     loop (index, param) in definition.type_params {
         if index >= args.len() { break }
-        if foundation.types_view(graph.interner, type_delta, args[index]) == .Measure(measure) {
+        if foundation.types_kind(graph.interner, type_delta, args[index]) == foundation.TypeKind.Measure {
+            measure: type_views.types_measure(graph.interner, type_delta, args[index])
             if foundation.measure_literal_value(measure) == .Val(number) {
                 num_expr: views.ast_add_expr_int(^tables, number, param.name_span, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
                 shared3.inline_value_put(tables, ^values, graph.interner.names.texts[Int{param.name.id}], num_expr)
@@ -2056,18 +2124,16 @@ type_graph_trait_blocks_match: fn(type_delta: ^[foundation.InternerDelta], graph
 }
 
 type_bound_satisfied_resolved: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, actual_resolved: foundation.TypeID, bound_name: String, caller: Int, generic_params: [foundation.TGenericParam]) -> Bool? {
-    if foundation.types_view(graph.interner, type_delta, actual_resolved) == {
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, actual_resolved))
-            if shared3.type_name_is_generic(generic_params, name) { return None }
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    // A trait value meets only the traits it carries: the type inside it is
-    // not known where it is used, so no impl of another trait can be found
-    // for it (a `Shown` value passed where `Back` is expected is refused).
-    if foundation.types_view(graph.interner, type_delta, actual_resolved) == .TraitObject(carried) {
-        return Val(type_trait_value_meets(^type_delta, graph, carried, bound_name, caller))
+    actual_kind: foundation.types_kind(graph.interner, type_delta, actual_resolved)
+    if actual_kind == foundation.TypeKind.Named {
+        if shared3.type_name_is_generic(generic_params, type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved)) { return None }
+    } else if actual_kind == foundation.TypeKind.Never {
+        if shared3.type_name_is_generic(generic_params, "Never") { return None }
+    } else if actual_kind == foundation.TypeKind.TraitObject {
+        // A trait value meets only the traits it carries: the type inside it is
+        // not known where it is used, so no impl of another trait can be found
+        // for it (a `Shown` value passed where `Back` is expected is refused).
+        return Val(type_trait_value_meets(^type_delta, graph, rel_trait_bounds(graph.interner, type_delta, actual_resolved), bound_name, caller))
     }
     nominal_row: shared3.type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) ?? return type_bound_satisfied_builtin_target(^type_delta, graph, actual_resolved, bound_name, caller)
     trait_symbol: shared3.type_graph_trait_symbol_at(^type_delta, graph, caller, bound_name) ?? return None
@@ -2084,11 +2150,11 @@ type_bound_satisfied_resolved: fn(type_delta: ^[foundation.InternerDelta], graph
 // builtin family bound keeps its own rules, and any other type without a row
 // stays unknown.
 type_bound_satisfied_builtin_target: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, actual_resolved: foundation.TypeID, bound_name: String, caller: Int) -> Bool? {
-    builtin: if foundation.types_view(graph.interner, type_delta, actual_resolved) == {
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .List(_) | .Map(_, _, _) | .FixedList(_, _) | .Option(_) | .Tuple(_) | .Fn(_, _, _, _, _, _) | .Union(_) -> true
+    builtin: if foundation.types_kind(graph.interner, type_delta, actual_resolved) == {
+        .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 | .List | .Map | .FixedList | .Option | .Tuple | .Fn | .Union -> true
         .Never -> foundation.ir_runtime_handle_row("Never") != None
-        .Named(name) -> foundation.ir_runtime_handle_row(name) != None
-        .Shared(_) | .Result(_, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Named -> foundation.ir_runtime_handle_row(type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved)) != None
+        .Shared | .Result | .Apply | .TraitObject | .InlineRange | .Tagged | .Case | .Quantity | .Measure -> false
     }
     if !builtin || shared3.type_builtin_trait_symbol(bound_name) != None { return None }
     trait_symbol: shared3.type_graph_trait_symbol_at(^type_delta, graph, caller, bound_name) ?? return None
@@ -2113,14 +2179,14 @@ type_bound_satisfied_builtin_target: fn(type_delta: ^[foundation.InternerDelta],
 type_impl_conditions_met: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, implementation: shared3.RegistrationImpl, actual: foundation.TypeID, generic_params: [foundation.TGenericParam]) -> Bool? {
     conditions: implementation.declaration.type_params
     if conditions.len() == 0 { return Val(true) }
-    arguments: if foundation.types_view(graph.interner, type_delta, actual) == .Apply(_, written) { written } else {
-        return None
-    }
-    if arguments.len() != conditions.len() { return None }
+    if foundation.types_kind(graph.interner, type_delta, actual) != foundation.TypeKind.Apply { return None }
+    arg_count: foundation.types_child_count(graph.interner, type_delta, actual)
+    if arg_count != conditions.len() { return None }
     impl_module: shared3.type_module_row(graph, implementation.source_module_identity)
     loop index in 0..<conditions.len() {
+        arg: type_i_ds.types_child_type(graph.interner, type_delta, actual, index)
         loop bound in conditions[index].bounds {
-            met: shared3.type_bound_satisfied_at(^type_delta, graph, arguments[index], bound, impl_module, generic_params) ?? return None
+            met: shared3.type_bound_satisfied_at(^type_delta, graph, arg, bound, impl_module, generic_params) ?? return None
             if !met { return Val(false) }
         }
     }
@@ -2135,46 +2201,54 @@ type_builtin_bound_satisfied: fn(type_delta: ^[foundation.InternerDelta], graph:
     scalar_family: bound_name != "Close" && bound_name != "DSL"
     arithmetic: owned_traits.owned_trait_arithmetic(bound_name)
     structural: owned_traits.owned_trait_structural(bound_name)
-    if foundation.types_view(graph.interner, type_delta, actual_resolved) == {
+    if foundation.types_kind(graph.interner, type_delta, actual_resolved) == {
         .Int | .Float | .Float32 -> return Val(scalar_family)
         .Bool | .String | .Char -> return Val(scalar_family && !arithmetic && bound_name != "Numeric" && bound_name != "Neg")
-        .IntN(signed, _) -> return Val(scalar_family && (signed || bound_name != "Neg"))
-        .InlineRange(_, _, _) -> return Val(scalar_family && bound_name != "Neg")
-        .List(inner) | .Option(inner) | .FixedList(inner, _) -> {
+        .IntN -> return Val(scalar_family && (rel_int_n_signed(graph.interner, type_delta, actual_resolved) || bound_name != "Neg"))
+        .InlineRange -> return Val(scalar_family && bound_name != "Neg")
+        .List | .Option | .FixedList -> {
             if structural {
-                return shared3.type_bound_satisfied_at(^type_delta, graph, inner, bound_name, caller, generic_params)
+                return shared3.type_bound_satisfied_at(^type_delta, graph, type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved), bound_name, caller, generic_params)
             }
         }
-        .Map(key, _, value) -> {
+        .Map -> {
             if bound_name == "Equatable" {
+                key: type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved)
+                value: type_i_ds.types_b_type(graph.interner, type_delta, actual_resolved)
                 key_ok: shared3.type_bound_satisfied_at(^type_delta, graph, key, bound_name, caller, generic_params) ?? return None
                 if !key_ok { return Val(false) }
                 return shared3.type_bound_satisfied_at(^type_delta, graph, value, bound_name, caller, generic_params)
             }
         }
-        .Result(ok, err) -> {
+        .Result -> {
             if structural {
+                ok: type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved)
+                err: type_i_ds.types_b_type(graph.interner, type_delta, actual_resolved)
                 ok_ok: shared3.type_bound_satisfied_at(^type_delta, graph, ok, bound_name, caller, generic_params) ?? return None
                 if !ok_ok { return Val(false) }
                 return shared3.type_bound_satisfied_at(^type_delta, graph, err, bound_name, caller, generic_params)
             }
         }
-        .Tuple(fields) -> {
+        .Tuple -> {
             if structural {
-                loop field in fields {
-                    field_ok: shared3.type_bound_satisfied_at(^type_delta, graph, field.ty, bound_name, caller, generic_params) ?? return None
+                count: foundation.types_child_count(graph.interner, type_delta, actual_resolved)
+                ^index: 1
+                loop index < count {
+                    field_ty: type_i_ds.types_child_type(graph.interner, type_delta, actual_resolved, index)
+                    field_ok: shared3.type_bound_satisfied_at(^type_delta, graph, field_ty, bound_name, caller, generic_params) ?? return None
                     if !field_ok { return Val(false) }
+                    index += 2
                 }
                 return Val(true)
             }
         }
-        .TraitObject(bounds) -> return Val(type_trait_value_meets(^type_delta, graph, bounds, bound_name, caller))
+        .TraitObject -> return Val(type_trait_value_meets(^type_delta, graph, rel_trait_bounds(graph.interner, type_delta, actual_resolved), bound_name, caller))
         // A function value has no nominal row to carry an impl, and no
         // compiler-owned bound trait is met by a function.
-        .Fn(_, _, _, _, _, _) -> return Val(false)
-        .Tagged(_, inner) -> return shared3.type_bound_satisfied_at(^type_delta, graph, inner, bound_name, caller, generic_params)
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, actual_resolved))
+        .Fn -> return Val(false)
+        .Tagged -> return shared3.type_bound_satisfied_at(^type_delta, graph, type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved), bound_name, caller, generic_params)
+        .Named | .Never -> {
+            name: if foundation.types_kind(graph.interner, type_delta, actual_resolved) == foundation.TypeKind.Never { "Never" } else { type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved) }
             if shared3.type_name_is_generic(generic_params, name) { return None }
             if foundation.core_exact_number(name) && core_modules.core_precise_meets(name, bound_name) {
                 return Val(true)
@@ -2183,7 +2257,7 @@ type_builtin_bound_satisfied: fn(type_delta: ^[foundation.InternerDelta], graph:
             // ordering are built in, and it has no nominal row to carry an impl.
             if name == "Duration" && structural { return Val(true) }
         }
-        .Shared(_) | .Apply(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Shared | .Apply | .Union | .Case | .Quantity | .Measure -> {}
     }
     nominal_row: shared3.type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) ?? return None
     // The nominal row is passed in place: binding it copied the declaration.
@@ -2309,13 +2383,13 @@ type_from_bound_satisfied: fn(type_delta: ^[foundation.InternerDelta], graph: sh
 type_conversion_scalar_base: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, unwrap_range: Bool) -> foundation.TypeID {
     ^current: ty
     loop {
-        if foundation.types_view(type_table, type_delta, current) == {
-            .Tagged(_, inner) -> { current = inner }
-            .InlineRange(base, _, _) -> {
+        if foundation.types_kind(type_table, type_delta, current) == {
+            .Tagged -> { current = type_i_ds.types_a_type(type_table, type_delta, current) }
+            .InlineRange -> {
                 if !unwrap_range { break }
-                current = base
+                current = type_i_ds.types_a_type(type_table, type_delta, current)
             }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> break
+            .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .Float32 | .Union | .Case | .Quantity | .Measure -> break
         }
     }
     current
@@ -2327,15 +2401,13 @@ type_conversion_scalar_base: fn(type_table: foundation.Interner, type_delta: [fo
 type_builtin_from_exists: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], target: foundation.TypeID, source: foundation.TypeID) -> Bool {
     target_base: type_conversion_scalar_base(type_table, type_delta, target, false)
     source_base: type_conversion_scalar_base(type_table, type_delta, source, true)
-    source_is_int: if foundation.types_view(type_table, type_delta, source_base) == {
-        .Int | .IntN(_, _) -> true
-        .Float | .Float32 | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    source_kind: foundation.types_kind(type_table, type_delta, source_base)
+    source_is_int: source_kind == foundation.TypeKind.Int || source_kind == foundation.TypeKind.IntN
     source_is_float: source_base == foundation.TYPE_ID_FLOAT || source_base == foundation.TYPE_ID_FLOAT32
-    if foundation.types_view(type_table, type_delta, target_base) == {
+    if foundation.types_kind(type_table, type_delta, target_base) == {
         .Float | .Float32 -> source_is_int || source_is_float
-        .Int | .IntN(_, _) -> source_is_int
-        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .IntN -> source_is_int
+        .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
@@ -2345,19 +2417,21 @@ type_builtin_from_exists: fn(type_table: foundation.Interner, type_delta: [found
 type_from_conversion_exists: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, target: foundation.TypeID, source: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam]) -> Bool? {
     target_resolved: shared3.type_resolve_declared_recursive(^type_delta, graph, target, caller, generic_params)
     source_resolved: shared3.type_resolve_declared_recursive(^type_delta, graph, source, caller, generic_params)
-    if foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, target_resolved), foundation.types_syntax(graph.interner, type_delta, source_resolved)) {
+    if rel_types_equal(graph.interner, type_delta, target_resolved, source_resolved) {
         return Val(true)
     }
     if type_builtin_from_exists(graph.interner, type_delta, target_resolved, source_resolved) {
         return Val(true)
     }
-    if foundation.types_view(graph.interner, type_delta, target_resolved) == .Named(target_name) && !shared3.type_name_is_generic(generic_params, target_name) && shared3.type_resolve_nominal_row_at(^type_delta, graph, target_resolved, caller) == None && foundation.ir_runtime_handle_row(target_name) == None && !collections.sema_reserved_type_name(target_name) && !core_modules.core_root_type(target_name) {
-        return None
+    target_kind: foundation.types_kind(graph.interner, type_delta, target_resolved)
+    if target_kind == foundation.TypeKind.Named {
+        target_name: type_i_ds.types_a_name_text(graph.interner, type_delta, target_resolved)
+        if !shared3.type_name_is_generic(generic_params, target_name) && shared3.type_resolve_nominal_row_at(^type_delta, graph, target_resolved, caller) == None && foundation.ir_runtime_handle_row(target_name) == None && !collections.sema_reserved_type_name(target_name) && !core_modules.core_root_type(target_name) {
+            return None
+        }
     }
-    target_leaf: if foundation.types_view(graph.interner, type_delta, target_resolved) == .Named(name) {
-        foundation.symbol_key_leaf(name)
-    } else if foundation.types_view(graph.interner, type_delta, target_resolved) == .Apply(name, _) {
-        foundation.symbol_key_leaf(name)
+    target_leaf: if target_kind == foundation.TypeKind.Named || target_kind == foundation.TypeKind.Apply {
+        foundation.symbol_key_leaf(type_i_ds.types_a_name_text(graph.interner, type_delta, target_resolved))
     } else {
         foundation.type_name(foundation.types_syntax(graph.interner, type_delta, target_resolved))
     }
@@ -2367,12 +2441,12 @@ type_from_conversion_exists: fn(type_delta: ^[foundation.InternerDelta], graph: 
         if !owned_traits.owned_trait_conversion(trait_name) { skip }
         rhs_syntax: graph.modules[impl_row.module_index].impls[impl_row.row].declaration.operator_rhs ?? skip
         impl_target: shared3.type_resolve_declared_recursive(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row].target_type, impl_row.module_index, [foundation.TGenericParam]{})
-        if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, impl_target), foundation.types_syntax(graph.interner, type_delta, target_resolved)) {
+        if !rel_types_equal(graph.interner, type_delta, impl_target, target_resolved) {
             skip
         }
         rhs_id: foundation.types_intern_syntax(graph.interner, ^type_delta, rhs_syntax)
         impl_source: shared3.type_resolve_declared_recursive(^type_delta, graph, rhs_id, impl_row.module_index, [foundation.TGenericParam]{})
-        if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, impl_source), foundation.types_syntax(graph.interner, type_delta, source_resolved)) {
+        if !rel_types_equal(graph.interner, type_delta, impl_source, source_resolved) {
             skip
         }
         conditions_met: type_impl_conditions_met(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], target_resolved, generic_params) ?? {
@@ -2389,7 +2463,7 @@ type_from_conversion_exists: fn(type_delta: ^[foundation.InternerDelta], graph: 
                 rhs_syntax: blocks[block_index].operator_rhs ?? skip
                 rhs_id: foundation.types_intern_syntax(graph.interner, ^type_delta, rhs_syntax)
                 impl_source: shared3.type_resolve_declared_recursive(^type_delta, graph, rhs_id, nominal_row.module_index, [foundation.TGenericParam]{})
-                if foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, impl_source), foundation.types_syntax(graph.interner, type_delta, source_resolved)) {
+                if rel_types_equal(graph.interner, type_delta, impl_source, source_resolved) {
                     return Val(true)
                 }
             }
@@ -2410,7 +2484,7 @@ type_reg_params_have_conversion_bound: fn(type_delta: ^[foundation.InternerDelta
                 parsed: entry_mod.parse_type_text(target_text) ?? skip
                 parsed_id: foundation.types_intern_syntax(graph.interner, ^type_delta, parsed)
                 bound_target: shared3.type_resolve_declared_recursive(^type_delta, graph, parsed_id, caller, generic_params)
-                if foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, bound_target), foundation.types_syntax(graph.interner, type_delta, target_resolved)) {
+                if rel_types_equal(graph.interner, type_delta, bound_target, target_resolved) {
                     return true
                 }
             }
@@ -2421,7 +2495,7 @@ type_reg_params_have_conversion_bound: fn(type_delta: ^[foundation.InternerDelta
                 parsed: entry_mod.parse_type_text(source_text) ?? skip
                 parsed_id: foundation.types_intern_syntax(graph.interner, ^type_delta, parsed)
                 bound_source: shared3.type_resolve_declared_recursive(^type_delta, graph, parsed_id, caller, generic_params)
-                if foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, bound_source), foundation.types_syntax(graph.interner, type_delta, source_resolved)) {
+                if rel_types_equal(graph.interner, type_delta, bound_source, source_resolved) {
                     return true
                 }
             }
@@ -2436,9 +2510,11 @@ type_reg_params_have_conversion_bound: fn(type_delta: ^[foundation.InternerDelta
 // Int is (its decode refuses a value outside the range).
 type_codec_structural_bound: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, actual_resolved: foundation.TypeID, bound_name: String, caller: Int, generic_params: [foundation.TGenericParam]) -> Bool? {
     if !owned_traits.owned_trait_through_elements(bound_name) { return None }
-    if foundation.types_view(graph.interner, type_delta, actual_resolved) == {
-        .List(inner) | .Option(inner) | .FixedList(inner, _) -> return shared3.type_bound_satisfied_at(^type_delta, graph, inner, bound_name, caller, generic_params)
-        .Map(key, _, value) -> {
+    if foundation.types_kind(graph.interner, type_delta, actual_resolved) == {
+        .List | .Option | .FixedList -> return shared3.type_bound_satisfied_at(^type_delta, graph, type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved), bound_name, caller, generic_params)
+        .Map -> {
+            key: type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved)
+            value: type_i_ds.types_b_type(graph.interner, type_delta, actual_resolved)
             // A map's keys are text on the wire, so only a map keyed by
             // `String` has a codec, as the codec calls check it.
             if owned_traits.owned_trait_codec(bound_name) && key != foundation.TYPE_ID_STRING { return Val(false) }
@@ -2446,19 +2522,21 @@ type_codec_structural_bound: fn(type_delta: ^[foundation.InternerDelta], graph: 
             if !key_satisfied { return Val(false) }
             return shared3.type_bound_satisfied_at(^type_delta, graph, value, bound_name, caller, generic_params)
         }
-        .Union(members) -> {
-            loop member in members {
+        .Union -> {
+            count: foundation.types_child_count(graph.interner, type_delta, actual_resolved)
+            loop index in 0..<count {
+                member: type_i_ds.types_child_type(graph.interner, type_delta, actual_resolved, index)
                 member_satisfied: shared3.type_bound_satisfied_at(^type_delta, graph, member, bound_name, caller, generic_params) ?? return None
                 if !member_satisfied { return Val(false) }
             }
             return Val(true)
         }
-        .InlineRange(base, _, _) -> {
+        .InlineRange -> {
             if owned_traits.owned_trait_codec(bound_name) {
-                return shared3.type_bound_satisfied_at(^type_delta, graph, base, bound_name, caller, generic_params)
+                return shared3.type_bound_satisfied_at(^type_delta, graph, type_i_ds.types_a_type(graph.interner, type_delta, actual_resolved), bound_name, caller, generic_params)
             }
         }
-        .Named(_) | .Never | .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Named | .Never | .Int | .Float | .Bool | .String | .Char | .Shared | .Result | .Fn | .Apply | .TraitObject | .Tuple | .IntN | .Float32 | .Tagged | .Case | .Quantity | .Measure -> {}
     }
     None
 }
@@ -2471,8 +2549,9 @@ type_codec_structural_bound: fn(type_delta: ^[foundation.InternerDelta], graph: 
 // elements.
 type_dyn_bound: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, actual_resolved: foundation.TypeID, bound_name: String, caller: Int) -> Bool? {
     if !owned_traits.owned_trait_through_elements(bound_name) { return None }
-    spelled: if foundation.types_view(graph.interner, type_delta, actual_resolved) == .Named(name) { shared3.data_is_dyn_name(name) } else { false }
-    if !spelled || shared3.type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) != None {
+    if foundation.types_kind(graph.interner, type_delta, actual_resolved) != foundation.TypeKind.Named { return None }
+    name: type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved)
+    if !shared3.data_is_dyn_name(name) || shared3.type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) != None {
         return None
     }
     handle: foundation.IR_RUNTIME_HANDLES[foundation.ir_runtime_handle_row(core_heads.CORE_DYN) ?? return None].copy()
@@ -2481,17 +2560,18 @@ type_dyn_bound: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regis
         "Debug" -> return Val(handle.debug)
         else -> {}
     }
-    if foundation.types_view(graph.interner, type_delta, actual_resolved) == .Named(name) { return shared3.data_tree_implements(graph, name, bound_name) }
-    None
+    shared3.data_tree_implements(graph, name, bound_name)
 }
 
 type_generic_bound_satisfied: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, actual_resolved: foundation.TypeID, bound_name: String, caller: Int, generic_params: [foundation.TGenericParam]) -> Bool? {
-    actual_name: if foundation.types_view(graph.interner, type_delta, actual_resolved) == {
-        .Never -> Val("Never")
-        .Named(name) -> Val(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    actual_kind: foundation.types_kind(graph.interner, type_delta, actual_resolved)
+    name: if actual_kind == foundation.TypeKind.Never {
+        "Never"
+    } else if actual_kind == foundation.TypeKind.Named {
+        type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved)
+    } else {
+        return None
     }
-    name: actual_name ?? return None
     ^parameter: foundation.TGenericParam?{None}
     ^index: generic_params.len()
     loop index > 0 {
@@ -2627,23 +2707,34 @@ type_check_family_size: fn(type_delta: ^[foundation.InternerDelta], graph: Regis
 // `true` means the declared value position contains an illegal `Never`.
 // Successful callable returns and failure-side `Never!` are the exceptions.
 type_has_forbidden_never: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, allow_success_never: Bool) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == {
         .Never -> !allow_success_never
-        .Named(_) -> false
-        .List(inner) -> type_has_forbidden_never(type_table, ^type_delta, inner, false)
-        .Shared(inner) -> type_has_forbidden_never(type_table, ^type_delta, inner, false)
-        .Option(inner) -> type_has_forbidden_never(type_table, ^type_delta, inner, false)
-        .Tagged(_, inner) | .Case(_, inner) -> type_has_forbidden_never(type_table, ^type_delta, inner, false)
-        .FixedList(inner, _) -> type_has_forbidden_never(type_table, ^type_delta, inner, false)
-        .InlineRange(base, _, _) -> type_has_forbidden_never(type_table, ^type_delta, base, false)
-        .Quantity(base, _) -> type_has_forbidden_never(type_table, ^type_delta, base, false)
-        .Map(key, _, value) -> type_has_forbidden_never(type_table, ^type_delta, key, false) || type_has_forbidden_never(type_table, ^type_delta, value, false)
-        .Result(ok, err) -> type_has_forbidden_never(type_table, ^type_delta, ok, allow_success_never) || type_has_forbidden_never(type_table, ^type_delta, err, true)
-        .Fn(params, ret, _, _, _, _) -> function_type_has_forbidden_never(type_table, ^type_delta, params, ret)
-        .Apply(_, args) -> type_arguments_have_forbidden_never(type_table, ^type_delta, args)
-        .Union(members) -> type_arguments_have_forbidden_never(type_table, ^type_delta, members)
-        .Tuple(fields) -> type_tuple_fields_have_forbidden_never(type_table, ^type_delta, fields)
-        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
+        .Named | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> false
+        .List | .Shared | .Option | .Tagged | .FixedList | .InlineRange | .Quantity -> type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), false)
+        .Case -> type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), false)
+        .Map -> type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), false) || type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), false)
+        .Result -> type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_a_type(type_table, type_delta, ty), allow_success_never) || type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_b_type(type_table, type_delta, ty), true)
+        .Fn -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                if type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), false) { return true }
+            }
+            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
+            if !foundation.type_is_none(ret) {
+                type_has_forbidden_never(type_table, ^type_delta, ret, true)
+            } else {
+                false
+            }
+        }
+        .Apply | .Union | .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                if type_has_forbidden_never(type_table, ^type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index), false) { return true }
+            }
+            false
+        }
     }
 }
 
@@ -2654,57 +2745,56 @@ never_as_value: fn(span: foundation.Span) -> foundation.Diagnostic {
 }
 
 type_carrier_compatible: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, required) == {
-        .List(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .List(offered_inner) {
-                return type_carrier_compatible(type_table, type_delta, required_inner, offered_inner)
+    if required == offered { return true }
+    req_kind: foundation.types_kind(type_table, type_delta, required)
+    off_kind: foundation.types_kind(type_table, type_delta, offered)
+    if req_kind == {
+        .List | .Option | .Shared -> {
+            if off_kind == req_kind {
+                return type_carrier_compatible(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered))
             }
         }
-        .Case(required_name, required_payload) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Case(offered_name, offered_payload) {
-                return required_name == offered_name && type_carrier_compatible(type_table, type_delta, required_payload, offered_payload)
+        .Case -> {
+            if off_kind == foundation.TypeKind.Case {
+                return type_i_ds.types_a_name(type_table, type_delta, required) == type_i_ds.types_a_name(type_table, type_delta, offered) && type_carrier_compatible(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, required), type_i_ds.types_b_type(type_table, type_delta, offered))
             }
         }
-        .Option(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Option(offered_inner) {
-                return type_carrier_compatible(type_table, type_delta, required_inner, offered_inner)
+        .Map -> {
+            required_key: type_i_ds.types_a_type(type_table, type_delta, required)
+            required_value: type_i_ds.types_b_type(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Map {
+                return type_carrier_compatible(type_table, type_delta, required_key, type_i_ds.types_a_type(type_table, type_delta, offered)) && type_carrier_compatible(type_table, type_delta, required_value, type_i_ds.types_b_type(type_table, type_delta, offered))
+            }
+            if off_kind == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, offered) == 2 && type_is_core_map_id(type_table, type_delta, type_i_ds.types_a_name(type_table, type_delta, offered)) {
+                return type_carrier_compatible(type_table, type_delta, required_key, type_i_ds.types_child_type(type_table, type_delta, offered, 0)) && type_carrier_compatible(type_table, type_delta, required_value, type_i_ds.types_child_type(type_table, type_delta, offered, 1))
             }
         }
-        .Shared(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Shared(offered_inner) {
-                return type_carrier_compatible(type_table, type_delta, required_inner, offered_inner)
+        .FixedList -> {
+            if off_kind == foundation.TypeKind.FixedList {
+                same_len: foundation.types_side(type_table, type_delta, required) == foundation.types_side(type_table, type_delta, offered) || type_views.types_measure(type_table, type_delta, required) == type_views.types_measure(type_table, type_delta, offered)
+                return same_len && type_carrier_compatible(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered))
             }
         }
-        .Map(required_key, _, required_value) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                return type_carrier_compatible(type_table, type_delta, required_key, offered_key) && type_carrier_compatible(type_table, type_delta, required_value, offered_value)
-            }
-            if foundation.types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) && offered_args.len() == 2 && type_is_core_map_head(offered_name) {
-                return type_carrier_compatible(type_table, type_delta, required_key, offered_args[0]) && type_carrier_compatible(type_table, type_delta, required_value, offered_args[1])
-            }
-        }
-        .FixedList(required_element, required_length) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .FixedList(offered_element, offered_length) {
-                return required_length == offered_length && type_carrier_compatible(type_table, type_delta, required_element, offered_element)
-            }
-        }
-        .Tuple(required_fields) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Tuple(offered_fields) {
-                if required_fields.len() != offered_fields.len() { return false }
-                loop (index, required_field) in required_fields {
-                    offered_field: offered_fields[index]
-                    if required_field.name != offered_field.name || !type_carrier_compatible(type_table, type_delta, required_field.ty, offered_field.ty) {
+        .Tuple -> {
+            if off_kind == foundation.TypeKind.Tuple {
+                count: foundation.types_child_count(type_table, type_delta, required)
+                if count != foundation.types_child_count(type_table, type_delta, offered) { return false }
+                ^index: 0
+                loop index < count {
+                    if type_i_ds.types_child(type_table, type_delta, required, index) != type_i_ds.types_child(type_table, type_delta, offered, index) || !type_carrier_compatible(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index + 1), type_i_ds.types_child_type(type_table, type_delta, offered, index + 1)) {
                         return false
                     }
+                    index += 2
                 }
                 return true
             }
         }
-        .Union(required_members) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Union(offered_members) {
-                if required_members.len() != offered_members.len() { return false }
-                loop (index, required_member) in required_members {
-                    if !type_carrier_compatible(type_table, type_delta, required_member, offered_members[index]) {
+        .Union -> {
+            if off_kind == foundation.TypeKind.Union {
+                count: foundation.types_child_count(type_table, type_delta, required)
+                if count != foundation.types_child_count(type_table, type_delta, offered) { return false }
+                loop index in 0..<count {
+                    if !type_carrier_compatible(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index)) {
                         return false
                     }
                 }
@@ -2714,142 +2804,166 @@ type_carrier_compatible: fn(type_table: foundation.Interner, type_delta: [founda
         // Two tags of one marker compare their payloads; a `core.crypto`
         // nominal tag on either side is that payload against the other type
         // (`^Secret` meets the tagged `Secret` of a vault row).
-        .Tagged(required_marker, required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Tagged(offered_marker, offered_inner) {
-                if required_marker == offered_marker {
-                    return type_carrier_compatible(type_table, type_delta, required_inner, offered_inner)
+        .Tagged -> {
+            required_inner: type_i_ds.types_a_type(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Tagged {
+                if foundation.types_side(type_table, type_delta, required) == foundation.types_side(type_table, type_delta, offered) || rel_tag_marker(type_table, type_delta, required) == rel_tag_marker(type_table, type_delta, offered) {
+                    return type_carrier_compatible(type_table, type_delta, required_inner, type_i_ds.types_a_type(type_table, type_delta, offered))
                 }
             }
-            if required_marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal}) {
+            if rel_tag_marker(type_table, type_delta, required) == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal}) {
                 return type_carrier_compatible(type_table, type_delta, required_inner, offered)
             }
         }
-        .Quantity(required_base, required_dimension) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Quantity(offered_base, offered_dimension) {
-                return required_dimension == offered_dimension && type_carrier_compatible(type_table, type_delta, required_base, offered_base)
+        .Quantity -> {
+            if off_kind == foundation.TypeKind.Quantity {
+                same_dim: foundation.types_side(type_table, type_delta, required) == foundation.types_side(type_table, type_delta, offered) || rel_dimension(type_table, type_delta, required) == rel_dimension(type_table, type_delta, offered)
+                return same_dim && type_carrier_compatible(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered))
             }
         }
-        .Result(required_ok, required_err) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Result(offered_ok, offered_err) {
-                return type_carrier_compatible(type_table, type_delta, required_ok, offered_ok) && type_carrier_compatible(type_table, type_delta, required_err, offered_err)
+        .Result -> {
+            if off_kind == foundation.TypeKind.Result {
+                return type_carrier_compatible(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered)) && type_carrier_compatible(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, required), type_i_ds.types_b_type(type_table, type_delta, offered))
             }
         }
-        .Apply(required_name, required_args) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) {
-                if required_name != offered_name || required_args.len() != offered_args.len() {
+        .Apply -> {
+            req_count: foundation.types_child_count(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Apply {
+                if type_i_ds.types_a_name(type_table, type_delta, required) != type_i_ds.types_a_name(type_table, type_delta, offered) || req_count != foundation.types_child_count(type_table, type_delta, offered) {
                     return false
                 }
-                loop (index, required_arg) in required_args {
-                    if !type_carrier_compatible(type_table, type_delta, required_arg, offered_args[index]) {
+                loop index in 0..<req_count {
+                    if !type_carrier_compatible(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index)) {
                         return false
                     }
                 }
                 return true
             }
-            if required_args.len() == 2 && type_is_core_map_head(required_name) {
-                if foundation.types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                    return type_carrier_compatible(type_table, type_delta, required_args[0], offered_key) && type_carrier_compatible(type_table, type_delta, required_args[1], offered_value)
-                }
+            if req_count == 2 && off_kind == foundation.TypeKind.Map && type_is_core_map_id(type_table, type_delta, type_i_ds.types_a_name(type_table, type_delta, required)) {
+                return type_carrier_compatible(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, 0), type_i_ds.types_a_type(type_table, type_delta, offered)) && type_carrier_compatible(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, 1), type_i_ds.types_b_type(type_table, type_delta, offered))
             }
         }
-        .Fn(_, _, _, _, _, _) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Fn(_, _, _, _, _, _) {
+        .Fn -> {
+            if off_kind == foundation.TypeKind.Fn {
                 return function_types_compatible(type_table, type_delta, required, offered)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure -> {}
     }
-    if foundation.types_view(type_table, type_delta, offered) == .Tagged(offered_marker, offered_inner) {
-        if offered_marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal}) {
-            return type_carrier_compatible(type_table, type_delta, required, offered_inner)
+    if off_kind == foundation.TypeKind.Tagged {
+        if rel_tag_marker(type_table, type_delta, offered) == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CoreCryptoNominal}) {
+            return type_carrier_compatible(type_table, type_delta, required, type_i_ds.types_a_type(type_table, type_delta, offered))
         }
     }
-    foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, required), foundation.types_syntax(type_table, type_delta, offered))
+    rel_types_equal(type_table, type_delta, required, offered)
 }
 
 // Whether `offered` tries to pass a `#Once` function where a repeatable `fn(...)`
 // is required, at top level or nested inside a carrier.
 type_once_fn_gap: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
-    req: if foundation.types_view(type_table, type_delta, required) == .Tagged(_, inner) { inner } else { required }
-    off: if foundation.types_view(type_table, type_delta, offered) == .Tagged(_, inner) { inner } else { offered }
-    if foundation.types_view(type_table, type_delta, req) == {
-        .Fn(req_params, req_ret, _, _, req_meta, _) -> {
-            if foundation.types_view(type_table, type_delta, off) == .Fn(off_params, off_ret, _, _, off_meta, _) {
-                if !foundation.function_metadata_is_once(req_meta) && foundation.function_metadata_is_once(off_meta) {
-                    return true
+    if required == offered { return false }
+    req: if foundation.types_kind(type_table, type_delta, required) == foundation.TypeKind.Tagged { type_i_ds.types_a_type(type_table, type_delta, required) } else { required }
+    off: if foundation.types_kind(type_table, type_delta, offered) == foundation.TypeKind.Tagged { type_i_ds.types_a_type(type_table, type_delta, offered) } else { offered }
+    if req == off { return false }
+    req_kind: foundation.types_kind(type_table, type_delta, req)
+    off_kind: foundation.types_kind(type_table, type_delta, off)
+    if req_kind != off_kind { return false }
+    if req_kind == {
+        .Fn -> {
+            if foundation.types_side(type_table, type_delta, off) != U32{0} {
+                off_meta: type_nodes.types_call_metadata(type_table, type_delta, off, type_nodes.TypeFnPart.Parameters).call_metadata
+                if foundation.function_metadata_is_once(off_meta) {
+                    req_meta: if foundation.types_side(type_table, type_delta, req) != U32{0} {
+                        type_nodes.types_call_metadata(type_table, type_delta, req, type_nodes.TypeFnPart.Parameters).call_metadata
+                    } else { None }
+                    if !foundation.function_metadata_is_once(req_meta) { return true }
                 }
-                if req_params.len() == off_params.len() {
-                    loop index in 0..<req_params.len() {
-                        if type_once_fn_gap(type_table, type_delta, req_params[index], off_params[index]) { return true }
-                    }
+            }
+            req_count: foundation.types_child_count(type_table, type_delta, req)
+            if req_count == foundation.types_child_count(type_table, type_delta, off) {
+                loop index in 0..<req_count {
+                    if type_once_fn_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, req, index), type_i_ds.types_child_type(type_table, type_delta, off, index)) { return true }
                 }
-                if !foundation.type_is_none(req_ret) && !foundation.type_is_none(off_ret) { return type_once_fn_gap(type_table, type_delta, req_ret, off_ret) }
+            }
+            req_ret: type_i_ds.types_a_type(type_table, type_delta, req)
+            off_ret: type_i_ds.types_a_type(type_table, type_delta, off)
+            if !foundation.type_is_none(req_ret) && !foundation.type_is_none(off_ret) { return type_once_fn_gap(type_table, type_delta, req_ret, off_ret) }
+            false
+        }
+        .Option | .List | .Shared | .FixedList -> type_once_fn_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, req), type_i_ds.types_a_type(type_table, type_delta, off))
+        .Result | .Map -> type_once_fn_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, req), type_i_ds.types_a_type(type_table, type_delta, off)) || type_once_fn_gap(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, req), type_i_ds.types_b_type(type_table, type_delta, off))
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, req)
+            if count == foundation.types_child_count(type_table, type_delta, off) {
+                ^index: 1
+                loop index < count {
+                    if type_once_fn_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, req, index), type_i_ds.types_child_type(type_table, type_delta, off, index)) { return true }
+                    index += 2
+                }
             }
             false
         }
-        .Option(ri) -> if foundation.types_view(type_table, type_delta, off) == .Option(oi) { type_once_fn_gap(type_table, type_delta, ri, oi) } else { false }
-        .List(ri) -> if foundation.types_view(type_table, type_delta, off) == .List(oi) { type_once_fn_gap(type_table, type_delta, ri, oi) } else { false }
-        .Shared(ri) -> if foundation.types_view(type_table, type_delta, off) == .Shared(oi) { type_once_fn_gap(type_table, type_delta, ri, oi) } else { false }
-        .Result(rok, rerr) -> if foundation.types_view(type_table, type_delta, off) == .Result(ook, oerr) { type_once_fn_gap(type_table, type_delta, rok, ook) || type_once_fn_gap(type_table, type_delta, rerr, oerr) } else { false }
-        .Map(rk, _, rv) -> if foundation.types_view(type_table, type_delta, off) == .Map(ok, _, ov) { type_once_fn_gap(type_table, type_delta, rk, ok) || type_once_fn_gap(type_table, type_delta, rv, ov) } else { false }
-        .Tuple(rfields) -> {
-            if foundation.types_view(type_table, type_delta, off) == .Tuple(ofields) && rfields.len() == ofields.len() {
-                loop index in 0..<rfields.len() {
-                    if type_once_fn_gap(type_table, type_delta, rfields[index].ty, ofields[index].ty) { return true }
-                }
-            }
-            false
-        }
-        .FixedList(re, _) -> if foundation.types_view(type_table, type_delta, off) == .FixedList(oe, _) { type_once_fn_gap(type_table, type_delta, re, oe) } else { false }
-        .Case(rn, rp) -> if foundation.types_view(type_table, type_delta, off) == .Case(on, op) && rn == on { type_once_fn_gap(type_table, type_delta, rp, op) } else { false }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
+        .Case -> type_i_ds.types_a_name(type_table, type_delta, req) == type_i_ds.types_a_name(type_table, type_delta, off) && type_once_fn_gap(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, req), type_i_ds.types_b_type(type_table, type_delta, off))
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .Apply | .TraitObject | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Quantity | .Measure -> false
     }
 }
 
 // Whether `offered` tries to pass a `#!Copy fn(...)` where a plain copyable
 // `fn(...)` is required, at top level or nested inside a carrier.
 type_unique_fn_gap: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
-    req: if foundation.types_view(type_table, type_delta, required) == .Tagged(_, inner) { inner } else { required }
-    off: if foundation.types_view(type_table, type_delta, offered) == .Tagged(_, inner) { inner } else { offered }
-    if foundation.types_view(type_table, type_delta, req) == {
-        .Fn(req_params, req_ret, _, _, req_meta, _) -> {
-            if foundation.types_view(type_table, type_delta, off) == .Fn(off_params, off_ret, _, _, off_meta, _) {
-                if !foundation.function_metadata_is_once(req_meta) && !foundation.function_metadata_is_unique(req_meta) && foundation.function_metadata_is_unique(off_meta) {
-                    return true
+    if required == offered { return false }
+    req: if foundation.types_kind(type_table, type_delta, required) == foundation.TypeKind.Tagged { type_i_ds.types_a_type(type_table, type_delta, required) } else { required }
+    off: if foundation.types_kind(type_table, type_delta, offered) == foundation.TypeKind.Tagged { type_i_ds.types_a_type(type_table, type_delta, offered) } else { offered }
+    if req == off { return false }
+    req_kind: foundation.types_kind(type_table, type_delta, req)
+    off_kind: foundation.types_kind(type_table, type_delta, off)
+    if req_kind != off_kind { return false }
+    if req_kind == {
+        .Fn -> {
+            if foundation.types_side(type_table, type_delta, off) != U32{0} {
+                off_meta: type_nodes.types_call_metadata(type_table, type_delta, off, type_nodes.TypeFnPart.Parameters).call_metadata
+                if foundation.function_metadata_is_unique(off_meta) {
+                    req_meta: if foundation.types_side(type_table, type_delta, req) != U32{0} {
+                        type_nodes.types_call_metadata(type_table, type_delta, req, type_nodes.TypeFnPart.Parameters).call_metadata
+                    } else { None }
+                    if !foundation.function_metadata_is_once(req_meta) && !foundation.function_metadata_is_unique(req_meta) { return true }
                 }
-                if req_params.len() == off_params.len() {
-                    loop index in 0..<req_params.len() {
-                        if type_unique_fn_gap(type_table, type_delta, off_params[index], req_params[index]) { return true }
-                    }
+            }
+            req_count: foundation.types_child_count(type_table, type_delta, req)
+            if req_count == foundation.types_child_count(type_table, type_delta, off) {
+                loop index in 0..<req_count {
+                    if type_unique_fn_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, off, index), type_i_ds.types_child_type(type_table, type_delta, req, index)) { return true }
                 }
-                if !foundation.type_is_none(req_ret) && !foundation.type_is_none(off_ret) { return type_unique_fn_gap(type_table, type_delta, req_ret, off_ret) }
+            }
+            req_ret: type_i_ds.types_a_type(type_table, type_delta, req)
+            off_ret: type_i_ds.types_a_type(type_table, type_delta, off)
+            if !foundation.type_is_none(req_ret) && !foundation.type_is_none(off_ret) { return type_unique_fn_gap(type_table, type_delta, req_ret, off_ret) }
+            false
+        }
+        .Option | .List | .Shared | .FixedList -> type_unique_fn_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, req), type_i_ds.types_a_type(type_table, type_delta, off))
+        .Result | .Map -> type_unique_fn_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, req), type_i_ds.types_a_type(type_table, type_delta, off)) || type_unique_fn_gap(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, req), type_i_ds.types_b_type(type_table, type_delta, off))
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, req)
+            if count == foundation.types_child_count(type_table, type_delta, off) {
+                ^index: 1
+                loop index < count {
+                    if type_unique_fn_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, req, index), type_i_ds.types_child_type(type_table, type_delta, off, index)) { return true }
+                    index += 2
+                }
             }
             false
         }
-        .Option(ri) -> if foundation.types_view(type_table, type_delta, off) == .Option(oi) { type_unique_fn_gap(type_table, type_delta, ri, oi) } else { false }
-        .List(ri) -> if foundation.types_view(type_table, type_delta, off) == .List(oi) { type_unique_fn_gap(type_table, type_delta, ri, oi) } else { false }
-        .Shared(ri) -> if foundation.types_view(type_table, type_delta, off) == .Shared(oi) { type_unique_fn_gap(type_table, type_delta, ri, oi) } else { false }
-        .Result(rok, rerr) -> if foundation.types_view(type_table, type_delta, off) == .Result(ook, oerr) { type_unique_fn_gap(type_table, type_delta, rok, ook) || type_unique_fn_gap(type_table, type_delta, rerr, oerr) } else { false }
-        .Map(rk, _, rv) -> if foundation.types_view(type_table, type_delta, off) == .Map(ok, _, ov) { type_unique_fn_gap(type_table, type_delta, rk, ok) || type_unique_fn_gap(type_table, type_delta, rv, ov) } else { false }
-        .Tuple(rfields) -> {
-            if foundation.types_view(type_table, type_delta, off) == .Tuple(ofields) && rfields.len() == ofields.len() {
-                loop index in 0..<rfields.len() {
-                    if type_unique_fn_gap(type_table, type_delta, rfields[index].ty, ofields[index].ty) { return true }
+        .Case -> type_i_ds.types_a_name(type_table, type_delta, req) == type_i_ds.types_a_name(type_table, type_delta, off) && type_unique_fn_gap(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, req), type_i_ds.types_b_type(type_table, type_delta, off))
+        .Apply -> {
+            count: foundation.types_child_count(type_table, type_delta, req)
+            if type_i_ds.types_a_name(type_table, type_delta, req) == type_i_ds.types_a_name(type_table, type_delta, off) && count == foundation.types_child_count(type_table, type_delta, off) {
+                loop index in 0..<count {
+                    if type_unique_fn_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, req, index), type_i_ds.types_child_type(type_table, type_delta, off, index)) { return true }
                 }
             }
             false
         }
-        .FixedList(re, _) -> if foundation.types_view(type_table, type_delta, off) == .FixedList(oe, _) { type_unique_fn_gap(type_table, type_delta, re, oe) } else { false }
-        .Case(rn, rp) -> if foundation.types_view(type_table, type_delta, off) == .Case(on, op) && rn == on { type_unique_fn_gap(type_table, type_delta, rp, op) } else { false }
-        .Apply(rhead, rargs) -> {
-            if foundation.types_view(type_table, type_delta, off) == .Apply(ohead, oargs) && rhead == ohead && rargs.len() == oargs.len() {
-                loop index in 0..<rargs.len() {
-                    if type_unique_fn_gap(type_table, type_delta, rargs[index], oargs[index]) { return true }
-                }
-            }
-            false
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Quantity | .Measure -> false
     }
 }
 
@@ -2877,131 +2991,135 @@ type_unique_fn_gap: fn(type_table: foundation.Interner, type_delta: [foundation.
 // (sema_type_written_fn_failure_gap). `nested` is false for the slot itself,
 // where the two forms convert.
 type_nested_fn_failure_gap: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, nested: Bool, widens: Bool{true}, narrows: Bool{false}) -> Bool? {
-    if foundation.types_view(type_table, type_delta, required) == {
-        .Fn(required_params, required_ret, _, _, required_metadata, _) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Fn(offered_params, offered_ret, _, _, _, _) {
+    if required == offered { return None }
+    req_kind: foundation.types_kind(type_table, type_delta, required)
+    off_kind: foundation.types_kind(type_table, type_delta, offered)
+    if req_kind == {
+        .Fn -> {
+            if off_kind == foundation.TypeKind.Fn {
+                required_ret: type_i_ds.types_a_type(type_table, type_delta, required)
+                offered_ret: type_i_ds.types_a_type(type_table, type_delta, offered)
                 required_fails: fn_return_fails(type_table, type_delta, required_ret)
                 offered_fails: fn_return_fails(type_table, type_delta, offered_ret)
                 if nested && !fn_return_is_never(required_ret) && !fn_return_is_never(offered_ret) {
                     if required_fails && !offered_fails && !widens { return Val(true) }
                     if !required_fails && offered_fails && !narrows { return Val(false) }
                 }
-                if required_params.len() == offered_params.len() {
-                    loop (index, required_param) in required_params {
+                req_count: foundation.types_child_count(type_table, type_delta, required)
+                if req_count == foundation.types_child_count(type_table, type_delta, offered) {
+                    required_metadata: if foundation.types_side(type_table, type_delta, required) != U32{0} {
+                        type_nodes.types_call_metadata(type_table, type_delta, required, type_nodes.TypeFnPart.Parameters).call_metadata
+                    } else { None }
+                    loop index in 0..<req_count {
+                        required_param: type_i_ds.types_child_type(type_table, type_delta, required, index)
+                        offered_param: type_i_ds.types_child_type(type_table, type_delta, offered, index)
                         if nested {
                             // A parameter turns the place around; a written
                             // one keeps one form.
                             written: call_fn_param_convention(required_metadata, index) == foundation.AccessConvention.Write
-                            if type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true, widens: !written && narrows, narrows: !written && widens) == .Val(inner_gap) { return Val(inner_gap) }
+                            if type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_param, true, widens: !written && narrows, narrows: !written && widens) == .Val(inner_gap) { return Val(inner_gap) }
                             skip
                         }
                         if call_fn_param_convention(required_metadata, index) == foundation.AccessConvention.Write {
-                            if type_written_fn_failure_gap(type_table, type_delta, required_param, offered_params[index]) == .Val(written_gap) { return Val(written_gap) }
+                            if type_written_fn_failure_gap(type_table, type_delta, required_param, offered_param) == .Val(written_gap) { return Val(written_gap) }
                         }
-                        if type_parameter_fn_failure_gap(type_table, type_delta, required_param, offered_params[index]) == .Val(read_gap) { return Val(read_gap) }
+                        if type_parameter_fn_failure_gap(type_table, type_delta, required_param, offered_param) == .Val(read_gap) { return Val(read_gap) }
                     }
                 }
                 if !foundation.type_is_none(required_ret) && !foundation.type_is_none(offered_ret) {
-                    offered_value: offered_ret
-                    required_value: required_ret
-                    return type_nested_fn_failure_gap(type_table, type_delta, fn_return_success(type_table, type_delta, required_value), fn_return_success(type_table, type_delta, offered_value), true, widens: widens, narrows: narrows)
+                    return type_nested_fn_failure_gap(type_table, type_delta, fn_return_success(type_table, type_delta, required_ret), fn_return_success(type_table, type_delta, offered_ret), true, widens: widens, narrows: narrows)
                 }
             }
         }
-        .List(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .List(offered_inner) {
-                return type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true, widens: widens, narrows: narrows)
+        .List | .Option | .FixedList -> {
+            if off_kind == req_kind {
+                return type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered), true, widens: widens, narrows: narrows)
             }
         }
-        .Option(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Option(offered_inner) {
-                return type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true, widens: widens, narrows: narrows)
+        .Shared -> {
+            if off_kind == foundation.TypeKind.Shared {
+                return type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered), true, widens: false, narrows: false)
             }
         }
-        .Shared(required_inner) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Shared(offered_inner) {
-                return type_nested_fn_failure_gap(type_table, type_delta, required_inner, offered_inner, true, widens: false, narrows: false)
-            }
-        }
-        .Map(required_key, _, required_value) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                if type_nested_fn_failure_gap(type_table, type_delta, required_key, offered_key, true, widens: false, narrows: false) == .Val(found) {
+        .Map -> {
+            required_key: type_i_ds.types_a_type(type_table, type_delta, required)
+            required_value: type_i_ds.types_b_type(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Map {
+                if type_nested_fn_failure_gap(type_table, type_delta, required_key, type_i_ds.types_a_type(type_table, type_delta, offered), true, widens: false, narrows: false) == .Val(found) {
                     return Val(found)
                 }
-                return type_nested_fn_failure_gap(type_table, type_delta, required_value, offered_value, true, widens: widens, narrows: narrows)
+                return type_nested_fn_failure_gap(type_table, type_delta, required_value, type_i_ds.types_b_type(type_table, type_delta, offered), true, widens: widens, narrows: narrows)
             }
-            if foundation.types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) && offered_args.len() == 2 && type_is_core_map_head(offered_name) {
-                if type_nested_fn_failure_gap(type_table, type_delta, required_key, offered_args[0], true, widens: false, narrows: false) == .Val(found) {
+            if off_kind == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, offered) == 2 && type_is_core_map_id(type_table, type_delta, type_i_ds.types_a_name(type_table, type_delta, offered)) {
+                if type_nested_fn_failure_gap(type_table, type_delta, required_key, type_i_ds.types_child_type(type_table, type_delta, offered, 0), true, widens: false, narrows: false) == .Val(found) {
                     return Val(found)
                 }
-                return type_nested_fn_failure_gap(type_table, type_delta, required_value, offered_args[1], true, widens: widens, narrows: narrows)
+                return type_nested_fn_failure_gap(type_table, type_delta, required_value, type_i_ds.types_child_type(type_table, type_delta, offered, 1), true, widens: widens, narrows: narrows)
             }
         }
-        .FixedList(required_element, _) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .FixedList(offered_element, _) {
-                return type_nested_fn_failure_gap(type_table, type_delta, required_element, offered_element, true, widens: widens, narrows: narrows)
+        .Tuple -> {
+            if off_kind == foundation.TypeKind.Tuple {
+                count: foundation.types_child_count(type_table, type_delta, required)
+                if count != foundation.types_child_count(type_table, type_delta, offered) { return None }
+                ^index: 1
+                loop index < count {
+                    if type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index), true, widens: widens, narrows: narrows) == .Val(found) {
+                        return Val(found)
+                    }
+                    index += 2
+                }
             }
         }
-        .Tuple(required_fields) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Tuple(offered_fields) {
-                if required_fields.len() != offered_fields.len() { return None }
-                loop (index, required_field) in required_fields {
-                    if type_nested_fn_failure_gap(type_table, type_delta, required_field.ty, offered_fields[index].ty, true, widens: widens, narrows: narrows) == .Val(found) {
+        .Union -> {
+            if off_kind == foundation.TypeKind.Union {
+                count: foundation.types_child_count(type_table, type_delta, required)
+                if count != foundation.types_child_count(type_table, type_delta, offered) { return None }
+                loop index in 0..<count {
+                    if type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index), true, widens: widens, narrows: narrows) == .Val(found) {
                         return Val(found)
                     }
                 }
             }
         }
-        .Union(required_members) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Union(offered_members) {
-                if required_members.len() != offered_members.len() { return None }
-                loop (index, required_member) in required_members {
-                    if type_nested_fn_failure_gap(type_table, type_delta, required_member, offered_members[index], true, widens: widens, narrows: narrows) == .Val(found) {
-                        return Val(found)
-                    }
-                }
-            }
-        }
-        .Result(required_ok, required_err) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Result(offered_ok, offered_err) {
-                if type_nested_fn_failure_gap(type_table, type_delta, required_ok, offered_ok, true, widens: widens, narrows: narrows) == .Val(found) {
+        .Result -> {
+            if off_kind == foundation.TypeKind.Result {
+                if type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), type_i_ds.types_a_type(type_table, type_delta, offered), true, widens: widens, narrows: narrows) == .Val(found) {
                     return Val(found)
                 }
-                return type_nested_fn_failure_gap(type_table, type_delta, required_err, offered_err, true, widens: widens, narrows: narrows)
+                return type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, required), type_i_ds.types_b_type(type_table, type_delta, offered), true, widens: widens, narrows: narrows)
             }
         }
         // An applied type's argument may stand anywhere in its definition
         // (a field, a parameter of a function it holds, a cell), so it keeps
         // one form.
-        .Apply(required_name, required_args) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Apply(offered_name, offered_args) {
-                if required_name != offered_name || required_args.len() != offered_args.len() {
+        .Apply -> {
+            req_count: foundation.types_child_count(type_table, type_delta, required)
+            if off_kind == foundation.TypeKind.Apply {
+                if type_i_ds.types_a_name(type_table, type_delta, required) != type_i_ds.types_a_name(type_table, type_delta, offered) || req_count != foundation.types_child_count(type_table, type_delta, offered) {
                     return None
                 }
-                loop (index, required_arg) in required_args {
-                    if type_nested_fn_failure_gap(type_table, type_delta, required_arg, offered_args[index], true, widens: false, narrows: false) == .Val(found) {
+                loop index in 0..<req_count {
+                    if type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, index), type_i_ds.types_child_type(type_table, type_delta, offered, index), true, widens: false, narrows: false) == .Val(found) {
                         return Val(found)
                     }
                 }
             }
-            if required_args.len() == 2 && type_is_core_map_head(required_name) {
-                if foundation.types_view(type_table, type_delta, offered) == .Map(offered_key, _, offered_value) {
-                    if type_nested_fn_failure_gap(type_table, type_delta, required_args[0], offered_key, true, widens: false, narrows: false) == .Val(found) {
-                        return Val(found)
-                    }
-                    return type_nested_fn_failure_gap(type_table, type_delta, required_args[1], offered_value, true, widens: widens, narrows: narrows)
+            if req_count == 2 && off_kind == foundation.TypeKind.Map && type_is_core_map_id(type_table, type_delta, type_i_ds.types_a_name(type_table, type_delta, required)) {
+                if type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, 0), type_i_ds.types_a_type(type_table, type_delta, offered), true, widens: false, narrows: false) == .Val(found) {
+                    return Val(found)
                 }
+                return type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, required, 1), type_i_ds.types_b_type(type_table, type_delta, offered), true, widens: widens, narrows: narrows)
             }
         }
         // A tag keeps its payload's representation; one tag over the slot
         // keeps the slot's own nesting.
-        .Tagged(_, required_inner) -> return type_nested_fn_failure_gap(type_table, type_delta, required_inner, expr_unwrap_tag(type_table, type_delta, offered), nested, widens: widens, narrows: narrows)
-        .Case(_, required_payload) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .Case(_, offered_payload) {
-                return type_nested_fn_failure_gap(type_table, type_delta, required_payload, offered_payload, true, widens: widens, narrows: narrows)
+        .Tagged -> return type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, required), expr_unwrap_tag(type_table, type_delta, offered), nested, widens: widens, narrows: narrows)
+        .Case -> {
+            if off_kind == foundation.TypeKind.Case {
+                return type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, required), type_i_ds.types_b_type(type_table, type_delta, offered), true, widens: widens, narrows: narrows)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> {}
     }
     None
 }
@@ -3010,62 +3128,96 @@ type_nested_fn_failure_gap: fn(type_table: foundation.Interner, type_delta: [fou
 // `[K: V]` (`TypeView.Map`), preserving every other carrier intact.
 type_canonicalize_core_map: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
     if foundation.type_is_none(ty) { return ty }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> {
-            rewritten: [loop arg in args { type_canonicalize_core_map(type_table, ^type_delta, arg) }]
-            if rewritten.len() == 2 && type_is_core_map_head(name) {
-                return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Map{key: rewritten[0], key_span: None, value: rewritten[1]})
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == {
+        .Apply -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            head: type_i_ds.types_a_name(type_table, type_delta, ty)
+            is_core_map: count == 2 && type_is_core_map_id(type_table, type_delta, head)
+            ^rewritten: [foundation.TypeID]{}
+            ^changed: false
+            loop index in 0..<count {
+                arg: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                arg_c: type_canonicalize_core_map(type_table, ^type_delta, arg)
+                if arg_c != arg { changed = true }
+                rewritten.push(arg_c)
             }
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: name, args: rewritten})
+            if is_core_map {
+                return type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Map, rewritten[0].id, rewritten[1].id, U32{0})
+            }
+            if !changed { return ty }
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Apply, head.id, U32{0}, U32{0}, [U32]{}, rewritten)
         }
-        .List(inner) -> {
+        .List | .FixedList | .Shared | .Option | .Tagged -> {
+            inner: type_i_ds.types_a_type(type_table, type_delta, ty)
             inner_c: type_canonicalize_core_map(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: inner_c})
+            if inner_c == inner { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, inner_c.id, U32{0}, side)
         }
-        .FixedList(inner, len) -> {
-            inner_c: type_canonicalize_core_map(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.FixedList{elem: inner_c, len: len})
+        .Result | .Map -> {
+            a: type_i_ds.types_a_type(type_table, type_delta, ty)
+            b: type_i_ds.types_b_type(type_table, type_delta, ty)
+            a_c: type_canonicalize_core_map(type_table, ^type_delta, a)
+            b_c: type_canonicalize_core_map(type_table, ^type_delta, b)
+            if a_c == a && b_c == b { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, a_c.id, b_c.id, side)
         }
-        .Shared(inner) -> {
-            inner_c: type_canonicalize_core_map(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Shared{inner: inner_c})
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^children: [U32]{}
+            ^changed: false
+            ^index: 0
+            loop index < count {
+                name_raw: type_i_ds.types_child(type_table, type_delta, ty, index)
+                field_ty: type_i_ds.types_child_type(type_table, type_delta, ty, index + 1)
+                field_c: type_canonicalize_core_map(type_table, ^type_delta, field_ty)
+                if field_c != field_ty { changed = true }
+                children.push(name_raw)
+                children.push(field_c.id)
+                index += 2
+            }
+            if !changed { return ty }
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
         }
-        .Option(inner) -> {
-            inner_c: type_canonicalize_core_map(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: inner_c})
+        .Union -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^rewritten: [foundation.TypeID]{}
+            ^changed: false
+            loop index in 0..<count {
+                member: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                member_c: type_canonicalize_core_map(type_table, ^type_delta, member)
+                if member_c != member { changed = true }
+                rewritten.push(member_c)
+            }
+            if !changed { return ty }
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Union, U32{0}, U32{0}, U32{0}, [U32]{}, rewritten)
         }
-        .Result(ok, err) -> {
-            ok_c: type_canonicalize_core_map(type_table, ^type_delta, ok)
-            err_c: type_canonicalize_core_map(type_table, ^type_delta, err)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: ok_c, err: err_c})
-        }
-        .Map(k, kspan, v) -> {
-            k_c: type_canonicalize_core_map(type_table, ^type_delta, k)
-            v_c: type_canonicalize_core_map(type_table, ^type_delta, v)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Map{key: k_c, key_span: kspan, value: v_c})
-        }
-        .Tuple(fields) -> {
-            rewritten: [loop field in fields { foundation.TypeIDTupleField{name: field.name.copy(), ty: type_canonicalize_core_map(type_table, ^type_delta, field.ty)} }]
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tuple{fields: rewritten})
-        }
-        .Union(members) -> {
-            rewritten: [loop member in members { type_canonicalize_core_map(type_table, ^type_delta, member) }]
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Union{members: rewritten})
-        }
-        .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            rewritten: [loop param in params { type_canonicalize_core_map(type_table, ^type_delta, param) }]
+        .Fn -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^rewritten: [foundation.TypeID]{}
+            ^changed: false
+            loop index in 0..<count {
+                param: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                param_c: type_canonicalize_core_map(type_table, ^type_delta, param)
+                if param_c != param { changed = true }
+                rewritten.push(param_c)
+            }
+            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
             ret_c: type_canonicalize_core_map(type_table, ^type_delta, ret)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: rewritten, ret: ret_c, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
+            if !changed && ret_c == ret { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Fn, ret_c.id, U32{0}, side, [U32]{}, rewritten)
         }
-        .Tagged(marker, inner) -> {
-            inner_c: type_canonicalize_core_map(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tagged{marker: marker, inner: inner_c})
-        }
-        .Case(name, payload) -> {
+        .Case -> {
+            payload: type_i_ds.types_b_type(type_table, type_delta, ty)
             payload_c: type_canonicalize_core_map(type_table, ^type_delta, payload)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Case{name: name, payload: payload_c})
+            if payload_c == payload { return ty }
+            head_id: type_i_ds.types_a_name(type_table, type_delta, ty).id
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Case, head_id, payload_c.id, U32{0})
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> ty
     }
 }
 
@@ -3079,98 +3231,140 @@ type_canonicalize_core_map: fn(type_table: foundation.Interner, type_delta: ^[fo
 // function's parameters and return) keep their form either way: the callee
 // may store a failing one where its caller reads a non-failing one.
 type_written_fn_failure_gap: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool? {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, required)) == .Fn(required_params, required_ret, _, _, _, _) {
-        if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, offered)) == .Fn(offered_params, offered_ret, _, _, _, _) {
-            if !fn_return_is_never(required_ret) && !fn_return_is_never(offered_ret) {
-                required_errs: fn_return_may_err(type_table, type_delta, required_ret)
-                if required_errs != fn_return_may_err(type_table, type_delta, offered_ret) { return Val(required_errs) }
-            }
-            if required_params.len() == offered_params.len() {
-                loop (index, required_param) in required_params {
-                    if type_nested_fn_failure_gap(type_table, type_delta, required_param, offered_params[index], true, widens: false, narrows: false) == .Val(found) {
-                        return Val(found)
-                    }
+    if required == offered { return None }
+    req_unwrapped: expr_unwrap_tag(type_table, type_delta, required)
+    off_unwrapped: expr_unwrap_tag(type_table, type_delta, offered)
+    if req_unwrapped == off_unwrapped { return None }
+    if foundation.types_kind(type_table, type_delta, req_unwrapped) == foundation.TypeKind.Fn && foundation.types_kind(type_table, type_delta, off_unwrapped) == foundation.TypeKind.Fn {
+        required_ret: type_i_ds.types_a_type(type_table, type_delta, req_unwrapped)
+        offered_ret: type_i_ds.types_a_type(type_table, type_delta, off_unwrapped)
+        if !fn_return_is_never(required_ret) && !fn_return_is_never(offered_ret) {
+            required_errs: fn_return_may_err(type_table, type_delta, required_ret)
+            if required_errs != fn_return_may_err(type_table, type_delta, offered_ret) { return Val(required_errs) }
+        }
+        req_count: foundation.types_child_count(type_table, type_delta, req_unwrapped)
+        if req_count == foundation.types_child_count(type_table, type_delta, off_unwrapped) {
+            loop index in 0..<req_count {
+                if type_nested_fn_failure_gap(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, req_unwrapped, index), type_i_ds.types_child_type(type_table, type_delta, off_unwrapped, index), true, widens: false, narrows: false) == .Val(found) {
+                    return Val(found)
                 }
             }
-            if !foundation.type_is_none(required_ret) && !foundation.type_is_none(offered_ret) {
-                offered_value: offered_ret
-                required_value: required_ret
-                return type_nested_fn_failure_gap(type_table, type_delta, fn_return_success(type_table, type_delta, required_value), fn_return_success(type_table, type_delta, offered_value), true, widens: false, narrows: false)
-            }
-            return None
         }
+        if !foundation.type_is_none(required_ret) && !foundation.type_is_none(offered_ret) {
+            return type_nested_fn_failure_gap(type_table, type_delta, fn_return_success(type_table, type_delta, required_ret), fn_return_success(type_table, type_delta, offered_ret), true, widens: false, narrows: false)
+        }
+        return None
     }
-    type_nested_fn_failure_gap(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, required), expr_unwrap_tag(type_table, type_delta, offered), true, widens: false, narrows: false)
+    type_nested_fn_failure_gap(type_table, type_delta, req_unwrapped, off_unwrapped, true, widens: false, narrows: false)
 }
 
 fn_return_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, value) == .Result(ok, _) { return ok }
-    value.copy()
+    if foundation.types_kind(type_table, type_delta, value) == foundation.TypeKind.Result {
+        return type_i_ds.types_a_type(type_table, type_delta, value)
+    }
+    value
 }
 
 // `ty` with every function type inside it as its success-only form, so two
 // types that differ only in whether the functions they hold can fail compare
 // equal (E0638 names that difference).
 type_fn_failure_blind: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
-            blind_params: [loop param in params { type_fn_failure_blind(type_table, ^type_delta, param) }]
-            blind_ret: if !foundation.type_is_none(ret) { Val(type_fn_failure_blind(type_table, ^type_delta, fn_return_success(type_table, type_delta, ret))) } else { None }
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Fn{params: blind_params, ret: blind_ret ?? foundation.type_none(), effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()})
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == {
+        .Fn -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^blind_params: [foundation.TypeID]{}
+            ^changed: false
+            loop index in 0..<count {
+                param: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                param_b: type_fn_failure_blind(type_table, ^type_delta, param)
+                if param_b != param { changed = true }
+                blind_params.push(param_b)
+            }
+            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
+            blind_ret: if !foundation.type_is_none(ret) {
+                ret_succ: fn_return_success(type_table, type_delta, ret)
+                type_fn_failure_blind(type_table, ^type_delta, ret_succ)
+            } else { foundation.type_none() }
+            if !changed && blind_ret == ret { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Fn, blind_ret.id, U32{0}, side, [U32]{}, blind_params)
         }
-        .List(inner) -> {
-            _tid_827: type_fn_failure_blind(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: _tid_827})
-        }
-        .Option(inner) -> {
+        .List | .Option | .Shared | .FixedList | .Tagged -> {
+            inner: type_i_ds.types_a_type(type_table, type_delta, ty)
             blind_inner: type_fn_failure_blind(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: blind_inner})
+            if blind_inner == inner { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, blind_inner.id, U32{0}, side)
         }
-        .Shared(inner) -> {
-            _sw_1: type_fn_failure_blind(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Shared{inner: _sw_1})
+        .Map | .Result -> {
+            a: type_i_ds.types_a_type(type_table, type_delta, ty)
+            b: type_i_ds.types_b_type(type_table, type_delta, ty)
+            a_b: type_fn_failure_blind(type_table, ^type_delta, a)
+            b_b: type_fn_failure_blind(type_table, ^type_delta, b)
+            if a_b == a && b_b == b { return ty }
+            side: foundation.types_side(type_table, type_delta, ty)
+            type_views.types_intern_row(type_table, ^type_delta, kind, a_b.id, b_b.id, side)
         }
-        .Map(key, key_span, value) -> {
-            _sw_1: type_fn_failure_blind(type_table, ^type_delta, key)
-            _sw_2: type_fn_failure_blind(type_table, ^type_delta, value)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Map{key: _sw_1, key_span: key_span, value: _sw_2})
+        .Apply -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^blind_args: [foundation.TypeID]{}
+            ^changed: false
+            loop index in 0..<count {
+                arg: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                arg_b: type_fn_failure_blind(type_table, ^type_delta, arg)
+                if arg_b != arg { changed = true }
+                blind_args.push(arg_b)
+            }
+            if !changed { return ty }
+            head_id: type_i_ds.types_a_name(type_table, type_delta, ty).id
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Apply, head_id, U32{0}, U32{0}, [U32]{}, blind_args)
         }
-        .FixedList(element, length) -> {
-            _sw_1: type_fn_failure_blind(type_table, ^type_delta, element)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.FixedList{elem: _sw_1, len: length})
+        .Union -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^blind_members: [foundation.TypeID]{}
+            ^changed: false
+            loop index in 0..<count {
+                member: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+                member_b: type_fn_failure_blind(type_table, ^type_delta, member)
+                if member_b != member { changed = true }
+                blind_members.push(member_b)
+            }
+            if !changed { return ty }
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Union, U32{0}, U32{0}, U32{0}, [U32]{}, blind_members)
         }
-        .Result(ok, err) -> {
-            _sw_1: type_fn_failure_blind(type_table, ^type_delta, ok)
-            _sw_2: type_fn_failure_blind(type_table, ^type_delta, err)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: _sw_1, err: _sw_2})
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            ^children: [U32]{}
+            ^changed: false
+            ^index: 0
+            loop index < count {
+                name_raw: type_i_ds.types_child(type_table, type_delta, ty, index)
+                field_ty: type_i_ds.types_child_type(type_table, type_delta, ty, index + 1)
+                field_b: type_fn_failure_blind(type_table, ^type_delta, field_ty)
+                if field_b != field_ty { changed = true }
+                children.push(name_raw)
+                children.push(field_b.id)
+                index += 2
+            }
+            if !changed { return ty }
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Tuple, U32{0}, U32{0}, U32{0}, children)
         }
-        .Apply(name, args) -> {
-            blind_args: [loop arg in args { type_fn_failure_blind(type_table, ^type_delta, arg) }]
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: name, args: blind_args})
+        .Case -> {
+            payload: type_i_ds.types_b_type(type_table, type_delta, ty)
+            payload_b: type_fn_failure_blind(type_table, ^type_delta, payload)
+            if payload_b == payload { return ty }
+            head_id: type_i_ds.types_a_name(type_table, type_delta, ty).id
+            type_views.types_intern_row(type_table, ^type_delta, foundation.TypeKind.Case, head_id, payload_b.id, U32{0})
         }
-        .Union(members) -> {
-            blind_members: [loop member in members { type_fn_failure_blind(type_table, ^type_delta, member) }]
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Union{members: blind_members})
-        }
-        .Tuple(fields) -> {
-            blind_fields: [loop field in fields { foundation.TypeIDTupleField{name: field.name.copy(), ty: type_fn_failure_blind(type_table, ^type_delta, field.ty)} }]
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tuple{fields: blind_fields})
-        }
-        .Tagged(marker, inner) -> {
-            _sw_1: type_fn_failure_blind(type_table, ^type_delta, inner)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tagged{marker: marker.copy(), inner: _sw_1})
-        }
-        .Case(name, payload) -> {
-            _sw_1: type_fn_failure_blind(type_table, ^type_delta, payload)
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Case{name: name, payload: _sw_1})
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty.copy()
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> ty
     }
 }
 
 // State-free assignment cases. Nominal aliases, trait implementation, and
 // knowledge-loss gates require the module registries owned by the full checker.
 type_assignable: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
+    if required == offered { return true }
     // Value-slot comparison is recursive: callable metadata may differ at any
     // container depth, but required labels, effects and view origins still hold.
     if type_carrier_compatible(type_table, type_delta, required, offered) {
@@ -3180,26 +3374,41 @@ type_assignable: fn(type_table: foundation.Interner, type_delta: [foundation.Int
         return type_obligations_satisfy(type_table, type_delta, required, offered)
     }
     if type_compute_tensor_compatible(type_table, type_delta, required, offered) { return true }
-    if foundation.types_view(type_table, type_delta, required) == {
-        .List(required_element) -> {
-            if foundation.types_view(type_table, type_delta, offered) == .FixedList(offered_element, _) {
-                return foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, required_element), foundation.types_syntax(type_table, type_delta, offered_element)) && type_obligations_satisfy(type_table, type_delta, required_element, offered_element)
+    if foundation.types_kind(type_table, type_delta, required) == {
+        .List -> {
+            if foundation.types_kind(type_table, type_delta, offered) == foundation.TypeKind.FixedList {
+                required_element: type_i_ds.types_a_type(type_table, type_delta, required)
+                offered_element: type_i_ds.types_a_type(type_table, type_delta, offered)
+                return rel_types_equal(type_table, type_delta, required_element, offered_element) && type_obligations_satisfy(type_table, type_delta, required_element, offered_element)
             }
         }
-        .Union(members) -> {
-            loop member in members {
-                if foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, member), foundation.types_syntax(type_table, type_delta, offered)) && type_obligations_satisfy(type_table, type_delta, member, offered) { return true }
+        .Union -> {
+            req_count: foundation.types_child_count(type_table, type_delta, required)
+            loop index in 0..<req_count {
+                member: type_i_ds.types_child_type(type_table, type_delta, required, index)
+                if rel_types_equal(type_table, type_delta, member, offered) && type_obligations_satisfy(type_table, type_delta, member, offered) { return true }
             }
             // A smaller union widens whole into one holding all its members.
             // A container of it does not (sema_type_carrier_compatible).
-            if foundation.types_view(type_table, type_delta, offered) == .Union(offered_members) {
-                return type_union_covers(type_table, type_delta, members, offered_members)
+            if foundation.types_kind(type_table, type_delta, offered) == foundation.TypeKind.Union {
+                off_count: foundation.types_child_count(type_table, type_delta, offered)
+                loop off_index in 0..<off_count {
+                    offered_member: type_i_ds.types_child_type(type_table, type_delta, offered, off_index)
+                    covered: loop req_index in 0..<req_count {
+                        member: type_i_ds.types_child_type(type_table, type_delta, required, req_index)
+                        if rel_types_equal(type_table, type_delta, member, offered_member) && type_obligations_satisfy(type_table, type_delta, member, offered_member) {
+                            break true
+                        }
+                    } ?? false
+                    if !covered { return false }
+                }
+                return true
             }
         }
         // A record whose members are the same named members in another
         // order converts by value. A container of it does not.
-        .Tuple(_) -> return type_record_converts(type_table, type_delta, required, offered)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Tuple -> return type_record_converts(type_table, type_delta, required, offered)
+        .Int | .Float | .Bool | .String | .Char | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Case | .Quantity | .Measure -> {}
     }
     false
 }
@@ -3208,22 +3417,29 @@ type_assignable: fn(type_table: foundation.Interner, type_delta: [foundation.Int
 // record `required`, each of the same type, in another order: it converts
 // by value.
 type_record_converts: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> Bool {
-    required_fields: if foundation.types_view(type_table, type_delta, required) == .Tuple(fields) { fields } else {
+    if foundation.types_kind(type_table, type_delta, required) != foundation.TypeKind.Tuple || foundation.types_kind(type_table, type_delta, offered) != foundation.TypeKind.Tuple {
         return false
     }
-    offered_fields: if foundation.types_view(type_table, type_delta, offered) == .Tuple(fields) { fields } else {
-        return false
-    }
-    if required_fields.len() != offered_fields.len() { return false }
+    count: foundation.types_child_count(type_table, type_delta, required)
+    if count != foundation.types_child_count(type_table, type_delta, offered) { return false }
     ^reordered: false
-    loop (index, required_field) in required_fields {
-        if required_field.name != offered_fields[index].name { reordered = true }
-        matched: loop offered_field in offered_fields {
-            if offered_field.name == required_field.name {
-                break foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, required_field.ty), foundation.types_syntax(type_table, type_delta, offered_field.ty)) && type_obligations_satisfy(type_table, type_delta, required_field.ty, offered_field.ty)
+    ^index: 0
+    loop index < count {
+        req_name: type_i_ds.types_child(type_table, type_delta, required, index)
+        req_ty: type_i_ds.types_child_type(type_table, type_delta, required, index + 1)
+        if req_name != type_i_ds.types_child(type_table, type_delta, offered, index) { reordered = true }
+        ^off_index: 0
+        ^matched: false
+        loop off_index < count {
+            if type_i_ds.types_child(type_table, type_delta, offered, off_index) == req_name {
+                off_ty: type_i_ds.types_child_type(type_table, type_delta, offered, off_index + 1)
+                matched = rel_types_equal(type_table, type_delta, req_ty, off_ty) && type_obligations_satisfy(type_table, type_delta, req_ty, off_ty)
+                break
             }
-        } ?? false
+            off_index += 2
+        }
         if !matched { return false }
+        index += 2
     }
     reordered
 }
@@ -3232,7 +3448,7 @@ type_record_converts: fn(type_table: foundation.Interner, type_delta: [foundatio
 type_union_covers: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], members: [foundation.TypeID], offered_members: [foundation.TypeID]) -> Bool {
     loop offered_member in offered_members {
         covered: loop member in members {
-            if foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, member), foundation.types_syntax(type_table, type_delta, offered_member)) && type_obligations_satisfy(type_table, type_delta, member, offered_member) {
+            if rel_types_equal(type_table, type_delta, member, offered_member) && type_obligations_satisfy(type_table, type_delta, member, offered_member) {
                 break true
             }
         } ?? false
@@ -3341,7 +3557,9 @@ type_graph_resolve_apply_name: fn(type_delta: ^[foundation.InternerDelta], graph
         if names_mod.module_is_core(resolved.source_module_identity) {
             builtin: resolved_ty2(^type_delta, graph, resolved)
             if !foundation.type_is_none(builtin) {
-                if foundation.types_view(graph.interner, type_delta, builtin) == .Named(leaf) { return leaf }
+                if foundation.types_kind(graph.interner, type_delta, builtin) == foundation.TypeKind.Named {
+                    return type_i_ds.types_a_name_text(graph.interner, type_delta, builtin)
+                }
             }
         }
     }
@@ -3467,53 +3685,62 @@ type_compiler_owned_name: fn(name: String) -> Bool {
 // E0179, so the argument's mismatch against it is no second error (#6294,
 // #5540).
 type_names_undeclared: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, generic_names: [String]) -> Bool {
-    if foundation.types_kind(graph.interner, type_delta, ty) == {
-        .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Quantity | .Measure -> return false
-        .Named | .Apply | .List | .Map | .Shared | .Option | .Result | .Fn | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case -> {}
-    }
-    if foundation.types_view(graph.interner, type_delta, ty) == {
-        .Never -> false
-        .Named(name) -> (type_written_name_unknown(^type_delta, graph, caller, name, generic_names) && !type_graph_declares_name(graph, name)) || type_core_leaf_unanswered(^type_delta, graph, caller, name, generic_names) != None
-        .Apply(name, args) -> {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
+        .Never | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Quantity | .Measure -> false
+        .Named -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+            (type_written_name_unknown(^type_delta, graph, caller, name, generic_names) && !type_graph_declares_name(graph, name)) || type_core_leaf_unanswered(^type_delta, graph, caller, name, generic_names) != None
+        }
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
             if type_written_name_unknown(^type_delta, graph, caller, name, generic_names) && !type_graph_declares_name(graph, name) {
                 return true
             }
             if type_core_leaf_unanswered(^type_delta, graph, caller, name, generic_names) != None { return true }
-            loop arg in args {
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                arg: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
                 if type_names_undeclared(^type_delta, graph, caller, arg, generic_names) { return true }
             }
             false
         }
-        .List(inner) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) -> type_names_undeclared(^type_delta, graph, caller, inner, generic_names)
-        .Result(ok, err) | .Map(ok, _, err) -> type_names_undeclared(^type_delta, graph, caller, ok, generic_names) || type_names_undeclared(^type_delta, graph, caller, err, generic_names)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if type_names_undeclared(^type_delta, graph, caller, field.ty, generic_names) { return true }
+        .List | .Option | .Shared | .Tagged | .FixedList | .InlineRange -> type_names_undeclared(^type_delta, graph, caller, type_i_ds.types_a_type(graph.interner, type_delta, ty), generic_names)
+        .Case -> type_names_undeclared(^type_delta, graph, caller, type_i_ds.types_b_type(graph.interner, type_delta, ty), generic_names)
+        .Result | .Map -> {
+            ok: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            err: type_i_ds.types_b_type(graph.interner, type_delta, ty)
+            type_names_undeclared(^type_delta, graph, caller, ok, generic_names) || type_names_undeclared(^type_delta, graph, caller, err, generic_names)
+        }
+        .Tuple | .Union -> {
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                if type_names_undeclared(^type_delta, graph, caller, child, generic_names) { return true }
             }
             false
         }
-        .Union(members) -> {
-            loop member in members {
-                if type_names_undeclared(^type_delta, graph, caller, member, generic_names) { return true }
+        .Fn -> {
+            if foundation.types_side(graph.interner, type_delta, ty) != U32{0} {
+                effect_bound: type_nodes.types_call_metadata(graph.interner, type_delta, ty, type_nodes.TypeFnPart.Effects).effect_bound
+                loop entry in effect_bound ?? [] {
+                    if entry.name.starts_with("..") { skip }
+                    raw: if entry.name.starts_with("!") { entry.name.split("!").to_list()[1].copy() } else { entry.name.copy() }
+                    if effect_parse_name(raw) == None { return true }
+                }
             }
-            false
-        }
-        .Fn(params, ret, effect_bound, _, _, _) -> {
-            loop entry in effect_bound ?? [] {
-                if entry.name.starts_with("..") { skip }
-                raw: if entry.name.starts_with("!") { entry.name.split("!").to_list()[1].copy() } else { entry.name.copy() }
-                if effect_parse_name(raw) == None { return true }
-            }
-            loop param in params {
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                param: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
                 if type_names_undeclared(^type_delta, graph, caller, param, generic_names) { return true }
             }
+            ret: type_i_ds.types_a_type(graph.interner, type_delta, ty)
             if !foundation.type_is_none(ret) {
-                returned: ret
-                return type_names_undeclared(^type_delta, graph, caller, returned, generic_names)
+                return type_names_undeclared(^type_delta, graph, caller, ret, generic_names)
             }
             false
         }
-        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -3527,45 +3754,57 @@ type_bare_generic_names: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
 }
 
 type_bare_generic_walk: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic]) {
-    if foundation.types_view(graph.interner, type_delta, ty) == .Apply(name, _) {
-        type_check_mem_head(^type_delta, graph, caller, name, span, generic_names, ^diagnostics)
-    }
-    if foundation.types_view(graph.interner, type_delta, ty) == {
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, ty))
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
+        .Named | .Never -> {
+            name: if kind == foundation.TypeKind.Never { "Never" } else { type_i_ds.types_a_name_text(graph.interner, type_delta, ty) }
             type_check_mem_head(^type_delta, graph, caller, name, span, generic_names, ^diagnostics)
             if type_bare_generic_params(^type_delta, graph, caller, name, generic_names) == .Val(params) {
                 example: [loop _ in params { "Int" }]
                 diagnostics.push(error2("E0104", span, "`{name}` needs its type arguments", "`{name}<{params.join(", ")}>` is generic, and a type position names one of its instances", "write the types it holds, as in `{name}<{example.join(", ")}>`"))
             }
         }
-        .Apply(_, args) | .Union(args) -> {
-            loop arg in args {
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+            type_check_mem_head(^type_delta, graph, caller, name, span, generic_names, ^diagnostics)
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                arg: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
                 type_bare_generic_names(^type_delta, graph, caller, arg, span, generic_names, ^diagnostics)
             }
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> {
-            type_bare_generic_names(^type_delta, graph, caller, inner, span, generic_names, ^diagnostics)
+        .Union | .Tuple -> {
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                type_bare_generic_names(^type_delta, graph, caller, child, span, generic_names, ^diagnostics)
+            }
         }
-        .Map(key, _, value) | .Result(key, value) -> {
+        .List | .Shared | .Option | .Tagged | .FixedList | .InlineRange | .Quantity -> {
+            type_bare_generic_names(^type_delta, graph, caller, type_i_ds.types_a_type(graph.interner, type_delta, ty), span, generic_names, ^diagnostics)
+        }
+        .Case -> {
+            type_bare_generic_names(^type_delta, graph, caller, type_i_ds.types_b_type(graph.interner, type_delta, ty), span, generic_names, ^diagnostics)
+        }
+        .Map | .Result -> {
+            key: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            value: type_i_ds.types_b_type(graph.interner, type_delta, ty)
             type_bare_generic_names(^type_delta, graph, caller, key, span, generic_names, ^diagnostics)
             type_bare_generic_names(^type_delta, graph, caller, value, span, generic_names, ^diagnostics)
         }
-        .Fn(params, ret, _, _, _, _) -> {
-            loop parameter in params {
+        .Fn -> {
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                parameter: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
                 type_bare_generic_names(^type_delta, graph, caller, parameter, span, generic_names, ^diagnostics)
             }
+            ret: type_i_ds.types_a_type(graph.interner, type_delta, ty)
             if !foundation.type_is_none(ret) {
-                value: ret
-                type_bare_generic_names(^type_delta, graph, caller, value, span, generic_names, ^diagnostics)
+                type_bare_generic_names(^type_delta, graph, caller, ret, span, generic_names, ^diagnostics)
             }
         }
-        .Tuple(fields) -> {
-            loop field in fields {
-                type_bare_generic_names(^type_delta, graph, caller, field.ty, span, generic_names, ^diagnostics)
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .Float32 | .Measure -> {}
     }
 }
 
@@ -3672,33 +3911,38 @@ type_fixed_length_valid: fn(length: foundation.Measure, span: foundation.Span, d
 // before registration). A name that is none of these is E0963 at the written
 // type, once per type.
 type_unknown_measure_names: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic]) {
-    if foundation.types_view(graph.interner, type_delta, ty) == {
-        .FixedList(inner, len) -> {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
+        .FixedList -> {
+            len: type_views.types_measure(graph.interner, type_delta, ty)
             if !type_fixed_length_valid(len, span, ^diagnostics) { return }
             if type_measure_unknown_name(^type_delta, graph, caller, len, generic_names) == .Val(unknown) {
                 diagnostics.push(error2("E0963", span, "a fixed-size list length must resolve to a compile-time integer", "the measure name `{unknown}` is not a declared constant or module value parameter", "use an integer literal, an integer constant, or a module Int value argument"))
                 return
             }
-            type_unknown_measure_names(^type_delta, graph, caller, inner, span, generic_names, ^diagnostics)
+            type_unknown_measure_names(^type_delta, graph, caller, type_i_ds.types_a_type(graph.interner, type_delta, ty), span, generic_names, ^diagnostics)
         }
-        .Apply(_, args) | .Union(args) -> {
-            loop arg in args {
-                type_unknown_measure_names(^type_delta, graph, caller, arg, span, generic_names, ^diagnostics)
+        .Apply | .Union | .Tuple -> {
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop index in 0..<count {
+                if !foundation.type_child_is_type(kind, index) { skip }
+                child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                type_unknown_measure_names(^type_delta, graph, caller, child, span, generic_names, ^diagnostics)
             }
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .InlineRange(inner, _, _) | .Quantity(inner, _) | .Case(_, inner) -> {
-            type_unknown_measure_names(^type_delta, graph, caller, inner, span, generic_names, ^diagnostics)
+        .List | .Shared | .Option | .Tagged | .InlineRange | .Quantity -> {
+            type_unknown_measure_names(^type_delta, graph, caller, type_i_ds.types_a_type(graph.interner, type_delta, ty), span, generic_names, ^diagnostics)
         }
-        .Map(key, _, value) | .Result(key, value) -> {
+        .Case -> {
+            type_unknown_measure_names(^type_delta, graph, caller, type_i_ds.types_b_type(graph.interner, type_delta, ty), span, generic_names, ^diagnostics)
+        }
+        .Map | .Result -> {
+            key: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            value: type_i_ds.types_b_type(graph.interner, type_delta, ty)
             type_unknown_measure_names(^type_delta, graph, caller, key, span, generic_names, ^diagnostics)
             type_unknown_measure_names(^type_delta, graph, caller, value, span, generic_names, ^diagnostics)
         }
-        .Tuple(fields) -> {
-            loop field in fields {
-                type_unknown_measure_names(^type_delta, graph, caller, field.ty, span, generic_names, ^diagnostics)
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Fn | .Named | .Never | .TraitObject | .IntN | .Float32 | .Measure -> {}
     }
 }
 
@@ -3774,9 +4018,10 @@ type_bound_names_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: Reg
 // own, whose trait names nothing: that block's E0923 is the one report, and
 // the type is not judged against a bound it may have meant to implement.
 type_impl_names_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID) -> Bool {
-    ^name: ""
-    if foundation.types_view(graph.interner, type_delta, ty) == .Named(written) { name = types_mod.type_unqualified_name(written) }
-    if foundation.types_view(graph.interner, type_delta, ty) == .Apply(written, _) { name = types_mod.type_unqualified_name(written) }
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    name: if kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply {
+        types_mod.type_unqualified_name(type_i_ds.types_a_name_text(graph.interner, type_delta, ty))
+    } else { "" }
     // Snapshot: a lone program's empty graph has no nominal or `impl` rows to
     // read, so no block is found and the type is judged as before.
     if name == "" || graph.mode != .Program { return false }
@@ -3884,12 +4129,13 @@ type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], gra
 // full expansion, `Grid<Int>` (which is [[Int]]). None for any other type,
 // and while the alias does not expand (sema_type_resolve_declared_recursive).
 type_alias_shown: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, written: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam]) -[]> String? {
-    if foundation.types_view(graph.interner, type_delta, written) == .Apply(name, args) {
+    if foundation.types_kind(graph.interner, type_delta, written) == foundation.TypeKind.Apply {
+        name: type_i_ds.types_a_name_text(graph.interner, type_delta, written)
         if type_name_is_generic(generic_params, name) { return None }
         head: type_graph_resolve_apply_name(^type_delta, graph, name, caller)
         row: type_lookup_nominal_row(graph, type_graph_lookup_symbol_at(^type_delta, graph, caller, head), head, caller) ?? return None
         nominal: graph.modules[row.module_index].nominals[row.row]
-        if nominal.kind != RegistrationNominalKind.TypeAlias || nominal.generic_params.len() != args.len() {
+        if nominal.kind != RegistrationNominalKind.TypeAlias || nominal.generic_params.len() != foundation.types_child_count(graph.interner, type_delta, written) {
             return None
         }
         shown: foundation.type_name(types_mod.type_unqualified_nominals(foundation.types_syntax(graph.interner, type_delta, written)))
@@ -4479,8 +4725,12 @@ type_bound_satisfied_at: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     if structural != None { return structural }
     // A compiler-owned type (`Bytes`) has no row to carry an impl, so one
     // without a built-in codec has none at all.
-    if owned_traits.owned_trait_codec(bound_name) && foundation.types_view(graph.interner, type_delta, actual_resolved) == .Named(name) && collections.sema_reserved_type_name(name) && !codec_builtin_type_name(name) && type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
-        return Val(false)
+    actual_kind: foundation.types_kind(graph.interner, type_delta, actual_resolved)
+    if owned_traits.owned_trait_codec(bound_name) && actual_kind == foundation.TypeKind.Named {
+        name: type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved)
+        if collections.sema_reserved_type_name(name) && !codec_builtin_type_name(name) && type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
+            return Val(false)
+        }
     }
     generic_satisfied: type_generic_bound_satisfied(^type_delta, graph, actual_resolved, bound_name, caller, generic_params)
     if generic_satisfied != None { return generic_satisfied }
@@ -4498,7 +4748,8 @@ type_bound_satisfied_at: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     // handles like `Err` and `IOError`) or carries a runtime Display/Debug
     // renderer satisfies `Display` / `Debug` even where no nominal row
     // resolves.
-    if (bound_name == "Display" || bound_name == "Debug") && foundation.types_view(graph.interner, type_delta, actual_resolved) == .Named(name) && type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
+    if (bound_name == "Display" || bound_name == "Debug") && actual_kind == foundation.TypeKind.Named && type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
+        name: type_i_ds.types_a_name_text(graph.interner, type_delta, actual_resolved)
         if foundation.ir_runtime_handle_row(name) == .Val(handle_row) {
             handle: foundation.IR_RUNTIME_HANDLES[handle_row].copy()
             if (bound_name == "Display" && (handle.display || core_modules.core_type_displays(name))) || (bound_name == "Debug" && handle.debug) {
@@ -4509,9 +4760,9 @@ type_bound_satisfied_at: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     // A scalar satisfies the builtin trait family by name even where Core
     // declares the trait (`Encode`); a scalar has no nominal row to carry an
     // impl.
-    scalar: if foundation.types_view(graph.interner, type_delta, actual_resolved) == {
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
-        .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    scalar: if actual_kind == {
+        .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 -> true
+        .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> false
     }
     if type_builtin_trait_symbol(bound_name) != None && (scalar || type_graph_trait_symbol_at(^type_delta, graph, caller, bound_name) == None) {
         return type_builtin_bound_satisfied(^type_delta, graph, actual_resolved, bound_name, caller, generic_params)
@@ -4548,8 +4799,14 @@ type_param_has_to_bound: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     if caller < 0 || caller >= graph.modules.len() || generic_params.len() == 0 { return false }
     source_resolved: type_resolve_declared_recursive(^type_delta, graph, source, caller, generic_params)
     target_resolved: type_resolve_declared_recursive(^type_delta, graph, target, caller, generic_params)
-    source_param_name: if foundation.types_view(graph.interner, type_delta, source_resolved) == .Named(name) && type_name_is_generic(generic_params, name) { Val(name.copy()) } else { None }
-    target_param_name: if foundation.types_view(graph.interner, type_delta, target_resolved) == .Named(name) && type_name_is_generic(generic_params, name) { Val(name.copy()) } else { None }
+    source_param_name: if foundation.types_kind(graph.interner, type_delta, source_resolved) == foundation.TypeKind.Named {
+        name: type_i_ds.types_a_name_text(graph.interner, type_delta, source_resolved)
+        if type_name_is_generic(generic_params, name) { Val(name) } else { None }
+    } else { None }
+    target_param_name: if foundation.types_kind(graph.interner, type_delta, target_resolved) == foundation.TypeKind.Named {
+        name: type_i_ds.types_a_name_text(graph.interner, type_delta, target_resolved)
+        if type_name_is_generic(generic_params, name) { Val(name) } else { None }
+    } else { None }
     if source_param_name == None && target_param_name == None { return false }
     loop func_index in 0..<graph.modules[caller].functions.len() {
         if graph.modules[caller].functions[func_index].symbol.name != function_name { skip }
@@ -4639,6 +4896,7 @@ type_same_named: fn(type_table: foundation.Interner, type_delta: [foundation.Int
 }
 
 type_assignable_in_graph_with_generics: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, required: foundation.TypeID, offered: foundation.TypeID, caller_module_identity: names_mod.ModuleID, generic_params: [foundation.TGenericParam]) -> Bool? {
+    if !foundation.type_is_none(required) && required == offered { return Val(true) }
     // Snapshot: a lone program declares no registered type; types are
     // assignable as written.
     if graph.mode == .Snapshot { return Val(type_assignable(graph.interner, type_delta, required, offered)) }
@@ -4649,6 +4907,7 @@ type_assignable_in_graph_with_generics: fn(type_delta: ^[foundation.InternerDelt
 // sema_type_assignable_in_graph_with_generics for a caller already resolved
 // to its registration row (-1: none).
 type_assignable_in_graph_at: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, required: foundation.TypeID, offered: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam]) -> Bool? {
+    if !foundation.type_is_none(required) && required == offered { return Val(true) }
     // Snapshot: a lone program declares no registered type; types are
     // assignable as written.
     if graph.mode == .Snapshot { return Val(type_assignable(graph.interner, type_delta, required, offered)) }
@@ -4656,24 +4915,24 @@ type_assignable_in_graph_at: fn(type_delta: ^[foundation.InternerDelta], graph: 
     required_resolved: type_resolve_declared_recursive(^type_delta, graph, required, caller, generic_params)
     offered_resolved: type_resolve_declared_recursive(^type_delta, graph, offered, caller, generic_params)
     if type_assignable(graph.interner, type_delta, required_resolved, offered_resolved) { return Val(true) }
-    if foundation.types_view(graph.interner, type_delta, required_resolved) == {
-        .TraitObject(bounds) -> {
-            loop bound in bounds {
-                generic_satisfied: type_generic_bound_satisfied(^type_delta, graph, offered_resolved, bound, caller, generic_params)
-                if generic_satisfied == .Val(generic_ok) {
-                    if !generic_ok { return Val(false) }
-                    skip
-                }
-                satisfied: type_bound_satisfied_resolved(^type_delta, graph, offered_resolved, bound, caller, generic_params) ?? return None
-                if !satisfied { return Val(false) }
+    if foundation.types_kind(graph.interner, type_delta, required_resolved) == foundation.TypeKind.TraitObject {
+        count: foundation.types_child_count(graph.interner, type_delta, required_resolved)
+        loop index in 0..<count {
+            bound: type_i_ds.types_name_text(graph.interner, type_delta, names_mod.Name{id: type_i_ds.types_child(graph.interner, type_delta, required_resolved, index)})
+            generic_satisfied: type_generic_bound_satisfied(^type_delta, graph, offered_resolved, bound, caller, generic_params)
+            if generic_satisfied == .Val(generic_ok) {
+                if !generic_ok { return Val(false) }
+                skip
             }
-            Val(true)
+            satisfied: type_bound_satisfied_resolved(^type_delta, graph, offered_resolved, bound, caller, generic_params) ?? return None
+            if !satisfied { return Val(false) }
         }
-        // A Core declaration's spellings already meet in type_identity_equal
-        // (type_nominal_heads_equal), and two Core declarations sharing a leaf
-        // (`json.Codec`, `csv.Codec`) stay apart there.
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(false)
+        return Val(true)
     }
+    // A Core declaration's spellings already meet in type_identity_equal
+    // (type_nominal_heads_equal), and two Core declarations sharing a leaf
+    // (`json.Codec`, `csv.Codec`) stay apart there.
+    Val(false)
 }
 
 // A Core row's type (a builtin Core record's field, a fixed Core call's
@@ -4684,33 +4943,45 @@ type_assignable_in_graph_at: fn(type_delta: ^[foundation.InternerDelta], graph: 
 // (sema_type_core_row_owner). Every other spelling is kept, so a Core body,
 // and a program that declares no such name, read the row as before.
 type_core_row_form: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID, caller: Int) -> foundation.TypeID {
-    if foundation.types_view(graph.interner, type_delta, ty) == {
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == {
         .Never -> ty
-        .Named(name) -> if type_core_row_owner(^type_delta, graph, name, caller) == .Val(owner) { type_graph_resolve_named(^type_delta, graph, name, owner) } else { ty }
-        .Apply(name, args) -> {
+        .Named -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+            if type_core_row_owner(^type_delta, graph, name, caller) == .Val(owner) { type_graph_resolve_named(^type_delta, graph, name, owner) } else { ty }
+        }
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
             owner: type_core_row_owner(^type_delta, graph, name, caller)
-            app_name: if owner == .Val(core) { type_graph_resolve_apply_name(^type_delta, graph, name, core) } else { name }
-            app_args: [loop arg in args { type_core_row_form(^type_delta, graph, arg, caller) }]
-            foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: app_name, args: app_args})
+            app_name: if owner == .Val(core) { type_graph_resolve_apply_name(^type_delta, graph, name, core) } else { name.copy() }
+            count: foundation.types_child_count(graph.interner, type_delta, ty)
+            ^changed: app_name != name
+            ^app_args: [foundation.TypeID]{}
+            loop index in 0..<count {
+                arg: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
+                arg_f: type_core_row_form(^type_delta, graph, arg, caller)
+                if arg_f != arg { changed = true }
+                app_args.push(arg_f)
+            }
+            if !changed { return ty }
+            head_id: if app_name == name { type_i_ds.types_a_name(graph.interner, type_delta, ty).id } else { type_views.types_intern_name(graph.interner, ^type_delta, app_name).id }
+            type_views.types_intern_row(graph.interner, ^type_delta, foundation.TypeKind.Apply, head_id, U32{0}, U32{0}, [U32]{}, app_args)
         }
-        .List(inner) -> {
+        .List | .Shared | .Option -> {
+            inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
             form_inner: type_core_row_form(^type_delta, graph, inner, caller)
-            foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: form_inner})
+            if form_inner == inner { return ty }
+            type_views.types_intern_row(graph.interner, ^type_delta, kind, form_inner.id, U32{0}, U32{0})
         }
-        .Shared(inner) -> {
-            form_inner: type_core_row_form(^type_delta, graph, inner, caller)
-            foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Shared{inner: form_inner})
-        }
-        .Option(inner) -> {
-            form_inner: type_core_row_form(^type_delta, graph, inner, caller)
-            foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Option{inner: form_inner})
-        }
-        .Result(ok, err) -> {
+        .Result -> {
+            ok: type_i_ds.types_a_type(graph.interner, type_delta, ty)
+            err: type_i_ds.types_b_type(graph.interner, type_delta, ty)
             form_ok: type_core_row_form(^type_delta, graph, ok, caller)
             form_err: type_core_row_form(^type_delta, graph, err, caller)
-            foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Result{ok: form_ok, err: form_err})
+            if form_ok == ok && form_err == err { return ty }
+            type_views.types_intern_row(graph.interner, ^type_delta, foundation.TypeKind.Result, form_ok.id, form_err.id, U32{0})
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Tagged(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
+        .Int | .Float | .Bool | .String | .Char | .Map | .Tagged | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> ty
     }
 }
 
@@ -4743,8 +5014,8 @@ type_associated: fn(type_delta: ^[foundation.InternerDelta], graph: Registration
 type_resolve_failure: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, return_type: foundation.TypeID, caller_module_identity: names_mod.ModuleID) -> foundation.TypeID {
     if !foundation.type_is_none(return_type) {
         written: foundation.TypeID{id: return_type.id}
-        if foundation.types_view(graph.interner, type_delta, written) == .Result(_, error) {
-            return type_resolve_declared(^type_delta, graph, error, caller_module_identity)
+        if foundation.types_kind(graph.interner, type_delta, written) == foundation.TypeKind.Result {
+            return type_resolve_declared(^type_delta, graph, type_i_ds.types_b_type(graph.interner, type_delta, written), caller_module_identity)
         }
     }
     foundation.TYPE_ID_NEVER

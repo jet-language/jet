@@ -41,6 +41,7 @@ use {
     type_i_ds: jet_foundation.type_i_ds
     type_id_ops: jet_foundation.type_id_ops
     type_metadata
+    type_nodes: jet_foundation.type_nodes
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -142,12 +143,12 @@ registration_unit_facts: fn(graph: shared3.RegistrationGraph, has_families: ^Boo
 // The package identity of the module declaring the qualified nominal `ty`
 // (`{module_name}.{name}`), or None when no registered nominal is spelled so.
 registration_unit_type_package: fn(type_delta: [foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID) -> String? {
-    if foundation.types_view(graph.interner, type_delta, ty) == .Tagged(_, inner) { return registration_unit_type_package(type_delta, graph, inner) }
-    ^spelled: ""
-    if foundation.types_view(graph.interner, type_delta, ty) == {
-        .Never -> spelled = "Never"
-        .Named(value) | .Apply(value, _) -> spelled = value.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+    kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if kind == foundation.TypeKind.Tagged { return registration_unit_type_package(type_delta, graph, type_i_ds.types_a_type(graph.interner, type_delta, ty)) }
+    spelled: if kind == {
+        .Never -> "Never"
+        .Named | .Apply -> type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> return None
     }
     if graph.canonical_nominals == .Val(canon) {
         if names_mod.name_find(canon.rows, spelled) == .Val(found) {
@@ -170,11 +171,11 @@ registration_unit_fact_is_builtin_time: fn(fact: shared3.RegistrationUnitFact) -
 }
 
 registration_unit_type_is_qualified: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) -> registration_unit_type_is_qualified(type_table, type_delta, inner)
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Tagged -> registration_unit_type_is_qualified(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
         .Never -> false
-        .Named(value) | .Apply(value, _) -> value.contains(".")
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Named | .Apply -> type_i_ds.types_a_name_text(type_table, type_delta, ty).contains(".")
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
@@ -363,10 +364,7 @@ registration_generic_params: fn(ast_names: names_mod.NameTable, type_params: [fo
 }
 
 registration_type_is_fn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(_, _, _, _, _, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Fn
 }
 
 // The effect an inline `#FFI(<lang>)` body runs under: the `FFI` root, for
@@ -470,11 +468,9 @@ registration_parameter_label: fn(ast_names: names_mod.NameTable, parameter: foun
 }
 
 registration_signature_metadata: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], signature: foundation.TypeID) -> foundation.FunctionCallMetadata? {
-    if foundation.types_view(type_table, type_delta, signature) == {
-        // copy: `metadata` is a payload of read parameter `signature`, which keeps the original; the returned value owns this one
-        .Fn(_, _, _, _, metadata, _) -> metadata.copy()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
+    if foundation.types_kind(type_table, type_delta, signature) != foundation.TypeKind.Fn { return None }
+    if foundation.types_side(type_table, type_delta, signature) == U32{0} { return None }
+    type_nodes.types_call_metadata(type_table, type_delta, signature, type_nodes.TypeFnPart.Parameters).call_metadata
 }
 
 registration_function_parameters: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, func: foundation.Func, signature: foundation.TypeID) -> [shared3.RegistrationParameter] {
@@ -1124,7 +1120,7 @@ registration_index_impl_traits: fn(type_delta: ^[foundation.InternerDelta], grap
         weights.push(count)
         total_impls += count
     }
-    workers: threads_mod.compiler_threads_admit(threads, graph.modules.len(), total_impls, 128, 0, 0)
+    workers: threads_mod.compiler_threads_admit(threads, graph.modules.len(), total_impls, 32, 0, 0)
     ^resolved: [[RegistrationImplResolved]]{}
     if workers <= 1 {
         resolved = registration_resolve_impl_traits_range(graph, 0, graph.modules.len())
@@ -2542,39 +2538,45 @@ registration_expand_fallible_aliases: fn(type_table: foundation.Interner, type_d
 // with type parameters is `Self` applied to its own (`Pair<T>`); a built-in
 // scalar's operator impl (`impl Int.Mul`) has that scalar.
 registration_type_mentions_self: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
+    if foundation.types_kind(type_table, type_delta, ty) == {
         .Never -> false
-        .Named(name) -> name == "Self" || name.starts_with("Self.")
-        .Apply(name, args) -> {
+        .Named -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+            name == "Self" || name.starts_with("Self.")
+        }
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             if name == "Self" || name.starts_with("Self.") { return true }
-            loop arg in args {
-                if registration_type_mentions_self(type_table, type_delta, arg) { return true }
+            loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if registration_type_mentions_self(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index)) { return true }
             }
             false
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Quantity(inner, _) -> registration_type_mentions_self(type_table, type_delta, inner)
-        .Map(key, _, value) -> registration_type_mentions_self(type_table, type_delta, key) || registration_type_mentions_self(type_table, type_delta, value)
-        .Result(ok, err) -> registration_type_mentions_self(type_table, type_delta, ok) || registration_type_mentions_self(type_table, type_delta, err)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if registration_type_mentions_self(type_table, type_delta, field.ty) { return true }
+        .List | .Shared | .Option | .FixedList | .Tagged | .Quantity -> registration_type_mentions_self(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Map | .Result -> registration_type_mentions_self(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) || registration_type_mentions_self(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        .Tuple -> {
+            count: foundation.types_child_count(type_table, type_delta, ty)
+            loop index in 0..<count {
+                if index % 2 == 0 { skip }
+                if registration_type_mentions_self(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index)) { return true }
             }
             false
         }
-        .Union(members) -> {
-            loop member in members {
-                if registration_type_mentions_self(type_table, type_delta, member) { return true }
+        .Union -> {
+            loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if registration_type_mentions_self(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index)) { return true }
             }
             false
         }
-        .Fn(params, ret, _, _, _, _) -> {
-            loop param in params {
-                if registration_type_mentions_self(type_table, type_delta, param) { return true }
+        .Fn -> {
+            loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+                if registration_type_mentions_self(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index)) { return true }
             }
+            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
             if !foundation.type_is_none(ret) && registration_type_mentions_self(type_table, type_delta, ret) { return true }
             false
         }
-        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Case(_, _) | .Measure(_) -> false
+        .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .InlineRange | .Float32 | .Case | .Measure -> false
     }
 }
 
@@ -2695,22 +2697,23 @@ registration_fallible_alias_return: fn(type_table: foundation.Interner, type_del
     written: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(written) { return foundation.type_none() }
     ^name: ""
-    ^args: [foundation.Type]{}
-    if foundation.types_view(type_table, type_delta, written) == {
+    ^arg_count: 0
+    kind: foundation.types_kind(type_table, type_delta, written)
+    if kind == {
         .Never -> name = "Never"
-        .Named(head) -> name = head
-        .Apply(head, applied) -> {
-            name = head
-            args = [loop each_type in applied { foundation.types_syntax(type_table, type_delta, each_type) }]
+        .Named -> name = type_i_ds.types_a_name_text(type_table, type_delta, written)
+        .Apply -> {
+            name = type_i_ds.types_a_name_text(type_table, type_delta, written)
+            arg_count = foundation.types_child_count(type_table, type_delta, written)
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> return foundation.type_none()
     }
     loop alias in aliases {
-        if names_mod.ast_name_text(ast_names, alias.name) != name || alias.type_params.len() != args.len() { skip }
-        names: [loop parameter in alias.type_params { parameter.name }]
-        args_id: [loop each_type in args { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }]
+        if names_mod.ast_name_text(ast_names, alias.name) != name || alias.type_params.len() != arg_count { skip }
+        names: [loop parameter in alias.type_params { names_mod.ast_name_text(ast_names, parameter.name) }]
+        args_id: [loop index in 0..<arg_count { type_i_ds.types_child_type(type_table, type_delta, written, index) }]
         target_id: foundation.types_intern_syntax(type_table, ^type_delta, alias.target)
-        return shared3.inference_substitute_type(type_table, ^type_delta, target_id, [loop _n in names { names_mod.ast_name_text(ast_names, _n) }], args_id)
+        return shared3.inference_substitute_type(type_table, ^type_delta, target_id, names, args_id)
     }
     foundation.type_none()
 }
@@ -2905,7 +2908,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
         last: occupants[tail]
         occupants[slot] = last
         locations[last] = slot
-        batch_more: tail > workers && weights[position] < shared3.REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD /% 4
+        batch_more: tail > workers && weights[position] < 16384
         picks.push(RegistrationPreparePick{position: position, slot: slot, batch_more: batch_more})
     }
     queue: Shared{owned.move()}
@@ -2921,17 +2924,20 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
     registration_trace_end(trace_sink, "register.prepare_rows.phase1", weights.len())
     if slots1.len() == 0 { return rows.move() }
     registration_trace_begin(trace_sink, "register.prepare_rows.late_names")
-    ^parts2: [[RegistrationPhase1]]{}
-    ^loads: [Int]{}
     deferred: slots1.len()
     ^deferred_at: [loop _ in 0..<weights.len() { -1 }]
     loop (index, slot) in slots1 {
         if slot == .Val(item) { deferred_at[item.position] = index }
     }
     ^remapped_modules: 0
-    // Assign new names in source order, then use the same largest-first
-    // order as phase 1 to balance the remaining registration work.
-    loop index in deferred_at {
+    // Assign new names in source order, then weight each deferred module by
+    // its actual post-expansion item count plus source size and steal heaviest
+    // first in phase 2 so expanded derives never stall a static worker.
+    ^deferred_indices: [Int]{}
+    ^deferred_weights: [Int]{}
+    deferred_indices.try_reserve(deferred) !! ()
+    deferred_weights.try_reserve(deferred) !! ()
+    loop (pos, index) in deferred_at {
         if index < 0 { skip }
         if slots1[index].in_place() == .Val(item) {
             remap: remap_mod.ast_late_names_intern(^ast_names, item.late_names)
@@ -2940,26 +2946,33 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
                 remapped_modules += 1
             }
             item.late_names = [String]{}
+            deferred_indices.push(index)
+            deferred_weights.push(weights[pos] + item.module_row.program.items.len() * 512)
         }
     }
-    loop pos in order {
-        index: deferred_at[pos]
-        if index < 0 { skip }
+    ^order2: threads_mod.compiler_threads_heaviest_first(deferred_weights)
+    order2.reverse()
+    ^claims2: [RegistrationPhase1]{}
+    claims2.try_reserve(order2.len()) !! ()
+    loop rank in order2 {
+        index: deferred_indices[rank]
         item: replace(^slots1[index], RegistrationPhase1?{None}) ?? skip
-        if parts2.len() < workers {
-            parts2.push([RegistrationPhase1]{})
-            loads.push(0)
-        }
-        ^least: 0
-        loop worker in 1..<loads.len() {
-            if loads[worker] < loads[least] { least = worker }
-        }
-        parts2[least].push(^^item)
-        loads[least] = loads[least] + weights[pos]
+        claims2.push(^^item)
     }
     registration_trace_end(trace_sink, "register.prepare_rows.late_names", remapped_modules)
     registration_trace_begin(trace_sink, "register.prepare_rows.phase2")
-    registration_prepare_phase2_workers(type_table, ast_names, base_count, ^parts2, ^rows)!
+    phase2_workers: if claims2.len() < workers { claims2.len() } else { workers }
+    if phase2_workers <= 1 {
+        loop claims2.len() > 0 {
+            item: claims2.pop() ?? break
+            position: item.position
+            row: registration_prepare_phase2(type_table, ast_names, base_count, ^^item)
+            rows[position] = Val(row.move())
+        }
+    } else {
+        queue2: Shared{claims2.move()}
+        registration_prepare_phase2_workers(type_table, ast_names, base_count, queue2, phase2_workers, ^rows)!
+    }
     registration_trace_end(trace_sink, "register.prepare_rows.phase2", deferred)
     rows.move()
 }
@@ -3060,27 +3073,29 @@ priv registration_phase1_place: fn(prepared: ^RegistrationPhase1Part, slots: ^[R
     }
 }
 
-priv registration_prepare_phase2_workers: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, parts: ^[[RegistrationPhase1]], slots: ^[RegistrationPreparedRow?]) Err! {
-    part: parts.pop() ?? return
-    if parts.len() == 0 {
-        ^prepared: registration_prepare_phase2_part(type_table, frozen_names, base_count, ^^part)
+priv registration_prepare_phase2_claim: fn(queue: Shared<[RegistrationPhase1]>) -> RegistrationPhase1? {
+    ^guard: queue.guard_edit()
+    guard.value.pop()
+}
+
+priv registration_prepare_phase2_workers: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, queue: Shared<[RegistrationPhase1]>, workers: Int, slots: ^[RegistrationPreparedRow?]) Err! {
+    if workers <= 1 {
+        ^prepared: registration_prepare_phase2_part(type_table, frozen_names, base_count, queue)
         registration_prepared_place(^prepared, ^slots)
         return
     }
     sema_reg_phase2_threads: #Task(.Group) {
-        head: #Task registration_prepare_phase2_part(type_table, frozen_names, base_count, ^^part)
-        registration_prepare_phase2_workers(type_table, frozen_names, base_count, ^parts, ^slots)!
+        head: #Task registration_prepare_phase2_part(type_table, frozen_names, base_count, queue)
+        registration_prepare_phase2_workers(type_table, frozen_names, base_count, queue, workers - 1, ^slots)!
         ^prepared: threads_mod.compiler_threads_joined(head)
         registration_prepared_place(^prepared, ^slots)
     }
 }
 
-priv registration_prepare_phase2_part: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, claims: ^^[RegistrationPhase1]) -> [RegistrationPreparedSlot] {
-    ^owned: claims.move()
+priv registration_prepare_phase2_part: fn(type_table: foundation.Interner, frozen_names: names_mod.NameTable, base_count: Int, queue: Shared<[RegistrationPhase1]>) -> [RegistrationPreparedSlot] {
     ^prepared: [RegistrationPreparedSlot]{}
-    prepared.try_reserve(owned.len()) !! ()
-    loop owned.len() > 0 {
-        item: owned.pop() ?? break
+    loop {
+        item: registration_prepare_phase2_claim(queue) ?? break
         position: item.position
         row: registration_prepare_phase2(type_table, frozen_names, base_count, ^^item)
         prepared.push(RegistrationPreparedSlot{position: position, row: row.move()})
@@ -7348,13 +7363,12 @@ registration_visible: fn(visibility: Int, source_module: names_mod.ModuleID, sou
 // In particular, the internal C++ marker is authoritative and user tags are
 // never treated as a callback ABI.
 registration_callback_boundary_param: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], abi: RegistrationCallableABI, effective_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, effective_type) == {
-        .Tagged(marker, inner) -> {
+    if foundation.types_kind(type_table, type_delta, effective_type) == foundation.TypeKind.Tagged {
+        if foundation.types_view(type_table, type_delta, effective_type) == .Tagged(marker, inner) {
             if marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.CppCallbackABI}) && registration_type_is_fn(type_table, type_delta, inner) {
                 return true
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     abi.is_c_abi && registration_type_is_fn(type_table, type_delta, effective_type)
 }
@@ -8055,23 +8069,23 @@ registration_declared_item: fn(item: foundation.Item) -> foundation.Item {
 // Whether `target` is a record type: a tuple type whose members all carry
 // names. A record has no other name, so a plain alias may give it one.
 registration_record_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], target: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, target) == .Tuple(fields) {
-        if fields.len() == 0 { return false }
-        loop field in fields {
-            if field.name == "" { return false }
-        }
-        return true
+    if foundation.types_kind(type_table, type_delta, target) != foundation.TypeKind.Tuple { return false }
+    count: foundation.types_child_count(type_table, type_delta, target)
+    if count == 0 { return false }
+    loop index in 0..<count {
+        if index % 2 == 1 { skip }
+        if type_i_ds.types_child(type_table, type_delta, target, index) == U32{0} { return false }
     }
-    false
+    true
 }
 
 // Whether `target` applies a generic type to its arguments: `Box<Int>`,
 // `Set<Int>`, `Int?`, `T E!`, `[T]`, `[T#4]` or `[K: V]`.
 registration_generic_application: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], target: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, target) == {
-        .Apply(_, args) -> args.len() > 0
-        .Option(_) | .Result(_, _) | .Shared(_) | .List(_) | .FixedList(_, _) | .Map(_, _, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    if foundation.types_kind(type_table, type_delta, target) == {
+        .Apply -> foundation.types_child_count(type_table, type_delta, target) > 0
+        .Option | .Result | .Shared | .List | .FixedList | .Map -> true
+        .Int | .Float | .Bool | .String | .Char | .Fn | .Named | .Never | .TraitObject | .Tuple | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
@@ -8117,9 +8131,12 @@ registration_impl_rows_nominal: fn(rows: RegistrationImplRows, name: String) -> 
 // `module_row`'s identity text, which the impl's symbol keys spell. A
 // structural head (`impl [T].Trait`) targets its shape over its parameters.
 registration_impl: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, module_row: RegistrationModule, module_text_value: String, symbols: ^types.SymbolTable, definition: foundation.ImplDef, owner_row: RegistrationModule, owner_rows: RegistrationImplRows, trait_rows: RegistrationImplRows, diagnostics: ^[foundation.Diagnostic], item_index: Int{-1}) -> RegistrationImpl {
-    nominal_index: registration_impl_rows_nominal(owner_rows, names_mod.ast_name_text(ast_names, definition.type_name))
-    ^target_type: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: names_mod.ast_name_text(ast_names, definition.type_name)})
-    ^target_identity_key: "{module_text_value}:{foundation.type_identity_key(foundation.types_syntax(type_table, type_delta, target_type))}"
+    type_name_text: names_mod.ast_name_text(ast_names, definition.type_name)
+    has_trait: definition.trait_name != names_mod.name_empty()
+    trait_key: if has_trait { names_mod.ast_name_text(ast_names, definition.trait_name) } else { "" }
+    nominal_index: registration_impl_rows_nominal(owner_rows, type_name_text)
+    ^target_type: foundation.type_none()
+    ^target_identity_key: ""
     ^target_module_identity: names_mod.module_none()
     ^owner_id: foundation.symbol_none()
     if nominal_index >= 0 {
@@ -8128,49 +8145,52 @@ registration_impl: fn(type_table: foundation.Interner, type_delta: ^[foundation.
         target_module_identity = owner_row.module_identity
         owner_id = owner_row.nominals[nominal_index].symbol.id
     } else {
-        head: registration_structural_head(type_table, ^type_delta, names_mod.ast_name_text(ast_names, definition.type_name))
+        head: registration_structural_head(type_table, ^type_delta, type_name_text)
         if !foundation.type_is_none(head) {
             target_type = head
             target_identity_key = "{module_text_value}:{foundation.type_identity_key(foundation.types_syntax(type_table, type_delta, target_type))}"
         } else {
             // An operator hook on a built-in scalar (`impl Int.Mul(Price)`)
             // receives that scalar as `self`.
-            scalar: registration_builtin_scalar(type_table, ^type_delta, names_mod.ast_name_text(ast_names, definition.type_name))
+            scalar: registration_builtin_scalar(type_table, ^type_delta, type_name_text)
             if !foundation.type_is_none(scalar) {
-                builtin_type: scalar
-                target_type = builtin_type
+                target_type = scalar
+                target_identity_key = "{module_text_value}:{foundation.type_identity_key(foundation.types_syntax(type_table, type_delta, target_type))}"
+            } else {
+                target_type = foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: type_name_text.copy()})
                 target_identity_key = "{module_text_value}:{foundation.type_identity_key(foundation.types_syntax(type_table, type_delta, target_type))}"
             }
-            if registration_source_owns_impl(owner_row, names_mod.ast_name_text(ast_names, definition.type_name)) {
+            if registration_source_owns_impl(owner_row, type_name_text) {
                 target_module_identity = owner_row.module_identity
             }
         }
     }
     ^trait_symbol: types.Symbol?{None}
-    if definition.trait_name != names_mod.name_empty() {
-        candidate_index: registration_impl_rows_trait(trait_rows, names_mod.ast_name_text(ast_names, definition.trait_name))
+    if has_trait {
+        candidate_index: registration_impl_rows_trait(trait_rows, trait_key)
         if candidate_index >= 0 { trait_symbol = Val(module_row.nominals[candidate_index].symbol.copy()) }
     }
-    trait_key: names_mod.ast_name_text(ast_names, definition.trait_name)
-    identity_key: "{module_text_value}:impl:{names_mod.ast_name_text(ast_names, definition.type_name)}:{trait_key}:{definition.span.start}:{definition.span.end}"
+    identity_key: "{module_text_value}:impl:{type_name_text}:{trait_key}:{definition.span.start}:{definition.span.end}"
     impl_id: types.symbol_mint(^symbols, types.SymbolKind.Impl, module_text_value, "", identity_key)
     if nominal_index < 0 { owner_id = impl_id }
-    symbol: types.Symbol{id: impl_id, kind: types.SymbolKind.Impl, name: names_mod.ast_name_text(ast_names, definition.type_name), module_identity: module_row.module_identity, owner: None, span: definition.type_span, ty: target_type, visibility: 0}
+    symbol: types.Symbol{id: impl_id, kind: types.SymbolKind.Impl, name: type_name_text.copy(), module_identity: module_row.module_identity, owner: None, span: definition.type_span, ty: target_type, visibility: 0}
     impl_key: types.symbol_key_text(types.SymbolKind.Impl, module_text_value, "", identity_key)
     associated_types: [loop declaration in definition.assoc_type_impls {
+        assoc_name: names_mod.ast_name_text(ast_names, declaration.name)
         associated_ty: foundation.types_intern_syntax(type_table, ^type_delta, declaration.ty)
-        associated_symbol: types.Symbol{id: types.symbol_mint(^symbols, types.SymbolKind.Type, module_text_value, impl_key, names_mod.ast_name_text(ast_names, declaration.name)), kind: types.SymbolKind.Type, name: names_mod.ast_name_text(ast_names, declaration.name), module_identity: module_row.module_identity, owner: Val(impl_key.copy()), span: declaration.span, ty: associated_ty, visibility: 0}
+        associated_symbol: types.Symbol{id: types.symbol_mint(^symbols, types.SymbolKind.Type, module_text_value, impl_key, assoc_name), kind: types.SymbolKind.Type, name: assoc_name, module_identity: module_row.module_identity, owner: Val(impl_key.copy()), span: declaration.span, ty: associated_ty, visibility: 0}
         RegistrationAssociatedType{symbol: associated_symbol, declaration: declaration.copy(), ty: associated_ty}
     }]
     operator_rhs_id: if definition.operator_rhs == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() }
-    hook_owner: registration_operator_owner(type_table, type_delta, owner_id, ^symbols, module_text_value, target_type, (if definition.trait_name != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, definition.trait_name)) } else { None }), operator_rhs_id)
-    ^methods: [loop method_index in 0..<definition.methods.len() { registration_function(type_table, ^type_delta, ast_names, module_row.program.tables, definition.methods[method_index], raw_protocol_function_return((if definition.trait_name != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, definition.trait_name)) } else { None }), false, definition.methods[method_index]), module_row.module_identity, module_text_value, Val(hook_owner), ^symbols, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1) }]
+    trait_name_opt: if has_trait { Val(trait_key.copy()) } else { String?{None} }
+    hook_owner: registration_operator_owner(type_table, type_delta, owner_id, ^symbols, module_text_value, target_type, trait_name_opt, operator_rhs_id)
+    ^methods: [loop method_index in 0..<definition.methods.len() { registration_function(type_table, ^type_delta, ast_names, module_row.program.tables, definition.methods[method_index], raw_protocol_function_return(trait_name_opt, false, definition.methods[method_index]), module_row.module_identity, module_text_value, Val(hook_owner), ^symbols, module_row.source_file, module_row.source_origin, module_row.source_segments, ^diagnostics, item_index < 0, item_index, method_index, -1) }]
     // A conditional impl's methods carry its bounds. A list that does not
     // name a resolved type's parameters is E0003 and the impl applies as an
     // unconditional one. The type another package member declares resolves
     // when the impl is attached to it (sema_registration_attach_imported_impls).
     if definition.type_params.len() > 0 {
-        valid: if nominal_index >= 0 { registration_impl_conditions_valid(ast_names, definition, owner_row.nominals[nominal_index].generic_params, ^diagnostics) } else if !foundation.type_is_none(registration_builtin_scalar(type_table, ^type_delta, names_mod.ast_name_text(ast_names, definition.type_name))) { registration_impl_conditions_valid(ast_names, definition, [RegistrationGenericParam]{}, ^diagnostics) } else { true }
+        valid: if nominal_index >= 0 { registration_impl_conditions_valid(ast_names, definition, owner_row.nominals[nominal_index].generic_params, ^diagnostics) } else if !foundation.type_is_none(registration_builtin_scalar(type_table, ^type_delta, type_name_text)) { registration_impl_conditions_valid(ast_names, definition, [RegistrationGenericParam]{}, ^diagnostics) } else { true }
         if valid {
             // copy: each method keeps the conditions; the declaration keeps its own.
             loop index in 0..<methods.len() {
@@ -8184,10 +8204,10 @@ registration_impl: fn(type_table: foundation.Interner, type_delta: ^[foundation.
         source_module_identity: module_row.module_identity,
         source_package_identity: module_row.package_identity.copy(),
         target_module_identity: target_module_identity,
-        target_type_name: names_mod.ast_name_text(ast_names, definition.type_name),
+        target_type_name: type_name_text,
         target_type: target_type,
         target_identity_key: target_identity_key,
-        trait_name: if definition.trait_name != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, definition.trait_name)) } else { None },
+        trait_name: trait_name_opt,
         trait_symbol: trait_symbol,
         trait_span: definition.trait_span.copy(),
         methods: methods,
@@ -8196,7 +8216,7 @@ registration_impl: fn(type_table: foundation.Interner, type_delta: ^[foundation.
         delegation_field: if definition.delegation_field != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, definition.delegation_field)) } else { None },
         compiler_generated: definition.is_lazy_derive,
         operator_marker: definition.operator_marker.copy(),
-        operator_rhs: if definition.operator_rhs == .Val(each_type) { foundation.types_intern_syntax(type_table, ^type_delta, each_type) } else { foundation.type_none() },
+        operator_rhs: operator_rhs_id,
         target_os: if definition.os_target != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, definition.os_target)) } else { None },
     }
 }
@@ -8254,10 +8274,13 @@ registration_add_impl: fn(type_table: foundation.Interner, type_delta: ^[foundat
             }
             // A structural head stands for every value of its shape, so a
             // position naming a declared type would be a concrete head.
-            if types.type_structural_head_names(foundation.types_syntax(type_table, type_delta, row.target_type)) == .Val(names) {
-                loop name in names {
-                    if registration_impl_rows_nominal(rows, name) < 0 { skip }
-                    diagnostics.push(error2("E0003", definition.type_span, "`impl {names_mod.ast_name_text(ast_names, definition.type_name)}` names the type `{name}` in its head", "a structural impl implements its trait for every value of its shape, so each position of the head is a new parameter name, not a type", "rename the parameter, as in `T` or `Item`"))
+            target_kind: foundation.types_kind(type_table, type_delta, row.target_type)
+            if target_kind == foundation.TypeKind.List || target_kind == foundation.TypeKind.FixedList || target_kind == foundation.TypeKind.Option || target_kind == foundation.TypeKind.Map {
+                if types.type_structural_head_names(foundation.types_syntax(type_table, type_delta, row.target_type)) == .Val(names) {
+                    loop name in names {
+                        if registration_impl_rows_nominal(rows, name) < 0 { skip }
+                        diagnostics.push(error2("E0003", definition.type_span, "`impl {names_mod.ast_name_text(ast_names, definition.type_name)}` names the type `{name}` in its head", "a structural impl implements its trait for every value of its shape, so each position of the head is a new parameter name, not a type", "rename the parameter, as in `T` or `Item`"))
+                    }
                 }
             }
             nominal_index: registration_impl_rows_nominal(rows, names_mod.ast_name_text(ast_names, definition.type_name))
@@ -8317,10 +8340,9 @@ registration_core_impl_target: fn(name: String) -> Bool {
 registration_builtin_scalar: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], name: String) -> foundation.TypeID {
     scalar: builtin_type2(type_table, ^type_delta, name)
     if foundation.type_is_none(scalar) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, scalar) == {
-        .Named(_) | .Never -> foundation.type_none()
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> scalar
-    }
+    kind: foundation.types_kind(type_table, type_delta, scalar)
+    if kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Never { return foundation.type_none() }
+    scalar
 }
 
 // The position of `symbol`'s declaration in `module_row.declarations`. A
@@ -8407,7 +8429,7 @@ registration_expand_impl_self: fn(type_table: foundation.Interner, type_delta: ^
 
 // A compiler thread is admitted for at least this many bytes of module
 // source to prepare.
-REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD: 65536
+REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD: 16384
 
 priv(package) sema_registration_name_remap_is_identity: fn(base_count: Int, remap: [names_mod.Name]) -> Bool {
     loop (i, target) in remap {

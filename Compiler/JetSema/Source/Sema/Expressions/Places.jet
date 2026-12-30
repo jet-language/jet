@@ -16,9 +16,27 @@ use {
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
     syntax_registry: jet_foundation.syntax_registry
+    type_i_ds: jet_foundation.type_i_ds
+    type_nodes: jet_foundation.type_nodes
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
+}
+
+priv place_name_is: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], name: names_mod.Name, expected: String) -> Bool {
+    local: type_i_ds.types_name_local(type_delta, name)
+    if local == 0 { return table.names.texts[Int{name.id}] == expected }
+    type_delta[0].names.texts[local] == expected
+}
+
+priv place_a_name_is: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, expected: String) -> Bool {
+    place_name_is(table, type_delta, type_i_ds.types_a_name(table, type_delta, ty), expected)
+}
+
+priv place_tag_marker: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TagMarker {
+    side: foundation.types_side(table, type_delta, ty)
+    if type_delta.len() == 0 { return foundation.type_tag_of(table, side) }
+    foundation.delta_tag_of(table, type_delta[0], side)
 }
 
 // Store the owner spelling once, in the name reference. The checked
@@ -124,9 +142,11 @@ TUPLE_MEMBERS_SHOWN: 12
 // Whether a tuple is a `#Dir` folder's value: a member is a file's handle, or
 // a folder's value in turn.
 expression_asset_folder: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == .Tuple(fields) {
-        loop field in fields {
-            if shared3.asset_type(type_table, type_delta, field.ty) || expression_asset_folder(type_table, type_delta, field.ty) { return true }
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Tuple {
+        loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
+            if index % 2 == 0 { skip }
+            field_ty: type_i_ds.types_child_type(type_table, type_delta, ty, index)
+            if shared3.asset_type(type_table, type_delta, field_ty) || expression_asset_folder(type_table, type_delta, field_ty) { return true }
         }
     }
     false
@@ -150,35 +170,39 @@ expression_asset_skipped: fn(modules: [shared3.RegistrationModule], member: Stri
 
 expression_tuple_field: fn(program: shared3.ProgramTables, type_delta: [foundation.InternerDelta], base: shared3.TExpr, member: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
     type_table: program.registration_graph.interner
-    if foundation.types_view(type_table, type_delta, base.ty) == {
-        .Tuple(fields) -> {
-            loop field in fields {
-                if field.name == member {
-                    reference: shared3.expression_tuple_field_ref(member, field.ty)
-                    return Val(shared3.tree_node(type_table, type_delta, field.ty, shared3.TExprKind.Field{receiver: base.copy(), field: reference}, span))
-                }
-            }
-            names: [loop field in fields { "`{field.name}`" }]
-            nearest: if member.count_bytes() > 3 { shared3.closest2("`{member}`", names) } else { None }
-            ^listed: names.slice(0, if names.len() < TUPLE_MEMBERS_SHOWN { names.len() } else { TUPLE_MEMBERS_SHOWN }).join(", ")
-            if names.len() > TUPLE_MEMBERS_SHOWN { listed = "{listed} and {names.len() - TUPLE_MEMBERS_SHOWN} more" }
-            ^fix: if nearest == .Val(name) { "did you mean {name}?" } else { "use one of the tuple's declared member names" }
-            ^why: "field access only works on names declared in the tuple, and its members are {listed}"
-            ^holder: "tuple"
-            if expression_asset_folder(type_table, type_delta, base.ty) {
-                holder = "folder"
-                why = "a `#Dir` folder's value has a field for each file and folder in it, and this one's are {listed}"
-                if nearest == None { fix = "add the file to the folder, or name one that is there" }
-                if expression_asset_skipped(program.registration_graph.modules, member) == .Val(skipped) {
-                    why = "`{skipped.path}` is in the folder but has no field and does not ship: {skipped.why}"
-                    fix = "rename it so it starts with a letter and a file's extension holds only letters and digits"
-                }
-            }
-            diagnostics.push(shared3.error2("E0302", span, "this {holder} has no member `{member}`", why, fix))
-            None
+    if foundation.types_kind(type_table, type_delta, base.ty) != foundation.TypeKind.Tuple { return None }
+    count: foundation.types_child_count(type_table, type_delta, base.ty)
+    loop index in 0..<count {
+        if index % 2 == 1 { skip }
+        field_name: names_mod.Name{id: type_i_ds.types_child(type_table, type_delta, base.ty, index)}
+        if place_name_is(type_table, type_delta, field_name, member) {
+            field_ty: type_i_ds.types_child_type(type_table, type_delta, base.ty, index + 1)
+            reference: shared3.expression_tuple_field_ref(member, field_ty)
+            return Val(shared3.tree_node(type_table, type_delta, field_ty, shared3.TExprKind.Field{receiver: base.copy(), field: reference}, span))
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
+    ^names: [String]{}
+    loop index in 0..<count {
+        if index % 2 == 1 { skip }
+        names.push("`{type_i_ds.types_name_text(type_table, type_delta, names_mod.Name{id: type_i_ds.types_child(type_table, type_delta, base.ty, index)})}`")
+    }
+    nearest: if member.count_bytes() > 3 { shared3.closest2("`{member}`", names) } else { None }
+    ^listed: names.slice(0, if names.len() < TUPLE_MEMBERS_SHOWN { names.len() } else { TUPLE_MEMBERS_SHOWN }).join(", ")
+    if names.len() > TUPLE_MEMBERS_SHOWN { listed = "{listed} and {names.len() - TUPLE_MEMBERS_SHOWN} more" }
+    ^fix: if nearest == .Val(name) { "did you mean {name}?" } else { "use one of the tuple's declared member names" }
+    ^why: "field access only works on names declared in the tuple, and its members are {listed}"
+    ^holder: "tuple"
+    if expression_asset_folder(type_table, type_delta, base.ty) {
+        holder = "folder"
+        why = "a `#Dir` folder's value has a field for each file and folder in it, and this one's are {listed}"
+        if nearest == None { fix = "add the file to the folder, or name one that is there" }
+        if expression_asset_skipped(program.registration_graph.modules, member) == .Val(skipped) {
+            why = "`{skipped.path}` is in the folder but has no field and does not ship: {skipped.why}"
+            fix = "rename it so it starts with a letter and a file's extension holds only letters and digits"
+        }
+    }
+    diagnostics.push(shared3.error2("E0302", span, "this {holder} has no member `{member}`", why, fix))
+    None
 }
 
 // Whether a `priv` field of a type a memory kernel file declares is used from
@@ -248,7 +272,9 @@ expression_graph_type_symbol: fn(type_delta: ^[foundation.InternerDelta], enviro
 // `pricing.category` reads the record and `pricing.missing` stays the module
 // member report.
 expression_module_record_field: fn(type_delta: ^[foundation.InternerDelta], record: shared3.TExpr, member: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
-    owner_name: if foundation.types_view(program.registration_graph.interner, type_delta, record.ty) == .Named(name) { name } else { "" }
+    table: program.registration_graph.interner
+    if foundation.types_kind(table, type_delta, record.ty) != foundation.TypeKind.Named { return false }
+    owner_name: type_i_ds.types_a_name_text(table, type_delta, record.ty)
     if owner_name == "" { return false }
     owner: shared3.expression_type_symbol_id(^type_delta, check.scopes, environment, program, owner_name) ?? return false
     field: shared3.scope_lookup_field(^type_delta, environment, program, check.context, owner, member) ?? return false
@@ -326,10 +352,7 @@ expression_context_read: fn(type_delta: ^[foundation.InternerDelta], member: Str
     }
     host: shared3.body_flat_host_call(program.registration_graph.interner, type_delta, call, ^check.context.arena)
     read: shared3.node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.HostCall{call: host}, span)
-    if member == "scratch" {
-        return shared3.expr_expected(^type_delta, read, expected, environment, program, ^check.diagnostics)
-    }
-    shared3.expr_expected_owned(^type_delta, read, expected, environment, program, ^check.diagnostics)
+    shared3.expr_expected_owned(^type_delta, ^^read, expected, environment, program, ^check.diagnostics)
 }
 
 // `context.trace`: the calling task's Jet frames, innermost first, as
@@ -362,7 +385,7 @@ expression_context_trace: fn(type_delta: ^[foundation.InternerDelta], span: foun
     callee: shared3.call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
     returned: shared3.call_signature_return(program.registration_graph.interner, type_delta, target.signature)
     if foundation.type_is_none(returned) { return None }
-    records: if foundation.types_view(program.registration_graph.interner, type_delta, returned) == .Result(ok, _) { ok } else { returned }
+    records: if foundation.types_kind(program.registration_graph.interner, type_delta, returned) == foundation.TypeKind.Result { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, returned) } else { returned }
     frames: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_STRING, foundation.NodeKind.HostCall{call: foundation.BodyHostCall.ContextRead{field: "trace"}}, span)
     args: shared3.body_flat_list_call_arg(program.registration_graph.interner, type_delta, [shared3.TCallArg]{shared3.value_method_source_arg(frames)}, ^check.context.arena)
     read: shared3.node2(program.registration_graph.interner, ^check.context, records, foundation.NodeKind.Call{callee: callee, type_args: [foundation.TypeID]{}, args: args}, span)
@@ -396,7 +419,7 @@ expression_context_allocator: fn(type_delta: ^[foundation.InternerDelta], span: 
     // read is its success value.
     returned: shared3.call_signature_return(program.registration_graph.interner, type_delta, target.signature)
     if foundation.type_is_none(returned) { return None }
-    allocator: if foundation.types_view(program.registration_graph.interner, type_delta, returned) == .Result(ok, _) { ok } else { returned }
+    allocator: if foundation.types_kind(program.registration_graph.interner, type_delta, returned) == foundation.TypeKind.Result { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, returned) } else { returned }
     read: shared3.node2(program.registration_graph.interner, ^check.context, allocator, foundation.NodeKind.Call{callee: callee, type_args: [foundation.TypeID]{}, args: [foundation.CallArg2]{}}, span)
     shared3.expr_expected_owned(^type_delta, read, expected, environment, program, ^check.diagnostics)
 }
@@ -433,9 +456,10 @@ expression_context_sys_field: fn(type_delta: ^[foundation.InternerDelta], member
 // it). None for any other base or for the table's own field.
 expression_rows_view: fn(type_delta: ^[foundation.InternerDelta], base: foundation.ExprNode, member: String, span: foundation.Span, ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.ExprNode? {
     if member == "__rows" { return None }
-    if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)) == .Apply(name, args) {
-        if args.len() != 1 || !shared3.expression_rows_type(^type_delta, name, "Rows", program, environment, ^check) { return None }
-    } else { return None }
+    table: program.registration_graph.interner
+    unwrapped: shared3.expr_unwrap_tag(table, type_delta, ty)
+    if foundation.types_kind(table, type_delta, unwrapped) != foundation.TypeKind.Apply || foundation.types_child_count(table, type_delta, unwrapped) != 1 { return None }
+    if !shared3.expression_rows_type(^type_delta, type_i_ds.types_a_name_text(table, type_delta, unwrapped), "Rows", program, environment, ^check) { return None }
     interned_name_1210_0: shared3.intern_name(program, ^check.context, "__row")
     row: foundation.ast_add_expr_ident(^check.tables_own, interned_name_1210_0, span, foundation.AST_NODE_GENERATED)
     // copy: the caller keeps `base` and `member` for the plain field read; the view owns its own.
@@ -470,12 +494,12 @@ expression_computed_field_read: fn(type_delta: ^[foundation.InternerDelta], base
 // an unknown member or a base that is neither.
 expression_computed_field_named: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, member: String, getter: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> String? {
     if !program.has_computed_fields { return None }
-    ^owner_name: ""
-    if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)) == {
-        .Never -> owner_name = "Never"
-        .Named(name) -> owner_name = name
-        .Apply(name, _) -> owner_name = name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+    table: program.registration_graph.interner
+    unwrapped: shared3.expr_unwrap_tag(table, type_delta, ty)
+    owner_name: if foundation.types_kind(table, type_delta, unwrapped) == {
+        .Never -> "Never"
+        .Named | .Apply -> type_i_ds.types_a_name_text(table, type_delta, unwrapped)
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> return None
     }
     owner: shared3.expression_type_symbol_id(^type_delta, check.scopes, environment, program, owner_name) ?? return None
     field: shared3.scope_lookup_field(^type_delta, environment, program, check.context, owner, member, getter: getter) ?? return None
@@ -705,18 +729,25 @@ expression_bound_method: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     if foundation.type_is_none(slot) { return none }
     candidates: expression_method_candidates(^type_delta, tables, check.tables_own, receiver, member, span, environment, program)
     if candidates.len() == 0 { return none }
-    count: if foundation.types_view(program.registration_graph.interner, type_delta, slot) == .Fn(params, _, _, _, _, _) { params.len() } else { 0 }
+    table: program.registration_graph.interner
+    slot_is_fn: foundation.types_kind(table, type_delta, slot) == foundation.TypeKind.Fn
+    count: if slot_is_fn { foundation.types_child_count(table, type_delta, slot) } else { 0 }
     if expression_declares_field(^type_delta, receiver, member, program, environment, ^check) {
-        check.diagnostics.push(expression_field_method_clash(program.registration_graph.interner.names, tables, check.tables_own, base, member, span, count))
+        check.diagnostics.push(expression_field_method_clash(table.names, tables, check.tables_own, base, member, span, count))
         return BoundMethodRead{read: None, invalid: true}
     }
     receiver_convention: candidates[0].receiver_convention
     if receiver_convention == foundation.AccessConvention.Move {
-        check.diagnostics.push(shared3.error2("E0924", span, "`{member}` takes `^^self`, so `{shared3.expression_move_mark_text(program.registration_graph.interner.names, tables, check.tables_own, base)}.{member}` is no function value", "every call of a bound value would consume the same receiver", "call `{member}` once where it is needed, or write a closure that moves the receiver in"))
+        check.diagnostics.push(shared3.error2("E0924", span, "`{member}` takes `^^self`, so `{shared3.expression_move_mark_text(table.names, tables, check.tables_own, base)}.{member}` is no function value", "every call of a bound value would consume the same receiver", "call `{member}` once where it is needed, or write a closure that moves the receiver in"))
         return BoundMethodRead{read: None, invalid: true}
     }
     ^conventions: [foundation.AccessConvention]{}
-    if foundation.types_view(program.registration_graph.interner, type_delta, slot) == .Fn(_, _, _, _, call_metadata, _) {
+    if slot_is_fn {
+        call_metadata: if foundation.types_side(table, type_delta, slot) == U32{0} {
+            foundation.FunctionCallMetadata?{None}
+        } else {
+            type_nodes.types_call_metadata(table, type_delta, slot, type_nodes.TypeFnPart.Parameters).call_metadata
+        }
         loop index in 0..<count {
             conventions.push(shared3.call_fn_param_convention(call_metadata, index))
         }
@@ -758,13 +789,14 @@ expression_bound_method: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 expression_fn_slot: fn(type_delta: ^[foundation.InternerDelta], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TypeID {
     wanted: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(wanted) { return foundation.type_none() }
-    if foundation.types_view(program.registration_graph.interner, type_delta, wanted) == {
-        .Fn(_, _, _, _, _, _) | .Option(_) | .Named(_) | .Never | .Apply(_, _) | .Tagged(_, _) -> {}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
+    table: program.registration_graph.interner
+    if foundation.types_kind(table, type_delta, wanted) == {
+        .Fn | .Option | .Named | .Never | .Apply | .Tagged -> {}
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Result | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> return foundation.type_none()
     }
     hoisted_val: shared3.call_resolved_type(^type_delta, wanted, environment, program)
-    resolved: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, hoisted_val)
-    if foundation.types_view(program.registration_graph.interner, type_delta, resolved) == .Fn(_, _, _, _, _, _) { return resolved }
+    resolved: shared3.expr_unwrap_tag(table, type_delta, hoisted_val)
+    if foundation.types_kind(table, type_delta, resolved) == foundation.TypeKind.Fn { return resolved }
     shared3.expression_optional_fn_slot(^type_delta, expected, program, environment, check)
 }
 
@@ -922,7 +954,7 @@ expression_numeric_bound_type: fn(type_delta: ^[foundation.InternerDelta], table
         ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, base)
         owner_name: ident_view.name
         written: expression_written_type(^type_delta, shared3.name_text2(program, check.context, owner_name), program, environment, ^check)
-        if foundation.types_view(program.registration_graph.interner, type_delta, written) == .Named(_) { return foundation.type_none() }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, written) == foundation.TypeKind.Named { return foundation.type_none() }
         kind: builtin_statics.builtin_numeric_kind(foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, written))) ?? return foundation.type_none()
         if integer_member { return foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, kind.ty) }
         if !kind.integer { return foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, kind.ty) }
@@ -967,7 +999,7 @@ expression_optional_base: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         unwrapped_p: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)
         expected_p: shared3.expr_expected_type(^type_delta, payload, environment, program)
         unwrapped_ep: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_p)
-        foundation.types_view(program.registration_graph.interner, type_delta, unwrapped_p) == .Option(_) || foundation.types_view(program.registration_graph.interner, type_delta, unwrapped_ep) == .Option(_)
+        foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_p) == foundation.TypeKind.Option || foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_ep) == foundation.TypeKind.Option
     } else { false }
     raw_owned: raw_base.copy()
     if !foundation.type_is_none(payload) && !is_option {
@@ -1048,7 +1080,8 @@ expression_link_refuse: fn(type_table: foundation.Interner, type_delta: [foundat
 // not.
 expression_link_never_missing: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     plain: shared3.expr_unwrap_tag(type_table, type_delta, ty)
-    foundation.types_view(type_table, type_delta, plain) == .Shared(_) || foundation.types_view(type_table, type_delta, plain) == .Named(_) || foundation.types_view(type_table, type_delta, plain) == .Apply(_, _) || foundation.types_view(type_table, type_delta, plain) == .Tuple(_)
+    kind: foundation.types_kind(type_table, type_delta, plain)
+    kind == foundation.TypeKind.Shared || kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply || kind == foundation.TypeKind.Tuple
 }
 
 // E0178 `refused` with the Safe edit that writes out the `if` a `?.` write
@@ -1067,10 +1100,12 @@ expression_link_never_missing: fn(type_table: foundation.Interner, type_delta: [
 // statement ends.
 expression_link_wrap: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, refused: foundation.Diagnostic, link: foundation.ExprNode, ty: foundation.TypeID, span: foundation.Span, check: shared3.BodyCheck) -> foundation.Diagnostic? {
     close: check.context.link_write_end ?? return None
-    held: if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == .Option(inner) { shared3.expr_unwrap_tag(type_table, type_delta, inner) } else { return None }
+    unwrapped_ty: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped_ty) != foundation.TypeKind.Option { return None }
+    held: shared3.expr_unwrap_tag(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, unwrapped_ty))
     name: shared3.scope_unused_name(check.scopes, "item")
     test: if {
-        foundation.types_view(type_table, type_delta, held) == .Shared(_) -> " == .Val({name}) {{ {name}"
+        foundation.types_kind(type_table, type_delta, held) == foundation.TypeKind.Shared -> " == .Val({name}) {{ {name}"
         !foundation.type_is_none(shared3.expression_weak_target(type_table, type_delta, held)) -> " == .Val({name}) {{ {name}?"
         expression_link_held_place(ast_names, tables, check.tables_own, link, check.scopes) -> ".in_place() == .Val({name}) {{ {name}"
         else -> return None
@@ -1144,15 +1179,12 @@ expression_optional_step: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 expression_optional_lift: fn(type_delta: ^[foundation.InternerDelta], checked_base: shared3.TExpr, stepped: ^^OptionalStep, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     taken: stepped.move()
     call: taken.call.move()
-    flatten: if foundation.types_view(program.registration_graph.interner, type_delta, call.ty) == {
-        .Option(_) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    flatten: foundation.types_kind(program.registration_graph.interner, type_delta, call.ty) == foundation.TypeKind.Option
     result_ty: if flatten { call.ty.copy() } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: call.ty.copy()}) }
     base_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, checked_base)
     call_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, call)
     value: shared3.node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.OptMethodCall{base: base_row, binding: taken.binding.move(), call: call_row, flatten: flatten}, span)
-    shared3.expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
 // E0047 for `?.` after `base`, a value of type `ty` that is never missing. A
@@ -1189,7 +1221,7 @@ expression_bound_callback: fn(type_delta: ^[foundation.InternerDelta], tables: f
 
 expression_index_kind: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], kind: foundation.IndexKind, base: foundation.TypeID) -> foundation.TIndexKind {
     if kind == {
-        .Unknown -> if foundation.types_view(type_table, type_delta, base) == .Map(_, _, _) { foundation.TIndexKind.Map } else { foundation.TIndexKind.List }
+        .Unknown -> if foundation.types_kind(type_table, type_delta, base) == foundation.TypeKind.Map { foundation.TIndexKind.Map } else { foundation.TIndexKind.List }
         .List -> foundation.TIndexKind.List
         .Range -> foundation.TIndexKind.Range
         .FixedListProof -> foundation.TIndexKind.FixedListProof
@@ -1221,15 +1253,26 @@ expression_integer_index: fn(type_table: foundation.Interner, type_delta: [found
 // or an inline range's bounds. Int, and a width as wide as Int or wider,
 // states none.
 expression_type_interval: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TIntegerBounds? {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .IntN(signed, bits) -> {
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == {
+        .IntN -> {
+            signed: (if type_delta.len() == 0 { foundation.type_a(type_table, unwrapped) } else { foundation.delta_type_a(type_table, type_delta[0], unwrapped) }) != U32{0}
+            bits: Int{if type_delta.len() == 0 { foundation.type_b(type_table, unwrapped) } else { foundation.delta_type_b(type_table, type_delta[0], unwrapped) }}
             if bits <= 0 || bits >= 63 { return None }
             half: 1 << (bits - 1)
             if signed { return Val(foundation.TIntegerBounds{lo: 0 - half, hi: half - 1}) }
             Val(foundation.TIntegerBounds{lo: 0, hi: half * 2 - 1})
         }
-        .InlineRange(_, lo, hi) -> Val(foundation.TIntegerBounds{lo: lo, hi: hi})
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .InlineRange -> {
+            side: Int{foundation.types_side(type_table, type_delta, unwrapped)}
+            bounds: if type_delta.len() == 0 || side <= type_delta[0].base.ranges {
+                type_table.ranges.rows[side - 1]
+            } else {
+                type_delta[0].ranges.rows[side - type_delta[0].base.ranges - 1]
+            }
+            Val(foundation.TIntegerBounds{lo: bounds.lo, hi: bounds.hi})
+        }
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> None
     }
 }
 
@@ -1348,49 +1391,49 @@ expression_place: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     }
     // A subrange of a declared view takes its write window from the view's own
     // access; a `View<T>` never lends one.
+    table: program.registration_graph.interner
     if convention == foundation.AccessConvention.Write && checked.kind == .Slice(view_base, _, _, _, _) {
-        if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, view_base.ty)) == .Apply(view_name, _) {
-            if view_name == "View" {
-                check.diagnostics.push(error2("E0205", span, "cannot take a write window through {type_show(program.registration_graph.interner, type_delta, view_base.ty)} — it has read access only", "a `View<T>` may inspect its owner's elements, but it cannot change them", "take the write window from a `ViewMut<T>` or from the mutable owner instead"))
-            }
+        view_unwrapped: expr_unwrap_tag(table, type_delta, view_base.ty)
+        if foundation.types_kind(table, type_delta, view_unwrapped) == foundation.TypeKind.Apply && place_a_name_is(table, type_delta, view_unwrapped, "View") {
+            check.diagnostics.push(error2("E0205", span, "cannot take a write window through {type_show(table, type_delta, view_base.ty)} — it has read access only", "a `View<T>` may inspect its owner's elements, but it cannot change them", "take the write window from a `ViewMut<T>` or from the mutable owner instead"))
         }
     }
     // A list range (a compute tensor range is one on the tensor's `data`) is a
     // `View`/`ViewMut` of its element, any other ranged value (a `String`)
     // keeps its own type.
-    ^element: foundation.Type?{None}
+    ^element: foundation.type_none()
     if checked.kind == .Slice(_, _, _, _, _) {
-        if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == {
-            .List(item) -> { element = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, item)) }
-            .FixedList(item, _) -> { element = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, item)) }
-            .Apply(view_name, view_args) -> {
-                if view_name == "View" && view_args.len() == 1 { element = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, view_args[0])) }
+        if foundation.types_kind(table, type_delta, checked.ty) == {
+            .List | .FixedList -> { element = type_i_ds.types_a_type(table, type_delta, checked.ty) }
+            .Apply -> {
+                if foundation.types_child_count(table, type_delta, checked.ty) == 1 && place_a_name_is(table, type_delta, checked.ty, "View") {
+                    element = type_i_ds.types_child_type(table, type_delta, checked.ty, 0)
+                }
             }
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            .Int | .Float | .Bool | .String | .Char | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .TraitObject | .Tuple | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
         }
     }
-    result_ty: if element == .Val(item) {
-        item_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, item)
-        foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: if convention == foundation.AccessConvention.Write { "ViewMut" } else { "View" }, args: [foundation.TypeID]{item_id}})
+    result_ty: if !foundation.type_is_none(element) {
+        foundation.types_make(table, ^type_delta, foundation.TypeView.Apply{name: if convention == foundation.AccessConvention.Write { "ViewMut" } else { "View" }, args: [foundation.TypeID]{element}})
     } else { checked.ty.copy() }
-    result: tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.Borrow{place: checked, access: convention}, span)
-    expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics)
+    result: tree_node(table, type_delta, result_ty, TExprKind.Borrow{place: checked, access: convention}, span)
+    expr_expected_owned(^type_delta, ^^result, expected, environment, program, ^check.diagnostics)
 }
 
 expression_deref: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     checked: check_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check) ?? return None
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Apply(name, args) {
-        if name == "Ptr" && args.len() == 1 {
-            if !expr_require_unsafe("pointer dereference", span, ^check) { return None }
-            result: tree_node(program.registration_graph.interner, type_delta, args[0], TExprKind.Deref{value: checked}, span)
-            return expr_expected_owned(^type_delta, result, expected, environment, program, ^check.diagnostics)
-        }
+    table: program.registration_graph.interner
+    checked_kind: foundation.types_kind(table, type_delta, checked.ty)
+    if checked_kind == foundation.TypeKind.Apply && foundation.types_child_count(table, type_delta, checked.ty) == 1 && place_a_name_is(table, type_delta, checked.ty, "Ptr") {
+        if !expr_require_unsafe("pointer dereference", span, ^check) { return None }
+        result: tree_node(table, type_delta, type_i_ds.types_child_type(table, type_delta, checked.ty, 0), TExprKind.Deref{value: checked}, span)
+        return expr_expected_owned(^type_delta, result, expected, environment, program, ^check.diagnostics)
     }
     // An allocator view (`arena.alloc(v)`) reaches its value in the
     // allocator's storage: `view.*` is that value's place.
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Tagged(marker, inner) {
-        if marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}) {
-            result: tree_node(program.registration_graph.interner, type_delta, inner, TExprKind.Deref{value: checked}, span)
+    if checked_kind == foundation.TypeKind.Tagged {
+        if place_tag_marker(table, type_delta, checked.ty) == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}) {
+            result: tree_node(table, type_delta, type_i_ds.types_a_type(table, type_delta, checked.ty), TExprKind.Deref{value: checked}, span)
             return expr_expected_owned(^type_delta, result, expected, environment, program, ^check.diagnostics)
         }
     }
@@ -1425,17 +1468,16 @@ expression_carrier_type_symbol: fn(environment: ScopeEnvironment, program: Progr
 expression_shared_guard_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> CallMemoryGuard? {
     ^marker: foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardRead}
     ^guard_type: ty
-    if foundation.types_view(type_table, type_delta, ty) == .Tagged(found, inner) {
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Tagged {
+        found: place_tag_marker(type_table, type_delta, ty)
         if found != (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardRead}) && found != (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit}) {
             return None
         }
         marker = found
-        guard_type = inner
+        guard_type = type_i_ds.types_a_type(type_table, type_delta, ty)
     }
-    if foundation.types_view(type_table, type_delta, guard_type) == .Apply(name, args) {
-        if name == "SharedGuard" && args.len() == 1 {
-            return Val(CallMemoryGuard{value_type: args[0], marker: marker.copy(), editable: marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit})})
-        }
+    if foundation.types_kind(type_table, type_delta, guard_type) == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, guard_type) == 1 && place_a_name_is(type_table, type_delta, guard_type, "SharedGuard") {
+        return Val(CallMemoryGuard{value_type: type_i_ds.types_child_type(type_table, type_delta, guard_type, 0), marker: marker.copy(), editable: marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit})})
     }
     None
 }
@@ -1495,46 +1537,48 @@ expression_private_field_omitted_error: fn(type_name_value: String, member: Stri
 }
 
 expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, base: TExpr, member: String, span: foundation.Span, expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, context: ^CheckContext, diagnostics: ^[foundation.Diagnostic]) -> TExpr? {
+    table: program.registration_graph.interner
+    base_kind: foundation.types_kind(table, type_delta, base.ty)
     // An allocator view (`fixed.alloc(Point{…})`) holds its value in place,
     // so its fields are the held value's fields.
-    if foundation.types_view(program.registration_graph.interner, type_delta, base.ty) == .Tagged(marker, inner) {
-        if marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}) {
+    if base_kind == foundation.TypeKind.Tagged {
+        if place_tag_marker(table, type_delta, base.ty) == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}) {
             ^viewed: base
-            viewed.ty = inner
+            viewed.ty = type_i_ds.types_a_type(table, type_delta, base.ty)
             viewed.type_id = foundation.type_none()
             return expression_field_checked(^type_delta, tables, own, viewed, member, span, expected, environment, program, ^scopes, ^context, ^diagnostics)
         }
     }
+    unwrapped_base: if base_kind == foundation.TypeKind.Tagged { expr_unwrap_tag(table, type_delta, base.ty) } else { base.ty }
+    unwrapped_kind: if base_kind == foundation.TypeKind.Tagged { foundation.types_kind(table, type_delta, unwrapped_base) } else { base_kind }
     // A typed raw pointer `*T` to a `#Layout(c)` struct reaches its fields
     // directly (`p.field`, `p.field = value`, `p.field += value`) inside `#Raw`.
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, base.ty)) == .Apply(ptr_name, ptr_args) {
-        if ptr_name == "Ptr" && ptr_args.len() == 1 {
-            pointee_ty: expr_unwrap_tag(program.registration_graph.interner, type_delta, ptr_args[0])
-            pointee_name: if foundation.types_view(program.registration_graph.interner, type_delta, pointee_ty) == {
-                .Never -> "Never"
-                .Named(name) -> name
-                .Apply(name, _) -> name
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    if unwrapped_kind == foundation.TypeKind.Apply && foundation.types_child_count(table, type_delta, unwrapped_base) == 1 && place_a_name_is(table, type_delta, unwrapped_base, "Ptr") {
+        ptr_arg0: type_i_ds.types_child_type(table, type_delta, unwrapped_base, 0)
+        pointee_ty: expr_unwrap_tag(table, type_delta, ptr_arg0)
+        pointee_name: if foundation.types_kind(table, type_delta, pointee_ty) == {
+            .Never -> "Never"
+            .Named | .Apply -> type_i_ds.types_a_name_text(table, type_delta, pointee_ty)
+            .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> ""
+        }
+        if pointee_name != "" {
+            ^pointee_owner: expression_type_symbol(^type_delta, ^scopes, environment, program, pointee_name)
+            if pointee_owner == None {
+                pointee_owner = expression_carrier_type_symbol(environment, program, pointee_name)
             }
-            if pointee_name != "" {
-                ^pointee_owner: expression_type_symbol(^type_delta, ^scopes, environment, program, pointee_name)
-                if pointee_owner == None {
-                    pointee_owner = expression_carrier_type_symbol(environment, program, pointee_name)
+            if pointee_owner == .Val(pointee_symbol) && scope_declaration_struct_c_layout(environment, program, pointee_symbol.id) {
+                if context.unsafe_depth == 0 {
+                    diagnostics.push(error2("E3101", span, "accessing `.{member}` through a raw pointer can only run inside an `#Raw` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Raw(\"why this is safe\") {{ … }}"))
+                    return None
                 }
-                if pointee_owner == .Val(pointee_symbol) && scope_declaration_struct_c_layout(environment, program, pointee_symbol.id) {
-                    if context.unsafe_depth == 0 {
-                        diagnostics.push(error2("E3101", span, "accessing `.{member}` through a raw pointer can only run inside an `#Raw` block", "this operation can violate memory safety, so it must sit in an audited region", "wrap it: #Raw(\"why this is safe\") {{ … }}"))
-                        return None
-                    }
-                    derefed: tree_node(program.registration_graph.interner, type_delta, ptr_args[0], TExprKind.Deref{value: base.copy()}, base.span)
-                    return expression_field_checked(^type_delta, tables, own, derefed, member, span, expected, environment, program, ^scopes, ^context, ^diagnostics)
-                }
+                derefed: tree_node(table, type_delta, ptr_arg0, TExprKind.Deref{value: base.copy()}, base.span)
+                return expression_field_checked(^type_delta, tables, own, derefed, member, span, expected, environment, program, ^scopes, ^context, ^diagnostics)
             }
         }
     }
-    if foundation.types_view(program.registration_graph.interner, type_delta, base.ty) == .Tuple(_) {
+    if base_kind == foundation.TypeKind.Tuple {
         tuple_field: expression_tuple_field(program, type_delta, base, member, span, ^diagnostics) ?? return None
-        tuple_owner: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, base.ty))
+        tuple_owner: foundation.type_name(foundation.types_syntax(table, type_delta, base.ty))
         tuple_field_id: symbol_id2(program, ^context, types.SymbolKind.Field, "", tuple_owner, member)
         tuple_field_symbol: types.Symbol{id: tuple_field_id, kind: types.SymbolKind.Field, name: member.copy(), module_identity: names_mod.module_none(), owner: None, span: span, ty: tuple_field.ty, visibility: 0}
         context.name_references.push(name_reference(span, tuple_field_symbol, Val(types.SymbolKind.Field)))
@@ -1544,9 +1588,9 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // a stored struct field. The hidden tag records whether the place is
     // editable while diagnostics show one public `SharedGuard<T>`.
     if member == "value" {
-        guard: expression_shared_guard_value(program.registration_graph.interner, type_delta, base.ty)
+        guard: expression_shared_guard_value(table, type_delta, base.ty)
         if guard == .Val(held) {
-            value: tree_node(program.registration_graph.interner, type_delta, held.value_type, TExprKind.SharedGuardValue{guard: base.copy()}, span)
+            value: tree_node(table, type_delta, held.value_type, TExprKind.SharedGuardValue{guard: base.copy()}, span)
             return expr_expected_owned(^type_delta, value, expected, environment, program, ^diagnostics)
         }
     }
@@ -1555,17 +1599,17 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // is the mark (a `Pin<U>` field comes back as `Pin<U>`). A tagged value's
     // field (`key.limbs` of a `#Secret Key`) resolves on the struct; the
     // taint check carries the value's tags into the read.
-    owner_ty: expr_unwrap_tag(program.registration_graph.interner, type_delta, foundation.type_or(pin_target(program.registration_graph.interner, type_delta, base.ty), base.ty))
-    owner_name: if foundation.types_view(program.registration_graph.interner, type_delta, owner_ty) == {
+    pinned: pin_target(table, type_delta, base.ty)
+    owner_ty: if !foundation.type_is_none(pinned) { expr_unwrap_tag(table, type_delta, pinned) } else { unwrapped_base }
+    owner_kind: if !foundation.type_is_none(pinned) { foundation.types_kind(table, type_delta, owner_ty) } else { unwrapped_kind }
+    owner_name: if owner_kind == {
         .Never -> "Never"
-        .Named(name) -> name
-        .Apply(name, _) -> name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+        .Named | .Apply -> type_i_ds.types_a_name_text(table, type_delta, owner_ty)
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> ""
     }
-    owner_args: if foundation.types_view(program.registration_graph.interner, type_delta, owner_ty) == {
-        .Apply(_, args) -> args
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> [foundation.TypeID]{}
-    }
+    owner_args: if owner_kind == foundation.TypeKind.Apply {
+        [loop index in 0..<foundation.types_child_count(table, type_delta, owner_ty) { type_i_ds.types_child_type(table, type_delta, owner_ty, index) }]
+    } else { [foundation.TypeID]{} }
     // A Core `SocketAddr` keeps the provider's native address, so its
     // declared `host` and `port` are read through their core.net accessors
     // (`addr.port` is `net.socket_port(addr)`, #6121), never as stored fields.
@@ -1631,8 +1675,9 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // A missing value never leaves the function by
     // itself, so a field read on `T?` is refused with the ways to handle
     // absence rather than unwrapping or returning early.
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, base.ty)) == .Option(inner) {
-        diagnostics.push(error2("E0310", span, "`.{member}` needs a `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, inner))}`, but this value is `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, base.ty))}` and might be missing", "a missing value never leaves the function by itself; it stays an ordinary value until the code handles it", "write `?.{member}` to keep the result optional, add `?? fallback` for a default, or match `.Val(x)` / `.None`"))
+    if unwrapped_kind == foundation.TypeKind.Option {
+        inner: type_i_ds.types_a_type(table, type_delta, unwrapped_base)
+        diagnostics.push(error2("E0310", span, "`.{member}` needs a `{foundation.type_name(foundation.types_syntax(table, type_delta, inner))}`, but this value is `{foundation.type_name(foundation.types_syntax(table, type_delta, base.ty))}` and might be missing", "a missing value never leaves the function by itself; it stays an ordinary value until the code handles it", "write `?.{member}` to keep the result optional, add `?? fallback` for a default, or match `.Val(x)` / `.None`"))
         return None
     }
     // A `Type`'s `fields` and `variants` are its declaration's reflected rows,
@@ -1646,14 +1691,14 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             return None
         }
         members: fact_type_members(^type_delta, base, member, span, environment, program, context, ^diagnostics) ?? return None
-        return expr_expected(^type_delta, members, expected, environment, program, ^diagnostics)
+        return expr_expected_owned(^type_delta, ^^members, expected, environment, program, ^diagnostics)
     }
     // A compiler-owned reflection record (`RANGE.start`,
     // `EXACTNESS.kind`) exists only as a compile-time value; its rows are typed
     // for prepared-constant paths, which codegen folds to their values.
-    reflection: fact_reflection_field(^type_delta, program.registration_graph.interner, base, member, span, context)
-    if reflection == .Val(value) {
-        return expr_expected(^type_delta, value, expected, environment, program, ^diagnostics)
+    reflection: fact_reflection_field(^type_delta, table, base, member, span, context)
+    if reflection.move() == .Val(value) {
+        return expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^diagnostics)
     }
     // A `VJPRun` carries
     // `.value`, `.pull(seed)` and `.grads` (field_type); any other member falls
@@ -1706,12 +1751,15 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 }
 
 expression_as_field: fn(type_delta: ^[foundation.InternerDelta], offered: foundation.TypeID, required: foundation.TypeID, use_span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables) -> ExpressionAsField? {
+    table: program.registration_graph.interner
     ^owner_name: ""
     ^owner_args: [foundation.TypeID]{}
-    if foundation.types_view(program.registration_graph.interner, type_delta, offered) == .Named(name) { owner_name = name }
-    if foundation.types_view(program.registration_graph.interner, type_delta, offered) == .Apply(name, args) {
-        owner_name = name
-        owner_args = args.copy()
+    offered_kind: foundation.types_kind(table, type_delta, offered)
+    if offered_kind == foundation.TypeKind.Named {
+        owner_name = type_i_ds.types_a_name_text(table, type_delta, offered)
+    } else if offered_kind == foundation.TypeKind.Apply {
+        owner_name = type_i_ds.types_a_name_text(table, type_delta, offered)
+        owner_args = [loop index in 0..<foundation.types_child_count(table, type_delta, offered) { type_i_ds.types_child_type(table, type_delta, offered, index) }]
     }
     if owner_name == "" { return None }
     owner_symbol: expression_graph_type_symbol(^type_delta, environment, program, owner_name) ?? return None
@@ -1890,7 +1938,7 @@ expression_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     if base_local_slot == .Val(slot) && !program.has_computed_fields && !expression_is_swizzle_member(member) {
         known_ty: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, slot)
         if !foundation.type_is_none(known_ty) {
-            if foundation.types_view(program.registration_graph.interner, type_delta, known_ty) == .Named(_) && (foundation.type_is_none(expected) || foundation.type_is_none(expression_fn_slot(^type_delta, expected, program, environment, check))) {
+            if foundation.types_kind(program.registration_graph.interner, type_delta, known_ty) == foundation.TypeKind.Named && (foundation.type_is_none(expected) || foundation.type_is_none(expression_fn_slot(^type_delta, expected, program, environment, check))) {
                 skip_rollback = true
             }
         }
@@ -1960,7 +2008,7 @@ expression_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     checked_base: checked_base_value ?? return None
     // `tree.member` on a Dyn reads the object member as a checked Dyn; method
     // names stay reserved.
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked_base.ty) == .Named(_) {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, checked_base.ty) == foundation.TypeKind.Named {
         base_expected: expr_expected_type(^type_delta, checked_base.ty, environment, program)
         if is_type(program.registration_graph.interner, type_delta, base_expected) {
             if is_member(member) {
@@ -2033,7 +2081,7 @@ expression_module_constant_read: fn(type_delta: ^[foundation.InternerDelta], gra
             return MethodSpecialCheck{handled: true, value: None}
         }
         function: node2(program.registration_graph.interner, ^check.context, value_type, foundation.NodeKind.ConstRef{symbol: symbol.id.copy()}, span)
-        return MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, function, expected, environment, program, ^check.diagnostics)}
+        return MethodSpecialCheck{handled: true, value: expr_expected_owned(^type_delta, ^^function, expected, environment, program, ^check.diagnostics)}
     }
     check.context.name_references.push(name_reference(span, symbol, Val(types.SymbolKind.Constant)))
     if foundation.type_is_none(symbol.ty) {
@@ -2042,7 +2090,7 @@ expression_module_constant_read: fn(type_delta: ^[foundation.InternerDelta], gra
     }
     scope_record_module_constant_read(type_delta, environment, program, check.scopes, ^check.context, symbol, label, symbol.ty, span)
     value: node2(program.registration_graph.interner, ^check.context, symbol.ty, foundation.NodeKind.ConstRef{symbol: symbol.id.copy()}, span)
-    MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+    MethodSpecialCheck{handled: true, value: expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)}
 }
 
 // `.xyzw` and `.rgba` name the slots of a value whose type has them: every
@@ -2094,10 +2142,13 @@ expression_swizzle_bound: fn(ast_names: names_mod.NameTable, head: foundation.Ex
 // The slots `.xyzw` and `.rgba` name on a value of `ty`, or None when it has
 // none.
 expression_swizzle_slots: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> SwizzleSlots? {
-    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .FixedList(element, measure) {
+    table: program.registration_graph.interner
+    if foundation.types_kind(table, type_delta, ty) == foundation.TypeKind.FixedList {
+        element: type_i_ds.types_a_type(table, type_delta, ty)
+        measure: type_views.types_measure(table, type_delta, ty)
         length: foundation.measure_literal_value(measure) ?? return None
         if length < 1 || length > 4 { return None }
-        return Val(SwizzleSlots{shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty)), element: element, length: length, reach: length, lanes: false, declared: 0})
+        return Val(SwizzleSlots{shown: foundation.type_name(foundation.types_syntax(table, type_delta, ty)), element: element, length: length, reach: length, lanes: false, declared: 0})
     }
     graph: program.registration_graph
     row: type_resolve_nominal_row(^type_delta, graph, ty, environment.module_identity) ?? return None
@@ -2119,7 +2170,9 @@ expression_swizzle_lane_slots: fn(type_delta: [foundation.InternerDelta], graph:
     if !reads_lane { return None }
     loop field in nominal.fields {
         if field.symbol.name != "lanes" { skip }
-        if foundation.types_view(graph.interner, type_delta, field.ty) == .FixedList(element, measure) {
+        if foundation.types_kind(graph.interner, type_delta, field.ty) == foundation.TypeKind.FixedList {
+            element: type_i_ds.types_a_type(graph.interner, type_delta, field.ty)
+            measure: type_views.types_measure(graph.interner, type_delta, field.ty)
             length: foundation.measure_literal_value(measure) ?? return None
             shown: expr_math_leaf_name(graph.interner, type_delta, ty) ?? foundation.type_name(foundation.types_syntax(graph.interner, type_delta, ty))
             return Val(SwizzleSlots{shown: shown, element: element, length: length, reach: if length < 4 { length } else { 4 }, lanes: true, declared: declared})
@@ -2194,15 +2247,15 @@ expression_optional_field: fn(type_delta: ^[foundation.InternerDelta], tables: f
     if !foundation.type_is_none(target) {
         checked_base = expression_weak_upgrade(^type_delta, tables, base, checked_base, target, member_span, program, environment, ^check) ?? return None
     }
-    inner_ty: if foundation.types_view(program.registration_graph.interner, type_delta, checked_base.ty) == {
-        .Option(value) -> value
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(expression_optional_chain_error(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, base, checked_base.ty, member_span))
-            return None
-        }
+    table: program.registration_graph.interner
+    inner_ty: if foundation.types_kind(table, type_delta, checked_base.ty) == foundation.TypeKind.Option {
+        type_i_ds.types_a_type(table, type_delta, checked_base.ty)
+    } else {
+        check.diagnostics.push(expression_optional_chain_error(table, type_delta, table.names, tables, check.tables_own, base, checked_base.ty, member_span))
+        return None
     }
-    through_link: !foundation.type_is_none(expression_weak_target(program.registration_graph.interner, type_delta, inner_ty))
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, inner_ty)) == .Shared(_) || through_link {
+    through_link: !foundation.type_is_none(expression_weak_target(table, type_delta, inner_ty))
+    if foundation.types_kind(table, type_delta, expr_unwrap_tag(table, type_delta, inner_ty)) == foundation.TypeKind.Shared || through_link {
         name: if through_link { "__jet_optional_handle_{member_span.start}" } else { "__jet_optional_link_{member_span.start}" }
         base_span: overlay.ast_over_expr_span(tables, check.tables_own, base)
         // copy: the held name is both the read's receiver and the binding the bound step declares;
@@ -2218,20 +2271,18 @@ expression_optional_field: fn(type_delta: ^[foundation.InternerDelta], tables: f
     inner_base: TExpr{ty: inner_ty, kind: checked_base.kind.copy(), span: checked_base.span.copy()}
     checked_field: expression_field_checked(^type_delta, tables, check.tables_own, inner_base, member, span, foundation.type_none(), environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
     field_ty: checked_field.ty
-    flatten: if foundation.types_view(program.registration_graph.interner, type_delta, field_ty) == {
-        .Option(_) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    result_ty: if flatten { field_ty } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: field_ty}) }
-    value: tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.OptField{base: checked_base, member: member.copy(), flatten: flatten}, span)
-    expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    flatten: foundation.types_kind(table, type_delta, field_ty) == foundation.TypeKind.Option
+    result_ty: if flatten { field_ty } else { foundation.types_make(table, ^type_delta, foundation.TypeView.Option{inner: field_ty}) }
+    value: tree_node(table, type_delta, result_ty, TExprKind.OptField{base: checked_base, member: member.copy(), flatten: flatten}, span)
+    expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
 // The target type `T` of a `Shared.Weak<T>` link, taken from the owned
 // untagged type sema_expr_unwrap_tag builds.
 expression_weak_target: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == .Apply(name, args) && name == SHARED_WEAK_TYPE && args.len() == 1 {
-        loop arg in args { return arg }
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Apply && foundation.types_child_count(type_table, type_delta, unwrapped) == 1 && place_a_name_is(type_table, type_delta, unwrapped, SHARED_WEAK_TYPE) {
+        return type_i_ds.types_child_type(type_table, type_delta, unwrapped, 0)
     }
     foundation.type_none()
 }
@@ -2269,19 +2320,18 @@ expression_optional_method_call: fn(type_delta: ^[foundation.InternerDelta], tab
         if !outer_carrier_root && expression_auto_propagates(type_delta, program.registration_graph.interner, checked_call.ty, expected, check.context, environment.definition_module != "") {
             return expression_auto_propagate(^type_delta, tables, opt_expr, checked_call, expected, program, environment, ^check)
         }
-        return expr_expected(^type_delta, checked_call, expected, environment, program, ^check.diagnostics)
+        return expr_expected_owned(^type_delta, ^^checked_call, expected, environment, program, ^check.diagnostics)
     }
     ^checked_base: base_result.value.copy()
     target: expression_weak_target(program.registration_graph.interner, type_delta, checked_base.ty)
     if !foundation.type_is_none(target) {
         checked_base = expression_weak_upgrade(^type_delta, tables, receiver, checked_base, target, method_span, program, environment, ^check) ?? return None
     }
-    inner_ty: if foundation.types_view(program.registration_graph.interner, type_delta, checked_base.ty) == {
-        .Option(value) -> value
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(expression_optional_chain_error(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, checked_base.ty, method_span))
-            return None
-        }
+    inner_ty: if foundation.types_kind(program.registration_graph.interner, type_delta, checked_base.ty) == foundation.TypeKind.Option {
+        type_i_ds.types_a_type(program.registration_graph.interner, type_delta, checked_base.ty)
+    } else {
+        check.diagnostics.push(expression_optional_chain_error(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, checked_base.ty, method_span))
+        return None
     }
     name: "__jet_optional_receiver_{method_span.start}"
     receiver_span: overlay.ast_over_expr_span(tables, check.tables_own, receiver)

@@ -7,6 +7,8 @@
 use names: jet_foundation.names
 use {
     foundation: jet_foundation.common
+    type_i_ds: jet_foundation.type_i_ds
+    type_nodes: jet_foundation.type_nodes
     type_views: jet_foundation.type_views
     types: jet_foundation.types
 }
@@ -115,9 +117,10 @@ effect_type_method_source: fn(graph: shared3.RegistrationGraph, function: shared
 // written on a function type, and each struct, enum or trait the type holds,
 // through lists, maps, optionals, results, tuples and type arguments.
 effect_type_add_held: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, label: String, span: foundation.Span, ty: foundation.TypeID, sources: ^[EffectTypeSource]) {
-    if foundation.types_view(graph.interner, type_delta, ty) == {
-        .Fn(_, _, bound, _, _, _) -> {
-            row: bound ?? return
+    if foundation.types_kind(graph.interner, type_delta, ty) == {
+        .Fn -> {
+            if foundation.types_side(graph.interner, type_delta, ty) == U32{0} { return }
+            row: type_nodes.types_call_metadata(graph.interner, type_delta, ty, type_nodes.TypeFnPart.Effects).effect_bound ?? return
             ^effects: [String]{}
             loop entry in row {
                 if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
@@ -128,55 +131,53 @@ effect_type_add_held: fn(type_delta: ^[foundation.InternerDelta], graph: shared3
                 sources.push(EffectTypeSource{kind: "field", label: label.copy(), effects: effects, type_key: "", span: span})
             }
         }
-        .Named(_) | .Never -> {
+        .Named -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+            effect_type_add_named(^type_delta, graph, module_identity, label, span, name, ^sources)
+        }
+        .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, ty))
             effect_type_add_named(^type_delta, graph, module_identity, label, span, name, ^sources)
         }
-        .Apply(name, args) -> {
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
             effect_type_add_named(^type_delta, graph, module_identity, label, span, name, ^sources)
-            loop arg in args {
-                effect_type_add_held(^type_delta, graph, module_identity, label, span, arg, ^sources)
+            arg_count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop arg_i in 0..<arg_count {
+                effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_child_type(graph.interner, type_delta, ty, arg_i), ^sources)
             }
         }
-        .TraitObject(bounds) -> {
-            loop bound_name in bounds {
+        .TraitObject -> {
+            bound_count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop bound_i in 0..<bound_count {
+                bound_name: type_i_ds.types_name_text(graph.interner, type_delta, names.Name{id: type_i_ds.types_child(graph.interner, type_delta, ty, bound_i)})
                 effect_type_add_named(^type_delta, graph, module_identity, label, span, bound_name, ^sources)
             }
         }
-        .List(element) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, element, ^sources)
+        .List | .FixedList | .Shared | .Option | .Tagged -> {
+            effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_a_type(graph.interner, type_delta, ty), ^sources)
         }
-        .FixedList(element, _) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, element, ^sources)
+        .Case -> {
+            effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_b_type(graph.interner, type_delta, ty), ^sources)
         }
-        .Map(key, _, value) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, key, ^sources)
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, value, ^sources)
+        .Map | .Result -> {
+            effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_a_type(graph.interner, type_delta, ty), ^sources)
+            effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_b_type(graph.interner, type_delta, ty), ^sources)
         }
-        .Shared(inner) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, inner, ^sources)
-        }
-        .Option(inner) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, inner, ^sources)
-        }
-        .Tagged(_, inner) | .Case(_, inner) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, inner, ^sources)
-        }
-        .Result(ok, err) -> {
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, ok, ^sources)
-            effect_type_add_held(^type_delta, graph, module_identity, label, span, err, ^sources)
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                effect_type_add_held(^type_delta, graph, module_identity, label, span, field.ty, ^sources)
+        .Tuple -> {
+            child_count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop idx in 0..<child_count {
+                if idx % 2 == 1 { skip }
+                effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_child_type(graph.interner, type_delta, ty, idx + 1), ^sources)
             }
         }
-        .Union(members) -> {
-            loop member in members {
-                effect_type_add_held(^type_delta, graph, module_identity, label, span, member, ^sources)
+        .Union -> {
+            member_count: foundation.types_child_count(graph.interner, type_delta, ty)
+            loop member_i in 0..<member_count {
+                effect_type_add_held(^type_delta, graph, module_identity, label, span, type_i_ds.types_child_type(graph.interner, type_delta, ty, member_i), ^sources)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> {}
     }
 }
 

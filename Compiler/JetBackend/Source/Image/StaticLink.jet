@@ -548,7 +548,7 @@ priv link_load_sections: fn(c: ^common.LinkContext, b: Int, base: Int, name: Str
     // parallel, then commit definitions in ELF order (weak ties, archive
     // requests and duplicate diagnostics all observe that order).
     if sym_count > first_symbol { c.sym_global.try_reserve(sym_count) !! () }
-    workers: threads_mod.compiler_threads_admit(threads, sym_count, sym_count, 1024, 0, sym_count * 80)
+    workers: threads_mod.compiler_threads_admit(threads, sym_count, sym_count, 512, 0, sym_count * 80)
     ^runs: link_symbol_runs(c, obj, workers, 0)
     runs.reverse()
     loop runs.len() > 0 {
@@ -2268,13 +2268,13 @@ priv link_emit_eh_parts: fn(c: common.LinkContext, kept: [Int], bounds: [Int], a
 // every FDE's CIE pointer recomputed, then the terminator.
 link_emit_eh_errors: fn(c: common.LinkContext, out: ^[U8], errors: ^[String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     ^kept: [Int]{}
-    if c.ep_sec.len() >= 2048 {
+    if c.ep_sec.len() >= 512 {
         kept.try_reserve(c.ep_sec.len()) !! ()
         loop piece in 0..<c.ep_sec.len() {
             if c.ep_keep[piece] { kept.push(piece) }
         }
     }
-    eh_workers: if kept.len() >= 2048 { threads_mod.compiler_threads_admit(threads, kept.len(), kept.len(), 1024, 0, 0) } else { 1 }
+    eh_workers: if kept.len() >= 512 { threads_mod.compiler_threads_admit(threads, kept.len(), kept.len(), 256, 0, 0) } else { 1 }
     if eh_workers > 1 {
         ^bounds: [Int]{}
         loop p in 0..<(eh_workers + 1) { bounds.push((kept.len() * p).div_nonneg(eh_workers)) }
@@ -2427,16 +2427,16 @@ LinkFrameOut: struct {
     errors: [String],
 }
 
-link_debug_frame_if: fn(c: common.LinkContext) -> LinkFrameOut {
+link_debug_frame_if: fn(c: common.LinkContext, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> LinkFrameOut {
     if !c.eh_debug { return LinkFrameOut{bytes: [U8]{}, errors: [String]{}} }
-    link_debug_frame_read(c)
+    link_debug_frame_read(c, threads)
 }
 
-link_debug_frame_read: fn(c: common.LinkContext) -> LinkFrameOut {
+link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> LinkFrameOut {
     ^eh: [U8]{}
     if c.eh_size > 0 { eh.try_reserve(c.eh_size + 4) !! () }
     ^errors: [String]{}
-    link_emit_eh_errors(c, ^eh, ^errors)
+    link_emit_eh_errors(c, ^eh, ^errors, threads)
     ^cies: [Int:LinkEhCie]{}
     ^records: [LinkEhRecord]{}
     ^wide: false
@@ -2602,7 +2602,7 @@ link_place_row: fn(c: ^common.LinkContext, out: ^[U8], pieces: ^common.LinkPiece
 
 // Fewest weight units (a row, each of its relocations and each 64 bytes
 // count one) an emitting thread is admitted for.
-LINK_EMIT_MIN_WEIGHT_PER_THREAD: 4096
+LINK_EMIT_MIN_WEIGHT_PER_THREAD: 1024
 
 link_row_weight: fn(c: common.LinkContext, row: Int) -> Int {
     s: c.live_secs[row]
@@ -2693,7 +2693,7 @@ link_section_split: fn(c: common.LinkContext, row: Int, parts: Int) -> [LinkSect
     size: common.link_sec_size(c, obj, s)
     r: c.rela[s]
     count: common.link_rel_count(c, obj, s)
-    if size < 262144 && count < 8192 { return [LinkSectionSlice]{} }
+    if size < 65536 && count < 2048 { return [LinkSectionSlice]{} }
     ^slices: [LinkSectionSlice]{}
     if count == 0 {
         loop p in 0..<parts {
@@ -2707,7 +2707,7 @@ link_section_split: fn(c: common.LinkContext, row: Int, parts: Int) -> [LinkSect
     // bytes still warrant parallel emission. Dense tables split by work.
     rb: link_sec_buf(c, obj, r)
     table: common.link_sec_offset(c, obj, r)
-    wanted: (count + 1023).div_nonneg(1024)
+    wanted: (count + 511).div_nonneg(512)
     lanes: if wanted < parts { wanted } else { parts }
     grain: 1 + (count - 1).div_nonneg(parts * 4)
     extents: link_slice_extents(c, row, rb, table, size, count, lanes, grain, 0)
@@ -3049,7 +3049,7 @@ link_build_symtab: fn(c: common.LinkContext, class_headers: [Int], threads: thre
     loop _ in 0..<24 { symtab.push(U8{0}) }
     loop obj in 0..<c.obj_name.len() {
         local_end: c.obj_first_global[obj]
-        sym_workers: if local_end >= 8192 { threads_mod.compiler_threads_admit(threads, local_end - 1, local_end - 1, 4096, 0, 0) } else { 1 }
+        sym_workers: if local_end >= 1024 { threads_mod.compiler_threads_admit(threads, local_end - 1, local_end - 1, 512, 0, 0) } else { 1 }
         if sym_workers > 1 {
             ^bounds: [Int]{}
             loop p in 0..<(sym_workers + 1) { bounds.push(1 + ((local_end - 1) * p).div_nonneg(sym_workers)) }
@@ -3073,7 +3073,7 @@ link_build_symtab: fn(c: common.LinkContext, class_headers: [Int], threads: thre
     }
     first_global: symtab.len().div_nonneg(24)
     g_count: c.g_name.len()
-    g_workers: if g_count >= 8192 { threads_mod.compiler_threads_admit(threads, g_count, g_count, 4096, 0, 0) } else { 1 }
+    g_workers: if g_count >= 1024 { threads_mod.compiler_threads_admit(threads, g_count, g_count, 512, 0, 0) } else { 1 }
     if g_workers > 1 {
         ^bounds: [Int]{}
         loop p in 0..<(g_workers + 1) { bounds.push((g_count * p).div_nonneg(g_workers)) }
@@ -3130,7 +3130,7 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
     if threads_mod.compiler_threads_admit(threads, 3, 3, 1, 0, 0) > 1 {
         section_group: #Task(.Group) {
             t_symtab: #Task link_build_symtab(c, class_headers, threads)
-            t_frame: #Task link_debug_frame_if(c)
+            t_frame: #Task link_debug_frame_if(c, threads)
             debug_out: common.link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
             sections = debug_out.sections.move()
             errors = debug_out.errors.move()
@@ -3143,7 +3143,7 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
         debug_out: common.link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
         sections = debug_out.sections.move()
         errors = debug_out.errors.move()
-        frame_out: link_debug_frame_if(c)
+        frame_out: link_debug_frame_if(c, threads)
         frame = frame_out.bytes.move()
         frame_errors = frame_out.errors.move()
         symtab_out = link_build_symtab(c, class_headers, threads)
@@ -3230,7 +3230,7 @@ link_debug_link_crc: fn(image: ^[U8], at: Int, side: [U8], threads: threads_mod.
 
 // A CRC-32 thread is admitted for at least this many bytes, tens of
 // milliseconds of table lookups.
-LINK_CRC_MIN_BYTES_PER_THREAD: 2097152
+LINK_CRC_MIN_BYTES_PER_THREAD: 524288
 
 // The reflected CRC-32 polynomial (core.encoding.hex crc32).
 LINK_CRC_POLY: 0xEDB88320
@@ -4812,7 +4812,7 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
                 rb: link_sec_buf(c, obj, r)
                 count: link_sec_size(c, obj, r).div_nonneg(24)
                 table: link_sec_offset(c, obj, r)
-                scan_workers: if count >= 8192 { threads_mod.compiler_threads_admit(threads, count, count, 4096, 0, 0) } else { 1 }
+                scan_workers: if count >= 2048 { threads_mod.compiler_threads_admit(threads, count, count, 1024, 0, 0) } else { 1 }
                 if scan_workers > 1 {
                     ^bounds: [Int]{}
                     loop p in 0..<(scan_workers + 1) { bounds.push((count * p).div_nonneg(scan_workers)) }
@@ -5353,9 +5353,9 @@ link_place_row_errors: fn(c: LinkContext, out: ^[U8], pieces: ^LinkPieces, row: 
 link_emitted_rows: fn(l: LinkLayout, debug_value: LinkDebug) -> [Int] {
     ^rows: [Int]{}
     loop class in link_file_classes() {
-        if class != LINK_EH { rows.extend(l.order[class].copy()) }
+        if class != LINK_EH { rows.extend(l.order[class][0..<l.order[class].len()]) }
     }
-    loop group in 0..<debug_value.rows.len() { rows.extend(debug_value.rows[group].copy()) }
+    loop group in 0..<debug_value.rows.len() { rows.extend(debug_value.rows[group][0..<debug_value.rows[group].len()]) }
     rows
 }
 
@@ -5393,11 +5393,13 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
     // can't fill its share leaves the other group the spare seats.
     admitted: if small_rows.len() == 0 { 0 } else { threads_mod.compiler_threads_admit(threads, small_rows.len(), small_total, LINK_EMIT_MIN_WEIGHT_PER_THREAD, 0, 0) }
     share: (workers * small_total).div_nonneg(total)
+    max_small: if split_slices.len() > 0 && workers > 1 { workers - 1 } else { workers }
     small_workers: if {
         split_slices.len() == 0 || admitted <= 1 -> admitted
         share < 1 -> 1
-        share < admitted -> share
-        else -> admitted
+        share < admitted && share < max_small -> share
+        admitted < max_small -> admitted
+        else -> max_small
     }
     bounds: if small_workers <= 1 { [Int]{0, small_rows.len()} } else { threads_mod.compiler_threads_partition(small_weights, small_workers) }
     ^slice_results: [LinkSliceDone]{}

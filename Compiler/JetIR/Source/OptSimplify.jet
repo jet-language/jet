@@ -1496,7 +1496,9 @@ priv opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
             if opt_type(m, f, slot).kind != .Int { skip }
             if producer == .Const {
                 if shared3.const_at(f, facts, slot, at) == None { skip }
-            } else if opt_masked_at(f, facts, slot, at) == None { skip }
+            } else if opt_masked_at(f, facts, slot, at) == None && !(shared3.overflow_wraps(f.c[def]) && shared3.reaching_def(f, facts, slot, at) == def) { skip }
+        } else if producer == .Add || producer == .Sub || producer == .Mul || producer == .Div || producer == .Rem || producer == .FloorDiv || producer == .Mod || producer == .Neg || producer == .BitOr || producer == .BitXor {
+            if opt_type(m, f, slot).kind != .Int || !shared3.overflow_wraps(f.c[def]) || shared3.reaching_def(f, facts, slot, at) != def { skip }
         } else { skip }
         opt_dead_remove(^f, ^facts, at, ^reads, ^pending)
         total += 1
@@ -1538,8 +1540,8 @@ priv opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
         }
         facts.def_at[slot] = kept
     }
-    // Inner leaves precede outer leaves. An empty pair has exactly one
-    // internal use and no external operands; retire that token in place.
+    // Inner leaves precede outer leaves. An empty pair has no external
+    // operands; retire that token (or its pair in a duplicated stop edge).
     if work.leaves.len() > 0 {
         enter: shared3.interned_name(m, "jet_rt_cleanup_enter") ?? -2
         ^closed: [Int]{}
@@ -1549,11 +1551,28 @@ priv opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
             opened: opt_empty_cleanup(f, facts, at, enter, ^closed)
             if opened < 0 || f.c[opened] != 0 { skip }
             token: f.dst[opened]
-            facts.uses[token] = 0
-            facts.defs[token] = 0
-            facts.def_at[token] = -1
             shared3.kill2(^f, opened)
             shared3.kill2(^f, at)
+            if facts.defs[token] <= 1 {
+                facts.uses[token] = 0
+                facts.defs[token] = 0
+                facts.def_at[token] = -1
+            } else {
+                facts.uses[token] = facts.uses[token] - 1
+                facts.defs[token] = facts.defs[token] - 1
+                if facts.def_at[token] == opened {
+                    ^prev: opened - 1
+                    ^found_def: -1
+                    loop prev >= 0 {
+                        if f.dst[prev] == token {
+                            found_def = prev
+                            break
+                        }
+                        prev -= 1
+                    }
+                    facts.def_at[token] = found_def
+                }
+            }
             closed.push(opened)
             closed.push(at)
             total += 2
@@ -1564,13 +1583,20 @@ priv opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
 }
 
 // The `t <- jet_rt_cleanup_enter()` that the `jet_rt_cleanup_leave(t)` at
-// `at` closes with nothing but Nops between them, `t` read there alone
-// (route `enter`); else -1. Such a scope cleans nothing (a stop edge whose
-// drops the facts removed), and leaving it restores what entering it saved:
-// both calls go.
+// `at` closes with nothing but Nops between them (route `enter`); else -1.
+// Such a scope cleans nothing (a stop edge whose drops the facts removed),
+// and leaving it restores what entering it saved: both calls go. A duplicated
+// stop edge (from versioning or hand-off) may reuse one temp `t` across
+// disjoint edges; when `at` immediately precedes a Return or Br, `t` is dead
+// past `at` and this empty pair still goes.
 priv opt_empty_cleanup: fn(f: shared3.Function, facts: shared3.Facts, at: Int, enter: Int, closed: ^[Int]) -> Int {
     token: f.args[f.b[at]]
-    if token < 0 || facts.uses[token] != 1 || facts.defs[token] != 1 { return -1 }
+    if token < 0 || facts.uses[token] < 1 || facts.defs[token] < 1 { return -1 }
+    if facts.uses[token] != 1 || facts.defs[token] != 1 {
+        if token < f.param_count || f.slot_kind[token] != .Temp { return -1 }
+        after: opt_next_live(f, at + 1)
+        if after >= f.op.len() || (f.op[after] != .Return && f.op[after] != .Br) { return -1 }
+    }
     ^opened: at - 1
     // Jump past an already removed inner scope rather than walking all
     // its Nops again. Leaves arrive in order, so each pair is popped once.

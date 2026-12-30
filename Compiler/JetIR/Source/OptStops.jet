@@ -27,11 +27,16 @@ after_calls: fn(f: ^shared3.Function, m: shared3.Module, keys: [String]) {
     shared3.after_calls_with(^f, m, keys, poll, turn)
 }
 
-// Whether `slot` is an Int or word slot.
+// Whether `slot` is a scalar or String slot whose Drop runs no user Close
+// and publishes no stop at its site (memory hooks are STOP_DEFERRED).
 plain2: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool {
     if slot < 0 || slot >= f.slot_type.len() { return false }
-    kind: m.types[f.slot_type[slot]].kind
-    kind == .Int || kind == .Word
+    ty: m.types[f.slot_type[slot]]
+    kind: ty.kind
+    if kind == .Int || kind == .Word || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 || kind == .Pointer {
+        return true
+    }
+    kind == .Aggregate && shared3.name2(m, ty.drop) == "jet_rt_string_drop"
 }
 
 drops3: fn(code: ^shared3.OptCode, f: shared3.Function, start: Int, end: Int) {
@@ -100,9 +105,27 @@ edge_copy: fn(code: ^shared3.OptCode, f: ^shared3.Function, start: Int, end: Int
     }
 }
 
+// Same as `edge_copy`, remapping `from_slot` to `to_slot` in copied call
+// argument pools (used when fusing adjacent cleanup_leave/cleanup_enter scopes).
+edge_copy_remap: fn(code: ^shared3.OptCode, f: ^shared3.Function, start: Int, end: Int, from_slot: Int, to_slot: Int) {
+    loop k in start..<end {
+        op: f.op[k]
+        ^b: f.b[k]
+        if op == .Call || op == .CallRuntime || op == .CallIndirect {
+            b = f.args.len()
+            loop index in f.b[k]..<(f.b[k] + f.c[k]) {
+                operand: f.args[index]
+                f.args.push(if operand == from_slot { to_slot } else { operand })
+            }
+        }
+        shared3.opt_code_put(^code, op, f.dst[k], f.a[k], b, f.c[k], f.code_line[k])
+    }
+}
+
 // The Br of the stop edge at `edge` (an If, with no Else, on what a stop,
-// trap or turn poll just returned) when the edge only drops and then
-// branches to the End at `end`; else -1.
+// trap or turn poll just returned) when the edge runs straight-line or
+// balanced-If cleanup with no early exit or memory store and then branches
+// to the End at `end`; else -1.
 handing: fn(f: shared3.Function, poll: Int, trap: Int, turn: Int, edge: Int, end: Int) -> Int {
     if edge == 0 || f.op[edge] != .If || f.b[edge] >= 0 || f.op[edge - 1] != .Call { return -1 }
     callee: f.a[edge - 1]
@@ -111,10 +134,48 @@ handing: fn(f: shared3.Function, poll: Int, trap: Int, turn: Int, edge: Int, end
     }
     br: f.c[edge] - 1
     if br <= edge || f.op[br] != .Br { return -1 }
+    if opt_polls_br_end(f, br, f.a[br]) != end { return -1 }
+    ^depth: 0
     loop k in (edge + 1)..<br {
-        if f.op[k] != .Drop { return -1 }
+        op: f.op[k]
+        if op == .If || op == .Block {
+            depth += 1
+        } else if op == .End {
+            depth -= 1
+            if depth < 0 { return -1 }
+        } else if op == .Else {
+            if depth <= 0 { return -1 }
+        } else if op == .Br || op == .BrIf || op == .Loop || op == .Return || op == .Unreachable || op == .Store || op == .CopyBytes {
+            return -1
+        }
     }
-    if opt_polls_br_end(f, br, f.a[br]) == end { br } else { -1 }
+    if depth != 0 { return -1 }
+    br
+}
+
+// Whether every instruction in `start..<end` is a Drop.
+edge_drops_only: fn(f: shared3.Function, start: Int, end: Int) -> Bool {
+    loop k in start..<end {
+        if f.op[k] != .Drop { return false }
+    }
+    true
+}
+
+// Verifies that in `start..<end` (after outer cleanup_enter), `outer_tok` is
+// never written and is read only as the argument to CallRuntime `leave`, and
+// `inner_tok` is never written there.
+edge_fuse_safe: fn(f: shared3.Function, start: Int, end: Int, leave: Int, outer_tok: Int, inner_tok: Int) -> Bool {
+    ^reads: [Int]{}
+    loop k in start..<end {
+        written: shared3.x64_write(f, k)
+        if written == outer_tok || written == inner_tok { return false }
+        shared3.x64_reads_into(f, k, ^reads)
+        is_leave: f.op[k] == .CallRuntime && f.a[k] == leave && f.c[k] == 1 && f.dst[k] < 0
+        loop slot in reads {
+            if slot == outer_tok && !is_leave { return false }
+        }
+    }
+    true
 }
 
 // Per function in order, whether it starts a stop and the bodies it calls
@@ -382,15 +443,14 @@ opt_polls_falls_unchecked: fn(m: shared3.Module, f: shared3.Function, poll: Int,
     unchecked
 }
 
-// Whether a stop edge (an If testing what a call just returned) from
-// `start` to `end` branches rather than ending in a Return.
-opt_polls_hands_on: fn(f: shared3.Function, start: Int, end: Int) -> Bool {
+// Whether a stop edge (an If testing what a stop, trap or turn poll just
+// returned) from `start` to `end` branches rather than ending in a Return.
+opt_polls_hands_on: fn(f: shared3.Function, poll: Int, trap: Int, turn: Int, start: Int, end: Int) -> Bool {
     loop k in start..<end {
         if k == 0 || f.op[k] != .If || f.b[k] >= 0 || shared3.opt_dead_end(f, k) >= 0 { skip }
-        call: f.op[k - 1]
-        if (call != .Call && call != .CallRuntime && call != .CallIndirect) || f.a[k] != f.dst[k - 1] {
-            skip
-        }
+        if f.op[k - 1] != .Call || f.a[k] != f.dst[k - 1] { skip }
+        callee: f.a[k - 1]
+        if callee < 0 || (callee != poll && callee != trap && callee != turn) { skip }
         loop j in (k + 1)..<f.c[k] {
             if f.op[j] == .Br || f.op[j] == .BrIf { return true }
         }
@@ -507,7 +567,7 @@ opt_strip_mine_none: fn() -> StripMineLoop {
 opt_strip_mine_find: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, poll: Int, trap: Int, turn: Int, at: Int) -> StripMineLoop {
     none: opt_strip_mine_none()
     end: f.a[at]
-    if end <= at + 4 || end - at > 48 { return none }
+    if end <= at + 4 || end - at > 96 { return none }
     if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return none }
     if shared3.version_holds_loop(f, at, end) { return none }
     ^head: at + 1
@@ -1170,7 +1230,7 @@ after_calls_with: fn(f: ^Function, m: Module, keys: [String], poll: Int, turn: I
     loop site in 0..<count {
         if f.op[site] != .Call && f.op[site] != .CallIndirect { skip }
         ^k: site + 1
-        loop k < count && f.op[k] == .Drop && plain2(m, f, f.a[k]) { k += 1 }
+        loop k < count && f.op[k] == .Drop && f.a[k] != f.dst[site] && plain2(m, f, f.a[k]) { k += 1 }
         if k == site + 1 || !any_poll(f, poll, turn, k) { skip }
         if opt_dead_end(f, k + 1) < 0 { skip }
         if opt_edge_restores_gap(f, k + 2, f.c[k + 1]) { skip }
@@ -1247,13 +1307,43 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
         return
     }
     count: f.op.len()
+    enter: interned_name(m, "jet_rt_cleanup_enter") ?? -2
+    leave: interned_name(m, "jet_rt_cleanup_leave") ?? -2
     // The poll whose drops and edge replace each handing Br (-1: none).
     ^into: [Int]{}
+    // When fusing inner cleanup_leave(tok1) + outer tok2 := cleanup_enter():
+    // skip_leave marks the inner leave to drop, and fuse_enter/from/to record
+    // the outer enter to skip and token remap at `br`.
+    ^skip_leave: [Bool]{}
+    ^fuse_enter: [Int]{}
+    ^fuse_from: [Int]{}
+    ^fuse_to: [Int]{}
     ^handed: false
     loop at in 0..<count {
         if !any_poll(f, poll, turn, at) || opt_dead_end(f, at + 1) < 0 { skip }
         end: before_drops(f, at)
         if end < 0 || f.op[end] != .End { skip }
+        outer_start: at + 2
+        outer_end: f.c[at + 1]
+        ^outer_enter: outer_start
+        loop outer_enter < outer_end && f.op[outer_enter] == .Nop { outer_enter += 1 }
+        outer_has_enter: outer_enter < outer_end && f.op[outer_enter] == .CallRuntime && f.a[outer_enter] == enter && f.c[outer_enter] == 0 && f.dst[outer_enter] >= 0 && f.slot_kind[f.dst[outer_enter]] == .Temp
+        ^outer_tiny_plain: !outer_has_enter && outer_end - outer_start <= 4
+        if outer_tiny_plain {
+            loop ok in outer_start..<outer_end {
+                if f.op[ok] == .CallRuntime && f.a[ok] == enter {
+                    outer_tiny_plain = false
+                    break
+                }
+            }
+        }
+        ^drops_plain: true
+        loop dk in (end + 1)..<at {
+            if !plain2(m, f, f.a[dk]) {
+                drops_plain = false
+                break
+            }
+        }
         ^edge: f.a[end]
         loop edge < end {
             if f.op[edge] == .Loop {
@@ -1262,12 +1352,58 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
             }
             br: handing(f, poll, trap, turn, edge, end)
             if br >= 0 {
-                if !handed {
-                    into.try_reserve(count) !! ()
-                    loop _ in 0..<count { into.push(-1) }
-                    handed = true
+                ^allow: edge_drops_only(f, edge + 1, br)
+                ^inner_leave: -1
+                ^tok_from: -1
+                ^tok_to: -1
+                if !allow {
+                    if outer_tiny_plain {
+                        allow = true
+                    } else if outer_has_enter && drops_plain {
+                        ^prev: br - 1
+                        loop prev > edge && f.op[prev] == .Nop { prev -= 1 }
+                        if prev > edge && f.op[prev] == .CallRuntime && f.a[prev] == leave && f.c[prev] == 1 && f.dst[prev] < 0 {
+                            tok1: f.args[f.b[prev]]
+                            tok2: f.dst[outer_enter]
+                            if tok1 >= 0 && f.slot_kind[tok1] == .Temp && edge_fuse_safe(f, outer_enter + 1, outer_end, leave, tok2, tok1) {
+                                ^drop_clashes: false
+                                loop dk in (end + 1)..<at {
+                                    if f.a[dk] == tok1 { drop_clashes = true }
+                                }
+                                if !drop_clashes {
+                                    allow = true
+                                    inner_leave = prev
+                                    tok_from = tok2
+                                    tok_to = tok1
+                                }
+                            }
+                        }
+                    }
                 }
-                into[br] = at
+                if allow {
+                    if !handed {
+                        into.try_reserve(count) !! ()
+                        skip_leave.try_reserve(count) !! ()
+                        fuse_enter.try_reserve(count) !! ()
+                        fuse_from.try_reserve(count) !! ()
+                        fuse_to.try_reserve(count) !! ()
+                        loop _ in 0..<count {
+                            into.push(-1)
+                            skip_leave.push(false)
+                            fuse_enter.push(-1)
+                            fuse_from.push(-1)
+                            fuse_to.push(-1)
+                        }
+                        handed = true
+                    }
+                    into[br] = at
+                    if inner_leave >= 0 {
+                        skip_leave[inner_leave] = true
+                        fuse_enter[br] = outer_enter
+                        fuse_from[br] = tok_from
+                        fuse_to[br] = tok_to
+                    }
+                }
             }
             edge += 1
         }
@@ -1277,13 +1413,18 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
     }
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     loop at in 0..<count {
+        if skip_leave[at] { skip }
         target: into[at]
         if target < 0 {
             opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
             skip
         }
         drops3(^code, f, before_drops(f, target) + 1, target)
-        edge_copy(^code, ^f, target + 2, f.c[target + 1])
+        if fuse_enter[at] >= 0 {
+            edge_copy_remap(^code, ^f, fuse_enter[at] + 1, f.c[target + 1], fuse_from[at], fuse_to[at])
+        } else {
+            edge_copy(^code, ^f, target + 2, f.c[target + 1])
+        }
     }
     f.op = code.op.move()
     f.dst = code.dst.move()
@@ -1292,6 +1433,8 @@ hand_off_with: fn(f: ^Function, m: Module, poll: Int, trap: Int, turn: Int) {
     f.c = code.c.move()
     f.code_line = code.line.move()
     compact(^f)
+    widen: interned_name(m, "jet_int_checked_widen") ?? -2
+    opt_fold_polls_with(^f, m, poll, trap, turn, widen)
 }
 
 // Stop facts (O1, O2, over the module once every body is optimized). A
@@ -1496,7 +1639,7 @@ opt_polls_checked: fn(m: Module, f: Function, poll: Int, trap: Int, turn: Int, a
     loop k >= 0 {
         op: f.op[k]
         if op == .End {
-            if opt_polls_hands_on(f, f.a[k], k) || opt_polls_falls_unchecked(m, f, poll, trap, turn, f.a[k], k) { return k }
+            if opt_polls_hands_on(f, poll, trap, turn, f.a[k], k) || opt_polls_falls_unchecked(m, f, poll, trap, turn, f.a[k], k) { return k }
             k = f.a[k] - 1
             skip
         }

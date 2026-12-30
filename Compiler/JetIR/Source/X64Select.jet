@@ -4189,25 +4189,29 @@ x64_stop_point: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
         } else {
             // In a loop or a body on a call cycle, any other poll's own tests
             // of the task control run inline first, so while no stop is asked
-            // for the hot path calls nothing. A turn that counts steps spends
-            // one first; once the word is below zero it calls the turn poll
-            // past those tests, and the poll enters its routine
-            // (ir_x64_stop_poll).
+            // for the hot path calls nothing and outlines the call to a cold
+            // IRX64ColdKind.Poll block. A turn that counts steps spends one
+            // first; once the word is below zero it enters that cold block.
             counted: m.step_count && f.a[at] == turn
             if counted {
                 word: encoder.x64_dec_rip(^e.code)
                 e.relocs.push(emission.x64_reloc_runtime_data(word, shared3.X64_COMPTIME_STEPS_SYMBOL))
             }
             if x64_in_loop(e, f) || f.stack_check {
-                spent: if counted { encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.S) } else { -1 }
-                tests: x64_stop_quiet(^e.code, shared3.stop_attention(m.names.texts[Int{m.functions[f.a[at]].key.id}]))
-                loop enter in tests.enter { x64_patch(^e, enter, e.code.bytes.len()) }
-                if spent >= 0 { x64_patch(^e, spent, e.code.bytes.len()) }
+                ^cold: x64_cold(shared3.IRX64ColdKind.Poll, [Int]{})
+                if counted { cold.sites.push(encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.S)) }
+                tests: x64_stop_quiet_inline(^e.code, shared3.stop_attention(m.names.texts[Int{m.functions[f.a[at]].key.id}]))
+                loop enter in tests.enter { cold.sites.push(enter) }
                 skips = tests.quiet.move()
+                cold.resume = e.code.bytes.len()
+                cold.left = at
+                cold.pad = branch
+                e.colds.push(cold)
+            } else {
+                x64_call(^e, m, f, al, emission.x64_reloc_function(0, f.a[at]), -1, f.args, f.b[at], f.c[at], -1, 0)
+                encoder.x64_test_rr(^e.code, encoder.X64_RAX, encoder.X64_RAX)
+                site = encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.NE)
             }
-            x64_call(^e, m, f, al, emission.x64_reloc_function(0, f.a[at]), -1, f.args, f.b[at], f.c[at], -1, 0)
-            encoder.x64_test_rr(^e.code, encoder.X64_RAX, encoder.X64_RAX)
-            site = encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.NE)
         }
         quiet: e.code.bytes.len()
         loop skip in skips { x64_patch(^e, skip, quiet) }
@@ -4368,6 +4372,34 @@ x64_stop_quiet: fn(code: ^encoder.X64Code, bits: Int) -> IRX64StopQuiet {
     IRX64StopQuiet{quiet: sites, enter: enter}
 }
 
+// Inline hot-path stop quiet check for x64_stop_point: omits the attention
+// test when `bits == 0` (STOP_POLL_KEY) and tests `[rax + 32]` with a single
+// compare so the quiet path falls straight through without a taken branch.
+x64_stop_quiet_inline: fn(code: ^encoder.X64Code, bits: Int) -> IRX64StopQuiet {
+    gs: [U8]{0x65, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0}
+    encoder.x64_log(^code, encoder.X64EmitKind.Memory, -1, -1, -1)
+    loop byte in gs { code.bytes.push(byte) }
+    ^sites: [Int]{}
+    ^enter: [Int]{}
+    encoder.x64_test_rr(^code, encoder.X64_RAX, encoder.X64_RAX)
+    sites.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.E))
+    // cmp qword gs:[448], 0
+    turn: [U8]{0x65, 0x48, 0x83, 0x3c, 0x25, 0xc0, 0x01, 0, 0, 0}
+    encoder.x64_log(^code, encoder.X64EmitKind.Memory, -1, -1, -1)
+    loop byte in turn { code.bytes.push(byte) }
+    enter.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+    encoder.x64_load(^code, encoder.X64_RAX, encoder.X64_RAX, 16)
+    encoder.x64_test_rr(^code, encoder.X64_RAX, encoder.X64_RAX)
+    sites.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.E))
+    if bits != 0 {
+        encoder.x64_test_mi(^code, encoder.X64_RAX, 24, bits)
+        enter.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+    }
+    encoder.x64_alu_mi(^code, encoder.X64Alu.Cmp, encoder.X64_RAX, 32, 0)
+    enter.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+    IRX64StopQuiet{quiet: sites, enter: enter}
+}
+
 // Lays out the stop edges after the epilogue, each distinct one once
 // (ir_x64_pad_key); an edge that is a bare Return (nothing to clean up) is
 // the stop `exit` itself, and every Return in an edge leaves by it. An edge
@@ -4466,7 +4498,11 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
             if label < 0 {
                 token: x64_pad_token(m, f, al, pad)
                 ^first: pad.at + 1
-                loop first < pad.end - 1 && f.op[first] == .Nop { first += 1 }
+                ^prefix_empty: true
+                loop first < pad.end - 1 && (f.op[first] == .Nop || (token >= 0 && f.op[first] == .Drop)) {
+                    if f.op[first] != .Nop { prefix_empty = false }
+                    first += 1
+                }
                 // The longest laid-out tail this edge ends in.
                 ^share: -1
                 ^share_label: -1
@@ -4498,7 +4534,7 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                         if share >= 0 { break }
                     }
                 }
-                if share == first { label = share_label } else {
+                if share == first && prefix_empty { label = share_label } else {
                     label = e.code.bytes.len()
                     added_idx: entry_pads.len()
                     entry_pads.push(nth)
@@ -4528,9 +4564,15 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                         at4(^e, m, f, al, tables, at)
                     }
                     if share >= 0 {
-                        if al.regs[token] < 0 || al.regs[token] != al.regs[share_token] {
-                            x64_load2(^e, m, f, al, token, encoder.X64_RAX)
-                            x64_store2(^e, m, f, al, share_token, encoder.X64_RAX)
+                        if share > first {
+                            if al.regs[token] >= 0 && al.regs[share_token] >= 0 {
+                                if al.regs[token] != al.regs[share_token] {
+                                    encoder.x64_mov_rr(^e.code, al.regs[share_token], al.regs[token])
+                                }
+                            } else if al.regs[token] >= 0 || al.regs[share_token] >= 0 || al.homes[token] != al.homes[share_token] {
+                                x64_load2(^e, m, f, al, token, encoder.X64_RAX)
+                                x64_store2(^e, m, f, al, share_token, encoder.X64_RAX)
+                            }
                         }
                         x64_jump_to(^e, share_label)
                     } else {
@@ -4579,11 +4621,12 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
 x64_pad_token: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad) -> Int {
     last: pad.end - 1
     if last <= pad.at + 1 { return -1 }
-    if !((f.op[last] == .Return && f.a[last] < 0) || (f.op[last] == .Br && f.a[last] >= 1 && f.a[last] <= pad.open.len())) {
+    is_return: f.op[last] == .Return && f.a[last] < 0
+    if !(is_return || (f.op[last] == .Br && f.a[last] >= 1 && f.a[last] <= pad.open.len())) {
         return -1
     }
     ^first: pad.at + 1
-    loop first < last && f.op[first] == .Nop { first += 1 }
+    loop first < last && (f.op[first] == .Nop || f.op[first] == .Drop) { first += 1 }
     ^leave: last - 1
     loop leave > first && f.op[leave] == .Nop { leave -= 1 }
     if leave <= first { return -1 }
@@ -4592,12 +4635,23 @@ x64_pad_token: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
         return -1
     }
     token: f.dst[first]
-    if token < 0 || f.slot_kind[token] != .Temp || al.starts[token] != first || al.ends[token] != leave {
+    if token < 0 || f.slot_kind[token] != .Temp || f.c[leave] != 1 || f.args[f.b[leave]] != token {
         return -1
     }
+    if !is_return && (al.starts[token] != first || al.ends[token] != leave) {
+        return -1
+    }
+    ^reads: [Int]{}
     ^depth: 0
     loop at in first..<last {
         op: f.op[at]
+        if at > first && at < leave {
+            if shared3.x64_write(f, at) == token { return -1 }
+            shared3.x64_reads_into(f, at, ^reads)
+            loop slot in reads {
+                if slot == token { return -1 }
+            }
+        }
         if op == {
             .If -> depth += 1
             .End -> {
@@ -4607,12 +4661,37 @@ x64_pad_token: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
             .Else -> {
                 if depth <= 0 { return -1 }
             }
-            .Nop | .Drop | .DropList | .Close | .Load | .Const | .Copy | .Move | .CallRuntime | .Call | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Offset -> {}
-            .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return -1
+            .Nop | .Drop | .DropList | .Close | .Load | .Const | .ConstText | .Copy | .Move | .CallRuntime | .Call | .Add | .Sub | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Offset | .DataAddress | .FunctionAddress | .StackAddress -> {}
+            .ConstBigInt | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .CallIndirect | .Store | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return -1
         }
     }
     if depth != 0 { return -1 }
     token
+}
+
+// The line key of instruction `at` inside a stop edge: its source line, plus
+// its call-site row when it is a call that actually emits one (x64_call_row).
+// Inline-site bits never affect pad machine code or emitted debug lines, so
+// stripping them lets inlined stop edges share layouts and tails.
+priv x64_pad_line: fn(f: shared3.Function, at: Int) -> Int {
+    raw: f.code_line[at]
+    src: shared3.code_line_source(raw)
+    op: f.op[at]
+    if op == .Call || op == .CallRuntime || op == .CallIndirect {
+        row: shared3.code_line_call(raw)
+        if row > 0 && shared3.CALL_SITE_WORDS * (row - 1) + 1 < f.call_sites.len() {
+            return src + row * shared3.CODE_LINE_CALL
+        }
+    }
+    src
+}
+
+// Whether a stop edge's non-local slots may be matched by their physical
+// placement (type, register, home, frame offset, constant) instead of IR slot
+// number: only on Return-ending edges with no live xmm or routed saves.
+priv x64_pad_phys: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad) -> Bool {
+    last: pad.end - 1
+    last > pad.at && f.op[last] == .Return && f.a[last] < 0 && al.xmm_slots.len() == 0 && al.routed.len() == 0
 }
 
 // Only mix fields that equal pad keys necessarily share. In particular
@@ -4620,9 +4699,19 @@ x64_pad_token: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
 // Hash equality never licenses sharing: ir_x64_pad_key still decides.
 x64_key_hash: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad, at: Int, hash: Int) -> Int {
     op: f.op[at]
-    ^word: (hash * 131 + shared3.op_code(op) + (f.code_line[at] & 2147483647)) & 2147483647
-    if op == .Call || op == .CallRuntime || ((op == .Drop || op == .Close) && f.a[at] >= 0 && !x64_pad_local(f, al, pad, f.a[at])) {
+    ^word: (hash * 131 + shared3.op_code(op) + (x64_pad_line(f, at) & 2147483647)) & 2147483647
+    if op == .Call || op == .CallRuntime {
         word = (word * 131 + f.a[at]) & 2147483647
+    } else if (op == .Drop || op == .Close) && f.a[at] >= 0 && !x64_pad_local(f, al, pad, f.a[at]) {
+        slot: f.a[at]
+        if x64_pad_phys(f, al, pad) && slot != al.result_storage {
+            word = (word * 131 + f.slot_type[slot]) & 2147483647
+            word = (word * 131 + al.regs[slot]) & 2147483647
+            word = (word * 131 + al.homes[slot]) & 2147483647
+            word = (word * 131 + al.frames[slot]) & 2147483647
+        } else {
+            word = (word * 131 + slot) & 2147483647
+        }
     }
     word
 }
@@ -4674,8 +4763,8 @@ x64_tail_entry: fn(e: IRX64Emitter, f: shared3.Function, pad: IRX64Pad, from: In
     if e.absorbed[from] || (from > pad.at + 1 && e.absorbed[from - 1]) { return false }
     op: f.op[from]
     if op == {
-        .Drop | .DropList | .Close | .Load | .If | .Const | .Copy | .Move | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Offset | .Call | .CallRuntime -> return true
-        .Nop | .ConstText | .ConstBigInt | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
+        .Drop | .DropList | .Close | .Load | .If | .Const | .ConstText | .Copy | .Move | .Add | .Sub | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Offset | .DataAddress | .FunctionAddress | .StackAddress | .Call | .CallRuntime -> return true
+        .Nop | .ConstBigInt | .Mul | .Div | .Rem | .FloorDiv | .Mod | .Shl | .Shr | .Neg | .CallIndirect | .Store | .CopyBytes | .Block | .Loop | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
     }
 }
 
@@ -4809,7 +4898,7 @@ x64_pad_key: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad,
         b: f.b[at]
         c: f.c[at]
         out.push(shared3.op_code(op))
-        out.push(f.code_line[at])
+        out.push(x64_pad_line(f, at))
         if op == {
             .Block | .Loop -> {
                 out.push(a - at)
@@ -4849,6 +4938,7 @@ x64_pad_key: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad,
                     .Call | .CallRuntime -> {
                         out.push(a)
                         out.push(c)
+                        out.push(al.stack[at])
                     }
                     .CallIndirect | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
                         out.push(c)
@@ -4859,7 +4949,14 @@ x64_pad_key: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad,
                     }
                     .Store | .StreamStore -> { out.push(b) }
                     .Return -> {}
-                    .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable -> {
+                    .StackAddress -> {
+                        out.push(a)
+                        out.push(b)
+                        out.push(c)
+                        out.push(al.stack[at])
+                        out.push(if shared3.x64_write(f, at) == al.result_storage { 1 } else { 0 })
+                    }
+                    .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable -> {
                         out.push(a)
                         out.push(b)
                         out.push(c)
@@ -4884,15 +4981,29 @@ x64_key_slot: fn(f: shared3.Function, al: shared3.IRX64Allocation, pad: IRX64Pad
         out.push(0)
         return
     }
-    if f.slot_kind[slot] != .Temp || al.starts[slot] <= pad.at || al.ends[slot] >= pad.end {
-        out.push(1)
-        out.push(slot)
-        return
-    }
     known: names[slot]
     if known >= 0 {
         out.push(2)
         out.push(known)
+        return
+    }
+    if f.slot_kind[slot] != .Temp || al.starts[slot] <= pad.at || al.ends[slot] >= pad.end {
+        if x64_pad_phys(f, al, pad) && slot != al.result_storage {
+            out.push(4)
+            out.push(f.slot_type[slot])
+            out.push(al.regs[slot])
+            out.push(al.homes[slot])
+            out.push(al.frames[slot])
+            if al.consts[slot] {
+                out.push(1)
+                out.push(al.values[slot])
+            } else {
+                out.push(0)
+            }
+            return
+        }
+        out.push(1)
+        out.push(slot)
         return
     }
     id: order.len()

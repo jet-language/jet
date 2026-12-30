@@ -13,6 +13,8 @@ use {
     effect_vocabulary: jet_foundation.effect_vocabulary
     foundation: jet_foundation.common
     names: jet_foundation.names
+    type_i_ds: jet_foundation.type_i_ds
+    type_nodes: jet_foundation.type_nodes
 }
 
 // The name a leaf check reads: parameters (`Mem.Alloc(above: N)`) and a
@@ -128,30 +130,44 @@ effect_leaf_check_row: fn(leaves: [shared3.EffectLeaf], row: [foundation.EffectR
 }
 
 effect_leaf_check_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], leaves: [shared3.EffectLeaf], ty: foundation.TypeID, diagnostics: ^[foundation.Diagnostic]) {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(params, ret, effect_bound, _, _, _) -> {
-            loop parameter in params { effect_leaf_check_type(type_table, type_delta, leaves, parameter, ^diagnostics) }
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Fn -> {
+            param_count: foundation.types_child_count(type_table, type_delta, ty)
+            loop param_i in 0..<param_count {
+                effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_child_type(type_table, type_delta, ty, param_i), ^diagnostics)
+            }
+            ret: type_i_ds.types_a_type(type_table, type_delta, ty)
             if !foundation.type_is_none(ret) { effect_leaf_check_type(type_table, type_delta, leaves, ret, ^diagnostics) }
-            if effect_bound == .Val(row) { effect_leaf_check_row(leaves, row, ^diagnostics) }
+            if foundation.types_side(type_table, type_delta, ty) != U32{0} {
+                if type_nodes.types_call_metadata(type_table, type_delta, ty, type_nodes.TypeFnPart.Effects).effect_bound == .Val(row) {
+                    effect_leaf_check_row(leaves, row, ^diagnostics)
+                }
+            }
         }
-        .List(inner) | .Option(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) -> {
-            effect_leaf_check_type(type_table, type_delta, leaves, inner, ^diagnostics)
+        .List | .Option | .Shared | .Tagged | .FixedList -> {
+            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_a_type(type_table, type_delta, ty), ^diagnostics)
         }
-        .Result(ok, err) -> {
-            effect_leaf_check_type(type_table, type_delta, leaves, ok, ^diagnostics)
-            effect_leaf_check_type(type_table, type_delta, leaves, err, ^diagnostics)
+        .Case -> {
+            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_b_type(type_table, type_delta, ty), ^diagnostics)
         }
-        .Apply(_, args) | .Union(args) -> {
-            loop argument in args { effect_leaf_check_type(type_table, type_delta, leaves, argument, ^diagnostics) }
+        .Result | .Map -> {
+            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_a_type(type_table, type_delta, ty), ^diagnostics)
+            effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_b_type(type_table, type_delta, ty), ^diagnostics)
         }
-        .Map(key, _, value) -> {
-            effect_leaf_check_type(type_table, type_delta, leaves, key, ^diagnostics)
-            effect_leaf_check_type(type_table, type_delta, leaves, value, ^diagnostics)
+        .Apply | .Union -> {
+            arg_count: foundation.types_child_count(type_table, type_delta, ty)
+            loop arg_i in 0..<arg_count {
+                effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_child_type(type_table, type_delta, ty, arg_i), ^diagnostics)
+            }
         }
-        .Tuple(fields) -> {
-            loop field in fields { effect_leaf_check_type(type_table, type_delta, leaves, field.ty, ^diagnostics) }
+        .Tuple -> {
+            child_count: foundation.types_child_count(type_table, type_delta, ty)
+            loop idx in 0..<child_count {
+                if idx % 2 == 1 { skip }
+                effect_leaf_check_type(type_table, type_delta, leaves, type_i_ds.types_child_type(type_table, type_delta, ty, idx + 1), ^diagnostics)
+            }
         }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .Named | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Quantity | .Measure -> {}
     }
 }
 
