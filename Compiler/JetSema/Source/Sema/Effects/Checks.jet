@@ -4470,27 +4470,222 @@ priv effect_mark_dormant_implicit_calls: fn(tree: foundation.Tree, nodes: ^[shar
     }
 }
 
-effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex) {
-    ^nominal_index: shared3.effect_nominal_index_unbuilt()
-    methods: effect_implicit_method_index(type_table, type_delta, modules, registration_modules, ^nominal_index, inputs, function_nodes, calls)
-    ^param_hooks: [loop _ in nodes { [EffectImplicitParamHook]{} }]
+priv EffectImplicitEdge: struct {
+    owner: Int,
+    target: Int,
+    span: foundation.Span,
+    in_callee: Bool,
+    loop_phase: Int,
+}
+
+priv EffectImplicitParamHookEdge: struct {
+    owner: Int,
+    param_index: Int,
+    kind: Int,
+}
+
+priv EffectImplicitWorkerOut: struct {
+    edges: [EffectImplicitEdge],
+    hooks: [EffectImplicitParamHookEdge],
+    applied: [EffectImplicitApplied],
+}
+
+priv effect_implicit_resolve_nominal_ro: fn(modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, symbols: types_mod.SymbolTable, graph_module: Int, name: String, leaf: String) -> EffectNominalRef? {
+    found: effect_nominal_lookup(nominal_index, graph_module, name, leaf) ?? return None
+    if name != leaf && !effect_implicit_nominal_matches(modules, registration_modules, symbols, found, name) {
+        return None
+    }
+    Val(found)
+}
+
+priv effect_record_implicit_type_ro: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, nodes: [shared3.EffectNode], out_edges: ^[EffectImplicitEdge], out_hooks: ^[EffectImplicitParamHookEdge], applied: ^[EffectImplicitApplied], hit_any: ^Bool, owner: Int, graph_module: Int, ty: foundation.TypeID, kind: Int, span: foundation.Span, record_hooks: Bool, in_callee: Bool, seen: ^[U32:Bool], seen_nominals: ^[Int:Bool]) {
+    if foundation.type_is_none(ty) || ty.id <= U32{16} || seen.has_key(ty.id) { return }
+    seen[ty.id] = true
+    if foundation.types_view(type_table, type_delta, ty) == {
+        .Tagged(_, inner) | .List(inner) | .FixedList(inner, _) | .Option(inner) | .Shared(inner) | .Case(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> {
+            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, inner, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        }
+        .Map(k, _, v) -> {
+            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, k, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, v, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        }
+        .Result(ok, err) -> {
+            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, ok, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, err, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+        }
+        .Tuple(fields) -> {
+            loop f in fields {
+                effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, f.ty, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            }
+        }
+        .Union(members) -> {
+            loop member in members {
+                effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, member, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            }
+        }
+        .Named(name) -> {
+            if record_hooks {
+                loop p_idx in 0..<nodes[owner].type_params.len() {
+                    if nodes[owner].type_params[p_idx] == name {
+                        hit_any = true
+                        out_hooks.push(EffectImplicitParamHookEdge{owner: owner, param_index: p_idx, kind: kind})
+                        return
+                    }
+                }
+            }
+            leaf: foundation.symbol_key_leaf(name)
+            nom_found: effect_implicit_resolve_nominal_ro(modules, registration_modules, nominal_index, calls.symbols, graph_module, name, leaf)
+            owner_key: effect_implicit_owner_key(nom_found, name)
+            ^matched_targets: [Int]{}
+            matched: effect_implicit_owner_targets(methods, owner_key, kind, ^matched_targets)
+            if matched {
+                hit_any = true
+                loop target in matched_targets {
+                    out_edges.push(EffectImplicitEdge{owner: owner, target: target, span: span, in_callee: in_callee, loop_phase: 0})
+                }
+            }
+            if kind == IMPLICIT_KIND_CLOSE || !matched {
+                if nom_found == .Val(nom_ref) {
+                    packed: (nom_ref.module_index << 32) | nom_ref.nominal_index
+                    if seen_nominals.has_key(packed) { return }
+                    seen_nominals[packed] = true
+                    if registration_modules.len() > 0 {
+                        loop nf in registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].fields {
+                            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nf.ty, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                        }
+                        loop nv in registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].variants {
+                            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nv.payload_type, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                        }
+                    } else {
+                        loop nf in modules[nom_ref.module_index].nominals[nom_ref.nominal_index].fields {
+                            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nf.ty, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                        }
+                        loop nv in modules[nom_ref.module_index].nominals[nom_ref.nominal_index].variants {
+                            effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nv.payload_type, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                        }
+                    }
+                }
+            }
+        }
+        .Apply(name, args) -> {
+            leaf: foundation.symbol_key_leaf(name)
+            nom_found: effect_implicit_resolve_nominal_ro(modules, registration_modules, nominal_index, calls.symbols, graph_module, name, leaf)
+            owner_key: effect_implicit_owner_key(nom_found, name)
+            ^matched_targets: [Int]{}
+            matched: effect_implicit_owner_targets(methods, owner_key, kind, ^matched_targets)
+            if matched {
+                hit_any = true
+                loop target in matched_targets {
+                    out_edges.push(EffectImplicitEdge{owner: owner, target: target, span: span, in_callee: in_callee, loop_phase: 0})
+                }
+            }
+            if kind != IMPLICIT_KIND_CLOSE && matched {
+                if args.len() > 0 {
+                    loop target in matched_targets {
+                        effect_implicit_push_applied(^applied, owner, graph_module, target, args, span, in_callee)
+                    }
+                }
+                return
+            }
+            loop arg in args {
+                effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, arg, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+            }
+            if nom_found == .Val(nom_ref) {
+                packed: (nom_ref.module_index << 32) | nom_ref.nominal_index
+                if seen_nominals.has_key(packed) { return }
+                seen_nominals[packed] = true
+                if registration_modules.len() > 0 {
+                    loop nf in registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].fields {
+                        effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nf.ty, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                    }
+                    loop nv in registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index].variants {
+                        effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nv.payload_type, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                    }
+                } else {
+                    loop nf in modules[nom_ref.module_index].nominals[nom_ref.nominal_index].fields {
+                        effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nf.ty, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                    }
+                    loop nv in modules[nom_ref.module_index].nominals[nom_ref.nominal_index].variants {
+                        effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, nom_ref.module_index, nv.payload_type, kind, span, record_hooks, in_callee, ^seen, ^seen_nominals)
+                    }
+                }
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> {}
+    }
+}
+
+priv effect_record_implicit_type_cached_ro: fn(
+    type_table: foundation.Interner,
+    type_delta: [foundation.InternerDelta],
+    modules: [shared3.GraphModuleResult],
+    registration_modules: [shared3.RegistrationModule],
+    nominal_index: shared3.EffectNominalIndex,
+    calls: shared3.EffectCallIndex,
+    methods: EffectImplicitMethodIndex,
+    nodes: [shared3.EffectNode],
+    out_edges: ^[EffectImplicitEdge],
+    out_hooks: ^[EffectImplicitParamHookEdge],
+    applied: ^[EffectImplicitApplied],
+    cached: ^[Int:[Int]],
+    seen_t: ^[U32:Bool],
+    seen_n: ^[Int:Bool],
+    owner: Int,
+    graph_module: Int,
+    ty: foundation.TypeID,
+    kind: Int,
+    span: foundation.Span,
+    record_hooks: Bool,
+    in_callee: Bool,
+) {
+    if foundation.type_is_none(ty) || ty.id <= U32{16} { return }
+    can_cache: !record_hooks || nodes[owner].type_params.len() == 0
+    cache_key: if can_cache { (kind << 56) | (graph_module << 32) | Int{ty.id} } else { -1 }
+    if can_cache && cached.get(cache_key) == .Val(targets) {
+        loop target in targets {
+            out_edges.push(EffectImplicitEdge{owner: owner, target: target, span: span, in_callee: in_callee, loop_phase: 0})
+        }
+        return
+    }
+    seen_t.clear()
+    seen_n.clear()
+    before_edges: out_edges.len()
+    before_applied: applied.len()
+    before_hooks: out_hooks.len()
+    ^hit_any: false
+    effect_record_implicit_type_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^hit_any, owner, graph_module, ty, kind, span, record_hooks, in_callee, ^seen_t, ^seen_n)
+    if can_cache {
+        if !hit_any {
+            cached[cache_key] = [Int]{}
+        } else if applied.len() == before_applied && out_hooks.len() == before_hooks {
+            ^targets: [Int]{}
+            loop ei in before_edges..<out_edges.len() {
+                t: out_edges[ei].target
+                if !targets.contains(t) { targets.push(t) }
+            }
+            cached[cache_key] = targets.move()
+        }
+    }
+}
+
+priv effect_collect_implicit_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, start_input: Int, end_input: Int) -> EffectImplicitWorkerOut {
+    ^out_edges: [EffectImplicitEdge]{}
+    ^out_hooks: [EffectImplicitParamHookEdge]{}
     ^applied: [EffectImplicitApplied]{}
-    ^any_hooks: false
-    ^inert: [Int:[Int]]{}
+    ^cached: [Int:[Int]]{}
     ^seen_t: [U32:Bool]{}
     ^seen_n: [Int:Bool]{}
-    loop input_index in 0..<inputs.len() {
+    loop input_index in start_input..<end_input {
         module_row: inputs[input_index]
         graph_module: module_row.module_index
         loop (fn_index, function) in modules[graph_module].functions {
             owner: function_nodes[input_index][fn_index]
             if owner < 0 { skip }
             loop param in function.params {
-                if param.convention == foundation.AccessConvention.Move {
-                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, param.ty, IMPLICIT_KIND_CLOSE, foundation.Span{start: 0, end: 0}, true, false)
+                if param.convention == foundation.AccessConvention.Move && param.ty.id > U32{16} {
+                    effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, param.ty, IMPLICIT_KIND_CLOSE, foundation.Span{start: 0, end: 0}, true, false)
                 }
             }
-            // Every statement kind with an implicit hook lives in `wide_stmts`.
             loop statement in function.tree.wide_stmts {
                 if statement == {
                     .ForIn(_, _, _, _, _, _, method_kind, _, _, _, _, span) -> {
@@ -4498,57 +4693,57 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                             if mk == .Iterable(_, iter_type, iter_symbol, next_symbol, _, _) {
                                 if iter_symbol != "" {
                                     if shared3.effect_node_index(calls.node_by_key, iter_symbol) == .Val(t) {
-                                        effect_node_add_implicit(^nodes, owner, t, span, false, 0)
+                                        out_edges.push(EffectImplicitEdge{owner: owner, target: t, span: span, in_callee: false, loop_phase: 0})
                                     }
                                 }
                                 if shared3.effect_node_index(calls.node_by_key, next_symbol) == .Val(t) {
-                                    effect_node_add_implicit(^nodes, owner, t, span, false, 1)
+                                    out_edges.push(EffectImplicitEdge{owner: owner, target: t, span: span, in_callee: false, loop_phase: 1})
                                 }
                                 iter_leaf: foundation.symbol_key_leaf(iter_type)
-                                iter_nom: effect_implicit_resolve_nominal(modules, registration_modules, ^nominal_index, calls.symbols, graph_module, iter_type, iter_leaf)
+                                iter_nom: effect_implicit_resolve_nominal_ro(modules, registration_modules, nominal_index, calls.symbols, graph_module, iter_type, iter_leaf)
                                 ^iter_matched: [Int]{}
-                                ^_: effect_record_implicit_owner(^nodes, methods, owner, effect_implicit_owner_key(iter_nom, iter_type), IMPLICIT_KIND_CLOSE, span, false, ^iter_matched)
-                                loop target in iter_matched {
-                                    effect_node_add_implicit(^nodes, owner, target, span, false, 2)
+                                if effect_implicit_owner_targets(methods, effect_implicit_owner_key(iter_nom, iter_type), IMPLICIT_KIND_CLOSE, ^iter_matched) {
+                                    loop target in iter_matched {
+                                        out_edges.push(EffectImplicitEdge{owner: owner, target: target, span: span, in_callee: false, loop_phase: 2})
+                                    }
                                 }
                             }
                         }
                     }
                     .Let(local, _, _, span) -> {
                         if local.ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, local.ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, local.ty, IMPLICIT_KIND_CLOSE, span, true, false)
                         }
                     }
                     .Assign(_, _, value_id, _, span) -> {
                         val_ty: effect_expr_type_or_none(function.tree, value_id)
                         if val_ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_CLOSE, span, true, false)
                         }
                     }
                     .TupleDestructure(temp, _, _, _, span) | .StructDestructure(temp, _, _, _, span) | .ListDestructure(temp, _, _, _, _, span) -> {
                         if temp.ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, temp.ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, temp.ty, IMPLICIT_KIND_CLOSE, span, true, false)
                         }
                     }
                     .RefutableBind(_, init_id, _, span) -> {
                         init_ty: effect_expr_type_or_none(function.tree, init_id)
                         if init_ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, init_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, init_ty, IMPLICIT_KIND_CLOSE, span, true, false)
                         }
                     }
                     .Contract(_) | .ContractScope(_, _, _, _, _) | .TaskGroup(_, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .If(_, _, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .Impure(_, _) | .Region(_, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .DeferClose(_, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
                 }
             }
             loop node_offset in 0..<function.tree.nodes.len() {
-                node_ty: effect_expr_type_or_none(function.tree, function.tree.nodes[node_offset].id)
-                span: function.tree.nodes[node_offset].span
                 if function.tree.nodes[node_offset].kind == {
                     .StrLit(parts) -> {
+                        span: function.tree.nodes[node_offset].span
                         loop part in parts {
                             if part == .Interpolation(val_id, is_debug) {
                                 val_ty: effect_expr_type_or_none(function.tree, val_id)
                                 if val_ty.id > U32{16} {
-                                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, if is_debug { IMPLICIT_KIND_DEBUG } else { IMPLICIT_KIND_DISPLAY }, span, true, false)
+                                    effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, val_ty, if is_debug { IMPLICIT_KIND_DEBUG } else { IMPLICIT_KIND_DISPLAY }, span, true, false)
                                 }
                             }
                         }
@@ -4556,26 +4751,27 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                     .Print(val_id) -> {
                         val_ty: effect_expr_type_or_none(function.tree, val_id)
                         if val_ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_DISPLAY, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_DISPLAY, function.tree.nodes[node_offset].span, true, false)
                         }
                     }
                     .Close(val_id) | .Drop(val_id) -> {
                         val_ty: effect_expr_type_or_none(function.tree, val_id)
                         if val_ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_CLOSE, function.tree.nodes[node_offset].span, true, false)
                         }
                     }
                     .ClosureMethod(receiver, op, _) -> {
                         if op == .Retain || op == .TryRetain || op == .Drain || op == .TryDrain || op == .ExtractIf || op == .TryExtractIf || op == .Splice || op == .TrySplice {
                             recv_ty: effect_expr_type_or_none(function.tree, receiver)
                             if recv_ty.id > U32{16} {
-                                effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, function.tree.nodes[node_offset].span, true, false)
                             }
                         }
                     }
                     .StructLit(_) | .Tuple(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) | .Present(_) | .Ok(_) | .Err(_) | .ExplicitCopy(_) | .Clone(_, _) -> {
+                        node_ty: effect_expr_type_or_none(function.tree, function.tree.nodes[node_offset].id)
                         if node_ty.id > U32{16} {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, function.tree.nodes[node_offset].span, true, false)
                         }
                     }
                     .Wide(slot) -> {
@@ -4583,18 +4779,20 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                             .HandleMethod(_, op, _) -> {
                                 if op == .IteratorIter(next) || op == .IteratorFlatten(next) {
                                     if shared3.effect_node_index(calls.node_by_key, next) == .Val(t) {
-                                        effect_node_add_implicit(^nodes, owner, t, span, false, 0)
+                                        out_edges.push(EffectImplicitEdge{owner: owner, target: t, span: function.tree.nodes[node_offset].span, in_callee: false, loop_phase: 0})
                                     }
                                 }
                             }
                             .MethodCall(receiver, method, _, _) -> {
+                                span: function.tree.nodes[node_offset].span
+                                node_ty: effect_expr_type_or_none(function.tree, function.tree.nodes[node_offset].id)
                                 if node_ty.id > U32{16} {
-                                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                    effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
                                 }
                                 if method.name == "clear" || method.name == "remove" || method.name == "pop" || method.name == "truncate" || method.name == "discard" || method.name == "retain" || method.name == "drain" || method.name == "splice" {
                                     recv_ty: effect_expr_type_or_none(function.tree, receiver)
                                     if recv_ty.id > U32{16} {
-                                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                        effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
                                     }
                                 }
                             }
@@ -4602,13 +4800,14 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                                 if op == .Clear || op == .RemoveList(_, _) || op == .Pop || op == .ListReplace || op == .DequePopFront || op == .DequePopBack || op == .DequeDelete || op == .LRURemove || op == .LRUPut || op == .SortedSetRemove || op == .BagRemove {
                                     recv_ty: effect_expr_type_or_none(function.tree, receiver)
                                     if recv_ty.id > U32{16} {
-                                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                        effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, function.tree.nodes[node_offset].span, true, false)
                                     }
                                 }
                             }
                             .EnumCtor(_, _, _) | .EnumLit(_, _, _) | .Call(_, _, _) | .StaticCall(_, _, _, _, _) | .IndirectCall(_, _, _, _) | .AllocNew(_, _) -> {
+                                node_ty: effect_expr_type_or_none(function.tree, function.tree.nodes[node_offset].id)
                                 if node_ty.id > U32{16} {
-                                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                    effect_record_implicit_type_cached_ro(type_table, type_delta, modules, registration_modules, nominal_index, calls, methods, nodes, ^out_edges, ^out_hooks, ^applied, ^cached, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, function.tree.nodes[node_offset].span, true, false)
                                 }
                             }
                             .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Print(_) | .Close(_) | .Drop(_) | .ClosureMethod(_, _, _) | .StructLit(_) | .Tuple(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) | .Present(_) | .Ok(_) | .Err(_) | .ExplicitCopy(_) | .Clone(_, _) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
@@ -4617,6 +4816,51 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                     .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .Range(_, _, _) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OptField(_, _, _) | .OptionLift2(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
                 }
             }
+        }
+    }
+    EffectImplicitWorkerOut{edges: out_edges.move(), hooks: out_hooks.move(), applied: applied.move()}
+}
+
+priv effect_collect_implicit_parts: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, start_input: Int, ways: Int, out: ^[EffectImplicitWorkerOut]) {
+    end_input: start_input + (inputs.len() - start_input + ways - 1) /% ways
+    if ways <= 1 || end_input >= inputs.len() {
+        out.push(effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, start_input, inputs.len()))
+        return
+    }
+    sema_effect_implicit_group: #Task(.Group) {
+        head: #Task effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, start_input, end_input)
+        effect_collect_implicit_parts(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, end_input, ways - 1, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    ^nominal_index: shared3.effect_nominal_index_unbuilt()
+    effect_nominal_index_ensure(^nominal_index, modules, registration_modules, calls.symbols)
+    methods: effect_implicit_method_index(type_table, type_delta, modules, registration_modules, ^nominal_index, inputs, function_nodes, calls)
+    ^param_hooks: [loop _ in nodes { [EffectImplicitParamHook]{} }]
+    ^applied: [EffectImplicitApplied]{}
+    ^any_hooks: false
+    ^inert: [Int:[Int]]{}
+    ^seen_t: [U32:Bool]{}
+    ^seen_n: [Int:Bool]{}
+    ways: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 8, 0, 0)
+    ^parts: [EffectImplicitWorkerOut]{}
+    if ways > 1 {
+        effect_collect_implicit_parts(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, 0, ways, ^parts)
+    } else {
+        parts.push(effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, 0, inputs.len()))
+    }
+    loop parts.len() > 0 {
+        part: parts.pop() ?? break
+        loop edge in part.edges {
+            effect_node_add_implicit(^nodes, edge.owner, edge.target, edge.span, edge.in_callee, edge.loop_phase)
+        }
+        loop h in part.hooks {
+            if effect_add_implicit_param_hook(^param_hooks[h.owner], h.param_index, h.kind) { any_hooks = true }
+        }
+        loop a in part.applied {
+            effect_implicit_push_applied(^applied, a.owner, a.graph_module, a.callee, a.owner_args, a.span, a.in_callee)
         }
     }
     if any_hooks {
@@ -20054,7 +20298,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     ^input_paths: [[[[Int]]]]{}
     if any_storage_globals || any_erased_state {
         effect_trace_step(trace_sink, "sema.effects.nodes.storage", "sema.effects.nodes.implicit")
-        effect_collect_implicit_calls(type_table, type_delta, modules, registration_modules, inputs, function_nodes, ^nodes, calls)
+        effect_collect_implicit_calls(type_table, type_delta, modules, registration_modules, inputs, function_nodes, ^nodes, calls, threads)
         effect_trace_step(trace_sink, "sema.effects.nodes.implicit", "sema.effects.nodes.storage_touches")
         state_extra_callers: effect_state_extra_callers(nodes, table)
         startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers)

@@ -623,10 +623,13 @@ inner_call: fn(rows: shared3.ModuleBodyRows, sites: shared3.ComptimeKeySet) -> B
 // the full recheck checks it as their demand and solves its failure facts
 // again, which may restamp it and the bodies that call it; any compile
 // refuses a splice into a finalized result then.
-demands_core: fn(graph: shared3.RegistrationGraph, functions: [shared3.ComptimeFunctionResult]) -> Bool {
+demands_core: fn(graph: shared3.RegistrationGraph, functions: [shared3.ComptimeFunctionResult], earlier_len: Int{0}) -> Bool {
     if !shared3.any2(graph.core_demand) { return false }
+    start: if earlier_len > 0 && earlier_len <= functions.len() { earlier_len } else { 0 }
+    if start >= functions.len() { return false }
     ^names: shared3.names_new()
-    loop result in functions {
+    loop fi in start..<functions.len() {
+        result: functions[fi]
         if result.function == .Val(function) {
             shared3.body_keys2(function, graph.decls, graph.symbols, ^names)
         }
@@ -637,7 +640,7 @@ demands_core: fn(graph: shared3.RegistrationGraph, functions: [shared3.ComptimeF
         }
     }
     loop key in names.keys {
-        if shared3.row2(graph.core_demand, key) != None || shared3.row2(graph.core_demand, shared3.template_key(key)) != None {
+        if shared3.deferred2(graph, key) || shared3.deferred2(graph, shared3.template_key(key)) {
             return true
         }
     }
@@ -781,8 +784,14 @@ local_value_splice: fn(type_delta: ^[foundation.InternerDelta],
     trace_sink: trace.CompilerTraceSink?,
 ) -> LocalValueSplice Err! {
     graph: resolved.move()
-    if !finalized.complete || landed.len() == 0 { return none3(graph) }
-    landed_keys: landed_keys2(landed) ?? return none3(graph)
+    if !finalized.complete || landed.len() == 0 {
+        refused2(trace_sink, "incomplete", landed.len())
+        return none3(graph)
+    }
+    landed_keys: landed_keys2(landed) ?? {
+        refused2(trace_sink, "landed_keys", landed.len())
+        return none3(graph)
+    }
     // The comptime function results bring the finalization's diagnostics. A
     // lint on Core source only rides the list until sema_finalize_graph
     // drops it, so the functions a pass adds may bring those.
@@ -791,9 +800,19 @@ local_value_splice: fn(type_delta: ^[foundation.InternerDelta],
     ^pass_diagnostics: [foundation.Diagnostic]{}
     pass_complete: shared3.comptime_function_diagnostics(comptime_functions, ^pass_diagnostics)
     if earlier_complete != pass_complete || kept_diagnostics(earlier_diagnostics, own_check: graph.core_own_check) != kept_diagnostics(pass_diagnostics, own_check: graph.core_own_check) {
+        refused2(trace_sink, "fn_diagnostics", landed.len())
         return none3(graph)
     }
-    if demands_core(graph, comptime_functions) || holds_host_value(graph.interner, type_delta, values, landed_keys) || binding_failed(landed, values) {
+    if demands_core(graph, comptime_functions, earlier_functions.len()) {
+        refused2(trace_sink, "demands_core", landed.len())
+        return none3(graph)
+    }
+    if holds_host_value(graph.interner, type_delta, values, landed_keys) {
+        refused2(trace_sink, "host_value", landed.len())
+        return none3(graph)
+    }
+    if binding_failed(landed, values) {
+        refused2(trace_sink, "binding_failed", landed.len())
         return none3(graph)
     }
     ^facts: [shared3.PassFacts]{}
