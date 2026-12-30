@@ -736,7 +736,7 @@ alloc_reservation_unmap: fn(base: I64, bytes: I64) {
 // registered in the page map, or 0 when the size is not positive or the
 // system refuses. The heap never sees these pages.
 #Export(c) jet_rt_mem_region_reserve: fn(bytes: I64) -> I64 {
-    record: alloc_reservation_map(bytes, ALLOC_REGION_RECORD_BYTES)
+    record: alloc_reservation_map(bytes, ALLOC_REGION_RECORD_BYTES, true)
     if (record == I64{0}) { I64{0} } else { sync_load(record) }
 }
 
@@ -745,13 +745,13 @@ alloc_reservation_unmap: fn(base: I64, bytes: I64) {
 // `record_bytes` ([base 0][units 8], then zero words: a region record's
 // carrier at 16, an arena record's words); answers the record, or 0 when the
 // size is not positive or the system refuses.
-alloc_reservation_map: fn(bytes: I64, record_bytes: I64) -> I64 {
+alloc_reservation_map: fn(bytes: I64, record_bytes: I64, is_region: Bool) -> I64 {
     if (bytes <= I64{0} || bytes > wrapping(ALLOC_PAGE_LIMIT - ALLOC_PAGE_UNIT)) { return I64{0} }
     units: alloc_page_bytes(bytes)
     ^base: alloc_window_take(units)
     if (base == I64{0}) { base = alloc_reservation_direct(units) }
     if (base == I64{0}) { return I64{0} }
-    record: alloc_reservation_record(base, record_bytes)
+    record: alloc_reservation_record(base, record_bytes, is_region)
     if (record != I64{0}) {
         sync_store(record, base)
         sync_store(wrapping(record + I64{8}), units)
@@ -760,7 +760,7 @@ alloc_reservation_map: fn(bytes: I64, record_bytes: I64) -> I64 {
             sync_store(wrapping(record + at), I64{0})
             at += I64{8}
         }
-        if (record_bytes == ALLOC_REGION_RECORD_BYTES) {
+        if is_region {
             region_id: wrapping(sync_add(wrapping(alloc_root + ALLOC_REGION_NEXT_ID), I64{1}) + I64{1})
             sync_store(wrapping(record + I64{32}), region_id)
         }
@@ -775,8 +775,8 @@ alloc_reservation_map: fn(bytes: I64, record_bytes: I64) -> I64 {
 // run is in the window keeps it in the run's record slot, which no other
 // live region shares; any other reservation takes a heap block. 0 when the
 // heap refuses.
-alloc_reservation_record: fn(base: I64, record_bytes: I64) -> I64 {
-    if (record_bytes != ALLOC_REGION_RECORD_BYTES || !alloc_window_holds(base)) {
+alloc_reservation_record: fn(base: I64, record_bytes: I64, is_region: Bool) -> I64 {
+    if (!is_region || !alloc_window_holds(base)) {
         return alloc_try_validated(record_bytes, I64{8})
     }
     window: sync_load(wrapping(alloc_root + ALLOC_WINDOW))
@@ -2848,7 +2848,7 @@ alloc_user_drop: fn(carrier: I64) {
 alloc_arena_record: fn(slot: I64) -> I64 {
     kept: sync_load(slot)
     if (kept != I64{0}) { return kept }
-    record: alloc_reservation_map(ALLOC_ARENA_BYTES, ALLOC_ARENA_RECORD_BYTES)
+    record: alloc_reservation_map(ALLOC_ARENA_BYTES, ALLOC_ARENA_RECORD_BYTES, false)
     if (record == I64{0}) { return I64{0} }
     sync_store(wrapping(record + I64{16}), ALLOC_ARENA_OWNER)
     sync_store(wrapping(record + I64{24}), sync_load(record))
@@ -2868,7 +2868,7 @@ alloc_arena_release: fn(slot: I64) {
     base: sync_load(record)
     units: sync_load(wrapping(record + I64{8}))
     ^_: alloc_page_set(base, units, I64{0})
-    alloc_free_validated(record, ALLOC_ARENA_RECORD_BYTES, I64{8})
+    alloc_reservation_record_free(record, ALLOC_ARENA_RECORD_BYTES)
     alloc_reservation_unmap(base, units)
 }
 
