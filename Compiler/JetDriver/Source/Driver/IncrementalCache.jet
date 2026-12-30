@@ -1494,32 +1494,40 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
 }
 
 // Verifies every recorded comptime input (file SHA-256 or glob membership
-// digest) on disk; returns false fail-closed on any missing file or mismatch.
-priv jet_inc_comptime_inputs_match: fn(request: shared4.CompileRequest, inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
+// digest) on disk, memoizing repeated checks across modules; returns false
+// fail-closed on any missing file or mismatch.
+priv jet_inc_comptime_inputs_match: fn(request: shared4.CompileRequest, inputs: [shared4.ComptimeInputRecord], verified: ^[String:Bool]) -[FS.Read]> Bool {
     loop rec in inputs {
-        if rec.glob != "" {
+        cache_key: "{rec.glob}\t{rec.file}\t{rec.sha256}"
+        if verified.get(cache_key) == .Val(ok) {
+            if !ok { return false }
+            skip
+        }
+        matched: if rec.glob != "" {
             if request.build_inputs == .Val(bi) {
-                current: shared4.comptime_glob_membership(bi, rec) ?? return false
-                if current != rec.sha256 { return false }
+                if shared4.comptime_glob_membership(bi, rec) == .Val(current) { current == rec.sha256 } else { false }
             } else {
-                return false
+                false
             }
         } else {
             // An empty digest records a file that was not there.
-            raw: jet_inc_read_file(rec.file) ?? {
-                if rec.sha256 != "" { return false }
-                skip
+            if jet_inc_read_file(rec.file) == .Val(raw) {
+                sha256.hex_of_bytes(raw) == rec.sha256
+            } else {
+                rec.sha256 == ""
             }
-            if sha256.hex_of_bytes(raw) != rec.sha256 { return false }
         }
+        verified[cache_key] = matched
+        if !matched { return false }
     }
     true
 }
 
-// Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows
-// and `IRPoolMark` pins, interning its canonical types into `interner`.
-jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], places: [String], values: [shared3_mod.ComptimeItemValue]}? {
-    blob: jet_inc_comptime_read_envelope(bytes) ?? return None
+// Finishes decoding an already-opened verified comptime blob into
+// `SemaComptimeItemValue` rows and `IRPoolMark` pins, interning its canonical
+// types into `interner`.
+priv jet_inc_comptime_decode_blob: fn(blob_in: ^^JetIncComptimeBlob, module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], places: [String], values: [shared3_mod.ComptimeItemValue]}? {
+    ^blob: blob_in.move()
     resolved_types: [loop ty in blob.types { foundation.type_intern_syntax(^interner, ty) }]
     ^inner: codec.BodyCodecIn{
         at: 0,
@@ -1554,6 +1562,13 @@ jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, in
     }
     if inner.failed || inner.at != inner.end { return None }
     Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), ran: blob.ran.move(), places: blob.places.move(), values: values.move()})
+}
+
+// Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows
+// and `IRPoolMark` pins, interning its canonical types into `interner`.
+jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], places: [String], values: [shared3_mod.ComptimeItemValue]}? {
+    blob: jet_inc_comptime_read_envelope(bytes) ?? return None
+    jet_inc_comptime_decode_blob(^^blob, module_identity, ^interner)
 }
 
 jet_inc_comptime_source_eligible: fn(source: shared3_mod.ComptimeItemSource) -> Bool {
@@ -3845,6 +3860,11 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     }
     ^files: jet_inc_read_files(paths, request.compiler_threads)
     files.reverse()
+    ^verified_inputs: [String:Bool]{}
+    ^mod_text_rows: [String:Int]{}
+    loop (at, text) in mod_texts {
+        if text != "" { mod_text_rows[text.copy()] = at }
+    }
     loop idx in 0..<count {
         file: files.pop() ?? break
         if paths[idx] == "" {
@@ -3857,8 +3877,8 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         if file == .Val(raw) {
             if jet_inc_comptime_read_envelope(raw) == .Val(env) {
                 // A store another tree filled names that tree's files, which say nothing of this one's.
-                if (env.root == "" || env.root == root) && jet_inc_comptime_inputs_match(request, env.inputs) {
-                    if jet_inc_comptime_decode(raw, mod_id, ^graph.interner) == .Val(decoded) {
+                if (env.root == "" || env.root == root) && jet_inc_comptime_inputs_match(request, env.inputs, ^verified_inputs) {
+                    if jet_inc_comptime_decode_blob(^^env, mod_id, ^graph.interner) == .Val(decoded) {
                         ^all_match: decoded.values.len() == eligible_counts[idx]
                         if all_match {
                             loop val_row in decoded.values {
@@ -3877,9 +3897,10 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
                             graph.comptime_ran.extend(decoded.ran.move())
                             // A value taken from the store is not checked
                             // again, so its places are noted here.
-                            loop (at, text) in mod_texts {
-                                if text == "" || !decoded.places.contains(text) { skip }
-                                loop segment in graph.modules[at].source_segments { ^_: names_mod.name_intern(^graph.interner.places, segment.source_file) }
+                            loop place_mod in decoded.places {
+                                if mod_text_rows.get(place_mod) == .Val(at) {
+                                    loop segment in graph.modules[at].source_segments { ^_: names_mod.name_intern(^graph.interner.places, segment.source_file) }
+                                }
                             }
                             if decoded.pool_pins.len() > 0 {
                                 pool_pins.extend(decoded.pool_pins.move())
@@ -4491,7 +4512,8 @@ jet_inc_check_try_load: fn(request: CompileRequest, key: String) -[FS.Read]> Com
     digest: sha256.hex2("{key} {sha256.hex_of_bytes(payload)}")
     if raw.slice(payload.len(), raw.len()) != digest.bytes() { return None }
     decoded: jet_inc_check_decode(payload) ?? return None
-    if !jet_inc_comptime_inputs_match(request, decoded.inputs) { return None }
+    ^verified: [String:Bool]{}
+    if !jet_inc_comptime_inputs_match(request, decoded.inputs, ^verified) { return None }
     if request.comptime_input_log == .Val(host_log) {
         loop rec in decoded.inputs {
             host_log.send(ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
