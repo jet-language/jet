@@ -1,0 +1,1713 @@
+// Opt-in in-place ELF patching (`--incremental` / `--incremental-dir` at O0
+// dev builds): when a prior incremental build produced `<binary>` with a
+// matching structural world signature, lowers ONLY the changed concrete
+// function(s) (binding all unchanged functions to their existing `.symtab`
+// symbols), compiles them to x86-64, and applies `PatchFile.x64_patch_executable`
+// in place (~30 ms) instead of re-lowering, re-compiling, and relinking the
+// entire program.
+//
+// Fail-closed guarantees:
+// - Never active unless `--incremental` / `--incremental-dir` is explicitly set,
+//   level <= 0, `!compare`, Linux, non-release, non-hardened, non-split debug,
+//   and no link/post-link hooks or C closures.
+// - Any structural change (types, layouts, impls, constants, foreign decls,
+//   function signatures, added/removed functions, inline-always/generic edits,
+//   mutable data relocations, brand-new helper symbols, stop_points/single_thread
+//   changes, or any PatchFile refusal) falls back cleanly to a full link.
+use {
+    body_mod: jet_foundation.body
+    build_mod: jet_ir.build_mod
+    cli_files: core.files
+    cli_sys: core.sys
+    comptime_mod: jet_foundation.comptime_mod
+    emission: jet_backend.emission
+    entry_owned: jet_ir.entry_owned
+    foundation: jet_foundation.common
+    incremental_x64: jet_ir.incremental_x64
+    names_mod: jet_foundation.names
+    opt_inline: jet_ir.opt_inline
+    opt_mod: jet_ir.opt
+    patch_file: jet_backend.patch_file
+    sha256: jet_foundation.sha256
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+    threads_mod: jet_foundation.threads
+    trace: jet_foundation.trace
+    types_mod: jet_foundation.types
+    x64_module: jet_ir.x64_module
+}
+
+VERSION: "jet-devpatch-v2"
+MAX_CHANGED_FNS: 256
+
+ProgramMeta: struct {
+    single_thread: Bool,
+    stop_points: Bool,
+    exports: [String],
+    all_syms: [String],
+}
+
+Prep: struct {
+    world_sig: String,
+    fn_keys: [String],
+    fn_h1: [U64],
+    fn_h2: [U64],
+    fn_lines: [Int],
+    fn_patchable: [Bool],
+}
+
+TryOutcome: enum {
+    Patched(binary_sha256: String),
+    Fallback,
+}
+
+priv Hash128: struct {
+    h1: U64,
+    h2: U64,
+}
+
+priv TypeHashes: struct {
+    h1: [U64],
+    h2: [U64],
+}
+
+priv FnHashPart: struct {
+    h1: [U64],
+    h2: [U64],
+}
+
+priv Manifest: struct {
+    ok: Bool,
+    stamp: [Int],
+    world_sig: String,
+    runtime_key: String,
+    binary_sha256: String,
+    single_thread: Bool,
+    stop_points: Bool,
+    exports: [String],
+    sym_by_key: [String:String],
+    all_syms: [String:Bool],
+    fn_keys: [String],
+    fn_h1: [U64],
+    fn_h2: [U64],
+    fn_lines: [Int],
+}
+
+priv empty_manifest: fn() -> Manifest {
+    Manifest{
+        ok: false,
+        stamp: [Int]{},
+        world_sig: "",
+        runtime_key: "",
+        binary_sha256: "",
+        single_thread: false,
+        stop_points: true,
+        exports: [String]{},
+        sym_by_key: [String:String]{},
+        all_syms: [String:Bool]{},
+        fn_keys: [String]{},
+        fn_h1: [U64]{},
+        fn_h2: [U64]{},
+        fn_lines: [Int]{},
+    }
+}
+
+priv h128_init: fn() -> Hash128 {
+    Hash128{h1: U64{0xcbf29ce484222325}, h2: U64{0x9e3779b97f4a7c15}}
+}
+
+priv h128_u64: fn(h: ^Hash128, v: U64) {
+    h.h1 = wrapping((h.h1 ~ v) * U64{0x100000001b3})
+    h.h2 = wrapping((h.h2 ~ wrapping(v * U64{0xbf58476d1ce4e5b9})) * U64{0x94d049bb133111eb})
+}
+
+priv h128_int: fn(h: ^Hash128, v: Int) {
+    if v < 0 {
+        h128_u64(^h, U64{1})
+        h128_u64(^h, U64{0 - (v + 1)})
+    } else {
+        h128_u64(^h, U64{0})
+        h128_u64(^h, U64{v})
+    }
+}
+
+priv h128_bool: fn(h: ^Hash128, b: Bool) {
+    h128_u64(^h, if b { U64{1} } else { U64{0} })
+}
+
+priv h128_bytes: fn(h: ^Hash128, bytes: [U8], start: Int, end: Int) {
+    h128_int(^h, end - start)
+    ^i: start
+    loop i + 8 <= end {
+        w0: U64{Int{bytes[i]}}
+        w1: U64{Int{bytes[i + 1]}} << U64{8}
+        w2: U64{Int{bytes[i + 2]}} << U64{16}
+        w3: U64{Int{bytes[i + 3]}} << U64{24}
+        w4: U64{Int{bytes[i + 4]}} << U64{32}
+        w5: U64{Int{bytes[i + 5]}} << U64{40}
+        w6: U64{Int{bytes[i + 6]}} << U64{48}
+        w7: U64{Int{bytes[i + 7]}} << U64{56}
+        h128_u64(^h, w0 | w1 | w2 | w3 | w4 | w5 | w6 | w7)
+        i += 8
+    }
+    if i < end {
+        ^tail: U64{0}
+        ^shift: U64{0}
+        loop i < end {
+            tail = tail | (U64{Int{bytes[i]}} << shift)
+            shift = shift + U64{8}
+            i += 1
+        }
+        h128_u64(^h, tail)
+    }
+}
+
+priv h128_str: fn(h: ^Hash128, s: String) {
+    bytes: s.bytes()
+    h128_bytes(^h, bytes, 0, bytes.len())
+}
+
+priv h128_conv: fn(h: ^Hash128, c: foundation.AccessConvention) {
+    tag: if c == {
+        .Read -> U64{1}
+        .Write -> U64{2}
+        .Move -> U64{3}
+    }
+    h128_u64(^h, tag)
+}
+
+priv h128_opt_conv: fn(h: ^Hash128, c: foundation.AccessConvention?) {
+    if c == .Val(v) { h128_conv(^h, v) } else { h128_u64(^h, U64{0}) }
+}
+
+priv h128_opt_serde: fn(h: ^Hash128, s: foundation.TSerdeCodec?) {
+    if s == {
+        None -> h128_u64(^h, U64{0})
+        .Val(v) -> h128_u64(^h, if v == .Encode { U64{1} } else { U64{2} })
+    }
+}
+
+priv h128_type: fn(h: ^Hash128, interner: foundation.Interner, th: TypeHashes, ty: foundation.TypeID) {
+    raw: Int{ty.id}
+    idx: if raw > 0 && raw < interner.types.canonical.len() { Int{interner.types.canonical[raw]} } else { raw }
+    if idx > 0 && idx < th.h1.len() {
+        h128_u64(^h, th.h1[idx])
+        h128_u64(^h, th.h2[idx])
+    } else {
+        h128_u64(^h, U64{0})
+        h128_u64(^h, U64{0})
+    }
+}
+
+priv h128_comptime_key: fn(h: ^Hash128, k: comptime_mod.TComptimeKey) {
+    if k == {
+        .Int(v) -> { h128_u64(^h, U64{1}); h128_int(^h, v) }
+        .BigInt(d) -> { h128_u64(^h, U64{2}); h128_str(^h, d) }
+        .String(s) -> { h128_u64(^h, U64{3}); h128_str(^h, s) }
+        .Bool(b) -> { h128_u64(^h, U64{4}); h128_bool(^h, b) }
+        .Char(c) -> { h128_u64(^h, U64{5}); h128_int(^h, c) }
+        .Tuple(fs) -> {
+            h128_u64(^h, U64{6})
+            h128_int(^h, fs.len())
+            loop f in fs {
+                h128_str(^h, f.name)
+                h128_comptime_key(^h, f.key)
+            }
+        }
+        .Struct(tn, fs) -> {
+            h128_u64(^h, U64{7})
+            h128_str(^h, tn)
+            h128_int(^h, fs.len())
+            loop f in fs {
+                h128_str(^h, f.name)
+                h128_comptime_key(^h, f.key)
+            }
+        }
+        .Enum(tn, vn) -> {
+            h128_u64(^h, U64{8})
+            h128_str(^h, tn)
+            h128_str(^h, vn)
+        }
+    }
+}
+
+priv h128_comptime_value: fn(h: ^Hash128, interner: foundation.Interner, th: TypeHashes, v: foundation.TComptimeValue) {
+    if v == {
+        .Int(n) -> { h128_u64(^h, U64{1}); h128_int(^h, n) }
+        .Float(fv, bits) -> { h128_u64(^h, U64{2}); h128_int(^h, bits); h128_str(^h, "{fv}") }
+        .Bool(b) -> { h128_u64(^h, U64{3}); h128_bool(^h, b) }
+        .Char(c) -> { h128_u64(^h, U64{4}); h128_int(^h, c) }
+        .String(s) -> { h128_u64(^h, U64{5}); h128_str(^h, s) }
+        .BigInt(d) -> { h128_u64(^h, U64{6}); h128_str(^h, d) }
+        .Bytes(bs) -> { h128_u64(^h, U64{7}); h128_bytes(^h, bs, 0, bs.len()) }
+        .List(vs) -> {
+            h128_u64(^h, U64{8})
+            h128_int(^h, vs.len())
+            loop item in vs { h128_comptime_value(^h, interner, th, item) }
+        }
+        .Map(es) -> {
+            h128_u64(^h, U64{9})
+            h128_int(^h, es.len())
+            loop e in es {
+                h128_comptime_key(^h, e.key)
+                h128_comptime_value(^h, interner, th, e.value)
+            }
+        }
+        .Struct(sn, fs) -> {
+            h128_u64(^h, U64{10})
+            h128_str(^h, sn)
+            h128_int(^h, fs.len())
+            loop f in fs {
+                h128_str(^h, f.name)
+                if sn == "Type" && f.name == "handle" && f.value == .Int(row) && row >= 0 {
+                    h128_type(^h, interner, th, foundation.TypeID{id: U32{row}})
+                } else {
+                    h128_comptime_value(^h, interner, th, f.value)
+                }
+            }
+        }
+        .Enum(tn, vn, args) -> {
+            h128_u64(^h, U64{11})
+            h128_str(^h, tn)
+            h128_str(^h, vn)
+            h128_int(^h, args.len())
+            loop a in args {
+                if a.name == .Val(an) { h128_str(^h, an) } else { h128_u64(^h, U64{0}) }
+                h128_comptime_value(^h, interner, th, a.value)
+            }
+        }
+        .Present(inner) -> {
+            h128_u64(^h, U64{12})
+            h128_comptime_value(^h, interner, th, inner)
+        }
+        .Failed(rep) -> {
+            h128_u64(^h, U64{13})
+            if rep == {
+                .Clean(ty) -> { h128_u64(^h, U64{1}); h128_type(^h, interner, th, ty) }
+                .Told(tv) -> { h128_u64(^h, U64{2}); h128_comptime_value(^h, interner, th, tv) }
+            }
+        }
+        .Unit -> h128_u64(^h, U64{14})
+        .Function(k) -> { h128_u64(^h, U64{15}); h128_str(^h, k) }
+    }
+}
+
+priv h128_name: fn(h: ^Hash128, names: names_mod.NameTable, raw_id: U32) {
+    idx: Int{raw_id}
+    if idx >= 0 && idx < names.texts.len() {
+        h128_str(^h, names.texts[idx])
+    } else {
+        h128_u64(^h, U64{0})
+    }
+}
+
+priv hash_type_at: fn(interner: foundation.Interner, state: ^[U8], h1: ^[U64], h2: ^[U64], raw_idx: Int) {
+    if raw_idx <= 0 || raw_idx >= interner.types.kind.len() { return }
+    canon: interner.types.canonical
+    idx: if raw_idx < canon.len() && canon[raw_idx] != U32{0} { Int{canon[raw_idx]} } else { raw_idx }
+    if idx <= 0 || idx >= interner.types.kind.len() { return }
+    if state[idx] != U8{0} {
+        if raw_idx != idx {
+            h1[raw_idx] = h1[idx]
+            h2[raw_idx] = h2[idx]
+            state[raw_idx] = U8{2}
+        }
+        return
+    }
+    state[idx] = U8{1}
+    code: Int{interner.types.kind[idx]}
+    if code == 0 {
+        state[idx] = U8{2}
+        return
+    }
+    a: interner.types.a[idx]
+    b: interner.types.b[idx]
+    side: interner.types.side[idx]
+    first: interner.types.first[idx]
+    count: interner.types.count[idx]
+    if side != U32{0} && (code == 16 || code == 20 || code == 23 || code == 24) {
+        ^hs: h128_init()
+        h128_u64(^hs, U64{999})
+        h128_str(^hs, foundation.type_name(foundation.type_syntax(interner, foundation.TypeID{id: U32{idx}})))
+        h1[idx] = hs.h1
+        h2[idx] = hs.h2
+        state[idx] = U8{2}
+        if raw_idx != idx {
+            h1[raw_idx] = hs.h1
+            h2[raw_idx] = hs.h2
+            state[raw_idx] = U8{2}
+        }
+        return
+    }
+    ^h: h128_init()
+    h128_u64(^h, U64{code})
+    // Operand `a`: child TypeID (6,7,8,9,10,11,16,18,20,23), Name (12,13,22,25), scalar (17).
+    if code == 6 || code == 7 || code == 8 || code == 9 || code == 10 || code == 11 || code == 16 || code == 18 || code == 20 || code == 23 {
+        ai: Int{a}
+        if ai == 0 {
+            h128_u64(^h, U64{0})
+        } else {
+            hash_type_at(interner, ^state, ^h1, ^h2, ai)
+            h128_u64(^h, h1[ai])
+            h128_u64(^h, h2[ai])
+        }
+    } else if code == 12 || code == 13 || code == 22 || code == 25 {
+        h128_name(^h, interner.names, a)
+    } else if code == 17 {
+        h128_u64(^h, U64{Int{a}})
+    }
+    // Operand `b`: child TypeID (7=Map, 10=Result, 22=Case), scalar (17=IntN).
+    if code == 7 || code == 10 || code == 22 {
+        bi: Int{b}
+        if bi == 0 {
+            h128_u64(^h, U64{0})
+        } else {
+            hash_type_at(interner, ^state, ^h1, ^h2, bi)
+            h128_u64(^h, h1[bi])
+            h128_u64(^h, h2[bi])
+        }
+    } else if code == 17 {
+        h128_u64(^h, U64{Int{b}})
+    }
+    // Side for InlineRange (18): bounds lo/hi.
+    if code == 18 && side != U32{0} {
+        si: Int{side} - 1
+        if si >= 0 && si < interner.ranges.rows.len() {
+            bounds: interner.ranges.rows[si]
+            h128_int(^h, bounds.lo)
+            h128_int(^h, bounds.hi)
+        }
+    }
+    // Children.
+    if count > 0 {
+        h128_int(^h, count)
+        loop ci in 0..<count {
+            ch: interner.types.children[first + ci]
+            if code == 14 || (code == 15 && ci % 2 == 0) {
+                h128_name(^h, interner.names, ch)
+            } else {
+                chi: Int{ch}
+                if chi == 0 {
+                    h128_u64(^h, U64{0})
+                } else {
+                    hash_type_at(interner, ^state, ^h1, ^h2, chi)
+                    h128_u64(^h, h1[chi])
+                    h128_u64(^h, h2[chi])
+                }
+            }
+        }
+    }
+    h1[idx] = h.h1
+    h2[idx] = h.h2
+    state[idx] = U8{2}
+    if raw_idx != idx {
+        h1[raw_idx] = h.h1
+        h2[raw_idx] = h.h2
+        state[raw_idx] = U8{2}
+    }
+}
+
+priv hash_all_types: fn(interner: foundation.Interner) -> TypeHashes {
+    total: interner.types.kind.len()
+    ^state: [U8]{}
+    ^h1: [U64]{}
+    ^h2: [U64]{}
+    state.try_reserve(total) !! ()
+    h1.try_reserve(total) !! ()
+    h2.try_reserve(total) !! ()
+    loop _ in 0..<total {
+        state.push(U8{0})
+        h1.push(U64{0})
+        h2.push(U64{0})
+    }
+    loop i in 1..<total {
+        if state[i] == U8{0} {
+            hash_type_at(interner, ^state, ^h1, ^h2, i)
+        }
+    }
+    TypeHashes{h1: h1.move(), h2: h2.move()}
+}
+
+priv manifest_path: fn(cache_dir: String, binary: String) -> String {
+    h: sha256.hex2(binary)
+    "{cache_dir}/devpatch/{h}.manifest"
+}
+
+priv write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
+    tmp: "{dir}/.{tag}.{cli_sys.pid()}.tmp"
+    if cli_files.write_bytes(tmp, bytes) == .Err(_) {
+        cli_files.create_dir_all(dir) !! return false
+        cli_files.write_bytes(tmp, bytes) !! return false
+    }
+    if cli_files.rename(tmp, path) == .Err(_) {
+        cli_files.remove(tmp) !! ()
+        return false
+    }
+    true
+}
+
+priv is_user_fn: fn(f: foundation.FnBody) -> Bool {
+    !f.stand_in && !f.source_file.starts_with("<corelib>/") && !f.key.contains("<corelib>/")
+}
+
+priv source_bytes_for: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], file: String) -> Int {
+    found: names_mod.name_find(sources.keys, file) ?? return -1
+    idx: Int{found.id}
+    if idx >= 0 && idx < source_bytes.len() { idx } else { -1 }
+}
+
+priv fn_body_hash_one: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], f: foundation.FnBody) -> Hash128 {
+    ^h: h128_init()
+    h128_str(^h, f.key)
+    h128_str(^h, f.source_file)
+    sidx: source_bytes_for(sources, source_bytes, f.source_file)
+    if !f.synthetic && sidx >= 0 && f.source_span.start >= 0 && f.source_span.end >= f.source_span.start && f.source_span.end <= source_bytes[sidx].len() {
+        h128_bytes(^h, source_bytes[sidx], f.source_span.start, f.source_span.end)
+    } else {
+        // Offset-independent structural fallback for synthetic/derived functions.
+        h128_bool(^h, f.synthetic)
+        h128_int(^h, f.source_span.end - f.source_span.start)
+        h128_int(^h, f.tree.nodes.len())
+        h128_int(^h, f.tree.stmts.len())
+    }
+    h
+}
+
+priv fn_hashes_range: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], functions: [foundation.FnBody], indices: [Int], start: Int, end: Int) -> FnHashPart {
+    ^h1: [U64]{}
+    ^h2: [U64]{}
+    h1.try_reserve(end - start) !! ()
+    h2.try_reserve(end - start) !! ()
+    loop i in start..<end {
+        hv: fn_body_hash_one(sources, source_bytes, functions[indices[i]])
+        h1.push(hv.h1)
+        h2.push(hv.h2)
+    }
+    FnHashPart{h1: h1.move(), h2: h2.move()}
+}
+
+priv fn_hashes_parts: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], functions: [foundation.FnBody], indices: [Int], bounds: [Int], at: Int) -> FnHashPart {
+    if at > bounds.len() - 2 { return FnHashPart{h1: [U64]{}, h2: [U64]{}} }
+    if at == bounds.len() - 2 { return fn_hashes_range(sources, source_bytes, functions, indices, bounds[at], bounds[at + 1]) }
+    ^h1: [U64]{}
+    ^h2: [U64]{}
+    devpatch_hash_threads: #Task(.Group) {
+        head: #Task fn_hashes_range(sources, source_bytes, functions, indices, bounds[at], bounds[at + 1])
+        rest: fn_hashes_parts(sources, source_bytes, functions, indices, bounds, at + 1)
+        hp: threads_mod.compiler_threads_joined(head)
+        h1.extend(hp.h1.move())
+        h2.extend(hp.h2.move())
+        h1.extend(rest.h1.move())
+        h2.extend(rest.h2.move())
+    }
+    FnHashPart{h1: h1.move(), h2: h2.move()}
+}
+
+priv compute_fn_hashes: fn(sources: shared3.SourceTexts, functions: [foundation.FnBody], indices: [Int], threads: threads_mod.CompilerThreads) -> FnHashPart {
+    source_bytes: [loop t in sources.texts { t.bytes() }]
+    total: indices.len()
+    workers: threads_mod.compiler_threads_admit(threads, total, total, 256, 0, 0)
+    if workers <= 1 { return fn_hashes_range(sources, source_bytes, functions, indices, 0, total) }
+    bounds: [loop i in 0..<(workers + 1) { (total * i) /% workers }]
+    fn_hashes_parts(sources, source_bytes, functions, indices, bounds, 0)
+}
+
+priv CollectedDecls: struct {
+    type_defs: [foundation.TTypeDef],
+    impls: [foundation.TImplDef],
+    constants: [foundation.TConstantDef],
+    foreign: [shared3_mod.ForeignFunction],
+}
+
+priv collect_decls: fn(
+    modules: [shared3_mod.GraphModuleResult],
+    type_reflections: [foundation.TConstantDef],
+) -> CollectedDecls {
+    ^type_defs: [foundation.TTypeDef]{}
+    ^impls: [foundation.TImplDef]{}
+    ^constants: [foundation.TConstantDef]{}
+    ^foreign: [shared3_mod.ForeignFunction]{}
+    loop m in modules {
+        loop td in m.declarations.type_defs { type_defs.push(td.copy()) }
+        loop im in m.declarations.impls { impls.push(im.copy()) }
+        loop c in m.declarations.constants { constants.push(c.copy()) }
+        loop f in m.foreign_functions { foreign.push(f.copy()) }
+    }
+    loop c in type_reflections { constants.push(c.copy()) }
+    CollectedDecls{type_defs: type_defs.move(), impls: impls.move(), constants: constants.move(), foreign: foreign.move()}
+}
+
+priv FnSigParts: struct {
+    meta: Hash128,
+    types: Hash128,
+    fail: Hash128,
+    kind: Hash128,
+}
+
+priv fn_sigs_range: fn(interner: foundation.Interner, th: TypeHashes, symbols: types_mod.SymbolTable, functions: [foundation.FnBody], indices: [Int], start: Int, end: Int) -> FnSigParts {
+    ^m1: U64{0}
+    ^m2: U64{0}
+    ^t1: U64{0}
+    ^t2: U64{0}
+    ^f1: U64{0}
+    ^f2: U64{0}
+    ^k1: U64{0}
+    ^k2: U64{0}
+    loop i in start..<end {
+        f: functions[indices[i]]
+        ^hm: h128_init()
+        h128_str(^hm, f.key)
+        h128_bool(^hm, f.is_main)
+        h128_bool(^hm, f.is_inline_always)
+        h128_bool(^hm, f.stand_in)
+        h128_bool(^hm, f.is_unsafe)
+        h128_bool(^hm, f.memo_unbounded)
+        if f.memo_bound == .Val(mb) { h128_int(^hm, mb) } else { h128_u64(^hm, U64{0}) }
+        h128_int(^hm, f.max_depth)
+        h128_int(^hm, f.generic_params.len())
+        h128_int(^hm, f.params.len())
+        loop p in f.params {
+            h128_str(^hm, p.name)
+            h128_conv(^hm, p.convention)
+            h128_bool(^hm, p.variadic)
+        }
+        m1 = m1 ~ hm.h1
+        m2 = wrapping(m2 + hm.h2)
+
+        ^ht: h128_init()
+        h128_str(^ht, f.key)
+        h128_type(^ht, interner, th, f.ret)
+        loop p in f.params {
+            h128_type(^ht, interner, th, p.ty)
+        }
+        t1 = t1 ~ ht.h1
+        t2 = wrapping(t2 + ht.h2)
+
+        ^hf: h128_init()
+        h128_str(^hf, f.key)
+        if f.failure_carrier == {
+            .Infallible -> h128_u64(^hf, U64{0})
+            .Result(success, error) -> {
+                h128_u64(^hf, U64{1})
+                h128_type(^hf, interner, th, success)
+                h128_type(^hf, interner, th, error)
+            }
+            .Optional(value) -> {
+                h128_u64(^hf, U64{2})
+                h128_type(^hf, interner, th, value)
+            }
+            .Diverges(value) -> {
+                h128_u64(^hf, U64{3})
+                h128_type(^hf, interner, th, value)
+            }
+        }
+        f1 = f1 ~ hf.h1
+        f2 = wrapping(f2 + hf.h2)
+
+        ^hk: h128_init()
+        h128_str(^hk, f.key)
+        if f.kind == {
+            .TopLevel -> h128_u64(^hk, U64{0})
+            .Method(self_convention, owner_type) -> {
+                h128_u64(^hk, U64{1})
+                h128_opt_conv(^hk, self_convention)
+                h128_type(^hk, interner, th, owner_type)
+            }
+            .TraitMethod(is_unsafe, self_convention, owner_type, trait_name, serde_codec) -> {
+                h128_u64(^hk, U64{2})
+                h128_bool(^hk, is_unsafe)
+                h128_opt_conv(^hk, self_convention)
+                h128_type(^hk, interner, th, owner_type)
+                h128_str(^hk, types_mod.symbol_table_key(symbols, trait_name))
+                h128_opt_serde(^hk, serde_codec)
+            }
+        }
+        k1 = k1 ~ hk.h1
+        k2 = wrapping(k2 + hk.h2)
+    }
+    FnSigParts{
+        meta: Hash128{h1: m1, h2: m2},
+        types: Hash128{h1: t1, h2: t2},
+        fail: Hash128{h1: f1, h2: f2},
+        kind: Hash128{h1: k1, h2: k2},
+    }
+}
+
+priv fn_sigs_parts: fn(interner: foundation.Interner, th: TypeHashes, symbols: types_mod.SymbolTable, functions: [foundation.FnBody], indices: [Int], bounds: [Int], at: Int) -> FnSigParts {
+    z: Hash128{h1: U64{0}, h2: U64{0}}
+    if at > bounds.len() - 2 { return FnSigParts{meta: z, types: z, fail: z, kind: z} }
+    if at == bounds.len() - 2 { return fn_sigs_range(interner, th, symbols, functions, indices, bounds[at], bounds[at + 1]) }
+    ^out: FnSigParts{meta: z, types: z, fail: z, kind: z}
+    devpatch_sig_threads: #Task(.Group) {
+        head: #Task fn_sigs_range(interner, th, symbols, functions, indices, bounds[at], bounds[at + 1])
+        rest: fn_sigs_parts(interner, th, symbols, functions, indices, bounds, at + 1)
+        hp: threads_mod.compiler_threads_joined(head)
+        out = FnSigParts{
+            meta: Hash128{h1: hp.meta.h1 ~ rest.meta.h1, h2: wrapping(hp.meta.h2 + rest.meta.h2)},
+            types: Hash128{h1: hp.types.h1 ~ rest.types.h1, h2: wrapping(hp.types.h2 + rest.types.h2)},
+            fail: Hash128{h1: hp.fail.h1 ~ rest.fail.h1, h2: wrapping(hp.fail.h2 + rest.fail.h2)},
+            kind: Hash128{h1: hp.kind.h1 ~ rest.kind.h1, h2: wrapping(hp.kind.h2 + rest.kind.h2)},
+        }
+    }
+    out
+}
+
+priv world_sig_digest_modules: fn(
+    config: incremental_x64.IRX64IncrementalConfig,
+    checks: shared3.Checks,
+    debug_info: Bool,
+    directory: String,
+    interner: foundation.Interner,
+    th: TypeHashes,
+    symbols: types_mod.SymbolTable,
+    modules: [shared3_mod.GraphModuleResult],
+    type_reflections: [foundation.TConstantDef],
+    functions: [foundation.FnBody],
+    user_indices: [Int],
+    threads: threads_mod.CompilerThreads,
+) -> String {
+    ^td_count: 0
+    ^im_count: 0
+    ^c_count: 0
+    ^ff_count: 0
+    loop m in modules {
+        if names_mod.module_is_core(m.module_identity) { skip }
+        td_count += m.declarations.type_defs.len()
+        im_count += m.declarations.impls.len()
+        c_count += m.declarations.constants.len()
+        ff_count += m.foreign_functions.len()
+    }
+    loop c in type_reflections {
+        if !c.key.contains("<corelib>/") { c_count += 1 }
+    }
+    ^h_hdr: h128_init()
+    h128_str(^h_hdr, VERSION)
+    h128_str(^h_hdr, config.compiler_identity)
+    h128_str(^h_hdr, config.target)
+    h128_bool(^h_hdr, debug_info)
+    if debug_info { h128_str(^h_hdr, directory) }
+    h128_str(^h_hdr, "{checks.backtrace:Debug}")
+    h128_bool(^h_hdr, checks.zones_stripped)
+    h128_str(^h_hdr, checks.type_info)
+    h128_int(^h_hdr, checks.temp_storage)
+    h128_str(^h_hdr, checks.entry_package)
+    h128_bool(^h_hdr, shared3.checks_sentries(checks))
+    h128_str(^h_hdr, "{checks.counting:Debug}")
+
+    ^h_td: h128_init()
+    h128_int(^h_td, td_count)
+    loop mod_row in modules {
+        if names_mod.module_is_core(mod_row.module_identity) { skip }
+        loop td in mod_row.declarations.type_defs {
+            h128_str(^h_td, td.key)
+            h128_str(^h_td, td.name)
+            h128_str(^h_td, td.shown)
+            h128_str(^h_td, td.path)
+            h128_int(^h_td, td.generic_params.len())
+            h128_int(^h_td, td.enum_inline_bytes)
+            h128_bool(^h_td, td.enum_inline_drop)
+            h128_bool(^h_td, td.specified)
+            h128_bool(^h_td, td.linear)
+            h128_bool(^h_td, td.auto_display)
+            h128_bool(^h_td, td.auto_derive_default)
+            if td.layout != None { h128_str(^h_td, "{td.layout:Debug}") }
+            if td.c_layout_tag != None { h128_str(^h_td, "{td.c_layout_tag:Debug}") }
+            if td.enum_layout != None { h128_str(^h_td, "{td.enum_layout:Debug}") }
+            if td.layout_alignment != None { h128_str(^h_td, "{td.layout_alignment:Debug}") }
+            h128_int(^h_td, td.boxed_edges.len())
+            loop edge in td.boxed_edges { h128_str(^h_td, edge) }
+            h128_int(^h_td, td.enum_fields.len())
+            loop ef in td.enum_fields {
+                h128_str(^h_td, ef.name)
+                h128_type(^h_td, interner, th, ef.ty)
+            }
+            if td.kind == {
+                .Struct(fields, methods) -> {
+                    h128_u64(^h_td, U64{1})
+                    h128_int(^h_td, fields.len())
+                    loop f in fields {
+                        h128_str(^h_td, f.name)
+                        h128_type(^h_td, interner, th, f.ty)
+                        h128_bool(^h_td, f.computed)
+                        h128_bool(^h_td, f.skip)
+                    }
+                    h128_int(^h_td, methods.len())
+                    loop m in methods { h128_str(^h_td, m) }
+                }
+                .Enum(variants, methods) -> {
+                    h128_u64(^h_td, U64{2})
+                    h128_int(^h_td, variants.len())
+                    loop v in variants {
+                        h128_str(^h_td, v.name)
+                        if v.discriminant == .Val(d) { h128_int(^h_td, d) }
+                        if v.payload == {
+                            .Unit -> h128_u64(^h_td, U64{0})
+                            .Single(ty) -> {
+                                h128_u64(^h_td, U64{1})
+                                h128_type(^h_td, interner, th, ty)
+                            }
+                            .Named(fields) -> {
+                                h128_u64(^h_td, U64{2})
+                                h128_int(^h_td, fields.len())
+                                loop f in fields {
+                                    h128_str(^h_td, f.name)
+                                    h128_type(^h_td, interner, th, f.ty)
+                                }
+                            }
+                        }
+                    }
+                    h128_int(^h_td, methods.len())
+                    loop m in methods { h128_str(^h_td, m) }
+                }
+                .Distinct(base, range) -> {
+                    h128_u64(^h_td, U64{3})
+                    h128_type(^h_td, interner, th, base)
+                    if range != None { h128_str(^h_td, "{range:Debug}") }
+                }
+                .Alias(target) -> {
+                    h128_u64(^h_td, U64{4})
+                    h128_type(^h_td, interner, th, target)
+                }
+                .UnitFamily(members, base) -> {
+                    h128_u64(^h_td, U64{5})
+                    h128_int(^h_td, members.len())
+                    loop m in members { h128_str(^h_td, m) }
+                    if base == .Val(b) { h128_str(^h_td, b) }
+                }
+            }
+        }
+    }
+
+    ^h_im: h128_init()
+    h128_int(^h_im, im_count)
+    loop mod_row in modules {
+        if names_mod.module_is_core(mod_row.module_identity) { skip }
+        loop im in mod_row.declarations.impls {
+            h128_str(^h_im, im.key)
+            h128_type(^h_im, interner, th, im.self_type)
+            if im.trait_name == .Val(tn) { h128_str(^h_im, tn) }
+            h128_int(^h_im, im.methods.len())
+            loop m in im.methods { h128_str(^h_im, m) }
+            if im.delegation_field == .Val(df) { h128_str(^h_im, df) }
+            h128_bool(^h_im, im.compiler_generated)
+            h128_type(^h_im, interner, th, im.operator_rhs)
+            if im.target_os != None { h128_str(^h_im, "{im.target_os:Debug}") }
+        }
+    }
+
+    ^h_const: h128_init()
+    h128_int(^h_const, c_count)
+    loop mod_row in modules {
+        if names_mod.module_is_core(mod_row.module_identity) { skip }
+        loop c in mod_row.declarations.constants {
+            h128_str(^h_const, c.key)
+            h128_str(^h_const, c.symbol_key)
+            h128_type(^h_const, interner, th, c.ty)
+            h128_bool(^h_const, c.is_comptime)
+            h128_bool(^h_const, c.is_storage)
+            h128_bool(^h_const, c.shared_holder)
+            h128_str(^h_const, c.item_function)
+            h128_bool(^h_const, c.persist)
+            h128_comptime_value(^h_const, interner, th, c.value)
+        }
+    }
+    ^tr_xor1: U64{0}
+    ^tr_sum2: U64{0}
+    loop c in type_reflections {
+        if c.key.contains("<corelib>/") { skip }
+        ^hc: h128_init()
+        h128_str(^hc, c.key)
+        h128_str(^hc, c.symbol_key)
+        h128_type(^hc, interner, th, c.ty)
+        h128_bool(^hc, c.is_comptime)
+        h128_bool(^hc, c.is_storage)
+        h128_bool(^hc, c.shared_holder)
+        h128_str(^hc, c.item_function)
+        h128_bool(^hc, c.persist)
+        h128_comptime_value(^hc, interner, th, c.value)
+        tr_xor1 = tr_xor1 ~ hc.h1
+        tr_sum2 = wrapping(tr_sum2 + hc.h2)
+    }
+    h128_u64(^h_const, tr_xor1)
+    h128_u64(^h_const, tr_sum2)
+
+    ^h_ff: h128_init()
+    h128_int(^h_ff, ff_count)
+    loop mod_row in modules {
+        if names_mod.module_is_core(mod_row.module_identity) { skip }
+        loop ff in mod_row.foreign_functions {
+            h128_str(^h_ff, ff.key)
+            h128_str(^h_ff, ff.symbol)
+            h128_bool(^h_ff, ff.raw_scalar_abi)
+            h128_type(^h_ff, interner, th, ff.return_type)
+            h128_int(^h_ff, ff.params.len())
+        }
+    }
+
+    fworkers: threads_mod.compiler_threads_admit(threads, user_indices.len(), user_indices.len(), 256, 0, 0)
+    fsig: if fworkers <= 1 {
+        fn_sigs_range(interner, th, symbols, functions, user_indices, 0, user_indices.len())
+    } else {
+        fbounds: [loop i in 0..<(fworkers + 1) { (user_indices.len() * i) /% fworkers }]
+        fn_sigs_parts(interner, th, symbols, functions, user_indices, fbounds, 0)
+    }
+    "{h_hdr.h1}.{h_hdr.h2}|{h_td.h1}.{h_td.h2}|{h_im.h1}.{h_im.h2}|{h_const.h1}.{h_const.h2}|{h_ff.h1}.{h_ff.h2}|{user_indices.len()}.{fsig.meta.h1}.{fsig.meta.h2}|{fsig.types.h1}.{fsig.types.h2}|{fsig.fail.h1}.{fsig.fail.h2}|{fsig.kind.h1}.{fsig.kind.h2}"
+}
+
+prepare: fn(
+    config: incremental_x64.IRX64IncrementalConfig,
+    checks: shared3.Checks,
+    debug_info: Bool,
+    directory: String,
+    interner: foundation.Interner,
+    symbols: types_mod.SymbolTable,
+    sources: shared3.SourceTexts,
+    modules: [shared3_mod.GraphModuleResult],
+    type_reflections: [foundation.TConstantDef],
+    functions: [foundation.FnBody],
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?{None},
+) -[IO, FS, State.Read, State.Replace, Time]> Prep {
+    if trace_sink == .Val(sink) { sink.begin("devpatch.prepare", "", -1, -1) }
+    ^user_indices: [Int]{}
+    user_indices.try_reserve(functions.len()) !! ()
+    loop i in 0..<functions.len() {
+        if is_user_fn(functions[i]) { user_indices.push(i) }
+    }
+    th: hash_all_types(interner)
+    world_sig: world_sig_digest_modules(config, checks, debug_info, directory, interner, th, symbols, modules, type_reflections, functions, user_indices, threads)
+    fn_hashes: compute_fn_hashes(sources, functions, user_indices, threads)
+    ^fn_keys: [String]{}
+    ^fn_lines: [Int]{}
+    ^fn_patchable: [Bool]{}
+    fn_keys.try_reserve(user_indices.len()) !! ()
+    fn_lines.try_reserve(user_indices.len()) !! ()
+    fn_patchable.try_reserve(user_indices.len()) !! ()
+    loop idx in user_indices {
+        f: functions[idx]
+        fn_keys.push(f.key.copy())
+        fn_lines.push(f.line)
+        ok: !f.is_inline_always && f.generic_params.len() == 0 && f.foreign == None && !f.stand_in && f.memo_bound == None && !f.memo_unbounded && f.max_depth == 0
+        fn_patchable.push(ok)
+    }
+    if trace_sink == .Val(sink) { sink.end("devpatch.prepare", user_indices.len()) }
+    Prep{
+        world_sig: world_sig,
+        fn_keys: fn_keys.move(),
+        fn_h1: fn_hashes.h1.move(),
+        fn_h2: fn_hashes.h2.move(),
+        fn_lines: fn_lines.move(),
+        fn_patchable: fn_patchable.move(),
+    }
+}
+
+priv fn_elf_symbol: fn(m: shared3.Module, f: shared3.Function) -> String {
+    if f.symbol.id != U32{0} {
+        s: shared3.name2(m, f.symbol)
+        if s != "" { return s }
+    }
+    shared3.name2(m, f.name)
+}
+
+// Captures the unique ELF `.symtab` symbols and exact IR signatures from a
+// fully optimized `JetIR.Module` before object emission.
+capture_program_meta: fn(m: shared3.Module) -> ProgramMeta {
+    ^sym_counts: [String:Int]{}
+    loop f in m.functions {
+        sym: fn_elf_symbol(m, f)
+        if sym != "" { sym_counts[sym.copy()] = (sym_counts.get(sym) ?? 0) + 1 }
+    }
+    ^exports: [String]{}
+    ^all_syms: [String]{}
+    exports.try_reserve(m.functions.len()) !! ()
+    all_syms.try_reserve(m.functions.len()) !! ()
+    ^seen_keys: [String:Bool]{}
+    loop i in 0..<m.functions.len() {
+        f: m.functions[i]
+        sym: fn_elf_symbol(m, f)
+        if sym == "" || (sym_counts.get(sym) ?? 0) != 1 { skip }
+        all_syms.push(sym.copy())
+        key: shared3.name2(m, f.key)
+        if key == "" || f.inline_always || seen_keys.get(key) != None { skip }
+        seen_keys[key.copy()] = true
+        sig: shared3.core_signature(m, i)
+        if sig != "" {
+            exports.push("{sym}\t{key}\t{sig}")
+        }
+    }
+    ProgramMeta{
+        single_thread: m.single_thread,
+        stop_points: m.stop_points,
+        exports: exports.move(),
+        all_syms: all_syms.move(),
+    }
+}
+
+priv encode_manifest: fn(
+    stamp: [Int],
+    world_sig: String,
+    runtime_key: String,
+    binary_sha256: String,
+    single_thread: Bool,
+    stop_points: Bool,
+    exports: [String],
+    all_syms: [String],
+    fn_keys: [String],
+    fn_h1: [U64],
+    fn_h2: [U64],
+    fn_lines: [Int],
+) -> [U8] {
+    ^lines: [String]{
+        "V\t2",
+        "STAMP\t{stamp[0]}\t{stamp[1]}\t{stamp[2]}\t{stamp[3]}\t{stamp[4]}",
+        "WORLD\t{world_sig}",
+        "RT\t{runtime_key}",
+        "SHA\t{binary_sha256}",
+        "FLAGS\t{if single_thread { 1 } else { 0 }}\t{if stop_points { 1 } else { 0 }}",
+    }
+    lines.try_reserve(lines.len() + exports.len() + all_syms.len() + fn_keys.len() + 8) !! ()
+    loop row in exports { lines.push("EXP\t{row}") }
+    loop sym in all_syms { lines.push("SYM\t{sym}") }
+    loop i in 0..<fn_keys.len() {
+        lines.push("FN\t{fn_keys[i]}\t{fn_h1[i]}\t{fn_h2[i]}\t{fn_lines[i]}")
+    }
+    "{lines.join("\n")}\n".bytes()
+}
+
+priv parse_u64: fn(s: String) -> U64? {
+    bytes: s.bytes()
+    if bytes.len() == 0 { return None }
+    ^acc: U64{0}
+    loop b in bytes {
+        d: Int{b} - 48
+        if d < 0 || d > 9 { return None }
+        acc = wrapping(acc * U64{10} + U64{d})
+    }
+    Val(acc)
+}
+
+priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
+    path: manifest_path(cache_dir, binary)
+    raw: cli_files.read_bytes(path) !! return empty_manifest()
+    text: String.from_bytes(raw) !! return empty_manifest()
+    ^version_ok: false
+    ^stamp: [Int]{}
+    ^world_sig: ""
+    ^runtime_key: ""
+    ^binary_sha256: ""
+    ^single_thread: false
+    ^stop_points: true
+    ^exports: [String]{}
+    ^sym_by_key: [String:String]{}
+    ^all_syms: [String:Bool]{}
+    ^fn_keys: [String]{}
+    ^fn_h1: [U64]{}
+    ^fn_h2: [U64]{}
+    ^fn_lines: [Int]{}
+    loop line in text.split("\n") {
+        if line == "" { skip }
+        p1: line.partition("\t")
+        tag: p1.head
+        rest: p1.tail
+        if tag == {
+            "V" -> { if rest == "2" { version_ok = true } else { return empty_manifest() } }
+            "STAMP" -> {
+                parts: rest.split("\t").to_list()
+                if parts.len() != 5 { return empty_manifest() }
+                ^st: [Int]{}
+                loop part in parts {
+                    v: Int.parse(part) !! return empty_manifest()
+                    st.push(v)
+                }
+                stamp = st.move()
+            }
+            "WORLD" -> { world_sig = "{rest}" }
+            "RT" -> { runtime_key = "{rest}" }
+            "SHA" -> { binary_sha256 = "{rest}" }
+            "FLAGS" -> {
+                p2: rest.partition("\t")
+                single_thread = p2.head == "1"
+                stop_points = p2.tail == "1"
+            }
+            "EXP" -> {
+                exports.push("{rest}")
+                p2: rest.partition("\t")
+                p3: p2.tail.partition("\t")
+                if p2.head != "" && p3.head != "" {
+                    sym_by_key["{p3.head}"] = "{p2.head}"
+                }
+            }
+            "SYM" -> {
+                if rest != "" { all_syms["{rest}"] = true }
+            }
+            "FN" -> {
+                p2: rest.partition("\t")
+                p3: p2.tail.partition("\t")
+                p4: p3.tail.partition("\t")
+                v1: parse_u64(p3.head) ?? return empty_manifest()
+                v2: parse_u64(p4.head) ?? return empty_manifest()
+                ln: Int.parse(p4.tail) !! return empty_manifest()
+                fn_keys.push("{p2.head}")
+                fn_h1.push(v1)
+                fn_h2.push(v2)
+                fn_lines.push(ln)
+            }
+            else -> return empty_manifest()
+        }
+    }
+    if !version_ok || stamp.len() != 5 || world_sig == "" || runtime_key == "" {
+        return empty_manifest()
+    }
+    Manifest{
+        ok: true,
+        stamp: stamp.move(),
+        world_sig: world_sig,
+        runtime_key: runtime_key,
+        binary_sha256: binary_sha256,
+        single_thread: single_thread,
+        stop_points: stop_points,
+        exports: exports.move(),
+        sym_by_key: sym_by_key.move(),
+        all_syms: all_syms.move(),
+        fn_keys: fn_keys.move(),
+        fn_h1: fn_h1.move(),
+        fn_h2: fn_h2.move(),
+        fn_lines: fn_lines.move(),
+    }
+}
+
+save_manifest: fn(
+    cache_dir: String,
+    binary: String,
+    runtime_key: String,
+    binary_sha256: String,
+    prep: Prep,
+    meta: ProgramMeta,
+) -[FS, Env]> () {
+    if cache_dir == "" || binary == "" || runtime_key == "" || prep.world_sig == "" { return }
+    stamp: patch_file.x64_patch_file_stamp(binary)
+    if stamp.len() != 5 { return }
+    bytes: encode_manifest(stamp, prep.world_sig, runtime_key, binary_sha256, meta.single_thread, meta.stop_points, meta.exports, meta.all_syms, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines)
+    dir: "{cache_dir}/devpatch"
+    path: manifest_path(cache_dir, binary)
+    ^_: write_atomic(dir, path, sha256.hex2(binary), bytes)
+}
+
+priv collect_ro_data: fn(
+    all_data: [emission.X64Data],
+    ir_data_count: Int,
+    data_id: Int,
+    mapped: ^[Int:Int],
+    out: ^[patch_file.X64PatchData],
+) -> Int {
+    if mapped.get(data_id) == .Val(existing) { return existing }
+    if data_id < 0 || data_id >= all_data.len() { return -1 }
+    d: all_data[data_id]
+    // Immutable text bytes (`read_only: true`), immutable string literal headers
+    // and BigInt carriers/words (`data_id >= ir_data_count && d.relocs.len() > 0`),
+    // and BigInt limbs (`data_id >= ir_data_count && d.align == 4`) are safe to
+    // append into P1. Mutable static cells (`data_id < ir_data_count && !read_only`)
+    // and CPU feature flags fail closed.
+    is_synth_const: data_id >= ir_data_count && (d.relocs.len() > 0 || d.align == 4)
+    if !d.read_only && !is_synth_const { return -1 }
+    patch_ro: d.read_only && d.relocs.len() == 0
+    // Reserve index before recursing so cycles (if any) resolve cleanly.
+    idx: out.len()
+    mapped[data_id] = idx
+    out.push(patch_file.X64PatchData{bytes: [U8]{}, align: 8, read_only: patch_ro})
+    ^prelocs: [patch_file.X64PatchDataReloc]{}
+    loop rel in d.relocs {
+        target_idx: collect_ro_data(all_data, ir_data_count, rel.target.value, ^mapped, ^out)
+        if target_idx < 0 { return -1 }
+        prelocs.push(patch_file.X64PatchDataReloc{
+            offset: rel.offset,
+            target_new_data: target_idx,
+            addend: rel.addend,
+        })
+    }
+    out[idx] = patch_file.X64PatchData{
+        bytes: d.bytes.copy(),
+        align: if d.align > 0 { d.align } else { 8 },
+        read_only: patch_ro,
+        relocs: prelocs.move(),
+    }
+    idx
+}
+
+priv merge_exports: fn(base_core_exports: [U8], manifest_exports: [String], changed_set: [String:Bool]) -> [U8] {
+    ^lines: [String]{}
+    if base_core_exports.len() > 0 {
+        base_text: String.from_bytes(base_core_exports) !! ""
+        loop line in base_text.split("\n") {
+            if line != "" { lines.push("{line}") }
+        }
+    }
+    loop row in manifest_exports {
+        p1: row.partition("\t")
+        p2: p1.tail.partition("\t")
+        if changed_set.get(p2.head) != None { skip }
+        lines.push("{row}")
+    }
+    "{lines.join("\n")}\n".bytes()
+}
+
+priv u16_le: fn(b: [U8], at: Int) -> Int {
+    Int{b[at]} | (Int{b[at + 1]} << 8)
+}
+
+priv u32_le: fn(b: [U8], at: Int) -> Int {
+    Int{b[at]} | (Int{b[at + 1]} << 8) | (Int{b[at + 2]} << 16) | (Int{b[at + 3]} << 24)
+}
+
+priv u64_le: fn(b: [U8], at: Int) -> Int {
+    lo: u32_le(b, at)
+    hi: u32_le(b, at + 4)
+    lo | (hi << 32)
+}
+
+priv cstr_at: fn(b: [U8], base: Int, off: Int) -> String {
+    start: base + off
+    if start < 0 || start >= b.len() { return "" }
+    ^end: start
+    loop end < b.len() && b[end] != U8{0} { end += 1 }
+    String.from_bytes(b.slice(start, end)) !! ""
+}
+
+priv is_identical_ir_helper: fn(sym: String) -> Bool {
+    sym.starts_with("jet_ir_")
+}
+
+// Resolves `sym_index` for compiler-synthesized IR helpers (`jet_ir_stop_poll`,
+// `jet_ir_stop_turn`, `jet_ir_drop_*`, `jet_ir_last_*`) that may appear in both
+// `jet_core.o` and `program.o` with identical code in `.symtab`.
+priv resolve_helper_sym_indices: fn(binary: String, req_fns: ^[patch_file.X64PatchFunction]) -[FS.Read]> () {
+    ^needed: [String:Int]{}
+    loop f in req_fns {
+        loop rel in f.relocs {
+            if rel.sym_index <= 0 && is_identical_ir_helper(rel.symbol) {
+                needed[rel.symbol.copy()] = -1
+            }
+        }
+    }
+    if needed.len() == 0 { return }
+    b: cli_files.read_bytes(binary) !! return
+    if b.len() < 64 { return }
+    shoff: u64_le(b, 40)
+    shentsize: u16_le(b, 58)
+    shnum: u16_le(b, 60)
+    shstrndx: u16_le(b, 62)
+    if shentsize < 64 || shnum <= 0 || shstrndx >= shnum || shoff + shnum * shentsize > b.len() { return }
+    shstr_off: u64_le(b, shoff + shstrndx * shentsize + 24)
+    ^sym_off: -1
+    ^sym_sz: 0
+    ^sym_ent: 0
+    ^str_off: -1
+    loop i in 0..<shnum {
+        base: shoff + i * shentsize
+        sname: cstr_at(b, shstr_off, u32_le(b, base))
+        if sname == ".symtab" {
+            sym_off = u64_le(b, base + 24)
+            sym_sz = u64_le(b, base + 32)
+            sym_ent = u64_le(b, base + 56)
+        } else if sname == ".strtab" {
+            str_off = u64_le(b, base + 24)
+        }
+    }
+    if sym_off < 0 || str_off < 0 || sym_ent < 24 || sym_off + sym_sz > b.len() { return }
+    count: sym_sz /% sym_ent
+    loop idx in 1..<count {
+        e: sym_off + idx * sym_ent
+        shndx: u16_le(b, e + 6)
+        if shndx == 0 { skip }
+        info: Int{b[e + 4]}
+        if (info & 15) != 2 { skip }
+        nm: cstr_at(b, str_off, u32_le(b, e))
+        if needed.get(nm) == .Val(cur) && cur < 0 {
+            needed[nm] = idx
+        }
+    }
+    loop fi in 0..<req_fns.len() {
+        loop ri in 0..<req_fns[fi].relocs.len() {
+            sym: req_fns[fi].relocs[ri].symbol
+            if req_fns[fi].relocs[ri].sym_index <= 0 && needed.get(sym) == .Val(idx) && idx > 0 {
+                req_fns[fi].relocs[ri].sym_index = idx
+            }
+        }
+    }
+}
+
+
+priv put_i32_le: fn(b: ^[U8], at: Int, v: Int) {
+    b[at] = U8{v & 255}
+    b[at + 1] = U8{(v >> 8) & 255}
+    b[at + 2] = U8{(v >> 16) & 255}
+    b[at + 3] = U8{(v >> 24) & 255}
+}
+
+priv try_patch_copy_light_functions: fn(
+    functions: ^[foundation.FnBody],
+    changed_set: [String:Bool],
+    sym_by_key: [String:String],
+) -> [foundation.FnBody] {
+    ^swapped_idx: [Int]{}
+    ^swapped_bodies: [[Int]]{}
+    ^swapped_trees: [foundation.Tree]{}
+    swapped_idx.try_reserve(functions.len()) !! ()
+    swapped_bodies.try_reserve(functions.len()) !! ()
+    swapped_trees.try_reserve(functions.len()) !! ()
+    loop i in 0..<functions.len() {
+        f: functions[i]
+        if changed_set.get(f.key) == None && f.generic_params.len() == 0 && !f.is_inline_always && sym_by_key.get(f.key) != None && (f.tree.nodes.len() > 0 || f.tree.stmts.len() > 0) {
+            swapped_idx.push(i)
+            swapped_bodies.push(replace(^functions[i].body, [Int]{}))
+            swapped_trees.push(replace(^functions[i].tree, body_mod.tree_new()))
+        }
+    }
+    copied: functions.copy()
+    loop swapped_idx.len() > 0 {
+        idx: swapped_idx.pop() ?? break
+        bd: swapped_bodies.pop() ?? break
+        tr: swapped_trees.pop() ?? break
+        functions[idx].body = bd.move()
+        functions[idx].tree = tr.move()
+    }
+    copied
+}
+
+priv try_patch_copy_light_sources: fn(
+    sources: ^shared3.SourceTexts,
+    functions: [foundation.FnBody],
+    changed_set: [String:Bool],
+) -> shared3.SourceTexts {
+    ^keep_files: [String:Bool]{}
+    loop f in functions {
+        if changed_set.get(f.key) != None && f.source_file != "" {
+            keep_files[f.source_file.copy()] = true
+        }
+    }
+    ^keep_ids: [Int:Bool]{}
+    loop (sf, _) in keep_files {
+        if names_mod.name_find(sources.keys, sf) == .Val(nid) {
+            keep_ids[Int{nid.id}] = true
+        }
+    }
+    ^swapped_idx: [Int]{}
+    ^swapped_texts: [String]{}
+    swapped_idx.try_reserve(sources.texts.len()) !! ()
+    swapped_texts.try_reserve(sources.texts.len()) !! ()
+    loop i in 0..<sources.texts.len() {
+        if keep_ids.get(i) == None && sources.texts[i] != "" {
+            swapped_idx.push(i)
+            swapped_texts.push(replace(^sources.texts[i], ""))
+        }
+    }
+    copied: sources.copy()
+    loop swapped_idx.len() > 0 {
+        idx: swapped_idx.pop() ?? break
+        tx: swapped_texts.pop() ?? break
+        sources.texts[idx] = tx.move()
+    }
+    copied
+}
+
+try_patch: fn(
+    config: incremental_x64.IRX64IncrementalConfig,
+    binary: String,
+    runtime_key: String,
+    runtime_threads: [U8]?,
+    prep: Prep,
+    functions: ^[foundation.FnBody],
+    decls: types_mod.DeclTable,
+    symbols: types_mod.SymbolTable,
+    interner: foundation.Interner,
+    sources: ^shared3.SourceTexts,
+    modules: [shared3_mod.GraphModuleResult],
+    type_reflections: [foundation.TConstantDef],
+    checks_in: shared3.Checks,
+    opt_options: shared3.Options,
+    directory: String,
+    recorded_sources: [emission.X64DebugSource],
+    command_record: [U8],
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+) -[IO, FS, Env, State.Read, State.Replace, Time]> TryOutcome {
+    if config.cache_dir == "" || binary == "" || runtime_key == "" { return TryOutcome.Fallback }
+    if trace_sink == .Val(sink) { sink.begin("devpatch.check", "", -1, -1) }
+    manifest: load_manifest(config.cache_dir, binary)
+    if !manifest.ok {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", 1, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+    cur_stamp: patch_file.x64_patch_file_stamp(binary)
+    if cur_stamp != manifest.stamp || manifest.world_sig != prep.world_sig || manifest.runtime_key != runtime_key {
+        ^reason: if cur_stamp != manifest.stamp { 2 } else if manifest.world_sig != prep.world_sig { 3 } else { 4 }
+        if reason == 3 {
+            ap: manifest.world_sig.split("|").to_list()
+            bp: prep.world_sig.split("|").to_list()
+            if ap.len() == bp.len() {
+                loop part_i in 0..<ap.len() {
+                    if ap[part_i] != bp[part_i] {
+                        reason = 31 + part_i
+                        break
+                    }
+                }
+            }
+        }
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", reason, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+    if manifest.fn_keys.len() != prep.fn_keys.len() {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", 5, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+
+    ^changed_keys: [String]{}
+    ^changed_set: [String:Bool]{}
+    ^line_shifts: [patch_file.X64PatchLineShift]{}
+    loop i in 0..<prep.fn_keys.len() {
+        key: prep.fn_keys[i]
+        if key != manifest.fn_keys[i] {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devpatch.fallback_reason", 6, -1)
+                sink.end("devpatch.check", 0)
+            }
+            return TryOutcome.Fallback
+        }
+        if prep.fn_h1[i] != manifest.fn_h1[i] || prep.fn_h2[i] != manifest.fn_h2[i] {
+            if !prep.fn_patchable[i] || manifest.sym_by_key.get(key) == None {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devpatch.fallback_reason", 7, -1)
+                    sink.end("devpatch.check", 0)
+                }
+                return TryOutcome.Fallback
+            }
+            if changed_set.get(key) == None {
+                changed_set[key.copy()] = true
+                changed_keys.push(key.copy())
+            }
+        } else if prep.fn_lines[i] != manifest.fn_lines[i] {
+            // Unemitted/dead functions have no `.symtab` or `.debug_jetline` row;
+            // only emitted functions need line shifts.
+            if manifest.sym_by_key.get(key) == .Val(sym) {
+                line_shifts.push(patch_file.X64PatchLineShift{
+                    symbol: sym.copy(),
+                    delta_lines: prep.fn_lines[i] - manifest.fn_lines[i],
+                })
+            }
+        }
+    }
+    if changed_keys.len() > MAX_CHANGED_FNS {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", 8, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+    if trace_sink == .Val(sink) {
+        sink.end("devpatch.check", changed_keys.len())
+        sink.progress("counters.devpatch.changed_fns", changed_keys.len(), -1)
+        sink.progress("counters.devpatch.line_shifts", line_shifts.len(), -1)
+    }
+
+    // Zero-change fast path (comment/whitespace edit with no code or line changes).
+    if changed_keys.len() == 0 && line_shifts.len() == 0 {
+        if trace_sink == .Val(sink) { sink.progress("counters.devpatch.zero_change", 1, -1) }
+        return TryOutcome.Patched{binary_sha256: manifest.binary_sha256.copy()}
+    }
+
+    if trace_sink == .Val(sink) { sink.begin("devpatch.compile", "", -1, -1) }
+    ^req_fns: [patch_file.X64PatchFunction]{}
+    ^req_data: [patch_file.X64PatchData]{}
+    ^debug_files: [String]{}
+    if changed_keys.len() > 0 {
+        base_core_exports: if checks_in.core == .Val(img) { img.exports.slice(0, img.exports.len()) } else { [U8]{} }
+        ^patch_checks: checks_in.copy()
+        patch_checks.core = Val(shared3.CoreImage{exports: merge_exports(base_core_exports, manifest.exports, changed_set)})
+        decls_all: collect_decls(modules, type_reflections)
+        light_fns: try_patch_copy_light_functions(^functions, changed_set, manifest.sym_by_key)
+        light_srcs: try_patch_copy_light_sources(^sources, functions, changed_set)
+        ir_prog: build_mod.program_for_packages(^^light_fns, decls, symbols.copy(), interner.copy(), decls_all.type_defs.move(), decls_all.impls.move(), ^^light_srcs, decls_all.constants.move(), decls_all.foreign.move(), threads)
+        built: build_mod.program_for_dev_patch(^^ir_prog, changed_keys, patch_checks, threads)
+        if built.failures.len() > 0 || built.program.functions.len() == 0 || built.program.type_tokens.len() > 0 {
+            cfail: if built.failures.len() > 0 { 101 } else if built.program.functions.len() == 0 { 102 } else { 103 }
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devpatch.compile_fail", cfail, -1)
+                sink.end("devpatch.compile", 0)
+            }
+            return TryOutcome.Fallback
+        }
+        ^mod_ir: built.program.move()
+        if !manifest.stop_points {
+            ^_: entry_owned.entry_own(^mod_ir)
+            if mod_ir.stop_points {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devpatch.compile_fail", 104, -1)
+                    sink.end("devpatch.compile", 0)
+                }
+                return TryOutcome.Fallback
+            }
+        }
+        // Fail closed if a single-thread base binary gains a threaded runtime call.
+        if manifest.single_thread {
+            if runtime_threads == None {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devpatch.compile_fail", 105, -1)
+                    sink.end("devpatch.compile", 0)
+                }
+                return TryOutcome.Fallback
+            }
+            called: opt_inline.opt_runtime_called(mod_ir, threads)
+            loop (row, is_called) in called {
+                if !is_called { skip }
+                rname: mod_ir.names.texts[row]
+                if rname.starts_with("jet_rt_task") || rname.starts_with("jet_rt_thread") || rname.starts_with("jet_rt_channel") || rname.starts_with("jet_rt_shared") || rname.starts_with("jet_rt_spawn") || rname.starts_with("jet_rt_cond") || rname.starts_with("jet_rt_mutex") {
+                    if trace_sink == .Val(sink) {
+                        sink.progress("counters.devpatch.compile_fail", 106, -1)
+                        sink.end("devpatch.compile", 0)
+                    }
+                    return TryOutcome.Fallback
+                }
+            }
+        }
+        ^p_opt: opt_options.copy()
+        p_opt.verify = false
+        p_opt.stress = false
+        p_opt.dump = ""
+        report: opt_mod.module_start(^mod_ir, p_opt, threads, None)
+        if report.lint.len() > 0 {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devpatch.compile_fail", 107, -1)
+                sink.end("devpatch.compile", 0)
+            }
+            return TryOutcome.Fallback
+        }
+        mod_ir.single_thread = manifest.single_thread
+        mod_ir.fast_o0 = true
+        mod_ir.debug_level = 0
+        mod_ir.debug_directory = shared3.name_of(^mod_ir, directory)
+        ir_data_count: mod_ir.data_start.len()
+        ^x64_res: shared3.x64_compile_module_logged(mod_ir, threads, [String]{}, None, program_only: false)
+        if x64_res.errors.len() > 0 {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devpatch.compile_fail", 108, -1)
+                sink.end("devpatch.compile", 0)
+            }
+            return TryOutcome.Fallback
+        }
+        obj_mod: x64_module.x64_object_module(^x64_res, true)
+        debug_files = obj_mod.debug.files.copy()
+        ^data_map: [Int:Int]{}
+        ^changed_syms_set: [String:Bool]{}
+        loop ck in changed_keys {
+            if manifest.sym_by_key.get(ck) == .Val(sym) { changed_syms_set[sym.copy()] = true }
+        }
+        ^matched_count: 0
+        loop fi in 0..<x64_res.functions.len() {
+            if fi >= x64_res.program.functions.len() { break }
+            fkey: shared3.name2(x64_res.program, x64_res.program.functions[fi].key)
+            if changed_set.get(fkey) == None { skip }
+            cf: x64_res.functions[fi]
+            if cf.zones.len() > 0 || cf.code.len() == 0 {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devpatch.compile_fail", 109, -1)
+                    sink.end("devpatch.compile", 0)
+                }
+                return TryOutcome.Fallback
+            }
+            target_sym: manifest.sym_by_key.get(fkey) ?? {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devpatch.compile_fail", 110, -1)
+                    sink.end("devpatch.compile", 0)
+                }
+                return TryOutcome.Fallback
+            }
+            ^blob_code: cf.code.copy()
+            ^prelocs: [patch_file.X64PatchReloc]{}
+            ^bundled: [Int:Int]{}
+            bundled[fi] = 0
+            ^queue_fi: [Int]{fi}
+            ^queue_base: [Int]{0}
+            ^qpos: 0
+            loop qpos < queue_fi.len() {
+                cur_fi: queue_fi[qpos]
+                cur_base: queue_base[qpos]
+                qpos += 1
+                cur_cf: x64_res.functions[cur_fi]
+                loop rel in cur_cf.relocs {
+                    rel_at: cur_base + rel.at
+                    if rel.kind == {
+                        emission.X64_RELOC_FUNCTION -> {
+                            if rel.target < 0 || rel.target >= x64_res.functions.len() {
+                                if trace_sink == .Val(sink) {
+                                    sink.progress("counters.devpatch.compile_fail", 111, -1)
+                                    sink.end("devpatch.compile", 0)
+                                }
+                                return TryOutcome.Fallback
+                            }
+                            tsym: x64_res.functions[rel.target].name
+                            if rel.target != fi && tsym != "" && (changed_syms_set.get(tsym) != None || manifest.all_syms.get(tsym) != None) {
+                                prelocs.push(patch_file.X64PatchReloc{
+                                    at: rel_at,
+                                    kind: patch_file.X64_PATCH_RELOC_CALL_OR_JUMP,
+                                    symbol: tsym.copy(),
+                                })
+                            } else {
+                                // Bundle non-unique / private / generic / lambda helper code
+                                // directly into this patched function's P2 code block.
+                                ^hoff: -1
+                                if bundled.get(rel.target) == .Val(existing_off) {
+                                    hoff = existing_off
+                                } else {
+                                    hf: x64_res.functions[rel.target]
+                                    if hf.zones.len() > 0 || hf.code.len() == 0 || blob_code.len() + hf.code.len() + 32 > 262144 {
+                                        if trace_sink == .Val(sink) {
+                                            sink.begin("devpatch.missing_sym", tsym, -1, -1)
+                                            sink.end("devpatch.missing_sym", 0)
+                                            sink.progress("counters.devpatch.compile_fail", 112, -1)
+                                            sink.end("devpatch.compile", 0)
+                                        }
+                                        return TryOutcome.Fallback
+                                    }
+                                    loop blob_code.len() % 16 != 0 { blob_code.push(U8{0xcc}) }
+                                    hoff = blob_code.len()
+                                    blob_code.extend(hf.code.copy())
+                                    bundled[rel.target] = hoff
+                                    queue_fi.push(rel.target)
+                                    queue_base.push(hoff)
+                                }
+                                put_i32_le(^blob_code, rel_at, hoff - (rel_at + 4))
+                            }
+                        }
+                        emission.X64_RELOC_RUNTIME -> {
+                            rsym: emission.x64_reloc_symbol(rel, obj_mod.runtime_symbols)
+                            if rsym == "" {
+                                if trace_sink == .Val(sink) {
+                                    sink.progress("counters.devpatch.compile_fail", 113, -1)
+                                    sink.end("devpatch.compile", 0)
+                                }
+                                return TryOutcome.Fallback
+                            }
+                            prelocs.push(patch_file.X64PatchReloc{
+                                at: rel_at,
+                                kind: patch_file.X64_PATCH_RELOC_CALL_OR_JUMP,
+                                symbol: rsym,
+                            })
+                        }
+                        emission.X64_RELOC_RUNTIME_DATA -> {
+                            rsym: emission.x64_reloc_symbol(rel, obj_mod.runtime_symbols)
+                            if rsym == "" {
+                                if trace_sink == .Val(sink) {
+                                    sink.progress("counters.devpatch.compile_fail", 114, -1)
+                                    sink.end("devpatch.compile", 0)
+                                }
+                                return TryOutcome.Fallback
+                            }
+                            prelocs.push(patch_file.X64PatchReloc{
+                                at: rel_at,
+                                kind: patch_file.X64_PATCH_RELOC_EXISTING_SYMBOL,
+                                symbol: rsym,
+                            })
+                        }
+                        emission.X64_RELOC_DATA -> {
+                            didx: collect_ro_data(obj_mod.data, ir_data_count, rel.target, ^data_map, ^req_data)
+                            if didx < 0 {
+                                if trace_sink == .Val(sink) {
+                                    sink.progress("counters.devpatch.compile_fail", 115, -1)
+                                    sink.end("devpatch.compile", 0)
+                                }
+                                return TryOutcome.Fallback
+                            }
+                            prelocs.push(patch_file.X64PatchReloc{
+                                at: rel_at,
+                                kind: patch_file.X64_PATCH_RELOC_NEW_DATA,
+                                data_index: didx,
+                            })
+                        }
+                        else -> {
+                            if trace_sink == .Val(sink) {
+                                sink.progress("counters.devpatch.compile_fail", 116, -1)
+                                sink.end("devpatch.compile", 0)
+                            }
+                            return TryOutcome.Fallback
+                        }
+                    }
+                }
+            }
+            fdbg: if fi < x64_res.debug.len() { x64_res.debug[fi].copy() } else { emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}} }
+            fsrc: if fi < obj_mod.functions.len() { obj_mod.functions[fi].copy() } else { emission.X64FunctionSource{name: target_sym.copy(), file: -1, line: 0, variables: [emission.X64DebugVariable]{}} }
+            req_fns.push(patch_file.X64PatchFunction{
+                symbol: target_sym.copy(),
+                code: blob_code.move(),
+                align: cf.align,
+                relocs: prelocs.move(),
+                debug: fdbg,
+                source: fsrc,
+                zones: [Int]{},
+            })
+            matched_count += 1
+        }
+        if matched_count != changed_keys.len() {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devpatch.compile_fail", 117, -1)
+                sink.end("devpatch.compile", 0)
+            }
+            return TryOutcome.Fallback
+        }
+    }
+    if trace_sink == .Val(sink) { sink.end("devpatch.compile", req_fns.len()) }
+
+    if req_fns.len() > 0 {
+        resolve_helper_sym_indices(binary, ^req_fns)
+    }
+
+    if trace_sink == .Val(sink) { sink.begin("devpatch.apply", "", -1, -1) }
+    cmd_opt: if command_record.len() > 0 { Val(command_record.copy()) } else { [U8]?{None} }
+    res: patch_file.x64_patch_executable(patch_file.X64PatchRequest{
+        path: binary.copy(),
+        expected_stamp: manifest.stamp.copy(),
+        state_key: manifest.world_sig.copy(),
+        runtime_key: manifest.runtime_key.copy(),
+        changed_functions: req_fns.move(),
+        line_shifts: line_shifts.move(),
+        new_data: req_data.move(),
+        debug_files: debug_files.move(),
+        debug_dir: directory.copy(),
+        changed_sources: recorded_sources.copy(),
+        command_record: cmd_opt,
+    })
+    if trace_sink == .Val(sink) { sink.end("devpatch.apply", res.stats.bytes_written) }
+    if !res.patched {
+        if trace_sink == .Val(sink) {
+            sink.begin("devpatch.refused_msg", res.refused_reason, -1, -1)
+            sink.end("devpatch.refused_msg", 0)
+            sink.progress("counters.devpatch.refused", 1, -1)
+        }
+        return TryOutcome.Fallback
+    }
+    if trace_sink == .Val(sink) {
+        sink.progress("counters.devpatch.in_place", res.stats.in_place, -1)
+        sink.progress("counters.devpatch.moved", res.stats.moved, -1)
+        sink.progress("counters.devpatch.data_added", res.stats.data_added, -1)
+        sink.progress("counters.devpatch.line_shifted", res.stats.line_shifted, -1)
+    }
+    // Update persisted manifest with the new stamp and updated body hashes/lines.
+    // Leave `new_sha` empty here so `cli.receipt` hashes the patched binary once
+    // instead of reading and SHA-256ing a 100–300 MB executable twice.
+    new_sha: ""
+    ^all_sym_list: [String]{}
+    loop (s, _) in manifest.all_syms { all_sym_list.push(s.copy()) }
+    dir: "{config.cache_dir}/devpatch"
+    path: manifest_path(config.cache_dir, binary)
+    mbytes: encode_manifest(res.new_stamp, prep.world_sig, runtime_key, new_sha, manifest.single_thread, manifest.stop_points, manifest.exports, all_sym_list, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines)
+    ^_: write_atomic(dir, path, sha256.hex2(binary), mbytes)
+    TryOutcome.Patched{binary_sha256: new_sha}
+}

@@ -1964,6 +1964,43 @@ PackageUnitSpec: struct {
     owned_keys: [String:Bool],
 }
 
+// Lowers ONLY `root_keys` (changed functions for opt-in dev in-place patching),
+// binding all unchanged functions to their exact base ELF `.symtab` symbols via
+// `checks.core.exports`. Returns `Result2` with zero functions if pools/reactive
+// layouts are active or any root key is missing (caller falls back to full link).
+program_for_dev_patch: fn(
+    program: ^^shared3.Program,
+    root_keys: [String],
+    checks: shared3.Checks,
+    threads: threads_mod.CompilerThreads,
+) -> shared3.Result2 {
+    ^p: program.move()
+    p.checks = checks.copy()
+    p.quiet_core_only = true
+    p.zone_table = true
+    p.sentries = shared3.checks_sentries(p.checks)
+    p.user_values = true
+    shared3.core_image_index_exact(^p)
+    if !p.pools.known {
+        scan: shared3.lineage_scan(p, threads)
+        p.lineage_transparent = shared3.lineage_transparent(p, scan)
+        p.pools = shared3.lineage_facts(p, [shared3.PoolMark]{}, scan)
+    }
+    if p.pools.facts.len() > 0 || p.pools.has_reactive {
+        return shared3.Result2{program: shared3.module_new(), failures: [shared3.Failure]{}}
+    }
+    ^roots: [shared3.WaveJob]{}
+    loop key in root_keys {
+        row: shared3.function_row2(p, key) ?? return shared3.Result2{program: shared3.module_new(), failures: [shared3.Failure]{}}
+        roots.push(shared3.WaveJob{key: "{key}", row: row, args: [foundation.Type]{}, lambda: -1, part: -1, local: -1})
+    }
+    if roots.len() == 0 {
+        return shared3.Result2{program: shared3.module_new(), failures: [shared3.Failure]{}}
+    }
+    kept: shared3.kept2(^^p, roots, false, threads, None, release_program: true)
+    kept.result
+}
+
 // One pre-registered export row (`symbol\tkey\tsignature`) tagged by its
 // owning CGU index (`-1` for base `runtime.core`).
 PackagePreRow: struct {

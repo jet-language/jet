@@ -752,6 +752,59 @@ core_image_index: fn(p: ^Program) {
     }
 }
 
+// Same as `core_image_index`, but accepts exact ELF `.symtab` symbol names
+// from a prior executable (used by opt-in dev in-place patching so unchanged
+// functions bind directly to their existing `.symtab` symbols).
+core_image_index_exact: fn(p: ^Program) {
+    if p.checks.core == None {
+        p.core_bound_symbol = [String]{}
+        p.core_bound_sig = [String]{}
+        return
+    }
+    if p.checks.core == .Val(image) {
+        n: p.functions.len()
+        ^syms: [String]{}
+        ^sigs: [String]{}
+        syms.try_reserve(n) !! ()
+        sigs.try_reserve(n) !! ()
+        loop _ in 0..<n {
+            syms.push("")
+            sigs.push("")
+        }
+        exports: image.exports
+        ^pos: 0
+        len: exports.len()
+        loop pos < len {
+            ^line_end: pos
+            loop line_end < len && exports[line_end] != (U8{10}) { line_end += 1 }
+            ^tab1: pos
+            loop tab1 < line_end && exports[tab1] != (U8{9}) { tab1 += 1 }
+            if tab1 < line_end {
+                ^tab2: tab1 + 1
+                loop tab2 < line_end && exports[tab2] != (U8{9}) { tab2 += 1 }
+                if tab2 < line_end {
+                    key: String.from_bytes(exports[(tab1 + 1)..<tab2]) !! ""
+                    if key != "" {
+                        if function_row2(p, key) == .Val(row) {
+                            sym: String.from_bytes(exports[pos..<tab1]) !! ""
+                            if sym != "" {
+                                sig: String.from_bytes(exports[(tab2 + 1)..<line_end]) !! ""
+                                if sig != "" {
+                                    syms[row] = sym
+                                    sigs[row] = sig
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos = line_end + 1
+        }
+        p.core_bound_symbol = syms.move()
+        p.core_bound_sig = sigs.move()
+    }
+}
+
 // The image symbol a direct call of function row `row` at `type_args`,
 // passing `slots`, calls instead of building the function, else "": under
 // IRChecks.core, a non-generic call of a function that the image exports
