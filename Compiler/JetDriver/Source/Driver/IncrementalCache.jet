@@ -2923,6 +2923,11 @@ IncComptimePlan: struct {
     targets: [[Int]]{[[Int]]{}},
     // The modules a run of which read a file, printed or had an effect.
     module_read: [Bool],
+    // The modules whose body-expression or DSL comptime item read a file,
+    // printed, or had an effect (kept separate from declaration constants,
+    // whose file inputs are validated by the comptime cache and whose values
+    // are hashed into sema module keys).
+    module_body_read: [Bool]{[Bool]{}},
     eligible_keys: names_mod.NameTable,
     eligible_counts: [Int],
     input_tx: Sender<ComptimeInputRecord>?{None},
@@ -2958,6 +2963,7 @@ jet_inc_comptime_plan_watching: fn(cache_dir: String, count: Int) -> IncComptime
     ^plan: jet_inc_comptime_plan_empty()
     plan.cache_dir = "{cache_dir}"
     plan.module_read = [loop _ in 0..<count { false }]
+    plan.module_body_read = [loop _ in 0..<count { false }]
     plan.input_tx = Val(input_tx)
     plan.input_rx = Val(input_rx)
     plan.fetch_tx = Val(fetch_tx)
@@ -2970,6 +2976,13 @@ jet_inc_comptime_plan_watching: fn(cache_dir: String, count: Int) -> IncComptime
 jet_inc_comptime_module_read: fn(plan: IncComptimePlan, graph: shared3_mod.RegistrationGraph, module_identity: names_mod.ModuleID) -> Bool {
     row: shared3_mod.registration_module_index2(graph, module_identity) ?? return true
     row >= plan.module_read.len() || plan.module_read[row]
+}
+
+// Whether a body-expression or DSL comptime item of `module_identity` read a
+// file, printed, or had an effect.
+jet_inc_comptime_module_body_read: fn(plan: IncComptimePlan, graph: shared3_mod.RegistrationGraph, module_identity: names_mod.ModuleID) -> Bool {
+    row: shared3_mod.registration_module_index2(graph, module_identity) ?? return true
+    row >= plan.module_body_read.len() || plan.module_body_read[row]
 }
 
 // Returns the opt-in x86-64 function cache config for comptime native builds;
@@ -4087,6 +4100,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             module_tainted: module_tainted.move(),
             targets: targets,
             module_read: [loop _ in 0..<count { false }],
+            module_body_read: [loop _ in 0..<count { false }],
             eligible_keys: eligible_keys.move(),
             eligible_counts: eligible_counts.move(),
             input_tx: Val(input_tx),
@@ -4192,6 +4206,9 @@ jet_inc_comptime_drain_item: fn(plan: ^IncComptimePlan, graph: shared3_mod.Regis
     if read {
         if shared3_mod.registration_module_index2(graph, source.module_identity) == .Val(row) {
             if row < plan.module_read.len() { plan.module_read[row] = true }
+            if (source.kind == shared3_mod.ComptimeItemKind.BodyExpression || source.kind == shared3_mod.ComptimeItemKind.DSL) && row < plan.module_body_read.len() {
+                plan.module_body_read[row] = true
+            }
             // What it read stands in no entry's inputs, so nothing made from
             // it may be stored.
             if !track && row < plan.module_tainted.len() { plan.module_tainted[row] = true }
