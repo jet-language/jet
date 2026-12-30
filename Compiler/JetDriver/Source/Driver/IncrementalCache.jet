@@ -1525,9 +1525,50 @@ priv JetIncValueRow: struct {
     at: Int,
 }
 
+priv jet_inc_fold_comptime_range: fn(graph: shared3_mod.RegistrationGraph, comptime_values: [shared3_mod.ComptimeItemValue], mod_vals: [[Int]], sig_hashes: [String], start: Int, end: Int) -> [String] {
+    ^out: [String]{}
+    out.try_reserve(end - start) !! ()
+    loop mr in start..<end {
+        if mod_vals[mr].len() == 0 {
+            out.push(sig_hashes[mr].copy())
+            skip
+        }
+        // The keys stand in rows of their own: a comparison that reads
+        // `comptime_values` would capture, so copy, every module's values.
+        ^rows: [loop vi in mod_vals[mr] { JetIncValueRow{key: "{comptime_values[vi].key}", destination_key: "{comptime_values[vi].destination_key}", at: vi} }]
+        rows.sort_by(fn(a: JetIncValueRow, b: JetIncValueRow) {
+            (a.key <=> b.key).then(a.destination_key <=> b.destination_key)
+        })
+        ^ct_out: body_codec_rows.body_codec_out()
+        codec.body_codec_put_string(^ct_out, "jet-sig-ct-v{JET_INC_SEMA_VERSION}")
+        codec.body_codec_put_string(^ct_out, sig_hashes[mr])
+        codec.body_codec_put_count(^ct_out, rows.len())
+        loop row in rows { jet_inc_put_comptime_value(^ct_out, comptime_values[row.at]) }
+        // Encode the canonical written form of every referenced TypeID so the
+        // digest is independent of thread interning order.
+        types_list: [loop tid in ct_out.types { foundation.type_syntax(graph.interner, tid) }]
+        codec.put_list_type(^ct_out, types_list)
+        out.push(sha256.hex_of_bytes(ct_out.bytes))
+    }
+    out
+}
+
+priv jet_inc_fold_comptime_parts: fn(graph: shared3_mod.RegistrationGraph, comptime_values: [shared3_mod.ComptimeItemValue], mod_vals: [[Int]], sig_hashes: [String], bounds: [Int], at: Int) -> [String] {
+    if at > bounds.len() - 2 { return [String]{} }
+    if at == bounds.len() - 2 { return jet_inc_fold_comptime_range(graph, comptime_values, mod_vals, sig_hashes, bounds[at], bounds[at + 1]) }
+    ^done: [String]{}
+    jet_inc_fold_ct_threads: #Task(.Group) {
+        head: #Task jet_inc_fold_comptime_range(graph, comptime_values, mod_vals, sig_hashes, bounds[at], bounds[at + 1])
+        rest: jet_inc_fold_comptime_parts(graph, comptime_values, mod_vals, sig_hashes, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // Folds each non-Core module's landed `comptime_values` deterministically into
 // `sig_hashes[mr]` using `body_codec_put_tcomptimevalue` + canonical `type_syntax`.
-priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool], comptime_values: [shared3_mod.ComptimeItemValue], sig_hashes: ^[String]) {
+priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool], comptime_values: [shared3_mod.ComptimeItemValue], sig_hashes: ^[String], compiler_threads: threads.CompilerThreads) {
     count: graph.modules.len()
     if comptime_values.len() == 0 { return }
     ^mod_vals: [[Int]]{}
@@ -1545,24 +1586,20 @@ priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, 
             }
         }
     }
+    ^weights: [Int]{}
+    weights.try_reserve(count) !! ()
+    ^total: 0
     loop mr in 0..<count {
-        if mod_vals[mr].len() == 0 { skip }
-        // The keys stand in rows of their own: a comparison that reads
-        // `comptime_values` would capture, so copy, every module's values.
-        ^rows: [loop vi in mod_vals[mr] { JetIncValueRow{key: "{comptime_values[vi].key}", destination_key: "{comptime_values[vi].destination_key}", at: vi} }]
-        rows.sort_by(fn(a: JetIncValueRow, b: JetIncValueRow) {
-            (a.key <=> b.key).then(a.destination_key <=> b.destination_key)
-        })
-        ^ct_out: body_codec_rows.body_codec_out()
-        codec.body_codec_put_string(^ct_out, "jet-sig-ct-v{JET_INC_SEMA_VERSION}")
-        codec.body_codec_put_string(^ct_out, sig_hashes[mr])
-        codec.body_codec_put_count(^ct_out, rows.len())
-        loop row in rows { jet_inc_put_comptime_value(^ct_out, comptime_values[row.at]) }
-        // Encode the canonical written form of every referenced TypeID so the
-        // digest is independent of thread interning order.
-        types_list: [loop tid in ct_out.types { foundation.type_syntax(graph.interner, tid) }]
-        codec.put_list_type(^ct_out, types_list)
-        sig_hashes[mr] = sha256.hex_of_bytes(ct_out.bytes)
+        w: mod_vals[mr].len()
+        weights.push(w)
+        total += w
+    }
+    if total == 0 { return }
+    workers: threads.compiler_threads_admit(compiler_threads, count, total, 64, 0, 0)
+    if workers <= 1 {
+        sig_hashes = jet_inc_fold_comptime_range(graph, comptime_values, mod_vals, sig_hashes, 0, count)
+    } else {
+        sig_hashes = jet_inc_fold_comptime_parts(graph, comptime_values, mod_vals, sig_hashes, threads.compiler_threads_partition(weights, workers), 0)
     }
 }
 
@@ -3353,6 +3390,32 @@ priv jet_inc_put_touched: fn(out: ^codec.BodyCodecOut, touched: [String]?) {
     if touched == .Val(fields) { codec.put_list_string(^out, fields) }
 }
 
+priv jet_inc_facts_range: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool], sig_hashes: [String], start: Int, end: Int) -> [String] {
+    ^out: [String]{}
+    out.try_reserve(end - start) !! ()
+    loop idx in start..<end {
+        if !is_core[idx] {
+            out.push("{sig_hashes[idx]}|{jet_inc_module_facts(graph, graph.modules[idx])}|{jet_inc_inferred_facts(graph.modules[idx])}")
+        } else {
+            out.push(sig_hashes[idx].copy())
+        }
+    }
+    out
+}
+
+priv jet_inc_facts_parts: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool], sig_hashes: [String], bounds: [Int], at: Int) -> [String] {
+    if at > bounds.len() - 2 { return [String]{} }
+    if at == bounds.len() - 2 { return jet_inc_facts_range(graph, is_core, sig_hashes, bounds[at], bounds[at + 1]) }
+    ^done: [String]{}
+    jet_inc_facts_threads: #Task(.Group) {
+        head: #Task jet_inc_facts_range(graph, is_core, sig_hashes, bounds[at], bounds[at + 1])
+        rest: jet_inc_facts_parts(graph, is_core, sig_hashes, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // What a check reads of the whole program, imported or not: the list
 // parameters no function resizes, matched by name (WindowFacts.jet), and the
 // records a migration plan names (RuleExprs.jet rule_expr_type_migrated).
@@ -3677,9 +3740,13 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     trace_step_end(request.trace_sink, "inc.sema.sig", count)
     trace_step_begin(request.trace_sink, "inc.sema.deps")
     // Fold each non-Core module's landed comptime values into its SigHash.
-    jet_inc_fold_comptime_sig_hashes(graph, is_core, comptime_values, ^sig_hashes)
-    loop idx in 0..<count {
-        if !is_core[idx] { sig_hashes[idx] = "{sig_hashes[idx]}|{jet_inc_module_facts(graph, graph.modules[idx])}|{jet_inc_inferred_facts(graph.modules[idx])}" }
+    jet_inc_fold_comptime_sig_hashes(graph, is_core, comptime_values, ^sig_hashes, request.compiler_threads)
+    facts_workers: threads.compiler_threads_admit(request.compiler_threads, count, count, 32, 0, 0)
+    if facts_workers <= 1 {
+        sig_hashes = jet_inc_facts_range(graph, is_core, sig_hashes, 0, count)
+    } else {
+        fact_weights: [loop idx in 0..<count { if is_core[idx] { 0 } else { graph.modules[idx].functions.len() + graph.modules[idx].nominals.len() + 1 } }]
+        sig_hashes = jet_inc_facts_parts(graph, is_core, sig_hashes, threads.compiler_threads_partition(fact_weights, facts_workers), 0)
     }
     targets: jet_inc_build_dep_graph(graph, is_core)
     closures: jet_inc_closure_digests(targets, mod_texts, sig_hashes)

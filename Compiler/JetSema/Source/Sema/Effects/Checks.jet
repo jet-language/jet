@@ -3803,10 +3803,23 @@ effect_storage_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.
                     }
                 }
             }
-            ^fn_ranges: [String:EffectConstRange]{}
-            effect_walk_task_groups_stmts(function.tree, function.body, tracked_names, nodes, calls, raw_words, owner, ^state_seen, ^state_visited, ^fn_ranges, ^module_diags)
-            effect_check_loop_borrow_writes(function.tree, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
-            effect_check_lent_storage_writes(function.tree, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
+            if function.tree.wide_stmts.len() > 0 {
+                ^has_task_group: false
+                loop ws in function.tree.wide_stmts {
+                    if ws == .TaskGroup(_, _, _, _) {
+                        has_task_group = true
+                        break
+                    }
+                }
+                if has_task_group {
+                    ^fn_ranges: [String:EffectConstRange]{}
+                    effect_walk_task_groups_stmts(function.tree, function.body, tracked_names, nodes, calls, raw_words, owner, ^state_seen, ^state_visited, ^fn_ranges, ^module_diags)
+                }
+                effect_check_loop_borrow_writes(function.tree, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
+            }
+            if function.tree.wide_nodes.len() > 0 {
+                effect_check_lent_storage_writes(function.tree, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
+            }
         }
         if module_diags.len() > 0 {
             shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, module_diags)
@@ -5180,8 +5193,8 @@ priv effect_borrow_writer_inner: fn(tree: foundation.Tree, kind: foundation.Node
 // directly or through further calls, is refused: the write could resize or
 // replace what the loop reads. The callee's solved touch set decides it.
 effect_check_loop_borrow_writes: fn(tree: foundation.Tree, tracked: names_mod.NameTable, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, owner: Int, seen: ^[Bool], visited: ^[Int], out: ^[foundation.Diagnostic]) {
-    loop statement in tree.stmts {
-        if statement == .Wide(stmt_slot) && tree.wide_stmts[stmt_slot] == .ForIn(_, _, _, source_id, coll_id, step_id, _, _, _, _, _, span) {
+    loop wide_stmt in tree.wide_stmts {
+        if wide_stmt == .ForIn(_, _, _, source_id, coll_id, step_id, _, _, _, _, _, span) {
             ^borrowed: effect_storage_root_leaf(tree, source_id, tracked, calls)
             if borrowed == None { borrowed = effect_storage_root_leaf(tree, coll_id, tracked, calls) }
             leaf: borrowed ?? skip
