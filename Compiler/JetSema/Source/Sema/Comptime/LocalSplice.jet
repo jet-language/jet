@@ -1007,7 +1007,7 @@ priv landed_keyed: fn(result: shared3.GraphModuleResult) -> Bool {
 // Match sema_core_body_capturing on the registration graph before a
 // body pass opens. A Core seal does not capture user modules.
 landed_capturing: fn(graph: shared3.RegistrationGraph, m: Int) -> Bool {
-    (graph.core_seal && shared3.core_body_module(graph.modules[m])) || (!graph.failure_solved && m < graph.inc_capture_modules.len() && graph.inc_capture_modules[m])
+    (graph.core_seal && shared3.core_body_module(graph.modules[m])) || (m < graph.inc_capture_modules.len() && graph.inc_capture_modules[m])
 }
 
 // The demand checker consumes active job addresses, not just wave names.
@@ -1242,10 +1242,7 @@ recheck_landed_owners: fn(
         }
         ^signatures: names_mod.name_table_sized(16)
         loop (row, m) in fallback {
-            ^checked: replace(^rechecked[row], shared3.graph_module_result_empty())
-            if !graph.core_seal && graph.failure_solved {
-                checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^bodies.modules[m].core_bodies)
-            }
+            checked: replace(^rechecked[row], shared3.graph_module_result_empty())
             if bodies.modules[m].complete && checked.complete {
                 slots: shared3.slots2(bodies.modules[m].functions)
                 loop body in checked.functions {
@@ -1624,12 +1621,15 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     stamped: stamped2(into)
     ^row: owner_modules.len()
     ^replaced: [Int]{}
+    ^replaced_bodies: [Int]{}
     loop after.len() > 0 {
         row -= 1
         ^rows: after.pop() ?? break
         module_index: owner_modules[row]
         ^checked: rows.functions.move()
         rows.functions = [foundation.FnBody]{}
+        ^checked_bodies: rows.core_bodies.move()
+        rows.core_bodies = [shared3.CoreBody]{}
         slots_row: owner_slots.pop() ?? shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(1), rows: [Int]{-1}}
         slots: if slots_row.rows.len() > 1 { slots_row } else { shared3.slots2(modules[module_index].functions) }
         // Settle against the finalized slot, then exchange just that slot.
@@ -1648,6 +1648,19 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
             aside.functions.push(replace(^modules[module_index].functions[slot], ^^function))
             replaced.push((module_index << 32) | slot)
         }
+        if checked_bodies.len() > 0 && modules[module_index].core_bodies.len() > 0 {
+            ^cb_slots: [String:Int]{}
+            loop (ci, existing) in modules[module_index].core_bodies { cb_slots[existing.key.copy()] = ci }
+            loop checked_bodies.len() > 0 {
+                ^cb: checked_bodies.pop() ?? break
+                if names_mod.name_find(sites.owners, cb.key) == None { skip }
+                if cb_slots.get(cb.key) == .Val(ci) {
+                    cb.valued = true
+                    ^_: replace(^modules[module_index].core_bodies[ci], ^^cb)
+                    replaced_bodies.push((module_index << 32) | ci)
+                }
+            }
+        }
         aside.rows.push(^^rows)
         drop_diagnostics(^modules[module_index].diagnostics, dropped[row])
         unlanded(^modules[module_index].comptime_body_sources, sites.valued, ^aside.sources)
@@ -1658,6 +1671,13 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
             remap: foundation.interner_merge_delta(^graph.interner, ^mut_d)
             loop at in replaced {
                 body_remap.fn_body_remap_types(^modules[at >> 32].functions[at & 0xffffffff], remap)
+            }
+            loop at in replaced_bodies {
+                mi: at >> 32
+                ci: at & 0xffffffff
+                loop ti in 0..<modules[mi].core_bodies[ci].types.len() {
+                    modules[mi].core_bodies[ci].types[ti] = foundation.type_id_remap(modules[mi].core_bodies[ci].types[ti], remap)
+                }
             }
         }
     }
@@ -1707,6 +1727,7 @@ ModuleBodyRows: struct {
     incomplete_reasons: [String],
     injected_function_keys: [String],
     tests: [test_artifacts.TTestFact],
+    core_bodies: [CoreBody]{[CoreBody]{}},
 }
 
 demand_empty: fn() -> Demand {
@@ -1752,6 +1773,7 @@ module_body_rows_take: fn(modules: ^[GraphModuleResult], indexes: [Int]) -> [Mod
             incomplete_reasons: replace(^modules[idx].incomplete_reasons, [String]{}),
             injected_function_keys: replace(^modules[idx].injected_function_keys, [String]{}),
             tests: replace(^modules[idx].tests, [test_artifacts.TTestFact]{}),
+            core_bodies: replace(^modules[idx].core_bodies, [CoreBody]{}),
         })
     }
     taken
@@ -1784,6 +1806,7 @@ module_body_rows_put: fn(modules: ^[GraphModuleResult], rows: ^^[ModuleBodyRows]
         modules[idx].incomplete_reasons = put.incomplete_reasons.move()
         modules[idx].injected_function_keys = put.injected_function_keys.move()
         modules[idx].tests = put.tests.move()
+        modules[idx].core_bodies = put.core_bodies.move()
     }
 }
 
