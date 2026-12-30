@@ -32,7 +32,6 @@ use {
     effect_vocabulary: jet_foundation.effect_vocabulary
     incremental_x64: jet_ir.incremental_x64
     items_mod: jet_foundation.items
-    local_values: jet_sema.local_values
     module_schedule: jet_sema.module_schedule
     names_mod: jet_foundation.names
     outputs: jet_sema.outputs
@@ -42,7 +41,9 @@ use {
     source_file_mod: jet_foundation.source_file
     sources_mod: jet_foundation.sources
     syntax_codec: jet_codec.syntax_codec
+    terminators: jet_lexer.terminators
     threads: jet_foundation.threads
+    trace: jet_foundation.trace
     type_i_ds: jet_foundation.type_i_ds
     types_mod: jet_foundation.types
 }
@@ -51,11 +52,11 @@ JET_INC_PARSE_MAGIC: "JTPARSE1"
 
 JET_INC_PARSE_VERSION: 2
 
-JET_INC_SEMA_VERSION: 4
+JET_INC_SEMA_VERSION: 6
 
 JET_INC_COMPTIME_MAGIC: "JTCTVAL1"
 
-JET_INC_COMPTIME_VERSION: 5
+JET_INC_COMPTIME_VERSION: 6
 
 JET_INC_CHECK_MAGIC: "JTCHK1"
 
@@ -765,10 +766,74 @@ priv jet_inc_sig_items: fn(out: ^codec.BodyCodecOut, tables: foundation.ASTTable
     }
 }
 
+// Adds the bytes of `source_bytes` where the statements of `f`'s body stand
+// to `cuts`. A function no source wrote has none, and neither has one whose
+// whole body a caller's check may read as a constant (CheckRules.jet
+// rule_known_zero_arg_call), nor one whose statements don't stand between its
+// name and its end.
+priv jet_inc_cut_func: fn(tables: foundation.ASTTables, f: foundation.Func, cuts: ^[foundation.Span]) {
+    if f.compiler_generated || f.body.len() == 0 || (f.params.len() == 0 && f.body.len() == 1) { return }
+    from: shared3_mod.compiler_index_stmt_span(tables, tables, f.body[0]).start
+    to: shared3_mod.compiler_index_stmt_span(tables, tables, f.body[f.body.len() - 1]).end
+    if from > f.name_span.end && from < to && to < f.span.end { cuts.push(foundation.Span{start: from, end: to}) }
+}
+
+priv jet_inc_cut_impls: fn(tables: foundation.ASTTables, blocks: [foundation.TraitImplBlock], cuts: ^[foundation.Span]) {
+    loop block in blocks {
+        loop m in block.methods { jet_inc_cut_func(tables, m, ^cuts) }
+    }
+}
+
+priv jet_inc_cut_items: fn(tables: foundation.ASTTables, items: [foundation.Item], cuts: ^[foundation.Span]) {
+    loop item in items {
+        if item == {
+            .Func(f) -> jet_inc_cut_func(tables, f, ^cuts)
+            .Struct(s) -> {
+                loop m in s.methods { jet_inc_cut_func(tables, m, ^cuts) }
+                jet_inc_cut_impls(tables, s.trait_impls, ^cuts)
+            }
+            .Enum(e) -> {
+                loop m in e.methods { jet_inc_cut_func(tables, m, ^cuts) }
+                jet_inc_cut_impls(tables, e.trait_impls, ^cuts)
+            }
+            .Impl(im) -> { loop m in im.methods { jet_inc_cut_func(tables, m, ^cuts) } }
+            .Module(md) -> { if md.body == .Val(body_items) { jet_inc_cut_items(tables, body_items, ^cuts) } }
+            // Tests are never imported by other modules.
+            .Test(t) -> { if t.span.start < t.span.end { cuts.push(t.span) } }
+            // An impl may inherit a trait's default body, so it stays.
+            .Trait(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// Writes everything `source` declares, as written: each token but those of
+// function bodies and tests, without comments, blank space or positions. The
+// parser makes every written fact from these tokens, so no fact can miss
+// from the digest because nobody listed its field.
+priv jet_inc_sig_text: fn(out: ^codec.BodyCodecOut, program: foundation.Program, source_bytes: [U8]) {
+    ^cuts: [foundation.Span]{}
+    jet_inc_cut_items(program.tables, program.items, ^cuts)
+    cuts.sort_by(fn(a: foundation.Span, b: foundation.Span) { a.start <=> b.start })
+    ^text: [U8]{}
+    ^at: 0
+    loop cut in cuts {
+        if cut.start < at || cut.end > source_bytes.len() { skip }
+        text.extend(source_bytes[at..cut.start])
+        at = cut.end
+    }
+    text.extend(source_bytes[at..source_bytes.len()])
+    loop token in terminators.lex(text).tokens {
+        codec.body_codec_put_int(^out, token.kind)
+        jet_inc_sig_slice(^out, text, token.span)
+    }
+}
+
 // Computes the deterministic, span-independent `SigHash` of a parsed module:
 // editing any function or method body (or shifting comments/lines) leaves the
 // digest identical; editing any signature, type, field, variant, effect row,
-// constant, marker, or import invalidates it.
+// constant, marker, or import invalidates it. It holds the text of the
+// declarations (jet_inc_sig_text) and, beside it, what a rule or a template
+// wrote into the items, which no text holds.
 priv jet_inc_module_sig_hash_with: fn(out: ^codec.BodyCodecOut, program: foundation.Program, source: String) -> String {
     source_bytes: source.bytes()
     out.bytes = [U8]{}
@@ -778,6 +843,7 @@ priv jet_inc_module_sig_hash_with: fn(out: ^codec.BodyCodecOut, program: foundat
     codec.body_codec_put_count(^out, program.imports.len())
     loop imp in program.imports { jet_inc_sig_import(^out, imp) }
     jet_inc_sig_items(^out, program.tables, source_bytes, program.items)
+    jet_inc_sig_text(^out, program, source_bytes)
     sha256.hex_of_bytes(out.bytes)
 }
 
@@ -1175,6 +1241,19 @@ priv jet_inc_tables_reflect: fn(tables: foundation.ASTTables) -> Bool {
     false
 }
 
+// The modules on whose text the code this build checked rests (FactReads.jet
+// `place_note`): a place or a reflected record of theirs entered it, or a
+// check read one of their bodies. No SigHash holds a file's positions,
+// documentation or bodies, so what was made from one rests on its source.
+priv jet_inc_placed_modules: fn(graph: shared3_mod.RegistrationGraph) -> [Bool] {
+    [loop row in graph.modules { !shared3_mod.core_body_module(row) && row.source_segments.any(fn(segment: shared3_mod.SourceSegment) { segment.source_file != "" && names_mod.name_find(graph.interner.places, segment.source_file) != None }) }]
+}
+
+// Whether code this build checked read something every file may add to
+// (FactReads.jet `place_note_every_file`): no key names a file that is
+// written later, so no store keeps what such a build made.
+priv jet_inc_reads_every_file: fn(graph: shared3_mod.RegistrationGraph) -> Bool { names_mod.name_find(graph.interner.places, shared3_mod.PLACE_EVERY_FILE) != None }
+
 // One digest per module over its own row and the rows of everything it imports,
 // directly or not. Modules that import each other share one digest. A digest
 // holds the digests of the components it imports, so each row and each edge is
@@ -1260,10 +1339,10 @@ priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, 
     ^mod_vals: [[Int]]{}
     loop _ in 0..<count { mod_vals.push([Int]{}) }
     loop vi in 0..<comptime_values.len() {
-        // Which values were computed ahead depends on which functions this run
-        // checked while compiling, so on what the store answered; no body
-        // check reads one before the landing (LocalValues.jet).
-        if comptime_values[vi].kind == shared3_mod.ComptimeItemKind.BodyExpression && comptime_values[vi].destination_key.contains(local_values.COMPTIME_LOCAL_VALUE_AHEAD) { skip }
+        // Which values of bodies are here depends on which functions this run
+        // checked while compiling, so on what the store answered; a body's
+        // entry stands on the sources they were made from.
+        if comptime_values[vi].kind == shared3_mod.ComptimeItemKind.BodyExpression { skip }
         mid: Int{comptime_values[vi].module_identity.id}
         if mid >= 0 && mid < graph.module_rows.len() {
             mr: graph.module_rows[mid]
@@ -1325,7 +1404,7 @@ jet_inc_core_bodies_key: fn(request: shared4.CompileRequest, graph: shared3_mod.
 // comptime file/glob inputs, and `IRPoolMark` layout pins into a
 // self-contained v2 binary blob. Returns empty bytes fail-closed if any value
 // carries a body-site `place`.
-jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.ComptimeInputRecord], values: [shared3_mod.ComptimeItemValue], pool_pins: [shared3.PoolMark]{[shared3.PoolMark]{}}, ran: [String]{[String]{}}) -> [U8] {
+jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.ComptimeInputRecord], values: [shared3_mod.ComptimeItemValue], pool_pins: [shared3.PoolMark]{[shared3.PoolMark]{}}, ran: [String]{[String]{}}, places: [String]{[String]{}}) -> [U8] {
     ^inner: body_codec_rows.body_codec_out()
     codec.body_codec_put_count(^inner, values.len())
     loop val_row in values {
@@ -1350,6 +1429,7 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
         codec.body_codec_put_string(^outer, pin.cause)
     }
     codec.put_list_string(^outer, ran)
+    codec.put_list_string(^outer, places)
     codec.put_list_type(^outer, type_list)
     codec.put_list_u8(^outer, inner.bytes)
     outer.bytes.move()
@@ -1362,6 +1442,9 @@ priv JetIncComptimeBlob: struct {
     pool_pins: [shared3.PoolMark],
     // The functions the module's items ran, by key.
     ran: [String],
+    // The modules a place in whose file the build's values held
+    // (jet_inc_placed_modules), by name.
+    places: [String],
     types: [foundation.Type],
     inner_bytes: [U8],
 }
@@ -1390,10 +1473,11 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
         pool_pins.push(shared3.PoolMark{key: pin_key, cause: pin_cause})
     }
     ran: codec.get_list_string(bytes, ^input)
+    places: codec.get_list_string(bytes, ^input)
     types: codec.get_list_type(bytes, ^input)
     inner_bytes: codec.get_list_u8(bytes, ^input)
     if input.failed || input.at != input.end { return None }
-    Val(JetIncComptimeBlob{root: root, inputs: inputs.move(), pool_pins: pool_pins.move(), ran: ran, types: types, inner_bytes: inner_bytes})
+    Val(JetIncComptimeBlob{root: root, inputs: inputs.move(), pool_pins: pool_pins.move(), ran: ran, places: places, types: types, inner_bytes: inner_bytes})
 }
 
 // Verifies every recorded comptime input (file SHA-256 or glob membership
@@ -1421,7 +1505,7 @@ priv jet_inc_comptime_inputs_match: fn(request: shared4.CompileRequest, inputs: 
 
 // Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows
 // and `IRPoolMark` pins, interning its canonical types into `interner`.
-jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], values: [shared3_mod.ComptimeItemValue]}? {
+jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], places: [String], values: [shared3_mod.ComptimeItemValue]}? {
     blob: jet_inc_comptime_read_envelope(bytes) ?? return None
     resolved_types: [loop ty in blob.types { foundation.type_intern_syntax(^interner, ty) }]
     ^inner: codec.BodyCodecIn{
@@ -1456,7 +1540,7 @@ jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, in
         })
     }
     if inner.failed || inner.at != inner.end { return None }
-    Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), ran: blob.ran.move(), values: values.move()})
+    Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), ran: blob.ran.move(), places: blob.places.move(), values: values.move()})
 }
 
 jet_inc_comptime_source_eligible: fn(source: shared3_mod.ComptimeItemSource) -> Bool {
@@ -2055,6 +2139,13 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: shared4.CompileResult, inputs:
     p_const: parser.parse_source(s_const.bytes())
     assert(jet_inc_module_sig_hash(p_const.names.move(), p_const.program, s_const) != h_base, "const edit must invalidate SigHash")
 
+    // Where a returned view comes from, in no field the digest names
+    view: "pick: fn(a: [Int], b: [Int]) -> View<Int> from a {{\n    c: a.len()\n    a[0..1]\n}}\n"
+    p_view: parser.parse_source(view.bytes())
+    s_from: view.replace("from a", "from b")
+    p_from: parser.parse_source(s_from.bytes())
+    assert(jet_inc_module_sig_hash(p_from.names.move(), p_from.program, s_from) != jet_inc_module_sig_hash(p_view.names.move(), p_view.program, view), "view source edit must invalidate SigHash")
+
     // Visibility edit
     s_vis: base.replace("work: fn", "priv work: fn")
     p_vis: parser.parse_source(s_vis.bytes())
@@ -2155,7 +2246,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     pins: [shared3.PoolMark]{
         shared3.PoolMark{key: "pkg/mod.Entry", cause: "TypeInfo reflection"},
     }
-    encoded: jet_inc_comptime_encode(intern_a, inputs, vals, pins, [String]{"pkg/mod.table"})
+    encoded: jet_inc_comptime_encode(intern_a, inputs, vals, pins, [String]{"pkg/mod.table"}, [String]{"pkg/low"})
     assert(encoded.len() > 0, "clean comptime values must encode")
     ^intern_b: type_i_ds.interner_with_names(names_mod.name_table_compilation())
     assert(jet_inc_comptime_decode([U8]{U8{1}, U8{2}, U8{3}}, names_mod.ModuleID{id: U32{9}}, ^intern_b) == None, "corrupt blob must fail closed")
@@ -2167,6 +2258,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
         assert_eq(decoded.pool_pins[0].key, "pkg/mod.Entry")
         assert_eq(decoded.pool_pins[0].cause, "TypeInfo reflection")
         assert_eq(decoded.ran, [String]{"pkg/mod.table"})
+        assert_eq(decoded.places, [String]{"pkg/low"})
         assert_eq(decoded.values.len(), 2)
         assert_eq(decoded.values[0].key, "pkg/mod.LIMIT")
         assert_eq(decoded.values[0].module_identity.id, U32{9})
@@ -2686,8 +2778,12 @@ IncSemaPlan: struct {
     cache_dir: String,
     module_keys: [String],
     capture: [Bool],
-    // The key of each module's entry that holds its build-time values too.
-    value_keys: [String]{[String]{}},
+    // Each module's name and the digest of its source, "" for Core, and the
+    // evaluator's limits: with a module's key they name its entry that holds
+    // its build-time values too (jet_inc_values_key).
+    texts: [String]{[String]{}},
+    sources: [String]{[String]{}},
+    limits: String{""},
     // The modules each module imports (jet_inc_build_dep_graph).
     targets: [[Int]]{[[Int]]{}},
     hits: Int{0},
@@ -2704,9 +2800,9 @@ IncCoreBodiesPlan: struct {
 }
 
 // What follows the context in a module's entry that lacks its bodies holding
-// build-time values: they have an entry of their own, keyed by the sources
-// their code comes from (JET_INC_SEMA_VALUES), or none, because a run read a
-// file or had an effect (JET_INC_SEMA_READS).
+// build-time values: they have an entry of their own (JET_INC_SEMA_VALUES,
+// then a line for each module whose code the build ran), or none, because a
+// run read a file or had an effect (JET_INC_SEMA_READS).
 JET_INC_SEMA_VALUES: "|values"
 
 JET_INC_SEMA_READS: "|reads"
@@ -2723,6 +2819,8 @@ IncComptimePlan: struct {
     // The keys of the functions each module's items ran, each once.
     module_ran: [names_mod.NameTable],
     module_tainted: [Bool],
+    // The modules each module imports (jet_inc_build_dep_graph).
+    targets: [[Int]]{[[Int]]{}},
     // The modules a run of which read a file, printed or had an effect.
     module_read: [Bool],
     eligible_keys: names_mod.NameTable,
@@ -2770,10 +2868,8 @@ jet_inc_comptime_plan_watching: fn(cache_dir: String, count: Int) -> IncComptime
 // Whether a run of module `module_identity` read a file, printed or had an
 // effect; a module the plan doesn't know may have.
 jet_inc_comptime_module_read: fn(plan: IncComptimePlan, graph: shared3_mod.RegistrationGraph, module_identity: names_mod.ModuleID) -> Bool {
-    mid: Int{module_identity.id}
-    if mid < 0 || mid >= graph.module_rows.len() { return true }
-    row: graph.module_rows[mid]
-    row < 0 || row >= plan.module_read.len() || plan.module_read[row]
+    row: shared3_mod.registration_module_index2(graph, module_identity) ?? return true
+    row >= plan.module_read.len() || plan.module_read[row]
 }
 
 // Returns the opt-in x86-64 function cache config for comptime native builds;
@@ -2921,6 +3017,49 @@ jet_inc_module_facts: fn(graph: shared3_mod.RegistrationGraph, row: shared3_mod.
     }
     styles: [loop place in row.program.tables.package_naming { "{place.place}={place.style}" }]
     "{row.memory_kernel}|{styles.join(",")}|{native}|{shared3_mod.root_package2(graph, row.package_identity)}|{row.package.name}|{row.package.version}|{members}"
+}
+
+// What the check of an importer reads of `row`'s bodies, which the compiler
+// inferred at registration: the functions that never return (Divergence.jet)
+// and the fields each method touches (Footprint.jet), by position. Everything
+// else inferred from a body is solved again on every build from the facts a
+// kept body brings with it, or noted when it is read (FactReads.jet
+// place_note_body).
+jet_inc_inferred_facts: fn(row: shared3_mod.RegistrationModule) -> String {
+    ^out: body_codec_rows.body_codec_out()
+    loop (at, function) in row.functions {
+        if function.declaration.diverges { codec.body_codec_put_int(^out, at) }
+    }
+    loop nominal in row.nominals {
+        loop method in nominal.methods { jet_inc_put_touched(^out, method.receiver_footprint) }
+    }
+    loop block in row.impls {
+        loop method in block.methods { jet_inc_put_touched(^out, method.receiver_footprint) }
+    }
+    sha256.hex_of_bytes(out.bytes)
+}
+
+priv jet_inc_put_touched: fn(out: ^codec.BodyCodecOut, touched: [String]?) {
+    codec.body_codec_put_bool(^out, touched != None)
+    if touched == .Val(fields) { codec.put_list_string(^out, fields) }
+}
+
+// What a check reads of the whole program, imported or not: the list
+// parameters no function resizes, matched by name (WindowFacts.jet), and the
+// records a migration plan names (RuleExprs.jet rule_expr_type_migrated).
+// ponytail: one digest for all, so a change of either rechecks every module;
+// per module once such an edit is common.
+jet_inc_program_facts: fn(request: CompileRequest, graph: shared3_mod.RegistrationGraph) -> String {
+    ^out: body_codec_rows.body_codec_out()
+    ^type_delta: [foundation.InternerDelta]{}
+    loop kept in shared3_mod.fixed_length_write_params_in_graph_threads(^type_delta, graph, request.compiler_threads) {
+        codec.body_codec_put_string(^out, kept.function)
+        codec.body_codec_put_string(^out, kept.param)
+    }
+    loop row in graph.modules {
+        loop plan in shared3_mod.migration_plans(graph.interner.names, row.program.items) { codec.body_codec_put_string(^out, plan.record) }
+    }
+    sha256.hex_of_bytes(out.bytes)
 }
 
 // The build facts a checked body or a compile-time value reads that no module's
@@ -3095,50 +3234,48 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     // Fold each non-Core module's landed comptime values into its SigHash.
     jet_inc_fold_comptime_sig_hashes(graph, is_core, comptime_values, ^sig_hashes)
     loop idx in 0..<count {
-        if !is_core[idx] { sig_hashes[idx] = "{sig_hashes[idx]}|{jet_inc_module_facts(graph, graph.modules[idx])}" }
+        if !is_core[idx] { sig_hashes[idx] = "{sig_hashes[idx]}|{jet_inc_module_facts(graph, graph.modules[idx])}|{jet_inc_inferred_facts(graph.modules[idx])}" }
     }
     targets: jet_inc_build_dep_graph(graph, is_core)
-    ^closures: jet_inc_closure_digests(targets, mod_texts, sig_hashes)
-    // A reflected record holds its declaration's documentation and positions,
-    // which no SigHash does: a body that may read one rests on whole sources.
-    reflects: jet_inc_importers([loop (idx, row) in graph.modules { !is_core[idx] && jet_inc_tables_reflect(row.program.tables) }], targets)
+    closures: jet_inc_closure_digests(targets, mod_texts, sig_hashes)
     sources: [loop (idx, row) in graph.modules { if is_core[idx] { "" } else { sha256.hex2(row.source) } }]
-    whole: jet_inc_closure_digests(targets, mod_texts, sources)
-    // Never use this projection for a valued, reflected or ordinary
-    // incremental entry. The transitive signature closure still includes
-    // constants, landed values, dependency edges and registration facts.
-    providers: if target_plain {
-        jet_inc_closure_digests(targets, mod_texts, [loop (idx, row) in graph.modules { jet_inc_provider_digest(row, sources[idx]) }])
-    } else { [String]{} }
-    loop idx in 0..<count {
-        if reflects[idx] {
-            closures[idx] = "{closures[idx]}|{whole[idx]}"
-        } else if target_plain {
-            closures[idx] = "{closures[idx]}|provider-v1|{providers[idx]}"
+    ^closures_mut: closures.move()
+    ^reflects: [Bool]{}
+    if target_plain {
+        reflects = jet_inc_importers([loop (idx, row) in graph.modules { !is_core[idx] && jet_inc_tables_reflect(row.program.tables) }], targets)
+        whole: jet_inc_closure_digests(targets, mod_texts, sources)
+        providers: jet_inc_closure_digests(targets, mod_texts, [loop (idx, row) in graph.modules { jet_inc_provider_digest(row, sources[idx]) }])
+        loop idx in 0..<count {
+            if reflects[idx] {
+                closures_mut[idx] = "{closures_mut[idx]}|{whole[idx]}"
+            } else {
+                closures_mut[idx] = "{closures_mut[idx]}|provider-v1|{providers[idx]}"
+            }
         }
     }
     limits: request.eval_config
     context: shared3_mod.context2(graph)
+    values_context: "{context}{JET_INC_SEMA_VALUES}"
+    reads_context: "{context}{JET_INC_SEMA_READS}"
+    limits_text: "{limits.fuel}|{limits.max_call_depth}|{limits.max_collection_len}"
     bf: graph.build_facts
     // A plugin's interface types the calls through its handle; it is read
     // from the artifact on every compile (PluginFacts.jet).
-    build_key: "{context}|{graph.keep_going}|{graph.check_tests}|{graph.check_root_tests}|{graph.core_own_check}|{jet_inc_build_facts_key(bf)}|{graph.plugin_facts.digest}"
+    build_key: "{context}|{graph.keep_going}|{graph.check_tests}|{graph.check_root_tests}|{graph.core_own_check}|{jet_inc_build_facts_key(bf)}|{graph.plugin_facts.digest}|{jet_inc_program_facts(request, graph)}"
     ^module_keys: [String]{}
-    ^value_keys: [String]{}
     ^held: [Bool]{}
     ^capture: [Bool]{}
     ^inc_bodies: [shared3_mod.CoreBodies?]{}
     ^hits: 0
     ^misses: 0
+    ^unstorable: 0
     ^value_hits: 0
     ^paths: [String]{}
-    ^value_paths: [String]{}
     loop (idx, row) in graph.modules {
         if is_core[idx] || !jet_inc_module_cacheable(row) {
+            if !is_core[idx] { unstorable += 1 }
             module_keys.push("")
-            value_keys.push("")
             paths.push("")
-            value_paths.push("")
             skip
         }
         edition: if row.package.edition == .Val(s) { "{s}" } else { "" }
@@ -3159,7 +3296,7 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         source_at: kbuf.bytes.len()
         codec.body_codec_put_string(^kbuf, sources[idx])
         codec.body_codec_put_string(^kbuf, sig_hashes[idx])
-        codec.body_codec_put_string(^kbuf, closures[idx])
+        codec.body_codec_put_string(^kbuf, closures_mut[idx])
         after_closure: kbuf.bytes.len()
         if target_plain {
             codec.body_codec_put_string(^kbuf, "target-plain-v1")
@@ -3172,11 +3309,6 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
             if reflects[idx] || targets[idx].len() != 0 || !jet_inc_snapshot_layout(row) {
                 functions[idx] = [JetIncFunction]{}
             } else {
-                // This node has no non-Core dependency edges or landed
-                // values. Its closure consists solely of its own facts,
-                // signature and source. The per-function keys above cover
-                // source layout, all headers and each actual dependency.
-                // Preserve registration, build and target facts verbatim.
                 suffix: kbuf.bytes.slice(after_closure, kbuf.bytes.len())
                 kbuf.bytes = kbuf.bytes.slice(0, source_at)
                 codec.body_codec_put_string(^kbuf, jet_inc_module_facts(graph, row))
@@ -3188,13 +3320,17 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
                 }
             }
         }
-        value_key: sha256.hex2("{key}|{whole[idx]}|{limits.fuel}|{limits.max_call_depth}|{limits.max_collection_len}")
         paths.push(jet_inc_entry_path(cache_dir, "sema", key))
-        value_paths.push(if target_plain { "" } else { jet_inc_entry_path(cache_dir, "sema", value_key) })
         module_keys.push(key)
-        value_keys.push(value_key)
     }
     ^files: jet_inc_read_files(paths, request.compiler_threads)
+    // A module's entry names the modules whose code its values ran.
+    index: jet_inc_row_index(mod_texts)
+    ^value_paths: [String]{}
+    loop (idx, file) in files {
+        value_key: if target_plain { "" } else { jet_inc_entry_values_key(file, module_keys[idx], values_context, limits_text, index, mod_texts, sources) }
+        value_paths.push(if value_key == "" { "" } else { jet_inc_entry_path(cache_dir, "sema", value_key) })
+    }
     files.reverse()
     ^value_files: jet_inc_read_files(value_paths, request.compiler_threads)
     value_files.reverse()
@@ -3222,8 +3358,13 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         if loaded_opt == None && file == .Val(raw) {
             if target_plain {
                 loaded_opt = jet_inc_target_open(module_keys[idx], raw, context)
-            } else {
-                loaded_opt = jet_inc_plain_bodies(raw, context, ^lacks_values)
+            } else if core_bodies.read3(raw) == .Val(bodies) {
+                if bodies.head.context == context || bodies.head.context == reads_context {
+                    loaded_opt = Val(bodies)
+                } else if bodies.head.context.starts_with(values_context) {
+                    loaded_opt = Val(bodies)
+                    lacks_values = true
+                }
             }
         }
         if target_plain && loaded_opt == None && functions[idx].len() > 0 {
@@ -3254,6 +3395,8 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         sink.progress("counters.sema.inc_hits", hits, -1)
         sink.progress("counters.sema.inc_misses", misses, -1)
         sink.progress("counters.sema.inc_value_hits", value_hits, -1)
+        // Modules a rule or a template wrote part of: no entry can name them.
+        sink.progress("counters.sema.inc_left_unstorable", unstorable, -1)
     }
     IncSemaPlan{
         cache_dir: cache_dir,
@@ -3262,7 +3405,9 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         partial: partial.move(),
         module_keys: module_keys.move(),
         capture: plan_capture.move(),
-        value_keys: value_keys.move(),
+        texts: mod_texts.move(),
+        sources: sources,
+        limits: limits_text,
         targets: targets,
         hits: hits,
         misses: misses,
@@ -3272,60 +3417,208 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
 // Persists captured user-module body packets after a clean finalization;
 // fail-closed here on incomplete modules or modules with errors. A body that
 // holds build-time values rests on the code that ran, wherever it is written:
-// it goes only into the module's entry keyed by whole sources, and into none
-// when one of `values` read a file in a module its code may come from.
-jet_inc_save_sema_modules: fn(plan: IncSemaPlan, graph: shared3_mod.RegistrationGraph, modules: ^[shared3_mod.GraphModuleResult], values: [shared3_mod.ComptimeItemValue]) -[FS]> () {
-    if plan.cache_dir == "" { return }
+// it goes only into the module's entry keyed by the sources of the modules of
+// `functions`, every function the build checked to run, and of the modules
+// whose places the build's code holds (jet_inc_placed_modules); so does every
+// body of a module that imports one of those. It goes into none when one
+// of `values` read a file in a module its code may come from. A declaration
+// that code reads is in the module's own key. The trace counts the modules it
+// leaves out by reason (`sema.inc_left_…`).
+jet_inc_save_sema_modules: fn(plan: IncSemaPlan, graph: shared3_mod.RegistrationGraph, modules: ^[shared3_mod.GraphModuleResult], values: [shared3_mod.ComptimeItemValue], functions: [shared3_mod.ComptimeFunctionResult]{[shared3_mod.ComptimeFunctionResult]{}}, trace_sink: trace.CompilerTraceSink?{None}) -[IO, FS, State.Replace, Time]> () {
+    if plan.cache_dir == "" || jet_inc_reads_every_file(graph) { return }
     context: shared3_mod.context2(graph)
     ^read: [loop _ in plan.targets { false }]
+    ^read_anywhere: false
     loop value in values {
         if !value.reads || (value.kind != shared3_mod.ComptimeItemKind.BodyExpression && value.kind != shared3_mod.ComptimeItemKind.DSL) { skip }
-        if plan.target_plain {
-            row: jet_inc_owner_row(graph, value.module_identity)
-            if row < 0 || row >= read.len() { return }
-            read[row] = true
-        } else {
-            mid: Int{value.module_identity.id}
-            if mid < 0 || mid >= graph.module_rows.len() { return }
-            row: graph.module_rows[mid]
-            if row >= 0 && row < read.len() { read[row] = true }
-        }
+        row: if names_mod.module_is_core(value.module_identity) { -1 } else if plan.target_plain { jet_inc_owner_row(graph, value.module_identity) } else { shared3_mod.registration_module_index2(graph, value.module_identity) ?? -1 }
+        if row >= 0 && row < read.len() { read[row] = true } else if plan.target_plain { return } else { read_anywhere = true }
     }
     clean: if plan.target_plain { jet_inc_constant_free(graph, values) } else { [Bool]{} }
-    reads: jet_inc_importers(^^read, plan.targets)
+    reads: if read_anywhere { [loop _ in plan.targets { true }] } else { jet_inc_importers(^^read, plan.targets) }
+    ^saved: 0
+    ^left_reported: 0
+    ^left_empty: 0
+    ^left_values: 0
+    placed: jet_inc_placed_modules(graph)
+    ran: jet_inc_ran_modules(graph, functions, placed)
+    rests: jet_inc_importers(^^placed, plan.targets)
+    ran_text: ([loop row in ran { if row < 0 || row >= plan.texts.len() { "?" } else { "{plan.texts[row]}" } }]).join("\n")
+    owners: jet_inc_value_owners(values)
     limit: if plan.module_keys.len() < modules.len() { plan.module_keys.len() } else { modules.len() }
     loop idx in 0..<limit {
         if !plan.capture[idx] { skip }
         key: plan.module_keys[idx]
         if key == "" { skip }
-        if !modules[idx].complete || has_errors2(modules[idx].diagnostics) || modules[idx].core_bodies.len() == 0 {
+        // A generic body's `#run` site is staged once per instance, from the
+        // check that found it: a module that holds one is always checked.
+        if modules[idx].comptime_body_sources.any(fn(source) { shared3_mod.comptime_generic_site(source) }) {
+            left_values += 1
             skip
         }
+        if !modules[idx].complete || has_errors2(modules[idx].diagnostics) {
+            left_reported += 1
+            skip
+        }
+        if modules[idx].core_bodies.len() == 0 {
+            left_empty += 1
+            skip
+        }
+        saved += 1
         bodies: foundation.compiler_take_rows<shared3_mod.CoreBody>(^modules[idx].core_bodies)
         if plan.target_plain {
             if idx < plan.functions.len() && plan.functions[idx].len() > 0 && !reads[idx] && idx < clean.len() && clean[idx] {
                 jet_inc_save_functions(plan.cache_dir, plan.functions[idx], graph, bodies, context, idx)
             }
-            // A partial load only recaptures misses. Never publish those
-            // as a complete module under the exact source key.
             if idx < plan.partial.len() && plan.partial[idx] { skip }
-            // Always select the final capture before omitting valued
-            // functions. Their expressions are checked afresh on every run.
             plain: core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context, plain_only: true)
             if plain.len() > 0 {
                 jet_inc_save_sema_entry(plan.cache_dir, key, idx, jet_inc_target_seal(key, ^^plain))
             }
             skip
         }
-        if (loop body in bodies { if body.valued { break true } } ?? false) {
-            subset_context: if reads[idx] { "{context}{JET_INC_SEMA_READS}" } else { "{context}{JET_INC_SEMA_VALUES}" }
-            plain: core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, bodies.copy(), subset_context, plain_only: true)
-            jet_inc_save_sema_entry(plan.cache_dir, key, idx, plain)
-            if !reads[idx] { jet_inc_save_sema_entry(plan.cache_dir, plan.value_keys[idx], idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context)) }
+        if rests[idx] || (loop body in bodies { if body.valued || owners.has_key(body.key) { break true } } ?? false) {
+            plain: [loop body in bodies {
+                if rests[idx] || body.valued || owners.has_key(body.key) { skip }
+                body.copy()
+            }]
+            jet_inc_save_sema_entry(plan.cache_dir, key, idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^plain, if reads[idx] { "{context}{JET_INC_SEMA_READS}" } else { "{context}{JET_INC_SEMA_VALUES}\n{ran_text}" }))
+            value_key: jet_inc_values_key(key, plan.limits, ran, plan.texts, plan.sources)
+            if reads[idx] || value_key == "" { left_values += 1 } else { jet_inc_save_sema_entry(plan.cache_dir, value_key, idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context)) }
         } else {
             jet_inc_save_sema_entry(plan.cache_dir, key, idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context))
         }
     }
+    if trace_sink == .Val(sink) {
+        sink.progress("counters.sema.inc_saved", saved, -1)
+        // Its checks end with a report, it has no checked body, or its bodies
+        // with build-time values stay out because a run read a file.
+        sink.progress("counters.sema.inc_left_reported", left_reported, -1)
+        sink.progress("counters.sema.inc_left_empty", left_empty, -1)
+        sink.progress("counters.sema.inc_left_values", left_values, -1)
+        if read_anywhere { sink.progress("counters.sema.inc_read_anywhere", 1, -1) }
+    }
+}
+
+// The keys of the functions whose checks took one of `values`, wherever the
+// site is written: a default inside a default lands in the module that
+// declares it, for the function that leaves it out. A stand-in's or an
+// instance's owner is its function's key with more behind a `.` or a `#`, so
+// each such prefix is one of the keys.
+priv jet_inc_value_owners: fn(values: [shared3_mod.ComptimeItemValue]) -> [String:Bool] {
+    ^owners: [String:Bool]{}
+    loop value in values {
+        if value.place == .Val(place) {
+            ^prefix: ""
+            loop part in place.owner.replace("#", ".#").split(".").to_list() {
+                prefix = if prefix == "" { "{part}" } else if part.starts_with("#") { "{prefix}{part}" } else { "{prefix}.{part}" }
+                owners[prefix] = true
+            }
+        }
+    }
+    owners
+}
+
+#Test("a landed value is owned by the function that took it, also through a stand-in or an instance") {
+    span: foundation.Span{start: 1, end: 2}
+    landed: fn(owner: String) -> [shared3_mod.ComptimeItemValue] {
+        [shared3_mod.ComptimeItemValue]{shared3_mod.ComptimeItemValue{module_identity: names_mod.ModuleID{id: 1}, key: "k", destination_key: "k", kind: shared3_mod.ComptimeItemKind.BodyExpression, value: foundation.TComptimeValue.Unit, ty: foundation.TYPE_ID_INT, place: Val(shared3_mod.ComptimeBodyPlace{owner: owner.copy(), source: span, site: span})}}
+    }
+    assert(jet_inc_value_owners(landed("up.v")).has_key("up.v"))
+    assert(jet_inc_value_owners(landed("up.v.lower.3.4")).has_key("up.v"))
+    assert(jet_inc_value_owners(landed("up.v#Int")).has_key("up.v"))
+    assert(!jet_inc_value_owners(landed("up.v")).has_key("up.w"))
+}
+
+// The rows of the modules that hold one of `functions` or that `placed`
+// marks, -1 for a function of no registered module. Core's functions are left
+// out: the key of every entry holds Core's digest.
+priv jet_inc_ran_modules: fn(graph: shared3_mod.RegistrationGraph, functions: [shared3_mod.ComptimeFunctionResult], placed: [Bool]) -> [Int] {
+    ^seen: [Int:Bool]{}
+    loop (row, held) in placed { if held { seen[row] = true } }
+    loop function in functions {
+        if names_mod.module_is_core(function.module_identity) { skip }
+        seen[shared3_mod.registration_module_index2(graph, function.module_identity) ?? -1] = true
+    }
+    ^rows: [loop (row, _) in seen { row }]
+    rows.sort()
+    rows
+}
+
+// The key of the entry of the module keyed `key` that holds its build-time
+// values: they stand while each module of `ran`, rows of `texts` whose code
+// the build ran to make them, has the source it had. "" when a row names no
+// module with a source: such a run can't be compared later.
+priv jet_inc_values_key: fn(key: String, limits: String, ran: [Int], texts: [String], sources: [String]) -> String {
+    ^out: body_codec_rows.body_codec_out()
+    codec.body_codec_put_string(^out, key)
+    codec.body_codec_put_string(^out, limits)
+    loop row in ran {
+        if row < 0 || row >= texts.len() || texts[row] == "" { return "" }
+        codec.body_codec_put_string(^out, texts[row])
+        codec.body_codec_put_string(^out, sources[row])
+    }
+    sha256.hex_of_bytes(out.bytes)
+}
+
+// A module's row by its name in `texts`; Core modules ("") have none.
+priv JetIncRowIndex: struct {
+    names: names_mod.NameTable,
+    // Row of each name, by the name's id.
+    rows: [Int],
+}
+
+priv jet_inc_row_index: fn(texts: [String]) -> JetIncRowIndex {
+    ^index: JetIncRowIndex{names: names_mod.name_table_sized(texts.len()), rows: [Int]{}}
+    loop (row, text) in texts {
+        if text == "" { skip }
+        id: Int{names_mod.name_intern(^index.names, text).id}
+        loop index.rows.len() <= id { index.rows.push(-1) }
+        index.rows[id] = row
+    }
+    index
+}
+
+// The rows of the modules named in `lines` after its first line, -1 for one
+// that is gone.
+priv jet_inc_named_rows: fn(lines: String, index: JetIncRowIndex) -> [Int] {
+    ^rows: [Int]{}
+    loop (at, name) in lines.split("\n").to_list() {
+        if at == 0 || name == "" { skip }
+        rows.push(if names_mod.name_find(index.names, name) == .Val(found) { index.rows[Int{found.id}] } else { -1 })
+    }
+    rows
+}
+
+// The key of the entry with the build-time values that the module entry `file`
+// names (jet_inc_values_key); "" when `file` is no entry that lacks them.
+priv jet_inc_entry_values_key: fn(file: [U8]?, key: String, values_context: String, limits: String, index: JetIncRowIndex, texts: [String], sources: [String]) -> String {
+    if file == .Val(bytes) {
+        if core_bodies.head3(bytes) == .Val(head) {
+            if !head.context.starts_with("{values_context}\n") { return "" }
+            // The first line is the context itself.
+            return jet_inc_values_key(key, limits, jet_inc_named_rows(head.context, index), texts, sources)
+        }
+    }
+    ""
+}
+
+#Test("a module's build-time values stand until a module whose code ran changes") {
+    texts: [String]{"app/main", "", "app/rules", "app/view"}
+    index: jet_inc_row_index(texts)
+    ran: jet_inc_named_rows("context\napp/rules", index)
+    assert_eq(ran, [Int]{2})
+    key: jet_inc_values_key("k", "9|9|9", ran, texts, [String]{"1", "", "2", "3"})
+    assert(key != "")
+    assert_eq(jet_inc_values_key("k", "9|9|9", ran, texts, [String]{"4", "", "2", "5"}), key)
+    assert(jet_inc_values_key("k", "9|9|9", ran, texts, [String]{"1", "", "6", "3"}) != key)
+    assert(jet_inc_values_key("k", "8|9|9", ran, texts, [String]{"1", "", "2", "3"}) != key)
+    assert(jet_inc_values_key("j", "9|9|9", ran, texts, [String]{"1", "", "2", "3"}) != key)
+    // A module that is gone, and Core, which has no source here.
+    gone: jet_inc_named_rows("context\napp/old", index)
+    assert_eq(gone, [Int]{-1})
+    assert_eq(jet_inc_values_key("k", "9|9|9", gone, texts, [String]{"1", "", "2", "3"}), "")
+    assert_eq(jet_inc_values_key("k", "9|9|9", [Int]{1}, texts, [String]{"1", "", "2", "3"}), "")
 }
 
 priv jet_inc_save_sema_entry: fn(cache_dir: String, key: String, idx: Int, encoded: [U8]) -[FS]> () {
@@ -3489,7 +3782,8 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         src_hashes.push("{sha256.hex2(row.source)}|{jet_inc_module_facts(graph, row)}")
         mod_texts.push("{names_mod.module_text(graph.module_table, row.module_identity)}")
     }
-    closures: jet_inc_closure_digests(jet_inc_build_dep_graph(graph, is_core), mod_texts, src_hashes)
+    targets: jet_inc_build_dep_graph(graph, is_core)
+    closures: jet_inc_closure_digests(targets, mod_texts, src_hashes)
     context: shared3_mod.context2(graph)
     bf: graph.build_facts
     // The evaluator's limits decide whether a value folds or fails.
@@ -3568,10 +3862,17 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
                                 }
                             }
                             graph.comptime_ran.extend(decoded.ran.move())
+                            // A value taken from the store is not checked
+                            // again, so its places are noted here.
+                            loop (at, text) in mod_texts {
+                                if text == "" || !decoded.places.contains(text) { skip }
+                                loop segment in graph.modules[at].source_segments { ^_: names_mod.name_intern(^graph.interner.places, segment.source_file) }
+                            }
                             if decoded.pool_pins.len() > 0 {
                                 pool_pins.extend(decoded.pool_pins.move())
                             }
                             values.extend(decoded.values.move())
+                            module_inputs[idx] = decoded.inputs.move()
                             loaded_hit = true
                         }
                     }
@@ -3623,6 +3924,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             module_pool_pins: module_pool_pins.move(),
             module_ran: module_ran.move(),
             module_tainted: module_tainted.move(),
+            targets: targets,
             module_read: [loop _ in 0..<count { false }],
             eligible_keys: eligible_keys.move(),
             eligible_counts: eligible_counts.move(),
@@ -3725,16 +4027,44 @@ jet_inc_comptime_drain_item: fn(plan: ^IncComptimePlan, graph: shared3_mod.Regis
             plan.module_tainted[mr] = true
         }
     }
-    if read && mr >= 0 && mr < plan.module_read.len() { plan.module_read[mr] = true }
+    // A Core module's run counts too, though its values are never stored.
+    if read {
+        if shared3_mod.registration_module_index2(graph, source.module_identity) == .Val(row) {
+            if row < plan.module_read.len() { plan.module_read[row] = true }
+            // What it read stands in no entry's inputs, so nothing made from
+            // it may be stored.
+            if !track && row < plan.module_tainted.len() { plan.module_tainted[row] = true }
+        }
+    }
+}
+
+// A module's constant may be made from another module's, so its entry rests on
+// all that one read too: every captured module takes over the inputs of the
+// modules it imports, directly or not, and the mark that a read is in none.
+priv jet_inc_comptime_inherit_inputs: fn(plan: ^IncComptimePlan) {
+    plan.module_tainted = jet_inc_importers(foundation.compiler_take_rows<Bool>(^plan.module_tainted), plan.targets)
+    own: [loop rows in plan.module_inputs { rows.len() }]
+    loop (low, count) in own {
+        if count == 0 { skip }
+        loop (upper, reached) in jet_inc_importers([loop row in 0..<own.len() { row == low }], plan.targets) {
+            if !reached || upper == low || !plan.capture[upper] { skip }
+            loop at in 0..<count {
+                row: ComptimeInputRecord{path: "{plan.module_inputs[low][at].path}", file: "{plan.module_inputs[low][at].file}", sha256: "{plan.module_inputs[low][at].sha256}", glob: "{plan.module_inputs[low][at].glob}"}
+                plan.module_inputs[upper].push(row)
+            }
+        }
+    }
 }
 
 // Persists pure comptime item values, recorded file/glob inputs, and
 // `IRPoolMark` pins for each untainted cache-miss module after a clean
 // comptime run.
 jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.RegistrationGraph, values: [shared3_mod.ComptimeItemValue]) -[FS]> () {
-    if plan.cache_dir == "" || plan.misses == 0 { return }
+    if plan.cache_dir == "" || plan.misses == 0 || jet_inc_reads_every_file(graph) { return }
     count: graph.modules.len()
     limit: if plan.module_keys.len() < count { plan.module_keys.len() } else { count }
+    jet_inc_comptime_inherit_inputs(^plan)
+    places: [loop (row, held) in jet_inc_placed_modules(graph) if held { "{names_mod.module_text(graph.module_table, graph.modules[row].module_identity)}" }]
     ^mod_val_indices: [[Int]]{}
     loop _ in 0..<limit { mod_val_indices.push([Int]{}) }
     loop vi in 0..<values.len() {
@@ -3813,6 +4143,7 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
             codec.body_codec_put_string(^outer, pin.cause)
         }
         codec.put_list_string(^outer, [loop name in plan.module_ran[mr].texts if name != "" { "{name}" }])
+        codec.put_list_string(^outer, places)
         codec.put_list_type(^outer, type_list)
         codec.put_list_u8(^outer, inner.bytes)
         if outer.bytes.len() > 0 {
