@@ -1648,11 +1648,28 @@ builtin_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     if operation == .JoinSep && operands.len() == 2 {
         element: shared3.iter_element(m, p, receiver_ty)
         if !foundation.type_is_none(element) {
+            elem_row: shared3.value_type2(^m, p, element) ?? return shared3.type_fail(m, p, ^b, span, element)
             drain: shared3.core_role_row(p, "IterToList") ?? return shared3.fail_slot(^b, span, "Core role IterToList absent from the program")
             drained: shared3.call_row_typed_values(^m, p, ^b, drain, [foundation.TypeID]{element}, [Int]{operands[0]}, span)
             if shared3.failed2(b) { return -1 }
-            joined: shared3.route2(^m, p, ^b, "jet_list_join", [Int]{drained, operands[1]}, [Bool]{true, true}, ty, span)
+            separator: operands[1]
+            release_mark: b.statement_guards.len()
+            shared3.ir_route_guard(^m, p, ^b, drained, span)
+            shared3.ir_route_guard(^m, p, ^b, separator, span)
+            builder: shared3.text_builder(p, ^m, ^b)
+            walk: shared3.walk_open(p, ^m, ^b, drained, elem_row)
+            zero: shared3.word_const(^m, ^b, 0)
+            later: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, walk.index, zero)
+            shared3.open_if(^b.f, later, b.line)
+            _: shared3.runtime3(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, separator}, -1)
+            shared3.end2(^b.f, b.line)
+            shared3.render_push_value(^m, p, ^b, builder, walk.item, shared3.Render.Show, span)
+            shared3.walk_close(p, ^m, ^b, walk)
+            string_row: shared3.string_row2(^m)
+            joined: shared3.runtime3(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
             shared3.release3(m, ^b, drained)
+            shared3.release3(m, ^b, separator)
+            shared3.ir_unguard_releases(^b, release_mark)
             return joined
         }
     }
