@@ -943,15 +943,53 @@ X64_INC_PACK_MOST: 160
 X64_INC_PACK_MOST_BYTES: 2000000000
 
 // What the packs in a folder hold, by function key. The maps keep their bytes
-// when another build removes a pack.
+// when another build removes a pack. Keys stay inside their mapped pack bytes
+// and are indexed by a flat 64-bit FNV-1a bucket chain with exact byte
+// comparison on lookup (zero per-entry String allocations on open).
 IRX64IncStore: struct {
     dir: String{""},
     maps: [inc_x64_files.MappedFile]{[inc_x64_files.MappedFile]{}},
-    row_of: [String:Int]{[String:Int]{}},
+    buckets: [Int]{[Int]{}},
+    mask: Int{0},
+    next: [Int]{[Int]{}},
+    hashes: [U64]{[U64]{}},
+    key_start: [Int]{[Int]{}},
+    key_end: [Int]{[Int]{}},
     map: [Int]{[Int]{}},
     start: [Int]{[Int]{}},
     end: [Int]{[Int]{}},
     renew: Bool{false},
+}
+
+priv x64_inc_hash_slice: fn(bytes: [U8], start: Int, end: Int) -> U64 {
+    ^h: U64{14695981039346656037}
+    loop i in start..<end {
+        h = wrapping((h ~ U64{bytes[i]}) * U64{1099511628211})
+    }
+    h
+}
+
+priv x64_inc_bytes_match: fn(a: [U8], b: [U8]) -> Bool {
+    n: b.len()
+    if a.len() != n { return false }
+    loop i in 0..<n {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+x64_inc_find: fn(store: IRX64IncStore, key: String) -> Int? {
+    if store.buckets.len() == 0 { return None }
+    kb: key.bytes()
+    h: x64_inc_hash_slice(kb, 0, kb.len())
+    ^at: store.buckets[Int{h & U64{store.mask}}]
+    loop at >= 0 {
+        if store.hashes[at] == h && x64_inc_bytes_match(store.maps[store.map[at]].bytes[store.key_start[at]..<store.key_end[at]], kb) {
+            return Val(at)
+        }
+        at = store.next[at]
+    }
+    None
 }
 
 // The functions of one thread's next pack.
@@ -964,48 +1002,99 @@ IRX64IncPack: struct {
     body: IRX64Buf{IRX64Buf{bytes: [U8]{}}},
 }
 
+priv x64_inc_pack_count: fn(mapped: inc_x64_files.MappedFile) -> Int {
+    size: mapped.len()
+    front: mapped.bytes[0..<(if size < X64_INC_PACK_FRONT { size } else { X64_INC_PACK_FRONT })]
+    ^cur: IRX64Cursor{at: 0, end: front.len(), failed: false}
+    if x64_get_str(front, ^cur) != X64_INC_PACK_MAGIC { return 0 }
+    count: x64_get_uvarint(front, ^cur)
+    head_len: x64_get_uvarint(front, ^cur)
+    if cur.failed || count < 0 || head_len > size - cur.at { return 0 }
+    count
+}
+
 x64_inc_open: fn(dir: String) -[FS.Read]> IRX64IncStore {
     ^store: IRX64IncStore{dir: dir.copy()}
     ^total: 0
+    ^total_entries: 0
     loop entry in inc_x64_files.list_dir_or(store.dir, [inc_x64_files.DirEntry]{}, "*.pack") {
         mapped: inc_x64_files.map("{store.dir}/{entry.name}") !! skip
         total += mapped.len()
-        x64_inc_index(^store, mapped)
+        total_entries += x64_inc_pack_count(mapped)
         store.maps.push(^^mapped)
+    }
+    if total_entries > 0 {
+        ^cap: 16
+        target: total_entries * 2
+        loop cap < target { cap = cap * 2 }
+        store.mask = cap - 1
+        store.buckets.try_reserve(cap) !! ()
+        loop _ in 0..<cap { store.buckets.push(-1) }
+        store.next.try_reserve(total_entries) !! ()
+        store.hashes.try_reserve(total_entries) !! ()
+        store.key_start.try_reserve(total_entries) !! ()
+        store.key_end.try_reserve(total_entries) !! ()
+        store.map.try_reserve(total_entries) !! ()
+        store.start.try_reserve(total_entries) !! ()
+        store.end.try_reserve(total_entries) !! ()
+        loop map_idx in 0..<store.maps.len() {
+            x64_inc_index(^store, map_idx)
+        }
     }
     store.renew = store.maps.len() > X64_INC_PACK_MOST || total > X64_INC_PACK_MOST_BYTES
     store
 }
 
-// Lists the functions of `mapped`, the pack that joins the maps next. A pack
-// that isn't whole lists none. Only slices leave a map: its bytes passed on
-// whole are copied.
-priv x64_inc_index: fn(store: ^IRX64IncStore, mapped: inc_x64_files.MappedFile) {
-    size: mapped.len()
-    front: mapped.bytes[0..<(if size < X64_INC_PACK_FRONT { size } else { X64_INC_PACK_FRONT })]
+// Lists the functions of `store.maps[map_idx]`. A pack that isn't whole lists
+// none. Only slices leave a map: its bytes passed on whole are copied.
+priv x64_inc_index: fn(store: ^IRX64IncStore, map_idx: Int) {
+    size: store.maps[map_idx].len()
+    front: store.maps[map_idx].bytes[0..<(if size < X64_INC_PACK_FRONT { size } else { X64_INC_PACK_FRONT })]
     ^cur: IRX64Cursor{at: 0, end: front.len(), failed: false}
     if x64_get_str(front, ^cur) != X64_INC_PACK_MAGIC { return }
     count: x64_get_uvarint(front, ^cur)
     head_len: x64_get_uvarint(front, ^cur)
     if cur.failed || head_len > size - cur.at { return }
-    first: cur.at + head_len
-    head: mapped.bytes[cur.at..<first]
+    head_base: cur.at
+    first: head_base + head_len
+    head: store.maps[map_idx].bytes[head_base..<first]
     cur = IRX64Cursor{at: 0, end: head.len(), failed: false}
-    ^keys: [String]{}
+    ^kstarts: [Int]{}
+    ^kends: [Int]{}
+    ^khashes: [U64]{}
     ^ends: [Int]{}
+    kstarts.try_reserve(count) !! ()
+    kends.try_reserve(count) !! ()
+    khashes.try_reserve(count) !! ()
+    ends.try_reserve(count) !! ()
     ^at: first
     loop _ in 0..<count {
-        keys.push(x64_get_str(head, ^cur))
+        klen: x64_get_count(head, ^cur, 1)
+        if cur.failed { return }
+        ks: cur.at
+        ke: ks + klen
+        cur.at = ke
         len: x64_get_uvarint(head, ^cur)
         if cur.failed || len > size - at { return }
+        kstarts.push(head_base + ks)
+        kends.push(head_base + ke)
+        khashes.push(x64_inc_hash_slice(head, ks, ke))
         at += len
         ends.push(at)
     }
     if at != size || cur.at != cur.end { return }
     at = first
+    mask: U64{store.mask}
     loop index in 0..<count {
-        store.row_of[keys[index]] = store.map.len()
-        store.map.push(store.maps.len())
+        row: store.map.len()
+        h: khashes[index]
+        b: Int{h & mask}
+        store.next.push(store.buckets[b])
+        store.buckets[b] = row
+        store.hashes.push(h)
+        store.key_start.push(kstarts[index])
+        store.key_end.push(kends[index])
+        store.map.push(map_idx)
         store.start.push(at)
         at = ends[index]
         store.end.push(at)
@@ -1072,7 +1161,7 @@ priv x64_inc_select_or_load: fn(
         return shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
     }
     key: x64_inc_function_key(m, row, inc.config, poll, trap, turn, zone_plot, zone_frame)
-    if inc.store.row_of.get(key.hash) == .Val(at) {
+    if x64_inc_find(inc.store, key.hash) == .Val(at) {
         kept: x64_inc_kept(inc.store, at)
         if x64_inc_decode(m, row, kept, key) == .Val(hit) {
             ^_: inc.hits.add(1)
@@ -1517,8 +1606,8 @@ x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shared3.Modu
         x64_inc_pack_write(^pack, "{tmp.path}/x64", "1.0")
         store: x64_inc_open("{tmp.path}")
         assert_eq(store.start.len(), 2)
-        assert_eq(x64_inc_kept(store, store.row_of.get("ab") ?? 9), [U8]{U8{2}, U8{3}})
-        assert_eq(x64_inc_kept(store, store.row_of.get("cd") ?? 9), [U8]{U8{4}})
+        assert_eq(x64_inc_kept(store, x64_inc_find(store, "ab") ?? 9), [U8]{U8{2}, U8{3}})
+        assert_eq(x64_inc_kept(store, x64_inc_find(store, "cd") ?? 9), [U8]{U8{4}})
         size: store.maps[0].len()
         ^cuts: [[U8]]{[U8]{}}
         cuts.push(store.maps[0].bytes[0..<(size - 1)])
@@ -1542,7 +1631,7 @@ x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shared3.Modu
     if inc_x64_files.temp_dir("jet-inc-x64-pack") == .Ok(tmp) {
         x64_inc_pack_write(^pack, "{tmp.path}/x64", "1.0")
         store: x64_inc_open("{tmp.path}")
-        at: store.row_of.get("small") ?? 9
+        at: x64_inc_find(store, "small") ?? 9
         ^sum: 0
         started: inc_x64_time.instant()
         loop _ in 0..<5000 { sum += Int{x64_inc_kept(store, at)[0]} }

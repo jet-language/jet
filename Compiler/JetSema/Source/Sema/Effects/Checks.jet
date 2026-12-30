@@ -1155,41 +1155,72 @@ effect_check_state: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModul
 
 // Direct storage accesses and the named bounds of erased calls seed the
 // same deny-only set. Unnamed bounds travel separately as touches_unknown.
-priv effect_seed_touch: fn(names: ^[String], pending: ^[shared3.EffectPending], raw_words: names_mod.NameTable, index: Int, name: String) {
+priv effect_seed_global: fn(raw_words: names_mod.NameTable, global_table: ^names_mod.NameTable, global_seeds: ^[[Int]], index: Int, name: String) {
     if names_mod.name_find(raw_words, name) != None { return }
-    if shared3.effect_set_add(^names, name) { pending.push(shared3.EffectPending{node: index, name: name.copy()}) }
+    id: names_mod.name_index(names_mod.name_intern(^global_table, name)) - 1
+    loop global_seeds.len() <= id { global_seeds.push([Int]{}) }
+    global_seeds[id].push(index)
 }
 
 // Each node's touch set (TEffectFacts.touches): the tracked module variables
 // (changeable storage bindings that are not raw words) it reads or writes
 // itself, then every one a function it calls or takes as a value touches,
 // carried up `callers` and `extra_callers` (sema_effect_state_extra_callers)
-// until nothing grows. Each name reaches each caller once.
+// until nothing grows. Each name reaches each caller once, in exact
+// `effect_set_add` order.
 effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_callers: [[Int]], raw_words: names_mod.NameTable) -> [[String]] {
-    ^touches: ([loop _ in nodes { [String]{} }])
-    ^pending: [shared3.EffectPending]{}
+    count: nodes.len()
+    ^touches: ([loop _ in 0..<count { [String]{} }])
+    ^global_table: names_mod.name_table_sized(32)
+    ^global_seeds: [[Int]]{}
     loop (index, node) in nodes {
         rare: node.rare ?? skip
         loop write in rare.module_state.writes {
-            if write.storage { effect_seed_touch(^touches[index], ^pending, raw_words, index, write.name) }
+            if write.storage { effect_seed_global(raw_words, ^global_table, ^global_seeds, index, write.name) }
         }
         loop read in rare.module_state.reads {
-            if read.storage { effect_seed_touch(^touches[index], ^pending, raw_words, index, read.name) }
+            if read.storage { effect_seed_global(raw_words, ^global_table, ^global_seeds, index, read.name) }
         }
         loop erased in rare.erased_calls {
-            loop name in erased.reads { effect_seed_touch(^touches[index], ^pending, raw_words, index, name) }
-            loop name in erased.writes { effect_seed_touch(^touches[index], ^pending, raw_words, index, name) }
+            loop name in erased.reads { effect_seed_global(raw_words, ^global_table, ^global_seeds, index, name) }
+            loop name in erased.writes { effect_seed_global(raw_words, ^global_table, ^global_seeds, index, name) }
         }
     }
-    ^cursor: 0
-    loop cursor < pending.len() {
-        incoming: pending[cursor]
-        cursor += 1
-        loop caller in callers[incoming.node] {
-            if shared3.effect_set_add(^touches[caller], incoming.name) { pending.push(shared3.EffectPending{node: caller, name: incoming.name.copy()}) }
+    num_globals: global_seeds.len()
+    if num_globals == 0 { return touches }
+    // Sort unique global names once by `(effect_rank, name)` so each per-global
+    // BFS appends directly into `touches[node]` in canonical sorted order.
+    ^order: [loop g in 0..<num_globals { g }]
+    ranks: [loop g in 0..<num_globals { effect_rank(global_table.texts[g + 1]) }]
+    order.sort_by(fn(left: Int, right: Int) { (ranks[left] <=> ranks[right]).then(global_table.texts[left + 1] <=> global_table.texts[right + 1]) })
+    ^seen: [loop _ in 0..<count { -1 }]
+    ^queue: [Int]{}
+    queue.try_reserve(256) !! ()
+    loop (epoch, g) in order {
+        gname: global_table.texts[g + 1]
+        queue.clear()
+        loop seed in global_seeds[g] {
+            if seen[seed] == epoch { skip }
+            seen[seed] = epoch
+            touches[seed].push(gname.copy())
+            queue.push(seed)
         }
-        loop caller in extra_callers[incoming.node] {
-            if shared3.effect_set_add(^touches[caller], incoming.name) { pending.push(shared3.EffectPending{node: caller, name: incoming.name.copy()}) }
+        ^cursor: 0
+        loop cursor < queue.len() {
+            node: queue[cursor]
+            cursor += 1
+            loop caller in callers[node] {
+                if seen[caller] == epoch { skip }
+                seen[caller] = epoch
+                touches[caller].push(gname.copy())
+                queue.push(caller)
+            }
+            loop caller in extra_callers[node] {
+                if seen[caller] == epoch { skip }
+                seen[caller] = epoch
+                touches[caller].push(gname.copy())
+                queue.push(caller)
+            }
         }
     }
     touches

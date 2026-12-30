@@ -900,6 +900,52 @@ priv jet_inc_sig_text: fn(out: ^codec.BodyCodecOut, program: foundation.Program,
     }
 }
 
+priv jet_inc_sig_text_bytes: fn(program: foundation.Program, source: String) -> [U8] {
+    ^out: body_codec_rows.body_codec_out()
+    jet_inc_sig_text(^out, program, source.bytes())
+    out.bytes.move()
+}
+
+priv jet_inc_sig_texts_range: fn(modules: [shared3_mod.RegistrationModule], is_core: [Bool], start: Int, end: Int) -> [[U8]] {
+    ^out: [[U8]]{}
+    out.try_reserve(end - start) !! ()
+    loop at in start..<end {
+        if is_core[at] {
+            out.push([U8]{})
+        } else {
+            out.push(jet_inc_sig_text_bytes(modules[at].program, modules[at].source))
+        }
+    }
+    out
+}
+
+priv jet_inc_sig_texts_parts: fn(modules: [shared3_mod.RegistrationModule], is_core: [Bool], bounds: [Int], at: Int) -> [[U8]] {
+    if at > bounds.len() - 2 { return [[U8]]{} }
+    if at == bounds.len() - 2 { return jet_inc_sig_texts_range(modules, is_core, bounds[at], bounds[at + 1]) }
+    ^done: [[U8]]{}
+    jet_inc_sig_threads: #Task(.Group) {
+        head: #Task jet_inc_sig_texts_range(modules, is_core, bounds[at], bounds[at + 1])
+        rest: jet_inc_sig_texts_parts(modules, is_core, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv jet_inc_sig_texts: fn(modules: [shared3_mod.RegistrationModule], is_core: [Bool], compiler_threads: threads.CompilerThreads) -> [[U8]] {
+    ^weights: [Int]{}
+    weights.try_reserve(modules.len()) !! ()
+    ^total: 0
+    loop at in 0..<modules.len() {
+        w: if is_core[at] { 0 } else { modules[at].source.len() + 1 }
+        weights.push(w)
+        total += w
+    }
+    workers: threads.compiler_threads_admit(compiler_threads, modules.len(), total, 32768, 0, 0)
+    if workers <= 1 { return jet_inc_sig_texts_range(modules, is_core, 0, modules.len()) }
+    jet_inc_sig_texts_parts(modules, is_core, threads.compiler_threads_partition(weights, workers), 0)
+}
+
 // Computes the deterministic, span-independent `SigHash` of a parsed module:
 // editing any function or method body (or shifting comments/lines) leaves the
 // digest identical; editing any signature, type, field, variant, effect row,
@@ -916,6 +962,19 @@ priv jet_inc_module_sig_hash_with: fn(out: ^codec.BodyCodecOut, program: foundat
     loop imp in program.imports { jet_inc_sig_import(^out, imp) }
     jet_inc_sig_items(^out, program.tables, source_bytes, program.items)
     jet_inc_sig_text(^out, program, source_bytes)
+    sha256.hex_of_bytes(out.bytes)
+}
+
+priv jet_inc_module_sig_hash_prelexed: fn(out: ^codec.BodyCodecOut, program: foundation.Program, source: String, sig_text: [U8]) -> String {
+    source_bytes: source.bytes()
+    out.bytes = [U8]{}
+    codec.body_codec_put_string(^out, "jet-sig-v{JET_INC_SEMA_VERSION}")
+    codec.body_codec_put_bool(^out, program.no_prelude)
+    jet_inc_sig_cap(^out, program.file_cap)
+    codec.body_codec_put_count(^out, program.imports.len())
+    loop imp in program.imports { jet_inc_sig_import(^out, imp) }
+    jet_inc_sig_items(^out, program.tables, source_bytes, program.items)
+    out.bytes.extend(sig_text[0..<sig_text.len()])
     sha256.hex_of_bytes(out.bytes)
 }
 
@@ -3388,23 +3447,22 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     }
     // Compute span-independent SigHash for every non-Core module once; Core is
     // already keyed by `compiler_identity` + `unbound_core_digest`.
+    is_core: [loop row in graph.modules { shared3_mod.core_body_module(row) }]
+    sig_texts: jet_inc_sig_texts(graph.modules, is_core, request.compiler_threads)
     ^sig_out: body_codec_rows.body_codec_out()
     sig_out.names = replace(^graph.interner.names, names_mod.name_table_sized(4))
-    ^is_core: [Bool]{}
     allow_functions: if target_plain { jet_inc_constant_free(graph, comptime_values) } else { [Bool]{} }
     ^functions: [[JetIncFunction]]{}
     ^sig_hashes: [String]{}
     ^mod_texts: [String]{}
-    loop row in graph.modules {
+    loop (idx, row) in graph.modules {
         if target_plain { functions.push([JetIncFunction]{}) }
-        if shared3_mod.core_body_module(row) {
-            is_core.push(true)
+        if is_core[idx] {
             sig_hashes.push("")
             mod_texts.push("")
             skip
         }
-        is_core.push(false)
-        sig_hashes.push(jet_inc_module_sig_hash_with(^sig_out, row.program, row.source))
+        sig_hashes.push(jet_inc_module_sig_hash_prelexed(^sig_out, row.program, row.source, sig_texts[idx]))
         mod_texts.push("{names_mod.module_text(graph.module_table, row.module_identity)}")
         if target_plain && allow_functions[functions.len() - 1] && jet_inc_module_cacheable(row) {
             at: functions.len() - 1

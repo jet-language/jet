@@ -1611,11 +1611,13 @@ program_for_packages: fn(functions: ^^[foundation.FnBody], decls: types_mod.Decl
 
 // Only the replay inputs are borrowed by the queue lane. The tally
 // workers keep the site runs and can start as soon as the edges split.
-priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: shared3.LineageScan, workers: Int, stand_in: [Bool], traits: [[Int]], roots: [Int], runs: [shared3.WaveEdges], reach: ^shared3.WaveReach) -> shared3.PoolFacts {
+priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: shared3.LineageScan, workers: Int, stand_in: [Bool], traits: [[Int]], roots: [Int], runs: [shared3.WaveEdges], reach: ^shared3.WaveReach, trace_sink: trace_mod.CompilerTraceSink?) -> shared3.PoolFacts {
     ^facts: shared3.lineage_facts_none()
     ir_entry_tasks: #Task(.Group) {
         planning: #Task shared3.wave_replay(stand_in, traits, roots, runs)
+        if trace_sink == .Val(sink) { sink.begin("ir.build.pool_plan.facts", "", -1, -1) }
         facts = shared3.lineage_facts(p, ^^pins, scan, workers)
+        if trace_sink == .Val(sink) { sink.end("ir.build.pool_plan.facts", facts.facts.len()) }
         reach = threads_mod.compiler_threads_joined(planning)
     }
     facts
@@ -1672,7 +1674,7 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
                 // Neither task captures the mutable program.
                 ^reach: shared3.WaveReach{}
                 tally_threads: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - 1)
-                p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach)
+                p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach, trace_sink)
                 p.wave = reach.move()
             } else {
                 p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)

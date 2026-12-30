@@ -31,6 +31,7 @@ use {
     test_coverage
     test_outcome
     test_settings: jet_foundation.test_settings
+    threads_mod: jet_foundation.threads
     tool_stages: jet_driver.tool_stages
 }
 
@@ -292,6 +293,54 @@ priv inc_core_digest: fn(entry_path: String) -> String {
 // Pure deterministic Layer-0 whole-build cache key computation covering all
 // inputs, flags, authority, Core digest, runtime key, lock stamp/contributions,
 // hot_text, and authorized source snapshot.
+priv inc_skip_body_jet: fn(body_scope: Bool, rel: String) -> Bool {
+    body_scope && rel.ends_with(".jet") && rel != "package.jet" && !rel.ends_with("/package.jet") && !rel.ends_with("workspace.jet")
+}
+
+priv inc_hash_files_range: fn(files: [shared4.AuthorizedSourceFile], body_scope: Bool, start: Int, end: Int) -> [String] {
+    ^out: [String]{}
+    out.try_reserve(end - start) !! ()
+    loop at in start..<end {
+        if inc_skip_body_jet(body_scope, files[at].relative_path) {
+            out.push("")
+        } else {
+            out.push(sha256.hex2(files[at].source))
+        }
+    }
+    out
+}
+
+priv inc_hash_files_parts: fn(files: [shared4.AuthorizedSourceFile], body_scope: Bool, bounds: [Int], at: Int) -> [String] {
+    if at > bounds.len() - 2 { return [String]{} }
+    if at == bounds.len() - 2 { return inc_hash_files_range(files, body_scope, bounds[at], bounds[at + 1]) }
+    ^done: [String]{}
+    inc_build_hash_threads: #Task(.Group) {
+        head: #Task inc_hash_files_range(files, body_scope, bounds[at], bounds[at + 1])
+        rest: inc_hash_files_parts(files, body_scope, bounds, at + 1)
+        done.extend(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv inc_hash_root_files: fn(files: [shared4.AuthorizedSourceFile], body_scope: Bool) -> [String] {
+    ^weights: [Int]{}
+    weights.try_reserve(files.len()) !! ()
+    ^total: 0
+    loop f in files {
+        w: if inc_skip_body_jet(body_scope, f.relative_path) { 0 } else { f.source.len() + 1 }
+        weights.push(w)
+        total += w
+    }
+    if total < 65536 || files.len() < 8 {
+        return inc_hash_files_range(files, body_scope, 0, files.len())
+    }
+    pool: threads_mod.CompilerThreads{cap: Val(16), cores: 16, memory_available: None}
+    workers: threads_mod.compiler_threads_admit(pool, files.len(), total, 32768, 0, 0)
+    if workers <= 1 { return inc_hash_files_range(files, body_scope, 0, files.len()) }
+    inc_hash_files_parts(files, body_scope, threads_mod.compiler_threads_partition(weights, workers), 0)
+}
+
 inc_build_key_from: fn(
     compiler_id: String,
     runtime_key: String,
@@ -448,16 +497,13 @@ inc_build_key_from: fn(
         inc_put_str(^buf, root.content_hash)
         inc_put_bool(^buf, root.toolchain)
         inc_put_u64(^buf, root.files.len())
-        loop f in root.files {
+        file_hashes: inc_hash_root_files(root.files, body_scope)
+        loop (idx, f) in root.files {
             inc_put_str(^buf, f.path)
             inc_put_str(^buf, f.relative_path)
             // The driver keys individual Jet inputs and their dependencies.
             // Keep manifests and non-source inputs in the surrounding scope.
-            if body_scope && f.relative_path.ends_with(".jet") && f.relative_path != "package.jet" && !f.relative_path.ends_with("/package.jet") && !f.relative_path.ends_with("workspace.jet") {
-                inc_put_str(^buf, "")
-            } else {
-                inc_put_str(^buf, sha256.hex2(f.source))
-            }
+            inc_put_str(^buf, file_hashes[idx])
         }
         inc_put_u64(^buf, root.directories.len())
         loop dir in root.directories {

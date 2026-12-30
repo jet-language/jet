@@ -549,7 +549,7 @@ priv lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, index:
             }
         }
     }
-    if counting {
+    if counting && index.facts.len() > 0 {
         first: p.constant_defs.len() * at /% workers
         last: p.constant_defs.len() * (at + 1) /% workers
         loop row in first..<last { lineage_held_in(p, [foundation.InternerDelta]{}, p.constant_defs[row].ty, ^seen, ^held) }
@@ -1577,16 +1577,16 @@ lineage_facts: fn(p: Program, pins: ^^[PoolMark], scan: LineageScan, worker_limi
     // Pass 1: collect interned `Slots<T[, N]>` and `Lineage<T>` element types.
     loop candidate in scan.carriers {
         id: candidate.id
-        if candidate.slots && lineage_receiver_only(p, scan.carriers, id) { skip }
         if candidate.slots {
             store: foundation.type_syntax(p.interner, id)
             parts: types_mod.slots_parts(store) ?? skip
             elem_id: slots_element_in(p.interner, id)
             if foundation.type_is_none(elem_id) { skip }
+            if lineage_open(p, generics, elem_id) { skip }
+            if lineage_receiver_only(p, scan.carriers, id) { skip }
             bits: if parts.limit == .Val(limit) { types_mod.slots_index_bits(limit) } else { 64 }
             bounded: parts.limit != None
             cause: lineage_shown_in(p.interner, id)
-            if lineage_open(p, generics, elem_id) { skip }
             key: trait_identity_in(p, elem_id)
             hash: names_mod.name_text_hash(key)
             if names_mod.name_column_get_hashed(facts.keys, facts.rows, key, hash) == .Val(row) {
@@ -1639,6 +1639,7 @@ lineage_facts: fn(p: Program, pins: ^^[PoolMark], scan: LineageScan, worker_limi
             facts.open = Val(widest.copy())
         }
     }
+    had_initial_facts: facts.facts.len() > 0
     // A concrete call can be the only binding of a generic carrier.
     // Append such rows in source order after reducing the original index.
     loop tally in tallies {
@@ -1663,6 +1664,21 @@ lineage_facts: fn(p: Program, pins: ^^[PoolMark], scan: LineageScan, worker_limi
             made[row] > 1 -> "more than one store of it is made"
             outside[row] -> "a store of it is made outside the program entry"
             else -> ""
+        }
+    }
+    if scan.stores && !had_initial_facts {
+        ^const_seen: names_mod.name_column_table()
+        ^const_held: [foundation.TypeID]{}
+        loop row in 0..<p.constant_defs.len() {
+            lineage_held_in(p, [foundation.InternerDelta]{}, p.constant_defs[row].ty, ^const_seen, ^const_held)
+        }
+        loop element in const_held {
+            if lineage_open(p, generics, element) {
+                loop row in 0..<facts.facts.len() { facts.facts[row].lineage = "a compile-time store or ID of it may exist" }
+                skip
+            }
+            row: names_mod.name_column_get(facts.keys, facts.rows, trait_identity_in(p, element)) ?? skip
+            facts.facts[row].lineage = "a compile-time store or ID of it may exist"
         }
     }
     loop tally in tallies {
