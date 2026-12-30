@@ -76,7 +76,7 @@ priv FnHashPart: struct {
     h2: [U64],
 }
 
-priv Manifest: struct {
+Manifest: struct {
     ok: Bool,
     stamp: [Int],
     world_sig: String,
@@ -637,9 +637,9 @@ priv fn_sigs_range: fn(interner: foundation.Interner, th: TypeHashes, symbols: t
 
 priv fn_sigs_parts: fn(interner: foundation.Interner, th: TypeHashes, symbols: types_mod.SymbolTable, functions: [foundation.FnBody], indices: [Int], bounds: [Int], at: Int) -> FnSigParts {
     z: Hash128{h1: U64{0}, h2: U64{0}}
-    if at > bounds.len() - 2 { return FnSigParts{meta: z, types: z, fail: z, kind: z} }
+    if at > bounds.len() - 2 { return FnSigParts{meta: z.copy(), types: z.copy(), fail: z.copy(), kind: z} }
     if at == bounds.len() - 2 { return fn_sigs_range(interner, th, symbols, functions, indices, bounds[at], bounds[at + 1]) }
-    ^out: FnSigParts{meta: z, types: z, fail: z, kind: z}
+    ^out: FnSigParts{meta: z.copy(), types: z.copy(), fail: z.copy(), kind: z}
     devpatch_sig_threads: #Task(.Group) {
         head: #Task fn_sigs_range(interner, th, symbols, functions, indices, bounds[at], bounds[at + 1])
         rest: fn_sigs_parts(interner, th, symbols, functions, indices, bounds, at + 1)
@@ -1483,22 +1483,259 @@ try_patch: fn(
     }
 
     if trace_sink == .Val(sink) { sink.begin("devpatch.compile", "", -1, -1) }
+    if changed_keys.len() > 0 {
+        if trace_sink == .Val(sink) { sink.begin("devpatch.compile.decls", "", -1, -1) }
+        decls_all: collect_decls(modules, type_reflections)
+        light_fns: try_patch_copy_light_functions(^functions, changed_set, manifest.sym_by_key)
+        light_srcs: try_patch_copy_light_sources(^sources, functions, changed_set)
+        if trace_sink == .Val(sink) { sink.end("devpatch.compile.decls", light_fns.len()) }
+        ^unused_upd: [ManifestUpdate]{}
+        return compile_and_apply_patch(
+            config, binary, runtime_key, runtime_threads, ^^manifest, prep.world_sig,
+            prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines,
+            changed_keys, changed_set, ^^line_shifts,
+            ^^light_fns, decls, symbols.copy(), interner.copy(),
+            decls_all.type_defs.move(), decls_all.impls.move(), ^^light_srcs,
+            decls_all.constants.move(), decls_all.foreign.move(),
+            checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
+            false, ^unused_upd,
+        )
+    }
+    ^unused_upd2: [ManifestUpdate]{}
+    compile_and_apply_patch(
+        config, binary, runtime_key, runtime_threads, ^^manifest, prep.world_sig,
+        prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines,
+        changed_keys, changed_set, ^^line_shifts,
+        [foundation.FnBody]{}, decls, symbols.copy(), interner.copy(),
+        [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{},
+        [foundation.TConstantDef]{}, [shared3_mod.ForeignFunction]{},
+        checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
+        false, ^unused_upd2,
+    )
+}
+
+ManifestUpdate: struct {
+    cache_dir: String,
+    binary: String,
+    new_stamp: [Int],
+    world_sig: String,
+    runtime_key: String,
+    single_thread: Bool,
+    stop_points: Bool,
+    exports: [String],
+    all_syms: [String:Bool],
+    fn_keys: [String],
+    fn_h1: [U64],
+    fn_h2: [U64],
+    fn_lines: [Int],
+    helper_syms: [String:Int],
+}
+
+load_manifest_pub: fn(cache_dir: String, binary: String) -[FS, Env]> Manifest {
+    if cache_dir == "" || binary == "" { return empty_manifest() }
+    load_manifest(cache_dir, binary)
+}
+
+save_manifest_update: fn(upd: ManifestUpdate) -[FS, Env]> () {
+    ^all_sym_list: [String]{}
+    all_sym_list.try_reserve(upd.all_syms.len()) !! ()
+    loop (s, _) in upd.all_syms { all_sym_list.push(s.copy()) }
+    dir: "{upd.cache_dir}/devpatch"
+    path: manifest_path(upd.cache_dir, upd.binary)
+    mbytes: encode_manifest(upd.new_stamp, upd.world_sig, upd.runtime_key, "", upd.single_thread, upd.stop_points, upd.exports, all_sym_list, upd.fn_keys, upd.fn_h1, upd.fn_h2, upd.fn_lines, upd.helper_syms)
+    ^_: write_atomic(dir, path, sha256.hex2(upd.binary), mbytes)
+}
+
+patch_from_dev_world: fn(
+    config: incremental_x64.IRX64IncrementalConfig,
+    binary: String,
+    runtime_key: String,
+    runtime_threads: [U8]?,
+    preloaded_manifest: ^^Manifest,
+    light_fns_in: ^^[foundation.FnBody],
+    decls: types_mod.DeclTable,
+    symbols: ^^types_mod.SymbolTable,
+    interner: ^^foundation.Interner,
+    type_defs: ^^[foundation.TTypeDef],
+    impls: ^^[foundation.TImplDef],
+    constants: ^^[foundation.TConstantDef],
+    foreign: ^^[shared3_mod.ForeignFunction],
+    edited_fns_in: ^^[foundation.FnBody],
+    edited_sources: ^^shared3.SourceTexts,
+    checks_in: shared3.Checks,
+    opt_options: shared3.Options,
+    directory: String,
+    recorded_sources: [emission.X64DebugSource],
+    command_record: [U8],
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    manifest_out: ^[ManifestUpdate],
+) -[IO, FS, Env, State.Read, State.Replace, Time]> TryOutcome {
+    if config.cache_dir == "" || binary == "" || runtime_key == "" { return TryOutcome.Fallback }
+    if trace_sink == .Val(sink) { sink.begin("devpatch.check", "", -1, -1) }
+    manifest: preloaded_manifest.move()
+    if !manifest.ok {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", 1, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+    cur_stamp: patch_file.x64_patch_file_stamp(binary)
+    if cur_stamp != manifest.stamp || manifest.runtime_key != runtime_key {
+        reason: if cur_stamp != manifest.stamp { 2 } else { 4 }
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", reason, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+    edited_fns: edited_fns_in.move()
+    ^edited_by_key: [String:Int]{}
+    ^user_edited_count: 0
+    loop ei in 0..<edited_fns.len() {
+        ef: edited_fns[ei]
+        if is_user_fn(ef) {
+            edited_by_key[ef.key.copy()] = ei
+            user_edited_count += 1
+        }
+    }
+    ^new_h1: manifest.fn_h1.copy()
+    ^new_h2: manifest.fn_h2.copy()
+    ^new_lines: manifest.fn_lines.copy()
+    ^changed_keys: [String]{}
+    ^changed_set: [String:Bool]{}
+    ^line_shifts: [patch_file.X64PatchLineShift]{}
+    source_bytes: [loop t in edited_sources.texts { t.bytes() }]
+    ^found_edited: 0
+    loop i in 0..<manifest.fn_keys.len() {
+        key: manifest.fn_keys[i]
+        ei: edited_by_key.get(key) ?? skip
+        found_edited += 1
+        ef: edited_fns[ei]
+        hv: fn_body_hash_one(edited_sources, source_bytes, ef)
+        new_line: ef.line
+        patchable: !ef.is_inline_always && ef.generic_params.len() == 0 && !ef.stand_in
+        if hv.h1 != manifest.fn_h1[i] || hv.h2 != manifest.fn_h2[i] {
+            if !patchable || manifest.sym_by_key.get(key) == None {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devpatch.fallback_reason", 7, -1)
+                    sink.end("devpatch.check", 0)
+                }
+                return TryOutcome.Fallback
+            }
+            if changed_set.get(key) == None {
+                changed_set[key.copy()] = true
+                changed_keys.push(key.copy())
+            }
+            new_h1[i] = hv.h1
+            new_h2[i] = hv.h2
+            new_lines[i] = new_line
+        } else if new_line != manifest.fn_lines[i] {
+            if manifest.sym_by_key.get(key) == .Val(sym) {
+                line_shifts.push(patch_file.X64PatchLineShift{
+                    symbol: sym.copy(),
+                    delta_lines: new_line - manifest.fn_lines[i],
+                })
+            }
+            new_lines[i] = new_line
+        }
+    }
+    if found_edited != user_edited_count || changed_keys.len() > MAX_CHANGED_FNS {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devpatch.fallback_reason", if found_edited != user_edited_count { 5 } else { 8 }, -1)
+            sink.end("devpatch.check", 0)
+        }
+        return TryOutcome.Fallback
+    }
+    if trace_sink == .Val(sink) {
+        sink.end("devpatch.check", changed_keys.len())
+        sink.progress("counters.devpatch.changed_fns", changed_keys.len(), -1)
+        sink.progress("counters.devpatch.line_shifts", line_shifts.len(), -1)
+    }
+    if changed_keys.len() == 0 && line_shifts.len() == 0 {
+        if trace_sink == .Val(sink) { sink.progress("counters.devpatch.zero_change", 1, -1) }
+        return TryOutcome.Patched{binary_sha256: manifest.binary_sha256.copy()}
+    }
+    if trace_sink == .Val(sink) { sink.begin("devpatch.compile", "", -1, -1) }
+    ^light_fns: light_fns_in.move()
+    if changed_keys.len() > 0 {
+        // Splice ONLY changed function bodies into `light_fns` in place — zero copies of unchanged functions!
+        ^spliced: 0
+        loop li in 0..<light_fns.len() {
+            lkey: light_fns[li].key
+            if changed_set.get(lkey) != None {
+                if edited_by_key.get(lkey) == .Val(ei) {
+                    light_fns[li] = edited_fns[ei].copy()
+                    spliced += 1
+                }
+            }
+        }
+        if spliced != changed_keys.len() {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devpatch.compile_fail", 118, -1)
+                sink.end("devpatch.compile", 0)
+            }
+            return TryOutcome.Fallback
+        }
+    }
+    world_sig: manifest.world_sig.copy()
+    fn_keys: manifest.fn_keys.copy()
+    compile_and_apply_patch(
+        config, binary, runtime_key, runtime_threads, ^^manifest, world_sig,
+        fn_keys, new_h1, new_h2, new_lines,
+        changed_keys, changed_set, ^^line_shifts,
+        ^^light_fns, decls, ^^symbols, ^^interner,
+        ^^type_defs, ^^impls, ^^edited_sources,
+        ^^constants, ^^foreign,
+        checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
+        true, ^manifest_out,
+    )
+}
+
+priv compile_and_apply_patch: fn(
+    config: incremental_x64.IRX64IncrementalConfig,
+    binary: String,
+    runtime_key: String,
+    runtime_threads: [U8]?,
+    manifest_in: ^^Manifest,
+    world_sig: String,
+    fn_keys: [String],
+    fn_h1: [U64],
+    fn_h2: [U64],
+    fn_lines: [Int],
+    changed_keys: [String],
+    changed_set: [String:Bool],
+    line_shifts: ^^[patch_file.X64PatchLineShift],
+    light_fns: ^^[foundation.FnBody],
+    decls: types_mod.DeclTable,
+    symbols: ^^types_mod.SymbolTable,
+    interner: ^^foundation.Interner,
+    type_defs: ^^[foundation.TTypeDef],
+    impls: ^^[foundation.TImplDef],
+    light_srcs: ^^shared3.SourceTexts,
+    constants: ^^[foundation.TConstantDef],
+    foreign: ^^[shared3_mod.ForeignFunction],
+    checks_in: shared3.Checks,
+    opt_options: shared3.Options,
+    directory: String,
+    recorded_sources: [emission.X64DebugSource],
+    command_record: [U8],
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    defer_manifest: Bool,
+    manifest_out: ^[ManifestUpdate],
+) -[IO, FS, Env, State.Read, State.Replace, Time]> TryOutcome {
+    manifest: manifest_in.move()
     ^req_fns: [patch_file.X64PatchFunction]{}
     ^req_data: [patch_file.X64PatchData]{}
     ^debug_files: [String]{}
     if changed_keys.len() > 0 {
-        if trace_sink == .Val(sink) { sink.begin("devpatch.compile.decls", "", -1, -1) }
         base_core_exports: if checks_in.core == .Val(img) { img.exports.slice(0, img.exports.len()) } else { [U8]{} }
         ^patch_checks: checks_in.copy()
         patch_checks.core = Val(shared3.CoreImage{exports: merge_exports(base_core_exports, manifest.exports, changed_set)})
-        decls_all: collect_decls(modules, type_reflections)
-        light_fns: try_patch_copy_light_functions(^functions, changed_set, manifest.sym_by_key)
-        light_srcs: try_patch_copy_light_sources(^sources, functions, changed_set)
-        if trace_sink == .Val(sink) {
-            sink.end("devpatch.compile.decls", light_fns.len())
-            sink.begin("devpatch.compile.ir", "", -1, -1)
-        }
-        ir_prog: build_mod.program_for_packages(^^light_fns, decls, symbols.copy(), interner.copy(), decls_all.type_defs.move(), decls_all.impls.move(), ^^light_srcs, decls_all.constants.move(), decls_all.foreign.move(), threads)
+        if trace_sink == .Val(sink) { sink.begin("devpatch.compile.ir", "", -1, -1) }
+        ir_prog: build_mod.program_for_packages(^^light_fns, decls, ^^symbols, ^^interner, ^^type_defs, ^^impls, ^^light_srcs, ^^constants, ^^foreign, threads)
         built: build_mod.program_for_dev_patch(^^ir_prog, changed_keys, patch_checks, threads)
         if trace_sink == .Val(sink) { sink.end("devpatch.compile.ir", built.program.functions.len()) }
         if built.failures.len() > 0 || built.program.functions.len() == 0 || built.program.type_tokens.len() > 0 {
@@ -1783,11 +2020,31 @@ try_patch: fn(
     // Leave `new_sha` empty here so `cli.receipt` hashes the patched binary once
     // instead of reading and SHA-256ing a 100–300 MB executable twice.
     new_sha: ""
+    if defer_manifest {
+        manifest_out.push(ManifestUpdate{
+            cache_dir: config.cache_dir.copy(),
+            binary: binary.copy(),
+            new_stamp: res.new_stamp.move(),
+            world_sig: world_sig.copy(),
+            runtime_key: runtime_key.copy(),
+            single_thread: manifest.single_thread,
+            stop_points: manifest.stop_points,
+            exports: manifest.exports.move(),
+            all_syms: manifest.all_syms.move(),
+            fn_keys: fn_keys.copy(),
+            fn_h1: fn_h1.copy(),
+            fn_h2: fn_h2.copy(),
+            fn_lines: fn_lines.copy(),
+            helper_syms: manifest.helper_syms.move(),
+        })
+        return TryOutcome.Patched{binary_sha256: new_sha}
+    }
     ^all_sym_list: [String]{}
+    all_sym_list.try_reserve(manifest.all_syms.len()) !! ()
     loop (s, _) in manifest.all_syms { all_sym_list.push(s.copy()) }
     dir: "{config.cache_dir}/devpatch"
     path: manifest_path(config.cache_dir, binary)
-    mbytes: encode_manifest(res.new_stamp, prep.world_sig, runtime_key, new_sha, manifest.single_thread, manifest.stop_points, manifest.exports, all_sym_list, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines, manifest.helper_syms)
+    mbytes: encode_manifest(res.new_stamp, world_sig, runtime_key, new_sha, manifest.single_thread, manifest.stop_points, manifest.exports, all_sym_list, fn_keys, fn_h1, fn_h2, fn_lines, manifest.helper_syms)
     ^_: write_atomic(dir, path, sha256.hex2(binary), mbytes)
     TryOutcome.Patched{binary_sha256: new_sha}
 }

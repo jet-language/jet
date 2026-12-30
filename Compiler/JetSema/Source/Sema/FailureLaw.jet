@@ -1021,6 +1021,10 @@ failure_items_nominal_is_error: fn(type_delta: ^[foundation.InternerDelta], item
     None
 }
 
+priv failure_module_items: fn(m: shared3.RegistrationModule) -> [foundation.Item] {
+    if m.program.items.len() > 0 { m.program.items } else { m.declarations }
+}
+
 // The declaration a qualified alias target names, resolved from the module
 // that declares the alias.
 failure_alias_target_is_error: fn(type_delta: ^[foundation.InternerDelta], target_name: String, module_identity: names_mod.ModuleID, seen: [Int], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool? {
@@ -1028,7 +1032,7 @@ failure_alias_target_is_error: fn(type_delta: ^[foundation.InternerDelta], targe
     resolved: shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, target_name) ?? return None
     row: shared3.type_graph_resolved_nominal_row(graph, resolved) ?? return None
     home: graph.modules[row.module_index]
-    failure_items_nominal_is_error(^type_delta, home.program.items, home.module_identity, home.nominals[row.row].symbol.name, seen, environment, program)
+    failure_items_nominal_is_error(^type_delta, failure_module_items(home), home.module_identity, home.nominals[row.row].symbol.name, seen, environment, program)
 }
 
 // The declaring module wins, then a name it imports
@@ -1052,7 +1056,7 @@ failure_nominal_is_error: fn(type_delta: ^[foundation.InternerDelta], name: Stri
         if shared3.registration_module_index_text(graph, environment.definition_module) == .Val(def_row) {
             def_identity: graph.modules[def_row].module_identity
             if shared3.registration_lookup_name(graph, def_identity, leaf) != None {
-                def_local: failure_items_nominal_is_error(^type_delta, graph.modules[def_row].program.items, def_identity, leaf, seen, environment, program)
+                def_local: failure_items_nominal_is_error(^type_delta, failure_module_items(graph.modules[def_row]), def_identity, leaf, seen, environment, program)
                 if def_local != None { return def_local }
             }
             def_named: failure_alias_target_is_error(^type_delta, leaf, def_identity, seen, environment, program)
@@ -1063,7 +1067,7 @@ failure_nominal_is_error: fn(type_delta: ^[foundation.InternerDelta], name: Stri
     if shared3.scope_caller_index(environment, graph) == .Val(module_index) {
         caller_index = module_index
         if shared3.registration_lookup_name(graph, environment.module_identity, leaf) != None {
-            local: failure_items_nominal_is_error(^type_delta, graph.modules[module_index].program.items, environment.module_identity, leaf, seen, environment, program)
+            local: failure_items_nominal_is_error(^type_delta, failure_module_items(graph.modules[module_index]), environment.module_identity, leaf, seen, environment, program)
             if local != None { return local }
         }
     }
@@ -1074,7 +1078,7 @@ failure_nominal_is_error: fn(type_delta: ^[foundation.InternerDelta], name: Stri
         module_row_index: reference.module_index
         if module_row_index == caller_index || module_row_index == last_module { skip }
         last_module = module_row_index
-        imported: failure_items_nominal_is_error(^type_delta, graph.modules[module_row_index].program.items, graph.modules[module_row_index].module_identity, leaf, seen, environment, program)
+        imported: failure_items_nominal_is_error(^type_delta, failure_module_items(graph.modules[module_row_index]), graph.modules[module_row_index].module_identity, leaf, seen, environment, program)
         if imported != None { return imported }
     }
     None

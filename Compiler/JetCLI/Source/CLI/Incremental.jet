@@ -419,7 +419,7 @@ priv inc_hash_all_roots: fn(roots: [shared4.AuthorizedSourceRoot], body_scope: B
     inc_hash_items_parts(items, threads_mod.compiler_threads_partition(weights, workers), 0)
 }
 
-inc_build_key_from: fn(
+inc_build_key_from_hashed: fn(
     compiler_id: String,
     runtime_key: String,
     host_os: String,
@@ -442,6 +442,7 @@ inc_build_key_from: fn(
     quiet: Bool,
     verbose: Bool,
     snapshot: shared4.AuthorizedSourceSnapshot,
+    all_file_hashes: [String],
     body_scope: Bool{false},
 ) -> String {
     if compiler_id == "" || runtime_key == "" || core_digest == "" { return "" }
@@ -567,7 +568,6 @@ inc_build_key_from: fn(
         inc_put_str(^buf, sd.content_hash)
         inc_put_str(^buf, sd.root_identity)
     }
-    all_file_hashes: inc_hash_all_roots(snapshot.roots, body_scope)
     ^file_cursor: 0
     inc_put_u64(^buf, snapshot.roots.len())
     loop root in snapshot.roots {
@@ -582,16 +582,13 @@ inc_build_key_from: fn(
             inc_put_str(^buf, f.relative_path)
             // The driver keys individual Jet inputs and their dependencies.
             // Keep manifests and non-source inputs in the surrounding scope.
-            inc_put_str(^buf, all_file_hashes[file_cursor])
+            fhash: if inc_skip_body_jet(body_scope, f.relative_path) { "" } else { all_file_hashes[file_cursor].copy() }
+            inc_put_str(^buf, fhash)
             file_cursor += 1
         }
         inc_put_u64(^buf, root.directories.len())
         loop dir in root.directories {
             inc_put_str(^buf, dir.path)
-            // A directory the source walk skips (`.jet`, `build`) holds no
-            // input: the first build writes `.jet/`, which must not change
-            // the next build's key. A skipped name that is a file still
-            // counts, since a comptime listing can name it.
             loop ent in dir.entries {
                 if ent.is_directory && shared5_mod.pkg_authority_source_walk_skips(ent.name) { skip }
                 inc_put_bool(^buf, true)
@@ -604,6 +601,35 @@ inc_build_key_from: fn(
         }
     }
     sha256.hex_of_bytes(buf)
+}
+
+inc_build_key_from: fn(
+    compiler_id: String,
+    runtime_key: String,
+    host_os: String,
+    host_arch: String,
+    cwd: String,
+    core_digest: String,
+    org_source: String,
+    org_deny: [String],
+    org_decls: [foundation.PolicyDeclaration],
+    lock_stamp: shared5_mod.BuildStamp?,
+    lock_contributions: [shared5_mod.LockedBuildContribution],
+    hot_text: [String],
+    file: String,
+    effective_name: String,
+    build_dir: String,
+    color: Bool,
+    options: build_options.BuildOptions,
+    invocation: shared5.InvocationAuthority?,
+    json: Bool,
+    quiet: Bool,
+    verbose: Bool,
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    body_scope: Bool{false},
+) -> String {
+    all_file_hashes: inc_hash_all_roots(snapshot.roots, body_scope)
+    inc_build_key_from_hashed(compiler_id, runtime_key, host_os, host_arch, cwd, core_digest, org_source, org_deny, org_decls, lock_stamp, lock_contributions, hot_text, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, all_file_hashes, body_scope: body_scope)
 }
 
 inc_build_encode_meta: fn(meta: IncBuildMeta) -> [U8] {
@@ -1165,11 +1191,12 @@ inc_build_eligible: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: buil
 IncBuildKeys: struct {
     build_key: String,
     body_scope: String,
+    dev_scope: String,
+    file_hashes: [String],
 }
 
-// Live host Layer-0 whole-build cache key + body-scope key in one pass;
-// computes host/runtime/Core/policy/C-dep/surroundings and parallel file
-// hashes once instead of twice.
+// Live host Layer-0 whole-build cache key + body-scope key + per-file hashes in one pass;
+// computes host/runtime/Core/policy/C-dep/surroundings and parallel file hashes once.
 inc_build_keys: fn(
     compiler_id: String,
     file: String,
@@ -1185,17 +1212,18 @@ inc_build_keys: fn(
     want_body_scope: Bool,
     core_bound: Bool?{None},
 ) -> IncBuildKeys {
-    if compiler_id == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
-    runtime_key: runtime_key2(runtime_dir2()) ?? return IncBuildKeys{build_key: "", body_scope: ""}
-    if runtime_key == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
-    cwd: inc_cli_files.cwd() !! return IncBuildKeys{build_key: "", body_scope: ""}
+    empty_k: IncBuildKeys{build_key: "", body_scope: "", dev_scope: "", file_hashes: [String]{}}
+    if compiler_id == "" { return empty_k }
+    runtime_key: runtime_key2(runtime_dir2()) ?? return empty_k
+    if runtime_key == "" { return empty_k }
+    cwd: inc_cli_files.cwd() !! return empty_k
     core_digest: inc_core_digest(snapshot.entry_path, core_bound)
-    if core_digest == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    if core_digest == "" { return empty_k }
     // A C dependency's compiler, headers and libraries are no recorded input.
-    if foreign_deps.c_dependencies(snapshot).len() > 0 { return IncBuildKeys{build_key: "", body_scope: ""} }
+    if foreign_deps.c_dependencies(snapshot).len() > 0 { return empty_k }
     org: if gate_policy.pkg_load_organization_gate_policy() == {
         .Ok(p) -> p
-        .Err(_) -> return IncBuildKeys{build_key: "", body_scope: ""}
+        .Err(_) -> return empty_k
     }
     ^lock_stamp: shared5_mod.BuildStamp?{None}
     ^lock_contributions: [shared5_mod.LockedBuildContribution]{}
@@ -1204,12 +1232,13 @@ inc_build_keys: fn(
         lock_contributions = found.build_contributions.copy()
     }
     surroundings: inc_build_surroundings()
-    if surroundings == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    if surroundings == "" { return empty_k }
     root: root3(snapshot)
     hot_text: if root != "" { hot_text2(root) } else { [String]{} }
     host_os: inc_cli_sys.name()
     host_arch: inc_cli_sys.arch()
-    raw_key: inc_build_key_from(
+    all_file_hashes: inc_hash_all_roots(snapshot.roots, false)
+    raw_key: inc_build_key_from_hashed(
         compiler_id,
         runtime_key,
         host_os,
@@ -1232,41 +1261,40 @@ inc_build_keys: fn(
         quiet,
         verbose,
         snapshot,
+        all_file_hashes,
         body_scope: false,
     )
-    if raw_key == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    if raw_key == "" { return empty_k }
     build_key: sha256.hex2("{raw_key} {surroundings}")
-    body_scope: if want_body_scope {
-        raw_scope: inc_build_key_from(
-            compiler_id,
-            runtime_key,
-            host_os,
-            host_arch,
-            cwd,
-            core_digest,
-            org.source,
-            org.deny,
-            org.declarations,
-            lock_stamp,
-            lock_contributions,
-            hot_text,
-            file,
-            effective_name,
-            build_dir,
-            color,
-            options,
-            invocation,
-            json,
-            quiet,
-            verbose,
-            snapshot,
-            body_scope: true,
-        )
-        if raw_scope == "" { "" } else { sha256.hex2("{raw_scope} {surroundings}") }
-    } else {
-        ""
-    }
-    IncBuildKeys{build_key: build_key, body_scope: body_scope}
+    raw_scope: inc_build_key_from_hashed(
+        compiler_id,
+        runtime_key,
+        host_os,
+        host_arch,
+        cwd,
+        core_digest,
+        org.source,
+        org.deny,
+        org.declarations,
+        lock_stamp,
+        lock_contributions,
+        hot_text,
+        file,
+        effective_name,
+        build_dir,
+        color,
+        options,
+        invocation,
+        json,
+        quiet,
+        verbose,
+        snapshot,
+        all_file_hashes,
+        body_scope: true,
+    )
+    dev_scope: if raw_scope == "" { "" } else { sha256.hex2("{raw_scope} {surroundings}") }
+    body_scope: if want_body_scope { dev_scope.copy() } else { "" }
+    IncBuildKeys{build_key: build_key, body_scope: body_scope, dev_scope: dev_scope, file_hashes: all_file_hashes.move()}
 }
 
 // Live host Layer-0 whole-build cache key; returns "" fail-closed if any
@@ -1378,7 +1406,7 @@ inc_test_key: fn(compiler_id: String, file: String, build_dir: String, color: Bo
 
 // Attach only after an eligible artifact miss. Refusals, disabled
 // sessions and unstamped requests retain their original behavior.
-body_miss: fn(pending: ^^Prepared, dir: String, compiler: String, scope: String) -> Prepared {
+body_miss: fn(pending: ^^Prepared, dir: String, compiler: String, scope: String, dev_world_save_path: String{""}) -> Prepared {
     if pending.move() == {
         .Refused(output) -> Prepared.Refused{output: output.move()}
         .Prepared(request, snapshot) -> {
@@ -1387,6 +1415,9 @@ body_miss: fn(pending: ^^Prepared, dir: String, compiler: String, scope: String)
                 selected.target_body_dir = dir.copy()
                 prefix: if selected.mode == shared4.CompileMode.Test { "test-v1" } else { "direct-v1" }
                 selected.target_body_identity = "{prefix}:{scope}"
+            }
+            if dev_world_save_path != "" {
+                selected.dev_world_save_path = dev_world_save_path.copy()
             }
             Prepared.Prepared{request: selected.move(), snapshot: snapshot.move()}
         }

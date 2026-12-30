@@ -59,9 +59,9 @@ X64_PATCH_P3_SIZE: 0x10000
 
 X64_PATCH_P2_VA_CAP: 0x4000000
 
-X64_PATCH_JL_BLOCK0_CAP: 0x10000
+X64_PATCH_JL_BLOCK0_CAP: 0x80000
 
-X64_PATCH_DL_SLACK_CAP: 0x10000
+X64_PATCH_DL_SLACK_CAP: 0x40000
 
 X64_PATCH_MAX_FUNCTIONS: 512
 
@@ -919,13 +919,15 @@ priv PatchDebugLineHeader: struct {
     program_start: Int,
     opcode_base: Int,
     file_to_index: [String:Int],
+    is_multi_cu: Bool,
 }
 
 priv patch_parse_debug_line_header: fn(line: [U8]) -> PatchDebugLineHeader? {
     if line.len() < 24 { return None }
     unit_len: patch_u32(line, 0)
-    // Commit 1 patches single-CU `.debug_line` tables only; refuse multi-CU tables cleanly.
-    if unit_len < 16 || 4 + unit_len != line.len() { return None }
+    // Support both single-CU and multi-CU `.debug_line` tables (e.g. program CU + bound Core CU).
+    if unit_len < 16 || 4 + unit_len > line.len() { return None }
+    is_multi: 4 + unit_len < line.len()
     if patch_u16(line, 4) != 5 { return None }
     hdr_len: patch_u32(line, 8)
     program_start: 12 + hdr_len
@@ -980,7 +982,7 @@ priv patch_parse_debug_line_header: fn(line: [U8]) -> PatchDebugLineHeader? {
             file_to_index[fname] = idx
         }
     }
-    Val(PatchDebugLineHeader{unit_end: 4 + unit_len, program_start: program_start, opcode_base: opcode_base, file_to_index: file_to_index})
+    Val(PatchDebugLineHeader{unit_end: 4 + unit_len, program_start: program_start, opcode_base: opcode_base, file_to_index: file_to_index, is_multi_cu: is_multi})
 }
 
 // Locate [seq_offset, seq_len] in `.debug_line` unit 0 for every address in `wanted`.
@@ -1672,6 +1674,7 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
         }
         found_seqs: if wanted_vas.len() > 0 { patch_find_debug_line_seqs(old_dl_bytes, dl_hdr, wanted_vas) } else { [Int:[Int]]{} }
         ^appended_dl: [U8]{}
+        hdr_prefix: if dl_hdr.is_multi_cu { dl_hdr.program_start } else { 0 }
         // Changed functions' sequences.
         loop (fi, fn_item) in req.changed_functions {
             ri: changed_rec_indices[fi]
@@ -1688,7 +1691,7 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
             fidx: dl_hdr.file_to_index.get(fname) ?? (if fn_item.source.file >= 0 { fn_item.source.file + 1 } else { -1 })
             seq: patch_encode_debug_line_seq(meta.records[ri].cur_va, meta.records[ri].cur_size, fidx, fn_item.debug.body, fn_item.debug.lines)
             if seq.len() > 0 {
-                new_seq_off: meta.dl_base_size + meta.dl_used + appended_dl.len()
+                new_seq_off: meta.dl_base_size + meta.dl_used + hdr_prefix + appended_dl.len()
                 meta.records[ri].dl_seq_off = new_seq_off
                 meta.records[ri].dl_seq_len = seq.len()
                 appended_dl.extend(seq)
@@ -1709,20 +1712,34 @@ x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Repl
             decoded_rows: patch_decode_jetline_rows(meta.records[ri].jl_rows)
             seq: patch_encode_debug_line_seq(meta.records[ri].cur_va, meta.records[ri].cur_size, fidx, shifted_body_offs[si], decoded_rows)
             if seq.len() > 0 {
-                new_seq_off: meta.dl_base_size + meta.dl_used + appended_dl.len()
+                new_seq_off: meta.dl_base_size + meta.dl_used + hdr_prefix + appended_dl.len()
                 meta.records[ri].dl_seq_off = new_seq_off
                 meta.records[ri].dl_seq_len = seq.len()
                 appended_dl.extend(seq)
             }
         }
-        if meta.dl_used + appended_dl.len() > X64_PATCH_DL_SLACK_CAP { return patch_refuse("patch .debug_line slack full") }
         if appended_dl.len() > 0 {
-            appended_len: appended_dl.len()
-            writes.push(PatchWrite{offset: meta.dl_file_off + meta.dl_base_size + meta.dl_used, bytes: appended_dl})
-            meta.dl_used += appended_len
-            ^ulen: [U8]{}
-            common.elf64_u32(^ulen, meta.dl_base_size + meta.dl_used - 4)
-            writes.push(PatchWrite{offset: meta.dl_file_off, bytes: ulen})
+            if dl_hdr.is_multi_cu {
+                ^cu_bytes: old_dl_bytes.slice(0, dl_hdr.program_start)
+                new_ulen: dl_hdr.program_start - 4 + appended_dl.len()
+                cu_bytes[0] = U8{new_ulen & 255}
+                cu_bytes[1] = U8{(new_ulen >> 8) & 255}
+                cu_bytes[2] = U8{(new_ulen >> 16) & 255}
+                cu_bytes[3] = U8{(new_ulen >> 24) & 255}
+                cu_bytes.extend(appended_dl)
+                if meta.dl_used + cu_bytes.len() > X64_PATCH_DL_SLACK_CAP { return patch_refuse("patch .debug_line slack full") }
+                cu_len: cu_bytes.len()
+                writes.push(PatchWrite{offset: meta.dl_file_off + meta.dl_base_size + meta.dl_used, bytes: cu_bytes})
+                meta.dl_used += cu_len
+            } else {
+                if meta.dl_used + appended_dl.len() > X64_PATCH_DL_SLACK_CAP { return patch_refuse("patch .debug_line slack full") }
+                appended_len: appended_dl.len()
+                writes.push(PatchWrite{offset: meta.dl_file_off + meta.dl_base_size + meta.dl_used, bytes: appended_dl})
+                meta.dl_used += appended_len
+                ^ulen: [U8]{}
+                common.elf64_u32(^ulen, meta.dl_base_size + meta.dl_used - 4)
+                writes.push(PatchWrite{offset: meta.dl_file_off, bytes: ulen})
+            }
         }
     }
 

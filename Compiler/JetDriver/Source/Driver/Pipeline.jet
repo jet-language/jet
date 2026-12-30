@@ -37,6 +37,8 @@ use {
     core_reach: jet_ir.core_reach
     core_records: jet_ir.core_records
     core_reg_image: jet_sema.core_reg_image
+    dev_world: jet_sema.dev_world
+    incremental_cache
     core_roles: jet_sema.core_roles
     core_seal: jet_sema.core_seal
     declarations_mod: jet_foundation.declarations_mod
@@ -13749,6 +13751,85 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         }
         prunable_modules = kept.move()
     }
+    ^dev_world_files: [DevWorldFileMeta]{}
+    ^dev_world_saved: false
+    if request.dev_world_save_path != "" && request.mode == CompileMode.Program && kg.rows.len() == 0 && kg.skip.len() == 0 && checked_graph.complete && !has_errors2(load.diagnostics) {
+        trace_step_begin(request.trace_sink, "devworld.save")
+        ^tainted_mods: [U32:Bool]{}
+        loop cf in comptime_run.functions { tainted_mods[cf.module_identity.id] = true }
+        loop cm_id in registration_graph.comptime_only_modules { tainted_mods[cm_id.id] = true }
+        loop fp in registration_graph.foreign_providers { tainted_mods[fp.module_identity.id] = true }
+        ^ct_ran_set: [String:Bool]{}
+        loop rk in registration_graph.comptime_ran { ct_ran_set[rk.copy()] = true }
+        ^dw_types: [foundation.TTypeDef]{}
+        ^dw_impls: [foundation.TImplDef]{}
+        ^dw_consts: [foundation.TConstantDef]{}
+        ^dw_foreign: [shared3.ForeignFunction]{}
+        loop mod_res in runtime_semantic_modules {
+            loop td in mod_res.declarations.type_defs { dw_types.push(td.copy()) }
+            loop im in mod_res.declarations.impls { dw_impls.push(im.copy()) }
+            loop cd in mod_res.declarations.constants { dw_consts.push(cd.copy()) }
+            loop ff in mod_res.foreign_functions { dw_foreign.push(ff.copy()) }
+        }
+        loop tr in checked_graph.type_reflections { dw_consts.push(tr.copy()) }
+        ^dw_td: [foundation.InternerDelta]{}
+        dw_fixed: shared3.fixed_length_write_params_in_graph_threads(^dw_td, registration_graph, request.compiler_threads)
+        dw_is_core: [loop r in registration_graph.modules { names_mod.module_is_core(r.module_identity) || r.source_file == "" || r.source_file.starts_with("<") }]
+        dw_sig_hashes: incremental_cache.jet_inc_sig_text_hashes(registration_graph.modules, dw_is_core, request.compiler_threads)
+        // Collect per-user-module DevWorld file metadata (sig/inferred/window/migration hashes + comptime taint).
+        loop mod_idx in 0..<registration_graph.modules.len() {
+            if dw_is_core[mod_idx] { skip }
+            row: registration_graph.modules[mod_idx]
+            ^is_tainted: tainted_mods.has_key(row.module_identity.id) || row.derive_captures.len() > 0 || row.expand_captures.len() > 0 || row.source_segments.len() != 1
+            if !is_tainted {
+                loop rf in row.functions {
+                    if ct_ran_set.has_key(types_mod.symbol_table_key(registration_graph.symbols, rf.symbol.id)) {
+                        is_tainted = true
+                        break
+                    }
+                }
+            }
+            if !is_tainted {
+                loop item in row.program.items {
+                    if item == .Comptime(_) {
+                        is_tainted = true
+                        break
+                    }
+                }
+            }
+            sig_h: dw_sig_hashes[mod_idx].copy()
+            inf_h: dev_world.module_inferred_digest(row)
+            win_h: dev_world.module_window_digest(registration_graph.interner, row.program)
+            mig_h: dev_world.module_migration_digest(registration_graph.interner.names, row.program.items)
+            abs_path: shared4.physical_path2(entry_root_path(request.authorized_sources), row.source_file)
+            dev_world_files.push(DevWorldFileMeta{
+                path: abs_path,
+                source_file: row.source_file.copy(),
+                module_row: mod_idx,
+                sig_hash: sig_h,
+                inferred_hash: inf_h,
+                window_hash: win_h,
+                migration_hash: mig_h,
+                comptime_tainted: is_tainted,
+            })
+        }
+        if dev_world.encode_graph(^registration_graph, comptime_values, dw_fixed, dw_types, dw_impls, dw_consts, dw_foreign, ^checked_functions, request.compiler_threads) == .Val(encoded_dw) {
+            dw_dir: shared4.parent_path(request.dev_world_save_path)
+            incremental_cache.jet_inc_write_atomic(dw_dir, request.dev_world_save_path, "devworld-graph", encoded_dw)
+            dev_world_saved = true
+        } else if request.trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.save_encode_fail", 1, -1)
+        }
+        trace_step_end(request.trace_sink, "devworld.save", dev_world_files.len())
+    } else if request.trace_sink == .Val(sink) && (request.dev_world_save_path != "" || request.target_body_dir != "") {
+        ^mask: 0
+        if request.dev_world_save_path == "" { mask = mask | 1 }
+        if request.mode != CompileMode.Program { mask = mask | 2 }
+        if kg.enabled { mask = mask | 4 }
+        if !checked_graph.complete { mask = mask | 8 }
+        if has_errors2(load.diagnostics) { mask = mask | 16 }
+        sink.progress("counters.devworld.save_gate", mask, -1)
+    }
     decls: registration_graph.decls.move()
     registration_graph.decls = types_mod.DeclTable{}
     // The symbol table and the interner move on with the declarations.
@@ -13908,6 +13989,8 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     result.command_record = command_record
     result.eval_answers = foundation.compiler_take_rows<shared3.Answer>(^checked_graph.eval_answers)
     result.doc_interner = doc_interner.move()
+    result.dev_world_files = dev_world_files.move()
+    result.dev_world_saved = dev_world_saved
     trace_result_built(request.trace_sink, result.diagnostics.len())
     if request.release_state_aside {
         release_aside(

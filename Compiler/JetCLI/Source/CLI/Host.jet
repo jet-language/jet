@@ -46,6 +46,7 @@ use {
     comptime_inputs: jet_driver.comptime_inputs
     comptime_json: jet_foundation.comptime_json
     dev_patch
+    dev_world
     dev_queries: jet_driver.dev_queries
     diagnostic_mod: jet_foundation.diagnostic
     diagnostics_mod: jet_foundation.diagnostics
@@ -1859,7 +1860,7 @@ compile_release: fn(checked: ^^CheckedTarget) {
     released.detach()
 }
 
-compile_build: fn(file: String, source: String, color: Bool, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, trace_sink: shared5.TraceSink?, finish: Bool{true}) -> verbs.VerbOutput Err! {
+compile_build: fn(file: String, source: String, color: Bool, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, trace_sink: shared5.TraceSink?, finish: Bool{true}, notice: String{""}) -> verbs.VerbOutput Err! {
     members: shared5.build_workspace_members(file, color, options, threads, invocation, options.locked, trace_sink)!
     if members.exit_code != verbs.EXIT_OK2 { return members }
     // A workspace index without its own `run: fn` is built once its members are.
@@ -1887,6 +1888,8 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     target_binary: "{build_dir}/{effective_name}"
     ^build_cache_key: ""
     ^body_scope: ""
+    ^dev_scope: ""
+    ^file_hashes: [String]{}
     ^build_compiler_id: ""
     ^build_core_bound: Bool?{None}
     if inc_dir != "" {
@@ -1901,6 +1904,8 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             keys: shared5.inc_build_keys(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, want_scope, core_bound: Val(bound_val))
             build_cache_key = keys.build_key.copy()
             body_scope = keys.body_scope.copy()
+            dev_scope = keys.dev_scope.copy()
+            file_hashes = keys.file_hashes.move()
             // Never consume an earlier unguarded image under a fence.
             if build_cache_key != "" && package_sentries(snapshot) {
                 build_cache_key = sha256.hex2("sentries:{build_cache_key}")
@@ -1925,9 +1930,62 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
         if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
     }
+    // Opt-in Same-Interface Fast Incremental World (`DevWorld`): on `--incremental`
+    // O0 dev builds where only 1..8 `.jet` file bodies changed with identical
+    // `SigHash`, skip full frontend/register/finalize/link and check + patch ONLY
+    // the edited module(s) with full interprocedural soundness verification.
+    ^dw_eligible: false
+    ^dw_runtime_key: ""
+    if inc_dir != "" && build_cache_key != "" && dev_scope != "" && file_hashes.len() > 0 && !shared5.parts_compared() && !sbom && !json && !remote_invocation(invocation) && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0 && shared5.native_level(options) <= 0 && !shared5.link_hooked(options) && build_options.options_value(options, "post_link") == "" && build_options.options_value(options, "debug_info") != "split" && build_options.options_value(options, "os") == "linux" && build_options.options_value(options, "dead_code") != "keep" && !package_sentries(snapshot) && !options.dev_state && foreign_deps.c_dependencies(snapshot).len() == 0 {
+        dw_dp_config: shared5.x64_incremental(shared4.entry_root_path(snapshot), options)
+        if dw_dp_config.cache_dir != "" && dw_dp_config.compiler_identity != "" && !dw_dp_config.compare {
+            dw_rt_dir: shared5.runtime_dir2()
+            dw_runtime_key = shared5.runtime_key2(dw_rt_dir) ?? ""
+            if dw_runtime_key != "" {
+                dw_eligible = true
+                dw_rt_exports: shared5.runtime_exports2(dw_rt_dir)
+                if dw_rt_exports.failure == None {
+                    dw_rt_core: Val(shared3.CoreImage{exports: shared5.runtime_part(shared5.CORE_EXPORTS_FILE)})
+                    dw_threads: threads_mod.CompilerThreads{cap: threads.copy(), cores: cli_sys.cpu_count(), memory_available: shared5.memory_available2()}
+                    dw_trace: if trace_sink == .Val(sink) { Val(trace.CompilerTraceSink{sink}) } else { trace.CompilerTraceSink?{None} }
+                    if dev_world.try_fast_build(
+                        inc_dir,
+                        inc_root,
+                        file,
+                        target_binary,
+                        build_compiler_id,
+                        build_cache_key,
+                        dev_scope,
+                        options,
+                        snapshot,
+                        file_hashes,
+                        dw_dp_config,
+                        dw_runtime_key,
+                        dw_rt_core,
+                        dw_rt_exports.threads,
+                        dw_rt_exports.exports,
+                        dw_rt_exports.stops,
+                        shared5.opt_options2(0, options),
+                        checked_alloc2(options),
+                        dw_threads,
+                        dw_trace,
+                        finish,
+                        trace_sink,
+                        notice,
+                    ) == .Val(fast_output) {
+                        if {
+                            finish -> { shared5.finish3(fast_output, trace_sink) }
+                            else -> { return fast_output }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if trace_sink == .Val(sink) { sink.begin("cli.build.prepare", "", -1, -1) }
     pending: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
-    prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope)
+    dw_save_path: if dw_eligible { dev_world.graph_path(inc_dir, target_binary) } else { "" }
+    prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope, dw_save_path)
     if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None })!
@@ -1944,7 +2002,28 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             } else {
                 [shared4.ComptimeInputRecord]{}
             }
+            ^dw_can_save: false
+            ^dw_debug_dir: ""
+            ^dw_pool_pins: [shared3.PoolMark]{}
+            if dw_eligible && save_eligible && result.dev_world_saved && !result.harden && result.allocator == .HostedDefault {
+                if checked == .Val(ch_in) {
+                    if ch_in.companions.len() == 0 && ch_in.plugin_bytes.len() == 0 && ch_in.c_exports.len() == 0 && ch_in.jobs.len() == 0 && ch_in.deep_checks.len() == 0 {
+                        ^dw_entry_src: ""
+                        dw_ek: ch_in.entry_key.copy() ?? ""
+                        loop fn_row in ch_in.functions {
+                            if fn_row.key == dw_ek {
+                                dw_entry_src = fn_row.source_file.copy()
+                                break
+                            }
+                        }
+                        dw_debug_dir = shared5.debug_directory(file, dw_entry_src, cli_files.cwd() !! "")
+                        dw_pool_pins = ch_in.pool_pins.copy()
+                        dw_can_save = true
+                    }
+                }
+            }
             budgets: shared5.take_declared_budgets(^checked)
+            dw_has_budgets: budgets.specs.len() > 0
             ^built: shared5.build_result(file, shared5.stem2(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, ^^checked, snap)
             if built.exit_code == verbs.EXIT_OK2 {
                 gated: shared5.budget_gate(snap, options, target_binary, color, json || build_options.options_value(options, "diagnostic_format") == "json", ^^budgets, trace_sink)
@@ -1954,6 +2033,33 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             }
             if save_eligible && built.exit_code == verbs.EXIT_OK2 {
                 shared5.inc_build_try_save(inc_dir, build_cache_key, build_compiler_id, built, saved_inputs, shared5.inc_build_outputs(shared5.root3(snap), shared5.comptime_inputs_read(built_files)), target_binary)
+                if dw_can_save && !dw_has_budgets {
+                    dev_world.save_index(
+                        inc_dir,
+                        target_binary,
+                        build_compiler_id,
+                        dev_scope,
+                        dw_runtime_key,
+                        dw_debug_dir,
+                        result.log_filter.copy(),
+                        result.core_built_in,
+                        result.command_record.copy(),
+                        built,
+                        saved_inputs,
+                        snap,
+                        file_hashes,
+                        result.dev_world_files,
+                        dw_pool_pins,
+                    )
+                } else if dw_eligible && trace_sink == .Val(sink) {
+                    ^imask: 0
+                    if !result.dev_world_saved { imask = imask | 1 }
+                    if result.harden { imask = imask | 2 }
+                    if result.allocator != .HostedDefault { imask = imask | 4 }
+                    if dw_has_budgets { imask = imask | 8 }
+                    if !dw_can_save { imask = imask | 16 }
+                    sink.progress("counters.devworld.idx_skip", imask, -1)
+                }
             }
             if {
                 finish -> { shared5.finish3(built, trace_sink) }
@@ -7789,7 +7895,7 @@ execute: fn(plan: ^^Plan4, trace_sink: TraceSink?{None}, finish: Bool{true}) -> 
                     output = build_library(file, source, color, ^^options, threads, trace_sink, invocation, json)!
                 }
                 else -> {
-                    ^built: compile_build(file, source, color, options, threads, invocation, json, sbom, quiet, verbose, trace_sink, finish)!
+                    ^built: compile_build(file, source, color, options, threads, invocation, json, sbom, quiet, verbose, trace_sink, finish, notice)!
                     if !finish && notice.len() > 0 { built.stderr = "{notice}{built.stderr}" }
                     output = built
                 }

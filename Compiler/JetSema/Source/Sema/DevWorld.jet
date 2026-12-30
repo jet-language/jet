@@ -1,0 +1,3118 @@
+// Opt-in Same-Interface Fast Incremental World (`DevWorld`):
+// Persists a post-comptime `RegistrationGraph` (stripped of unchanged ASTs and
+// source text), settled `ComptimeItemValue`s, declaration tables, lightweight
+// `FnBody` headers, and per-function soundness fingerprints using raw IDs
+// (`BodyCodecOut.raw_ids`), so a 1..K file body-only edit with unchanged
+// `SigHash` checks ONLY the changed module(s), verifies every interprocedural
+// soundness invariant (WindowFacts, Divergence, Footprint, MigrationPlans,
+// TEffectFacts, FailureCarrier, context reads, storage touches, Core/derive
+// demand), and feeds directly into `DevPatch` in-place ELF patching.
+//
+// Strictly opt-in (`--incremental` / `--incremental-dir`) and 100% fail-closed:
+// any signature, struct, comptime, ownership, effect, context, diagnostic, or
+// format mismatch immediately falls back to the full compilation pipeline.
+use {
+    codec: jet_codec.shared
+    body_codec: jet_codec.body_codec
+    body_codec_rows: jet_codec.body_codec_rows
+    syntax_codec: jet_codec.syntax_codec
+    foundation: jet_foundation.common
+    body_mod: jet_foundation.body
+    declarations_mod: jet_foundation.declarations_mod
+    items_mod: jet_foundation.items
+    layout_mod: jet_foundation.layout
+    names: jet_foundation.names
+    nodes_mod: jet_foundation.nodes
+    remap_mod: jet_foundation.remap
+    sha256: jet_foundation.sha256
+    threads_mod: jet_foundation.threads
+    trace_mod: jet_foundation.trace
+    type_i_ds: jet_foundation.type_i_ds
+    types_mod: jet_foundation.types
+    parser: jet_parser.shared
+    reg_items: items
+    reg_checked: "Registration/Checked.jet"
+    window_facts
+}
+
+MAGIC: "JTDW1"
+VERSION: 14
+
+FnEffectFact: struct {
+    direct: [String],
+    solved: [String],
+    call_edges: [String],
+    value_edges: [String],
+    context: [String],
+    context_keys: [String],
+    direct_context: [String],
+    direct_context_keys: [String],
+    has_special_node: Bool,
+    touches: [String],
+    touches_unknown: Bool,
+    touches_unknown_write: Bool,
+    maximal: Bool,
+    state_digest: String,
+    pass_through_nonempty: Bool,
+    failure_digest: String,
+    was_infallible: Bool,
+    is_inline_always: Bool,
+    generic_count: Int,
+    is_unsafe: Bool,
+    strict_edges: Bool,
+}
+
+ModuleEdit: struct {
+    module_row: Int,
+    source_file: String,
+    source: String,
+    saved_inferred_hash: String,
+    saved_window_hash: String,
+    saved_migration_hash: String,
+}
+
+Decoded: struct {
+    graph: shared3.RegistrationGraph,
+    comptime_values: [shared3.ComptimeItemValue],
+    fixed_length_write_params: [shared3.WindowParam],
+    checked_types: [foundation.TTypeDef],
+    all_impls: [foundation.TImplDef],
+    all_constants: [foundation.TConstantDef],
+    all_foreign: [shared3.ForeignFunction],
+    light_fns: [foundation.FnBody],
+    fn_effects: [FnEffectFact],
+}
+
+priv LightFnChunk: struct {
+    fns: [foundation.FnBody],
+    effects: [FnEffectFact],
+}
+
+priv DeclsBlob: struct {
+    checked_types: [foundation.TTypeDef],
+    all_impls: [foundation.TImplDef],
+    all_constants: [foundation.TConstantDef],
+    all_foreign: [shared3.ForeignFunction],
+}
+
+CheckResult: enum {
+    Ok(
+        modules: [shared3.GraphModuleResult],
+        decoded: Decoded,
+    ),
+    Fallback(reason: Int),
+}
+
+// --- Raw low-level helpers ---
+
+priv raw_out: fn() -> codec.BodyCodecOut {
+    ^out: body_codec_rows.body_codec_out()
+    out.raw_ids = true
+    out
+}
+
+priv raw_in: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> codec.BodyCodecIn {
+    codec.BodyCodecIn{
+        at: start,
+        end: end,
+        failed: false,
+        symbols: [foundation.SymbolID]{},
+        decls: all_decls.copy(),
+        modules: [names.ModuleID]{},
+        name_table: names.name_table_sized(2),
+        raw_ids: true,
+    }
+}
+
+priv put_u32_le: fn(out: ^[U8], v: Int) {
+    out.push(U8{v & 255})
+    out.push(U8{(v >> 8) & 255})
+    out.push(U8{(v >> 16) & 255})
+    out.push(U8{(v >> 24) & 255})
+}
+
+priv get_u32_le: fn(b: [U8], at: Int) -> Int {
+    if at < 0 || at + 4 > b.len() { return -1 }
+    Int{b[at]} | (Int{b[at + 1]} << 8) | (Int{b[at + 2]} << 16) | (Int{b[at + 3]} << 24)
+}
+
+priv put_opt_int: fn(out: ^codec.BodyCodecOut, value: Int?) {
+    if value == .Val(v) {
+        codec.body_codec_put_bool(^out, true)
+        codec.body_codec_put_int(^out, v)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+}
+
+priv get_opt_int: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> Int? {
+    if codec.body_codec_get_bool(bytes, ^input) {
+        return Val(codec.body_codec_get_int(bytes, ^input))
+    }
+    None
+}
+
+priv put_opt_str: fn(out: ^codec.BodyCodecOut, value: String?) {
+    if value == .Val(s) {
+        codec.body_codec_put_bool(^out, true)
+        codec.body_codec_put_string(^out, s)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+}
+
+priv get_opt_str: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> String? {
+    if codec.body_codec_get_bool(bytes, ^input) {
+        return Val(codec.body_codec_get_string(bytes, ^input))
+    }
+    None
+}
+
+// --- NameTable / Interner / SymbolTable / DeclTable / ModuleTable codecs ---
+
+priv put_name_table: fn(out: ^codec.BodyCodecOut, nt: names.NameTable) {
+    codec.body_codec_put_count(^out, nt.texts.len())
+    loop i in 1..<nt.texts.len() {
+        codec.body_codec_put_string(^out, nt.texts[i])
+    }
+}
+
+priv get_name_table: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> names.NameTable {
+    count: codec.body_codec_get_count(bytes, ^input, 1)
+    if input.failed || count < 1 {
+        input.failed = true
+        return names.name_table_sized(4)
+    }
+    ^nt: names.name_table_sized(count * 2 + 4)
+    loop _ in 1..<count {
+        s: codec.body_codec_get_string(bytes, ^input)
+        if input.failed { return nt }
+        ^_: names.name_intern(^nt, s)
+    }
+    nt
+}
+
+priv rebuild_type_slots: fn(hashes: [Int], start_row: Int) -> [Int] {
+    ^cap: 16
+    loop cap < hashes.len() * 2 + 4 { cap *= 2 }
+    mask: cap - 1
+    ^slots: [Int]{}
+    slots.try_reserve(cap) !! ()
+    loop _ in 0..<cap { slots.push(0) }
+    loop row in start_row..<hashes.len() {
+        h: hashes[row]
+        hash_tag: h & 0x3fffffff
+        entry: (hash_tag << 32) | (row + 1)
+        ^slot: h & mask
+        loop slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = entry
+    }
+    slots
+}
+
+priv put_interner: fn(out: ^codec.BodyCodecOut, interner: foundation.Interner) {
+    put_name_table(^out, interner.names)
+    put_name_table(^out, interner.places)
+    // TypeColumns
+    tc: interner.types
+    codec.body_codec_put_count(^out, tc.kind.len())
+    loop i in 0..<tc.kind.len() {
+        codec.body_codec_put_u8(^out, tc.kind[i])
+        body_codec_rows.body_codec_put_uvarint(^out, Int{tc.a[i]})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{tc.b[i]})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{tc.side[i]})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{tc.canonical[i]})
+        codec.body_codec_put_int(^out, tc.first[i])
+        codec.body_codec_put_int(^out, tc.count[i])
+        codec.body_codec_put_int(^out, tc.hashes[i])
+    }
+    codec.body_codec_put_count(^out, tc.children.len())
+    loop c in tc.children { body_codec_rows.body_codec_put_uvarint(^out, Int{c}) }
+    // key_spans
+    codec.body_codec_put_count(^out, interner.key_spans.rows.len())
+    loop i in 0..<interner.key_spans.rows.len() {
+        codec.put_span(^out, interner.key_spans.rows[i])
+        codec.body_codec_put_int(^out, interner.key_spans.hashes[i])
+    }
+    // ranges
+    codec.body_codec_put_count(^out, interner.ranges.rows.len())
+    loop i in 0..<interner.ranges.rows.len() {
+        codec.body_codec_put_int(^out, interner.ranges.rows[i].lo)
+        codec.body_codec_put_int(^out, interner.ranges.rows[i].hi)
+        codec.body_codec_put_int(^out, interner.ranges.hashes[i])
+    }
+    // nodes
+    codec.body_codec_put_count(^out, interner.nodes.rows.len())
+    loop i in 0..<interner.nodes.rows.len() {
+        n: interner.nodes.rows[i]
+        codec.body_codec_put_u8(^out, n.form)
+        body_codec_rows.body_codec_put_uvarint(^out, Int{n.name})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{n.label})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{n.first})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{n.second})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{n.third})
+        body_codec_rows.body_codec_put_uvarint(^out, Int{n.fourth})
+        codec.body_codec_put_int(^out, n.value)
+        codec.body_codec_put_int(^out, n.low)
+        codec.body_codec_put_int(^out, n.high)
+        codec.body_codec_put_int(^out, interner.nodes.hashes[i])
+    }
+}
+
+priv get_interner: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> foundation.Interner {
+    nt: get_name_table(bytes, ^input)
+    places: get_name_table(bytes, ^input)
+    tcount: codec.body_codec_get_count(bytes, ^input, 1)
+    if input.failed || tcount < 1 {
+        input.failed = true
+        return type_i_ds.interner_empty()
+    }
+    ^kind: [U8]{}
+    ^a: [U32]{}
+    ^b: [U32]{}
+    ^side: [U32]{}
+    ^canonical: [U32]{}
+    ^first: [Int]{}
+    ^count: [Int]{}
+    ^hashes: [Int]{}
+    kind.try_reserve(tcount) !! ()
+    a.try_reserve(tcount) !! ()
+    b.try_reserve(tcount) !! ()
+    side.try_reserve(tcount) !! ()
+    canonical.try_reserve(tcount) !! ()
+    first.try_reserve(tcount) !! ()
+    count.try_reserve(tcount) !! ()
+    hashes.try_reserve(tcount) !! ()
+    loop _ in 0..<tcount {
+        kind.push(codec.body_codec_get_u8(bytes, ^input))
+        a.push(U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)})
+        b.push(U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)})
+        side.push(U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)})
+        canonical.push(U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)})
+        first.push(codec.body_codec_get_int(bytes, ^input))
+        count.push(codec.body_codec_get_int(bytes, ^input))
+        hashes.push(codec.body_codec_get_int(bytes, ^input))
+    }
+    ccount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^children: [U32]{}
+    children.try_reserve(ccount) !! ()
+    loop _ in 0..<ccount { children.push(U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}) }
+    tslots: rebuild_type_slots(hashes, 1)
+    tc: type_i_ds.TypeColumns{kind: kind.move(), a: a.move(), b: b.move(), side: side.move(), canonical: canonical.move(), first: first.move(), count: count.move(), children: children.move(), hashes: hashes.move(), slots: tslots.move()}
+
+    kcount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^ks_rows: [foundation.Span]{}
+    ^ks_hashes: [Int]{}
+    ks_rows.try_reserve(kcount) !! ()
+    ks_hashes.try_reserve(kcount) !! ()
+    loop _ in 0..<kcount {
+        ks_rows.push(codec.get_span(bytes, ^input))
+        ks_hashes.push(codec.body_codec_get_int(bytes, ^input))
+    }
+    ks_slots: rebuild_type_slots(ks_hashes, 0)
+    key_spans: foundation.TypeSides<foundation.Span>{rows: ks_rows.move(), hashes: ks_hashes.move(), slots: ks_slots.move()}
+
+    rcount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^r_rows: [foundation.TypeRange]{}
+    ^r_hashes: [Int]{}
+    r_rows.try_reserve(rcount) !! ()
+    r_hashes.try_reserve(rcount) !! ()
+    loop _ in 0..<rcount {
+        lo: codec.body_codec_get_int(bytes, ^input)
+        hi: codec.body_codec_get_int(bytes, ^input)
+        r_rows.push(foundation.TypeRange{lo: lo, hi: hi})
+        r_hashes.push(codec.body_codec_get_int(bytes, ^input))
+    }
+    r_slots: rebuild_type_slots(r_hashes, 0)
+    ranges: foundation.TypeSides<foundation.TypeRange>{rows: r_rows.move(), hashes: r_hashes.move(), slots: r_slots.move()}
+
+    ncount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^n_rows: [foundation.TypeNode]{}
+    ^n_hashes: [Int]{}
+    n_rows.try_reserve(ncount) !! ()
+    n_hashes.try_reserve(ncount) !! ()
+    loop _ in 0..<ncount {
+        fm: codec.body_codec_get_u8(bytes, ^input)
+        nm: U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}
+        lb: U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}
+        f1: U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}
+        f2: U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}
+        f3: U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}
+        f4: U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}
+        val: codec.body_codec_get_int(bytes, ^input)
+        lo: codec.body_codec_get_int(bytes, ^input)
+        hi: codec.body_codec_get_int(bytes, ^input)
+        n_rows.push(foundation.TypeNode{form: fm, name: nm, label: lb, first: f1, second: f2, third: f3, fourth: f4, value: val, low: lo, high: hi})
+        n_hashes.push(codec.body_codec_get_int(bytes, ^input))
+    }
+    n_slots: rebuild_type_slots(n_hashes, 0)
+    nodes: foundation.TypeSides<foundation.TypeNode>{rows: n_rows.move(), hashes: n_hashes.move(), slots: n_slots.move()}
+    foundation.Interner{names: nt.move(), places: places.move(), types: tc.move(), key_spans: key_spans.move(), ranges: ranges.move(), nodes: nodes.move()}
+}
+
+priv put_symbol_table: fn(out: ^codec.BodyCodecOut, st: types_mod.SymbolTable) {
+    codec.body_codec_put_count(^out, st.ranges.len())
+    loop r in st.ranges {
+        codec.body_codec_put_int(^out, r.base)
+        codec.body_codec_put_int(^out, r.bound)
+        codec.body_codec_put_moduleid(^out, r.module_identity)
+        codec.body_codec_put_count(^out, r.keys.texts.len())
+        loop i in 1..<r.keys.texts.len() {
+            codec.body_codec_put_string(^out, r.keys.texts[i])
+        }
+    }
+}
+
+priv get_symbol_table: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> types_mod.SymbolTable {
+    rcount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^ranges: [types_mod.SymbolKeys]{}
+    ranges.try_reserve(rcount) !! ()
+    loop _ in 0..<rcount {
+        base: codec.body_codec_get_int(bytes, ^input)
+        bound: codec.body_codec_get_int(bytes, ^input)
+        mid: codec.body_codec_get_moduleid(bytes, ^input)
+        kcount: codec.body_codec_get_count(bytes, ^input, 1)
+        if input.failed || kcount < 1 {
+            input.failed = true
+            return types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
+        }
+        ^rows: types_mod.symbol_key_rows(kcount * 2 + 4)
+        loop _ in 1..<kcount {
+            k: codec.body_codec_get_string(bytes, ^input)
+            if input.failed { return types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}} }
+            ^_: types_mod.symbol_key_rows_intern(^rows, k)
+        }
+        ranges.push(types_mod.SymbolKeys{base: base, bound: bound, keys: rows.move(), module_identity: mid})
+    }
+    if input.failed { return types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}} }
+    types_mod.symbol_table_of(^^ranges)
+}
+
+priv put_decl_table: fn(out: ^codec.BodyCodecOut, dt: types_mod.DeclTable) -> Bool {
+    total: dt.rows.len()
+    ^by_row: [Int:foundation.DeclID]{}
+    loop did in dt.ids { by_row[did.row.index()] = did }
+    loop did in dt.pending { by_row[did.row.index()] = did }
+    codec.body_codec_put_count(^out, total)
+    loop i in 0..<total {
+        if by_row.get(i) == .Val(did) {
+            row: dt.rows[did.row]
+            codec.body_codec_put_bool(^out, true)
+            codec.body_codec_put_symbolid(^out, row.symbol)
+            shared3.body_codec_put_symbolkind(^out, row.kind)
+        } else {
+            codec.body_codec_put_bool(^out, false)
+        }
+    }
+    true
+}
+
+priv DeclTableDecoded: struct {
+    table: types_mod.DeclTable,
+    all_decls: [foundation.DeclID],
+}
+
+priv get_decl_table: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> DeclTableDecoded {
+    count: codec.body_codec_get_count(bytes, ^input, 1)
+    ^table: types_mod.DeclTable{}
+    ^all_decls: [foundation.DeclID]{}
+    all_decls.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        present: codec.body_codec_get_bool(bytes, ^input)
+        if present {
+            sym: codec.body_codec_get_symbolid(bytes, ^input)
+            kind: shared3.body_codec_get_symbolkind(bytes, ^input)
+            if input.failed { return DeclTableDecoded{table: table.move(), all_decls: all_decls.move()} }
+            row: table.rows.add(types_mod.DeclRow{symbol: sym, kind: kind})
+            did: foundation.DeclID{row: row}
+            table.pending.push(did)
+            all_decls.push(did)
+        } else {
+            if input.failed { return DeclTableDecoded{table: table.move(), all_decls: all_decls.move()} }
+            row: table.rows.add(types_mod.DeclRow{symbol: foundation.SymbolID{id: U32{0}}, kind: types_mod.SymbolKind.Function})
+            all_decls.push(foundation.DeclID{row: row})
+        }
+    }
+    types_mod.decl_table_index(^table)
+    DeclTableDecoded{table: table.move(), all_decls: all_decls.move()}
+}
+
+priv put_module_table: fn(out: ^codec.BodyCodecOut, mt: names.ModuleTable) {
+    put_name_table(^out, mt.identities)
+}
+
+priv get_module_table: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> names.ModuleTable {
+    identities: get_name_table(bytes, ^input)
+    names.ModuleTable{identities: identities.move()}
+}
+
+// --- TTypeDef / TImplDef / TConstantDef / ForeignFunction codecs ---
+
+priv put_decl_ownership: fn(out: ^codec.BodyCodecOut, v: declarations_mod.TDeclarationOwnership) {
+    tag: if v == {
+        .Owned -> 0
+        .ReadBorrow -> 1
+        .WriteBorrow -> 2
+        .Move -> 3
+    }
+    codec.body_codec_put_tag(^out, tag)
+}
+
+priv get_decl_ownership: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> declarations_mod.TDeclarationOwnership {
+    tag: codec.body_codec_get_tag(bytes, ^input, 4, 0)
+    if tag == {
+        0 -> declarations_mod.TDeclarationOwnership.Owned
+        1 -> declarations_mod.TDeclarationOwnership.ReadBorrow
+        2 -> declarations_mod.TDeclarationOwnership.WriteBorrow
+        else -> declarations_mod.TDeclarationOwnership.Move
+    }
+}
+
+priv put_tfield: fn(out: ^codec.BodyCodecOut, f: declarations_mod.TField) {
+    codec.body_codec_put_string(^out, f.name)
+    codec.body_codec_put_string(^out, f.shape_names.text)
+    codec.body_codec_put_count(^out, f.shape_names.formats.len())
+    loop fm in f.shape_names.formats {
+        codec.body_codec_put_string(^out, fm.format)
+        codec.body_codec_put_string(^out, fm.name)
+    }
+    codec.body_codec_put_string(^out, f.shape_names.args)
+    codec.body_codec_put_string(^out, f.shape_names.env)
+    put_opt_str(^out, f.shape_names.db)
+    put_opt_str(^out, f.shape_names.layout)
+    codec.body_codec_put_bool(^out, f.skip)
+    codec.body_codec_put_typeid(^out, f.ty)
+    codec.put_span(^out, f.span)
+    codec.body_codec_put_bool(^out, f.public)
+    codec.body_codec_put_bool(^out, f.package_public)
+    codec.body_codec_put_bool(^out, f.computed)
+    codec.body_codec_put_bool(^out, f.has_default)
+    codec.body_codec_put_bool(^out, f.redact)
+}
+
+priv get_tfield: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> declarations_mod.TField {
+    nm: codec.body_codec_get_string(bytes, ^input)
+    stext: codec.body_codec_get_string(bytes, ^input)
+    fcount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^fmts: [declarations_mod.TShapeFormatName]{}
+    loop _ in 0..<fcount {
+        ff: codec.body_codec_get_string(bytes, ^input)
+        fnm: codec.body_codec_get_string(bytes, ^input)
+        fmts.push(declarations_mod.TShapeFormatName{format: ff, name: fnm})
+    }
+    sargs: codec.body_codec_get_string(bytes, ^input)
+    senv: codec.body_codec_get_string(bytes, ^input)
+    sdb: get_opt_str(bytes, ^input)
+    slayout: get_opt_str(bytes, ^input)
+    sk: codec.body_codec_get_bool(bytes, ^input)
+    ty: codec.body_codec_get_typeid(bytes, ^input)
+    sp: codec.get_span(bytes, ^input)
+    pub: codec.body_codec_get_bool(bytes, ^input)
+    ppub: codec.body_codec_get_bool(bytes, ^input)
+    comp: codec.body_codec_get_bool(bytes, ^input)
+    hdef: codec.body_codec_get_bool(bytes, ^input)
+    red: codec.body_codec_get_bool(bytes, ^input)
+    declarations_mod.TField{
+        name: nm,
+        shape_names: declarations_mod.TShapeFieldNames{text: stext, formats: fmts.move(), args: sargs, env: senv, db: sdb, layout: slayout},
+        skip: sk,
+        ty: ty,
+        span: sp,
+        public: pub,
+        package_public: ppub,
+        computed: comp,
+        has_default: hdef,
+        redact: red,
+    }
+}
+
+priv put_type_def: fn(out: ^codec.BodyCodecOut, td: foundation.TTypeDef) {
+    codec.body_codec_put_moduleid(^out, td.module_identity)
+    codec.body_codec_put_string(^out, td.key)
+    codec.body_codec_put_string(^out, td.name)
+    codec.put_span(^out, td.span)
+    codec.body_codec_put_bool(^out, td.public)
+    codec.body_codec_put_bool(^out, td.package_public)
+    body_codec.put_list_tgenericparam(^out, td.generic_params)
+    codec.put_list_string(^out, td.derives)
+    codec.body_codec_put_bool(^out, td.auto_derive_default)
+    codec.body_codec_put_bool(^out, td.auto_display)
+    codec.body_codec_put_bool(^out, td.published_schema)
+    codec.body_codec_put_bool(^out, td.linear)
+    codec.body_codec_put_bool(^out, td.must_use)
+    if td.layout == .Val(ly) {
+        codec.body_codec_put_bool(^out, true)
+        syntax_codec.body_codec_put_structlayout(^out, ly)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    if td.c_layout_tag == .Val(ct) {
+        codec.body_codec_put_bool(^out, true)
+        syntax_codec.body_codec_put_cenumtag(^out, ct)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    if td.enum_layout == .Val(el) {
+        codec.body_codec_put_bool(^out, true)
+        if el.bytes == .Val(bl) {
+            codec.body_codec_put_bool(^out, true)
+            codec.body_codec_put_int(^out, bl.size)
+            codec.body_codec_put_int(^out, bl.alignment)
+            codec.body_codec_put_int(^out, bl.stride)
+            codec.body_codec_put_bool(^out, bl.needs_drop)
+            codec.body_codec_put_bool(^out, bl.raw_pointer)
+        } else {
+            codec.body_codec_put_bool(^out, false)
+        }
+        codec.body_codec_put_count(^out, el.fields.len())
+        loop fl in el.fields {
+            codec.body_codec_put_string(^out, fl.name)
+            put_opt_int(^out, fl.offset)
+            put_opt_int(^out, fl.size)
+            put_opt_int(^out, fl.alignment)
+            put_opt_int(^out, fl.stride)
+        }
+        codec.body_codec_put_bool(^out, el.stores)
+        codec.body_codec_put_bool(^out, el.enum_inline)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    codec.body_codec_put_int(^out, td.enum_inline_bytes)
+    codec.body_codec_put_bool(^out, td.enum_inline_drop)
+    if td.layout_alignment == .Val(la) {
+        codec.body_codec_put_bool(^out, true)
+        codec.body_codec_put_int(^out, la.requested_alignment)
+        codec.body_codec_put_int(^out, la.effective_alignment)
+        codec.body_codec_put_bool(^out, la.target_mode)
+        codec.body_codec_put_string(^out, la.target_profile)
+        codec.body_codec_put_string(^out, la.fact_identity)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    codec.body_codec_put_count(^out, td.serde.len())
+    loop sa in td.serde {
+        stag: if sa.kind == {
+            .RenameAll -> 0
+            .Tag -> 1
+            .Untagged -> 2
+            .DenyUnknownFields -> 3
+        }
+        codec.body_codec_put_tag(^out, stag)
+        put_opt_str(^out, sa.value)
+        codec.put_span(^out, sa.span)
+    }
+    codec.body_codec_put_count(^out, td.cli_bindings.len())
+    loop cb in td.cli_bindings {
+        codec.body_codec_put_string(^out, cb.name)
+        codec.put_span(^out, cb.span)
+        codec.body_codec_put_string(^out, cb.function_key)
+        codec.put_list_string(^out, cb.markers)
+    }
+    put_decl_ownership(^out, td.ownership)
+    codec.put_list_string(^out, td.boxed_edges)
+    codec.body_codec_put_bool(^out, td.compiler_builtin != None)
+    codec.body_codec_put_bool(^out, td.specified)
+    codec.body_codec_put_string(^out, td.shown)
+    codec.body_codec_put_string(^out, td.path)
+    codec.body_codec_put_count(^out, td.enum_fields.len())
+    loop ef in td.enum_fields { put_tfield(^out, ef) }
+    body_codec.put_list_tpredicaterule(^out, td.predicates)
+    if td.kind == {
+        .Struct(fields, methods) -> {
+            codec.body_codec_put_tag(^out, 0)
+            codec.body_codec_put_count(^out, fields.len())
+            loop f in fields { put_tfield(^out, f) }
+            codec.put_list_string(^out, methods)
+        }
+        .Enum(variants, methods) -> {
+            codec.body_codec_put_tag(^out, 1)
+            codec.body_codec_put_count(^out, variants.len())
+            loop v in variants {
+                codec.body_codec_put_string(^out, v.name)
+                codec.body_codec_put_string(^out, v.wire_name)
+                codec.put_span(^out, v.span)
+                if v.payload == {
+                    .Unit -> codec.body_codec_put_tag(^out, 0)
+                    .Single(ty) -> {
+                        codec.body_codec_put_tag(^out, 1)
+                        codec.body_codec_put_typeid(^out, ty)
+                    }
+                    .Named(fields) -> {
+                        codec.body_codec_put_tag(^out, 2)
+                        codec.body_codec_put_count(^out, fields.len())
+                        loop f in fields { put_tfield(^out, f) }
+                    }
+                }
+                put_opt_int(^out, v.discriminant)
+            }
+            codec.put_list_string(^out, methods)
+        }
+        .Distinct(base, range) -> {
+            codec.body_codec_put_tag(^out, 2)
+            codec.body_codec_put_typeid(^out, base)
+            if range == .Val(rg) {
+                codec.body_codec_put_bool(^out, true)
+                codec.body_codec_put_int(^out, rg.lo)
+                codec.body_codec_put_int(^out, rg.hi)
+            } else {
+                codec.body_codec_put_bool(^out, false)
+            }
+        }
+        .Alias(target) -> {
+            codec.body_codec_put_tag(^out, 3)
+            codec.body_codec_put_typeid(^out, target)
+        }
+        .UnitFamily(members, base) -> {
+            codec.body_codec_put_tag(^out, 4)
+            codec.put_list_string(^out, members)
+            put_opt_str(^out, base)
+        }
+    }
+}
+
+priv get_type_def: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> foundation.TTypeDef {
+    mid: codec.body_codec_get_moduleid(bytes, ^input)
+    key: codec.body_codec_get_string(bytes, ^input)
+    nm: codec.body_codec_get_string(bytes, ^input)
+    sp: codec.get_span(bytes, ^input)
+    pub: codec.body_codec_get_bool(bytes, ^input)
+    ppub: codec.body_codec_get_bool(bytes, ^input)
+    gparams: body_codec.get_list_tgenericparam(bytes, ^input)
+    derives: codec.get_list_string(bytes, ^input)
+    adef: codec.body_codec_get_bool(bytes, ^input)
+    adisp: codec.body_codec_get_bool(bytes, ^input)
+    psch: codec.body_codec_get_bool(bytes, ^input)
+    lin: codec.body_codec_get_bool(bytes, ^input)
+    mu: codec.body_codec_get_bool(bytes, ^input)
+    ly: if codec.body_codec_get_bool(bytes, ^input) { Val(syntax_codec.body_codec_get_structlayout(bytes, ^input)) } else { foundation.StructLayout?{None} }
+    ct: if codec.body_codec_get_bool(bytes, ^input) { Val(syntax_codec.body_codec_get_cenumtag(bytes, ^input)) } else { foundation.CEnumTag?{None} }
+    el: if codec.body_codec_get_bool(bytes, ^input) {
+        bl: if codec.body_codec_get_bool(bytes, ^input) {
+            sz: codec.body_codec_get_int(bytes, ^input)
+            al: codec.body_codec_get_int(bytes, ^input)
+            st: codec.body_codec_get_int(bytes, ^input)
+            nd: codec.body_codec_get_bool(bytes, ^input)
+            rp: codec.body_codec_get_bool(bytes, ^input)
+            Val(layout_mod.ByteLayout{size: sz, alignment: al, stride: st, needs_drop: nd, raw_pointer: rp})
+        } else { layout_mod.ByteLayout?{None} }
+        flc: codec.body_codec_get_count(bytes, ^input, 1)
+        ^fls: [layout_mod.FieldLayoutFacts]{}
+        loop _ in 0..<flc {
+            fnm: codec.body_codec_get_string(bytes, ^input)
+            fo: get_opt_int(bytes, ^input)
+            fs: get_opt_int(bytes, ^input)
+            fa: get_opt_int(bytes, ^input)
+            fst: get_opt_int(bytes, ^input)
+            fls.push(layout_mod.FieldLayoutFacts{name: fnm, offset: fo, size: fs, alignment: fa, stride: fst})
+        }
+        stores: codec.body_codec_get_bool(bytes, ^input)
+        ei: codec.body_codec_get_bool(bytes, ^input)
+        Val(foundation.Facts2{bytes: bl, fields: fls.move(), stores: stores, enum_inline: ei})
+    } else { foundation.Facts2?{None} }
+    eib: codec.body_codec_get_int(bytes, ^input)
+    eid: codec.body_codec_get_bool(bytes, ^input)
+    la: if codec.body_codec_get_bool(bytes, ^input) {
+        ra: codec.body_codec_get_int(bytes, ^input)
+        ea: codec.body_codec_get_int(bytes, ^input)
+        tm: codec.body_codec_get_bool(bytes, ^input)
+        tp: codec.body_codec_get_string(bytes, ^input)
+        fi: codec.body_codec_get_string(bytes, ^input)
+        Val(declarations_mod.TLayoutAlignmentFact{requested_alignment: ra, effective_alignment: ea, target_mode: tm, target_profile: tp, fact_identity: fi})
+    } else { declarations_mod.TLayoutAlignmentFact?{None} }
+    scount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^serde: [declarations_mod.TSerdeAttribute]{}
+    loop _ in 0..<scount {
+        stag: codec.body_codec_get_tag(bytes, ^input, 4, 0)
+        skind: if stag == {
+            0 -> declarations_mod.TSerdeAttributeKind.RenameAll
+            1 -> declarations_mod.TSerdeAttributeKind.Tag
+            2 -> declarations_mod.TSerdeAttributeKind.Untagged
+            else -> declarations_mod.TSerdeAttributeKind.DenyUnknownFields
+        }
+        sv: get_opt_str(bytes, ^input)
+        ssp: codec.get_span(bytes, ^input)
+        serde.push(declarations_mod.TSerdeAttribute{kind: skind, value: sv, span: ssp})
+    }
+    cbcount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^cbs: [declarations_mod.TCLIBinding]{}
+    loop _ in 0..<cbcount {
+        cbn: codec.body_codec_get_string(bytes, ^input)
+        cbsp: codec.get_span(bytes, ^input)
+        cbfk: codec.body_codec_get_string(bytes, ^input)
+        cbm: codec.get_list_string(bytes, ^input)
+        cbs.push(declarations_mod.TCLIBinding{name: cbn, span: cbsp, function_key: cbfk, markers: cbm})
+    }
+    own: get_decl_ownership(bytes, ^input)
+    boxed: codec.get_list_string(bytes, ^input)
+    cbi: if codec.body_codec_get_bool(bytes, ^input) { Val(declarations_mod.TCompilerBuiltin.DefaultErr) } else { declarations_mod.TCompilerBuiltin?{None} }
+    spec: codec.body_codec_get_bool(bytes, ^input)
+    shown: codec.body_codec_get_string(bytes, ^input)
+    path: codec.body_codec_get_string(bytes, ^input)
+    efcount: codec.body_codec_get_count(bytes, ^input, 1)
+    ^efields: [declarations_mod.TField]{}
+    loop _ in 0..<efcount { efields.push(get_tfield(bytes, ^input)) }
+    preds: body_codec.get_list_tpredicaterule(bytes, ^input)
+    ktag: codec.body_codec_get_tag(bytes, ^input, 5, 3)
+    kind: if ktag == {
+        0 -> {
+            fc: codec.body_codec_get_count(bytes, ^input, 1)
+            ^fs: [declarations_mod.TField]{}
+            loop _ in 0..<fc { fs.push(get_tfield(bytes, ^input)) }
+            ms: codec.get_list_string(bytes, ^input)
+            declarations_mod.TTypeDefKind.Struct{fields: fs.move(), methods: ms}
+        }
+        1 -> {
+            vc: codec.body_codec_get_count(bytes, ^input, 1)
+            ^vs: [declarations_mod.TVariant]{}
+            loop _ in 0..<vc {
+                vn: codec.body_codec_get_string(bytes, ^input)
+                vw: codec.body_codec_get_string(bytes, ^input)
+                vsp: codec.get_span(bytes, ^input)
+                ptag: codec.body_codec_get_tag(bytes, ^input, 3, 0)
+                pl: if ptag == {
+                    0 -> declarations_mod.TVariantPayload.Unit
+                    1 -> declarations_mod.TVariantPayload.Single{value: codec.body_codec_get_typeid(bytes, ^input)}
+                    else -> {
+                        pfc: codec.body_codec_get_count(bytes, ^input, 1)
+                        ^pfs: [declarations_mod.TField]{}
+                        loop _ in 0..<pfc { pfs.push(get_tfield(bytes, ^input)) }
+                        declarations_mod.TVariantPayload.Named{fields: pfs.move()}
+                    }
+                }
+                vd: get_opt_int(bytes, ^input)
+                vs.push(declarations_mod.TVariant{name: vn, wire_name: vw, span: vsp, payload: pl, discriminant: vd})
+            }
+            ms: codec.get_list_string(bytes, ^input)
+            declarations_mod.TTypeDefKind.Enum{variants: vs.move(), methods: ms}
+        }
+        2 -> {
+            bs: codec.body_codec_get_typeid(bytes, ^input)
+            rg: if codec.body_codec_get_bool(bytes, ^input) {
+                lo: codec.body_codec_get_int(bytes, ^input)
+                hi: codec.body_codec_get_int(bytes, ^input)
+                Val(declarations_mod.TIntegerRange{lo: lo, hi: hi})
+            } else { declarations_mod.TIntegerRange?{None} }
+            declarations_mod.TTypeDefKind.Distinct{base: bs, range: rg}
+        }
+        3 -> declarations_mod.TTypeDefKind.Alias{target: codec.body_codec_get_typeid(bytes, ^input)}
+        else -> {
+            mems: codec.get_list_string(bytes, ^input)
+            bs: get_opt_str(bytes, ^input)
+            declarations_mod.TTypeDefKind.UnitFamily{members: mems, base: bs}
+        }
+    }
+    foundation.TTypeDef{
+        module_identity: mid,
+        key: key,
+        name: nm,
+        span: sp,
+        public: pub,
+        package_public: ppub,
+        generic_params: gparams,
+        derives: derives,
+        auto_derive_default: adef,
+        auto_display: adisp,
+        published_schema: psch,
+        linear: lin,
+        must_use: mu,
+        layout: ly,
+        c_layout_tag: ct,
+        enum_layout: el,
+        enum_inline_bytes: eib,
+        enum_inline_drop: eid,
+        layout_alignment: la,
+        serde: serde.move(),
+        cli_bindings: cbs.move(),
+        ownership: own,
+        boxed_edges: boxed,
+        compiler_builtin: cbi,
+        specified: spec,
+        shown: shown,
+        path: path,
+        enum_fields: efields.move(),
+        predicates: preds,
+        kind: kind,
+    }
+}
+
+priv put_impl_def: fn(out: ^codec.BodyCodecOut, im: foundation.TImplDef) {
+    codec.body_codec_put_moduleid(^out, im.module_identity)
+    codec.body_codec_put_string(^out, im.key)
+    codec.put_span(^out, im.span)
+    codec.body_codec_put_typeid(^out, im.self_type)
+    put_opt_str(^out, im.trait_name)
+    if im.trait_ref == .Val(tr) {
+        codec.body_codec_put_bool(^out, true)
+        codec.body_codec_put_symbolid(^out, tr)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    codec.body_codec_put_count(^out, im.associated_types.len())
+    loop at in im.associated_types {
+        codec.body_codec_put_string(^out, at.name)
+        codec.body_codec_put_typeid(^out, at.ty)
+        codec.put_span(^out, at.span)
+    }
+    codec.body_codec_put_count(^out, im.constants.len())
+    loop c in im.constants {
+        codec.body_codec_put_string(^out, c.name)
+        codec.body_codec_put_typeid(^out, c.ty)
+        codec.body_codec_put_tcomptimevalue(^out, c.value)
+        codec.put_span(^out, c.span)
+    }
+    codec.put_list_string(^out, im.methods)
+    put_opt_str(^out, im.delegation_field)
+    codec.body_codec_put_bool(^out, im.compiler_generated)
+    body_codec.put_opt_tserdecodec(^out, im.serde)
+    codec.body_codec_put_typeid(^out, im.operator_rhs)
+    codec.body_codec_put_bool(^out, im.operator_marker != None)
+    if im.target_os == .Val(os) {
+        codec.body_codec_put_bool(^out, true)
+        otag: if os == {
+            .Linux -> 0
+            .MacOS -> 1
+            .Windows -> 2
+            .Web -> 3
+            .Wasm -> 4
+            .Freestanding -> 5
+        }
+        codec.body_codec_put_tag(^out, otag)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+}
+
+priv get_impl_def: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> foundation.TImplDef {
+    mid: codec.body_codec_get_moduleid(bytes, ^input)
+    key: codec.body_codec_get_string(bytes, ^input)
+    sp: codec.get_span(bytes, ^input)
+    st: codec.body_codec_get_typeid(bytes, ^input)
+    tn: get_opt_str(bytes, ^input)
+    tr: if codec.body_codec_get_bool(bytes, ^input) { Val(codec.body_codec_get_symbolid(bytes, ^input)) } else { foundation.SymbolID?{None} }
+    ac: codec.body_codec_get_count(bytes, ^input, 1)
+    ^ats: [declarations_mod.TAssociatedTypeValue]{}
+    loop _ in 0..<ac {
+        an: codec.body_codec_get_string(bytes, ^input)
+        aty: codec.body_codec_get_typeid(bytes, ^input)
+        asp: codec.get_span(bytes, ^input)
+        ats.push(declarations_mod.TAssociatedTypeValue{name: an, ty: aty, span: asp})
+    }
+    cc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^cs: [declarations_mod.TTraitConstantValue]{}
+    loop _ in 0..<cc {
+        cn: codec.body_codec_get_string(bytes, ^input)
+        cty: codec.body_codec_get_typeid(bytes, ^input)
+        cv: codec.body_codec_get_tcomptimevalue(bytes, ^input)
+        csp: codec.get_span(bytes, ^input)
+        cs.push(declarations_mod.TTraitConstantValue{name: cn, ty: cty, value: cv, span: csp})
+    }
+    ms: codec.get_list_string(bytes, ^input)
+    df: get_opt_str(bytes, ^input)
+    cg: codec.body_codec_get_bool(bytes, ^input)
+    sc: body_codec.get_opt_tserdecodec(bytes, ^input)
+    rhs: codec.body_codec_get_typeid(bytes, ^input)
+    om: if codec.body_codec_get_bool(bytes, ^input) { Val(declarations_mod.TOperatorMarker.Commutative) } else { declarations_mod.TOperatorMarker?{None} }
+    os: if codec.body_codec_get_bool(bytes, ^input) {
+        otag: codec.body_codec_get_tag(bytes, ^input, 6, 0)
+        Val(if otag == {
+            0 -> declarations_mod.TTargetOS.Linux
+            1 -> declarations_mod.TTargetOS.MacOS
+            2 -> declarations_mod.TTargetOS.Windows
+            3 -> declarations_mod.TTargetOS.Web
+            4 -> declarations_mod.TTargetOS.Wasm
+            else -> declarations_mod.TTargetOS.Freestanding
+        })
+    } else { declarations_mod.TTargetOS?{None} }
+    foundation.TImplDef{
+        module_identity: mid,
+        key: key,
+        span: sp,
+        self_type: st,
+        trait_name: tn,
+        trait_ref: tr,
+        associated_types: ats.move(),
+        constants: cs.move(),
+        methods: ms,
+        delegation_field: df,
+        compiler_generated: cg,
+        serde: sc,
+        operator_rhs: rhs,
+        operator_marker: om,
+        target_os: os,
+    }
+}
+
+priv put_const_def: fn(out: ^codec.BodyCodecOut, c: foundation.TConstantDef) {
+    codec.body_codec_put_moduleid(^out, c.module_identity)
+    codec.body_codec_put_string(^out, c.key)
+    codec.body_codec_put_string(^out, c.name)
+    codec.body_codec_put_string(^out, c.symbol_key)
+    codec.put_span(^out, c.span)
+    body_codec.put_namevisibility(^out, c.visibility)
+    codec.body_codec_put_typeid(^out, c.ty)
+    codec.body_codec_put_bool(^out, c.is_comptime)
+    codec.body_codec_put_bool(^out, c.is_storage)
+    codec.body_codec_put_tcomptimevalue(^out, c.value)
+    codec.body_codec_put_bool(^out, c.shared_holder)
+    codec.body_codec_put_string(^out, c.item_function)
+    codec.body_codec_put_bool(^out, c.persist)
+}
+
+priv get_const_def: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> foundation.TConstantDef {
+    mid: codec.body_codec_get_moduleid(bytes, ^input)
+    key: codec.body_codec_get_string(bytes, ^input)
+    nm: codec.body_codec_get_string(bytes, ^input)
+    sk: codec.body_codec_get_string(bytes, ^input)
+    sp: codec.get_span(bytes, ^input)
+    vis: body_codec.get_namevisibility(bytes, ^input)
+    ty: codec.body_codec_get_typeid(bytes, ^input)
+    ic: codec.body_codec_get_bool(bytes, ^input)
+    ist: codec.body_codec_get_bool(bytes, ^input)
+    val: codec.body_codec_get_tcomptimevalue(bytes, ^input)
+    sh: codec.body_codec_get_bool(bytes, ^input)
+    comp: codec.body_codec_get_string(bytes, ^input)
+    pers: codec.body_codec_get_bool(bytes, ^input)
+    foundation.TConstantDef{
+        module_identity: mid,
+        key: key,
+        name: nm,
+        symbol_key: sk,
+        span: sp,
+        visibility: vis,
+        ty: ty,
+        is_comptime: ic,
+        is_storage: ist,
+        value: val,
+        shared_holder: sh,
+        item_function: comp,
+        persist: pers,
+    }
+}
+
+priv put_foreign_fn: fn(out: ^codec.BodyCodecOut, ff: shared3.ForeignFunction) -> Bool {
+    codec.body_codec_put_symbolid(^out, ff.symbol_id)
+    codec.body_codec_put_string(^out, ff.key)
+    codec.body_codec_put_moduleid(^out, ff.module_identity)
+    codec.body_codec_put_string(^out, ff.module_name)
+    codec.body_codec_put_string(^out, ff.module_path)
+    codec.body_codec_put_string(^out, ff.source_file)
+    codec.body_codec_put_string(^out, ff.name)
+    codec.put_span(^out, ff.span)
+    otag: if ff.owner == {
+        .Inline -> 0
+        .CModule -> 1
+        .GuestImport -> 2
+    }
+    codec.body_codec_put_tag(^out, otag)
+    codec.body_codec_put_string(^out, ff.symbol)
+    codec.body_codec_put_string(^out, ff.path)
+    codec.body_codec_put_count(^out, ff.params.len())
+    loop p in ff.params {
+        codec.body_codec_put_int(^out, p.index)
+        codec.body_codec_put_string(^out, p.name)
+        codec.put_span(^out, p.span)
+        codec.body_codec_put_typeid(^out, p.ty)
+        codec.put_accessconvention(^out, p.convention)
+        put_decl_ownership(^out, p.ownership)
+        codec.body_codec_put_string(^out, p.public_label)
+        codec.put_paramzone(^out, p.zone)
+        codec.body_codec_put_bool(^out, p.variadic)
+        codec.body_codec_put_bool(^out, p.default_present)
+    }
+    codec.body_codec_put_bool(^out, ff.raw_scalar_abi)
+    codec.body_codec_put_bool(^out, ff.bridge_eligible)
+    codec.body_codec_put_typeid(^out, ff.return_type)
+    codec.body_codec_put_string(^out, ff.abi)
+    codec.body_codec_put_string(^out, ff.language)
+    put_opt_str(^out, ff.effect_root)
+    put_opt_str(^out, ff.callback_transport)
+    put_opt_str(^out, ff.callback_plan_digest)
+    put_opt_str(^out, ff.callback_identity)
+    put_opt_str(^out, ff.link_key)
+    put_opt_str(^out, ff.callback_key)
+    put_opt_str(^out, ff.handle_key)
+    put_opt_str(^out, ff.close_function_key)
+    put_opt_str(^out, ff.close_foreign_key)
+    put_opt_str(^out, ff.undo_function_key)
+    if ff.asm_contract == .Val(ac) {
+        codec.body_codec_put_bool(^out, true)
+        codec.body_codec_put_string(^out, ac.target)
+        if ac.output == .Val(ao) {
+            if ao == {
+                .Parameter(idx) -> {
+                    codec.body_codec_put_tag(^out, 1)
+                    codec.body_codec_put_int(^out, idx)
+                }
+                .Register(rname) -> {
+                    codec.body_codec_put_tag(^out, 2)
+                    codec.body_codec_put_string(^out, rname)
+                }
+            }
+        } else {
+            codec.body_codec_put_tag(^out, 0)
+        }
+        codec.put_list_string(^out, ac.clobbers)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    body_codec.put_opt_tunsafegate(^out, ff.unsafe_gate)
+    true
+}
+
+priv get_foreign_fn: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared3.ForeignFunction {
+    sid: codec.body_codec_get_symbolid(bytes, ^input)
+    key: codec.body_codec_get_string(bytes, ^input)
+    mid: codec.body_codec_get_moduleid(bytes, ^input)
+    mn: codec.body_codec_get_string(bytes, ^input)
+    mp: codec.body_codec_get_string(bytes, ^input)
+    sf: codec.body_codec_get_string(bytes, ^input)
+    nm: codec.body_codec_get_string(bytes, ^input)
+    sp: codec.get_span(bytes, ^input)
+    otag: codec.body_codec_get_tag(bytes, ^input, 3, 0)
+    owner: if otag == {
+        0 -> reg_checked.ForeignOwner.Inline
+        1 -> reg_checked.ForeignOwner.CModule
+        else -> reg_checked.ForeignOwner.GuestImport
+    }
+    sym: codec.body_codec_get_string(bytes, ^input)
+    path: codec.body_codec_get_string(bytes, ^input)
+    pc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^params: [reg_checked.ForeignParam]{}
+    loop _ in 0..<pc {
+        pi: codec.body_codec_get_int(bytes, ^input)
+        pn: codec.body_codec_get_string(bytes, ^input)
+        psp: codec.get_span(bytes, ^input)
+        pty: codec.body_codec_get_typeid(bytes, ^input)
+        pconv: codec.get_accessconvention(bytes, ^input)
+        pown: get_decl_ownership(bytes, ^input)
+        plab: codec.body_codec_get_string(bytes, ^input)
+        pzn: codec.get_paramzone(bytes, ^input)
+        pvar: codec.body_codec_get_bool(bytes, ^input)
+        pdef: codec.body_codec_get_bool(bytes, ^input)
+        params.push(reg_checked.ForeignParam{index: pi, name: pn, span: psp, ty: pty, convention: pconv, ownership: pown, public_label: plab, zone: pzn, variadic: pvar, default_present: pdef})
+    }
+    rsa: codec.body_codec_get_bool(bytes, ^input)
+    be: codec.body_codec_get_bool(bytes, ^input)
+    rt: codec.body_codec_get_typeid(bytes, ^input)
+    abi: codec.body_codec_get_string(bytes, ^input)
+    lang: codec.body_codec_get_string(bytes, ^input)
+    er: get_opt_str(bytes, ^input)
+    ct: get_opt_str(bytes, ^input)
+    cpd: get_opt_str(bytes, ^input)
+    ci: get_opt_str(bytes, ^input)
+    lk: get_opt_str(bytes, ^input)
+    ck: get_opt_str(bytes, ^input)
+    hk: get_opt_str(bytes, ^input)
+    cfk: get_opt_str(bytes, ^input)
+    cfrk: get_opt_str(bytes, ^input)
+    ufk: get_opt_str(bytes, ^input)
+    ac: if codec.body_codec_get_bool(bytes, ^input) {
+        act: codec.body_codec_get_string(bytes, ^input)
+        aotag: codec.body_codec_get_tag(bytes, ^input, 3, 0)
+        ao: if aotag == {
+            1 -> Val(items_mod.InlineAsmOutput.Parameter{index: codec.body_codec_get_int(bytes, ^input)})
+            2 -> Val(items_mod.InlineAsmOutput.Register{name: codec.body_codec_get_string(bytes, ^input)})
+            else -> items_mod.InlineAsmOutput?{None}
+        }
+        acl: codec.get_list_string(bytes, ^input)
+        Val(items_mod.InlineAsmContract{target: act, output: ao, clobbers: acl})
+    } else { items_mod.InlineAsmContract?{None} }
+    ug: body_codec.get_opt_tunsafegate(bytes, ^input)
+    shared3.ForeignFunction{
+        symbol_id: sid,
+        key: key,
+        module_identity: mid,
+        module_name: mn,
+        module_path: mp,
+        source_file: sf,
+        name: nm,
+        span: sp,
+        owner: owner,
+        symbol: sym,
+        path: path,
+        params: params.move(),
+        raw_scalar_abi: rsa,
+        bridge_eligible: be,
+        return_type: rt,
+        abi: abi,
+        language: lang,
+        effect_root: er,
+        callback_transport: ct,
+        callback_plan_digest: cpd,
+        callback_identity: ci,
+        link_key: lk,
+        callback_key: ck,
+        handle_key: hk,
+        close_function_key: cfk,
+        close_foreign_key: cfrk,
+        undo_function_key: ufk,
+        asm_contract: ac,
+        unsafe_gate: ug,
+    }
+}
+
+// --- Graph metadata codecs ---
+
+priv put_peer_group: fn(out: ^codec.BodyCodecOut, pg: shared3.InlinePeerGroup) {
+    codec.body_codec_put_count(^out, pg.members.len())
+    loop m in pg.members {
+        codec.body_codec_put_string(^out, m.path)
+        codec.body_codec_put_string(^out, m.name)
+        codec.body_codec_put_string(^out, m.lifted)
+        codec.body_codec_put_moduleid(^out, m.owner)
+        ktag: if m.kind == {
+            .Function -> 0
+            .Constant -> 1
+            .Type -> 2
+            .Module -> 3
+        }
+        codec.body_codec_put_tag(^out, ktag)
+        codec.body_codec_put_bool(^out, m.hidden)
+        codec.put_span(^out, m.span)
+    }
+    codec.body_codec_put_moduleid(^out, pg.only)
+}
+
+priv get_peer_group: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared3.InlinePeerGroup {
+    mc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^members: [shared3.InlinePeer]{}
+    members.try_reserve(mc) !! ()
+    loop _ in 0..<mc {
+        path: codec.body_codec_get_string(bytes, ^input)
+        nm: codec.body_codec_get_string(bytes, ^input)
+        lifted: codec.body_codec_get_string(bytes, ^input)
+        owner: codec.body_codec_get_moduleid(bytes, ^input)
+        ktag: codec.body_codec_get_tag(bytes, ^input, 4, 0)
+        kind: if ktag == {
+            0 -> shared3.InlinePeerKind.Function
+            1 -> shared3.InlinePeerKind.Constant
+            2 -> shared3.InlinePeerKind.Type
+            else -> shared3.InlinePeerKind.Module
+        }
+        hidden: codec.body_codec_get_bool(bytes, ^input)
+        sp: codec.get_span(bytes, ^input)
+        members.push(shared3.InlinePeer{path: path, name: nm, lifted: lifted, owner: owner, kind: kind, hidden: hidden, span: sp})
+    }
+    only: codec.body_codec_get_moduleid(bytes, ^input)
+    ^pg: shared3.inline_peer_group(^^members)
+    pg.only = only
+    pg
+}
+
+priv put_import_edge: fn(out: ^codec.BodyCodecOut, e: shared3.RegistrationImportEdge) {
+    codec.body_codec_put_moduleid(^out, e.source_module_identity)
+    codec.body_codec_put_string(^out, e.source_scope)
+    codec.body_codec_put_bool(^out, e.source_scope_exported)
+    codec.body_codec_put_moduleid(^out, e.target_module_identity)
+    codec.body_codec_put_string(^out, e.target_package_identity)
+    if e.foreign_binding == .Val(fb) {
+        codec.body_codec_put_bool(^out, true)
+        put_opt_str(^out, fb.scope)
+        codec.body_codec_put_string(^out, fb.alias)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    syntax_codec.body_codec_put_importdecl(^out, e.declaration)
+}
+
+priv get_import_edge: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared3.RegistrationImportEdge {
+    sm: codec.body_codec_get_moduleid(bytes, ^input)
+    ss: codec.body_codec_get_string(bytes, ^input)
+    sse: codec.body_codec_get_bool(bytes, ^input)
+    tm: codec.body_codec_get_moduleid(bytes, ^input)
+    tp: codec.body_codec_get_string(bytes, ^input)
+    fb: if codec.body_codec_get_bool(bytes, ^input) {
+        sc: get_opt_str(bytes, ^input)
+        al: codec.body_codec_get_string(bytes, ^input)
+        Val(reg_items.ForeignImportBinding{scope: sc, alias: al})
+    } else { reg_items.ForeignImportBinding?{None} }
+    decl: syntax_codec.body_codec_get_importdecl(bytes, ^input)
+    shared3.RegistrationImportEdge{source_module_identity: sm, source_scope: ss, source_scope_exported: sse, target_module_identity: tm, target_package_identity: tp, foreign_binding: fb, declaration: decl}
+}
+
+priv put_unit_fact: fn(out: ^codec.BodyCodecOut, uf: shared3.RegistrationUnitFact) {
+    codec.body_codec_put_string(^out, uf.name)
+    codec.body_codec_put_string(^out, uf.package)
+    codec.body_codec_put_string(^out, uf.family)
+    codec.body_codec_put_string(^out, uf.member)
+    if uf.dimension == .Val(d) {
+        codec.body_codec_put_bool(^out, true)
+        codec.put_dimension(^out, d)
+    } else {
+        codec.body_codec_put_bool(^out, false)
+    }
+    syntax_codec.body_codec_put_unitratio(^out, uf.scale)
+    syntax_codec.body_codec_put_unitscaleprovenance(^out, uf.scale_provenance)
+    syntax_codec.body_codec_put_unitratio(^out, uf.offset)
+    syntax_codec.body_codec_put_quantitykind(^out, uf.kind)
+}
+
+priv get_unit_fact: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared3.RegistrationUnitFact {
+    nm: codec.body_codec_get_string(bytes, ^input)
+    pkg: codec.body_codec_get_string(bytes, ^input)
+    fam: codec.body_codec_get_string(bytes, ^input)
+    mem: codec.body_codec_get_string(bytes, ^input)
+    dim: if codec.body_codec_get_bool(bytes, ^input) { Val(codec.get_dimension(bytes, ^input)) } else { foundation.Dimension?{None} }
+    sc: syntax_codec.body_codec_get_unitratio(bytes, ^input)
+    sp: syntax_codec.body_codec_get_unitscaleprovenance(bytes, ^input)
+    off: syntax_codec.body_codec_get_unitratio(bytes, ^input)
+    kd: syntax_codec.body_codec_get_quantitykind(bytes, ^input)
+    shared3.RegistrationUnitFact{name: nm, package: pkg, family: fam, member: mem, dimension: dim, scale: sc, scale_provenance: sp, offset: off, kind: kd}
+}
+
+priv put_build_setting: fn(out: ^codec.BodyCodecOut, bs: shared3.BuildSetting) {
+    codec.body_codec_put_string(^out, bs.name)
+    codec.body_codec_put_string(^out, bs.ty)
+    codec.body_codec_put_string(^out, bs.value)
+    codec.body_codec_put_string(^out, bs.default)
+    codec.body_codec_put_count(^out, bs.contributions.len())
+    loop c in bs.contributions {
+        codec.body_codec_put_string(^out, c.value)
+        codec.body_codec_put_string(^out, c.file)
+        codec.put_span(^out, c.span)
+        codec.body_codec_put_string(^out, c.kind)
+        codec.body_codec_put_bool(^out, c.selected)
+    }
+}
+
+priv get_build_setting: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared3.BuildSetting {
+    nm: codec.body_codec_get_string(bytes, ^input)
+    ty: codec.body_codec_get_string(bytes, ^input)
+    val: codec.body_codec_get_string(bytes, ^input)
+    def: codec.body_codec_get_string(bytes, ^input)
+    cc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^cs: [reg_items.SettingContribution]{}
+    loop _ in 0..<cc {
+        cv: codec.body_codec_get_string(bytes, ^input)
+        cf: codec.body_codec_get_string(bytes, ^input)
+        csp: codec.get_span(bytes, ^input)
+        ck: codec.body_codec_get_string(bytes, ^input)
+        csel: codec.body_codec_get_bool(bytes, ^input)
+        cs.push(reg_items.SettingContribution{value: cv, file: cf, span: csp, kind: ck, selected: csel})
+    }
+    shared3.BuildSetting{name: nm, ty: ty, value: val, default: def, contributions: cs.move()}
+}
+
+priv put_build_facts: fn(out: ^codec.BodyCodecOut, bf: shared3.BuildFacts) -> Bool {
+    codec.body_codec_put_string(^out, bf.package_name)
+    codec.body_codec_put_string(^out, bf.package_version)
+    codec.body_codec_put_string(^out, bf.os)
+    codec.body_codec_put_string(^out, bf.profile)
+    put_opt_str(^out, bf.stamp_git)
+    codec.body_codec_put_bool(^out, bf.stamp_dirty)
+    codec.body_codec_put_string(^out, bf.stamp_toolchain)
+    codec.body_codec_put_string(^out, bf.stamp_at)
+    codec.body_codec_put_string(^out, bf.host_os)
+    codec.body_codec_put_string(^out, bf.host_arch)
+    codec.body_codec_put_bool(^out, bf.artifact_build)
+    codec.body_codec_put_count(^out, bf.settings.len())
+    loop s in bf.settings { put_build_setting(^out, s) }
+    codec.body_codec_put_count(^out, bf.package_settings.len())
+    loop ps in bf.package_settings {
+        codec.body_codec_put_string(^out, ps.package_identity)
+        codec.body_codec_put_count(^out, ps.settings.len())
+        loop s in ps.settings { put_build_setting(^out, s) }
+    }
+    codec.body_codec_put_string(^out, bf.compiler_identity)
+    codec.body_codec_put_string(^out, bf.package_manifest)
+    codec.put_list_string(^out, bf.purposes)
+    codec.body_codec_put_string(^out, bf.type_info)
+    codec.body_codec_put_int(^out, bf.polymorph_depth)
+    codec.put_list_string(^out, bf.cpu_features)
+    codec.put_list_string(^out, bf.requested_lints)
+    codec.body_codec_put_count(^out, bf.meta_denials.len())
+    loop md in bf.meta_denials {
+        codec.body_codec_put_string(^out, md.package_identity)
+        codec.put_list_string(^out, md.deny)
+    }
+    codec.body_codec_put_count(^out, bf.package_markers.len())
+    loop pm in bf.package_markers { codec.body_codec_put_marker(^out, pm) }
+    codec.body_codec_put_count(^out, bf.package_marker_tables.len())
+    loop pmt in bf.package_marker_tables { codec.body_codec_put_asttables(^out, pmt) }
+    true
+}
+
+priv get_build_facts: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared3.BuildFacts {
+    pn: codec.body_codec_get_string(bytes, ^input)
+    pv: codec.body_codec_get_string(bytes, ^input)
+    os: codec.body_codec_get_string(bytes, ^input)
+    prof: codec.body_codec_get_string(bytes, ^input)
+    sgit: get_opt_str(bytes, ^input)
+    sdir: codec.body_codec_get_bool(bytes, ^input)
+    stc: codec.body_codec_get_string(bytes, ^input)
+    sat: codec.body_codec_get_string(bytes, ^input)
+    hos: codec.body_codec_get_string(bytes, ^input)
+    harch: codec.body_codec_get_string(bytes, ^input)
+    art: codec.body_codec_get_bool(bytes, ^input)
+    sc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^settings: [shared3.BuildSetting]{}
+    loop _ in 0..<sc { settings.push(get_build_setting(bytes, ^input)) }
+    psc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^psettings: [reg_items.PackageSettings]{}
+    loop _ in 0..<psc {
+        pid: codec.body_codec_get_string(bytes, ^input)
+        lsc: codec.body_codec_get_count(bytes, ^input, 1)
+        ^ls: [shared3.BuildSetting]{}
+        loop _ in 0..<lsc { ls.push(get_build_setting(bytes, ^input)) }
+        psettings.push(reg_items.PackageSettings{package_identity: pid, settings: ls.move()})
+    }
+    cid: codec.body_codec_get_string(bytes, ^input)
+    pm: codec.body_codec_get_string(bytes, ^input)
+    purp: codec.get_list_string(bytes, ^input)
+    ti: codec.body_codec_get_string(bytes, ^input)
+    pd: codec.body_codec_get_int(bytes, ^input)
+    cf: codec.get_list_string(bytes, ^input)
+    rl: codec.get_list_string(bytes, ^input)
+    mdc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^mds: [shared3.MetaDenial]{}
+    loop _ in 0..<mdc {
+        mpid: codec.body_codec_get_string(bytes, ^input)
+        mden: codec.get_list_string(bytes, ^input)
+        mds.push(shared3.MetaDenial{package_identity: mpid, deny: mden})
+    }
+    pmc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^pms: [foundation.Marker]{}
+    loop _ in 0..<pmc { pms.push(codec.body_codec_get_marker(bytes, ^input)) }
+    pmtc: codec.body_codec_get_count(bytes, ^input, 1)
+    ^pmts: [foundation.ASTTables]{}
+    loop _ in 0..<pmtc { pmts.push(codec.body_codec_get_asttables(bytes, ^input)) }
+    shared3.BuildFacts{
+        package_name: pn,
+        package_version: pv,
+        os: os,
+        profile: prof,
+        stamp_git: sgit,
+        stamp_dirty: sdir,
+        stamp_toolchain: stc,
+        stamp_at: sat,
+        host_os: hos,
+        host_arch: harch,
+        artifact_build: art,
+        settings: settings.move(),
+        package_settings: psettings.move(),
+        compiler_identity: cid,
+        package_markers: pms.move(),
+        package_marker_tables: pmts.move(),
+        package_manifest: pm,
+        purposes: purp,
+        type_info: ti,
+        polymorph_depth: pd,
+        cpu_features: cf,
+        requested_lints: rl,
+        meta_denials: mds.move(),
+    }
+}
+
+// --- Soundness fingerprint helpers ---
+
+priv push_unique_str: fn(xs: ^[String], value: String) {
+    if !xs.contains(value) { xs.push(value.copy()) }
+}
+
+fn_effect_fact: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, f: foundation.FnBody) -> FnEffectFact {
+    // Hash module_state WITHOUT spans so line shifts do not spuriously fail soundness.
+    ^state_writes: [String]{}
+    loop w in f.effects.module_state.writes {
+        push_unique_str(^state_writes, "{w.name}|{w.held}|{w.storage}|{w.in_unsafe}|{w.non_sendable}")
+    }
+    state_writes.sort()
+    ^state_reads: [String]{}
+    loop r in f.effects.module_state.reads {
+        push_unique_str(^state_reads, "{r.name}|{r.held}|{r.storage}|{r.in_unsafe}|{r.non_sendable}")
+    }
+    state_reads.sort()
+    ^sout: raw_out()
+    codec.put_list_string(^sout, state_writes)
+    codec.put_list_string(^sout, state_reads)
+    state_digest: sha256.hex_of_bytes(sout.bytes)
+
+    fail_digest: if f.failure_carrier == {
+        .Infallible -> "infallible"
+        .Result(ok, err) -> "result:{foundation.type_name(foundation.type_syntax(interner, ok))}|{foundation.type_name(foundation.type_syntax(interner, err))}"
+        .Optional(v) -> "opt:{foundation.type_name(foundation.type_syntax(interner, v))}"
+        .Diverges(v) -> "div:{foundation.type_name(foundation.type_syntax(interner, v))}"
+    }
+
+    // Solved post-sema.effects envelope (populated on saved clean-world functions;
+    // empty on freshly body-checked functions).
+    ^solved: f.effects.solved.copy()
+    solved.sort()
+    ^ctx: f.effects.context.copy()
+    ctx.sort()
+    ^ck_names: [String]{}
+    loop ck in f.effects.context_keys {
+        push_unique_str(^ck_names, ck.key.copy())
+    }
+    ck_names.sort()
+    ^touches: f.effects.touches.copy()
+    touches.sort()
+
+    // Tree-derived direct body facts (identical before and after sema.effects!).
+    ^direct: [String]{}
+    ^call_edges: [String]{}
+    ^value_edges: [String]{}
+    ^direct_ctx: [String]{}
+    ^direct_ck: [String]{}
+    ^special: false
+    loop ni in 0..<f.tree.nodes.len() {
+        node: body_mod.node_at(f.tree, ni)
+        if node.kind == {
+            .Call(callee, _, _) -> {
+                k: types_mod.decl_table_key(decls, symbols, callee)
+                if k != "" { push_unique_str(^call_edges, k) }
+            }
+            .MethodCall(_, method, _, _) | .StaticCall(_, _, method, _, _) -> {
+                if method.trait_owner != None {
+                    special = true
+                } else {
+                    k: types_mod.symbol_key(symbols, f.tree.symbols, method.symbol)
+                    if k != "" { push_unique_str(^call_edges, k) } else { special = true }
+                }
+            }
+            .Index(_, _, _, _, checked_call, _) -> {
+                if checked_call == .Val(sym) {
+                    k: types_mod.symbol_key(symbols, f.tree.symbols, sym)
+                    if k != "" { push_unique_str(^call_edges, k) }
+                }
+            }
+            .FnValue(kind) -> {
+                if kind == .NamedFn(fn_opt, lam_opt) {
+                    if fn_opt == .Val(decl_id) && lam_opt == None {
+                        k: types_mod.decl_table_key(decls, symbols, decl_id)
+                        if k != "" { push_unique_str(^value_edges, k) } else { special = true }
+                    } else {
+                        special = true
+                    }
+                } else {
+                    special = true
+                }
+            }
+            .Print(_) -> push_unique_str(^direct, "Print")
+            .Close(_) -> push_unique_str(^direct, "Close")
+            .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) -> push_unique_str(^direct, "Raw")
+            .AllocNew(_, _) -> push_unique_str(^direct, "Alloc")
+            .GlobalShared(_, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) -> push_unique_str(^direct, "Shared")
+            .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) -> push_unique_str(^direct, "Async")
+            .HostCall(call) -> {
+                if call == {
+                    .ContextRead(field) -> {
+                        if field != "scratch" { push_unique_str(^direct_ctx, field.copy()) }
+                    }
+                    .ContextGet(key, _, _) -> {
+                        push_unique_str(^direct_ck, key.copy())
+                    }
+                    .DebugTrace(_) -> push_unique_str(^direct, "DebugTrace")
+                    .ComptimeInput(_, _, _) | .EffectCall(_, _, _, _, _, _, _) | .YieldSend(_) -> { special = true }
+                    .Method(_, _, _) | .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .NumericBounds(_, _) | .MemoStats(_, _) -> {}
+                }
+            }
+            .IndirectCall(_, _, _, _) -> {
+                if !shared3.effect_local_lambda_call(f.tree, node.kind) { special = true }
+            }
+            .Lambda(_) | .CoreClosureCall(_) | .TraitBox(_, _) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .DecodeUnder(_, _) -> {
+                special = true
+            }
+            .Field(receiver, field) -> {
+                if (field.name == "identity" || field.name == "name" || field.name == "signature" || field.name == "generic_bindings" || field.name == "kind" || field.name == "field_names" || field.name == "traits") && shared3.type_value_named(interner, [foundation.InternerDelta]{}, body_mod.type(interner, f.tree, receiver)) {
+                    special = true
+                }
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Drop(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+        }
+    }
+    direct.sort()
+    call_edges.sort()
+    value_edges.sort()
+    direct_ctx.sort()
+    direct_ck.sort()
+    strict_edges: f.effect_scope_regions.len() > 0 || f.is_unsafe || f.effects.authority_delegations.len() > 0 || state_reads.len() > 0 || state_writes.len() > 0
+    FnEffectFact{
+        direct: direct.move(),
+        solved: solved.move(),
+        call_edges: call_edges.move(),
+        value_edges: value_edges.move(),
+        context: ctx.move(),
+        context_keys: ck_names.move(),
+        direct_context: direct_ctx.move(),
+        direct_context_keys: direct_ck.move(),
+        has_special_node: special,
+        touches: touches.move(),
+        touches_unknown: f.effects.touches_unknown,
+        touches_unknown_write: f.effects.touches_unknown_write,
+        maximal: f.effects.maximal,
+        state_digest: state_digest,
+        pass_through_nonempty: f.effects.pass_through_positions.len() > 0,
+        failure_digest: fail_digest,
+        was_infallible: f.failure_carrier == .Infallible,
+        is_inline_always: f.is_inline_always,
+        generic_count: f.generic_params.len(),
+        is_unsafe: f.is_unsafe,
+        strict_edges: strict_edges,
+    }
+}
+
+priv put_fn_effect_fact: fn(out: ^codec.BodyCodecOut, ef: FnEffectFact) {
+    codec.put_list_string(^out, ef.direct)
+    codec.put_list_string(^out, ef.solved)
+    codec.put_list_string(^out, ef.call_edges)
+    codec.put_list_string(^out, ef.value_edges)
+    codec.put_list_string(^out, ef.context)
+    codec.put_list_string(^out, ef.context_keys)
+    codec.put_list_string(^out, ef.direct_context)
+    codec.put_list_string(^out, ef.direct_context_keys)
+    codec.body_codec_put_bool(^out, ef.has_special_node)
+    codec.put_list_string(^out, ef.touches)
+    codec.body_codec_put_bool(^out, ef.touches_unknown)
+    codec.body_codec_put_bool(^out, ef.touches_unknown_write)
+    codec.body_codec_put_bool(^out, ef.maximal)
+    codec.body_codec_put_string(^out, ef.state_digest)
+    codec.body_codec_put_bool(^out, ef.pass_through_nonempty)
+    codec.body_codec_put_string(^out, ef.failure_digest)
+    codec.body_codec_put_bool(^out, ef.was_infallible)
+    codec.body_codec_put_bool(^out, ef.is_inline_always)
+    codec.body_codec_put_int(^out, ef.generic_count)
+    codec.body_codec_put_bool(^out, ef.is_unsafe)
+    codec.body_codec_put_bool(^out, ef.strict_edges)
+}
+
+priv get_fn_effect_fact: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> FnEffectFact {
+    direct: codec.get_list_string(bytes, ^input)
+    solved: codec.get_list_string(bytes, ^input)
+    call_edges: codec.get_list_string(bytes, ^input)
+    value_edges: codec.get_list_string(bytes, ^input)
+    ctx: codec.get_list_string(bytes, ^input)
+    ck: codec.get_list_string(bytes, ^input)
+    dctx: codec.get_list_string(bytes, ^input)
+    dck: codec.get_list_string(bytes, ^input)
+    sp: codec.body_codec_get_bool(bytes, ^input)
+    touches: codec.get_list_string(bytes, ^input)
+    tu: codec.body_codec_get_bool(bytes, ^input)
+    tuw: codec.body_codec_get_bool(bytes, ^input)
+    mx: codec.body_codec_get_bool(bytes, ^input)
+    sd: codec.body_codec_get_string(bytes, ^input)
+    ptn: codec.body_codec_get_bool(bytes, ^input)
+    fd: codec.body_codec_get_string(bytes, ^input)
+    wi: codec.body_codec_get_bool(bytes, ^input)
+    ia: codec.body_codec_get_bool(bytes, ^input)
+    gc: codec.body_codec_get_int(bytes, ^input)
+    iu: codec.body_codec_get_bool(bytes, ^input)
+    se: codec.body_codec_get_bool(bytes, ^input)
+    FnEffectFact{
+        direct: direct,
+        solved: solved,
+        call_edges: call_edges,
+        value_edges: value_edges,
+        context: ctx,
+        context_keys: ck,
+        direct_context: dctx,
+        direct_context_keys: dck,
+        has_special_node: sp,
+        touches: touches,
+        touches_unknown: tu,
+        touches_unknown_write: tuw,
+        maximal: mx,
+        state_digest: sd,
+        pass_through_nonempty: ptn,
+        failure_digest: fd,
+        was_infallible: wi,
+        is_inline_always: ia,
+        generic_count: gc,
+        is_unsafe: iu,
+        strict_edges: se,
+    }
+}
+
+// Per-module inferred body facts (`diverges` + `receiver_footprint`).
+module_inferred_digest: fn(row: shared3.RegistrationModule) -> String {
+    ^out: raw_out()
+    loop (at, function) in row.functions {
+        if function.declaration.diverges { codec.body_codec_put_int(^out, at) }
+    }
+    loop nominal in row.nominals {
+        loop method in nominal.methods {
+            codec.body_codec_put_bool(^out, method.receiver_footprint != None)
+            if method.receiver_footprint == .Val(fs) { codec.put_list_string(^out, fs) }
+        }
+    }
+    loop block in row.impls {
+        loop method in block.methods {
+            codec.body_codec_put_bool(^out, method.receiver_footprint != None)
+            if method.receiver_footprint == .Val(fs) { codec.put_list_string(^out, fs) }
+        }
+    }
+    sha256.hex_of_bytes(out.bytes)
+}
+
+// Per-module WindowFacts digest (catches `#6966` Trap 1 `xs[0]=5 -> xs.push(5)`).
+module_window_digest: fn(type_table: foundation.Interner, program: foundation.Program) -> String {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^rows: [window_facts.WindowFunctionRow]{}
+    window_facts.window_collect_rows(type_table.names, program.items, ^rows)
+    positions: window_facts.window_positions(rows)
+    ^cands: [window_facts.WindowCandidate]{}
+    window_facts.window_collect_candidates(type_table, ^type_delta, type_table.names, program.tables, program.items, rows, positions, ^cands)
+    ^out: raw_out()
+    codec.body_codec_put_count(^out, rows.len())
+    loop r in rows {
+        codec.body_codec_put_string(^out, r.name)
+    }
+    codec.body_codec_put_count(^out, cands.len())
+    loop c in cands {
+        codec.body_codec_put_int(^out, c.row)
+        codec.body_codec_put_int(^out, c.param)
+        codec.body_codec_put_count(^out, c.onward.len())
+        loop e in c.onward {
+            codec.body_codec_put_int(^out, e)
+        }
+    }
+    sha256.hex_of_bytes(out.bytes)
+}
+
+module_migration_digest: fn(ast_names: names.NameTable, items: [foundation.Item]) -> String {
+    ^out: raw_out()
+    loop plan in shared3.migration_plans(ast_names, items) {
+        codec.body_codec_put_string(^out, plan.record)
+    }
+    sha256.hex_of_bytes(out.bytes)
+}
+
+// --- Parallel chunk encode/decode for RegistrationModule[] and light FnBody[] ---
+
+priv markers_have_expr_arg: fn(ms: [foundation.Marker]) -> Bool {
+    loop m in ms {
+        loop a in m.args {
+            if a == .Expr(_) { return true }
+        }
+    }
+    false
+}
+
+priv module_needs_tables: fn(row: shared3.RegistrationModule) -> Bool {
+    if names.module_is_core(row.module_identity) { return true }
+    if row.program.rule_facts.len() > 0 || row.program.applied_rules.len() > 0 || row.program.policy_declarations.len() > 0 { return true }
+    loop f in row.functions {
+        if f.declaration.pre.len() > 0 || f.declaration.post.len() > 0 || markers_have_expr_arg(f.declaration.markers) { return true }
+        loop p in f.declaration.params { if p.default != None { return true } }
+    }
+    loop n in row.nominals {
+        loop fld in n.fields { if fld.default != None || fld.computed { return true } }
+        loop m in n.methods {
+            if m.declaration.pre.len() > 0 || m.declaration.post.len() > 0 || markers_have_expr_arg(m.declaration.markers) { return true }
+            loop p in m.declaration.params { if p.default != None { return true } }
+        }
+    }
+    loop im in row.impls {
+        loop m in im.methods {
+            if m.declaration.pre.len() > 0 || m.declaration.post.len() > 0 || markers_have_expr_arg(m.declaration.markers) { return true }
+            loop p in m.declaration.params { if p.default != None { return true } }
+        }
+    }
+    false
+}
+
+priv encode_consts_range: fn(all_constants: [foundation.TConstantDef], start: Int, end: Int) -> [U8] {
+    ^c_out: raw_out()
+    codec.body_codec_put_count(^c_out, end - start)
+    loop i in start..<end { put_const_def(^c_out, all_constants[i]) }
+    c_out.bytes.move()
+}
+
+priv decode_consts_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int, all_decls: [foundation.DeclID]) -> [[foundation.TConstantDef]?] {
+    if at >= starts.len() { return [[foundation.TConstantDef]?]{} }
+    if at == starts.len() - 1 { return [[foundation.TConstantDef]?]{decode_consts_slice(bytes, starts[at], ends[at], all_decls)} }
+    ^done: [[foundation.TConstantDef]?]{}
+    devworld_dec_consts: #Task(.Group) {
+        head: #Task decode_consts_slice(bytes, starts[at], ends[at], all_decls)
+        rest: decode_consts_parts(bytes, starts, ends, at + 1, all_decls)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv encode_decls_blob: fn(
+    checked_types: [foundation.TTypeDef],
+    all_impls: [foundation.TImplDef],
+    all_constants: [foundation.TConstantDef],
+    all_foreign: [shared3.ForeignFunction],
+) -> [U8]? {
+    ^t_out: raw_out()
+    codec.body_codec_put_count(^t_out, checked_types.len())
+    loop td in checked_types { put_type_def(^t_out, td) }
+    ^i_out: raw_out()
+    codec.body_codec_put_count(^i_out, all_impls.len())
+    loop im in all_impls { put_impl_def(^i_out, im) }
+    // Partition constants into up to 8 chunks so large comptime-constant tables
+    // (40+ MB on Compiler/JetCLI) decode in parallel across worker threads!
+    cc: all_constants.len()
+    c_parts: if cc >= 256 { 8 } else if cc > 0 { 1 } else { 0 }
+    ^c_chunks: [[U8]]{}
+    if c_parts > 0 {
+        ^ci: 0
+        loop p in 0..<c_parts {
+            next_ci: if p == c_parts - 1 { cc } else { (cc * (p + 1)) /% c_parts }
+            c_chunks.push(encode_consts_range(all_constants, ci, next_ci))
+            ci = next_ci
+        }
+    }
+    ^f_out: raw_out()
+    codec.body_codec_put_count(^f_out, all_foreign.len())
+    loop ff in all_foreign {
+        if !put_foreign_fn(^f_out, ff) { return None }
+    }
+    ^total: 16 + c_chunks.len() * 4 + t_out.bytes.len() + i_out.bytes.len() + f_out.bytes.len()
+    loop ch in c_chunks { total += ch.len() }
+    ^out: [U8]{}
+    out.try_reserve(total) !! ()
+    put_u32_le(^out, t_out.bytes.len())
+    put_u32_le(^out, i_out.bytes.len())
+    put_u32_le(^out, c_chunks.len())
+    put_u32_le(^out, f_out.bytes.len())
+    loop ch in c_chunks { put_u32_le(^out, ch.len()) }
+    out.extend(t_out.bytes.move())
+    out.extend(i_out.bytes.move())
+    loop ch in c_chunks.move() { out.extend(ch) }
+    out.extend(f_out.bytes.move())
+    Val(out.move())
+}
+
+priv decode_types_slice: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [foundation.TTypeDef]? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    td_count: codec.body_codec_get_count(bytes, ^input, 1)
+    ^checked_types: [foundation.TTypeDef]{}
+    checked_types.try_reserve(td_count) !! ()
+    loop _ in 0..<td_count { checked_types.push(get_type_def(bytes, ^input)) }
+    if input.failed || input.at != end { return None }
+    Val(checked_types.move())
+}
+
+priv decode_impls_slice: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [foundation.TImplDef]? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    im_count: codec.body_codec_get_count(bytes, ^input, 1)
+    ^all_impls: [foundation.TImplDef]{}
+    all_impls.try_reserve(im_count) !! ()
+    loop _ in 0..<im_count { all_impls.push(get_impl_def(bytes, ^input)) }
+    if input.failed || input.at != end { return None }
+    Val(all_impls.move())
+}
+
+priv decode_consts_slice: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [foundation.TConstantDef]? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    ct_count: codec.body_codec_get_count(bytes, ^input, 1)
+    ^all_constants: [foundation.TConstantDef]{}
+    all_constants.try_reserve(ct_count) !! ()
+    loop _ in 0..<ct_count { all_constants.push(get_const_def(bytes, ^input)) }
+    if input.failed || input.at != end { return None }
+    Val(all_constants.move())
+}
+
+priv decode_foreign_slice: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [shared3.ForeignFunction]? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    ff_count: codec.body_codec_get_count(bytes, ^input, 1)
+    ^all_foreign: [shared3.ForeignFunction]{}
+    loop _ in 0..<ff_count { all_foreign.push(get_foreign_fn(bytes, ^input)) }
+    if input.failed || input.at != end { return None }
+    Val(all_foreign.move())
+}
+
+priv decode_decls_blob: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> DeclsBlob? {
+    if end - start < 16 { return None }
+    t_len: get_u32_le(bytes, start)
+    i_len: get_u32_le(bytes, start + 4)
+    c_parts: get_u32_le(bytes, start + 8)
+    f_len: get_u32_le(bytes, start + 12)
+    meta_end: start + 16 + c_parts * 4
+    if t_len < 0 || i_len < 0 || c_parts < 0 || f_len < 0 || meta_end > end { return None }
+    t0: meta_end
+    i0: t0 + t_len
+    ^cur: i0 + i_len
+    if cur > end { return None }
+    ^c_starts: [Int]{}
+    ^c_ends: [Int]{}
+    loop p in 0..<c_parts {
+        cl: get_u32_le(bytes, start + 16 + p * 4)
+        if cl < 0 || cur + cl > end { return None }
+        c_starts.push(cur)
+        cur += cl
+        c_ends.push(cur)
+    }
+    f0: cur
+    if f0 + f_len != end { return None }
+    ^checked_types: [foundation.TTypeDef]{}
+    ^all_impls: [foundation.TImplDef]{}
+    ^all_constants: [foundation.TConstantDef]{}
+    ^all_foreign: [shared3.ForeignFunction]{}
+    ^ok: true
+    devworld_dec_decls: #Task(.Group) {
+        t_task: #Task decode_types_slice(bytes, t0, i0, all_decls)
+        i_task: #Task decode_impls_slice(bytes, i0, i0 + i_len, all_decls)
+        c_task: #Task decode_consts_parts(bytes, c_starts, c_ends, 0, all_decls)
+        f_opt: decode_foreign_slice(bytes, f0, end, all_decls)
+        if threads_mod.compiler_threads_joined(t_task) == .Val(v) { checked_types = v } else { ok = false }
+        if threads_mod.compiler_threads_joined(i_task) == .Val(v) { all_impls = v } else { ok = false }
+        c_res: threads_mod.compiler_threads_joined(c_task)
+        loop cp in c_res.move() {
+            if cp == .Val(chunk) { all_constants.extend(chunk) } else { ok = false }
+        }
+        if f_opt == .Val(v) { all_foreign = v } else { ok = false }
+    }
+    if !ok { return None }
+    Val(DeclsBlob{
+        checked_types: checked_types.move(),
+        all_impls: all_impls.move(),
+        all_constants: all_constants.move(),
+        all_foreign: all_foreign.move(),
+    })
+}
+
+priv encode_reg_modules_range: fn(modules: [shared3.RegistrationModule], start: Int, end: Int) -> [U8] {
+    ^out: raw_out()
+    codec.body_codec_put_count(^out, end - start)
+    loop i in start..<end {
+        shared3.body_codec_put_semaregistrationmodule(^out, modules[i])
+    }
+    out.bytes.move()
+}
+
+priv encode_reg_modules_parts: fn(modules: [shared3.RegistrationModule], bounds: [Int], at: Int) -> [[U8]] {
+    if at > bounds.len() - 2 { return [[U8]]{} }
+    if at == bounds.len() - 2 { return [[U8]]{encode_reg_modules_range(modules, bounds[at], bounds[at + 1])} }
+    ^done: [[U8]]{}
+    devworld_enc_mods: #Task(.Group) {
+        head: #Task encode_reg_modules_range(modules, bounds[at], bounds[at + 1])
+        rest: encode_reg_modules_parts(modules, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv decode_reg_modules_chunk: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [shared3.RegistrationModule]? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    count: codec.body_codec_get_count(bytes, ^input, 1)
+    if input.failed { return None }
+    ^out: [shared3.RegistrationModule]{}
+    out.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        m: shared3.body_codec_get_semaregistrationmodule(bytes, ^input)
+        if input.failed { return None }
+        out.push(^^m)
+    }
+    if input.at != end { return None }
+    Val(out.move())
+}
+
+priv decode_reg_modules_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int, all_decls: [foundation.DeclID]) -> [[shared3.RegistrationModule]?] {
+    if at >= starts.len() { return [[shared3.RegistrationModule]?]{} }
+    if at == starts.len() - 1 { return [[shared3.RegistrationModule]?]{decode_reg_modules_chunk(bytes, starts[at], ends[at], all_decls)} }
+    ^done: [[shared3.RegistrationModule]?]{}
+    devworld_dec_mods: #Task(.Group) {
+        head: #Task decode_reg_modules_chunk(bytes, starts[at], ends[at], all_decls)
+        rest: decode_reg_modules_parts(bytes, starts, ends, at + 1, all_decls)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv compute_fn_effects_range: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, fns: [foundation.FnBody], start: Int, end: Int) -> [FnEffectFact] {
+    ^out: [FnEffectFact]{}
+    out.try_reserve(end - start) !! ()
+    loop i in start..<end {
+        out.push(fn_effect_fact(decls, symbols, interner, fns[i]))
+    }
+    out
+}
+
+priv compute_fn_effects_parts: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, fns: [foundation.FnBody], bounds: [Int], at: Int) -> [FnEffectFact] {
+    if at > bounds.len() - 2 { return [FnEffectFact]{} }
+    if at == bounds.len() - 2 { return compute_fn_effects_range(decls, symbols, interner, fns, bounds[at], bounds[at + 1]) }
+    ^done: [FnEffectFact]{}
+    devworld_eff_fns: #Task(.Group) {
+        head: #Task compute_fn_effects_range(decls, symbols, interner, fns, bounds[at], bounds[at + 1])
+        rest: compute_fn_effects_parts(decls, symbols, interner, fns, bounds, at + 1)
+        done.extend(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv encode_light_fns_range: fn(fns: [foundation.FnBody], effects: [FnEffectFact], start: Int, end: Int) -> [U8] {
+    ^out: raw_out()
+    codec.body_codec_put_count(^out, end - start)
+    loop i in start..<end {
+        body_codec.put_fnbody(^out, fns[i])
+        put_fn_effect_fact(^out, effects[i])
+    }
+    out.bytes.move()
+}
+
+priv encode_light_fns_parts: fn(fns: [foundation.FnBody], effects: [FnEffectFact], bounds: [Int], at: Int) -> [[U8]] {
+    if at > bounds.len() - 2 { return [[U8]]{} }
+    if at == bounds.len() - 2 { return [[U8]]{encode_light_fns_range(fns, effects, bounds[at], bounds[at + 1])} }
+    ^done: [[U8]]{}
+    devworld_enc_fns: #Task(.Group) {
+        head: #Task encode_light_fns_range(fns, effects, bounds[at], bounds[at + 1])
+        rest: encode_light_fns_parts(fns, effects, bounds, at + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv decode_light_fns_chunk: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> LightFnChunk? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    count: codec.body_codec_get_count(bytes, ^input, 1)
+    if input.failed { return None }
+    ^out_fns: [foundation.FnBody]{}
+    ^out_effs: [FnEffectFact]{}
+    out_fns.try_reserve(count) !! ()
+    out_effs.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        f: body_codec.get_fnbody(bytes, ^input)
+        ef: get_fn_effect_fact(bytes, ^input)
+        if input.failed { return None }
+        out_fns.push(^^f)
+        out_effs.push(^^ef)
+    }
+    if input.at != end { return None }
+    Val(LightFnChunk{fns: out_fns.move(), effects: out_effs.move()})
+}
+
+priv decode_light_fns_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int, all_decls: [foundation.DeclID]) -> [LightFnChunk?] {
+    if at >= starts.len() { return [LightFnChunk?]{} }
+    if at == starts.len() - 1 { return [LightFnChunk?]{decode_light_fns_chunk(bytes, starts[at], ends[at], all_decls)} }
+    ^done: [LightFnChunk?]{}
+    devworld_dec_fns: #Task(.Group) {
+        head: #Task decode_light_fns_chunk(bytes, starts[at], ends[at], all_decls)
+        rest: decode_light_fns_parts(bytes, starts, ends, at + 1, all_decls)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv decode_interner_slice: fn(bytes: [U8], start: Int, end: Int) -> foundation.Interner? {
+    ^input: raw_in(bytes, start, end, [foundation.DeclID]{})
+    res: get_interner(bytes, ^input)
+    if input.failed || input.at != end { return None }
+    Val(res)
+}
+
+priv decode_symbols_slice: fn(bytes: [U8], start: Int, end: Int) -> types_mod.SymbolTable? {
+    ^input: raw_in(bytes, start, end, [foundation.DeclID]{})
+    res: get_symbol_table(bytes, ^input)
+    if input.failed || input.at != end { return None }
+    Val(res)
+}
+
+priv decode_decls_tbl_slice: fn(bytes: [U8], start: Int, end: Int) -> DeclTableDecoded? {
+    ^input: raw_in(bytes, start, end, [foundation.DeclID]{})
+    res: get_decl_table(bytes, ^input)
+    if input.failed || input.at != end { return None }
+    Val(res)
+}
+
+priv encode_cv_range: fn(cvs: [shared3.ComptimeItemValue], start: Int, end: Int) -> [U8] {
+    ^out: raw_out()
+    codec.body_codec_put_count(^out, end - start)
+    loop i in start..<end { shared3.body_codec_put_semacomptimeitemvalue(^out, cvs[i]) }
+    out.bytes.move()
+}
+
+priv decode_cv_slice: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [shared3.ComptimeItemValue]? {
+    ^input: raw_in(bytes, start, end, all_decls)
+    cv_count: codec.body_codec_get_count(bytes, ^input, 1)
+    ^out: [shared3.ComptimeItemValue]{}
+    out.try_reserve(cv_count) !! ()
+    loop _ in 0..<cv_count { out.push(shared3.body_codec_get_semacomptimeitemvalue(bytes, ^input)) }
+    if input.failed || input.at != end { return None }
+    Val(out.move())
+}
+
+priv decode_cv_parts: fn(bytes: [U8], starts: [Int], ends: [Int], at: Int, all_decls: [foundation.DeclID]) -> [[shared3.ComptimeItemValue]?] {
+    if at >= starts.len() { return [[shared3.ComptimeItemValue]?]{} }
+    if at == starts.len() - 1 { return [[shared3.ComptimeItemValue]?]{decode_cv_slice(bytes, starts[at], ends[at], all_decls)} }
+    ^done: [[shared3.ComptimeItemValue]?]{}
+    devworld_dec_cv: #Task(.Group) {
+        head: #Task decode_cv_slice(bytes, starts[at], ends[at], all_decls)
+        rest: decode_cv_parts(bytes, starts, ends, at + 1, all_decls)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv decode_cv_blob: fn(bytes: [U8], start: Int, end: Int, all_decls: [foundation.DeclID]) -> [shared3.ComptimeItemValue]? {
+    if end - start < 4 { return None }
+    parts: get_u32_le(bytes, start)
+    meta_end: start + 4 + parts * 4
+    if parts < 0 || meta_end > end { return None }
+    if parts == 0 { return if meta_end == end { Val([shared3.ComptimeItemValue]{}) } else { None } }
+    ^cur: meta_end
+    ^starts: [Int]{}
+    ^ends: [Int]{}
+    loop p in 0..<parts {
+        l: get_u32_le(bytes, start + 4 + p * 4)
+        if l < 0 || cur + l > end { return None }
+        starts.push(cur)
+        cur += l
+        ends.push(cur)
+    }
+    if cur != end { return None }
+    ^out: [shared3.ComptimeItemValue]{}
+    res: decode_cv_parts(bytes, starts, ends, 0, all_decls)
+    loop r in res.move() {
+        if r == .Val(chunk) { out.extend(chunk) } else { return None }
+    }
+    Val(out.move())
+}
+
+// --- Top-level DevWorld graph encode & decode ---
+
+encode_graph: fn(
+    graph: ^shared3.RegistrationGraph,
+    comptime_values: [shared3.ComptimeItemValue],
+    fixed_len: [shared3.WindowParam],
+    checked_types: [foundation.TTypeDef],
+    all_impls: [foundation.TImplDef],
+    all_constants: [foundation.TConstantDef],
+    all_foreign: [shared3.ForeignFunction],
+    functions: ^[foundation.FnBody],
+    threads: threads_mod.CompilerThreads,
+) -> [U8]? {
+    // 1. Header encoded as 5 independent sub-blobs (`interner`, `symbols`, `decls`,
+    // `cv_chunks`, `rest`) so `decode_graph` decodes them in parallel!
+    ^i_out: raw_out()
+    put_interner(^i_out, graph.interner)
+    ^s_out: raw_out()
+    put_symbol_table(^s_out, graph.symbols)
+    ^d_out: raw_out()
+    if !put_decl_table(^d_out, graph.decls) { return None }
+    // Partition comptime_values into up to 4 chunks for parallel decode.
+    cv_len_n: comptime_values.len()
+    cv_parts: if cv_len_n >= 64 { 4 } else if cv_len_n > 0 { 1 } else { 0 }
+    ^cv_chunks: [[U8]]{}
+    if cv_parts > 0 {
+        ^ci: 0
+        loop p in 0..<cv_parts {
+            next_ci: if p == cv_parts - 1 { cv_len_n } else { (cv_len_n * (p + 1)) /% cv_parts }
+            cv_chunks.push(encode_cv_range(comptime_values, ci, next_ci))
+            ci = next_ci
+        }
+    }
+    ^cv_blob: [U8]{}
+    ^cv_total: 4 + cv_chunks.len() * 4
+    loop ch in cv_chunks { cv_total += ch.len() }
+    cv_blob.try_reserve(cv_total) !! ()
+    put_u32_le(^cv_blob, cv_chunks.len())
+    loop ch in cv_chunks { put_u32_le(^cv_blob, ch.len()) }
+    loop ch in cv_chunks.move() { cv_blob.extend(ch) }
+    ^r_out: raw_out()
+    put_module_table(^r_out, graph.module_table)
+    codec.body_codec_put_string(^r_out, graph.package_identity)
+    codec.body_codec_put_moduleid(^r_out, graph.entry_module_identity)
+    codec.body_codec_put_moduleid(^r_out, graph.canonical_effect_module_identity)
+    if !put_build_facts(^r_out, graph.build_facts) { return None }
+    codec.body_codec_put_bool(^r_out, graph.root_functions)
+    codec.body_codec_put_bool(^r_out, graph.failure_solved)
+    codec.body_codec_put_bool(^r_out, graph.has_unit_families)
+    codec.body_codec_put_count(^r_out, graph.peer_groups.len())
+    loop pg in graph.peer_groups { put_peer_group(^r_out, pg) }
+    codec.body_codec_put_count(^r_out, graph.modules.len())
+    loop rm in graph.modules { codec.body_codec_put_int(^r_out, rm.peer_group) }
+    codec.body_codec_put_count(^r_out, graph.edges.len())
+    loop e in graph.edges { put_import_edge(^r_out, e) }
+    codec.body_codec_put_count(^r_out, graph.unit_facts.len())
+    loop uf in graph.unit_facts { put_unit_fact(^r_out, uf) }
+    codec.body_codec_put_count(^r_out, graph.diverging_functions.len())
+    loop (sid, _) in graph.diverging_functions { body_codec_rows.body_codec_put_uvarint(^r_out, Int{sid}) }
+    codec.body_codec_put_count(^r_out, graph.comptime_use_targets.len())
+    loop (slot, sp) in graph.comptime_use_targets {
+        codec.body_codec_put_int(^r_out, slot)
+        codec.put_span(^r_out, sp)
+    }
+    codec.body_codec_put_count(^r_out, graph.comptime_only_modules.len())
+    loop mid in graph.comptime_only_modules { codec.body_codec_put_moduleid(^r_out, mid) }
+    codec.put_list_string(^r_out, graph.comptime_ran)
+    codec.put_list_string(^r_out, graph.co_root_packages)
+    // Compiler builtin refs
+    ^bi_names: [String]{}
+    ^bi_refs: [shared3.RegistrationRowRef]{}
+    loop id in 1..<graph.compiler_builtin_refs.len() {
+        if graph.compiler_builtin_refs[id] == .Val(r) {
+            bi_names.push(names.name_text(graph.compiler_builtin_names, names.Name{id: U32{id}}))
+            bi_refs.push(r)
+        }
+    }
+    codec.body_codec_put_count(^r_out, bi_names.len())
+    loop i in 0..<bi_names.len() {
+        codec.body_codec_put_string(^r_out, bi_names[i])
+        codec.body_codec_put_int(^r_out, bi_refs[i].module_index)
+        codec.body_codec_put_int(^r_out, bi_refs[i].row)
+    }
+    codec.body_codec_put_count(^r_out, fixed_len.len())
+    loop wp in fixed_len {
+        codec.body_codec_put_string(^r_out, wp.function)
+        codec.body_codec_put_string(^r_out, wp.param)
+    }
+    ^hdr: raw_out()
+    codec.body_codec_put_string(^hdr, MAGIC)
+    codec.body_codec_put_int(^hdr, VERSION)
+    put_u32_le(^hdr.bytes, i_out.bytes.len())
+    put_u32_le(^hdr.bytes, s_out.bytes.len())
+    put_u32_le(^hdr.bytes, d_out.bytes.len())
+    put_u32_le(^hdr.bytes, cv_blob.len())
+    put_u32_le(^hdr.bytes, r_out.bytes.len())
+    hdr.bytes.extend(i_out.bytes.move())
+    hdr.bytes.extend(s_out.bytes.move())
+    hdr.bytes.extend(d_out.bytes.move())
+    hdr.bytes.extend(^^cv_blob)
+    hdr.bytes.extend(r_out.bytes.move())
+    // Checked declarations for IR lowering (encoded as separate blob for parallel decode!)
+    decls_blob: encode_decls_blob(checked_types, all_impls, all_constants, all_foreign) ?? return None
+
+    // 2. Temporarily strip `source`, `source_bytes`, `program.items` (keeping `program.tables`
+    // only on Core modules and modules that declare default params/fields/contracts/consts),
+    // `source_segments`, `load_error_spans`, parallel-encode, then restore!
+    mod_count: graph.modules.len()
+    ^saved_srcs: [String]{}
+    ^saved_bytes: [[U8]]{}
+    ^saved_progs: [foundation.Program]{}
+    ^saved_tables_kept: [Bool]{}
+    ^saved_errs: [[foundation.Span]]{}
+    saved_srcs.try_reserve(mod_count) !! ()
+    saved_bytes.try_reserve(mod_count) !! ()
+    saved_progs.try_reserve(mod_count) !! ()
+    saved_tables_kept.try_reserve(mod_count) !! ()
+    saved_errs.try_reserve(mod_count) !! ()
+    empty_prog: foundation.Program{
+        imports: [foundation.ImportDecl]{},
+        items: [foundation.Item]{},
+        script_body: [foundation.StmtNode]{},
+        block_spans: [foundation.Span]{},
+        fenced_statements: [foundation.FencedStatement]{},
+        web_target_ceiling: None,
+        no_prelude: false,
+        default_target: None,
+        html_path: None,
+        policy_declarations: [foundation.PolicyDeclaration]{},
+        applied_rules: [foundation.AppliedRuleApplication]{},
+        rule_facts: [foundation.AppliedRuleApplication]{},
+        tables: nodes_mod.ast_tables(),
+    }
+    ^mod_weights: [Int]{}
+    mod_weights.try_reserve(mod_count) !! ()
+    ^mod_total_w: 0
+    loop i in 0..<mod_count {
+        keep_full_prog: names.module_is_core(graph.modules[i].module_identity) || graph.modules[i].program.rule_facts.len() > 0
+        keep_tables: !keep_full_prog && module_needs_tables(graph.modules[i])
+        saved_tables_kept.push(keep_tables)
+        saved_srcs.push(replace(^graph.modules[i].source, ""))
+        saved_bytes.push(replace(^graph.modules[i].source_bytes, [U8]{}))
+        if keep_full_prog {
+            saved_progs.push(empty_prog.copy())
+        } else if keep_tables {
+            ^stub: empty_prog.copy()
+            stub.tables = replace(^graph.modules[i].program.tables, nodes_mod.ast_tables())
+            stub.rule_facts = graph.modules[i].program.rule_facts.copy()
+            stub.applied_rules = graph.modules[i].program.applied_rules.copy()
+            stub.policy_declarations = graph.modules[i].program.policy_declarations.copy()
+            saved_progs.push(replace(^graph.modules[i].program, ^^stub))
+        } else {
+            saved_progs.push(replace(^graph.modules[i].program, empty_prog.copy()))
+        }
+        saved_errs.push(replace(^graph.modules[i].load_error_spans, [foundation.Span]{}))
+        w: 32 + graph.modules[i].program.tables.expr_tag.len() * 2 + graph.modules[i].declarations.len() * 8 + graph.modules[i].functions.len() * 8 + graph.modules[i].nominals.len() * 8 + graph.modules[i].symbols.len() * 2
+        mod_weights.push(w)
+        mod_total_w += w
+    }
+    mod_workers: threads_mod.compiler_threads_admit(threads, mod_count, mod_total_w, 512, 0, 0)
+    mod_chunks: if mod_workers > 1 {
+        encode_reg_modules_parts(graph.modules, threads_mod.compiler_threads_partition(mod_weights, mod_workers), 0)
+    } else {
+        [[U8]]{encode_reg_modules_range(graph.modules, 0, mod_count)}
+    }
+    loop i in 0..<mod_count {
+        idx: mod_count - 1 - i
+        graph.modules[idx].source = saved_srcs.pop() ?? ""
+        graph.modules[idx].source_bytes = saved_bytes.pop() ?? [U8]{}
+        ^orig_prog: saved_progs.pop() ?? empty_prog.copy()
+        keep_full_prog: names.module_is_core(graph.modules[idx].module_identity) || graph.modules[idx].program.rule_facts.len() > 0
+        if !keep_full_prog {
+            if saved_tables_kept[idx] {
+                orig_prog.tables = replace(^graph.modules[idx].program.tables, nodes_mod.ast_tables())
+            }
+            graph.modules[idx].program = orig_prog.move()
+        }
+        graph.modules[idx].load_error_spans = saved_errs.pop() ?? [foundation.Span]{}
+    }
+
+    // 3. Compute per-function effect facts in parallel BEFORE stripping `tree`,
+    // then temporarily strip `body` and `tree` from `functions`, parallel-encode light headers + effects, restore!
+    fn_count: functions.len()
+    fn_workers: threads_mod.compiler_threads_admit(threads, fn_count, fn_count, 256, 0, 0)
+    fn_weights: [loop _ in 0..<fn_count { 1 }]
+    fn_bounds: if fn_workers > 1 { threads_mod.compiler_threads_partition(fn_weights, fn_workers) } else { [Int]{0, fn_count} }
+    fn_effects_vec: if fn_workers > 1 {
+        compute_fn_effects_parts(graph.decls, graph.symbols, graph.interner, functions, fn_bounds, 0)
+    } else {
+        compute_fn_effects_range(graph.decls, graph.symbols, graph.interner, functions, 0, fn_count)
+    }
+    ^sw_bodies: [[Int]]{}
+    ^sw_trees: [foundation.Tree]{}
+    sw_bodies.try_reserve(fn_count) !! ()
+    sw_trees.try_reserve(fn_count) !! ()
+    loop i in 0..<fn_count {
+        sw_bodies.push(replace(^functions[i].body, [Int]{}))
+        sw_trees.push(replace(^functions[i].tree, body_mod.tree_new()))
+    }
+    fn_chunks: if fn_workers > 1 {
+        encode_light_fns_parts(functions, fn_effects_vec, fn_bounds, 0)
+    } else {
+        [[U8]]{encode_light_fns_range(functions, fn_effects_vec, 0, fn_count)}
+    }
+    loop i in 0..<fn_count {
+        idx: fn_count - 1 - i
+        functions[idx].body = sw_bodies.pop() ?? [Int]{}
+        functions[idx].tree = sw_trees.pop() ?? body_mod.tree_new()
+    }
+
+    // 4. Pack container: [hdr_len:u32][decls_len:u32][mod_chunk_count:u32][fn_chunk_count:u32][mod_lens...][fn_lens...][hdr][decls_blob][mod_chunks...][fn_chunks...]
+    ^total_bytes: 16 + (mod_chunks.len() + fn_chunks.len()) * 4 + hdr.bytes.len() + decls_blob.len()
+    loop c in mod_chunks { total_bytes += c.len() }
+    loop c in fn_chunks { total_bytes += c.len() }
+    ^out: [U8]{}
+    out.try_reserve(total_bytes) !! ()
+    put_u32_le(^out, hdr.bytes.len())
+    put_u32_le(^out, decls_blob.len())
+    put_u32_le(^out, mod_chunks.len())
+    put_u32_le(^out, fn_chunks.len())
+    loop c in mod_chunks { put_u32_le(^out, c.len()) }
+    loop c in fn_chunks { put_u32_le(^out, c.len()) }
+    out.extend(foundation.compiler_take_rows<U8>(^hdr.bytes))
+    out.extend(decls_blob)
+    loop c in mod_chunks.move() { out.extend(c) }
+    loop c in fn_chunks.move() { out.extend(c) }
+    Val(out.move())
+}
+
+decode_graph: fn(
+    bytes: [U8],
+    target_machine: foundation.TargetMachine,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace_mod.CompilerTraceSink?{None},
+) -> Decoded? Err! {
+    if bytes.len() < 16 { return None }
+    hdr_len: get_u32_le(bytes, 0)
+    decls_len: get_u32_le(bytes, 4)
+    mc_count: get_u32_le(bytes, 8)
+    fc_count: get_u32_le(bytes, 12)
+    if hdr_len <= 0 || decls_len <= 0 || mc_count < 0 || fc_count < 0 { return None }
+    meta_end: 16 + (mc_count + fc_count) * 4
+    decls_start: meta_end + hdr_len
+    decls_end: decls_start + decls_len
+    if meta_end > bytes.len() || decls_end > bytes.len() { return None }
+    ^cursor: decls_end
+    ^mod_starts: [Int]{}
+    ^mod_ends: [Int]{}
+    loop i in 0..<mc_count {
+        len: get_u32_le(bytes, 16 + i * 4)
+        if len < 0 || cursor + len > bytes.len() { return None }
+        mod_starts.push(cursor)
+        cursor += len
+        mod_ends.push(cursor)
+    }
+    ^fn_starts: [Int]{}
+    ^fn_ends: [Int]{}
+    loop i in 0..<fc_count {
+        len: get_u32_le(bytes, 16 + (mc_count + i) * 4)
+        if len < 0 || cursor + len > bytes.len() { return None }
+        fn_starts.push(cursor)
+        cursor += len
+        fn_ends.push(cursor)
+    }
+    if cursor != bytes.len() { return None }
+
+    if trace_sink == .Val(sink) { sink.begin("devworld.decode.hdr", "", -1, -1) }
+    hdr_end: meta_end + hdr_len
+    ^hdr_in: raw_in(bytes, meta_end, hdr_end, [foundation.DeclID]{})
+    magic: codec.body_codec_get_string(bytes, ^hdr_in)
+    ver: codec.body_codec_get_int(bytes, ^hdr_in)
+    if hdr_in.failed || magic != MAGIC || ver != VERSION || hdr_in.at + 20 > hdr_end {
+        if trace_sink == .Val(sink) { sink.end("devworld.decode.hdr", 0) }
+        return None
+    }
+    i_len: get_u32_le(bytes, hdr_in.at)
+    s_len: get_u32_le(bytes, hdr_in.at + 4)
+    d_len: get_u32_le(bytes, hdr_in.at + 8)
+    cv_len: get_u32_le(bytes, hdr_in.at + 12)
+    r_len: get_u32_le(bytes, hdr_in.at + 16)
+    i0: hdr_in.at + 20
+    s0: i0 + i_len
+    d0: s0 + s_len
+    cv0: d0 + d_len
+    r0: cv0 + cv_len
+    if i_len < 0 || s_len < 0 || d_len < 0 || cv_len < 0 || r_len < 0 || r0 + r_len != hdr_end {
+        if trace_sink == .Val(sink) { sink.end("devworld.decode.hdr", 0) }
+        return None
+    }
+    // Decode `interner`, `symbols`, `decls`, and `rest` ALL 4 IN PARALLEL!
+    ^interner_box: [foundation.Interner]{}
+    ^symbols_box: [types_mod.SymbolTable]{}
+    ^decls_box: [DeclTableDecoded]{}
+    ^hdr_ok: true
+    ^module_table_box: [names.ModuleTable]{}
+    ^pkg_id: ""
+    ^entry_mid: names.module_none()
+    ^canon_eff_mid: names.module_none()
+    ^build_facts_box: [shared3.BuildFacts]{}
+    ^root_fns: false
+    ^fail_solved: false
+    ^has_units: false
+    ^peer_groups: [shared3.InlinePeerGroup]{}
+    ^mod_peer_groups: [Int]{}
+    ^edges: [shared3.RegistrationImportEdge]{}
+    ^unit_facts: [shared3.RegistrationUnitFact]{}
+    ^diverging: [U32:Bool]{}
+    ^comptime_use: [Int:foundation.Span]{}
+    ^comptime_only: [names.ModuleID]{}
+    ^comptime_ran: [String]{}
+    ^co_roots: [String]{}
+    ^bi_names: [String]{}
+    ^bi_refs: [shared3.RegistrationRowRef]{}
+    ^fixed_len: [shared3.WindowParam]{}
+    devworld_dec_hdr: #Task(.Group) {
+        i_task: #Task decode_interner_slice(bytes, i0, s0)
+        s_task: #Task decode_symbols_slice(bytes, s0, d0)
+        d_task: #Task decode_decls_tbl_slice(bytes, d0, cv0)
+        ^input: raw_in(bytes, r0, hdr_end, [foundation.DeclID]{})
+        module_table_box.push(get_module_table(bytes, ^input))
+        pkg_id = codec.body_codec_get_string(bytes, ^input)
+        entry_mid = codec.body_codec_get_moduleid(bytes, ^input)
+        canon_eff_mid = codec.body_codec_get_moduleid(bytes, ^input)
+        build_facts_box.push(get_build_facts(bytes, ^input))
+        root_fns = codec.body_codec_get_bool(bytes, ^input)
+        fail_solved = codec.body_codec_get_bool(bytes, ^input)
+        has_units = codec.body_codec_get_bool(bytes, ^input)
+        pg_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<pg_count { peer_groups.push(get_peer_group(bytes, ^input)) }
+        mpg_count: codec.body_codec_get_count(bytes, ^input, 1)
+        mod_peer_groups.try_reserve(mpg_count) !! ()
+        loop _ in 0..<mpg_count { mod_peer_groups.push(codec.body_codec_get_int(bytes, ^input)) }
+        edge_count: codec.body_codec_get_count(bytes, ^input, 1)
+        edges.try_reserve(edge_count) !! ()
+        loop _ in 0..<edge_count { edges.push(get_import_edge(bytes, ^input)) }
+        uf_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<uf_count { unit_facts.push(get_unit_fact(bytes, ^input)) }
+        div_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<div_count { diverging[U32{body_codec_rows.body_codec_get_uvarint(bytes, ^input)}] = true }
+        cut_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<cut_count {
+            sl: codec.body_codec_get_int(bytes, ^input)
+            sp: codec.get_span(bytes, ^input)
+            comptime_use[sl] = sp
+        }
+        com_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<com_count { comptime_only.push(codec.body_codec_get_moduleid(bytes, ^input)) }
+        comptime_ran = codec.get_list_string(bytes, ^input)
+        co_roots = codec.get_list_string(bytes, ^input)
+        bi_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<bi_count {
+            bn: codec.body_codec_get_string(bytes, ^input)
+            bm: codec.body_codec_get_int(bytes, ^input)
+            br: codec.body_codec_get_int(bytes, ^input)
+            bi_names.push(bn)
+            bi_refs.push(shared3.RegistrationRowRef{module_index: bm, row: br})
+        }
+        wp_count: codec.body_codec_get_count(bytes, ^input, 1)
+        loop _ in 0..<wp_count {
+            wf: codec.body_codec_get_string(bytes, ^input)
+            wp: codec.body_codec_get_string(bytes, ^input)
+            fixed_len.push(shared3.WindowParam{function: wf, param: wp})
+        }
+        if input.failed || input.at != hdr_end { hdr_ok = false }
+        if threads_mod.compiler_threads_joined(i_task) == .Val(v) { interner_box.push(v) } else { hdr_ok = false }
+        if threads_mod.compiler_threads_joined(s_task) == .Val(v) { symbols_box.push(v) } else { hdr_ok = false }
+        if threads_mod.compiler_threads_joined(d_task) == .Val(v) { decls_box.push(v) } else { hdr_ok = false }
+    }
+    if trace_sink == .Val(sink) { sink.end("devworld.decode.hdr", fixed_len.len()) }
+    if !hdr_ok { return None }
+    interner: interner_box.pop() ?? return None
+    symbols: symbols_box.pop() ?? return None
+    decls_dec: decls_box.pop() ?? return None
+    module_table: module_table_box.pop() ?? return None
+    build_facts: build_facts_box.pop() ?? return None
+
+    // Parallel decode of ComptimeItemValues, DeclsBlob, RegistrationModule[], and light FnBody[] + FnEffectFact[] simultaneously!
+    if trace_sink == .Val(sink) { sink.begin("devworld.decode.parallel", "", -1, -1) }
+    ^modules: [shared3.RegistrationModule]{}
+    ^light_fns: [foundation.FnBody]{}
+    ^fn_effects: [FnEffectFact]{}
+    ^checked_types: [foundation.TTypeDef]{}
+    ^all_impls: [foundation.TImplDef]{}
+    ^all_constants: [foundation.TConstantDef]{}
+    ^all_foreign: [shared3.ForeignFunction]{}
+    ^comptime_values: [shared3.ComptimeItemValue]{}
+    ^decode_ok: true
+    devworld_dec_both: #Task(.Group) {
+        cv_task: #Task decode_cv_blob(bytes, cv0, r0, decls_dec.all_decls)
+        decls_task: #Task decode_decls_blob(bytes, decls_start, decls_end, decls_dec.all_decls)
+        mod_task: #Task decode_reg_modules_parts(bytes, mod_starts, mod_ends, 0, decls_dec.all_decls)
+        fn_parts: decode_light_fns_parts(bytes, fn_starts, fn_ends, 0, decls_dec.all_decls)
+        if threads_mod.compiler_threads_joined(cv_task) == .Val(v) { comptime_values = v } else { decode_ok = false }
+        decls_opt: threads_mod.compiler_threads_joined(decls_task)
+        if decls_opt == .Val(db) {
+            checked_types = db.checked_types.move()
+            all_impls = db.all_impls.move()
+            all_constants = db.all_constants.move()
+            all_foreign = db.all_foreign.move()
+        } else { decode_ok = false }
+        mod_parts: threads_mod.compiler_threads_joined(mod_task)
+        loop mp in mod_parts.move() {
+            if mp == .Val(chunk) { modules.extend(chunk) } else { decode_ok = false }
+        }
+        loop fp in fn_parts.move() {
+            if fp == .Val(chunk) {
+                light_fns.extend(chunk.fns.move())
+                fn_effects.extend(chunk.effects.move())
+            } else { decode_ok = false }
+        }
+    }
+    if trace_sink == .Val(sink) { sink.end("devworld.decode.parallel", modules.len() + light_fns.len()) }
+    if !decode_ok { return None }
+
+    // Rebuild RegistrationGraph & derived lookup indexes.
+    if trace_sink == .Val(sink) { sink.begin("devworld.decode.index", "", -1, -1) }
+    ^module_rows: [Int]{}
+    loop _ in 0..<names.module_count(module_table) { module_rows.push(-1) }
+    loop row_i in 0..<modules.len() {
+        if row_i < mod_peer_groups.len() { modules[row_i].peer_group = mod_peer_groups[row_i] }
+        midx: names.module_index(modules[row_i].module_identity)
+        if midx >= 0 && midx < module_rows.len() { module_rows[midx] = row_i }
+    }
+    mod_len: modules.len()
+    ^graph: shared3.RegistrationGraph{
+        package_identity: pkg_id,
+        entry_module_identity: entry_mid,
+        canonical_effect_module_identity: canon_eff_mid,
+        target_machine: target_machine.copy(),
+        build_facts: build_facts,
+        modules: modules.move(),
+        peer_groups: peer_groups.move(),
+        module_table: module_table,
+        module_rows: module_rows.move(),
+        symbols: symbols,
+        edges: edges.move(),
+        foreign_providers: [shared3.ForeignProviderInput]{},
+        core_builtin_owner_facts: shared3.registration_core_builtin_owner_facts(),
+        imports: [shared3.RegistrationImport]{},
+        unit_facts: unit_facts.move(),
+        has_unit_families: has_units,
+        lookup_counters: reg_items.lookup_counters_new(false),
+        counting: false,
+        internal_problem: None,
+        diagnostics: [foundation.Diagnostic]{},
+        complete: true,
+        unknown_rule_diagnostics: [loop _ in 0..<mod_len { [foundation.Diagnostic]{} }],
+        decls: decls_dec.table.move(),
+        nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}},
+        impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}},
+        nominal_symbol_rows: [U32:shared3.RegistrationRowRef]{},
+        root_functions: root_fns,
+        diverging_functions: diverging.move(),
+        failure_solved: fail_solved,
+        comptime_use_targets: comptime_use.move(),
+        comptime_only_modules: comptime_only.move(),
+        comptime_ran: comptime_ran,
+        co_root_packages: co_roots,
+        codec_demand: [shared3.CodecDemand]{shared3.codec_demand_new()},
+        derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()},
+        interner: interner,
+    }
+    graph.import_slots = [loop i in 0..<graph.modules.len() { shared3.registration_import_slots(graph.modules[i].imports) }]
+    loop bi in 0..<bi_names.len() {
+        reg_items.registration_set_compiler_builtin(^graph, bi_names[bi], bi_refs[bi])
+    }
+    loop fi in 0..<graph.unit_facts.len() {
+        slot: Int{names.name_intern(^graph.unit_fact_names, graph.unit_facts[fi].name).id}
+        loop graph.unit_fact_buckets.len() <= slot { graph.unit_fact_buckets.push([Int]{}) }
+        graph.unit_fact_buckets[slot].push(fi)
+    }
+    reg_items.registration_index_module_names(^graph)
+    reg_items.registration_index_all_nominal_rows(^graph)
+    reg_items.registration_index_source_impls(^graph)
+    shared3.codec_index_methods(^graph)
+    shared3.derive_index_methods(^graph)
+    graph.marker_catalog = shared3.with_format_names(shared3.PRELUDE_MARKER_REGISTRY, graph)
+    reg_items.registration_index_package_reach(^graph)
+    reg_items.registration_bind_extensions(^graph)
+    reg_items.registration_index_callables(^graph)
+    ^type_delta: [foundation.InternerDelta]{}
+    reg_items.registration_index_impl_traits(^type_delta, ^graph, threads)!
+    shared3.registration_flush_delta(^graph, ^type_delta)
+    reg_items.registration_index_canonical_nominals(^graph)
+    shared3.registration_index_nominal_views(^type_delta, ^graph)
+    shared3.registration_flush_delta(^graph, ^type_delta)
+    if trace_sink == .Val(sink) { sink.end("devworld.decode.index", graph.modules.len()) }
+    Val(Decoded{
+        graph: graph.move(),
+        comptime_values: comptime_values.move(),
+        fixed_length_write_params: fixed_len.move(),
+        checked_types: checked_types.move(),
+        all_impls: all_impls.move(),
+        all_constants: all_constants.move(),
+        all_foreign: all_foreign.move(),
+        light_fns: light_fns.move(),
+        fn_effects: fn_effects.move(),
+    })
+}
+
+// --- Span update & single-module check + Soundness Gates #1 and #2 ---
+
+priv sync_func_ast_nodes: fn(dst: ^shared3.RegistrationFunction, src: foundation.Func) {
+    dst.symbol.span = src.name_span
+    dst.declaration.name_span = src.name_span
+    dst.declaration.span = src.span
+    dst.declaration.body = src.body.copy()
+    dst.declaration.pre = src.pre.copy()
+    dst.declaration.post = src.post.copy()
+    if dst.declaration.params.len() == src.params.len() {
+        loop pi in 0..<src.params.len() {
+            dst.declaration.params[pi].default = src.params[pi].default.copy()
+        }
+    }
+    if dst.parameters.len() == src.params.len() {
+        loop pi in 0..<src.params.len() {
+            dst.parameters[pi].default = src.params[pi].default.copy()
+        }
+    }
+}
+
+priv sync_module_spans: fn(ast_names: names.NameTable, row: ^shared3.RegistrationModule) -> String {
+    // Sync every user-authored top-level function, nominal method, impl method,
+    // struct field default, and constant AST node IDs & spans against the freshly
+    // parsed `row.program` + `row.program.tables`.
+    items_len: row.program.items.len()
+    ^sym_spans: [U32:foundation.Span]{}
+    ^func_item_by_name: [String:Int]{}
+    ^func_dup: [String:Bool]{}
+    ^struct_item_by_name: [String:Int]{}
+    ^enum_item_by_name: [String:Int]{}
+    ^const_item_by_name: [String:Int]{}
+    ^nominal_span_by_name: [String:foundation.Span]{}
+    loop ii in 0..<items_len {
+        if row.program.items[ii] == {
+            .Func(f) -> {
+                nm: names.ast_name_text(ast_names, f.name)
+                if func_item_by_name.has_key(nm) {
+                    func_dup[nm] = true
+                } else {
+                    func_item_by_name[nm] = ii
+                }
+            }
+            .Struct(s) -> {
+                nm: names.ast_name_text(ast_names, s.name)
+                struct_item_by_name[nm.copy()] = ii
+                nominal_span_by_name[nm] = s.name_span
+            }
+            .Enum(e) -> {
+                nm: names.ast_name_text(ast_names, e.name)
+                enum_item_by_name[nm.copy()] = ii
+                nominal_span_by_name[nm] = e.name_span
+            }
+            .Distinct(d) -> nominal_span_by_name[names.ast_name_text(ast_names, d.name)] = d.name_span
+            .TypeAlias(a) -> nominal_span_by_name[names.ast_name_text(ast_names, a.name)] = a.name_span
+            .Trait(t) -> nominal_span_by_name[names.ast_name_text(ast_names, t.name)] = t.name_span
+            .Const(c) -> const_item_by_name[names.ast_name_text(ast_names, c.name)] = ii
+            .UnitFamily(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    loop fi in 0..<row.functions.len() {
+        rf: row.functions[fi]
+        if rf.declaration.compiler_generated || rf.item_index < 0 { skip }
+        ^idx: rf.item_index
+        if !func_dup.has_key(rf.symbol.name) {
+            if func_item_by_name.get(rf.symbol.name) == .Val(found_idx) { idx = found_idx }
+        }
+        if idx < 0 || idx >= items_len { return "fn_oob:{rf.symbol.name}" }
+        ^replace_func: foundation.Func?{None}
+        if row.program.items[idx] == .Func(f) {
+            if names.ast_name_text(ast_names, f.name) != rf.symbol.name { return "fn_name:{rf.symbol.name}" }
+            row.functions[fi].item_index = idx
+            sync_func_ast_nodes(^row.functions[fi], f)
+            // Preserve post-registration synthesized/projected return_type (such as entry `run`'s
+            // span-less `Err!` or FailureSolve's projected `T Never!`) onto the freshly parsed AST item.
+            if (f.return_type == None && row.functions[fi].declaration.return_type != None) || (row.functions[fi].declaration.return_type != None && row.functions[fi].declaration.return_type_span == None && f.return_type_span != None) {
+                ^f_mut: f.copy()
+                f_mut.return_type = row.functions[fi].declaration.return_type.copy()
+                f_mut.return_type_span = row.functions[fi].declaration.return_type_span.copy()
+                replace_func = Val(f_mut.move())
+            }
+            sym_spans[rf.symbol.id.id] = f.name_span
+        } else {
+            return "fn_kind:{rf.symbol.name}"
+        }
+        if replace_func.move() == .Val(fm) {
+            row.program.items[idx] = foundation.Item.Func{value: fm.move()}
+        }
+    }
+    loop ci in 0..<row.constants.len() {
+        rc: row.constants[ci]
+        if const_item_by_name.get(rc.symbol.name) == .Val(idx) {
+            if row.program.items[idx] == .Const(c) {
+                row.constants[ci].symbol.span = c.name_span
+                row.constants[ci].declaration.name_span = c.name_span
+                row.constants[ci].declaration.span = c.span
+                row.constants[ci].declaration.value = c.value
+                sym_spans[rc.symbol.id.id] = c.name_span
+            }
+        }
+    }
+    loop ni in 0..<row.nominals.len() {
+        rn: row.nominals[ni]
+        if nominal_span_by_name.get(rn.symbol.name) == .Val(nsp) {
+            row.nominals[ni].symbol.span = nsp
+            sym_spans[rn.symbol.id.id] = nsp
+        }
+        if struct_item_by_name.get(rn.symbol.name) == .Val(sidx) {
+            if row.program.items[sidx] == .Struct(s) && s.fields.len() == rn.fields.len() {
+                loop fi in 0..<s.fields.len() {
+                    row.nominals[ni].fields[fi].default = s.fields[fi].default.copy()
+                }
+                if row.nominals[ni].source.in_place() == .SourceAST(ast_item) {
+                    if ast_item.in_place() == .Struct(ds) && ds.fields.len() == s.fields.len() {
+                        loop fi in 0..<s.fields.len() {
+                            ds.fields[fi].default = s.fields[fi].default.copy()
+                            ds.fields[fi].computed = s.fields[fi].computed.copy()
+                        }
+                    }
+                }
+            }
+        }
+        if enum_item_by_name.get(rn.symbol.name) == .Val(eidx) {
+            if row.program.items[eidx] == .Enum(e) {
+                if row.nominals[ni].source.in_place() == .SourceAST(ast_item) {
+                    if ast_item.in_place() == .Enum(de) && de.fields.len() == e.fields.len() {
+                        loop fi in 0..<e.fields.len() {
+                            de.fields[fi].default = e.fields[fi].default.copy()
+                            de.fields[fi].computed = e.fields[fi].computed.copy()
+                        }
+                    }
+                }
+            }
+        }
+        loop mi in 0..<rn.methods.len() {
+            rm: rn.methods[mi]
+            if rm.declaration.compiler_generated || rm.item_index < 0 { skip }
+            if rm.item_index >= items_len { return "nom_oob:{rn.symbol.name}.{rm.symbol.name}" }
+            if row.program.items[rm.item_index] == {
+                .Struct(s) -> {
+                    if rm.trait_block_index >= 0 {
+                        if rm.trait_block_index >= s.trait_impls.len() || rm.method_index < 0 || rm.method_index >= s.trait_impls[rm.trait_block_index].methods.len() { return "st_tidx:{rn.symbol.name}.{rm.symbol.name}" }
+                        m: s.trait_impls[rm.trait_block_index].methods[rm.method_index]
+                        if names.ast_name_text(ast_names, m.name) != rm.symbol.name { return "st_tname:{rn.symbol.name}.{rm.symbol.name}" }
+                        sync_func_ast_nodes(^row.nominals[ni].methods[mi], m)
+                    } else {
+                        if rm.method_index < 0 || rm.method_index >= s.methods.len() { return "st_midx:{rn.symbol.name}.{rm.symbol.name}" }
+                        m: s.methods[rm.method_index]
+                        if names.ast_name_text(ast_names, m.name) != rm.symbol.name { return "st_mname:{rn.symbol.name}.{rm.symbol.name}" }
+                        sync_func_ast_nodes(^row.nominals[ni].methods[mi], m)
+                    }
+                }
+                .Enum(e) -> {
+                    if rm.trait_block_index >= 0 {
+                        if rm.trait_block_index >= e.trait_impls.len() || rm.method_index < 0 || rm.method_index >= e.trait_impls[rm.trait_block_index].methods.len() { return "en_tidx:{rn.symbol.name}.{rm.symbol.name}" }
+                        m: e.trait_impls[rm.trait_block_index].methods[rm.method_index]
+                        if names.ast_name_text(ast_names, m.name) != rm.symbol.name { return "en_tname:{rn.symbol.name}.{rm.symbol.name}" }
+                        sync_func_ast_nodes(^row.nominals[ni].methods[mi], m)
+                    } else {
+                        if rm.method_index < 0 || rm.method_index >= e.methods.len() { return "en_midx:{rn.symbol.name}.{rm.symbol.name}" }
+                        m: e.methods[rm.method_index]
+                        if names.ast_name_text(ast_names, m.name) != rm.symbol.name { return "en_mname:{rn.symbol.name}.{rm.symbol.name}" }
+                        sync_func_ast_nodes(^row.nominals[ni].methods[mi], m)
+                    }
+                }
+                .Impl(im) -> {
+                    if rm.method_index < 0 || rm.method_index >= im.methods.len() { return "nom_imidx:{rn.symbol.name}.{rm.symbol.name}" }
+                    m: im.methods[rm.method_index]
+                    if names.ast_name_text(ast_names, m.name) != rm.symbol.name { return "nom_imname:{rn.symbol.name}.{rm.symbol.name}" }
+                    sync_func_ast_nodes(^row.nominals[ni].methods[mi], m)
+                }
+                .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return "nom_kind:{rn.symbol.name}.{rm.symbol.name}"
+            }
+        }
+    }
+    loop ii in 0..<row.impls.len() {
+        ri: row.impls[ii]
+        if ri.compiler_generated { skip }
+        loop mi in 0..<ri.methods.len() {
+            rm: ri.methods[mi]
+            if rm.declaration.compiler_generated || rm.item_index < 0 { skip }
+            if rm.item_index >= items_len { return "im_oob:{rm.symbol.name}" }
+            if row.program.items[rm.item_index] == .Impl(im) {
+                if rm.method_index < 0 || rm.method_index >= im.methods.len() { return "im_midx:{rm.symbol.name}" }
+                m: im.methods[rm.method_index]
+                if names.ast_name_text(ast_names, m.name) != rm.symbol.name { return "im_mname:{rm.symbol.name}" }
+                sync_func_ast_nodes(^row.impls[ii].methods[mi], m)
+            } else {
+                return "im_kind:{rm.symbol.name}"
+            }
+        }
+    }
+    // Sync `row.declarations` (which Constructors/DefaultParams read for struct field defaults,
+    // enum shared field defaults, function param defaults/contracts, and constants) against
+    // the freshly parsed `row.program.items` so every ExprNode ID points into the new tables!
+    loop di in 0..<row.declarations.len() {
+        if row.declarations[di].in_place() == {
+            .Struct(ds) -> {
+                nm: names.ast_name_text(ast_names, ds.name)
+                if struct_item_by_name.get(nm) == .Val(sidx) && row.program.items[sidx] == .Struct(ps) && ps.fields.len() == ds.fields.len() {
+                    loop fi in 0..<ps.fields.len() {
+                        ds.fields[fi].default = ps.fields[fi].default.copy()
+                        ds.fields[fi].computed = ps.fields[fi].computed.copy()
+                    }
+                }
+            }
+            .Enum(de) -> {
+                nm: names.ast_name_text(ast_names, de.name)
+                if enum_item_by_name.get(nm) == .Val(eidx) && row.program.items[eidx] == .Enum(pe) && pe.fields.len() == de.fields.len() {
+                    loop fi in 0..<pe.fields.len() {
+                        de.fields[fi].default = pe.fields[fi].default.copy()
+                        de.fields[fi].computed = pe.fields[fi].computed.copy()
+                    }
+                }
+            }
+            .Func(df) -> {
+                nm: names.ast_name_text(ast_names, df.name)
+                if !func_dup.has_key(nm) && func_item_by_name.get(nm) == .Val(fidx) && row.program.items[fidx] == .Func(pf) {
+                    df.pre = pf.pre.copy()
+                    df.post = pf.post.copy()
+                    if df.params.len() == pf.params.len() {
+                        loop pi in 0..<pf.params.len() {
+                            df.params[pi].default = pf.params[pi].default.copy()
+                        }
+                    }
+                }
+            }
+            .Const(dc) -> {
+                nm: names.ast_name_text(ast_names, dc.name)
+                if const_item_by_name.get(nm) == .Val(cidx) && row.program.items[cidx] == .Const(pc) {
+                    dc.value = pc.value
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    loop si in 0..<row.symbols.len() {
+        if sym_spans.get(row.symbols[si].id.id) == .Val(sp) {
+            row.symbols[si].span = sp
+        }
+    }
+    ""
+}
+
+priv list_is_subset: fn(sub: [String], sup: [String]) -> Bool {
+    loop x in sub {
+        if !sup.contains(x) { return false }
+    }
+    true
+}
+
+priv verify_fn_soundness: fn(decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: foundation.Interner, f: foundation.FnBody, fn_eff_idx: [String:Int], fn_effects: [FnEffectFact]) -> String {
+    sidx: fn_eff_idx.get(f.key) ?? return "missing_saved"
+    saved: fn_effects[sidx]
+    cur: fn_effect_fact(decls, symbols, interner, f)
+    strict: cur.strict_edges || saved.strict_edges || cur.has_special_node || saved.has_special_node || saved.pass_through_nonempty || saved.touches.len() > 0 || saved.touches_unknown || saved.touches_unknown_write
+    if cur.direct != saved.direct {
+        // Adding/removing `print(...)` inside a safe function whose solved envelope ALREADY
+        // contains `IO` preserves all interprocedural effect, authority, and state-touch facts.
+        ^direct_ok: !cur.has_special_node && !saved.has_special_node && !cur.is_unsafe && !saved.is_unsafe
+        if direct_ok {
+            loop d in cur.direct {
+                if !saved.direct.contains(d) {
+                    if d != "Print" || !saved.solved.contains("IO") { direct_ok = false; break }
+                }
+            }
+        }
+        if direct_ok {
+            loop d in saved.direct {
+                if !cur.direct.contains(d) && d != "Print" { direct_ok = false; break }
+            }
+        }
+        if !direct_ok { return "direct" }
+    }
+    if cur.value_edges != saved.value_edges { return "value_edges" }
+    if cur.direct_context != saved.direct_context { return "direct_context" }
+    if cur.direct_context_keys != saved.direct_context_keys { return "direct_context_keys" }
+    if cur.has_special_node != saved.has_special_node { return "special_node" }
+    if cur.state_digest != saved.state_digest { return "state_digest" }
+    if cur.failure_digest != saved.failure_digest { return "failure_digest:{cur.failure_digest}!={saved.failure_digest}" }
+    if cur.is_inline_always != saved.is_inline_always { return "inline_always" }
+    if cur.generic_count != saved.generic_count { return "generic_count" }
+    if cur.is_unsafe != saved.is_unsafe { return "is_unsafe" }
+    if strict && cur.call_edges != saved.call_edges { return "strict_call_edges" }
+    // Every callee called by the edited body must exist in the saved world and
+    // stay strictly within this function's saved solved effect / context / touch envelope.
+    if cur.call_edges != saved.call_edges {
+        loop edge in cur.call_edges {
+            cidx: fn_eff_idx.get(edge) ?? return "unknown_callee:{edge}"
+            callee: fn_effects[cidx]
+            if !list_is_subset(callee.solved, saved.solved) { return "callee_solved:{edge}" }
+            if !list_is_subset(callee.context, saved.context) { return "callee_ctx:{edge}" }
+            if !list_is_subset(callee.context_keys, saved.context_keys) { return "callee_ck:{edge}" }
+            if !list_is_subset(callee.touches, saved.touches) { return "callee_touches:{edge}" }
+            if callee.touches_unknown && !saved.touches_unknown { return "callee_tu:{edge}" }
+            if callee.touches_unknown_write && !saved.touches_unknown_write { return "callee_tuw:{edge}" }
+            if callee.maximal && !saved.maximal { return "callee_max:{edge}" }
+            if callee.pass_through_nonempty { return "callee_pt:{edge}" }
+        }
+        // If any call edge was removed, fail closed if that edge contributed context
+        // reads (which `#Memo` callers depend on) or pass-through effects.
+        loop old_edge in saved.call_edges {
+            if !cur.call_edges.contains(old_edge) {
+                if fn_eff_idx.get(old_edge) == .Val(oidx) {
+                    old_callee: fn_effects[oidx]
+                    if old_callee.context.len() > 0 || old_callee.context_keys.len() > 0 || old_callee.pass_through_nonempty {
+                        return "removed_ctx_callee:{old_edge}"
+                    }
+                }
+            }
+        }
+    }
+    ""
+}
+
+priv verify_module_divergence_unchanged: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, m: Int) -> Bool {
+    fn_count: graph.modules[m].functions.len()
+    if fn_count == 0 { return true }
+    ^old_div: [Bool]{}
+    old_div.try_reserve(fn_count) !! ()
+    loop row in 0..<fn_count {
+        old_div.push(graph.modules[m].functions[row].declaration.diverges)
+        promised: shared3.function_promises_never(graph.modules[m].functions[row].declaration)
+        graph.modules[m].functions[row].declaration.diverges = promised
+        sid: graph.modules[m].functions[row].symbol.id.id
+        if promised {
+            graph.diverging_functions[sid] = true
+        } else {
+            ^_: graph.diverging_functions.remove(sid)
+        }
+    }
+    ^changed: true
+    loop changed {
+        changed = false
+        loop row in 0..<fn_count {
+            if graph.modules[m].functions[row].declaration.diverges { skip }
+            if shared3.walk4(^type_delta, graph, m, row).diverges {
+                graph.modules[m].functions[row].declaration.diverges = true
+                graph.diverging_functions[graph.modules[m].functions[row].symbol.id.id] = true
+                changed = true
+            }
+        }
+    }
+    loop row in 0..<fn_count {
+        if graph.modules[m].functions[row].declaration.diverges != old_div[row] {
+            return false
+        }
+    }
+    true
+}
+
+check_changed_modules: fn(
+    decoded_in: ^^Decoded,
+    edits: [ModuleEdit],
+    host_hooks: shared3.RegistrationHostHooks,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace_mod.CompilerTraceSink?,
+) -> CheckResult Err! {
+    if edits.len() == 0 { return CheckResult.Fallback{reason: 10} }
+    ^decoded: decoded_in.move()
+    ^graph: decoded.graph.move()
+    ^selected: [Int]{}
+    ^type_delta: [foundation.InternerDelta]{}
+    loop edit in edits {
+        m: edit.module_row
+        if m < 0 || m >= graph.modules.len() { return CheckResult.Fallback{reason: 11} }
+        parsed: parser.parse_source(edit.source.bytes())
+        ^has_parse_err: false
+        loop pd in parsed.diagnostics { if pd.severity == 1 { has_parse_err = true; break } }
+        if has_parse_err { return CheckResult.Fallback{reason: 12} }
+        ^nremap: names.name_table_merge(^graph.interner.names, parsed.names, names.NAME_WELL_KNOWN_COUNT)
+        loop names.NAME_WELL_KNOWN_COUNT + nremap.len() < parsed.late_name_base {
+            nremap.push(names.Name{id: U32{names.NAME_WELL_KNOWN_COUNT + nremap.len()}})
+        }
+        loop ln in parsed.late_names {
+            nremap.push(names.name_intern(^graph.interner.names, ln))
+        }
+        ^prog: remap_mod.ast_program_remap_names(parsed.program.move(), names.NAME_WELL_KNOWN_COUNT, nremap)
+        ^prep_diags: [foundation.Diagnostic]{}
+        ^fold_names: graph.interner.names.copy()
+        shared3.fold_items(graph.interner, ^type_delta, ^fold_names, ^prog.tables, ^prog.items, ^prep_diags)
+        graph.interner.names = fold_names.move()
+        peers: if graph.modules[m].peer_group >= 0 && graph.modules[m].peer_group < graph.peer_groups.len() {
+            graph.peer_groups[graph.modules[m].peer_group].members.copy()
+        } else { [shared3.InlinePeer]{} }
+        lower_bindings: shared3.lower2(^graph.interner.names, ^prog, ^prep_diags, peers, graph.modules[m].module_identity)
+        graph.modules[m].inline_bindings = lower_bindings.move()
+        ^has_prep_err: false
+        ^prep_msg: ""
+        loop pd in prep_diags {
+            if pd.severity == 1 {
+                has_prep_err = true
+                if prep_msg == "" { prep_msg = "{pd.code}: {pd.what}" }
+            }
+        }
+        if has_prep_err {
+            if trace_sink == .Val(sink) {
+                sink.begin("devworld.reason13", prep_msg, -1, -1)
+                sink.end("devworld.reason13", prep_diags.len())
+            }
+            return CheckResult.Fallback{reason: 13}
+        }
+        // Soundness Gate #1A: WindowFacts + MigrationPlans on this module
+        if module_window_digest(graph.interner, prog) != edit.saved_window_hash {
+            return CheckResult.Fallback{reason: 14}
+        }
+        if module_migration_digest(graph.interner.names, prog.items) != edit.saved_migration_hash {
+            return CheckResult.Fallback{reason: 15}
+        }
+        // Splice fresh source & program into module row + sync spans
+        raw_bytes: edit.source.bytes()
+        ^line_starts: [Int]{0}
+        loop bi in 0..<raw_bytes.len() {
+            if raw_bytes[bi] == U8{10} { line_starts.push(bi + 1) }
+        }
+        graph.modules[m].source = edit.source.copy()
+        graph.modules[m].source_bytes = raw_bytes.move()
+        graph.modules[m].source_file = edit.source_file.copy()
+        graph.modules[m].source_segments = [shared3.SourceSegment]{shared3.SourceSegment{generated: foundation.Span{start: 0, end: edit.source.len()}, source_file: edit.source_file.copy(), source_start: 0, line_starts: line_starts.move(), origin: graph.modules[m].source_origin}}
+        graph.modules[m].program = prog.move()
+        sync_bad: sync_module_spans(graph.interner.names, ^graph.modules[m])
+        if sync_bad != "" {
+            if trace_sink == .Val(sink) {
+                sink.begin("devworld.reason16", "{edit.source_file}: {sync_bad}", -1, -1)
+                sink.end("devworld.reason16", 0)
+            }
+            return CheckResult.Fallback{reason: 16}
+        }
+        // Soundness Gate #1B: Divergence + Footprint on this module
+        if !verify_module_divergence_unchanged(^type_delta, ^graph, m) {
+            return CheckResult.Fallback{reason: 17}
+        }
+        shared3.populate_module(graph.interner, ^type_delta, graph.interner.names, ^graph.modules[m])
+        if module_inferred_digest(graph.modules[m]) != edit.saved_inferred_hash {
+            return CheckResult.Fallback{reason: 17}
+        }
+        selected.push(m)
+    }
+    shared3.registration_flush_delta(^graph, ^type_delta)
+    ^ct_trail: shared3.graph_trail_init()
+    shared3.comptime_graph_apply_values(^graph, decoded.comptime_values, ^ct_trail)
+
+    // Prepare PassFacts reusing saved `fixed_length_write_params` (since WindowFacts
+    // matched on every edited module!) and computing boxed_edges / copy_facts / memory_plan
+    // in parallel (none of which read unchanged module AST bodies!).
+    if trace_sink == .Val(sink) { sink.begin("devworld.pass_facts", "", -1, -1) }
+    ^facts: shared3.pass_facts_new()
+    facts.boxed_edges = shared3.program_boxed_edges(^type_delta, graph)
+    facts.copy_facts = shared3.facts_table_threads(^type_delta, graph, threads)
+    facts.memory_plan = shared3.plan_from_graph(^type_delta, graph, threads)
+    facts.fixed_length_write_params = decoded.fixed_length_write_params.copy()
+    facts.graph_facts_valid = true
+    if trace_sink == .Val(sink) { sink.end("devworld.pass_facts", selected.len()) }
+    ^carried: [shared3.PassFacts]{facts.move()}
+    ^core_cache: shared3.CoreBodiesCache{}
+    ^checked_mods: [shared3.GraphModuleResult]{}
+    shared3.derive_demand_reset(^graph.derive_demand[0])
+    graph.skip_compiler_generated_bodies = true
+    out_graph: shared3.check_modules(^type_delta, ^^graph, decoded.comptime_values, decoded.checked_types, selected, false, host_hooks, ^core_cache, threads, "devworld.check", trace_sink, ^carried, ^checked_mods)!
+    // Drop the large PassFacts asynchronously on a detached worker (zero-copy move).
+    dead_carried: carried.move()
+    free_carried: #Task ^^dead_carried { dead_carried.len() }
+    free_carried.detach()
+
+    // Verify 0 diagnostics, 0 faults, 0 new comptime/derive/codec/core demands,
+    // and Soundness Gate #2 (effect/context/storage/failure/callback envelope)!
+    if names.name_count(out_graph.derive_demand[0].keys) > 1 || out_graph.codec_demand[0].order.len() > 0 {
+        return CheckResult.Fallback{reason: 18}
+    }
+    ^fn_eff_idx: [String:Int]{}
+    loop i in 0..<decoded.light_fns.len() {
+        fn_eff_idx[decoded.light_fns[i].key.copy()] = i
+    }
+    ^out_graph_mut: out_graph.move()
+    loop cmi in 0..<checked_mods.len() {
+        ^has_err: false
+        ^diag_msgs: [String]{}
+        loop d in checked_mods[cmi].diagnostics {
+            if d.severity == 1 {
+                has_err = true
+                if diag_msgs.len() < 5 {
+                    sp_at: if d.span == .Val(sp) { sp.start } else { -1 }
+                    diag_msgs.push("{d.code}@{sp_at}: {d.what}")
+                }
+            }
+        }
+        if !checked_mods[cmi].complete || has_err || checked_mods[cmi].faults.len() > 0 {
+            if trace_sink == .Val(sink) {
+                detail: if diag_msgs.len() > 0 { diag_msgs.join(" | ") } else if checked_mods[cmi].faults.len() > 0 { "fault: {checked_mods[cmi].faults[0]}" } else { "incomplete: {checked_mods[cmi].incomplete_reasons.join("; ")}" }
+                sink.begin("devworld.reason19", detail, -1, -1)
+                sink.end("devworld.reason19", checked_mods[cmi].diagnostics.len())
+            }
+            return CheckResult.Fallback{reason: 19}
+        }
+        if checked_mods[cmi].comptime_requests.len() > 0 || checked_mods[cmi].comptime_body_sources.len() > 0 {
+            return CheckResult.Fallback{reason: 20}
+        }
+        // Reconcile unannotated `Err!` functions that were proved infallible in the
+        // saved world when their local FunctionFailureFacts still prove zero failures.
+        ^ff_by_key: [String:Int]{}
+        loop ffi in 0..<checked_mods[cmi].failure_facts.len() {
+            ff_by_key[checked_mods[cmi].failure_facts[ffi].function_key.copy()] = ffi
+        }
+        ^rec_td: [foundation.InternerDelta]{}
+        loop fi in 0..<checked_mods[cmi].functions.len() {
+            if checked_mods[cmi].functions[fi].failure_carrier == .Result(_, _) {
+                fkey: checked_mods[cmi].functions[fi].key
+                if fn_eff_idx.get(fkey) == .Val(sidx) && decoded.fn_effects[sidx].was_infallible {
+                    ^still_infallible: true
+                    if ff_by_key.get(fkey) == .Val(ffi) {
+                        ff: checked_mods[cmi].failure_facts[ffi]
+                        if ff.direct || ff.union_general {
+                            still_infallible = false
+                        } else {
+                            loop edge in ff.edges {
+                                if fn_eff_idx.get(edge) == .Val(eidx) {
+                                    if !decoded.fn_effects[eidx].was_infallible { still_infallible = false; break }
+                                } else {
+                                    still_infallible = false; break
+                                }
+                            }
+                        }
+                    }
+                    if still_infallible {
+                        shared3.failure_reconcile_function(out_graph_mut.interner, ^rec_td, ^checked_mods[cmi].functions[fi])
+                        checked_mods[cmi].functions[fi].failure_carrier = foundation.TFailureCarrier.Infallible
+                    }
+                }
+            }
+        }
+        if rec_td.len() > 0 { shared3.registration_flush_delta(^out_graph_mut, ^rec_td) }
+        loop f in checked_mods[cmi].functions {
+            bad: verify_fn_soundness(out_graph_mut.decls, out_graph_mut.symbols, out_graph_mut.interner, f, fn_eff_idx, decoded.fn_effects)
+            if bad != "" {
+                if trace_sink == .Val(sink) {
+                    sink.begin("devworld.reason21", "{f.key} ({bad})", -1, -1)
+                    sink.end("devworld.reason21", 0)
+                }
+                return CheckResult.Fallback{reason: 21}
+            }
+        }
+    }
+    decoded.graph = out_graph_mut.move()
+    CheckResult.Ok{modules: checked_mods.move(), decoded: decoded.move()}
+}
+
+shared3: module {}
+

@@ -1,0 +1,724 @@
+// CLI driver for opt-in Same-Interface Fast Incremental World (`DevWorld`):
+// Maintains a tiny per-target index (`<inc_dir>/devworld/<h>.index`) alongside
+// the persisted post-comptime graph (`<inc_dir>/devworld/<h>.graph`).
+//
+// On a `--incremental` / `--incremental-dir` O0 build when Layer-0 misses:
+// 1. Diffs the authorized source snapshot using the already-computed parallel
+//    `file_hashes` from `inc_build_keys` (~0.5 ms).
+// 2. Pre-checks `SigHash` on ONLY the 1..8 edited files (~3 ms) BEFORE reading
+//    `graph.bin`. Any signature/struct/new-file/comptime-tainted edit fails
+//    closed immediately.
+// 3. Decodes `graph.bin` in parallel (`dev_world_sema.decode_graph`), checks
+//    ONLY the edited module(s) with full interprocedural soundness gates
+//    (WindowFacts, MigrationPlans, Divergence, Footprint, TEffectFacts,
+//    context reads, storage touches, failure carrier, zero diagnostics), and
+//    patches ONLY the changed function(s) in place via
+//    `dev_patch.patch_from_dev_world`.
+// 4. Records the build receipt once, updates `index.bin` (without rewriting
+//    `graph.bin`!), saves the Layer-0 cache entry, and returns the exact
+//    saved `VerbOutput`.
+use {
+    build_mod: jet_ir.build_mod
+    build_options: jet_foundation.build_options
+    cli_files: core.files
+    cli_sys: core.sys
+    dev_patch
+    dev_world_sema: jet_sema.dev_world
+    emission: jet_backend.emission
+    evidence_io: jet_foundation.evidence_io
+    foundation: jet_foundation.common
+    inc_cache: jet_driver.incremental_cache
+    incremental_x64: jet_ir.incremental_x64
+    lexer: jet_lexer.shared
+    names_mod: jet_foundation.names
+    parser: jet_parser.shared
+    patch_file: jet_backend.patch_file
+    sha256: jet_foundation.sha256
+    shared3: jet_ir.shared3
+    shared3_mod: jet_sema.shared3
+    shared4: jet_driver.shared4
+    target_machine_mod: jet_foundation.target_machine
+    threads_mod: jet_foundation.threads
+    trace: jet_foundation.trace
+    verbs: jet_driver.verbs
+}
+
+INDEX_MAGIC: "JTDWI1"
+INDEX_VERSION: 1
+MAX_CHANGED_FILES: 8
+
+priv Index: struct {
+    ok: Bool,
+    compiler_id: String,
+    dev_scope: String,
+    runtime_key: String,
+    binary_path: String,
+    binary_stamp: [Int],
+    debug_dir: String,
+    log_filter: String,
+    core_built_in: Bool,
+    command_record: [U8],
+    saved_stdout: String,
+    saved_stderr: String,
+    comptime_inputs: [shared4.ComptimeInputRecord],
+    snapshot_paths: [String],
+    snapshot_hashes: [String],
+    files: [shared4.DevWorldFileMeta],
+    pool_pins: [shared3.PoolMark],
+}
+
+priv empty_index: fn() -> Index {
+    Index{
+        ok: false,
+        compiler_id: "",
+        dev_scope: "",
+        runtime_key: "",
+        binary_path: "",
+        binary_stamp: [Int]{},
+        debug_dir: "",
+        log_filter: "",
+        core_built_in: false,
+        command_record: [U8]{},
+        saved_stdout: "",
+        saved_stderr: "",
+        comptime_inputs: [shared4.ComptimeInputRecord]{},
+        snapshot_paths: [String]{},
+        snapshot_hashes: [String]{},
+        files: [shared4.DevWorldFileMeta]{},
+        pool_pins: [shared3.PoolMark]{},
+    }
+}
+
+graph_path: fn(inc_dir: String, binary: String) -> String {
+    h: sha256.hex2(binary)
+    "{inc_dir}/devworld/{h}.graph"
+}
+
+index_path: fn(inc_dir: String, binary: String) -> String {
+    h: sha256.hex2(binary)
+    "{inc_dir}/devworld/{h}.index"
+}
+
+priv write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
+    tmp: "{dir}/.{tag}.{cli_sys.pid()}.tmp"
+    if cli_files.write_bytes(tmp, bytes) == .Err(_) {
+        cli_files.create_dir_all(dir) !! return false
+        cli_files.write_bytes(tmp, bytes) !! return false
+    }
+    if cli_files.rename(tmp, path) == .Err(_) {
+        cli_files.remove(tmp) !! ()
+        return false
+    }
+    true
+}
+
+priv BinCursor: struct {
+    at: Int,
+    failed: Bool,
+}
+
+priv put_i64: fn(out: ^[U8], v: Int) {
+    out.push(U8{v & 255})
+    out.push(U8{(v >> 8) & 255})
+    out.push(U8{(v >> 16) & 255})
+    out.push(U8{(v >> 24) & 255})
+    out.push(U8{(v >> 32) & 255})
+    out.push(U8{(v >> 40) & 255})
+    out.push(U8{(v >> 48) & 255})
+    out.push(U8{(v >> 56) & 255})
+}
+
+priv get_i64: fn(b: [U8], c: ^BinCursor) -> Int {
+    if c.failed || c.at + 8 > b.len() {
+        c.failed = true
+        return 0
+    }
+    p: c.at
+    c.at += 8
+    Int{b[p]} | (Int{b[p + 1]} << 8) | (Int{b[p + 2]} << 16) | (Int{b[p + 3]} << 24) | (Int{b[p + 4]} << 32) | (Int{b[p + 5]} << 40) | (Int{b[p + 6]} << 48) | (Int{b[p + 7]} << 56)
+}
+
+priv put_bool: fn(out: ^[U8], v: Bool) {
+    out.push(if v { U8{1} } else { U8{0} })
+}
+
+priv get_bool: fn(b: [U8], c: ^BinCursor) -> Bool {
+    if c.failed || c.at >= b.len() {
+        c.failed = true
+        return false
+    }
+    v: b[c.at] != U8{0}
+    c.at += 1
+    v
+}
+
+priv put_str: fn(out: ^[U8], s: String) {
+    bs: s.bytes()
+    put_i64(^out, bs.len())
+    out.extend(bs[0..<bs.len()])
+}
+
+priv get_str: fn(b: [U8], c: ^BinCursor) -> String {
+    n: get_i64(b, ^c)
+    if c.failed || n < 0 || c.at + n > b.len() {
+        c.failed = true
+        return ""
+    }
+    start: c.at
+    c.at += n
+    String.from_bytes(b.slice(start, start + n)) !! {
+        c.failed = true
+        ""
+    }
+}
+
+priv put_list_str: fn(out: ^[U8], xs: [String]) {
+    put_i64(^out, xs.len())
+    loop s in xs { put_str(^out, s) }
+}
+
+priv get_list_str: fn(b: [U8], c: ^BinCursor) -> [String] {
+    n: get_i64(b, ^c)
+    if c.failed || n < 0 || n > 1000000 {
+        c.failed = true
+        return [String]{}
+    }
+    ^out: [String]{}
+    out.try_reserve(n) !! ()
+    loop _ in 0..<n {
+        if c.failed { break }
+        out.push(get_str(b, ^c))
+    }
+    out
+}
+
+priv encode_index: fn(idx: Index) -> [U8] {
+    ^out: [U8]{}
+    put_str(^out, INDEX_MAGIC)
+    put_i64(^out, INDEX_VERSION)
+    put_str(^out, idx.compiler_id)
+    put_str(^out, idx.dev_scope)
+    put_str(^out, idx.runtime_key)
+    put_str(^out, idx.binary_path)
+    put_i64(^out, idx.binary_stamp.len())
+    loop v in idx.binary_stamp { put_i64(^out, v) }
+    put_str(^out, idx.debug_dir)
+    put_str(^out, idx.log_filter)
+    put_bool(^out, idx.core_built_in)
+    put_i64(^out, idx.command_record.len())
+    out.extend(idx.command_record[0..<idx.command_record.len()])
+    put_str(^out, idx.saved_stdout)
+    put_str(^out, idx.saved_stderr)
+    put_i64(^out, idx.comptime_inputs.len())
+    loop rec in idx.comptime_inputs {
+        put_str(^out, rec.path)
+        put_str(^out, rec.file)
+        put_str(^out, rec.sha256)
+        put_str(^out, rec.glob)
+    }
+    put_list_str(^out, idx.snapshot_paths)
+    put_list_str(^out, idx.snapshot_hashes)
+    put_i64(^out, idx.files.len())
+    loop fm in idx.files {
+        put_str(^out, fm.path)
+        put_str(^out, fm.source_file)
+        put_i64(^out, fm.module_row)
+        put_str(^out, fm.sig_hash)
+        put_str(^out, fm.inferred_hash)
+        put_str(^out, fm.window_hash)
+        put_str(^out, fm.migration_hash)
+        put_bool(^out, fm.comptime_tainted)
+    }
+    put_i64(^out, idx.pool_pins.len())
+    loop pm in idx.pool_pins {
+        put_str(^out, pm.key)
+        put_str(^out, pm.cause)
+    }
+    out
+}
+
+priv decode_index: fn(bytes: [U8]) -> Index {
+    ^c: BinCursor{at: 0, failed: false}
+    magic: get_str(bytes, ^c)
+    ver: get_i64(bytes, ^c)
+    if c.failed || magic != INDEX_MAGIC || ver != INDEX_VERSION { return empty_index() }
+    compiler_id: get_str(bytes, ^c)
+    dev_scope: get_str(bytes, ^c)
+    runtime_key: get_str(bytes, ^c)
+    binary_path: get_str(bytes, ^c)
+    sc: get_i64(bytes, ^c)
+    if c.failed || sc < 0 || sc > 64 { return empty_index() }
+    ^stamp: [Int]{}
+    loop _ in 0..<sc { stamp.push(get_i64(bytes, ^c)) }
+    debug_dir: get_str(bytes, ^c)
+    log_filter: get_str(bytes, ^c)
+    core_built_in: get_bool(bytes, ^c)
+    cr_len: get_i64(bytes, ^c)
+    if c.failed || cr_len < 0 || c.at + cr_len > bytes.len() { return empty_index() }
+    cmd_rec: bytes.slice(c.at, c.at + cr_len)
+    c.at += cr_len
+    saved_stdout: get_str(bytes, ^c)
+    saved_stderr: get_str(bytes, ^c)
+    ci_count: get_i64(bytes, ^c)
+    if c.failed || ci_count < 0 || ci_count > 1000000 { return empty_index() }
+    ^comptime_inputs: [shared4.ComptimeInputRecord]{}
+    loop _ in 0..<ci_count {
+        rp: get_str(bytes, ^c)
+        rf: get_str(bytes, ^c)
+        rs: get_str(bytes, ^c)
+        rg: get_str(bytes, ^c)
+        comptime_inputs.push(shared4.ComptimeInputRecord{path: rp, file: rf, sha256: rs, glob: rg})
+    }
+    snap_paths: get_list_str(bytes, ^c)
+    snap_hashes: get_list_str(bytes, ^c)
+    fc: get_i64(bytes, ^c)
+    if c.failed || fc < 0 || fc > 1000000 { return empty_index() }
+    ^files: [shared4.DevWorldFileMeta]{}
+    files.try_reserve(fc) !! ()
+    loop _ in 0..<fc {
+        fp: get_str(bytes, ^c)
+        fsf: get_str(bytes, ^c)
+        fmr: get_i64(bytes, ^c)
+        fsh: get_str(bytes, ^c)
+        fih: get_str(bytes, ^c)
+        fwh: get_str(bytes, ^c)
+        fmh: get_str(bytes, ^c)
+        fct: get_bool(bytes, ^c)
+        files.push(shared4.DevWorldFileMeta{
+            path: fp,
+            source_file: fsf,
+            module_row: fmr,
+            sig_hash: fsh,
+            inferred_hash: fih,
+            window_hash: fwh,
+            migration_hash: fmh,
+            comptime_tainted: fct,
+        })
+    }
+    pc: get_i64(bytes, ^c)
+    if c.failed || pc < 0 || pc > 1000000 { return empty_index() }
+    ^pool_pins: [shared3.PoolMark]{}
+    loop _ in 0..<pc {
+        pk: get_str(bytes, ^c)
+        pca: get_str(bytes, ^c)
+        pool_pins.push(shared3.PoolMark{key: pk, cause: pca})
+    }
+    if c.failed || c.at != bytes.len() || snap_paths.len() != snap_hashes.len() { return empty_index() }
+    Index{
+        ok: true,
+        compiler_id: compiler_id,
+        dev_scope: dev_scope,
+        runtime_key: runtime_key,
+        binary_path: binary_path,
+        binary_stamp: stamp.move(),
+        debug_dir: debug_dir,
+        log_filter: log_filter,
+        core_built_in: core_built_in,
+        command_record: cmd_rec,
+        saved_stdout: saved_stdout,
+        saved_stderr: saved_stderr,
+        comptime_inputs: comptime_inputs.move(),
+        snapshot_paths: snap_paths,
+        snapshot_hashes: snap_hashes,
+        files: files.move(),
+        pool_pins: pool_pins.move(),
+    }
+}
+
+priv snapshot_paths_list: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [String] {
+    ^paths: [String]{}
+    loop root in snapshot.roots {
+        loop f in root.files {
+            paths.push(f.path.copy())
+        }
+    }
+    paths
+}
+
+save_index: fn(
+    inc_dir: String,
+    binary: String,
+    compiler_id: String,
+    dev_scope: String,
+    runtime_key: String,
+    debug_dir: String,
+    log_filter: String,
+    core_built_in: Bool,
+    command_record: [U8],
+    output: verbs.VerbOutput,
+    comptime_inputs: [shared4.ComptimeInputRecord],
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    file_hashes: [String],
+    files: [shared4.DevWorldFileMeta],
+    pool_pins: [shared3.PoolMark],
+) -[FS, Env]> () {
+    if inc_dir == "" || binary == "" || compiler_id == "" || dev_scope == "" || runtime_key == "" { return }
+    snap_paths: snapshot_paths_list(snapshot)
+    if snap_paths.len() != file_hashes.len() { return }
+    stamp: patch_file.x64_patch_file_stamp(binary)
+    if stamp.len() == 0 { return }
+    idx: Index{
+        ok: true,
+        compiler_id: compiler_id.copy(),
+        dev_scope: dev_scope.copy(),
+        runtime_key: runtime_key.copy(),
+        binary_path: binary.copy(),
+        binary_stamp: stamp,
+        debug_dir: debug_dir.copy(),
+        log_filter: log_filter.copy(),
+        core_built_in: core_built_in,
+        command_record: command_record.copy(),
+        saved_stdout: output.stdout.copy(),
+        saved_stderr: output.stderr.copy(),
+        comptime_inputs: comptime_inputs.copy(),
+        snapshot_paths: snap_paths,
+        snapshot_hashes: file_hashes.copy(),
+        files: files.copy(),
+        pool_pins: pool_pins.copy(),
+    }
+    dir: "{inc_dir}/devworld"
+    path: index_path(inc_dir, binary)
+    ^_: write_atomic(dir, path, "dw-idx-{sha256.hex2(binary)}", encode_index(idx))
+}
+
+priv build_fast_checks: fn(
+    options: build_options.BuildOptions,
+    entry_package: String,
+    log_filter: String,
+    pool_pins: [shared3.PoolMark],
+    checked_alloc: Bool,
+    rt_core: shared3.CoreImage?,
+    rt_exports_bytes: [U8],
+    rt_stops: [U8]?,
+) -[Env, State.Read]> shared3.Checks {
+    ^checks: build_mod.checks_of(build_options.options_value(options, "backtrace"), build_options.options_value(options, "dead_code"), [U32:Bool]{})
+    checks.unchecked = false
+    checks.pool_pins = pool_pins.copy()
+    checks.release = false
+    checks.debug_views = build_options.options_value(options, "debug_info") != "false"
+    checks.zones_stripped = build_options.options_value(options, "zones") == "strip"
+    checks.temp_storage = build_options.build_option_size_bytes(build_options.options_value(options, "temp_storage")) ?? 4096
+    checks.type_info = build_options.options_value(options, "type_info")
+    checks.entry_package = entry_package.copy()
+    checks.checked_alloc = checked_alloc
+    checks.observe = options.observe || options.record != "" || (evidence_io.handoff_get("debug.observe") ?? "") == "1"
+    checks.dev_state = false
+    checks.log_package = log_filter.copy()
+    checks.log_flag = options.log.copy()
+    checks.harden = false
+    checks.core = rt_core.copy()
+    if rt_stops == .Val(stops) {
+        checks.quiet_exports = rt_exports_bytes.copy()
+        checks.quiet_stops = stops.copy()
+    }
+    checks
+}
+
+try_fast_build: fn(
+    inc_dir: String,
+    inc_root: String,
+    file: String,
+    target_binary: String,
+    compiler_id: String,
+    build_cache_key: String,
+    dev_scope: String,
+    options: build_options.BuildOptions,
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    file_hashes: [String],
+    dp_config: incremental_x64.IRX64IncrementalConfig,
+    runtime_key: String,
+    rt_core: shared3.CoreImage?,
+    rt_threads: [U8]?,
+    rt_exports_bytes: [U8],
+    rt_stops: [U8]?,
+    opt_options: shared3.Options,
+    checked_alloc: Bool,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    finish: Bool,
+    cli_trace_sink: shared5.TraceSink?,
+    notice: String{""},
+) -[IO, FS, Env, Exec.Exit, State, Time, FFI, Context.Read]> verbs.VerbOutput? {
+    if inc_dir == "" || target_binary == "" || compiler_id == "" || dev_scope == "" || runtime_key == "" { return None }
+    if trace_sink == .Val(sink) { sink.begin("devworld.probe", "", -1, -1) }
+    idx_bytes: cli_files.read_bytes(index_path(inc_dir, target_binary)) !! {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 1, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    ^idx: decode_index(idx_bytes)
+    if !idx.ok || idx.compiler_id != compiler_id || idx.dev_scope != dev_scope || idx.runtime_key != runtime_key || idx.binary_path != target_binary {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 2, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    cur_stamp: patch_file.x64_patch_file_stamp(target_binary)
+    if cur_stamp != idx.binary_stamp {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 3, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    if !shared5.inc_build_files_match(idx.comptime_inputs) {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 4, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    // Diff snapshot paths & precomputed file_hashes in O(N) (~0.5 ms).
+    ^cur_paths: [String]{}
+    ^cur_sources: [String]{}
+    loop root in snapshot.roots {
+        loop f in root.files {
+            cur_paths.push(f.path.copy())
+            cur_sources.push(f.source.copy())
+        }
+    }
+    if cur_paths.len() != idx.snapshot_paths.len() || cur_paths.len() != file_hashes.len() {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 5, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    ^changed_idx: [Int]{}
+    loop i in 0..<cur_paths.len() {
+        if cur_paths[i] != idx.snapshot_paths[i] {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devworld.fallback_reason", 5, -1)
+                sink.end("devworld.probe", 0)
+            }
+            return None
+        }
+        if file_hashes[i] != idx.snapshot_hashes[i] {
+            changed_idx.push(i)
+            if changed_idx.len() > MAX_CHANGED_FILES {
+                if trace_sink == .Val(sink) {
+                    sink.progress("counters.devworld.fallback_reason", 6, -1)
+                    sink.end("devworld.probe", 0)
+                }
+                return None
+            }
+        }
+    }
+    if changed_idx.len() == 0 {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 7, -1)
+            sink.end("devworld.probe", 0)
+        }
+        return None
+    }
+    // Pre-check SigHash & comptime taint on ONLY the 1..8 edited files BEFORE reading graph.bin!
+    ^meta_by_path: [String:Int]{}
+    loop mi in 0..<idx.files.len() { meta_by_path[idx.files[mi].path.copy()] = mi }
+    ^edits: [dev_world_sema.ModuleEdit]{}
+    ^edited_sources: shared3.SourceTexts{}
+    ^recorded_sources: [emission.X64DebugSource]{}
+    want_debug: build_options.options_value(options, "debug_info") != "false"
+    entry_root: shared4.entry_root_path(snapshot)
+    loop ci in changed_idx {
+        path: cur_paths[ci]
+        mi: meta_by_path.get(path) ?? {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devworld.fallback_reason", 8, -1)
+                sink.end("devworld.probe", 0)
+            }
+            return None
+        }
+        fm: idx.files[mi]
+        if fm.comptime_tainted {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devworld.fallback_reason", 9, -1)
+                sink.end("devworld.probe", 0)
+            }
+            return None
+        }
+        src: cur_sources[ci]
+        parsed: parser.parse_source(src.bytes())
+        ^has_parse_err: false
+        loop pd in parsed.diagnostics {
+            if pd.severity == 1 { has_parse_err = true; break }
+        }
+        if has_parse_err {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devworld.fallback_reason", 10, -1)
+                sink.end("devworld.probe", 0)
+            }
+            return None
+        }
+        new_sig: inc_cache.jet_inc_sig_text_hash(parsed.program, src)
+        if new_sig != fm.sig_hash {
+            if trace_sink == .Val(sink) {
+                sink.progress("counters.devworld.fallback_reason", 11, -1)
+                sink.end("devworld.probe", 0)
+            }
+            return None
+        }
+        edits.push(dev_world_sema.ModuleEdit{
+            module_row: fm.module_row,
+            source_file: fm.source_file.copy(),
+            source: src.copy(),
+            saved_inferred_hash: fm.inferred_hash.copy(),
+            saved_window_hash: fm.window_hash.copy(),
+            saved_migration_hash: fm.migration_hash.copy(),
+        })
+        nid: names_mod.name_intern(^edited_sources.keys, fm.source_file)
+        slot: Int{nid.id}
+        loop edited_sources.texts.len() <= slot { edited_sources.texts.push("") }
+        edited_sources.texts[slot] = src.copy()
+        if want_debug {
+            recorded_sources.push(emission.X64DebugSource{
+                path: shared4.display_path(entry_root, path),
+                digest: lexer.source_digest(src.bytes()),
+            })
+        }
+    }
+    if trace_sink == .Val(sink) { sink.end("devworld.probe", edits.len()) }
+
+    // Read persisted post-comptime world graph while preloading the DevPatch manifest in parallel!
+    if trace_sink == .Val(sink) { sink.begin("devworld.read", "", -1, -1) }
+    ^graph_bytes_box: [[U8]]{}
+    ^read_failed: false
+    ^preloaded_manifest_box: [dev_patch.Manifest]{}
+    dw_read_both: #Task(.Group) {
+        m_task: #Task dev_patch.load_manifest_pub(dp_config.cache_dir, target_binary)
+        gb: cli_files.read_bytes(graph_path(inc_dir, target_binary)) !! {
+            read_failed = true
+            [U8]{}
+        }
+        graph_bytes_box.push(^^gb)
+        preloaded_manifest_box.push(threads_mod.compiler_threads_joined(m_task))
+    }
+    if read_failed {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 12, -1)
+            sink.end("devworld.read", 0)
+        }
+        return None
+    }
+    graph_bytes: graph_bytes_box.pop() ?? return None
+    preloaded_manifest: preloaded_manifest_box.pop() ?? return None
+    if trace_sink == .Val(sink) { sink.end("devworld.read", graph_bytes.len()) }
+    tm: target_machine_mod.jet_target_machine_for_facts(false, false, options.target_machine, compiler_id)
+    decoded_opt: dev_world_sema.decode_graph(graph_bytes, tm, threads, trace_sink) !! {
+        if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 13, -1) }
+        return None
+    }
+    ^decoded_box: [dev_world_sema.Decoded]{}
+    if decoded_opt.move() == .Val(dec_val) {
+        decoded_box.push(^^dec_val)
+    } else {
+        if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 13, -1) }
+        return None
+    }
+    decoded: decoded_box.pop() ?? return None
+
+    // Drop raw `graph_bytes` asynchronously on a detached worker (zero-copy move).
+    dead_graph: graph_bytes.move()
+    free_graph: #Task ^^dead_graph { dead_graph.len() }
+    free_graph.detach()
+
+    // Check ONLY the edited module(s) with Soundness Gates #1 and #2.
+    if trace_sink == .Val(sink) { sink.begin("devworld.check", "", -1, -1) }
+    hooks: shared3_mod.RegistrationHostHooks{unit_conversion: shared3_mod.UnitConversion.Exact}
+    checked_out: dev_world_sema.check_changed_modules(^^decoded, edits, hooks, threads, trace_sink) !! {
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.devworld.fallback_reason", 14, -1)
+            sink.end("devworld.check", 0)
+        }
+        return None
+    }
+    if trace_sink == .Val(sink) { sink.end("devworld.check", edits.len()) }
+    if checked_out.move() == {
+        .Fallback(reason) -> {
+            if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 100 + reason, -1) }
+            return None
+        }
+        .Ok(checked_mods, dec2) -> {
+            ^edited_fns: [foundation.FnBody]{}
+            loop cm in checked_mods.move() {
+                edited_fns.extend(cm.functions.move())
+            }
+            core_opt: if idx.core_built_in { rt_core.copy() } else { shared3.CoreImage?{None} }
+            dp_checks: build_fast_checks(options, dec2.graph.package_identity.copy(), idx.log_filter.copy(), idx.pool_pins, checked_alloc, core_opt, rt_exports_bytes, rt_stops)
+            ^manifest_updates: [dev_patch.ManifestUpdate]{}
+            if dev_patch.patch_from_dev_world(
+                dp_config,
+                target_binary,
+                runtime_key,
+                rt_threads,
+                ^^preloaded_manifest,
+                dec2.light_fns.move(),
+                dec2.graph.decls.move(),
+                dec2.graph.symbols.move(),
+                dec2.graph.interner.move(),
+                dec2.checked_types.move(),
+                dec2.all_impls.move(),
+                dec2.all_constants.move(),
+                dec2.all_foreign.move(),
+                ^^edited_fns,
+                ^^edited_sources,
+                dp_checks,
+                opt_options,
+                idx.debug_dir,
+                recorded_sources,
+                idx.command_record,
+                threads,
+                trace_sink,
+                ^manifest_updates,
+            ) == .Fallback {
+                if trace_sink == .Val(sink) { sink.progress("counters.devworld.fallback_reason", 15, -1) }
+                return None
+            }
+            // Record build receipt ONCE while writing the updated DevPatch manifest in parallel!
+            if trace_sink == .Val(sink) { sink.begin("cli.receipt", "", -1, -1) }
+            ^receipt_sha: ""
+            if manifest_updates.pop() == .Val(mupd) {
+                dw_receipt_both: #Task(.Group) {
+                    m_save: #Task dev_patch.save_manifest_update(mupd)
+                    receipt_sha = shared5.build_receipt_record_hashed(file, target_binary, options, snapshot, recorded_sources)
+                    shared5.record_build_options(inc_root, options)
+                    threads_mod.compiler_threads_joined(m_save)
+                }
+            } else {
+                receipt_sha = shared5.build_receipt_record_hashed(file, target_binary, options, snapshot, recorded_sources)
+                shared5.record_build_options(inc_root, options)
+            }
+            if trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
+            new_stamp: patch_file.x64_patch_file_stamp(target_binary)
+            if new_stamp.len() > 0 {
+                idx.binary_stamp = new_stamp
+                idx.snapshot_hashes = file_hashes.copy()
+                dir: "{inc_dir}/devworld"
+                ^_: write_atomic(dir, index_path(inc_dir, target_binary), "dw-idx-{sha256.hex2(target_binary)}", encode_index(idx))
+            }
+            out_verb: verbs.VerbOutput{stdout: idx.saved_stdout.copy(), stderr: idx.saved_stderr.copy(), exit_code: verbs.EXIT_OK2}
+            if build_cache_key != "" && receipt_sha != "" {
+                shared5.inc_build_try_save(
+                    inc_dir,
+                    build_cache_key,
+                    compiler_id,
+                    out_verb,
+                    idx.comptime_inputs,
+                    shared5.inc_build_outputs(inc_root, [shared4.ComptimeInputRecord]{shared4.ComptimeInputRecord{path: "{target_binary}", file: "{target_binary}", sha256: "{receipt_sha}"}}),
+                    target_binary,
+                )
+            }
+            if trace_sink == .Val(sink) { sink.progress("counters.devworld.hit", 1, -1) }
+            if finish || shared5.runtime_embedded() {
+                ^final_verb: out_verb.move()
+                if !finish && notice.len() > 0 { final_verb.stderr = "{notice}{final_verb.stderr}" }
+                shared5.finish3(final_verb, cli_trace_sink)
+            }
+            Val(out_verb)
+        }
+    }
+}
+
+shared5: module {}

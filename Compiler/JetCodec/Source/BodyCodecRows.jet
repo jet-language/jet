@@ -748,6 +748,7 @@ BodyCodecOut: struct {
     types: [foundation.TypeID]{[foundation.TypeID]{}},
     type_at: [U32:Int]{[U32:Int]{}},
     names: names_mod.NameTable{names_mod.name_table_compilation()},
+    raw_ids: Bool{false},
 }
 
 // Where a get is in the bytes it reads (up to `end`), whether a read ran past
@@ -773,6 +774,7 @@ BodyCodecIn: struct {
     names: [names_mod.Name]{[names_mod.Name]{}},
     node_names: [names_mod.Name]{[names_mod.Name]{}},
     name_table: names_mod.NameTable{names_mod.name_table_compilation()},
+    raw_ids: Bool{false},
 }
 
 body_codec_put_count: fn(out: ^BodyCodecOut, count: Int) {
@@ -888,6 +890,10 @@ body_codec_get_string: fn(bytes: [U8], input: ^BodyCodecIn) -> String {
 // it shares the unit's string block, resolved once into `input.names` on load),
 // or inline text after `1` when not indexed.
 body_codec_put_name: fn(out: ^BodyCodecOut, value: names_mod.Name) {
+    if out.raw_ids {
+        body_codec_put_uvarint(^out, Int{value.id})
+        return
+    }
     idx: names_mod.name_index(value)
     if idx < names_mod.NAME_WELL_KNOWN_COUNT {
         body_codec_put_uvarint(^out, idx * 2)
@@ -912,6 +918,10 @@ body_codec_put_name: fn(out: ^BodyCodecOut, value: names_mod.Name) {
 }
 
 body_codec_get_name: fn(bytes: [U8], input: ^BodyCodecIn) -> names_mod.Name {
+    if input.raw_ids {
+        raw_id: body_codec_get_uvarint(bytes, ^input)
+        return names_mod.Name{id: body_codec_get_u32_of(raw_id, ^input)}
+    }
     raw: body_codec_get_uvarint(bytes, ^input)
     if input.failed { return names_mod.name_empty() }
     if raw & 1 == 0 {
@@ -969,6 +979,10 @@ body_codec_get_u8: fn(bytes: [U8], input: ^BodyCodecIn) -> U8 {
 // A symbol: a local one (SYMBOL_LOCAL_BIT) and id 0 as `id * 2 + 1`, any
 // other as its position in `out.symbols` times 2.
 body_codec_put_symbolid: fn(out: ^BodyCodecOut, value: foundation.SymbolID) {
+    if out.raw_ids {
+        body_codec_put_uvarint(^out, Int{value.id})
+        return
+    }
     if value.id == 0 || value.id & types.SYMBOL_LOCAL_BIT != 0 {
         body_codec_put_uvarint(^out, Int{value.id} * 2 + 1)
         return
@@ -984,6 +998,10 @@ body_codec_put_symbolid: fn(out: ^BodyCodecOut, value: foundation.SymbolID) {
 }
 
 body_codec_get_symbolid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.SymbolID {
+    if input.raw_ids {
+        raw_id: body_codec_get_uvarint(bytes, ^input)
+        return foundation.SymbolID{id: body_codec_get_u32_of(raw_id, ^input)}
+    }
     value: body_codec_get_uvarint(bytes, ^input)
     if value & 1 == 1 { return foundation.SymbolID{id: body_codec_get_u32_of(value >> 1, ^input)} }
     at: value >> 1
@@ -997,6 +1015,10 @@ body_codec_get_symbolid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.Symb
 // A declaration: its position in `out.decls`.
 body_codec_put_declid: fn(out: ^BodyCodecOut, value: foundation.DeclID) {
     row: value.row.index()
+    if out.raw_ids {
+        body_codec_put_uvarint(^out, row)
+        return
+    }
     if out.decl_at.get(row) == .Val(at) {
         body_codec_put_uvarint(^out, at)
         return
@@ -1022,6 +1044,10 @@ body_codec_get_declid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.DeclID
 // A module: id 0 (no module) as 0, any other as its position in
 // `out.modules` plus 1.
 body_codec_put_moduleid: fn(out: ^BodyCodecOut, value: names_mod.ModuleID) {
+    if out.raw_ids {
+        body_codec_put_uvarint(^out, Int{value.id})
+        return
+    }
     if value.id == 0 {
         body_codec_put_uvarint(^out, 0)
         return
@@ -1037,6 +1063,10 @@ body_codec_put_moduleid: fn(out: ^BodyCodecOut, value: names_mod.ModuleID) {
 }
 
 body_codec_get_moduleid: fn(bytes: [U8], input: ^BodyCodecIn) -> names_mod.ModuleID {
+    if input.raw_ids {
+        raw_id: body_codec_get_uvarint(bytes, ^input)
+        return names_mod.ModuleID{id: body_codec_get_u32_of(raw_id, ^input)}
+    }
     at: body_codec_get_uvarint(bytes, ^input)
     if at == 0 { return names_mod.ModuleID{id: U32{0}} }
     if at > input.modules.len() {
@@ -1049,6 +1079,10 @@ body_codec_get_moduleid: fn(bytes: [U8], input: ^BodyCodecIn) -> names_mod.Modul
 // A type id: well-known constants (0..=16) inline as `id * 2 + 1`, any other
 // as its position in `out.types` times 2.
 body_codec_put_typeid: fn(out: ^BodyCodecOut, value: foundation.TypeID) {
+    if out.raw_ids {
+        body_codec_put_uvarint(^out, Int{value.id})
+        return
+    }
     if value.id <= 16 {
         body_codec_put_uvarint(^out, Int{value.id} * 2 + 1)
         return
@@ -1064,6 +1098,10 @@ body_codec_put_typeid: fn(out: ^BodyCodecOut, value: foundation.TypeID) {
 }
 
 body_codec_get_typeid: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.TypeID {
+    if input.raw_ids {
+        raw_id: body_codec_get_uvarint(bytes, ^input)
+        return foundation.TypeID{id: body_codec_get_u32_of(raw_id, ^input)}
+    }
     value: body_codec_get_uvarint(bytes, ^input)
     if value & 1 == 1 { return foundation.TypeID{id: body_codec_get_u32_of(value >> 1, ^input)} }
     at: value >> 1

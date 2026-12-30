@@ -41,6 +41,7 @@ use {
     source_file_mod: jet_foundation.source_file
     sources_mod: jet_foundation.sources
     syntax_codec: jet_codec.syntax_codec
+    lexer_shared: jet_lexer.shared
     terminators: jet_lexer.terminators
     threads: jet_foundation.threads
     trace: jet_foundation.trace
@@ -903,6 +904,11 @@ priv jet_inc_sig_text: fn(out: ^codec.BodyCodecOut, program: foundation.Program,
     }
     text.extend(source_bytes[at..<source_bytes.len()])
     loop token in terminators.lex(text).tokens {
+        if token.kind == lexer_shared.TOKEN_BLOCK_COMMENT { skip }
+        if token.kind == lexer_shared.TOKEN_LINE_COMMENT {
+            is_note: token.span.start >= 0 && token.span.start + 2 < token.span.end && token.span.end <= text.len() && text[token.span.start + 2] == U8{64}
+            if !is_note { skip }
+        }
         codec.body_codec_put_int(^out, token.kind)
         jet_inc_sig_slice(^out, text, token.span)
     }
@@ -912,6 +918,15 @@ priv jet_inc_sig_text_bytes: fn(program: foundation.Program, source: String) -> 
     ^out: body_codec_rows.body_codec_out()
     jet_inc_sig_text(^out, program, source.bytes())
     out.bytes.move()
+}
+
+jet_inc_sig_text_hash: fn(program: foundation.Program, source: String) -> String {
+    sha256.hex_of_bytes(jet_inc_sig_text_bytes(program, source))
+}
+
+jet_inc_sig_text_hashes: fn(modules: [shared3_mod.RegistrationModule], is_core: [Bool], compiler_threads: threads.CompilerThreads) -> [String] {
+    texts: jet_inc_sig_texts(modules, is_core, compiler_threads)
+    [loop i in 0..<texts.len() { if is_core[i] { "" } else { sha256.hex_of_bytes(texts[i]) } }]
 }
 
 priv jet_inc_sig_texts_range: fn(modules: [shared3_mod.RegistrationModule], is_core: [Bool], start: Int, end: Int) -> [[U8]] {
