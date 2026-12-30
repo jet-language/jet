@@ -87,6 +87,9 @@ RANGE_DEPTH: 64
 
 RANGE_VALUES: 20000
 
+// The copies and conversions a comparison is read through (ir_range_behind).
+RANGE_BEHIND: 4
+
 Range2: struct {
     known: Bool,
     lo: Int,
@@ -131,6 +134,10 @@ Ranges: struct {
     seed_lo: [Int],
     seed_hi: [Int],
     seed_inline: [Bool],
+    // jet_int_owned_to_i64, and the polls that can follow a call of it.
+    to_i64: Int,
+    poll: Int,
+    turn: Int,
 }
 
 range_top: fn() -> Range2 {
@@ -323,7 +330,7 @@ range_find_field_range: fn(field_ranges: [shared3.PredicateFieldRange], row: Int
 opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, field_ranges: [shared3.PredicateFieldRange]) -> Int {
     count: s.val_slot.len()
     if count == 0 || count > RANGE_VALUES { return 0 }
-    ^r: Ranges{ranged: [Bool]{}, exact: [Bool]{}, unsigned: [Bool]{}, narrow: [Bool]{}, cap_lo: [Int]{}, cap_hi: [Int]{}, known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}, cond: [Int]{}, holds: [Bool]{}, up: [Int]{}, home: [Int]{}, tested: [Bool]{}, lengths: [Bool]{}, seeded: [Bool]{}, seed_lo: [Int]{}, seed_hi: [Int]{}, seed_inline: [Bool]{}}
+    ^r: Ranges{ranged: [Bool]{}, exact: [Bool]{}, unsigned: [Bool]{}, narrow: [Bool]{}, cap_lo: [Int]{}, cap_hi: [Int]{}, known: [Bool]{}, lo: [Int]{}, hi: [Int]{}, inline: [Bool]{}, cond: [Int]{}, holds: [Bool]{}, up: [Int]{}, home: [Int]{}, tested: [Bool]{}, lengths: [Bool]{}, seeded: [Bool]{}, seed_lo: [Int]{}, seed_hi: [Int]{}, seed_inline: [Bool]{}, to_i64: shared3.interned_name(m, "jet_int_owned_to_i64") ?? -2, poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2, turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2}
     r.ranged.try_reserve(count) !! ()
     r.exact.try_reserve(count) !! ()
     r.unsigned.try_reserve(count) !! ()
@@ -504,10 +511,8 @@ range_readers: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, count: Int) ->
         left: shared3.find2(s, s.use_a[at])
         right: shared3.find2(s, s.use_b[at])
         if left == right { skip }
-        from.push(left)
-        to.push(right)
-        from.push(right)
-        to.push(left)
+        range_compared(f, s, r, left, right, ^from, ^to)
+        range_compared(f, s, r, right, left, ^from, ^to)
     }
     compared: range_rows(from, to, count)
     from.clear()
@@ -530,6 +535,19 @@ range_readers: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, count: Int) ->
         }
     }
     range_rows(from, to, count)
+}
+
+// `value` is compared with `other`, and so is every value whose number it
+// holds (ir_range_behind): the comparison narrows them all.
+range_compared: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, other: Int, from: ^[Int], to: ^[Int]) {
+    ^held: value
+    ^steps: 0
+    loop held >= 0 && steps < RANGE_BEHIND {
+        from.push(held)
+        to.push(other)
+        held = range_behind(f, s, r, held, -1)
+        steps += 1
+    }
 }
 
 // The reads of operand `used` (-1: none) by `reader`: the operand's range
@@ -789,6 +807,35 @@ range_held: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value_in: Int) ->
     value
 }
 
+// The value whose number `value` holds as read in `block`: what it copies
+// from a word to a word of 64 bits or from an Int to an Int, or the Int it is
+// jet_int_owned_to_i64 of; -1 for none. That call answers 0 for an Int past
+// the word's range after publishing its stop, so it counts only where its own
+// stop point was passed: the code after that If, whose edge never falls
+// through, dominates `block`. `block` -1 leaves that out, for a caller that
+// wants every value a comparison may narrow (ir_range_compared). Only a range
+// inside the inline Ints carries over: there signed bits, unsigned bits and
+// the exact Int are one number.
+range_behind: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int, block: Int) -> Int {
+    if s.val_kind[value] != .Def || r.narrow[value] { return -1 }
+    at: s.val_at[value]
+    if f.op[at] == .Copy || f.op[at] == .Move {
+        if s.use_a[at] < 0 { return -1 }
+        from: shared3.find2(s, s.use_a[at])
+        return if r.ranged[from] && !r.narrow[from] && r.exact[from] == r.exact[value] { from } else { -1 }
+    }
+    if f.op[at] != .CallRuntime || f.a[at] != r.to_i64 || f.c[at] != 1 || s.use_args[f.b[at]] < 0 { return -1 }
+    from: shared3.find2(s, s.use_args[f.b[at]])
+    if !r.exact[from] { return -1 }
+    if block < 0 { return from }
+    test: at + 2
+    if test >= f.op.len() || f.op[at + 1] != .Call || (f.a[at + 1] != r.poll && f.a[at + 1] != r.turn) { return -1 }
+    if f.op[test] != .If || f.a[test] != f.dst[at + 1] || f.b[test] >= 0 || f.c[test] + 1 >= f.op.len() { return -1 }
+    after: s.block[f.c[test] + 1]
+    if after <= 0 || shared3.pred_count(s, after) != 1 || !shared3.dominates(s, after, block) { return -1 }
+    from
+}
+
 // Each block entered through a decided branch: an If's arms, a BrIf's
 // fall-through; then each block's nearest deciding dominator (blocks are
 // numbered after their immediate dominators).
@@ -836,8 +883,15 @@ range_decide: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, at: Int, cond:
         }
         if op == .IntBig && s.use_a[def] >= 0 { r.tested[shared3.find2(s, s.use_a[def])] = true }
         if range_is_compare(op) && s.use_a[def] >= 0 && s.use_b[def] >= 0 {
-            r.tested[shared3.find2(s, s.use_a[def])] = true
-            r.tested[shared3.find2(s, s.use_b[def])] = true
+            loop used in ([Int]{s.use_a[def], s.use_b[def]}) {
+                ^held: shared3.find2(s, used)
+                ^steps: 0
+                loop held >= 0 && steps < RANGE_BEHIND {
+                    r.tested[held] = true
+                    held = range_behind(f, s, r, held, block)
+                    steps += 1
+                }
+            }
         }
         break
     }
@@ -858,7 +912,7 @@ range_at: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, used: Int, block: I
     ^steps: 0
     loop out.known && at > 0 && steps < RANGE_DEPTH {
         if home >= 0 && shared3.dominates(s, at, home) { break }
-        out = range_narrow(f, s, r, out.lo, out.hi, out.inline, value, r.cond[at], r.holds[at])
+        out = range_narrow(f, s, r, out.lo, out.hi, out.inline, value, r.cond[at], r.holds[at], at)
         at = if s.idom[at] >= 0 && s.idom[at] < at { r.up[s.idom[at]] } else { -1 }
         steps += 1
     }
@@ -866,14 +920,15 @@ range_at: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, used: Int, block: I
 }
 
 // [lo_in, hi_in] (the range of `value`, inline as `inline_in` says)
-// narrowed by condition `cond` holding or not; unknown when nothing is left.
-range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_in: Int, inline_in: Bool, value: Int, cond: Int, holds: Bool) -> Range2 {
+// narrowed by condition `cond`, which block `block`'s entry decides, holding
+// or not; unknown when nothing is left.
+range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_in: Int, inline_in: Bool, value: Int, cond: Int, holds: Bool, block: Int) -> Range2 {
     same: Range2{known: true, lo: lo_in, hi: hi_in, inline: inline_in}
     if s.val_kind[cond] != .Def { return same }
     at: s.val_at[cond]
     op: f.op[at]
     if op == .Not && s.use_a[at] >= 0 {
-        return range_narrow(f, s, r, lo_in, hi_in, inline_in, value, shared3.find2(s, s.use_a[at]), !holds)
+        return range_narrow(f, s, r, lo_in, hi_in, inline_in, value, shared3.find2(s, s.use_a[at]), !holds, block)
     }
     // Below a failed IntBig guard of `value`, it is inline: its bounds hold
     // as written, within the guard's width.
@@ -896,20 +951,42 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
     left: shared3.find2(s, s.use_a[at])
     right: shared3.find2(s, s.use_b[at])
     if left == right { return same }
-    if left != value && right != value { return same }
+    if left != value && right != value {
+        // A compared value that holds `value`'s number (a list index checked
+        // as a word): bounds that keep it an inline Int are `value`'s too.
+        loop compared in ([Int]{left, right}) {
+            ^held: range_behind(f, s, r, compared, block)
+            ^steps: 1
+            loop held >= 0 && held != value && steps < RANGE_BEHIND {
+                held = range_behind(f, s, r, held, block)
+                steps += 1
+            }
+            if held != value { skip }
+            got: range_narrow(f, s, r, RANGE_LOW, shared3.RANGE_HIGH, false, compared, cond, holds, block)
+            if !got.known || !got.inline { return same }
+            lo: if got.lo > lo_in { got.lo } else { lo_in }
+            hi: if got.hi < hi_in { got.hi } else { hi_in }
+            return if lo > hi { range_none() } else { Range2{known: true, lo: lo, hi: hi, inline: true} }
+        }
+        return same
+    }
     other: if left == value { right } else { left }
     if !r.ranged[other] || !r.known[other] || s.val_kind[other] == .Undef { return same }
-    // An unsigned order is the signed one on nonnegative operands only.
-    if (r.unsigned[value] || r.unsigned[other]) && (lo_in < 0 || r.lo[other] < 0) { return same }
     // value `rel` other.
     ^rel: if left == value { op.copy() } else { range_swap(op) }
     if !holds { rel = range_negate(rel) }
+    // An unsigned order is the signed one on nonnegative operands only; but
+    // a word at or below a nonnegative one in it is nonnegative itself.
+    unsigned: r.unsigned[value] || r.unsigned[other]
+    if unsigned && r.lo[other] < 0 { return same }
+    below: unsigned && lo_in < 0
+    if below && rel != .Lt && rel != .Le && rel != .Eq { return same }
     peer: range_so_far(r, other)
     other_lo: range_has_lo(peer)
     other_hi: range_has_hi(peer)
-    ^lo: lo_in
+    ^lo: if below { 0 } else { lo_in }
     ^hi: hi_in
-    ^real_lo: range_has_lo(same)
+    ^real_lo: below || range_has_lo(same)
     ^real_hi: range_has_hi(same)
     if rel == {
         .Lt -> {
@@ -1354,6 +1431,7 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
     native: shared3.interned_name(m, "jet_int_native_i64_at") ?? -2
     poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
     trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2
+    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
     ^rewritten: 0
     // Per value, the first load of the same read-only parameter word (-1:
     // none), built at the first comparison the ranges leave open.
@@ -1494,7 +1572,7 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
         }
         if op == .CallRuntime && f.dst[at] >= 0 && ((f.c[at] == 1 && (f.a[at] == to_i64 || f.a[at] == clone)) || (f.c[at] == 4 && f.a[at] == native)) {
             used: s.use_args[f.b[at]]
-            may_stop: f.a[at] != clone
+            native_call: f.a[at] == native
             if !range_has(s, r, used) || !r.exact[shared3.find2(s, used)] || !range_inline(range_at(f, s, r, used, block)) {
                 skip
             }
@@ -1504,9 +1582,15 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
             f.c[at] = -1
             s.use_a[at] = used
             rewritten += 1
-            // A conversion that is gone delivers no stop either. (A clone
-            // never stops, so a poll after one checks something before it.)
-            if may_stop { range_drop_point(^f, poll, at + 1) }
+            // A native index call that is gone delivers no stop either; nor
+            // does a conversion or a clone, whose poll goes when it checks no
+            // call before them. No range is wider for those points (their
+            // edges join nothing), so they ask for no second round
+            // (Opt.jet ir_opt_ssa_facts_with).
+            if native_call { range_drop_point(^f, poll, at + 1) } else if at + 1 < f.op.len() && f.op[at + 1] == .Call && f.a[at + 1] == poll && !shared3.opt_polls_checks_call(m, f, poll, trap, turn, at + 1) {
+                range_drop_point(^f, poll, at + 1)
+                if f.op[at + 1] == .Nop { s.points_gone += 1 }
+            }
             skip
         }
         if op == .CallRuntime && f.a[at] == fixed && f.c[at] == 5 && f.dst[at] >= 0 {
@@ -2133,6 +2217,70 @@ priv range_test_slot_reader: fn(m: ^shared3.Module, seat_row: Int, int_row: Int,
     _: shared3.opt_int_facts(m, ^entry.f, ^entry_ssa)
     assert(entry.f.op[entry.low_at] == .Const && entry.f.a[entry.low_at] == 1)
     assert(entry.f.op[entry.high_at] == .Const && entry.f.a[entry.high_at] == 1)
+}
+
+// `xs[i]` then `i` again: i's word, its stop point when `polled`, the bounds
+// check of that word against the List's length, as unsigned bits or signed,
+// then a second conversion and i's Drop (at `again` and `again + 1`, past a
+// stop point of its own when `polled`).
+priv range_test_index: fn(m: ^shared3.Module, polled: Bool, unsigned: Bool) -> {f: shared3.Function, again: Int, drop: Int} {
+    int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+    bool_row: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    word: shared3.word_row2(^m)
+    bits_row: if unsigned { shared3.type_row2(^m, foundation.TYPE_ID_U64) ?? 0 } else { word }
+    poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+    to_i64: shared3.intern_name(^m, "jet_int_owned_to_i64")
+    ^f: shared3.function_new(^m, "index_twice", "test:index.jet.index_twice", "", "index.jet", 1)
+    header: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "header"), 1)
+    i: shared3.slot2(^f, int_row, shared3.SlotKind.Param, shared3.intern_name(^m, "i"), 1)
+    f.result = word
+    native: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    length: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    bits: shared3.slot2(^f, bits_row, shared3.SlotKind.Temp, -1, 0)
+    bad: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, 0)
+    next: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    first: shared3.args2(^f, [Int]{i})
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, native, to_i64, first, 1, 2)
+    if polled { shared3.x64_test_stop_edge(^f, bool_row, poll, shared3.Op2.Return, 2) }
+    ^_: shared3.emit2(^f, shared3.Op2.Load, length, header, 0, shared3.LOAD_LENGTH, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Copy, bits, native, -1, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Ge, bad, bits, length, -1, 2)
+    ^_: shared3.open_if(^f, bad, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Unreachable, -1, -1, -1, -1, 2)
+    shared3.end2(^f, 2)
+    again: f.op.len()
+    second: shared3.args2(^f, [Int]{i})
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, next, to_i64, second, 1, 3)
+    if polled { shared3.x64_test_stop_edge(^f, bool_row, poll, shared3.Op2.Return, 3) }
+    drop: f.op.len()
+    ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, i, -1, -1, 3)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, next, -1, -1, 3)
+    {f: f.move(), again: again, drop: drop}
+}
+
+#Test("A passed bounds check proves its index small: a second conversion is a move without its poll, and the drop goes") {
+    ^m: shared3.module_new()
+    ^index: range_test_index(^m, true, true)
+    ^ssa: shared3.build4(index.f)
+    _: shared3.opt_int_facts(m, ^index.f, ^ssa)
+    assert(index.f.op[index.again] == .Move)
+    assert(index.f.op[index.again + 1] == .Nop && index.f.op[index.again + 2] == .Nop, "the second conversion's stop point goes with it")
+    assert(index.f.op[index.drop] == .Nop)
+    assert(index.f.op[0] == .CallRuntime && index.f.op[1] == .Call, "the first conversion keeps its stop point")
+}
+
+// The conversion answers 0 for an Int past the word's range and leaves its
+// stop to the poll after it: with none, a passed check says nothing of i.
+// Nor does a signed `word < length`, which a negative index passes.
+#Test("A bounds check proves nothing of its index without the conversion's poll, or compared as a signed word") {
+    loop polled in ([Bool]{false, true}) {
+        ^m: shared3.module_new()
+        ^index: range_test_index(^m, polled, !polled)
+        ^ssa: shared3.build4(index.f)
+        _: shared3.opt_int_facts(m, ^index.f, ^ssa)
+        assert(index.f.op[index.again] == .CallRuntime)
+        assert(index.f.op[index.drop] == .Drop)
+    }
 }
 
 shared3: module {
