@@ -84,7 +84,7 @@ X64_XMM_OPEN: 8
 
 X64_LOOP_WEIGHT: 16
 
-x64_row_class: fn(m: shared3.Module, row: Int) -> shared3.IRX64Class {
+#Inline(Always) x64_row_class: fn(m: shared3.Module, row: Int) -> shared3.IRX64Class {
     if m.types[row].kind == {
         .Unit -> shared3.IRX64Class.Empty
         .Float | .Float32 -> shared3.IRX64Class.Float
@@ -97,7 +97,7 @@ x64_row_class: fn(m: shared3.Module, row: Int) -> shared3.IRX64Class {
 // xadd turns into the old value in place, else the first operand `a` when
 // the instruction reads it as a slot (`left_reads`); -1 for none.
 x64_partner: fn(m: shared3.Module, f: shared3.Function, at: Int, left_reads: [Bool]) -> Int {
-    if shared3.x64_inline_atomic(m, f, at) == "add" { return f.args[f.b[at] + 1] }
+    if f.op[at] == .CallRuntime && shared3.x64_inline_atomic(m, f, at) == "add" { return f.args[f.b[at] + 1] }
     if left_reads[at] { f.a[at] } else { -1 }
 }
 
@@ -357,7 +357,42 @@ x64_silent_slots: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], val
 
 // Computes both `silent` (routes=false) and `open` (routes=true) in a single
 // pass over `f`, avoiding duplicate cold-arm discovery and `ir_x64_silent` walks.
-x64_silent_both: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], values: [Int], general: [Bool], starts: [Int], ends: [Int], silent: ^[Bool], open: ^[Bool]) {
+x64_silent_both: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], values: [Int], general: [Bool], starts: [Int], ends: [Int], silent: ^[Bool], open: ^[Bool], has_if: Bool{true}) {
+    op_count: f.op.len()
+    count: starts.len()
+    ^noisy_plain: [Int]{}
+    ^noisy_routes: [Int]{}
+    noisy_plain.try_reserve(op_count + 1) !! ()
+    noisy_routes.try_reserve(op_count + 1) !! ()
+    noisy_plain.push(0)
+    noisy_routes.push(0)
+    silent.try_reserve(count) !! ()
+    open.try_reserve(count) !! ()
+    ^plain_so_far: 0
+    ^routes_so_far: 0
+    if !has_if {
+        loop at in 0..<op_count {
+            calm_plain: shared3.x64_silent(m, f, consts, values, at)
+            if !calm_plain {
+                plain_so_far += 1
+                if !x64_int_calls(m, f, consts, at) { routes_so_far += 1 }
+            }
+            noisy_plain.push(plain_so_far)
+            noisy_routes.push(routes_so_far)
+        }
+        loop slot in 0..<count {
+            if general[slot] && slot >= f.param_count && starts[slot] >= 0 {
+                s: starts[slot]
+                e: ends[slot]
+                silent.push(s + 1 >= e || noisy_plain[e] == noisy_plain[s + 1])
+                open.push(noisy_routes[e + 1] == noisy_routes[s])
+            } else {
+                silent.push(false)
+                open.push(false)
+            }
+        }
+        return
+    }
     ^arm_starts: [Int]{}
     ^arm_ends: [Int]{}
     ^arm_escapes: [Int]{}
@@ -365,15 +400,14 @@ x64_silent_both: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], valu
     arm_count: arm_starts.len()
     ^arm_noisy_plain: [Bool]{}
     ^arm_noisy_routes: [Bool]{}
-    loop _ in 0..<arm_count {
-        arm_noisy_plain.push(false)
-        arm_noisy_routes.push(false)
+    if arm_count > 0 {
+        arm_noisy_plain.try_reserve(arm_count) !! ()
+        arm_noisy_routes.try_reserve(arm_count) !! ()
+        loop _ in 0..<arm_count {
+            arm_noisy_plain.push(false)
+            arm_noisy_routes.push(false)
+        }
     }
-    op_count: f.op.len()
-    ^noisy_plain: [Int]{0}
-    ^noisy_routes: [Int]{0}
-    ^plain_so_far: 0
-    ^routes_so_far: 0
     loop at in 0..<op_count {
         calm_plain: shared3.x64_silent(m, f, consts, values, at)
         calm_routes: calm_plain || x64_int_calls(m, f, consts, at)
@@ -388,7 +422,6 @@ x64_silent_both: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], valu
         noisy_plain.push(plain_so_far)
         noisy_routes.push(routes_so_far)
     }
-    count: starts.len()
     loop slot in 0..<count {
         base: general[slot] && slot >= f.param_count && starts[slot] >= 0
         if base {
@@ -759,6 +792,9 @@ priv x64_start_order: fn(starts: [Int], eligible: [Bool]) -> [Int] {
 x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], named: [Bool], below: Int) -> [Int] {
     count: starts.len()
     firsts: x64_start_order(starts, homed)
+    if firsts.len() == 0 {
+        return [loop _ in 0..<count { 0 }]
+    }
     // Per slot its home's index (-1 none); per home the references through
     // it, the end of its last range, and whether a named slot keeps it.
     ^home_of: [loop _ in 0..<count { -1 }]
@@ -767,7 +803,7 @@ x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], named: 
     // Named and unallocated leaves never expire before the last start.
     ^width: 1
     loop width < firsts.len() { width *= 2 }
-    never: if firsts.len() > 0 { starts[firsts[firsts.len() - 1]] } else { 0 }
+    never: starts[firsts[firsts.len() - 1]]
     ^expiry: [loop _ in 0..<(2 * width) { never }]
     loop slot in firsts {
         start: starts[slot]
@@ -797,11 +833,20 @@ x64_homes: fn(starts: [Int], ends: [Int], weights: [Int], homed: [Bool], named: 
     total: home_refs.len()
     ^bound: 1
     loop n in home_refs { bound += n }
-    ^order: [Int]{}
-    loop home in 0..<total { order.push((bound - home_refs[home]) * total + home) }
-    order.sort()
     ^offsets: [loop _ in 0..<total { 0 }]
-    loop (nth, key) in order { offsets[key % total] = 0 - below - 8 * (nth + 1) }
+    if total <= 16777216 && bound <= 1000000000 {
+        ^order_i64: [I64]{}
+        order_i64.try_reserve(total) !! ()
+        loop home in 0..<total { order_i64.push((I64{bound - home_refs[home]} << I64{24}) | I64{home}) }
+        order_i64.sort()
+        loop (nth, key) in order_i64 { offsets[Int{key & I64{16777215}}] = 0 - below - 8 * (nth + 1) }
+    } else {
+        ^order: [Int]{}
+        order.try_reserve(total) !! ()
+        loop home in 0..<total { order.push((bound - home_refs[home]) * total + home) }
+        order.sort()
+        loop (nth, key) in order { offsets[key % total] = 0 - below - 8 * (nth + 1) }
+    }
     [loop slot in 0..<count { if home_of[slot] >= 0 { offsets[home_of[slot]] } else { 0 } }]
 }
 
@@ -2097,7 +2142,7 @@ X64_READS_AC: 5
 
 X64_READS_RESULT: 6
 
-x64_read_form: fn(op: Op2) -> Int {
+#Inline(Always) x64_read_form: fn(op: Op2) -> Int {
     if op == {
         .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> return X64_READS_NONE
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> return X64_READS_A
@@ -2112,18 +2157,67 @@ x64_read_form: fn(op: Op2) -> Int {
 // The slots instruction `at` reads, into `reads` (cleared first), in
 // operand order.
 x64_reads_into: fn(f: Function, at: Int, reads: ^[Int]) {
-    reads.clear()
-    form: x64_read_form(f.op[at])
-    if form == X64_READS_NONE {
-        return
-    }
-    a: f.a[at]
-    if form != X64_READS_ARGS && (form != X64_READS_RESULT || a >= 0) { reads.push(a) }
-    if form == X64_READS_AB { reads.push(f.b[at]) }
-    if form == X64_READS_AC { reads.push(f.c[at]) }
-    if form == X64_READS_ARGS || form == X64_READS_A_ARGS {
-        b: f.b[at]
-        loop index in b..<(b + f.c[at]) { reads.push(f.args[index]) }
+    if f.op[at] == {
+        .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {
+            if reads.len() > 0 { reads.clear() }
+        }
+        .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
+            a: f.a[at]
+            if reads.len() == 1 {
+                reads[0] = a
+            } else {
+                if reads.len() > 0 { reads.clear() }
+                reads.push(a)
+            }
+        }
+        .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+            a: f.a[at]
+            b: f.b[at]
+            if reads.len() == 2 {
+                reads[0] = a
+                reads[1] = b
+            } else {
+                if reads.len() > 0 { reads.clear() }
+                reads.push(a)
+                reads.push(b)
+            }
+        }
+        .Store | .StreamStore -> {
+            a: f.a[at]
+            c: f.c[at]
+            if reads.len() == 2 {
+                reads[0] = a
+                reads[1] = c
+            } else {
+                if reads.len() > 0 { reads.clear() }
+                reads.push(a)
+                reads.push(c)
+            }
+        }
+        .Return -> {
+            a: f.a[at]
+            if a >= 0 {
+                if reads.len() == 1 {
+                    reads[0] = a
+                } else {
+                    if reads.len() > 0 { reads.clear() }
+                    reads.push(a)
+                }
+            } else if reads.len() > 0 {
+                reads.clear()
+            }
+        }
+        .Call | .CallRuntime | .DropList -> {
+            if reads.len() > 0 { reads.clear() }
+            b: f.b[at]
+            loop index in b..<(b + f.c[at]) { reads.push(f.args[index]) }
+        }
+        .CallIndirect -> {
+            if reads.len() > 0 { reads.clear() }
+            reads.push(f.a[at])
+            b: f.b[at]
+            loop index in b..<(b + f.c[at]) { reads.push(f.args[index]) }
+        }
     }
 }
 
@@ -2197,7 +2291,9 @@ x64_inline_unique: fn(m: Module, f: Function, at: Int) -> Bool {
 // the Bool the inline form sets, so it stays a call.
 x64_inline_atomic: fn(m: Module, f: Function, at: Int) -> String {
     if f.op[at] != .CallRuntime || f.a[at] < 0 || f.a[at] >= names.name_count(m.names) { return "" }
-    operation: if m.names.texts[f.a[at]] == {
+    text: m.names.texts[f.a[at]]
+    if text.len() < 18 || !text.starts_with("jet_rt_atomic_") { return "" }
+    operation: if text == {
         "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" | "jet_rt_atomic_word64_init" -> "init"
         "jet_rt_atomic_i64_load" | "jet_rt_atomic_u64_load" | "jet_rt_atomic_word64_load" -> "load"
         "jet_rt_atomic_i64_store" | "jet_rt_atomic_u64_store" | "jet_rt_atomic_word64_store" -> "store"
@@ -2316,11 +2412,33 @@ IRX64AllocScratch: struct {
     partners: [Int]{[Int]{}},
     stack: [Int]{[Int]{}},
     frames: [Int]{[Int]{}},
+    classes: [IRX64Class]{[IRX64Class]{}},
+    first_writes: [Bool]{[Bool]{}},
+    left_reads: [Bool]{[Bool]{}},
+    addressed: [Bool]{[Bool]{}},
+    general: [Bool]{[Bool]{}},
+    fresh: [Bool]{[Bool]{}},
+    homed: [Bool]{[Bool]{}},
+    named: [Bool]{[Bool]{}},
+    silent: [Bool]{[Bool]{}},
+    open_quiet: [Bool]{[Bool]{}},
+    loop_starts: [Int]{[Int]{}},
+    loop_ends: [Int]{[Int]{}},
 }
 
 x64_scratch_rows: fn(rows: ^[Int]) -> [Int] {
     rows.clear()
     replace(^rows, [Int]{})
+}
+
+priv x64_scratch_bools: fn(rows: ^[Bool]) -> [Bool] {
+    rows.clear()
+    replace(^rows, [Bool]{})
+}
+
+priv x64_scratch_classes: fn(rows: ^[IRX64Class]) -> [IRX64Class] {
+    rows.clear()
+    replace(^rows, [IRX64Class]{})
 }
 
 x64_allocate: fn(m: Module, f: Function, fast_o0: Bool{false}) -> IRX64Allocation {
@@ -2332,7 +2450,7 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     if fast_o0 { return x64_allocate_fast_o0(m, f) }
     count: f.slot_type.len()
     op_count: f.op.len()
-    ^classes: [IRX64Class]{}
+    ^classes: x64_scratch_classes(^scratch.classes)
     classes.try_reserve(count) !! ()
     ^has_float: false
     ^starts: x64_scratch_rows(^scratch.starts)
@@ -2340,7 +2458,7 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     ^ends: x64_scratch_rows(^scratch.ends)
     ends.try_reserve(count) !! ()
     // Whether the slot's first reference (in index order) writes it.
-    ^first_writes: [Bool]{}
+    ^first_writes: x64_scratch_bools(^scratch.first_writes)
     first_writes.try_reserve(count) !! ()
     ^writes: x64_scratch_rows(^scratch.writes)
     writes.try_reserve(count) !! ()
@@ -2367,8 +2485,8 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     }
     // Gather the enclosing constructs, loop depths and Float arms together.
     // The fast O0 allocator has already returned above.
-    ^loop_starts: [Int]{}
-    ^loop_ends: [Int]{}
+    ^loop_starts: x64_scratch_rows(^scratch.loop_starts)
+    ^loop_ends: x64_scratch_rows(^scratch.loop_ends)
     ^has_stream_store: false
     ^has_copy: false
     ^around: x64_scratch_rows(^scratch.around)
@@ -2474,30 +2592,62 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     }
     // Per instruction, whether it reads its first operand field `a` as a
     // slot (ir_x64_scan's partners).
-    ^left_reads: [Bool]{}
+    ^left_reads: x64_scratch_bools(^scratch.left_reads)
     left_reads.try_reserve(op_count) !! ()
     loop at in 0..<op_count {
         w: if has_loop { weight_at[at] } else { 1 }
         heat: if has_float { heats[at] } else { 0 }
         heat_w: if has_float { x64_level_weight(heat) } else { 0 }
-        form: x64_read_form(f.op[at])
         ^left: false
-        if form != X64_READS_NONE {
-            a: f.a[at]
-            if form != X64_READS_ARGS && (form != X64_READS_RESULT || a >= 0) {
+        if f.op[at] == {
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+            .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> {
+                a: f.a[at]
                 if a >= 0 && a < count { left = true }
                 x64_mark_read(a, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
                 if has_float { x64_mark_peak(a, count, heat, heat_w, ^peaks, ^peak_weights) }
             }
-            if form == X64_READS_AB {
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> {
+                a: f.a[at]
+                if a >= 0 && a < count { left = true }
+                x64_mark_read(a, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
+                if has_float { x64_mark_peak(a, count, heat, heat_w, ^peaks, ^peak_weights) }
                 b: f.b[at]
                 x64_mark_read(b, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
                 if has_float { x64_mark_peak(b, count, heat, heat_w, ^peaks, ^peak_weights) }
-            } else if form == X64_READS_AC {
+            }
+            .Store | .StreamStore -> {
+                a: f.a[at]
+                if a >= 0 && a < count { left = true }
+                x64_mark_read(a, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
+                if has_float { x64_mark_peak(a, count, heat, heat_w, ^peaks, ^peak_weights) }
                 c: f.c[at]
                 x64_mark_read(c, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
                 if has_float { x64_mark_peak(c, count, heat, heat_w, ^peaks, ^peak_weights) }
-            } else if form == X64_READS_ARGS || form == X64_READS_A_ARGS {
+            }
+            .Return -> {
+                a: f.a[at]
+                if a >= 0 {
+                    if a < count { left = true }
+                    x64_mark_read(a, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
+                    if has_float { x64_mark_peak(a, count, heat, heat_w, ^peaks, ^peak_weights) }
+                }
+            }
+            .Call | .CallRuntime | .DropList -> {
+                a: f.a[at]
+                first_arg: f.b[at]
+                loop index in first_arg..<(first_arg + f.c[at]) {
+                    slot: f.args[index]
+                    if slot == a && slot >= 0 && slot < count { left = true }
+                    x64_mark_read(slot, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
+                    if has_float { x64_mark_peak(slot, count, heat, heat_w, ^peaks, ^peak_weights) }
+                }
+            }
+            .CallIndirect -> {
+                a: f.a[at]
+                if a >= 0 && a < count { left = true }
+                x64_mark_read(a, count, at, w, ^starts, ^ends, ^first_writes, ^weights)
+                if has_float { x64_mark_peak(a, count, heat, heat_w, ^peaks, ^peak_weights) }
                 first_arg: f.b[at]
                 loop index in first_arg..<(first_arg + f.c[at]) {
                     slot: f.args[index]
@@ -2525,7 +2675,7 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     consts.try_reserve(count) !! ()
     ^values: x64_scratch_rows(^scratch.values)
     values.try_reserve(count) !! ()
-    ^addressed: [Bool]{}
+    ^addressed: x64_scratch_bools(^scratch.addressed)
     addressed.try_reserve(count) !! ()
     ^has_addressed: false
     loop slot in 0..<count {
@@ -2629,9 +2779,9 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     // ir_x64_keep_xmms and ir_x64_keep_routed store every slot sharing the
     // register, all of them holding the same value, and after it load them
     // all back.
-    ^general: [Bool]{}
+    ^general: x64_scratch_bools(^scratch.general)
     general.try_reserve(count) !! ()
-    ^fresh: [Bool]{}
+    ^fresh: x64_scratch_bools(^scratch.fresh)
     fresh.try_reserve(count) !! ()
     ^partners: x64_scratch_rows(^scratch.partners)
     partners.try_reserve(count) !! ()
@@ -2652,9 +2802,9 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     phis: if coalesce && branches.len() > 0 { x64_phis(m, f, starts, ends, last_write, writes, classes, consts, addressed, around) } else { [Int]{} }
     aliases: if coalesce { x64_aliases(m, f, starts, ends, last_write, writes, classes, consts, addressed) } else { [Int]{} }
     leaf: has_general && x64_leaf(m, f, classes, consts, values)
-    ^silent: [Bool]{}
-    ^open_quiet: [Bool]{}
-    if has_general && !leaf { x64_silent_both(m, f, consts, values, general, starts, ends, ^silent, ^open_quiet) }
+    ^silent: x64_scratch_bools(^scratch.silent)
+    ^open_quiet: x64_scratch_bools(^scratch.open_quiet)
+    if has_general && !leaf { x64_silent_both(m, f, consts, values, general, starts, ends, ^silent, ^open_quiet, has_if: branches.len() > 0) }
     regs: if {
         !has_general -> [loop _ in 0..<count { -1 }]
         leaf -> {
@@ -2726,9 +2876,9 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     // is taken) is a home of its own past the slots, ranked by the
     // loop-weighted references through its address, so a hot one sits
     // within a one-byte displacement as a hot slot's home does.
-    ^homed: [Bool]{}
+    ^homed: x64_scratch_bools(^scratch.homed)
     homed.try_reserve(count) !! ()
-    ^named: [Bool]{}
+    ^named: x64_scratch_bools(^scratch.named)
     named.try_reserve(count) !! ()
     loop slot in 0..<count {
         homed.push(regs[slot] < 0 && !consts[slot] && !addressed[slot] && starts[slot] <= ends[slot] && classes[slot] != .Empty)
@@ -2832,7 +2982,19 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     scratch.openers = openers.move()
     scratch.branches = branches.move()
     scratch.partners = partners.move()
-    IRX64Allocation{regs: regs.move(), xmms: xmms.move(), xmm_slots: xmm_slots.move(), routed: routed.move(), homes: homes.move(), consts: consts.move(), values: values.move(), frames: frames.move(), starts: starts.move(), ends: ends.move(), binding_writes: writes.move(), stack: stack.move(), saved: kept.move(), frame_bytes: frame_bytes, result_home: result_home, result_storage: result_storage, has_loop: loop_starts.len() > 0, has_stream_store: has_stream_store}
+    scratch.classes = classes.move()
+    scratch.first_writes = first_writes.move()
+    scratch.left_reads = left_reads.move()
+    scratch.addressed = addressed.move()
+    scratch.general = general.move()
+    scratch.fresh = fresh.move()
+    scratch.homed = homed.move()
+    scratch.named = named.move()
+    scratch.silent = silent.move()
+    scratch.open_quiet = open_quiet.move()
+    scratch.loop_starts = loop_starts.move()
+    scratch.loop_ends = loop_ends.move()
+    IRX64Allocation{regs: regs.move(), xmms: xmms.move(), xmm_slots: xmm_slots.move(), routed: routed.move(), homes: homes.move(), consts: consts.move(), values: values.move(), frames: frames.move(), starts: starts.move(), ends: ends.move(), binding_writes: writes.move(), stack: stack.move(), saved: kept.move(), frame_bytes: frame_bytes, result_home: result_home, result_storage: result_storage, has_loop: has_loop, has_stream_store: has_stream_store}
 }
 
 // The bytes of the storage the StackAddress at `at` reserves.

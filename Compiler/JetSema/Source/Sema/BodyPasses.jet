@@ -249,15 +249,17 @@ priv check_body_batch: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_p
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
     ^scratch: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
-    loop {
-        claim: check_body_claim(pass.plan, pass.queue, None)
-        if claim.position < 0 { break }
-        // Only this private preparation delta is disposable. A body's
-        // own output delta travels with its packet until ordered merge.
-        // The frozen program gives every claim the same fork marks.
-        if scratch.len() > 0 { body_delta_reset(^scratch[0]) }
-        ^_: check_body_claimed(^scratch, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, pass.module_index, pass.services)
-        queue_claim(^part)
+    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
+        loop {
+            claim: check_body_claim(pass.plan, pass.queue, None)
+            if claim.position < 0 { break }
+            // Only this private preparation delta is disposable. A body's
+            // own output delta travels with its packet until ordered merge.
+            // The frozen program gives every claim the same fork marks.
+            if scratch.len() > 0 { body_delta_reset(^scratch[0]) }
+            ^_: check_body_claimed(^scratch, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, pass.module_index, pass.services)
+            queue_claim(^part)
+        }
     }
     part.preparation = scratch.move()
 }
@@ -320,6 +322,15 @@ priv check_body_item_into: fn(shared_env: Shared<shared3.ScopeEnvironment>, shar
     #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
         ^_: check_body_claimed(^type_delta, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, module_index_value, services)
     }
+    part.preparation = type_delta.move()
+}
+
+priv check_body_item_into_in_context: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) {
+    ^type_delta: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
+    if type_delta.len() > 0 { body_delta_reset(^type_delta[0]) }
+    env_guard: shared_env.guard_read()
+    prog_guard: shared_prog.guard_read()
+    ^_: check_body_claimed(^type_delta, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, module_index_value, services)
     part.preparation = type_delta.move()
 }
 
@@ -793,11 +804,11 @@ priv queue_claim: fn(part: ^BodyPart) {
 
 // Keep the worker's scratch and disposable interner fork across modules;
 // the bindings themselves may circulate only within their own slot.
-priv stream_checkout: fn(slot: Shared<StreamSlot>) -> {environment: Shared<shared3.ScopeEnvironment>, light: Shared<shared3.ScopeTable>, scopes: shared3.ScopeTable?} {
+priv stream_checkout: fn(slot: Shared<StreamSlot>) -> {environment: Shared<shared3.ScopeEnvironment>, light: Shared<shared3.ScopeTable>?, scopes: shared3.ScopeTable?} {
     ^guard: slot.guard_edit()
-    // copy: retain only the two shared handles, never their tables.
+    // copy: retain the environment handle, and the light template only on a cold checkout.
     environment: guard.value.active[0].environment.copy()
-    light: guard.value.active[0].light.copy()
+    light: if guard.value.active[0].idle.len() == 0 { Val(guard.value.active[0].light.copy()) } else { None }
     {environment: environment, light: light, scopes: guard.value.active[0].idle.pop()}
 }
 
@@ -827,17 +838,32 @@ priv stream_publish: fn(active: ^StreamActive, scopes: ^^shared3.ScopeTable, row
     if active.idle.len() < active.remaining { active.idle.push(^^scopes) }
 }
 
+priv stream_light_shared: fn(shared: Shared<StreamSharedInputs>, light: Shared<shared3.ScopeTable>, delta: ^[foundation.InternerDelta]) -> shared3.ScopeTable {
+    inputs: shared.guard_read()
+    stream_light(inputs.value.program_shared, light, ^delta)
+}
+
+priv stream_keep_going_inputs: fn(shared: Shared<StreamSharedInputs>) -> {prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices} {
+    inputs: shared.guard_read()
+    {prog: inputs.value.program_shared.copy(), services: inputs.value.args.services}
+}
+
+priv stream_check_body_in_context: fn(shared: Shared<StreamSharedInputs>, env: Shared<shared3.ScopeEnvironment>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int) {
+    inputs: shared.guard_read()
+    check_body_item_into_in_context(env, inputs.value.program_shared, ^part, claim, module_index_value, inputs.value.args.services)
+}
+
 priv stream_check: fn(shared: Shared<StreamSharedInputs>, slot: Shared<StreamSlot>, ticket: StreamTicket, part: ^BodyPart) -> [StreamActive] {
     lease: stream_checkout(slot)
-    inputs: shared.guard_read()
     ^delta: [foundation.InternerDelta]{}
-    ^scope: lease.scopes.move() ?? stream_light(inputs.value.program_shared, lease.light, ^delta)
+    ^scope: lease.scopes.move() ?? stream_light_shared(shared, lease.light.move() ?? panic("cold stream checkout missing light scope"), ^delta)
     swap(^scope.scratch, ^part.scopes.scratch)
     swap(^scope, ^part.scopes)
     if part.keep_going {
-        check_body_claim_checked_shared(^delta, lease.environment, inputs.value.program_shared, ^part, ticket.claim, ticket.module_index, inputs.value.args.services)
+        taken: stream_keep_going_inputs(shared)
+        check_body_claim_checked_shared(^delta, lease.environment, taken.prog, ^part, ticket.claim, ticket.module_index, taken.services)
     } else {
-        check_body_item_into(lease.environment, inputs.value.program_shared, ^part, ticket.claim, ticket.module_index, inputs.value.args.services)
+        stream_check_body_in_context(shared, lease.environment, ^part, ticket.claim, ticket.module_index)
     }
     swap(^scope, ^part.scopes)
     swap(^scope.scratch, ^part.scopes.scratch)
@@ -910,32 +936,37 @@ priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, values: [shared3.
     }
 }
 
+priv stream_worker_context: fn(shared: Shared<StreamSharedInputs>, part: ^BodyPart) -> {roots: Shared<[Int:String]>, sendable: Shared<[Int:Bool]>} {
+    inputs: shared.guard_read()
+    prog: inputs.value.program_shared.guard_read()
+    part.keep_going = prog.value.program.registration_graph.keep_going
+    if prog.value.program.core.len() == 1 {
+        part.scopes.scratch.core.push(shared3.core_worker(prog.value.program.core[0]))
+    }
+    {roots: prog.value.root_names.copy(), sendable: prog.value.crossing_sendable.copy()}
+}
+
 priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, id: Int) -> StreamNote {
     ^part: BodyPart{scopes: shared3.scope_init(names.module_none(), false), bodies: [shared3.ClaimedBody]{}}
-    if true {
-        inputs: shared.guard_read()
-        prog: inputs.value.program_shared.guard_read()
-        part.keep_going = prog.value.program.registration_graph.keep_going
-        if prog.value.program.core.len() == 1 {
-            part.scopes.scratch.core.push(shared3.core_worker(prog.value.program.core[0]))
-        }
-    }
+    ctx: stream_worker_context(shared, ^part)
     ^stats: StreamNote{slot: -1, worker: id}
-    loop {
-        ticket: stream_next(queue) ?? break
-        // Declaration checks use the pass demand context, never the
-        // disposable per-body capture installed below.
-        if ticket.declaration {
-            stream_declare(shared, values, queue, ticket)
-            skip
-        }
-        part.apart = queue.apart[ticket.slot]
-        if part.apart {
-            #Context(thread_demand: Val(shared3.thread_demand_new())) {
+    #Context(reflection_root_names: Val(ctx.roots.move()), crossing_sendable: Val(ctx.sendable.move())) {
+        loop {
+            ticket: stream_next(queue) ?? break
+            // Declaration checks use the pass demand context, never the
+            // disposable per-body capture installed below.
+            if ticket.declaration {
+                stream_declare(shared, values, queue, ticket)
+                skip
+            }
+            part.apart = queue.apart[ticket.slot]
+            if part.apart {
+                #Context(thread_demand: Val(shared3.thread_demand_new())) {
+                    stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
+                }
+            } else {
                 stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
             }
-        } else {
-            stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
         }
     }
     if part.scopes.scratch.core.len() == 1 {

@@ -63,20 +63,17 @@ rows_fitted: fn<T>(rows: ^^[T]) -> [T] {
 // row before it does. Otherwise the rows are searched.
 node_index: fn(tree: common.Tree, id: Int) -> Int {
     count: tree.nodes.len()
-    if count == 0 { panic("body tree has no node {id}") }
-    // `expr_types` has 16-byte rows vs 72-byte `NodeRow`s (4.5x denser in cache)
-    // and mirrors `nodes` row-for-row in every checked body.
-    if tree.expr_types.len() == count {
-        ^low: 0
-        ^high: count
+    if count > 0 {
         last_idx: count - 1
-        last_id: tree.expr_types[last_idx].id
+        last_id: tree.nodes[last_idx].id
         if last_id >= id {
+            ^low: 0
+            ^high: count
             guess: last_idx - (last_id - id)
-            if guess >= 0 && guess < count {
-                g_id: tree.expr_types[guess].id
+            if guess >= 0 {
+                g_id: tree.nodes[guess].id
                 if g_id == id {
-                    if (guess == 0 || tree.expr_types[guess - 1].id < id) && tree.nodes[guess].id == id { return guess }
+                    if guess == 0 || tree.nodes[guess - 1].id < id { return guess }
                     high = guess
                 } else if g_id < id {
                     low = guess + 1
@@ -84,70 +81,13 @@ node_index: fn(tree: common.Tree, id: Int) -> Int {
                     high = guess
                 }
             }
-        }
-        if low < high {
-            first_id: tree.expr_types[low].id
-            if id >= first_id {
-                guess2: low + (id - first_id)
-                if guess2 >= low && guess2 < high {
-                    g_id2: tree.expr_types[guess2].id
-                    if g_id2 == id {
-                        if (guess2 == 0 || tree.expr_types[guess2 - 1].id < id) && tree.nodes[guess2].id == id { return guess2 }
-                        high = guess2
-                    } else if g_id2 < id {
-                        low = guess2 + 1
-                    } else {
-                        high = guess2
-                    }
-                }
+            loop low < high {
+                middle: (low + high) >> 1
+                if tree.nodes[middle].id < id { low = middle + 1 } else { high = middle }
             }
-        }
-        loop low < high {
-            middle: (low + high) >> 1
-            if tree.expr_types[middle].id < id { low = middle + 1 } else { high = middle }
-        }
-        if low < count && tree.expr_types[low].id == id && tree.nodes[low].id == id { return low }
-    }
-    ^low: 0
-    ^high: count
-    last_idx: count - 1
-    last_id: tree.nodes[last_idx].id
-    if last_id >= id {
-        guess: last_idx - (last_id - id)
-        if guess >= 0 && guess < count {
-            g_id: tree.nodes[guess].id
-            if g_id == id {
-                if guess == 0 || tree.nodes[guess - 1].id < id { return guess }
-                high = guess
-            } else if g_id < id {
-                low = guess + 1
-            } else {
-                high = guess
-            }
+            if low < count && tree.nodes[low].id == id { return low }
         }
     }
-    if low < high {
-        first_id: tree.nodes[low].id
-        if id >= first_id {
-            guess2: low + (id - first_id)
-            if guess2 >= low && guess2 < high {
-                g_id2: tree.nodes[guess2].id
-                if g_id2 == id {
-                    if guess2 == 0 || tree.nodes[guess2 - 1].id < id { return guess2 }
-                    high = guess2
-                } else if g_id2 < id {
-                    low = guess2 + 1
-                } else {
-                    high = guess2
-                }
-            }
-        }
-    }
-    loop low < high {
-        middle: (low + high) >> 1
-        if tree.nodes[middle].id < id { low = middle + 1 } else { high = middle }
-    }
-    if low < count && tree.nodes[low].id == id { return low }
     panic("body tree has no node {id}")
 }
 

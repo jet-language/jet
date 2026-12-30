@@ -1167,9 +1167,113 @@ priv effect_seed_global: fn(raw_words: names_mod.NameTable, global_table: ^names
 // carried up `callers` and `extra_callers` (sema_effect_state_extra_callers)
 // until nothing grows. Each name reaches each caller once, in exact
 // `effect_set_add` order.
-effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_callers: [[Int]], raw_words: names_mod.NameTable) -> [[String]] {
+priv effect_solve_touches_bfs_range: fn(nodes_count: Int, words: Int, callers: [[Int]], extra_callers: [[Int]], global_seeds: [[Int]], order: [Int], from: Int, to: Int) -> [[I64]] {
+    ^out: [[I64]]{}
+    out.try_reserve(to - from) !! ()
+    ^seen: [loop _ in 0..<nodes_count { -1 }]
+    ^queue: [Int]{}
+    queue.try_reserve(256) !! ()
+    loop idx in from..<to {
+        epoch: idx - from
+        g: order[idx]
+        ^bits: [I64]{}
+        bits.try_reserve(words) !! ()
+        loop _ in 0..<words { bits.push(I64{0}) }
+        queue.clear()
+        loop seed in global_seeds[g] {
+            if seen[seed] == epoch { skip }
+            seen[seed] = epoch
+            w: seed /% 58
+            bits[w] = bits[w] | (I64{1} << I64{seed % 58})
+            queue.push(seed)
+        }
+        ^cursor: 0
+        loop cursor < queue.len() {
+            node: queue[cursor]
+            cursor += 1
+            loop caller in callers[node] {
+                if seen[caller] == epoch { skip }
+                seen[caller] = epoch
+                w: caller /% 58
+                bits[w] = bits[w] | (I64{1} << I64{caller % 58})
+                queue.push(caller)
+            }
+            loop caller in extra_callers[node] {
+                if seen[caller] == epoch { skip }
+                seen[caller] = epoch
+                w: caller /% 58
+                bits[w] = bits[w] | (I64{1} << I64{caller % 58})
+                queue.push(caller)
+            }
+        }
+        out.push(^^bits)
+    }
+    out
+}
+
+priv effect_solve_touches_bfs_parts: fn(nodes_count: Int, words: Int, callers: [[Int]], extra_callers: [[Int]], global_seeds: [[Int]], order: [Int], bounds: [Int], at: Int) -> [[I64]] {
+    last: bounds.len() - 2
+    if at > last { return [[I64]]{} }
+    if at == last {
+        return effect_solve_touches_bfs_range(nodes_count, words, callers, extra_callers, global_seeds, order, bounds[at], bounds[at + 1])
+    }
+    ^done: [[I64]]{}
+    sema_effect_touches_bfs_wave: #Task(.Group) {
+        head: #Task effect_solve_touches_bfs_range(nodes_count, words, callers, extra_callers, global_seeds, order, bounds[at], bounds[at + 1])
+        rest: effect_solve_touches_bfs_parts(nodes_count, words, callers, extra_callers, global_seeds, order, bounds, at + 1)
+        first: threads_mod.compiler_threads_joined(head)
+        done.extend(^^first)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv effect_solve_touches_fill_range: fn(bits: [[I64]], gnames: [String], node_lo: Int, node_hi: Int) -> [[String]] {
+    len: node_hi - node_lo
+    ^out: [[String]]{}
+    if len <= 0 { return out }
+    out.try_reserve(len) !! ()
+    loop _ in 0..<len { out.push([String]{}) }
+    w_lo: node_lo /% 58
+    w_hi: (node_hi - 1) /% 58
+    loop k in 0..<gnames.len() {
+        gname: gnames[k]
+        gbits: bits[k]
+        loop w in w_lo..<(w_hi + 1) {
+            word: gbits[w]
+            if word == I64{0} { skip }
+            base: w * 58
+            lo: if base < node_lo { node_lo - base } else { 0 }
+            hi: if base + 58 > node_hi { node_hi - base } else { 58 }
+            loop b in lo..<hi {
+                if (word & (I64{1} << I64{b})) != I64{0} {
+                    out[base + b - node_lo].push(gname.copy())
+                }
+            }
+        }
+    }
+    out
+}
+
+priv effect_solve_touches_fill_parts: fn(bits: [[I64]], gnames: [String], bounds: [Int], at: Int) -> [[String]] {
+    last: bounds.len() - 2
+    if at > last { return [[String]]{} }
+    if at == last {
+        return effect_solve_touches_fill_range(bits, gnames, bounds[at], bounds[at + 1])
+    }
+    ^done: [[String]]{}
+    sema_effect_touches_fill_wave: #Task(.Group) {
+        head: #Task effect_solve_touches_fill_range(bits, gnames, bounds[at], bounds[at + 1])
+        rest: effect_solve_touches_fill_parts(bits, gnames, bounds, at + 1)
+        first: threads_mod.compiler_threads_joined(head)
+        done.extend(^^first)
+        done.extend(^^rest)
+    }
+    done
+}
+
+effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_callers: [[Int]], raw_words: names_mod.NameTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [[String]] {
     count: nodes.len()
-    ^touches: ([loop _ in 0..<count { [String]{} }])
     ^global_table: names_mod.name_table_sized(32)
     ^global_seeds: [[Int]]{}
     loop (index, node) in nodes {
@@ -1186,12 +1290,30 @@ effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_ca
         }
     }
     num_globals: global_seeds.len()
-    if num_globals == 0 { return touches }
+    if num_globals == 0 { return [loop _ in 0..<count { [String]{} }] }
     // Sort unique global names once by `(effect_rank, name)` so each per-global
     // BFS appends directly into `touches[node]` in canonical sorted order.
     ^order: [loop g in 0..<num_globals { g }]
     ranks: [loop g in 0..<num_globals { effect_rank(global_table.texts[g + 1]) }]
     order.sort_by(fn(left: Int, right: Int) { (ranks[left] <=> ranks[right]).then(global_table.texts[left + 1] <=> global_table.texts[right + 1]) })
+    words: (count + 57) /% 58
+    bfs_workers: if num_globals >= 4 && count >= 256 && num_globals * words <= 4194304 {
+        threads_mod.compiler_threads_admit(threads, num_globals, num_globals * count, 4096, 0, 0)
+    } else { 1 }
+    if bfs_workers > 1 {
+        ^g_bounds: [Int]{}
+        loop p in 0..<(bfs_workers + 1) { g_bounds.push((num_globals * p) /% bfs_workers) }
+        bits: effect_solve_touches_bfs_parts(count, words, callers, extra_callers, global_seeds, order, g_bounds, 0)
+        gnames: [loop k in 0..<num_globals { global_table.texts[order[k] + 1].copy() }]
+        fill_workers: threads_mod.compiler_threads_admit(threads, count, count * num_globals, 4096, 0, 0)
+        if fill_workers > 1 {
+            ^n_bounds: [Int]{}
+            loop p in 0..<(fill_workers + 1) { n_bounds.push((count * p) /% fill_workers) }
+            return effect_solve_touches_fill_parts(bits, gnames, n_bounds, 0)
+        }
+        return effect_solve_touches_fill_range(bits, gnames, 0, count)
+    }
+    ^touches: ([loop _ in 0..<count { [String]{} }])
     ^seen: [loop _ in 0..<count { -1 }]
     ^queue: [Int]{}
     queue.try_reserve(256) !! ()
@@ -1986,22 +2108,36 @@ effect_collect_combinator_spawns: fn(tree: foundation.Tree, node_id: Int, out: ^
 // both `ConstRef` and `Local` with `persist_key`, plus field/index/borrow
 // projections).
 effect_storage_root_leaf: fn(tree: foundation.Tree, node_id: Int, tracked: names_mod.NameTable, calls: shared3.EffectCallIndex) -> String? {
-    node: foundation.node2(tree, node_id)
-    if node.kind == .Field(base, _) { return effect_storage_root_leaf(tree, base, tracked, calls) }
-    if node.kind == .Index(base, _, _, _, _, _) { return effect_storage_root_leaf(tree, base, tracked, calls) }
-    if node.kind == .Borrow(base, _) { return effect_storage_root_leaf(tree, base, tracked, calls) }
-    if node.kind == .Local(local) {
-        if local.persist_key != None && names_mod.name_find(tracked, local.name) != None { return Val(local.name.copy()) }
-        return None
-    }
-    if node.kind == .ConstRef(symbol_id) {
-        if effect_run_key(calls.symbols, symbol_id) == .Val(key) {
-            leaf: foundation.symbol_key_leaf(key)
-            if names_mod.name_find(tracked, leaf) != None { return Val(leaf) }
+    ^cur: node_id
+    loop {
+        row: body_mod.node_index(tree, cur)
+        if tree.nodes[row].kind == .Borrow(base, _) {
+            cur = base
+            skip
+        }
+        if tree.nodes[row].kind == .ConstRef(symbol_id) {
+            if effect_run_key(calls.symbols, symbol_id) == .Val(key) {
+                leaf: foundation.symbol_key_leaf(key)
+                if names_mod.name_find(tracked, leaf) != None { return Val(leaf) }
+            }
+            return None
+        }
+        if tree.nodes[row].kind == .Wide(slot) {
+            if tree.wide_nodes[slot] == .Field(base, _) {
+                cur = base
+                skip
+            }
+            if tree.wide_nodes[slot] == .Index(base, _, _, _, _, _) {
+                cur = base
+                skip
+            }
+            if tree.wide_nodes[slot] == .Local(local) {
+                if local.persist_key != None && names_mod.name_find(tracked, local.name) != None { return Val(local.name.copy()) }
+                return None
+            }
         }
         return None
     }
-    None
 }
 
 effect_call_mut_borrow_leaves: fn(tree: foundation.Tree, args: [foundation.CallArg2], tracked: names_mod.NameTable, calls: shared3.EffectCallIndex, out: ^[String]) {
@@ -3709,60 +3845,65 @@ effect_storage_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.
             owner: function_nodes[input_index][fn_index]
             ^combinator_spawns: [Int:Bool]{}
             ^indexed_spawns: false
+            ^mut_borrow_nodes: [Int]{}
             loop (node_offset, item_node) in function.tree.nodes {
-                if item_node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .CoreClosureCall(closure_kind) {
-                    if closure_kind == .Spawn(group, _, _, executable) {
-                        if !indexed_spawns {
-                            effect_index_combinator_spawns(function.tree, ^combinator_spawns)
-                            indexed_spawns = true
-                        }
-                        if combinator_spawns.get(node_offset) != None {
+                if item_node.kind == .Wide(slot) {
+                    if function.tree.wide_nodes[slot] == .CoreClosureCall(closure_kind) {
+                        if closure_kind == .Spawn(group, _, _, executable) {
+                            if !indexed_spawns {
+                                effect_index_combinator_spawns(function.tree, ^combinator_spawns)
+                                indexed_spawns = true
+                            }
+                            if combinator_spawns.get(node_offset) != None {
+                                ^targets: [Int]{}
+                                effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
+                                if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
+                                ^reported_write: false
+                                ^reported_non_sendable: false
+                                loop target in targets {
+                                    if !reported_write {
+                                        write_path: effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
+                                        loop row in state_visited { state_seen[row] = false }
+                                        state_visited.clear()
+                                        if write_path.len() > 0 {
+                                            module_diags.push(effect_combinator_write_diagnostic(nodes, write_path, raw_words, item_node.span))
+                                            reported_write = true
+                                        }
+                                    }
+                                    if !reported_write && !reported_non_sendable {
+                                        ns_path: effect_tracked_non_sendable_path(nodes, target, raw_words, ^state_seen, ^state_visited)
+                                        loop row in state_visited { state_seen[row] = false }
+                                        state_visited.clear()
+                                        if ns_path.len() > 0 {
+                                            module_diags.push(effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, item_node.span, "task"))
+                                            reported_non_sendable = true
+                                        }
+                                    }
+                                    if reported_write || reported_non_sendable { break }
+                                }
+                                skip
+                            }
+                            if !effect_spawn_is_unscoped(function, group) { skip }
                             ^targets: [Int]{}
                             effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
                             if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
-                            ^reported_write: false
-                            ^reported_non_sendable: false
-                            loop target in targets {
-                                if !reported_write {
-                                    write_path: effect_tracked_storage_write_path(nodes, target, raw_words, ^state_seen, ^state_visited)
-                                    loop row in state_visited { state_seen[row] = false }
-                                    state_visited.clear()
-                                    if write_path.len() > 0 {
-                                        module_diags.push(effect_combinator_write_diagnostic(nodes, write_path, raw_words, item_node.span))
-                                        reported_write = true
-                                    }
-                                }
-                                if !reported_write && !reported_non_sendable {
-                                    ns_path: effect_tracked_non_sendable_path(nodes, target, raw_words, ^state_seen, ^state_visited)
-                                    loop row in state_visited { state_seen[row] = false }
-                                    state_visited.clear()
-                                    if ns_path.len() > 0 {
-                                        module_diags.push(effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, item_node.span, "task"))
-                                        reported_non_sendable = true
-                                    }
-                                }
-                                if reported_write || reported_non_sendable { break }
+                            reported: loop target in targets {
+                                touch_path: effect_tracked_storage_touch_path(nodes, target, raw_words, ^state_seen, ^state_visited)
+                                loop row in state_visited { state_seen[row] = false }
+                                state_visited.clear()
+                                if touch_path.len() == 0 { skip }
+                                module_diags.push(effect_unscoped_task_storage_diagnostic(nodes, touch_path, raw_words, item_node.span))
+                                break true
+                            } ?? false
+                            if reported { skip }
+                            // Fail closed: code a value picks at run time may
+                            // touch any module variable.
+                            if effect_unscoped_task_erased_diagnostic(function.tree, executable, nodes, owner, targets, item_node.span, ^state_seen, ^state_visited) == .Val(erased) {
+                                module_diags.push(erased)
                             }
-                            skip
                         }
-                        if !effect_spawn_is_unscoped(function, group) { skip }
-                        ^targets: [Int]{}
-                        effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
-                        if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
-                        reported: loop target in targets {
-                            touch_path: effect_tracked_storage_touch_path(nodes, target, raw_words, ^state_seen, ^state_visited)
-                            loop row in state_visited { state_seen[row] = false }
-                            state_visited.clear()
-                            if touch_path.len() == 0 { skip }
-                            module_diags.push(effect_unscoped_task_storage_diagnostic(nodes, touch_path, raw_words, item_node.span))
-                            break true
-                        } ?? false
-                        if reported { skip }
-                        // Fail closed: code a value picks at run time may
-                        // touch any module variable.
-                        if effect_unscoped_task_erased_diagnostic(function.tree, executable, nodes, owner, targets, item_node.span, ^state_seen, ^state_visited) == .Val(erased) {
-                            module_diags.push(erased)
-                        }
+                    } else if effect_wide_call_has_mut_borrow(function.tree.wide_nodes[slot]) {
+                        mut_borrow_nodes.push(node_offset)
                     }
                 } else if item_node.kind == .ClosureMethod(_, operation, args) {
                     is_para: operation == foundation.TClosureOp.ParaMap || operation == foundation.TClosureOp.ParaFilter || operation == foundation.TClosureOp.ParaPartition || operation == foundation.TClosureOp.ParaFold
@@ -3816,8 +3957,8 @@ effect_storage_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.
                 }
                 effect_check_loop_borrow_writes(function.tree, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
             }
-            if function.tree.wide_nodes.len() > 0 {
-                effect_check_lent_storage_writes(function.tree, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
+            if mut_borrow_nodes.len() > 0 {
+                effect_check_lent_storage_writes_rows(function.tree, mut_borrow_nodes, tracked_names, nodes, calls, owner, ^state_seen, ^state_visited, ^module_diags)
             }
         }
         if module_diags.len() > 0 {
@@ -5275,10 +5416,39 @@ effect_check_loop_borrow_writes: fn(tree: foundation.Tree, tracked: names_mod.Na
 // until it returns, so a callee that writes the same variable by name,
 // directly or through further calls, is refused: two writers would reach the
 // one stored value at once.
+priv effect_wide_call_has_mut_borrow: fn(kind: foundation.NodeKind) -> Bool {
+    if kind == .Call(_, _, args) {
+        loop arg in args { if arg.mut_borrow { return true } }
+    } else if kind == .IndirectCall(_, _, args, _) {
+        loop arg in args { if arg.mut_borrow { return true } }
+    } else if kind == .MethodCall(_, _, _, args) {
+        loop arg in args { if arg.mut_borrow { return true } }
+    } else if kind == .StaticCall(_, _, _, _, args) {
+        loop arg in args { if arg.mut_borrow { return true } }
+    }
+    false
+}
+
+priv effect_check_lent_storage_writes_rows: fn(tree: foundation.Tree, rows: [Int], tracked: names_mod.NameTable, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, owner: Int, seen: ^[Bool], visited: ^[Int], out: ^[foundation.Diagnostic]) {
+    ^lent: [String]{}
+    loop row in rows {
+        node: tree.nodes[row]
+        slot: if node.kind == .Wide(wide) { wide } else { skip }
+        if lent.len() > 0 { lent.clear() }
+        effect_node_call_mut_borrow_leaves(tree, tree.wide_nodes[slot], tracked, calls, ^lent)
+        loop leaf in lent {
+            callee: effect_borrow_writer(tree, tree.wide_nodes[slot], node.span, leaf, nodes, calls, owner, ^seen, ^visited) ?? skip
+            out.push(shared3.error2("E0212", node.span, "`{callee}` may change `{leaf}` while this call lends it", "this call lends module variable `{leaf}` with `^` until it returns, and `{callee}` also writes `{leaf}` by name, directly or through the functions it calls, so two writers would reach the one value at once", "change `{leaf}` one way: through the `^` parameter, or by name with no `^` argument"))
+            break
+        }
+    }
+}
+
 effect_check_lent_storage_writes: fn(tree: foundation.Tree, tracked: names_mod.NameTable, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, owner: Int, seen: ^[Bool], visited: ^[Int], out: ^[foundation.Diagnostic]) {
+    ^lent: [String]{}
     loop node in tree.nodes {
         slot: if node.kind == .Wide(wide) { wide } else { skip }
-        ^lent: [String]{}
+        if lent.len() > 0 { lent.clear() }
         effect_node_call_mut_borrow_leaves(tree, tree.wide_nodes[slot], tracked, calls, ^lent)
         loop leaf in lent {
             callee: effect_borrow_writer(tree, tree.wide_nodes[slot], node.span, leaf, nodes, calls, owner, ^seen, ^visited) ?? skip
@@ -5495,11 +5665,15 @@ effect_runtime_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.Gr
         }
     }
     // -2: not reached; -1: an entry; else the caller it was reached from.
+    node_is_comptime: if type_members {
+        [loop node in nodes { names_mod.name_find(comptime_callees, node.key) != None }]
+    } else { [Bool]{} }
     ^parent: ([loop _ in nodes { -2 }])
     ^queue: [Int]{}
     loop (index, node) in nodes {
         if !node.is_guest_export {
-            if named[index] || names_mod.name_find(comptime_callees, node.key) != None || node.chain_name == "build" { skip }
+            is_ct: if type_members { node_is_comptime[index] } else { names_mod.name_find(comptime_callees, node.key) != None }
+            if named[index] || is_ct || node.chain_name == "build" { skip }
             if type_members && node.chain_name != "run" && node.chain_name != "main" { skip }
         }
         parent[index] = -1
@@ -5513,7 +5687,7 @@ effect_runtime_input_paths: fn(nodes: [shared3.EffectNode], modules: [shared3.Gr
         loop position in 0..<(calls + effect_node_value_count(nodes[index])) {
             target: if position < calls { nodes[index].call_targets[position] } else { effect_node_value_target(nodes[index], position - calls) }
             if target < 0 { skip }
-            if type_members && position < calls && names_mod.name_find(comptime_callees, nodes[target].key) != None && names_mod.name_find(runtime_edges, "{nodes[index].key}\n{nodes[target].key}") == None {
+            if type_members && position < calls && node_is_comptime[target] && names_mod.name_find(runtime_edges, "{nodes[index].key}\n{nodes[target].key}") == None {
                 skip
             }
             if parent[target] != -2 { skip }
@@ -10752,6 +10926,28 @@ effect_walk_record_call_node: fn(type_table: foundation.Interner, type_delta: ^[
     false
 }
 
+priv effect_walk_record_exact_fact_row: fn(type_table: foundation.Interner, nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, row: Int, span: foundation.Span, expected: foundation.SymbolID?, is_str_or_ct: Bool, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller) {
+    if caller.slot < 0 {
+        return
+    }
+    if effect_in_assume_det(nodes[node_index], span) {
+        return
+    }
+    calls: facts.modules[caller.module_index]
+    ^exact_at: shared3.effect_exact_slot_at(calls, module_facts, caller.slot, span, expected)
+    if exact_at < 0 { return }
+    // Materialize `body_mod.Node` only when an exact call fact exists at this span.
+    node: body_mod.node_at(tree, row)
+    first_callee: module_facts[calls.positions[exact_at]].callee
+    loop exact_at >= 0 {
+        value: module_facts[calls.positions[exact_at]]
+        if !(value.callee != None && is_str_or_ct) {
+            effect_record_fact(type_table, ^nodes, facts, tree, node_index, node, value, ^diagnostics)
+        }
+        exact_at = shared3.effect_next_exact_slot(calls, module_facts, caller.slot, span, expected, first_callee, exact_at + 1)
+    }
+}
+
 effect_walk_record_exact_fact: fn(type_table: foundation.Interner, nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, node: body_mod.Node, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller) {
     if caller.slot < 0 {
         return
@@ -11200,7 +11396,7 @@ effect_collect_function: fn(type_table: foundation.Interner, type_delta: ^[found
         }
     }
     loop statement in function.body {
-        effect_walk_stmt_children(type_table, ^type_delta, EffectWalk.Collect{node_index: node_index}, ^nodes, facts, module_facts, ^diagnostics, caller, function.tree, body_mod.stmt_at(function.tree, statement))
+        effect_walk_stmt_index(type_table, ^type_delta, EffectWalk.Collect{node_index: node_index}, ^nodes, facts, module_facts, ^diagnostics, caller, function.tree, statement)
     }
     if pushed_stream_emit {
         if nodes[node_index].rare.in_place() == .Val(rare) {
@@ -14003,7 +14199,7 @@ effect_region_walk: fn(type_table: foundation.Interner, type_delta: ^[foundation
         effect_walk_region_expr(^type_delta, type_table, ^local_nodes, 0, function.tree, default, span, in_transact, facts, module_facts, ^ignored, caller)
     }
     loop statement in function.body {
-        effect_walk_stmt_children(type_table, ^type_delta, EffectWalk.Region{node_index: 0, region: span, in_transact: in_transact}, ^local_nodes, facts, module_facts, ^ignored, caller, function.tree, body_mod.stmt_at(function.tree, statement))
+        effect_walk_stmt_index(type_table, ^type_delta, EffectWalk.Region{node_index: 0, region: span, in_transact: in_transact}, ^local_nodes, facts, module_facts, ^ignored, caller, function.tree, statement)
     }
     ^extent: [foundation.Span]{span}
     if label == "FX" {
@@ -14468,14 +14664,14 @@ priv effect_storage_and_touches: fn(modules: [shared3.GraphModuleResult], inputs
     ^seen: [loop _ in nodes { false }]
     ^visited: [Int]{}
     if threads_mod.compiler_threads_admit(threads, 3, nodes.len(), 512, 0, 0) < 3 {
-        touches = effect_solve_touches(nodes, callers, extra, raw_words)
+        touches = effect_solve_touches(nodes, callers, extra, raw_words, threads)
         unknown = effect_solve_touches_unknown(nodes, callers, extra)
         effect_storage_parallel(modules, inputs, function_nodes, nodes, calls, raw_words, ^seen, ^visited, ^diagnostics, threads)
         return
     }
     beside: threads_mod.compiler_threads_beside(threads, 2)
     sema_effect_storage_wave: #Task(.Group) {
-        named: #Task effect_solve_touches(nodes, callers, extra, raw_words)
+        named: #Task effect_solve_touches(nodes, callers, extra, raw_words, beside)
         erased: #Task effect_solve_touches_unknown(nodes, callers, extra)
         effect_storage_parallel(modules, inputs, function_nodes, nodes, calls, raw_words, ^seen, ^visited, ^diagnostics, beside)
         touches = threads_mod.compiler_threads_joined(named)
@@ -15624,18 +15820,482 @@ EffectWalk: enum {
 // A lambda body: its Iterable loops, value reads and stops, none of which
 // its call facts hold, charged to the enclosing node.
 
-effect_walk_visit: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, expression: Int) {
-    row: body_mod.node_index(tree, expression)
-    if walk == .Collect(_) || walk == .TransactCollect(_) || walk == .LambdaBody(_, _) || walk == .PassChargeLambda(_) {
-        if tree.nodes[row].kind == {
-            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .Absent | .NumberParam(_) | .CopyPhase(_, _, _, _) | .TypePath(_) -> return
-            .Wide(slot) -> {
-                if tree.wide_nodes[slot] == .Local(_) { return }
+priv effect_walk_narrow_children: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, kind: body_mod.NodeKind2) {
+    if kind == {
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .Wide(_) -> {}
+        .StrLit(parts) -> {
+            loop part in parts {
+                if part == .Interpolation(value, _) {
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+                }
             }
-            .StrLit(_) | .InlineBlock(_) | .ConstRef(_) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) -> {}
+        }
+        .InlineBlock(body) -> {
+            effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
+        }
+        .DistinctCtor(v) | .TraitBox(v, _) | .Print(v) | .Drop(v) | .Close(v) | .Move(v) | .Unary(_, v) | .Borrow(v, _) | .RawOf(v) | .Deref(v) | .PtrFromAddr(v, _) | .LayoutLiteral(v) | .SharedGuardValue(v) | .SharedGuardMap(v, _, _) | .ConditionNotify(v, _) | .Clone(v, _) | .ExplicitCopy(v) | .MaterializeView(v) | .Present(v) | .Ok(v) | .Err(v) | .DistinctRaw(v) | .OptField(v, _, _) | .TaskGroupAll(v) | .TaskGroupRace(v) | .TaskGroupAny(v) | .SelectWait(v, _) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, v)
+        }
+        .Binary(_, _, _, lhs, rhs) -> {
+            effect_walk_binary(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, lhs, rhs)
+        }
+        .Range(a, b, _) | .LayoutCompare(_, a, b) | .DecodeUnder(a, b) | .SelectRecv(a, b) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, a)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, b)
+        }
+        .StructLit(fields) -> {
+            loop field in fields {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, field.value)
+            }
+        }
+        .Tuple(values) | .List(values, _) | .ListLit(values) -> {
+            loop value in values {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+            }
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            loop entry in entries {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, entry.key)
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, entry.value)
+            }
+        }
+        .JSONLit(_, argument, _) -> {
+            if argument == .Val(argument_value) {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, argument_value)
+            }
+        }
+        .ListSpread(parts) -> {
+            loop part in parts {
+                if part == {
+                    .Element(value) | .Spread(value) -> {
+                        effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+                    }
+                }
+            }
+        }
+        .OptionLift2(function, left, right) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, function)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, left)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, right)
+        }
+        .ClosureMethod(receiver, _, args) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, receiver)
+            loop value in args {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+            }
+        }
+        .SelectAfter(builder, duration, value) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, builder)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, duration)
+            if value == .Val(selected) {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, selected)
+            }
         }
     }
-    effect_walk_visit_in(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, body_mod.node_at(tree, row))
+}
+
+priv effect_walk_narrow_collect_enter: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, tree: foundation.Tree, expression: Int, row: Int, span: foundation.Span, kind: body_mod.NodeKind2, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller) -> Bool {
+    if kind == {
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .Absent | .NumberParam(_) | .TypePath(_) | .CopyPhase(_, _, _, _) -> return false
+        .ConstRef(symbol) -> {
+            expected: if !types_mod.symbol_is_none(symbol) { Val(symbol) } else { None }
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, expected, false, facts, module_facts, ^diagnostics, caller)
+            if foundation.type_kind(type_table, body_mod.type_id(tree, expression)) == foundation.TypeKind.Fn {
+                if shared3.effect_node_index_symbol(facts.node_by_key, symbol) == .Val(target) {
+                    shared3.effect_node_rare_open(^nodes[node_index])
+                    if nodes[node_index].rare.in_place() == .Val(rare) {
+                        shared3.effect_set_add(^rare.value_edges, facts.node_by_key.keys[target])
+                    }
+                }
+            }
+            effect_record_callback_bound_symbol(type_table, [foundation.InternerDelta]{}, ^nodes, facts.node_by_key, node_index, symbol, body_mod.type(type_table, tree, expression), span)
+            return false
+        }
+        .Never(_, _) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+            return false
+        }
+        .InvariantViolation(_, _) | .SelectStart | .TypeTest(_, _) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            return false
+        }
+        .StrLit(parts) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, true, facts, module_facts, ^diagnostics, caller)
+            ^interpolated: false
+            loop part in parts {
+                if part == .Interpolation(value, _) {
+                    interpolated = true
+                    vrow: body_mod.node_index(tree, value)
+                    if tree.nodes[vrow].kind == .Wide(vslot) && tree.wide_nodes[vslot] == .Local(_) {
+                        effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, vrow, tree.nodes[vrow].span, None, false, facts, module_facts, ^diagnostics, caller)
+                    }
+                }
+            }
+            if interpolated {
+                effect_push_memory_event(^nodes, node_index, span, "string interpolation allocates a new `String`", "alloc", None)
+            }
+        }
+        .List(values, _) | .ListLit(values) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            if values.len() > 0 && foundation.types_kind(type_table, type_delta, body_mod.type_id(tree, expression)) != foundation.TypeKind.FixedList {
+                effect_push_memory_event(^nodes, node_index, span, "list construction allocates backing storage", "alloc", None)
+            }
+            effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            if entries.len() > 0 {
+                effect_push_memory_event(^nodes, node_index, span, "map construction allocates backing storage", "alloc", None)
+            }
+            effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+        }
+        .InlineBlock(_) | .ListSpread(_) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+        }
+        .ExplicitCopy(_) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            ty: body_mod.type(type_table, tree, expression)
+            if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Shared {
+                effect_push_memory_event(^nodes, node_index, span, "`copy` of `{foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))}` retains a shared reference", "rc", None)
+            }
+        }
+        .Clone(_, fact) -> {
+            if fact == .Materialize || fact == .ViewMaterialize {
+                effect_push_memory_event(^nodes, node_index, span, "an implicit argument copy requires independent storage", "alloc", None)
+            }
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            ty: body_mod.type(type_table, tree, expression)
+            if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Shared {
+                effect_push_memory_event(^nodes, node_index, span, "implicit copy of `{foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))}` retains a shared reference", "rc", None)
+            }
+        }
+        .MaterializeView(value) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            if (shared3.loop_fixed_length(type_table, type_delta, body_mod.type_id(tree, value)) ?? -1) != 0 {
+                effect_push_memory_event(^nodes, node_index, span, "a view copy allocates backing storage", "alloc", None)
+            }
+        }
+        .Close(value) -> {
+            if !effect_in_assume_det(nodes[node_index], span) && effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, body_mod.node_at(tree, row), facts, module_facts, ^diagnostics, caller) {
+                return true
+            }
+            effect_record_close(type_table, [foundation.InternerDelta]{}, ^nodes, facts, node_index, body_mod.type(type_table, tree, value))
+        }
+        .ClosureMethod(_, _, _) | .Print(_) | .Drop(_) -> {
+            if !effect_in_assume_det(nodes[node_index], span) && effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, body_mod.node_at(tree, row), facts, module_facts, ^diagnostics, caller) {
+                return true
+            }
+        }
+        .DistinctCtor(_) | .TraitBox(_, _) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Wide(_) -> {
+            effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+        }
+    }
+    true
+}
+
+priv effect_walk_visit_wide_fast: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, expression: Int, row: Int, span: foundation.Span, kind: foundation.NodeKind) -> Bool {
+    if kind == {
+        .Local(_) -> {
+            if walk == .Region(_, _, _) { return false }
+            return true
+        }
+        .Field(receiver, field) -> {
+            if walk == {
+                .Collect(node_index) | .TransactCollect(node_index) -> {
+                    if EFFECT_TYPE_COMPILE_MEMBERS.contains(field.name) && shared3.type_value_named(type_table, type_delta, body_mod.type(type_table, tree, receiver)) {
+                        shared3.effect_node_rare_open(^nodes[node_index])
+                        if nodes[node_index].rare.in_place() == .Val(rare) {
+                            ^seen_already: false
+                            loop seen in rare.comptime_inputs {
+                                if seen.span.start == span.start && seen.span.end == span.end {
+                                    seen_already = true
+                                    break
+                                }
+                            }
+                            if !seen_already { rare.comptime_inputs.push(declarations_mod.TEffectSpan{name: "Type.{field.name}", span: span}) }
+                        }
+                    }
+                    effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, receiver)
+                    return true
+                }
+                .Unsafe(_) | .PassChargeLambda(_) -> {
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, receiver)
+                    return true
+                }
+                .LambdaBody(node_index, _) -> {
+                    if EFFECT_TYPE_COMPILE_MEMBERS.contains(field.name) && shared3.type_value_named(type_table, type_delta, body_mod.type(type_table, tree, receiver)) {
+                        shared3.effect_node_rare_open(^nodes[node_index])
+                        if nodes[node_index].rare.in_place() == .Val(rare) {
+                            ^seen_already: false
+                            loop seen in rare.comptime_inputs {
+                                if seen.span.start == span.start && seen.span.end == span.end {
+                                    seen_already = true
+                                    break
+                                }
+                            }
+                            if !seen_already { rare.comptime_inputs.push(declarations_mod.TEffectSpan{name: "Type.{field.name}", span: span}) }
+                        }
+                    }
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, receiver)
+                    return true
+                }
+                .Region(_, _, _) -> return false
+            }
+        }
+        .Index(base, index, idx_kind, _, _, _) -> {
+            if walk == {
+                .Collect(node_index) | .TransactCollect(node_index) -> {
+                    effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+                    if idx_kind == .List || idx_kind == .Range || idx_kind == .Map {
+                        shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                    }
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, base)
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, index)
+                    return true
+                }
+                .Unsafe(_) | .PassChargeLambda(_) -> {
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, base)
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, index)
+                    return true
+                }
+                .LambdaBody(node_index, _) -> {
+                    if idx_kind == .List || idx_kind == .Range || idx_kind == .Map {
+                        shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                    }
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, base)
+                    effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, index)
+                    return true
+                }
+                .Region(_, _, _) -> return false
+            }
+        }
+        .EnumCtor(_, _, payload) | .EnumLit(_, _, payload) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            if payload == {
+                .Positional(args) -> {
+                    loop argument in args {
+                        effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, argument.value)
+                    }
+                }
+                .Named(fields) -> {
+                    loop field in fields {
+                        effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, field.value.value)
+                    }
+                }
+                .Unit -> {}
+            }
+            return true
+        }
+        .Try(value, _, _) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+            return true
+        }
+        .IfExpr(cond, then_body, then_value, else_body, else_value) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+            } else if walk == .LambdaBody(node_index, isolated) && !isolated {
+                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+            }
+            effect_walk_if_cond_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, cond)
+            guarded: effect_guard_open(walk, ^nodes, tree, cond)
+            effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, then_body)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, then_value)
+            if guarded { effect_guard_else(walk, ^nodes) }
+            effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, else_body)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, else_value)
+            if guarded { effect_guard_close(walk, ^nodes) }
+            return true
+        }
+        .OrFallback(value, fallback, _) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+                if fallback == .Panic(_, _) {
+                    shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                }
+                effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+            } else if walk == .LambdaBody(node_index, isolated) {
+                if fallback == .Panic(_, _) {
+                    shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                }
+                if !isolated {
+                    effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+                }
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+            if fallback == {
+                .Value(fallback_value) -> effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, fallback_value)
+                .Return(returned) -> {
+                    if returned == .Val(returned_value) {
+                        effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, returned_value)
+                    }
+                }
+                .Panic(message, _) -> effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, message)
+                .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {}
+            }
+            return true
+        }
+        .CompareChain(operands, _, _) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            loop value in operands {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+            }
+            return true
+        }
+        .DistinctConvert(_, argument, _, _, _) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, argument)
+            return true
+        }
+        .PatternMatches(subject, pattern) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, subject)
+            effect_walk_pattern_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, pattern.shape)
+            return true
+        }
+        .OptMethodCall(base, _, call, _) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, base)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, call)
+            return true
+        }
+        .OverflowOpt(_, _, _, lhs, rhs) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, lhs)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, rhs)
+            return true
+        }
+        .Slice(base, start, end, range, _) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+                shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+            } else if walk == .LambdaBody(node_index, _) {
+                shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+            }
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, base)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, start)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, end)
+            if range == .Val(range_value) {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, range_value)
+            }
+            return true
+        }
+        .CtLit(value) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, true, facts, module_facts, ^diagnostics, caller)
+                if value == .Bytes(bytes) && bytes.len() > 0 && foundation.types_kind(type_table, type_delta, body_mod.type_id(tree, expression)) != foundation.TypeKind.FixedList {
+                    effect_push_memory_event(^nodes, node_index, span, "list construction allocates backing storage", "alloc", None)
+                }
+            }
+            return true
+        }
+        .TraitConst(owner, trait_name, name) -> {
+            if walk == .Region(_, _, _) { return false }
+            if walk == .Collect(node_index) || walk == .TransactCollect(node_index) {
+                effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, row, span, None, false, facts, module_facts, ^diagnostics, caller)
+                if trait_name == body_mod.TYPE_REFLECTION_TRAIT || trait_name == body_mod.TYPE_ID_TRAIT || trait_name == body_mod.COMPTIME_SITE_TRAIT {
+                    site: if trait_name == body_mod.COMPTIME_SITE_TRAIT { name.copy() } else { "" }
+                    shared3.effect_node_rare_open(^nodes[node_index])
+                    if nodes[node_index].rare.in_place() == .Val(rare) {
+                        rare.type_reads.push(EffectTypeRead{owner: owner, span: span, site: site, type_id: trait_name == body_mod.TYPE_ID_TRAIT, guards: rare.guards.copy()})
+                    }
+                }
+            }
+            return true
+        }
+        .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .HostCall(_) | .AllocNew(_, _) | .HandleMethod(_, _, _) | .SharedGuardWait(_, _, _) | .Lambda(_) | .GlobalShared(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .RequireStop(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .RawAddressOf(_) | .SharedGuardSplit(_, _, _, _) | .PoolSlot(_, _, _, _, _, _) | .BuiltinMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .CoreClosureCall(_) | .FnValue(_) | .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> return false
+    }
+}
+
+effect_walk_visit: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, expression: Int) {
+    row: body_mod.node_index(tree, expression)
+    span: tree.nodes[row].span
+    if tree.nodes[row].kind == .Wide(slot) {
+        if effect_walk_visit_wide_fast(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, row, span, tree.wide_nodes[slot]) {
+            return
+        }
+        effect_walk_visit_in(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, expression, body_mod.node_at(tree, row))
+        return
+    }
+    if walk == {
+        .Collect(node_index) | .TransactCollect(node_index) -> {
+            if !effect_walk_narrow_collect_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, row, span, tree.nodes[row].kind, facts, module_facts, ^diagnostics, caller) {
+                return
+            }
+            effect_walk_narrow_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.nodes[row].kind)
+        }
+        .Unsafe(_) | .PassChargeLambda(_) -> {
+            effect_walk_narrow_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.nodes[row].kind)
+        }
+        .Region(node_index, region, in_transact) -> {
+            if foundation.template_within(tree.templates, region, span) {
+                if !effect_walk_narrow_collect_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, row, span, tree.nodes[row].kind, facts, module_facts, ^diagnostics, caller) {
+                    return
+                }
+                next: if in_transact { EffectWalk.TransactCollect{node_index: node_index} } else { EffectWalk.Collect{node_index: node_index} }
+                effect_walk_narrow_children(type_table, ^type_delta, next, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.nodes[row].kind)
+            } else {
+                effect_walk_narrow_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.nodes[row].kind)
+            }
+        }
+        .LambdaBody(node_index, isolated) -> {
+            if tree.nodes[row].kind == {
+                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .Absent | .NumberParam(_) | .CopyPhase(_, _, _, _) | .TypePath(_) -> return
+                .ConstRef(symbol) -> {
+                    if foundation.type_kind(type_table, body_mod.type_id(tree, expression)) == foundation.TypeKind.Fn {
+                        if shared3.effect_node_index_symbol(facts.node_by_key, symbol) == .Val(target) {
+                            shared3.effect_node_rare_open(^nodes[node_index])
+                            if nodes[node_index].rare.in_place() == .Val(rare) {
+                                shared3.effect_set_add(^rare.value_edges, facts.node_by_key.keys[target])
+                            }
+                        }
+                    }
+                    effect_record_callback_bound_symbol(type_table, type_delta, ^nodes, facts.node_by_key, node_index, symbol, body_mod.type(type_table, tree, expression), span)
+                    return
+                }
+                .Never(_, _) -> {
+                    shared3.effect_node_add_edge(^nodes, node_index, "__jet_panic__")
+                    return
+                }
+                .InlineBlock(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) -> {
+                    if !isolated {
+                        effect_record_value_row_obligations(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, expression, body_mod.type(type_table, tree, expression), span)
+                    }
+                }
+                .StrLit(_) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .Wide(_) -> {}
+            }
+            effect_walk_narrow_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.nodes[row].kind)
+        }
+    }
 }
 
 effect_walk_visit_in: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, expression: Int, node: body_mod.Node) {
@@ -15906,14 +16566,23 @@ effect_walk_binary: fn(type_table: foundation.Interner, type_delta: ^[foundation
     loop {
         idx: body_mod.node_index(tree, operand)
         if tree.nodes[idx].kind == .Binary(_, _, _, inner_lhs, inner_rhs) {
-            if effect_walk_enter(type_table, ^type_delta, walks[walks.len() - 1], ^nodes, facts, module_facts, ^diagnostics, caller, tree, operand, body_mod.node_at(tree, idx)) == .Val(next) {
-                rights.push(inner_rhs)
-                walks.push(next)
-                operand = inner_lhs
-            } else {
-                operand = -1
-                break
+            cur_walk: walks[walks.len() - 1]
+            ^next: cur_walk.copy()
+            if cur_walk == {
+                .Collect(node_index) | .TransactCollect(node_index) -> {
+                    effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, idx, tree.nodes[idx].span, None, false, facts, module_facts, ^diagnostics, caller)
+                }
+                .Region(node_index, region, in_transact) -> {
+                    if foundation.template_within(tree.templates, region, tree.nodes[idx].span) {
+                        effect_walk_record_exact_fact_row(type_table, ^nodes, node_index, tree, idx, tree.nodes[idx].span, None, false, facts, module_facts, ^diagnostics, caller)
+                        next = if in_transact { EffectWalk.TransactCollect{node_index: node_index} } else { EffectWalk.Collect{node_index: node_index} }
+                    }
+                }
+                .Unsafe(_) | .LambdaBody(_, _) | .PassChargeLambda(_) -> {}
             }
+            rights.push(inner_rhs)
+            walks.push(next)
+            operand = inner_lhs
         } else { break }
     }
     if operand >= 0 {
@@ -16405,10 +17074,10 @@ effect_walk_stmt_children: fn(type_table: foundation.Interner, type_delta: ^[fou
         }
         .CountedLoop(_, init, condition, step, _, body, span) -> {
             effect_loop_enter(walk, ^nodes, 0, span, None)
-            effect_walk_stmt_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body_mod.stmt_at(tree, init))
+            effect_walk_stmt_index(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, init)
             effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, condition)
             if step == .Val(step_statement) {
-                effect_walk_stmt_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body_mod.stmt_at(tree, step_statement))
+                effect_walk_stmt_index(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, step_statement)
             }
             effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
         }
@@ -16611,9 +17280,42 @@ effect_walk_stmt_children: fn(type_table: foundation.Interner, type_delta: ^[fou
     }
 }
 
+priv effect_walk_stmt_index: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, statement: Int) {
+    if tree.stmts[statement] == {
+        .Wide(slot) -> {
+            effect_walk_stmt_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, tree.wide_stmts[slot])
+        }
+        .ExprStmt(value, _) | .DeferClose(value, _, _) | .BreakValue(_, value, _) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, value)
+        }
+        .Return(value, _) -> {
+            if value == .Val(returned) {
+                effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, returned)
+            }
+        }
+        .Loop(_, body, span) -> {
+            effect_loop_enter(walk, ^nodes, 0, span, None)
+            effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
+        }
+        .While(_, condition, body, span) -> {
+            effect_loop_enter(walk, ^nodes, 0, span, None)
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, condition)
+            effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
+        }
+        .Match(subject, arms, _, _) -> {
+            effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, subject)
+            effect_walk_match_arm_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, arms)
+        }
+        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) -> {
+            effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
+        }
+        .Break(_, _) | .Continue(_, _) -> {}
+    }
+}
+
 effect_walk_stmt_list_children: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], walk: EffectWalk, nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], diagnostics: ^[foundation.Diagnostic], caller: shared3.EffectCaller, tree: foundation.Tree, statements: [Int]) {
     loop statement in statements {
-        effect_walk_stmt_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body_mod.stmt_at(tree, statement))
+        effect_walk_stmt_index(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, statement)
     }
 }
 
@@ -16632,7 +17334,8 @@ effect_walk_collect_node: fn(walk: EffectWalk) -> Int? {
 
 effect_guard_open: fn(walk: EffectWalk, nodes: ^[shared3.EffectNode], tree: foundation.Tree, condition: foundation.IfCond) -> Bool {
     if effect_walk_collect_node(walk) == .Val(node_index) && condition == .Plain(value) {
-        if body_mod.kind_at(tree, body_mod.node_index(tree, value)) == .TraitConst(owner, trait_name, name) && trait_name == body_mod.COMPTIME_SITE_TRAIT {
+        val_row: body_mod.node_index(tree, value)
+        if tree.nodes[val_row].kind == .Wide(slot) && tree.wide_nodes[slot] == .TraitConst(owner, trait_name, name) && trait_name == body_mod.COMPTIME_SITE_TRAIT {
             shared3.effect_node_rare_open(^nodes[node_index])
             if nodes[node_index].rare.in_place() == .Val(rare) {
                 rare.guards.push(EffectGuard{owner: owner, site: name.copy(), holds: true})

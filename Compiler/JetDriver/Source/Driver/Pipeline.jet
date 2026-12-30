@@ -1445,6 +1445,9 @@ ComptimeRunIndex: struct {
     // ambiguous. Reserve only interned rows, not the gaps between ranges.
     owners: [[Int]]{[[Int]]{}},
     owners_built: Bool,
+    // Core `#Builtin.Role(.X)` fillers indexed once when `owners_built` runs,
+    // preserving exact registration order without rescanning every Core module.
+    role_fillers: [String:[ComptimeRoleFiller]]{[String:[ComptimeRoleFiller]]{}},
     // Each function any closure or prefetch of the run named, by its node
     // id: its pair of `node_keys` (its module and key), and `nodes`,
     // `checked_at`, `waiting_at` and the `prefetched` rows hold one row per
@@ -1717,9 +1720,17 @@ comptime_owners_build: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunI
     loop range in graph.symbols.ranges {
         index.owners.push([loop _ in range.keys.texts { -1 }])
     }
+    ^raw_roles: [{role: String, module_identity: names_mod.ModuleID, name: String}]{}
     loop source_module in graph.modules {
+        is_core: names_mod.module_is_core(source_module.module_identity)
         loop function in source_module.functions {
             comptime_owner_add(^index, graph.symbols, source_module.module_identity, function.symbol.id)
+            if is_core && function.declaration.markers.len() > 0 {
+                role: shared3.core_role(function.declaration.markers, graph, source_module.module_identity)
+                if role != "" {
+                    raw_roles.push({role: role, module_identity: source_module.module_identity, name: names_mod.ast_name_text(graph.interner.names, function.declaration.name)})
+                }
+            }
         }
         loop nominal in source_module.nominals {
             loop function in nominal.methods {
@@ -1732,6 +1743,19 @@ comptime_owners_build: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunI
             }
         }
     }
+    ^role_fillers: [String:[ComptimeRoleFiller]]{}
+    loop (order, entry) in raw_roles {
+        key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(graph.module_table, entry.module_identity), "", entry.name)
+        if comptime_function_owner(graph.symbols, index, key) == .Val(owner) {
+            filler: ComptimeRoleFiller{order: order, ref: ComptimeFunctionRef{module_identity: owner, function_key: key}}
+            if !role_fillers.has_key(entry.role) {
+                role_fillers[entry.role.copy()] = [ComptimeRoleFiller]{filler}
+            } else {
+                role_fillers[entry.role].push(filler)
+            }
+        }
+    }
+    index.role_fillers = role_fillers.move()
 }
 
 // A key has one interned id even when several modules register it.
@@ -1763,6 +1787,43 @@ comptime_function_owner: fn(symbols: types_mod.SymbolTable, index: ComptimeRunIn
 ComptimeFunctionRef: struct {
     module_identity: names_mod.ModuleID,
     function_key: String,
+}
+
+ComptimeRoleFiller: struct {
+    order: Int,
+    ref: ComptimeFunctionRef,
+}
+
+priv comptime_append_role_refs: fn(graph: shared3.RegistrationGraph, index: ComptimeRunIndex, roles: [String], refs: ^[ComptimeFunctionRef]) {
+    if roles.len() == 0 { return }
+    if !index.owners_built {
+        loop filler in core_roles.core_role_functions(graph, roles) {
+            key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(graph.module_table, filler.module_identity), "", filler.name)
+            if comptime_function_owner(graph.symbols, index, key) == .Val(owner) {
+                refs.push(ComptimeFunctionRef{module_identity: owner, function_key: key})
+            }
+        }
+        return
+    }
+    if roles.len() == 1 {
+        if index.role_fillers.get(roles[0]) == .Val(entries) {
+            loop entry in entries { refs.push(entry.ref.copy()) }
+        }
+        return
+    }
+    ^matched: [ComptimeRoleFiller]{}
+    ^seen_roles: [String]{}
+    loop role in roles {
+        if seen_roles.contains(role) { skip }
+        seen_roles.push(role.copy())
+        if index.role_fillers.get(role) == .Val(entries) {
+            loop entry in entries { matched.push(entry.copy()) }
+        }
+    }
+    if matched.len() > 1 {
+        matched.sort_by(fn(left: ComptimeRoleFiller, right: ComptimeRoleFiller) { left.order <=> right.order })
+    }
+    loop entry in matched.move() { refs.push(entry.ref.move()) }
 }
 
 ComptimeFunctionClosure: struct {
@@ -1861,12 +1922,7 @@ comptime_named_refs: fn(type_delta: [foundation.InternerDelta], graph: shared3.R
     if roles.len() == 0 {
         return
     }
-    loop filler in core_roles.core_role_functions(graph, roles) {
-        key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(graph.module_table, filler.module_identity), "", filler.name)
-        if comptime_function_owner(graph.symbols, index, key) == .Val(owner) {
-            refs.push(ComptimeFunctionRef{module_identity: owner, function_key: key})
-        }
-    }
+    comptime_append_role_refs(graph, index, roles, ^refs)
 }
 
 // What each codec target in `tree` calls with no call fact
@@ -1886,12 +1942,7 @@ comptime_codec_refs: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
             refs.push(ComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
         }
     }
-    loop filler in core_roles.core_role_functions(graph, core_reach.codec_decode_roles()) {
-        key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(graph.module_table, filler.module_identity), "", filler.name)
-        if comptime_function_owner(graph.symbols, index, key) == .Val(owner) {
-            refs.push(ComptimeFunctionRef{module_identity: owner, function_key: key})
-        }
-    }
+    comptime_append_role_refs(graph, index, core_reach.codec_decode_roles(), ^refs)
 }
 
 // Implicit Core `#Builtin.Role` helpers that IR lowering synthesizes for
@@ -2128,12 +2179,7 @@ comptime_owner_refs: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
             table_roles.push("TableSlotsCopy")
             table_roles.push("TableSlotsLetGo")
         }
-        loop filler in core_roles.core_role_functions(graph, table_roles) {
-            key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(graph.module_table, filler.module_identity), "", filler.name)
-            if comptime_function_owner(graph.symbols, index, key) == .Val(owner) {
-                refs.push(ComptimeFunctionRef{module_identity: owner, function_key: key})
-            }
-        }
+        comptime_append_role_refs(graph, index, table_roles, ^refs)
     }
 }
 
@@ -3247,6 +3293,7 @@ comptime_prefetch_clear: fn(index: ^ComptimeRunIndex, retain: Bool{false}) {
         // ids. Only carry dense columns across the same declaration snapshot.
         index.owners = [[Int]]{}
         index.owners_built = false
+        index.role_fillers = [String:[ComptimeRoleFiller]]{}
         index.owner_methods = Shared{ComptimeOwnerMethods{}}
         index.render = comptime_items.ComptimeRenderMemo{}
         index.refusals = [Int:String]{}
@@ -3349,9 +3396,12 @@ priv comptime_walk: fn(group: Group, inputs: comptime_precheck.ComptimeWalkInput
             }
         }
         // Share the walk's admission. Open module slots with no jobs
-        // sleep on their channels until we publish this frontier.
+        // sleep on their channels until we publish this frontier. Even while
+        // all walk workers are busy, probe large completed batches in parallel
+        // so the coordinator does not serialize body-ref walks.
         spare: if walk.outstanding + walk.free < walk.workers { walk.workers - walk.outstanding } else { walk.free }
-        reached: comptime_keep_frontier(inputs, ^index, ^done, values.len(), ^demand, ^kept, spare)
+        probe_workers: if spare > 1 { spare } else if done.len() >= 4 && walk.workers > 1 { if walk.workers < 4 { walk.workers } else { 4 } } else { 1 }
+        reached: comptime_keep_frontier(inputs, ^index, ^done, values.len(), ^demand, ^kept, probe_workers)
         push_comptime_walk(inputs, ^walk, version, reached)
     }
 }
@@ -9241,6 +9291,19 @@ priv finalize_waves: fn(
     ^rechecked: finalize.failure_recheck(^td, demand_graph, ^trail, stage, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
     if rechecked.rechecked {
         ^post_graph: rechecked.graph.move()
+        // Failure projection changes function failure carriers on `post_graph`:
+        // drop pre-projection prefetched function checks, scopes and rule
+        // reflections while keeping type/impl IR layouts, fragments and query host.
+        if carried_staging.len() > 0 {
+            if carried_staging[0].run_index.len() > 0 {
+                comptime_prefetch_clear(^carried_staging[0].run_index[0])
+                carried_staging[0].run_index[0].bases = Shared{comptime_precheck.ComptimeBases{}}
+            }
+            carried_staging[0].rule_cache = [shared3.RuleTargetCache]{}
+            carried_staging[0].rule_indexes = [shared3.ComptimeRuleIndex]{}
+            carried_staging[0].rule_workers = [shared3.RuleTargetCache]{}
+            carried_staging[0].ahead_scanned = 0
+        }
         ^post_landing: shared4.Landing{staging: replace(^carried_staging, [shared4.ComptimeStaging]{})}
         loop {
             held_functions: functions.len()

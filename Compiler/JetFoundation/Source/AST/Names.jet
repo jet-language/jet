@@ -120,7 +120,10 @@ name_bytes_match: fn(table: NameTable, id: Int, bytes: [U8], start: Int, end: In
     if table.ends[id] - first != len { return false }
     if len == 0 { return true }
     if table.bytes[first] != bytes[start] { return false }
-    loop offset in 1..<len {
+    last: len - 1
+    if last == 0 { return true }
+    if table.bytes[first + last] != bytes[start + last] { return false }
+    loop offset in 1..<last {
         if table.bytes[first + offset] != bytes[start + offset] { return false }
     }
     true
@@ -144,10 +147,10 @@ name_slot: fn(table: NameTable, hash: Int, bytes: [U8], start: Int, end: Int) ->
         entry: I64{table.slots[Int{slot}]}
         if entry == I64{0} { break }
         if (entry >> I64{32}) == hash_tag {
-            id: Int{(entry & I64{0xffffffff}) - I64{1}}
+            id: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
             if name_bytes_match(table, id, bytes, start, end) { return Int{slot} }
         }
-        slot = (slot + I64{1}) & mask
+        slot = wrapping(slot + I64{1}) & mask
     }
     Int{slot}
 }
@@ -164,10 +167,10 @@ name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int {
         entry: I64{table.slots[Int{slot}]}
         if entry == I64{0} { break }
         if (entry >> I64{32}) == hash_tag {
-            id: Int{(entry & I64{0xffffffff}) - I64{1}}
+            id: Int{wrapping((entry & I64{0xffffffff}) - I64{1})}
             if table.texts[id] == text { return id }
         }
-        slot = (slot + I64{1}) & mask
+        slot = wrapping(slot + I64{1}) & mask
     }
     -Int{slot} - 1
 }
@@ -176,11 +179,7 @@ name_slot_text: fn(table: NameTable, hash: Int, text: String) -> Int {
 // next id at the empty slot `slot`.
 name_insert: fn(table: ^NameTable, slot: Int, hash: Int, bytes: [U8], start: Int, end: Int, text: ^^String) -> Name {
     id: table.texts.len()
-    len: end - start
-    if len > 0 {
-        table.bytes.try_reserve(len) !! ()
-        loop i in start..<end { table.bytes.push(bytes[i]) }
-    }
+    if end > start { table.bytes.extend(bytes[start..<end]) }
     table.ends.push(table.bytes.len())
     table.hashes.push(hash)
     table.texts.push(text)
@@ -203,13 +202,17 @@ name_text_hash: fn(text: String) -> Int { Int{text.hash() & U64{0x3fffffff}} }
 
 // The id of `text` when the table holds it; never interns.
 name_find: fn(table: NameTable, text: String) -> Name? {
-    if table.texts.len() <= 1 { return if text.is_empty() { Val(name_empty()) } else { None } }
-    name_find_hashed(table, text, name_text_hash(text))
+    if text.is_empty() { return if table.texts.len() > 0 { Val(name_empty()) } else { None } }
+    if table.texts.len() <= 1 { return None }
+    id: name_slot_text(table, name_text_hash(text), text)
+    if id < 0 { return None }
+    Val(Name{id: U32{id}})
 }
 
 // The id of `text` (whose `name_text_hash` is `hash`) when the table holds it.
 name_find_hashed: fn(table: NameTable, text: String, hash: Int) -> Name? {
-    if table.texts.len() <= 1 { return if text.is_empty() { Val(name_empty()) } else { None } }
+    if text.is_empty() { return if table.texts.len() > 0 { Val(name_empty()) } else { None } }
+    if table.texts.len() <= 1 { return None }
     id: name_slot_text(table, hash, text)
     if id < 0 { return None }
     Val(Name{id: U32{id}})
@@ -225,6 +228,7 @@ name_find_bytes: fn(table: NameTable, bytes: [U8], start: Int, end: Int) -> Name
 }
 
 name_intern: fn(table: ^NameTable, text: String) -> Name {
+    if text.is_empty() && table.texts.len() > 0 { return name_empty() }
     name_intern_hashed(^table, text, name_text_hash(text))
 }
 
@@ -1502,9 +1506,8 @@ name_column_at: fn(rows: [Int], id: Int) -> Int? {
 // The row `rows` binds to `text` in `names` when it is not negative.
 name_column_get: fn(names: NameTable, rows: [Int], text: String) -> Int? {
     if rows.len() <= 1 && (rows.len() == 0 || rows[0] < 0) { return None }
-    if names.texts.len() <= 1 {
-        return if text.is_empty() && rows.len() > 0 && rows[0] >= 0 { Val(rows[0]) } else { None }
-    }
+    if text.is_empty() { return if rows.len() > 0 && rows[0] >= 0 { Val(rows[0]) } else { None } }
+    if names.texts.len() <= 1 { return None }
     id: name_slot_text(names, name_text_hash(text), text)
     if id < 0 || id >= rows.len() { return None }
     row: rows[id]
@@ -1515,9 +1518,8 @@ name_column_get: fn(names: NameTable, rows: [Int], text: String) -> Int? {
 // name_column_get of a `text` whose name_text_hash is `hash`.
 name_column_get_hashed: fn(names: NameTable, rows: [Int], text: String, hash: Int) -> Int? {
     if rows.len() <= 1 && (rows.len() == 0 || rows[0] < 0) { return None }
-    if names.texts.len() <= 1 {
-        return if text.is_empty() && rows.len() > 0 && rows[0] >= 0 { Val(rows[0]) } else { None }
-    }
+    if text.is_empty() { return if rows.len() > 0 && rows[0] >= 0 { Val(rows[0]) } else { None } }
+    if names.texts.len() <= 1 { return None }
     id: name_slot_text(names, hash, text)
     if id < 0 || id >= rows.len() { return None }
     row: rows[id]

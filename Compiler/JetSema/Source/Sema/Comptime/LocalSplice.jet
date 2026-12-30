@@ -957,40 +957,109 @@ landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], 
     }
 }
 
+priv LandedReaderRow: struct {
+    module_row: Int,
+    keys: [String],
+}
+
+priv landed_readers_range: fn(modules: [shared3.GraphModuleResult], changed: [U32:Bool], min_id: U32, max_id: U32, is_single: Bool, single_id: U32, replaced: [Int:Bool], first: Int, last: Int) -> [LandedReaderRow] {
+    ^rows: [LandedReaderRow]{}
+    loop m in first..<last {
+        if replaced.has_key(m) { skip }
+        checked: modules[m]
+        ^keys: [String]{}
+        loop fact in checked.call_facts {
+            callee: fact.callee ?? skip
+            cid: callee.id
+            if cid < min_id || cid > max_id { skip }
+            if is_single {
+                if cid != single_id { skip }
+            } else if !changed.has_key(cid) { skip }
+            if !keys.contains(fact.caller_key) { keys.push(fact.caller_key.copy()) }
+        }
+        loop fact in checked.name_references {
+            cid: fact.symbol.id.id
+            if cid < min_id || cid > max_id { skip }
+            if fact.body == "" { skip }
+            if is_single {
+                if cid != single_id { skip }
+            } else if !changed.has_key(cid) { skip }
+            if !keys.contains(fact.body) { keys.push(fact.body.copy()) }
+        }
+        if keys.len() > 0 {
+            rows.push(LandedReaderRow{module_row: m, keys: keys.move()})
+        }
+    }
+    rows
+}
+
+priv landed_readers_parts: fn(modules: [shared3.GraphModuleResult], changed: [U32:Bool], min_id: U32, max_id: U32, is_single: Bool, single_id: U32, replaced: [Int:Bool], first: Int, ways: Int, parts: ^[[LandedReaderRow]]) {
+    end: first + (modules.len() - first + ways - 1) /% ways
+    if ways <= 1 || end >= modules.len() {
+        parts.push(landed_readers_range(modules, changed, min_id, max_id, is_single, single_id, replaced, first, modules.len()))
+        return
+    }
+    sema_landed_readers_group: #Task(.Group) {
+        head: #Task landed_readers_range(modules, changed, min_id, max_id, is_single, single_id, replaced, first, end)
+        landed_readers_parts(modules, changed, min_id, max_id, is_single, single_id, replaced, end, ways - 1, ^parts)
+        parts.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
 // A changed inferred signature is a dependency of its callers and of
 // bodies taking the function as a value, not of every importer. Use the
 // same registered keys as the call and name ledgers. A module replaced
 // in full has already checked every reader against this publication.
-priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], signatures: names_mod.NameTable, replaced: [Int:Bool], pending: ^[Int], owners: ^[[String]]) {
+priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], signatures: names_mod.NameTable, replaced: [Int:Bool], threads: threads_mod.CompilerThreads, pending: ^[Int], owners: ^[[String]]) {
     // Resolve once per symbol, not per reference. A specialized call can
     // name the instantiation rather than the checked template.
     ^changed: [U32:Bool]{}
-    loop i in 1..<names_mod.name_count(signatures) {
-        symbol: types.symbol_find(graph.symbols, names_mod.name_text(signatures, names_mod.Name{id: U32{i}})) ?? skip
+    sig_count: names_mod.name_count(signatures)
+    ^sig_prefixes: [String]{}
+    loop i in 1..<sig_count {
+        sig_text: names_mod.name_text(signatures, names_mod.Name{id: U32{i}})
+        if sig_count <= 9 { sig_prefixes.push("{sig_text}<") }
+        symbol: types.symbol_find(graph.symbols, sig_text) ?? skip
         changed[symbol.id] = true
     }
     loop group in graph.symbols.ranges {
         loop (row, key) in group.keys.texts {
-            if key.ends_with(">") && names_mod.name_find(signatures, shared3.template_key(key)) != None {
+            if !key.ends_with(">") { skip }
+            if sig_prefixes.len() > 0 {
+                ^prefix_hit: false
+                loop prefix in sig_prefixes {
+                    if key.starts_with(prefix) {
+                        prefix_hit = true
+                        break
+                    }
+                }
+                if !prefix_hit { skip }
+            }
+            if names_mod.name_find(signatures, shared3.template_key(key)) != None {
                 changed[U32{group.base + row}] = true
             }
         }
     }
     if changed.len() == 0 { return }
-    loop (m, checked) in modules {
-        if replaced.has_key(m) { skip }
-        ^keys: [String]{}
-        loop fact in checked.call_facts {
-            callee: fact.callee ?? skip
-            if !changed.has_key(callee.id) { skip }
-            if !keys.contains(fact.caller_key) { keys.push(fact.caller_key.copy()) }
-        }
-        loop fact in checked.name_references {
-            if fact.body != "" && changed.has_key(fact.symbol.id.id) && !keys.contains(fact.body) { keys.push(fact.body.copy()) }
-        }
-        if keys.len() > 0 {
-            pending.push(m)
-            owners.push(^^keys)
+    ^min_id: U32{0xffffffff}
+    ^max_id: U32{0}
+    ^single_id: U32{0}
+    is_single: changed.len() == 1
+    loop (cid, _) in changed {
+        if cid < min_id { min_id = cid }
+        if cid > max_id { max_id = cid }
+        single_id = cid
+    }
+    ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 64, 0, 0)
+    ^parts: [[LandedReaderRow]]{}
+    landed_readers_parts(modules, changed, min_id, max_id, is_single, single_id, replaced, 0, ways, ^parts)
+    loop {
+        ^part: parts.pop() ?? break
+        part.reverse()
+        loop {
+            row: part.pop() ?? break
+            pending.push(row.module_row)
+            owners.push(row.keys.move())
         }
     }
 }
@@ -1193,18 +1262,40 @@ recheck_landed_owners: fn(
             // nothing about the selected bodies. Compare their contributions
             // under both snapshots without publishing the old demand.
             ^before: [shared3.ModuleBodyRows]{}
-            if replay.len() > 0 {
-                demand: shared3.demand_swap(^graph, shared3.demand_empty())
+            ^after: [shared3.ModuleBodyRows]{}
+            ^body_only_delta: declarations.len() == 0 && values.len() >= earlier_values.len()
+            ^added_body: 0
+            if body_only_delta {
+                loop vi in earlier_values.len()..<values.len() {
+                    if values[vi].kind == shared3.ComptimeItemKind.Constant {
+                        body_only_delta = false
+                        break
+                    }
+                    if shared3.comptime_body_publishes(values[vi].kind) { added_body += 1 }
+                }
+            }
+            if replay.len() > 0 && body_only_delta && !tracing && threads_mod.compiler_threads_limit(threads) > 1 {
                 ^old_weights: [Int]{}
                 loop (row, m) in exact {
                     if old_weights.len() < replay.len() && replay[old_weights.len()] == m { old_weights.push(weights[row]) }
                 }
-                graph = local_splice_check_pass(^type_delta, ^^graph, earlier_values, bodies.checked_types, replay, old_weights, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
-                before = shared3.module_body_rows_take(^bodies.modules, replay)
-                ^_: shared3.demand_swap(^graph, ^^demand)
+                graph = local_splice_check_both(^type_delta, ^^graph, values, added_body, bodies.checked_types, replay, old_weights, exact, weights, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules, ^before)!
+                after = shared3.module_body_rows_take(^bodies.modules, exact)
+            } else {
+                if replay.len() > 0 {
+                    demand: shared3.demand_swap(^graph, shared3.demand_empty())
+                    ^old_weights: [Int]{}
+                    loop (row, m) in exact {
+                        if old_weights.len() < replay.len() && replay[old_weights.len()] == m { old_weights.push(weights[row]) }
+                    }
+                    before_unchanged: bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier == earlier_values.len()
+                    graph = local_splice_check_pass(^type_delta, ^^graph, earlier_values, bodies.checked_types, replay, old_weights, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: before_unchanged)!
+                    before = shared3.module_body_rows_take(^bodies.modules, replay)
+                    ^_: shared3.demand_swap(^graph, ^^demand)
+                }
+                graph = local_splice_check_pass(^type_delta, ^^graph, values, bodies.checked_types, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: replay.len() > 0 || (bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier <= values.len()))!
+                after = shared3.module_body_rows_take(^bodies.modules, exact)
             }
-            graph = local_splice_check_pass(^type_delta, ^^graph, values, bodies.checked_types, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: replay.len() > 0)!
-            ^after: shared3.module_body_rows_take(^bodies.modules, exact)
             graph.core_demand.active = previous.move()
             graph.core_wave_rows = names_mod.name_table_sized(4)
             ^cursor: 0
@@ -1258,7 +1349,7 @@ recheck_landed_owners: fn(
         if names_mod.name_count(signatures) <= 1 { break }
         pending = [Int]{}
         owners = [[String]]{}
-        landed_readers(graph, bodies.modules, signatures, replaced, ^pending, ^owners)
+        landed_readers(graph, bodies.modules, signatures, replaced, threads, ^pending, ^owners)
     }
     if rescan && bodies.core_tally.rounds == rounds && rounds > shared3.last_round(functions) {
         bodies.core_tally.rounds -= 1
@@ -1315,6 +1406,10 @@ candidates2: fn(index: Index2, keys: shared3.ComptimeKeySet) -> [Int] {
 priv LocalSpliceModuleJob: struct {
     module_index: Int,
     result: shared3.GraphModuleResult,
+    before_slot: Int{-1},
+    body_limit: Int{-1},
+    codec_demand: [shared3.CodecWant]{[shared3.CodecWant]{}},
+    derive_demand: [String]{[String]{}},
 }
 
 priv LocalSpliceWorkerOut: struct {
@@ -1341,9 +1436,9 @@ priv local_splice_check_worker: fn(
         derive_demand: [String]{},
     }
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
-        ^type_delta: [foundation.InternerDelta]{}
         // copy: each worker enters its assigned modules in an environment copy of its own.
         ^env: base_env.copy()
+        base_body_limit: env.comptime_body_publication.length
         worker_hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
         ^worker_cache: shared3.CoreBodiesCache{}
         ^pending: jobs.move()
@@ -1351,18 +1446,25 @@ priv local_splice_check_worker: fn(
         ^done_jobs: [LocalSpliceModuleJob]{}
         ^checked: 0
         loop pending.len() > 0 {
+            ^type_delta: [foundation.InternerDelta]{}
             ^job: pending.pop() ?? break
+            env.comptime_body_publication.length = if job.body_limit >= 0 { job.body_limit } else { base_body_limit }
             ^summary_checked: 0
             scopes: shared3.check_module_summary_scopes(^type_delta, ^env, program, services, memory_plan, job.module_index, None, "", None, ^summary_checked)
-            checked += shared3.check_demand_module_lent(^type_delta, program.registration_graph.modules[env.module_row].program.tables, ^env, program, worker_hooks, ^worker_cache, memory_plan, job.module_index, shared3.WaveKind.Core, ^^scopes, shared3.check_prepared_none(), true, None, ^job.result)
+            count: shared3.check_demand_module_lent(^type_delta, program.registration_graph.modules[env.module_row].program.tables, ^env, program, worker_hooks, ^worker_cache, memory_plan, job.module_index, shared3.WaveKind.Core, ^^scopes, shared3.check_prepared_none(), true, None, ^job.result)
+            ^demand: shared3.demand_drain(program.registration_graph)
+            if job.before_slot < 0 {
+                checked += count
+                job.codec_demand = foundation.compiler_take_rows<shared3.CodecWant>(^demand.codecs)
+                job.derive_demand = foundation.compiler_take_rows<String>(^demand.derived)
+            }
             done_jobs.push(^^job)
         }
-        ^demand: shared3.demand_drain(program.registration_graph)
         out = LocalSpliceWorkerOut{
             jobs: done_jobs.move(),
             checked_functions: checked,
-            codec_demand: foundation.compiler_take_rows<shared3.CodecWant>(^demand.codecs),
-            derive_demand: foundation.compiler_take_rows<String>(^demand.derived),
+            codec_demand: [shared3.CodecWant]{},
+            derive_demand: [String]{},
         }
     }
     out
@@ -1386,6 +1488,149 @@ priv local_splice_check_parts: fn(
         head: #Task local_splice_check_worker(base_env, program, memory_plan, services, ^^part)
         local_splice_check_parts(base_env, program, memory_plan, services, ^parts, ^done)
         done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+// Runs the `before` (truncated body-value prefix) and `after` (full body-value
+// publication) owner checks in one pass over the same frozen graph and carried
+// `PassFacts`. Avoids thrashing `PassFacts` across repeated owner waves and
+// overlaps both checks across `threads`, while replaying `after`'s demand and
+// merging type deltas (`before` then `after`) in exact deterministic order.
+priv local_splice_check_both: fn(
+    type_delta: ^[foundation.InternerDelta],
+    graph: ^^shared3.RegistrationGraph,
+    values: [shared3.ComptimeItemValue],
+    added_body: Int,
+    checked_types: [foundation.TTypeDef],
+    replay: [Int],
+    replay_nodes: [Int],
+    exact: [Int],
+    exact_nodes: [Int],
+    host_hooks: shared3.RegistrationHostHooks,
+    core_cache: ^shared3.CoreBodiesCache,
+    threads: threads_mod.CompilerThreads,
+    trace_sink: trace.CompilerTraceSink?,
+    facts: ^[shared3.PassFacts],
+    modules: ^[shared3.GraphModuleResult],
+    before_out: ^[shared3.ModuleBodyRows],
+) -> shared3.RegistrationGraph Err! {
+    #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
+    if trace_sink == .Val(sink) { sink.begin("sema.bodies.owners", "", -1, -1) }
+    ^pass: shared3.pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^facts, values_unchanged: true)
+    full_body_len: pass.environment.comptime_body_publication.length
+    earlier_body_len: if full_body_len >= added_body { full_body_len - added_body } else { 0 }
+    loop mod_idx in exact { ^_: pass.wave_state.body_calls.remove(mod_idx) }
+    ^before_results: [loop mod_idx in replay {
+        ^shell: shared3.graph_module_result_empty()
+        shell.module_identity = modules[mod_idx].module_identity
+        shell.module_name = modules[mod_idx].module_name.copy()
+        shell.source_file = modules[mod_idx].source_file.copy()
+        shell.complete = true
+        shell.move()
+    }]
+    ^parallel_jobs: [LocalSpliceModuleJob]{}
+    ^parallel_weights: [Int]{}
+    ^lead_before: [Int]{}
+    ^lead_after: [Int]{}
+    ^total_weight: 0
+    loop (replay_pos, mod_idx) in replay {
+        if shared3.held5(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) || shared3.inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) {
+            lead_before.push(replay_pos)
+            skip
+        }
+        weight: 1 + replay_nodes[replay_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
+        shell: replace(^before_results[replay_pos], shared3.graph_module_result_empty())
+        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: shell.move(), before_slot: replay_pos, body_limit: earlier_body_len})
+        parallel_weights.push(weight)
+        total_weight += weight
+    }
+    loop (owner_pos, mod_idx) in exact {
+        if shared3.held5(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) || shared3.inc_bodies_held(pass.program.registration_graph, pass.program.registration_graph.modules[mod_idx]) {
+            lead_after.push(mod_idx)
+            skip
+        }
+        weight: 1 + exact_nodes[owner_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
+        mod_row: replace(^modules[mod_idx], shared3.graph_module_result_empty())
+        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: mod_row.move(), before_slot: -1, body_limit: full_body_len})
+        parallel_weights.push(weight)
+        total_weight += weight
+    }
+    ^checked_functions: 0
+    if parallel_jobs.len() > 0 {
+        workers: if parallel_jobs.len() >= 2 { threads_mod.compiler_threads_admit(threads, parallel_jobs.len(), total_weight, 1, 0, 0) } else { 1 }
+        order: threads_mod.compiler_threads_heaviest_first(parallel_weights)
+        ^bucket_loads: [loop _ in 0..<workers { 0 }]
+        ^bucket_of: [loop _ in 0..<parallel_jobs.len() { -1 }]
+        loop pos in order {
+            ^best: 0
+            loop b in 1..<workers {
+                if bucket_loads[b] < bucket_loads[best] { best = b }
+            }
+            bucket_of[pos] = best
+            bucket_loads[best] += parallel_weights[pos]
+        }
+        ^buckets: [[LocalSpliceModuleJob]]{}
+        loop _ in 0..<workers { buckets.push([LocalSpliceModuleJob]{}) }
+        loop pos in 0..<parallel_jobs.len() {
+            job: replace(^parallel_jobs[pos], LocalSpliceModuleJob{module_index: -1, result: shared3.graph_module_result_empty()})
+            buckets[bucket_of[pos]].push(^^job)
+        }
+        parallel_jobs.clear()
+        ^non_empty: [[LocalSpliceModuleJob]]{}
+        buckets.reverse()
+        loop buckets.len() > 0 {
+            bucket: buckets.pop() ?? break
+            if bucket.len() > 0 { non_empty.push(^^bucket) }
+        }
+        ^done_parts: [LocalSpliceWorkerOut]{}
+        local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), ^non_empty, ^done_parts)
+        ^exact_pos: [Int:Int]{}
+        loop (ep, mod_idx) in exact { exact_pos[mod_idx] = ep }
+        ^codecs_by_exact: [loop _ in 0..<exact.len() { [shared3.CodecWant]{} }]
+        ^derives_by_exact: [loop _ in 0..<exact.len() { [String]{} }]
+        loop done_parts.len() > 0 {
+            ^part: done_parts.pop() ?? break
+            checked_functions += part.checked_functions
+            loop part.jobs.len() > 0 {
+                row: part.jobs.pop() ?? break
+                if row.before_slot >= 0 {
+                    ^_: replace(^before_results[row.before_slot], row.result.move())
+                } else {
+                    idx: row.module_index
+                    ^_: replace(^modules[idx], row.result.move())
+                    if exact_pos.get(idx) == .Val(ep) {
+                        codecs_by_exact[ep] = row.codec_demand.move()
+                        derives_by_exact[ep] = row.derive_demand.move()
+                    }
+                }
+            }
+        }
+        loop ep in 0..<exact.len() {
+            if codecs_by_exact[ep].len() > 0 || derives_by_exact[ep].len() > 0 {
+                shared3.demand_capture_replay(pass.program.registration_graph, codecs_by_exact[ep], derives_by_exact[ep])
+            }
+        }
+    }
+    if lead_before.len() > 0 {
+        saved_demand: shared3.demand_swap(^pass.program.registration_graph, shared3.demand_empty())
+        pass.environment.comptime_body_publication.length = earlier_body_len
+        loop replay_pos in lead_before {
+            ^_: shared3.check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, replay[replay_pos], shared3.WaveKind.Core, true, "sema.bodies.owners.before", trace_sink, ^before_results[replay_pos])
+        }
+        pass.environment.comptime_body_publication.length = full_body_len
+        ^_: shared3.demand_swap(^pass.program.registration_graph, ^^saved_demand)
+    }
+    loop mod_idx in lead_after {
+        checked_functions += shared3.check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, mod_idx, shared3.WaveKind.Core, true, "sema.bodies.owners", trace_sink, ^modules[mod_idx])
+    }
+    if trace_sink == .Val(sink) { sink.end("sema.bodies.owners", checked_functions) }
+    ^out_graph: shared3.pass_close(pass, "sema.bodies.owners", trace_sink, ^facts)
+    shared3.merge_module_type_deltas(^out_graph, ^before_results, threads)
+    shared3.merge_module_type_deltas(^out_graph, ^modules, threads)
+    if type_delta.len() > 0 { ^_: type_delta.pop() }
+    before_indexes: [loop i in 0..<before_results.len() { i }]
+    before_out = shared3.module_body_rows_take(^before_results, before_indexes)
+    return out_graph.move()
     }
 }
 
@@ -1469,16 +1714,26 @@ priv local_splice_check_pass: fn(
         }
         ^done_parts: [LocalSpliceWorkerOut]{}
         local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), ^non_empty, ^done_parts)
+        ^owner_pos_map: [Int:Int]{}
+        loop (op, mod_idx) in owner_modules { owner_pos_map[mod_idx] = op }
+        ^codecs_by_owner: [loop _ in 0..<owner_modules.len() { [shared3.CodecWant]{} }]
+        ^derives_by_owner: [loop _ in 0..<owner_modules.len() { [String]{} }]
         loop done_parts.len() > 0 {
             ^part: done_parts.pop() ?? break
             checked_functions += part.checked_functions
-            if part.codec_demand.len() > 0 || part.derive_demand.len() > 0 {
-                shared3.demand_capture_replay(pass.program.registration_graph, part.codec_demand, part.derive_demand)
-            }
             loop part.jobs.len() > 0 {
                 row: part.jobs.pop() ?? break
                 idx: row.module_index
                 ^_: replace(^modules[idx], row.result.move())
+                if owner_pos_map.get(idx) == .Val(op) {
+                    codecs_by_owner[op] = row.codec_demand.move()
+                    derives_by_owner[op] = row.derive_demand.move()
+                }
+            }
+        }
+        loop op in 0..<owner_modules.len() {
+            if codecs_by_owner[op].len() > 0 || derives_by_owner[op].len() > 0 {
+                shared3.demand_capture_replay(pass.program.registration_graph, codecs_by_owner[op], derives_by_owner[op])
             }
         }
         loop mod_idx in lead_indices {

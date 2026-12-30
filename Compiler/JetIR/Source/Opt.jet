@@ -1350,7 +1350,8 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     // lives in registers there too); its loans (`promote`) wait for O2: the
     // fields' trips to the storage around each loan grow the code.
     if caps.stack && level >= 1 && enabled2(options, "scalar") {
-        replaced: shared3.replace2(m, ^out, shared3.facts3(out), level >= 2 && enabled2(options, "promote"))
+        shared3.facts_refill(out, ^scratch.facts)
+        replaced: shared3.replace2(m, ^out, scratch.facts, level >= 2 && enabled2(options, "promote"))
         report.aggregates_replaced += replaced
         if replaced > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
         if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
@@ -1362,7 +1363,8 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
                 if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
                 shared3.with2(m, ^out, ^scratch, ^report)
                 if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
-                second: shared3.replace2(m, ^out, shared3.facts3(out), level >= 2 && enabled2(options, "promote"))
+                shared3.facts_refill(out, ^scratch.facts)
+                second: shared3.replace2(m, ^out, scratch.facts, level >= 2 && enabled2(options, "promote"))
                 report.aggregates_replaced += second
                 if second > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
                 if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
@@ -1370,10 +1372,13 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         }
     }
     if box_notes.len() > 0 { foundation.compiler_transfer_rows<String>(^report.steps, ^box_notes) }
-    if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") && shared3.opt_strength(m, ^out, shared3.facts3(out)) > 0 {
-        if checking { checking = shared3.lint2(m, lint, out, "strength", ^report) }
-        shared3.with2(m, ^out, ^scratch, ^report)
-        if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
+    if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") {
+        shared3.facts_refill(out, ^scratch.facts)
+        if shared3.opt_strength(m, ^out, scratch.facts) > 0 {
+            if checking { checking = shared3.lint2(m, lint, out, "strength", ^report) }
+            shared3.with2(m, ^out, ^scratch, ^report)
+            if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
+        }
     }
     // Simplification can expose another tiny wrapper. Keep its checked
     // operations intact. Verification and stress still exercise SSA on
@@ -1394,7 +1399,8 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
             ranges: shared3.range_wanted(m, out)
             wanted = Val(ranges)
             if ranges && may_loop && out.op.contains(shared3.Op2.Loop) {
-                ssa_done = shared3.function5(m, ^out, shared3.facts3(out), if level >= 2 { shared3.VERSION_BODY } else { shared3.VERSION_BODY_SMALL }, options, lint, ^checking, ^report)
+                shared3.facts_refill(out, ^scratch.facts)
+                ssa_done = shared3.function5(m, ^out, scratch.facts, if level >= 2 { shared3.VERSION_BODY } else { shared3.VERSION_BODY_SMALL }, options, lint, ^checking, ^report)
                 if checking && ssa_done { checking = shared3.lint2(m, lint, out, "ssa", ^report) }
             } else if ranges {
                 // With no loop, versioning only compacts and lints. Avoid
@@ -2002,17 +2008,22 @@ priv opt_sort_by_rank: fn<T>(rows: ^[T], ranks: [Int]) {
 compact_links: fn(f: ^shared3.Function) {
     ^open: [I64]{}
     loop at in 0..<f.op.len() {
-        op: f.op[at]
-        if op == .Block || op == .Loop { open.push(I64{at}) } else if op == .If {
-            f.b[at] = -1
-            open.push(I64{at})
-        } else if op == .Else { f.b[Int{open[open.len() - 1]}] = at } else if op == .End {
-            opener: Int{shared3.construct_closed(^open)}
-            f.a[at] = opener
-            if f.op[opener] == .If {
-                f.c[opener] = at
-                if f.b[opener] >= 0 { f.a[f.b[opener]] = at }
-            } else { f.a[opener] = at }
+        if f.op[at] == {
+            .Block | .Loop -> open.push(I64{at})
+            .If -> {
+                f.b[at] = -1
+                open.push(I64{at})
+            }
+            .Else -> { f.b[Int{open[open.len() - 1]}] = at }
+            .End -> {
+                opener: Int{shared3.construct_closed(^open)}
+                f.a[at] = opener
+                if f.op[opener] == .If {
+                    f.c[opener] = at
+                    if f.b[opener] >= 0 { f.a[f.b[opener]] = at }
+                } else { f.a[opener] = at }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
 }
@@ -3153,67 +3164,178 @@ facts3: fn(f: Function) -> Facts {
 // Recomputes `facts` over `f` in place: overwrites existing slot/region
 // buffers when their length matches to avoid [Int].clear() element drop loops
 // and push capacity checks.
-facts_refill: fn(f: Function, facts: ^Facts) {
-    count: f.slot_type.len()
-    op_count: f.op.len()
-    if facts.defs.len() == count {
-        loop slot in 0..<count {
-            facts.defs[slot] = if slot < f.param_count { 1 } else { 0 }
-            facts.def_at[slot] = -1
-            facts.uses[slot] = 0
+priv facts_reset_slots: fn(count: Int, param_count: Int, facts: ^Facts) {
+    prev: facts.defs.len()
+    if prev > count {
+        loop facts.defs.len() > count {
+            ^_: facts.defs.pop()
+            ^_: facts.def_at.pop()
+            ^_: facts.uses.pop()
         }
-    } else {
-        facts.defs.clear()
-        facts.def_at.clear()
-        facts.uses.clear()
-        facts.defs.try_reserve(count) !! ()
-        facts.def_at.try_reserve(count) !! ()
-        facts.uses.try_reserve(count) !! ()
-        loop slot in 0..<count {
-            facts.defs.push(if slot < f.param_count { 1 } else { 0 })
+    }
+    p_end: if param_count < count { param_count } else { count }
+    over: if prev < count { prev } else { count }
+    p_over: if p_end < over { p_end } else { over }
+    loop slot in 0..<p_over {
+        facts.defs[slot] = 1
+        facts.def_at[slot] = -1
+        facts.uses[slot] = 0
+    }
+    loop slot in p_over..<over {
+        facts.defs[slot] = 0
+        facts.def_at[slot] = -1
+        facts.uses[slot] = 0
+    }
+    if over < count {
+        need: count - over
+        facts.defs.try_reserve(need) !! ()
+        facts.def_at.try_reserve(need) !! ()
+        facts.uses.try_reserve(need) !! ()
+        loop _ in over..<p_end {
+            facts.defs.push(1)
+            facts.def_at.push(-1)
+            facts.uses.push(0)
+        }
+        p_rest: if over > p_end { over } else { p_end }
+        loop _ in p_rest..<count {
+            facts.defs.push(0)
             facts.def_at.push(-1)
             facts.uses.push(0)
         }
     }
-    reuse_region: facts.region.len() == op_count
-    if !reuse_region {
-        facts.region.clear()
-        facts.region.try_reserve(op_count) !! ()
+}
+
+priv facts_resize_region: fn(op_count: Int, facts: ^Facts) {
+    prev: facts.region.len()
+    if prev > op_count {
+        loop facts.region.len() > op_count { ^_: facts.region.pop() }
+    } else if prev < op_count {
+        need: op_count - prev
+        facts.region.try_reserve(need) !! ()
+        loop _ in 0..<need { facts.region.push(0) }
     }
+}
+
+facts_refill: fn(f: Function, facts: ^Facts) {
+    count: f.slot_type.len()
+    op_count: f.op.len()
+    facts_reset_slots(count, f.param_count, ^facts)
+    facts_resize_region(op_count, ^facts)
     facts.parent.clear()
     facts.parent.push(-1)
     ^cur: 0
     loop at in 0..<op_count {
-        op: f.op[at]
-        if op == .Else || op == .End { cur = facts.parent[cur] }
-        if reuse_region { facts.region[at] = cur } else { facts.region.push(cur) }
-        if op == .Block || op == .Loop || op == .If || op == .Else {
-            facts.parent.push(cur)
-            cur = facts.parent.len() - 1
-        }
-        // The reads of ir_x64_reads_into, counted in place.
-        form: x64_read_form(op)
-        if form != X64_READS_NONE {
-            a: f.a[at]
-            if form != X64_READS_ARGS && a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
-            if form == X64_READS_AB {
-                b: f.b[at]
-                if b >= 0 && b < count { facts.uses[b] = facts.uses[b] + 1 }
-            } else if form == X64_READS_AC {
+        if f.op[at] == {
+            .Nop | .Br | .Unreachable -> {
+                facts.region[at] = cur
+            }
+            .Block | .Loop -> {
+                facts.region[at] = cur
+                facts.parent.push(cur)
+                cur = facts.parent.len() - 1
+            }
+            .Else -> {
+                cur = facts.parent[cur]
+                facts.region[at] = cur
+                facts.parent.push(cur)
+                cur = facts.parent.len() - 1
+            }
+            .End -> {
+                cur = facts.parent[cur]
+                facts.region[at] = cur
+            }
+            .If -> {
+                facts.region[at] = cur
+                facts.parent.push(cur)
+                cur = facts.parent.len() - 1
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+            }
+            .BrIf | .Drop | .Close | .Return -> {
+                facts.region[at] = cur
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+            }
+            .Store | .StreamStore -> {
+                facts.region[at] = cur
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
                 c: f.c[at]
                 if c >= 0 && c < count { facts.uses[c] = facts.uses[c] + 1 }
-            } else if form == X64_READS_ARGS || form == X64_READS_A_ARGS {
+            }
+            .CopyBytes -> {
+                facts.region[at] = cur
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                b: f.b[at]
+                if b >= 0 && b < count { facts.uses[b] = facts.uses[b] + 1 }
+            }
+            .DropList -> {
+                facts.region[at] = cur
                 first: f.b[at]
                 loop index in first..<(first + f.c[at]) {
                     slot: f.args[index]
                     if slot >= 0 && slot < count { facts.uses[slot] = facts.uses[slot] + 1 }
                 }
             }
-        }
-        written: x64_write(f, at)
-        if written >= 0 && written < count {
-            facts.defs[written] = facts.defs[written] + 1
-            facts.def_at[written] = at
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                facts.region[at] = cur
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                facts.region[at] = cur
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                facts.region[at] = cur
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                b: f.b[at]
+                if b >= 0 && b < count { facts.uses[b] = facts.uses[b] + 1 }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .Call | .CallRuntime -> {
+                facts.region[at] = cur
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < count { facts.uses[slot] = facts.uses[slot] + 1 }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .CallIndirect -> {
+                facts.region[at] = cur
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < count { facts.uses[slot] = facts.uses[slot] + 1 }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
         }
     }
 }
@@ -3227,46 +3349,86 @@ facts_refill_counts: fn(f: Function, facts: ^Facts) {
         facts_refill(f, ^facts)
         return
     }
-    if facts.defs.len() == count {
-        loop slot in 0..<count {
-            facts.defs[slot] = if slot < f.param_count { 1 } else { 0 }
-            facts.def_at[slot] = -1
-            facts.uses[slot] = 0
-        }
-    } else {
-        facts.defs.clear()
-        facts.def_at.clear()
-        facts.uses.clear()
-        loop slot in 0..<count {
-            facts.defs.push(if slot < f.param_count { 1 } else { 0 })
-            facts.def_at.push(-1)
-            facts.uses.push(0)
-        }
-    }
+    facts_reset_slots(count, f.param_count, ^facts)
     loop at in 0..<op_count {
-        op: f.op[at]
-        form: x64_read_form(op)
-        if form != X64_READS_NONE {
-            a: f.a[at]
-            if form != X64_READS_ARGS && a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
-            if form == X64_READS_AB {
-                b: f.b[at]
-                if b >= 0 && b < count { facts.uses[b] = facts.uses[b] + 1 }
-            } else if form == X64_READS_AC {
+        if f.op[at] == {
+            .Nop | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+            .If | .BrIf | .Drop | .Close | .Return -> {
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+            }
+            .Store | .StreamStore -> {
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
                 c: f.c[at]
                 if c >= 0 && c < count { facts.uses[c] = facts.uses[c] + 1 }
-            } else if form == X64_READS_ARGS || form == X64_READS_A_ARGS {
+            }
+            .CopyBytes -> {
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                b: f.b[at]
+                if b >= 0 && b < count { facts.uses[b] = facts.uses[b] + 1 }
+            }
+            .DropList -> {
                 first: f.b[at]
                 loop index in first..<(first + f.c[at]) {
                     slot: f.args[index]
                     if slot >= 0 && slot < count { facts.uses[slot] = facts.uses[slot] + 1 }
                 }
             }
-        }
-        written: x64_write(f, at)
-        if written >= 0 && written < count {
-            facts.defs[written] = facts.defs[written] + 1
-            facts.def_at[written] = at
+            .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress -> {
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .Copy | .Move | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset -> {
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                b: f.b[at]
+                if b >= 0 && b < count { facts.uses[b] = facts.uses[b] + 1 }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .Call | .CallRuntime -> {
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < count { facts.uses[slot] = facts.uses[slot] + 1 }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
+            .CallIndirect -> {
+                a: f.a[at]
+                if a >= 0 && a < count { facts.uses[a] = facts.uses[a] + 1 }
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < count { facts.uses[slot] = facts.uses[slot] + 1 }
+                }
+                written: f.dst[at]
+                if written >= 0 && written < count {
+                    facts.defs[written] = facts.defs[written] + 1
+                    facts.def_at[written] = at
+                }
+            }
         }
     }
 }
@@ -3382,23 +3544,54 @@ priv(package) ir_opt_remap_own_meta: fn(f: ^Function, old_to_new: [Int], old_n: 
 }
 
 compact: fn(f: ^Function) {
-    ^has_nop: false
-    loop kind in f.op {
-        if kind == .Nop {
-            has_nop = true
-            break
+    old_n: f.op.len()
+    ^first_nop: -1
+    ^has_ctrl: false
+    loop at in 0..<old_n {
+        if f.op[at] == {
+            .Nop -> {
+                if first_nop < 0 { first_nop = at }
+                if has_ctrl { break }
+            }
+            .Block | .Loop | .If | .Else | .End -> {
+                has_ctrl = true
+                if first_nop >= 0 { break }
+            }
+            .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
-    if !has_nop {
-        compact_links(^f)
+    if first_nop < 0 {
+        if has_ctrl { compact_links(^f) }
         return
     }
     // Single pass: move kept rows down over Nops and recompute structural
     // indices simultaneously, then pop the freed tail.
-    old_n: f.op.len()
     has_own_meta: opt_has_own_meta(f)
     ^old_to_new: [Int]{}
     if has_own_meta { old_to_new.try_reserve(old_n + 1) !! () }
+    if !has_ctrl && !has_own_meta {
+        ^kept: first_nop
+        loop at in (first_nop + 1)..<old_n {
+            op: f.op[at]
+            if op == .Nop { skip }
+            f.op[kept] = op.copy()
+            f.dst[kept] = f.dst[at]
+            f.a[kept] = f.a[at]
+            f.b[kept] = f.b[at]
+            f.c[kept] = f.c[at]
+            f.code_line[kept] = f.code_line[at]
+            kept += 1
+        }
+        loop f.op.len() > kept {
+            ^_: f.op.pop()
+            ^_: f.dst.pop()
+            ^_: f.a.pop()
+            ^_: f.b.pop()
+            ^_: f.c.pop()
+            ^_: f.code_line.pop()
+        }
+        return
+    }
     ^kept: 0
     ^open: [I64]{}
     loop at in 0..<old_n {
@@ -3413,16 +3606,22 @@ compact: fn(f: ^Function) {
             f.c[kept] = f.c[at]
             f.code_line[kept] = f.code_line[at]
         }
-        if op == .Block || op == .Loop { open.push(I64{kept}) } else if op == .If {
-            f.b[kept] = -1
-            open.push(I64{kept})
-        } else if op == .Else { f.b[Int{open[open.len() - 1]}] = kept } else if op == .End {
-            opener: Int{construct_closed(^open)}
-            f.a[kept] = opener
-            if f.op[opener] == .If {
-                f.c[opener] = kept
-                if f.b[opener] >= 0 { f.a[f.b[opener]] = kept }
-            } else { f.a[opener] = kept }
+        if op == {
+            .Block | .Loop -> open.push(I64{kept})
+            .If -> {
+                f.b[kept] = -1
+                open.push(I64{kept})
+            }
+            .Else -> { f.b[Int{open[open.len() - 1]}] = kept }
+            .End -> {
+                opener: Int{construct_closed(^open)}
+                f.a[kept] = opener
+                if f.op[opener] == .If {
+                    f.c[opener] = kept
+                    if f.b[opener] >= 0 { f.a[f.b[opener]] = kept }
+                } else { f.a[opener] = kept }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
         kept += 1
     }
@@ -3446,20 +3645,57 @@ compact: fn(f: ^Function) {
 // nesting stay; only rows move down, each with its region and, for the
 // write a slot's def_at names, that position.
 compact_facts: fn(f: ^Function, facts: ^Facts) {
-    ^has_nop: false
-    loop kind in f.op {
-        if kind == .Nop {
-            has_nop = true
-            break
+    old_n: f.op.len()
+    ^first_nop: -1
+    ^has_ctrl: false
+    loop at in 0..<old_n {
+        if f.op[at] == {
+            .Nop -> {
+                if first_nop < 0 { first_nop = at }
+                if has_ctrl { break }
+            }
+            .Block | .Loop | .If | .Else | .End -> {
+                has_ctrl = true
+                if first_nop >= 0 { break }
+            }
+            .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
     }
-    if !has_nop {
-        compact_links(^f)
+    if first_nop < 0 {
+        if has_ctrl { compact_links(^f) }
         return
     }
     count: facts.defs.len()
-    old_n: f.op.len()
     has_own_meta: opt_has_own_meta(f)
+    if !has_ctrl && !has_own_meta {
+        ^kept: first_nop
+        loop at in (first_nop + 1)..<old_n {
+            op: f.op[at]
+            if op == .Nop { skip }
+            facts.region[kept] = facts.region[at]
+            written: x64_write(f, at)
+            if written >= 0 && written < count && facts.def_at[written] == at {
+                facts.def_at[written] = kept
+            }
+            f.op[kept] = op.copy()
+            f.dst[kept] = f.dst[at]
+            f.a[kept] = f.a[at]
+            f.b[kept] = f.b[at]
+            f.c[kept] = f.c[at]
+            f.code_line[kept] = f.code_line[at]
+            kept += 1
+        }
+        loop f.op.len() > kept {
+            ^_: f.op.pop()
+            ^_: f.dst.pop()
+            ^_: f.a.pop()
+            ^_: f.b.pop()
+            ^_: f.c.pop()
+            ^_: f.code_line.pop()
+            ^_: facts.region.pop()
+        }
+        return
+    }
     ^old_to_new: [Int]{}
     if has_own_meta { old_to_new.try_reserve(old_n + 1) !! () }
     ^kept: 0
@@ -3481,16 +3717,22 @@ compact_facts: fn(f: ^Function, facts: ^Facts) {
             f.c[kept] = f.c[at]
             f.code_line[kept] = f.code_line[at]
         }
-        if op == .Block || op == .Loop { open.push(I64{kept}) } else if op == .If {
-            f.b[kept] = -1
-            open.push(I64{kept})
-        } else if op == .Else { f.b[Int{open[open.len() - 1]}] = kept } else if op == .End {
-            opener: Int{construct_closed(^open)}
-            f.a[kept] = opener
-            if f.op[opener] == .If {
-                f.c[opener] = kept
-                if f.b[opener] >= 0 { f.a[f.b[opener]] = kept }
-            } else { f.a[opener] = kept }
+        if op == {
+            .Block | .Loop -> open.push(I64{kept})
+            .If -> {
+                f.b[kept] = -1
+                open.push(I64{kept})
+            }
+            .Else -> { f.b[Int{open[open.len() - 1]}] = kept }
+            .End -> {
+                opener: Int{construct_closed(^open)}
+                f.a[kept] = opener
+                if f.op[opener] == .If {
+                    f.c[opener] = kept
+                    if f.b[opener] >= 0 { f.a[f.b[opener]] = kept }
+                } else { f.a[opener] = kept }
+            }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
         }
         kept += 1
     }

@@ -34,30 +34,244 @@ PackedReads: struct {
     reads: [PackedRead]{[PackedRead]{}},
 }
 
+priv referent_same: fn(left: shared3.NameReferent, right: shared3.NameReferent) -> Bool {
+    left.span.start == right.span.start &&
+        left.span.end == right.span.end &&
+        left.module_identity.id == right.module_identity.id &&
+        left.kind == right.kind &&
+        left.name == right.name &&
+        left.owner == right.owner
+}
+
 priv pack_reads: fn(rows: ^^[shared3.NameReferenceFact]) -> PackedReads {
     ^packed: PackedReads{}
+    if rows.len() == 0 { return packed }
     ^latest: [U32:Int]{}
     packed.reads.try_reserve(rows.len()) !! ()
+    ^last_body: -1
     loop fact in rows.move() {
         id: fact.symbol.id.id
         ^slot: latest.get(id) ?? -1
-        if slot < 0 || packed.symbols[slot] != fact.symbol {
+        if slot < 0 || !referent_same(packed.symbols[slot], fact.symbol) {
             slot = packed.symbols.len()
             latest[id] = slot
             packed.symbols.push(fact.symbol.move())
         }
-        if packed.bodies.len() == 0 || packed.bodies[packed.bodies.len() - 1] != fact.body {
+        if last_body < 0 || packed.bodies[last_body] != fact.body {
+            last_body = packed.bodies.len()
             packed.bodies.push(fact.body.move())
         }
-        packed.reads.push(PackedRead{span: fact.span, symbol: slot, kind: fact.kind.move(), body: packed.bodies.len() - 1})
+        packed.reads.push(PackedRead{span: fact.span, symbol: slot, kind: fact.kind.move(), body: last_body})
     }
     packed
 }
 
 priv unpack_reads: fn(packed: ^^PackedReads) -> [shared3.NameReferenceFact] {
-    [loop read in packed.reads {
-        shared3.NameReferenceFact{span: read.span, symbol: packed.symbols[read.symbol].copy(), kind: read.kind.copy(), body: packed.bodies[read.body].copy()}
-    }]
+    ^out: [shared3.NameReferenceFact]{}
+    if packed.reads.len() == 0 { return out }
+    out.try_reserve(packed.reads.len()) !! ()
+    loop read in packed.reads {
+        out.push(shared3.NameReferenceFact{span: read.span, symbol: packed.symbols[read.symbol].copy(), kind: read.kind.copy(), body: packed.bodies[read.body].copy()})
+    }
+    out
+}
+
+priv PackReadJob: struct {
+    index: Int,
+    rows: [shared3.NameReferenceFact],
+}
+
+priv PackReadDone: struct {
+    index: Int,
+    packed: PackedReads,
+}
+
+priv pack_read_part: fn(jobs: ^^[PackReadJob]) -> [PackReadDone] {
+    ^pending: jobs.move()
+    ^out: [PackReadDone]{}
+    out.try_reserve(pending.len()) !! ()
+    loop i in 0..<pending.len() {
+        rows: replace(^pending[i].rows, [shared3.NameReferenceFact]{})
+        out.push(PackReadDone{index: pending[i].index, packed: pack_reads(^^rows)})
+    }
+    pending.clear()
+    out
+}
+
+priv pack_read_parts: fn(parts: ^[[PackReadJob]], done: ^[[PackReadDone]]) {
+    if parts.len() == 0 { return }
+    last: parts.len() - 1
+    part: replace(^parts[last], [PackReadJob]{})
+    ^_: parts.pop()
+    if parts.len() == 0 {
+        done.push(pack_read_part(^^part))
+        return
+    }
+    sema_pack_read_threads: #Task(.Group) {
+        head: #Task pack_read_part(^^part)
+        pack_read_parts(^parts, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv pack_reads_modules: fn(modules: ^[shared3.GraphModuleResult], threads: threads_mod.CompilerThreads, read_count: ^Int, symbol_count: ^Int) -> [PackedReads] {
+    ^reserved: [loop _ in 0..<modules.len() { PackedReads{} }]
+    ^active: [Int]{}
+    ^weights: [Int]{}
+    ^total_reads: 0
+    loop i in 0..<modules.len() {
+        count: modules[i].name_references.len()
+        if count == 0 { skip }
+        active.push(i)
+        weights.push(count)
+        total_reads += count
+    }
+    if active.len() == 0 { return reserved }
+    workers: threads_mod.compiler_threads_admit(threads, active.len(), total_reads, 4096, 0, 0)
+    if workers <= 1 {
+        loop i in active {
+            packed: pack_reads(replace(^modules[i].name_references, [shared3.NameReferenceFact]{}))
+            read_count += packed.reads.len()
+            symbol_count += packed.symbols.len()
+            reserved[i] = packed.move()
+        }
+        return reserved
+    }
+    ^part_work: [loop _ in 0..<workers { 0 }]
+    ^part_for: [loop _ in 0..<active.len() { 0 }]
+    loop a in threads_mod.compiler_threads_heaviest_first(weights) {
+        ^best: 0
+        loop p in 1..<workers {
+            if part_work[p] < part_work[best] { best = p }
+        }
+        part_for[a] = best
+        part_work[best] += weights[a]
+    }
+    ^parts: [[PackReadJob]]{}
+    loop _ in 0..<workers { parts.push([PackReadJob]{}) }
+    loop a in 0..<active.len() {
+        idx: active[a]
+        rows: replace(^modules[idx].name_references, [shared3.NameReferenceFact]{})
+        parts[part_for[a]].push(PackReadJob{index: idx, rows: rows.move()})
+    }
+    ^non_empty: [[PackReadJob]]{}
+    loop p in 0..<parts.len() {
+        if parts[p].len() > 0 {
+            part: replace(^parts[p], [PackReadJob]{})
+            non_empty.push(^^part)
+        }
+    }
+    parts.clear()
+    ^done_parts: [[PackReadDone]]{}
+    pack_read_parts(^non_empty, ^done_parts)
+    loop pi in 0..<done_parts.len() {
+        loop ri in 0..<done_parts[pi].len() {
+            idx: done_parts[pi][ri].index
+            packed: replace(^done_parts[pi][ri].packed, PackedReads{})
+            read_count += packed.reads.len()
+            symbol_count += packed.symbols.len()
+            reserved[idx] = packed.move()
+        }
+    }
+    done_parts.clear()
+    reserved
+}
+
+priv UnpackReadJob: struct {
+    index: Int,
+    packed: PackedReads,
+}
+
+priv UnpackReadDone: struct {
+    index: Int,
+    rows: [shared3.NameReferenceFact],
+}
+
+priv unpack_read_part: fn(jobs: ^^[UnpackReadJob]) -> [UnpackReadDone] {
+    ^pending: jobs.move()
+    ^out: [UnpackReadDone]{}
+    out.try_reserve(pending.len()) !! ()
+    loop i in 0..<pending.len() {
+        packed: replace(^pending[i].packed, PackedReads{})
+        out.push(UnpackReadDone{index: pending[i].index, rows: unpack_reads(^^packed)})
+    }
+    pending.clear()
+    out
+}
+
+priv unpack_read_parts: fn(parts: ^[[UnpackReadJob]], done: ^[[UnpackReadDone]]) {
+    if parts.len() == 0 { return }
+    last: parts.len() - 1
+    part: replace(^parts[last], [UnpackReadJob]{})
+    ^_: parts.pop()
+    if parts.len() == 0 {
+        done.push(unpack_read_part(^^part))
+        return
+    }
+    sema_unpack_read_threads: #Task(.Group) {
+        head: #Task unpack_read_part(^^part)
+        unpack_read_parts(^parts, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.GraphModuleResult], threads: threads_mod.CompilerThreads) {
+    ^owned: reserved.move()
+    ^active: [Int]{}
+    ^weights: [Int]{}
+    ^total_reads: 0
+    loop i in 0..<owned.len() {
+        count: owned[i].reads.len()
+        if count == 0 { skip }
+        active.push(i)
+        weights.push(count)
+        total_reads += count
+    }
+    if active.len() == 0 { return }
+    workers: threads_mod.compiler_threads_admit(threads, active.len(), total_reads, 4096, 0, 0)
+    if workers <= 1 {
+        loop i in active {
+            packed: replace(^owned[i], PackedReads{})
+            modules[i].name_references = unpack_reads(^^packed)
+        }
+        return
+    }
+    ^part_work: [loop _ in 0..<workers { 0 }]
+    ^part_for: [loop _ in 0..<active.len() { 0 }]
+    loop a in threads_mod.compiler_threads_heaviest_first(weights) {
+        ^best: 0
+        loop p in 1..<workers {
+            if part_work[p] < part_work[best] { best = p }
+        }
+        part_for[a] = best
+        part_work[best] += weights[a]
+    }
+    ^parts: [[UnpackReadJob]]{}
+    loop _ in 0..<workers { parts.push([UnpackReadJob]{}) }
+    loop a in 0..<active.len() {
+        idx: active[a]
+        packed: replace(^owned[idx], PackedReads{})
+        parts[part_for[a]].push(UnpackReadJob{index: idx, packed: packed.move()})
+    }
+    owned.clear()
+    ^non_empty: [[UnpackReadJob]]{}
+    loop p in 0..<parts.len() {
+        if parts[p].len() > 0 {
+            part: replace(^parts[p], [UnpackReadJob]{})
+            non_empty.push(^^part)
+        }
+    }
+    parts.clear()
+    ^done_parts: [[UnpackReadDone]]{}
+    unpack_read_parts(^non_empty, ^done_parts)
+    loop pi in 0..<done_parts.len() {
+        loop ri in 0..<done_parts[pi].len() {
+            idx: done_parts[pi][ri].index
+            rows: replace(^done_parts[pi][ri].rows, [shared3.NameReferenceFact]{})
+            modules[idx].name_references = rows.move()
+        }
+    }
+    done_parts.clear()
 }
 
 #Test("packed reads preserve scoped symbols and repeated body keys") {
@@ -484,18 +698,26 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
             if bodies.carried.len() > 0 {
                 prev: replace(^bodies.carried[0], shared3.pass_facts_new())
                 bodies.carried.clear()
-                ^recheck_seed: shared3.pass_facts_new()
-                recheck_seed.graph_facts_valid = false
-                recheck_seed.wave_state = prev.wave_state.move()
-                recheck_seed.values_carried = prev.values_carried
-                recheck_seed.body_values = prev.body_values.move()
-                recheck_seed.constant_values = prev.constant_values.move()
-                recheck_seed.checked_types_carried = prev.checked_types_carried
-                recheck_seed.checked_types = prev.checked_types.move()
-                recheck_seed.checked_type_names = prev.checked_type_names.move()
-                recheck_seed.checked_type_name_rows = prev.checked_type_name_rows.move()
-                recheck_seed.has_computed_fields = prev.has_computed_fields
-                recheck_facts.push(^^recheck_seed)
+                if !unions.minted {
+                    // Failure projection changes only function failure carriers
+                    // when no union enum was minted; graph-derived pass facts
+                    // (boxed edges, copy facts, write windows, memory plan)
+                    // remain valid and need not be recomputed.
+                    recheck_facts.push(^^prev)
+                } else {
+                    ^recheck_seed: shared3.pass_facts_new()
+                    recheck_seed.graph_facts_valid = false
+                    recheck_seed.wave_state = prev.wave_state.move()
+                    recheck_seed.values_carried = prev.values_carried
+                    recheck_seed.body_values = prev.body_values.move()
+                    recheck_seed.constant_values = prev.constant_values.move()
+                    recheck_seed.checked_types_carried = prev.checked_types_carried
+                    recheck_seed.checked_types = prev.checked_types.move()
+                    recheck_seed.checked_type_names = prev.checked_type_names.move()
+                    recheck_seed.checked_type_name_rows = prev.checked_type_name_rows.move()
+                    recheck_seed.has_computed_fields = prev.has_computed_fields
+                    recheck_facts.push(^^recheck_seed)
+                }
             }
             seal: after_body_graph.core_seal
             after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, bodies.checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
@@ -652,15 +874,9 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     liveness: side_checked.liveness.move()
     lifecycle: side_checked.lifecycle.move()
     field_caps: side_checked.type_caps.move()
-    ^reserved_reads: [PackedReads]{}
     ^read_count: 0
     ^symbol_count: 0
-    loop i in 0..<modules.len() {
-        packed: pack_reads(replace(^modules[i].name_references, [shared3.NameReferenceFact]{}))
-        read_count += packed.reads.len()
-        symbol_count += packed.symbols.len()
-        reserved_reads.push(^^packed)
-    }
+    reserved_reads: pack_reads_modules(^modules, threads, ^read_count, ^symbol_count)
     if trace_sink == .Val(observer) {
         observer.progress("counters.retained149.reads", read_count, -1)
         observer.progress("counters.retained149.symbols", symbol_count, -1)
@@ -755,10 +971,7 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
             walked = walk_all(final_graph, walk_inputs)!
         }
     }
-    loop reserved_reads.len() > 0 {
-        packed: reserved_reads.pop() ?? break
-        modules[reserved_reads.len()].name_references = unpack_reads(^^packed)
-    }
+    unpack_reads_modules(^^reserved_reads, ^modules, threads)
     final_graph.symbols = effects.symbols.move()
     effects.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
     if trace_sink == .Val(sink) { sink.begin("sema.seal", "", -1, -1) }

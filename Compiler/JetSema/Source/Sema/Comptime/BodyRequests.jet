@@ -469,28 +469,48 @@ priv rule_source_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], sta
     }
 }
 
-priv rule_prepare_sources: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads) Err! {
+priv rule_prepare_sources: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
+    if cache.type_info_cache[0].sources.len() != graph.modules.len() {
+        cache.type_info_cache[0].sources = [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
+        sources_built = [loop _ in 0..<graph.modules.len() { false }]
+    }
     ^modules: [Int]{}
     ^pending: [Int:Bool]{}
     loop job in jobs {
         m: job.canonical >> 32
-        if pending.has_key(m) { skip }
+        if sources_built[m] || pending.has_key(m) { skip }
         pending[m] = true
         modules.push(m)
     }
+    if modules.len() == 0 { return }
     ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 1, graph.modules.len() * 256, 0)
     ^parts: [[shared3.ComptimeReflectionSource]]{}
     rule_source_parts(graph, modules, 0, ways, ^parts)!
-    ^sources: [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
     ^cursor: 0
     loop {
         ^part: parts.pop() ?? break
         loop i in 0..<part.len() {
-            sources[modules[cursor]] = replace(^part[i], shared3.comptime_reflection_no_source())
+            m: modules[cursor]
+            cache.type_info_cache[0].sources[m] = replace(^part[i], shared3.comptime_reflection_no_source())
+            sources_built[m] = true
             cursor += 1
         }
     }
-    cache.type_info_cache[0].sources = sources.move()
+}
+
+priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
+    if !cache.type_info_cache[0].impls.built && threads_mod.compiler_threads_limit(threads) >= 2 {
+        sema_rule_prepare_group: #Task(.Group) {
+            impls_task: #Task shared3.trait_impl_index(graph)
+            rule_prepare_registries(graph, ^cache, jobs, threads)!
+            rule_prepare_sources(graph, ^cache, jobs, threads, ^sources_built)!
+            cache.type_info_cache[0].impls = threads_mod.compiler_threads_joined(^^impls_task)
+        }
+        return
+    }
+    rule_prepare_registries(graph, ^cache, jobs, threads)!
+    rule_prepare_sources(graph, ^cache, jobs, threads, ^sources_built)!
+    if !cache.type_info_cache[0].impls.built { cache.type_info_cache[0].impls = shared3.trait_impl_index(graph) }
 }
 
 priv RuleTypePart: struct {
@@ -572,7 +592,7 @@ priv rule_type_land: fn(table: ^foundation.Interner, parts: ^[RuleTypePart], rea
 
 // Only misses require the whole-graph layout engine. Land each delta in
 // job order and remap every handle before making any record reusable.
-priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads) Err! {
+priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
     if jobs.len() == 0 { return }
     ^layout_delta: [foundation.InternerDelta]{}
     shared3.sema_rule_target_cache_ensure_type_info(^layout_delta, graph, ^cache)
@@ -580,15 +600,10 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         ^owned: delta
         ^_: foundation.interner_merge_delta(^graph.interner, ^owned)
     }
-    rule_prepare_registries(graph, ^cache, jobs, threads)!
-    rule_prepare_sources(graph, ^cache, jobs, threads)!
-    if !cache.type_info_cache[0].impls.built { cache.type_info_cache[0].impls = shared3.trait_impl_index(graph) }
+    rule_prepare_all(graph, ^cache, jobs, threads, ^sources_built)!
     ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, graph.modules.len() * 256, 0)
     ^parts: [RuleTypePart]{}
     rule_type_parts(graph, cache.type_info_cache[0], jobs, 0, ways, ^parts)!
-    // The texts serve one frontier: keeping their tokens would hold most of
-    // the program's twice.
-    cache.type_info_cache[0].sources = [shared3.ComptimeReflectionSource]{}
     ^ready: [RuleTypePart]{}
     rule_type_land(^graph.interner, ^parts, ^ready)!
     ^start: 0
@@ -621,6 +636,7 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
     ^rows: [Int:Int]{}
     ^aliases: [[String]]{}
     ^ordered: [Int]{}
+    ^sources_built: [Bool]{}
     ^cursor: 0
     loop cursor < identities.len() {
         first: ordered.len()
@@ -656,7 +672,7 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
             aliases.push([String]{identity.copy()})
             ordered.push(packed)
         }
-        rule_type_materialize(^graph, ^cache, jobs, threads)!
+        rule_type_materialize(^graph, ^cache, jobs, threads, ^sources_built)!
         // Replay hits and misses in discovery order, including all-hit
         // frontiers. A failed reflection is not a persistent negative hit.
         loop (requested, canonical) in forward {
@@ -672,6 +688,11 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 shared3.sema_rule_add_identity(id, ^cache.seen_identities, ^identities)
             }
         }
+    }
+    // The texts serve one flush: keeping their tokens would hold most of the
+    // program's twice.
+    if cache.type_info_cache.len() > 0 {
+        cache.type_info_cache[0].sources = [shared3.ComptimeReflectionSource]{}
     }
     loop ordered.len() > 0 {
         ^keys: aliases.pop() ?? break
@@ -859,7 +880,8 @@ comptime_body_lands_in: fn(values: ComptimeBodyValues, module_identity: names_mo
         guard: shared.guard_read()
         if guard.value.len() > 0 {
             slot: comptime_module_slot(guard.value[0].modules, module_identity) ?? return false
-            loop (key, _) in guard.value[0].first_rows[slot].rows {
+            loop (key, row) in guard.value[0].first_rows[slot].rows {
+                if row >= values.length { skip }
                 if key.site.start >= declaration.start && key.site.end <= declaration.end { return true }
             }
         }

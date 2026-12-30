@@ -115,34 +115,120 @@ read_decline_reason: fn(m: shared3.Module, f: shared3.Function, at: Int, read: I
 find_mem_aliases: fn(f: shared3.Function, facts: shared3.Facts, alloc_size: [Int], null_move: [Bool], safe: Bool) -> [Bool] {
     count: f.slot_type.len()
     ^alias: [Bool]{}
+    alias.try_reserve(count) !! ()
+    ^any_alias: false
     loop slot in 0..<count {
         ^ok: slot >= f.param_count && alloc_size[slot] < 0 && facts.defs[slot] == 1
         if ok {
             def: facts.def_at[slot]
             ok = def >= 0 && f.op[def] == .Move && !null_move[def] && f.a[def] >= 0 && f.a[def] != slot
+            if ok { any_alias = true }
         }
         alias.push(ok)
     }
-    ^reads: [Int]{}
+    if !any_alias { return alias }
     loop at in 0..<f.op.len() {
-        op: f.op[at]
-        shared3.x64_reads_into(f, at, ^reads)
-        loop slot in reads {
-            if slot < 0 || slot >= count || !alias[slot] { skip }
-            if op == .Load {
-                if f.a[at] != slot { alias[slot] = false }
-            } else if op == .Store {
-                if f.a[at] != slot || f.c[at] == slot { alias[slot] = false }
-            } else if op == .CopyBytes {
-                if f.a[at] != slot && f.b[at] != slot { alias[slot] = false }
-            } else if op == .Offset {
-                if f.a[at] != slot { alias[slot] = false }
-            } else if op == .Add {
-                if !safe || (f.a[at] == slot) == (f.b[at] == slot) { alias[slot] = false }
-            } else { alias[slot] = false }
+        if f.op[at] == {
+            // Load/Offset/CopyBytes only read base/src/dst address operands,
+            // which are always legal memory uses for an alias.
+            .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable | .Load | .Offset | .CopyBytes -> {}
+            .Store -> {
+                c: f.c[at]
+                if c >= 0 && c < count && alias[c] { alias[c] = false }
+            }
+            .StreamStore -> {
+                a: f.a[at]
+                if a >= 0 && a < count && alias[a] { alias[a] = false }
+                c: f.c[at]
+                if c >= 0 && c < count && alias[c] { alias[c] = false }
+            }
+            .Add -> {
+                a: f.a[at]
+                b: f.b[at]
+                if !safe || a == b {
+                    if a >= 0 && a < count && alias[a] { alias[a] = false }
+                    if b >= 0 && b < count && alias[b] { alias[b] = false }
+                }
+            }
+            .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .If | .BrIf | .Return -> {
+                a: f.a[at]
+                if a >= 0 && a < count && alias[a] { alias[a] = false }
+            }
+            .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                a: f.a[at]
+                if a >= 0 && a < count && alias[a] { alias[a] = false }
+                b: f.b[at]
+                if b >= 0 && b < count && alias[b] { alias[b] = false }
+            }
+            .Call | .CallRuntime | .DropList -> {
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < count && alias[slot] { alias[slot] = false }
+                }
+            }
+            .CallIndirect -> {
+                a: f.a[at]
+                if a >= 0 && a < count && alias[a] { alias[a] = false }
+                first: f.b[at]
+                loop index in first..<(first + f.c[at]) {
+                    slot: f.args[index]
+                    if slot >= 0 && slot < count && alias[slot] { alias[slot] = false }
+                }
+            }
         }
     }
     alias
+}
+
+priv check_local_box_read: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, slot: Int, count: Int, box_drops: shared3.BoxDropTable, unique: Int, release: Int, free: Int, null_move: [Bool], mem_alias: [Bool], in_group: [Bool], base: [Int], shift: [Int], group_min: [Int], uf: ^[Int], group_ok: ^[Bool], group_reason: ^[String], group_dropped: ^[Bool], group_field_drop: ^[Bool], changed: ^Bool) {
+    holder: of(base, slot)
+    if holder < 0 || holder >= count || !in_group[holder] { return }
+    g: uf_find(^uf, holder)
+    if !group_ok[g] { return }
+    // Proven-null Move is rewritten to `Const dst <- 0` and does not read `slot`.
+    if null_move[at] { return }
+    op: f.op[at]
+    // Pure memory-only alias Move: checked as a derived address.
+    if op == .Move && f.dst[at] >= 0 && f.dst[at] < count && mem_alias[f.dst[at]] && base[f.dst[at]] == holder {
+        return
+    }
+    // Intra-group ownership Move.
+    if op == .Move && slot == holder && f.dst[at] >= 0 && f.dst[at] < count && in_group[f.dst[at]] && uf_find(^uf, f.dst[at]) == g {
+        return
+    }
+    if op == .Drop && slot == holder {
+        trow: f.slot_type[slot]
+        has_plan: trow >= 0 && trow < box_drops.ok.len() && box_drops.ok[trow] && box_drops.start[trow] < box_drops.end[trow]
+        if has_plan {
+            ^plan_ok: true
+            loop fi in box_drops.start[trow]..<box_drops.end[trow] {
+                fld: box_drops.fields[fi]
+                fsize: m.types[fld.row].size
+                if fld.offset < 0 || fld.offset + fsize > group_min[g] || (!fld.by_addr && (fsize < 1 || fsize > 8)) {
+                    plan_ok = false
+                    break
+                }
+            }
+            if plan_ok {
+                group_field_drop[g] = true
+            } else {
+                decline_group(^group_ok, ^group_reason, g, "dropped field outside box")
+                changed = true
+            }
+            return
+        }
+        group_dropped[g] = true
+        if !frees_only(m, trow) {
+            decline_group(^group_ok, ^group_reason, g, "box holds droppable or closeable value")
+            changed = true
+        }
+        return
+    }
+    if !read2(m, f, facts, at, slot, holder, shift[slot], group_min[g], base, unique, release, free) {
+        decline_group(^group_ok, ^group_reason, g, read_decline_reason(m, f, at, slot, holder, shift[slot]))
+        changed = true
+    }
 }
 
 // Structured control-flow successors for each instruction of `f` (skipping
@@ -344,32 +430,28 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
     // non-const-0, non-null-branch Moves seeded at small fresh allocation sites.
     ^uf: [Int]{}
     ^in_group: [Bool]{}
+    uf.try_reserve(count) !! ()
+    in_group.try_reserve(count) !! ()
     loop slot in 0..<count {
         uf.push(slot)
         in_group.push(alloc_size[slot] >= 0)
     }
-    ^grew: true
+    ^cand_moves: [Int]{}
+    loop at in 0..<n {
+        if f.op[at] != .Move || null_move[at] { skip }
+        dst: f.dst[at]
+        src: f.a[at]
+        if dst < 0 || dst >= count || src < 0 || src >= count || dst == src || mem_alias[dst] { skip }
+        cand_moves.push(at)
+    }
+    ^grew: cand_moves.len() > 0
     loop grew {
         grew = false
-        loop at in 0..<n {
-            if f.op[at] != .Move { skip }
+        loop at in cand_moves {
             dst: f.dst[at]
             src: f.a[at]
-            if dst < 0 || dst >= count || src < 0 || src >= count || dst == src { skip }
-            if mem_alias[dst] || null_move[at] { skip }
-            if (shared3.const_at(f, facts, src, at) ?? -1) == 0 { skip }
             if !in_group[src] && !in_group[dst] { skip }
-            if dst < f.param_count || src < f.param_count {
-                // Moving into or from a parameter will be poisoned in write check.
-                if !in_group[dst] {
-                    in_group[dst] = true
-                    grew = true
-                }
-                if !in_group[src] {
-                    in_group[src] = true
-                    grew = true
-                }
-            }
+            if (shared3.const_at(f, facts, src, at) ?? -1) == 0 { skip }
             if !in_group[dst] {
                 in_group[dst] = true
                 grew = true
@@ -395,6 +477,13 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
     ^group_max: [Int]{}
     ^group_nullable: [Bool]{}
     ^group_rep_row: [Int]{}
+    group_seen.try_reserve(count) !! ()
+    group_ok.try_reserve(count) !! ()
+    group_reason.try_reserve(count) !! ()
+    group_min.try_reserve(count) !! ()
+    group_max.try_reserve(count) !! ()
+    group_nullable.try_reserve(count) !! ()
+    group_rep_row.try_reserve(count) !! ()
     loop _ in 0..<count {
         group_seen.push(false)
         group_ok.push(false)
@@ -451,17 +540,56 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
         decline_group(^group_ok, ^group_reason, g, "non-local write")
     }
 
+    ^any_ok_after_writes: false
+    loop g in 0..<count {
+        if group_seen[g] && group_ok[g] {
+            any_ok_after_writes = true
+            break
+        }
+    }
+    if !any_ok_after_writes {
+        record_decline_notes(m, f, ^notes, group_seen, group_ok, group_reason)
+        return 0
+    }
+
+    // Pre-collect candidate derived-address ops once so fixed-point passes
+    // only visit relevant Move/Offset/Add rows.
+    ^derived_ops: [Int]{}
+    loop at in 0..<n {
+        op: f.op[at]
+        if op != .Move && op != .Offset && (!safe || op != .Add) { skip }
+        dst: f.dst[at]
+        if dst < f.param_count || dst >= count || facts.defs[dst] != 1 { skip }
+        if op == .Move && !mem_alias[dst] { skip }
+        derived_ops.push(at)
+    }
+
     // Outer fixed point: if liveness or the frame budget declines a group
     // whose unique test had marked an Else arm dead, re-run the read check
     // with that Else arm live again so no sibling group can rely on it.
-    ^reads: [Int]{}
     ^dead: [Bool]{}
+    dead.try_reserve(n) !! ()
+    loop _ in 0..<n { dead.push(false) }
     ^base: [Int]{}
     ^shift: [Int]{}
+    ^group_dropped: [Bool]{}
+    ^group_stored_drop: [Bool]{}
+    ^group_field_drop: [Bool]{}
+    base.try_reserve(count) !! ()
+    shift.try_reserve(count) !! ()
+    group_dropped.try_reserve(count) !! ()
+    group_stored_drop.try_reserve(count) !! ()
+    group_field_drop.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        base.push(-1)
+        shift.push(0)
+        group_dropped.push(false)
+        group_stored_drop.push(false)
+        group_field_drop.push(false)
+    }
     ^group_members: [[Int]]{}
     ^slot_color: [Int]{}
     ^group_colors: [Int]{}
-    ^group_field_drop: [Bool]{}
     ^bool_row: -1
     loop row in 0..<m.types.len() {
         if m.types[row].kind == .Bool {
@@ -471,15 +599,18 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
     }
     ^outer_changed: true
     ^frame_used_final: frame_used_in
+    ^prev_dead: false
     loop outer_changed {
         outer_changed = false
         ^any_dead: false
         ^changed: true
         loop changed {
             changed = false
+            if prev_dead {
+                loop at in 0..<n { dead[at] = false }
+                prev_dead = false
+            }
             any_dead = false
-            dead = [Bool]{}
-            loop _ in 0..<n { dead.push(false) }
             loop at in 0..<n {
                 if f.op[at] != .If || f.b[at] < 0 || f.a[at] < 0 || facts.defs[f.a[at]] != 1 { skip }
                 test: facts.def_at[f.a[at]]
@@ -489,26 +620,28 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
                 loop k in (f.b[at] + 1)..<f.c[at] {
                     dead[k] = true
                     any_dead = true
+                    prev_dead = true
                 }
             }
             // Derived addresses: Offset inside the box, safe-function Add on a
             // zero-shift base, and single-def memory-only Move aliases. `base[d]`
             // records the specific group slot `v` that `d` derives from.
-            base = [Int]{}
-            shift = [Int]{}
-            loop _ in 0..<count {
-                base.push(-1)
-                shift.push(0)
+            loop slot in 0..<count {
+                base[slot] = -1
+                shift[slot] = 0
+                group_dropped[slot] = false
+                group_stored_drop[slot] = false
+                group_field_drop[slot] = false
             }
-            ^offset_changed: true
+            ^offset_changed: derived_ops.len() > 0
             loop offset_changed {
                 offset_changed = false
-                loop at in 0..<n {
+                loop at in derived_ops {
                     if dead[at] { skip }
-                    op: f.op[at]
                     dst: f.dst[at]
-                    if dst < f.param_count || dst >= count || base[dst] >= 0 || facts.defs[dst] != 1 { skip }
-                    if op == .Move && mem_alias[dst] && f.a[at] >= 0 && f.a[at] < count {
+                    if base[dst] >= 0 { skip }
+                    op: f.op[at]
+                    if op == .Move && f.a[at] >= 0 && f.a[at] < count {
                         parent: of(base, f.a[at])
                         if parent >= 0 && parent < count && in_group[parent] && group_ok[uf_find(^uf, parent)] {
                             base[dst] = parent
@@ -549,84 +682,95 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
                     }
                 }
             }
-            ^group_dropped: [Bool]{}
-            ^group_stored_drop: [Bool]{}
-            group_field_drop = [Bool]{}
-            loop _ in 0..<count {
-                group_dropped.push(false)
-                group_stored_drop.push(false)
-                group_field_drop.push(false)
-            }
             loop at in 0..<n {
                 if dead[at] { skip }
                 op: f.op[at]
-                if op == .Store && f.a[at] >= 0 && f.a[at] < count && f.c[at] >= 0 && f.c[at] < count {
-                    holder: of(base, f.a[at])
-                    if holder >= 0 && holder < count && in_group[holder] {
-                        g: uf_find(^uf, holder)
-                        if group_ok[g] {
-                            row: m.types[f.slot_type[f.c[at]]]
-                            if row.drop != names.name_empty() || (row.size == 8 && !frees_only(m, f.slot_type[holder]) && shared3.const_at(f, facts, f.c[at], at) == None) {
-                                group_stored_drop[g] = true
-                            }
+                if op == {
+                    .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> {}
+                    .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> {
+                        a: f.a[at]
+                        if a >= 0 && a < count && (in_group[a] || base[a] >= 0) {
+                            check_local_box_read(m, f, facts, at, a, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
                         }
                     }
-                }
-                if op == .CopyBytes && f.a[at] >= 0 && f.a[at] < count {
-                    holder: of(base, f.a[at])
-                    if holder >= 0 && holder < count && in_group[holder] {
-                        g: uf_find(^uf, holder)
-                        if group_ok[g] { group_stored_drop[g] = true }
+                    .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
+                        a: f.a[at]
+                        if a >= 0 && a < count && (in_group[a] || base[a] >= 0) {
+                            check_local_box_read(m, f, facts, at, a, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
+                        b: f.b[at]
+                        if b >= 0 && b < count && (in_group[b] || base[b] >= 0) {
+                            check_local_box_read(m, f, facts, at, b, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
                     }
-                }
-                shared3.x64_reads_into(f, at, ^reads)
-                loop slot in reads {
-                    if slot < 0 || slot >= count { skip }
-                    holder: of(base, slot)
-                    if holder < 0 || holder >= count || !in_group[holder] { skip }
-                    g: uf_find(^uf, holder)
-                    if !group_ok[g] { skip }
-                    // Proven-null Move is rewritten to `Const dst <- 0` and does not read `slot`.
-                    if null_move[at] { skip }
-                    // Pure memory-only alias Move: checked as a derived address.
-                    if op == .Move && f.dst[at] >= 0 && f.dst[at] < count && mem_alias[f.dst[at]] && base[f.dst[at]] == holder {
-                        skip
+                    .CopyBytes -> {
+                        a: f.a[at]
+                        if a >= 0 && a < count && (in_group[a] || base[a] >= 0) {
+                            holder: of(base, a)
+                            if holder >= 0 && holder < count && in_group[holder] {
+                                g: uf_find(^uf, holder)
+                                if group_ok[g] { group_stored_drop[g] = true }
+                            }
+                            check_local_box_read(m, f, facts, at, a, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
+                        b: f.b[at]
+                        if b >= 0 && b < count && (in_group[b] || base[b] >= 0) {
+                            check_local_box_read(m, f, facts, at, b, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
                     }
-                    // Intra-group ownership Move.
-                    if op == .Move && slot == holder && f.dst[at] >= 0 && f.dst[at] < count && in_group[f.dst[at]] && uf_find(^uf, f.dst[at]) == g {
-                        skip
-                    }
-                    if op == .Drop && slot == holder {
-                        trow: f.slot_type[slot]
-                        has_plan: trow >= 0 && trow < box_drops.ok.len() && box_drops.ok[trow] && box_drops.start[trow] < box_drops.end[trow]
-                        if has_plan {
-                            ^plan_ok: true
-                            loop fi in box_drops.start[trow]..<box_drops.end[trow] {
-                                fld: box_drops.fields[fi]
-                                fsize: m.types[fld.row].size
-                                if fld.offset < 0 || fld.offset + fsize > group_min[g] || (!fld.by_addr && (fsize < 1 || fsize > 8)) {
-                                    plan_ok = false
-                                    break
+                    .Store -> {
+                        a: f.a[at]
+                        c: f.c[at]
+                        if a >= 0 && a < count && (in_group[a] || base[a] >= 0) {
+                            if c >= 0 && c < count {
+                                holder: of(base, a)
+                                if holder >= 0 && holder < count && in_group[holder] {
+                                    g: uf_find(^uf, holder)
+                                    if group_ok[g] {
+                                        row: m.types[f.slot_type[c]]
+                                        if row.drop != names.name_empty() || (row.size == 8 && !frees_only(m, f.slot_type[holder]) && shared3.const_at(f, facts, c, at) == None) {
+                                            group_stored_drop[g] = true
+                                        }
+                                    }
                                 }
                             }
-                            if plan_ok {
-                                group_field_drop[g] = true
-                            } else {
-                                decline_group(^group_ok, ^group_reason, g, "dropped field outside box")
-                                changed = true
-                            }
-                            skip
+                            check_local_box_read(m, f, facts, at, a, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
                         }
-                        group_dropped[g] = true
-                        if !frees_only(m, trow) {
-                            decline_group(^group_ok, ^group_reason, g, "box holds droppable or closeable value")
-                            changed = true
+                        if c >= 0 && c < count && (in_group[c] || base[c] >= 0) {
+                            check_local_box_read(m, f, facts, at, c, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
                         }
-                        skip
                     }
-                    if !read2(m, f, facts, at, slot, holder, shift[slot], group_min[g], base, unique, release, free) {
-                        decline_group(^group_ok, ^group_reason, g, read_decline_reason(m, f, at, slot, holder, shift[slot]))
-                        changed = true
+                    .StreamStore -> {
+                        a: f.a[at]
+                        if a >= 0 && a < count && (in_group[a] || base[a] >= 0) {
+                            check_local_box_read(m, f, facts, at, a, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
+                        c: f.c[at]
+                        if c >= 0 && c < count && (in_group[c] || base[c] >= 0) {
+                            check_local_box_read(m, f, facts, at, c, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
+                    }
+                    .Call | .CallRuntime | .DropList -> {
+                        first: f.b[at]
+                        loop index in first..<(first + f.c[at]) {
+                            slot: f.args[index]
+                            if slot >= 0 && slot < count && (in_group[slot] || base[slot] >= 0) {
+                                check_local_box_read(m, f, facts, at, slot, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                            }
+                        }
+                    }
+                    .CallIndirect -> {
+                        a: f.a[at]
+                        if a >= 0 && a < count && (in_group[a] || base[a] >= 0) {
+                            check_local_box_read(m, f, facts, at, a, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                        }
+                        first: f.b[at]
+                        loop index in first..<(first + f.c[at]) {
+                            slot: f.args[index]
+                            if slot >= 0 && slot < count && (in_group[slot] || base[slot] >= 0) {
+                                check_local_box_read(m, f, facts, at, slot, count, box_drops, unique, release, free, null_move, mem_alias, in_group, base, shift, group_min, ^uf, ^group_ok, ^group_reason, ^group_dropped, ^group_field_drop, ^changed)
+                            }
+                        }
                     }
                 }
             }
@@ -677,21 +821,26 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
         succs: build_succs(f, dead)
         succ1: succs[0]
         succ2: succs[1]
-        ^use_mask: [Int]{}
+        all_bits: I64{ALL_WORD_BITS}
+        ^use_mask: [I64]{}
+        use_mask.try_reserve(n * words) !! ()
         ^def_word: [Int]{}
-        ^def_bit_val: [Int]{}
-        loop _ in 0..<(n * words) { use_mask.push(0) }
+        def_word.try_reserve(n) !! ()
+        ^def_bit_val: [I64]{}
+        def_bit_val.try_reserve(n) !! ()
+        loop _ in 0..<(n * words) { use_mask.push(I64{0}) }
         loop _ in 0..<n {
             def_word.push(-1)
-            def_bit_val.push(0)
+            def_bit_val.push(I64{0})
         }
+        ^reads: [Int]{}
         loop at in 0..<n {
             if dead[at] { skip }
             written: shared3.x64_write(f, at)
             if written >= 0 && written < count && slot_bit[written] >= 0 {
                 b: slot_bit[written]
                 def_word[at] = b /% BITS_PER_WORD
-                def_bit_val[at] = 1 << (b % BITS_PER_WORD)
+                def_bit_val[at] = I64{1} << I64{b % BITS_PER_WORD}
             }
             if !null_move[at] {
                 shared3.x64_reads_into(f, at, ^reads)
@@ -699,50 +848,78 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
                     if r >= 0 && r < count && slot_bit[r] >= 0 {
                         b: slot_bit[r]
                         idx: at * words + (b /% BITS_PER_WORD)
-                        use_mask[idx] = use_mask[idx] | (1 << (b % BITS_PER_WORD))
+                        use_mask[idx] = use_mask[idx] | (I64{1} << I64{b % BITS_PER_WORD})
                     }
                 }
             }
         }
-        ^live_in: [Int]{}
-        loop _ in 0..<((n + 1) * words) { live_in.push(0) }
+        ^live_in: [I64]{}
+        live_in.try_reserve((n + 1) * words) !! ()
+        loop _ in 0..<((n + 1) * words) { live_in.push(I64{0}) }
         ^live_changed: true
-        loop live_changed {
-            live_changed = false
-            ^at: n - 1
-            loop at >= 0 {
-                if !dead[at] {
-                    s1: succ1[at]
-                    s2: succ2[at]
-                    dw: def_word[at]
-                    db: def_bit_val[at]
-                    loop w in 0..<words {
-                        ^out_w: 0
-                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
-                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
-                        if dw == w { out_w = out_w & (ALL_WORD_BITS ~ db) }
-                        in_w: out_w | use_mask[at * words + w]
-                        pos: at * words + w
-                        if in_w != live_in[pos] {
-                            live_in[pos] = in_w
+        if words == 1 {
+            loop live_changed {
+                live_changed = false
+                ^at: n - 1
+                loop at >= 0 {
+                    if !dead[at] {
+                        s1: succ1[at]
+                        s2: succ2[at]
+                        ^out_w: I64{0}
+                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1] }
+                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2] }
+                        if def_word[at] == 0 { out_w = out_w & (all_bits ~ def_bit_val[at]) }
+                        in_w: out_w | use_mask[at]
+                        if in_w != live_in[at] {
+                            live_in[at] = in_w
                             live_changed = true
                         }
                     }
+                    at -= 1
                 }
-                at -= 1
+            }
+        } else {
+            loop live_changed {
+                live_changed = false
+                ^at: n - 1
+                loop at >= 0 {
+                    if !dead[at] {
+                        s1: succ1[at]
+                        s2: succ2[at]
+                        dw: def_word[at]
+                        db: def_bit_val[at]
+                        at_base: at * words
+                        s1_base: s1 * words
+                        s2_base: s2 * words
+                        loop w in 0..<words {
+                            ^out_w: I64{0}
+                            if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1_base + w] }
+                            if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2_base + w] }
+                            if dw == w { out_w = out_w & (all_bits ~ db) }
+                            pos: at_base + w
+                            in_w: out_w | use_mask[pos]
+                            if in_w != live_in[pos] {
+                                live_in[pos] = in_w
+                                live_changed = true
+                            }
+                        }
+                    }
+                    at -= 1
+                }
             }
         }
 
         // Build per-slot derived-address bitmasks: `derived_mask[slot * words + w]`
         // holds all bits of derived addresses `d` with `base[d] == slot`.
-        ^derived_mask: [Int]{}
-        loop _ in 0..<(count * words) { derived_mask.push(0) }
+        ^derived_mask: [I64]{}
+        derived_mask.try_reserve(count * words) !! ()
+        loop _ in 0..<(count * words) { derived_mask.push(I64{0}) }
         loop b in 0..<num_bits {
             slot: bit_slot[b]
             parent: base[slot]
             if parent >= 0 && parent < count {
                 idx: parent * words + (b /% BITS_PER_WORD)
-                derived_mask[idx] = derived_mask[idx] | (1 << (b % BITS_PER_WORD))
+                derived_mask[idx] = derived_mask[idx] | (I64{1} << I64{b % BITS_PER_WORD})
             }
         }
 
@@ -758,14 +935,24 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
             if written >= 0 && written < count && in_group[written] {
                 g: uf_find(^uf, written)
                 if group_ok[g] {
-                    loop w in 0..<words {
-                        ^out_w: 0
-                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
-                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
-                        if (out_w & derived_mask[written * words + w]) != 0 {
+                    if words == 1 {
+                        ^out_w: I64{0}
+                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1] }
+                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2] }
+                        if (out_w & derived_mask[written]) != I64{0} {
                             decline_group(^group_ok, ^group_reason, g, "derived address outlives write")
                             declined_later = true
-                            break
+                        }
+                    } else {
+                        loop w in 0..<words {
+                            ^out_w: I64{0}
+                            if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                            if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                            if (out_w & derived_mask[written * words + w]) != I64{0} {
+                                decline_group(^group_ok, ^group_reason, g, "derived address outlives write")
+                                declined_later = true
+                                break
+                            }
                         }
                     }
                 }
@@ -777,18 +964,29 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
                     g: uf_find(^uf, src)
                     if group_ok[g] && uf_find(^uf, dst) == g {
                         sb: slot_bit[src]
-                        sw: sb /% BITS_PER_WORD
-                        sbit: 1 << (sb % BITS_PER_WORD)
-                        loop w in 0..<words {
-                            ^out_w: 0
-                            if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
-                            if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
-                            ^check_w: derived_mask[src * words + w]
-                            if w == sw { check_w = check_w | sbit }
-                            if (out_w & check_w) != 0 {
+                        if words == 1 {
+                            ^out_w: I64{0}
+                            if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1] }
+                            if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2] }
+                            check_w: derived_mask[src] | (I64{1} << I64{sb})
+                            if (out_w & check_w) != I64{0} {
                                 decline_group(^group_ok, ^group_reason, g, "move source stays live")
                                 declined_later = true
-                                break
+                            }
+                        } else {
+                            sw: sb /% BITS_PER_WORD
+                            sbit: I64{1} << I64{sb % BITS_PER_WORD}
+                            loop w in 0..<words {
+                                ^out_w: I64{0}
+                                if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                                if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                                ^check_w: derived_mask[src * words + w]
+                                if w == sw { check_w = check_w | sbit }
+                                if (out_w & check_w) != I64{0} {
+                                    decline_group(^group_ok, ^group_reason, g, "move source stays live")
+                                    declined_later = true
+                                    break
+                                }
                             }
                         }
                     }
@@ -798,7 +996,9 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
 
         // Collect members of each surviving group for interference coloring.
         group_members = [[Int]]{}
+        group_members.try_reserve(count) !! ()
         ^member_index: [Int]{}
+        member_index.try_reserve(count) !! ()
         loop _ in 0..<count {
             group_members.push([Int]{})
             member_index.push(-1)
@@ -815,9 +1015,11 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
         // whenever a write to `u` or a Store/CopyBytes into `u` has `v` (or any
         // derived address of `v`) live out.
         ^group_interf: [[Int]]{}
+        group_interf.try_reserve(count) !! ()
         loop g in 0..<count {
             k: group_members[g].len()
             ^adj: [Int]{}
+            if k > 0 { adj.try_reserve(k * k) !! () }
             loop _ in 0..<(k * k) { adj.push(0) }
             group_interf.push(adj)
         }
@@ -841,27 +1043,43 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function, notes: ^[String], frame_use
             s1: succ1[at]
             s2: succ2[at]
             ui: member_index[touched]
-            loop vi in 0..<k {
-                if vi == ui { skip }
-                v: group_members[g][vi]
-                vb: slot_bit[v]
-                vw: vb /% BITS_PER_WORD
-                vbit: 1 << (vb % BITS_PER_WORD)
-                ^is_live: false
-                loop w in 0..<words {
-                    ^out_w: 0
-                    if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
-                    if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
-                    ^check_w: derived_mask[v * words + w]
-                    if w == vw { check_w = check_w | vbit }
-                    if (out_w & check_w) != 0 {
-                        is_live = true
-                        break
+            if words == 1 {
+                ^out_w: I64{0}
+                if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1] }
+                if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2] }
+                if out_w == I64{0} { skip }
+                loop vi in 0..<k {
+                    if vi == ui { skip }
+                    v: group_members[g][vi]
+                    check_w: derived_mask[v] | (I64{1} << I64{slot_bit[v]})
+                    if (out_w & check_w) != I64{0} {
+                        group_interf[g][ui * k + vi] = 1
+                        group_interf[g][vi * k + ui] = 1
                     }
                 }
-                if is_live {
-                    group_interf[g][ui * k + vi] = 1
-                    group_interf[g][vi * k + ui] = 1
+            } else {
+                loop vi in 0..<k {
+                    if vi == ui { skip }
+                    v: group_members[g][vi]
+                    vb: slot_bit[v]
+                    vw: vb /% BITS_PER_WORD
+                    vbit: I64{1} << I64{vb % BITS_PER_WORD}
+                    ^is_live: false
+                    loop w in 0..<words {
+                        ^out_w: I64{0}
+                        if s1 >= 0 && s1 < n { out_w = out_w | live_in[s1 * words + w] }
+                        if s2 >= 0 && s2 < n { out_w = out_w | live_in[s2 * words + w] }
+                        ^check_w: derived_mask[v * words + w]
+                        if w == vw { check_w = check_w | vbit }
+                        if (out_w & check_w) != I64{0} {
+                            is_live = true
+                            break
+                        }
+                    }
+                    if is_live {
+                        group_interf[g][ui * k + vi] = 1
+                        group_interf[g][vi * k + ui] = 1
+                    }
                 }
             }
         }

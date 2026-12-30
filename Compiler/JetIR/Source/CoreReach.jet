@@ -326,10 +326,15 @@ encoding_reader_next_key: fn(table: foundation.Interner, functions: [foundation.
 // (ir_encoding_reader_next_key) from the checked function inventory, and the
 // ordinary reachability walk retains their dependencies.
 one_stmt_keys: fn(interner: foundation.Interner, tree: foundation.Tree, statement: Int, functions: [foundation.FnBody], keys: ^[String]) {
-    if tree.stmts[statement - tree.stmt_base] == .Wide(slot) {
-        core_reach_stmt_kind_keys(interner, tree, tree.wide_stmts[slot], functions, ^keys)
-    } else {
-        core_reach_stmt_kind_keys(interner, tree, body_mod.stmt2(tree, statement), functions, ^keys)
+    if tree.stmts[statement - tree.stmt_base] == {
+        .Wide(slot) -> core_reach_stmt_kind_keys(interner, tree, tree.wide_stmts[slot], functions, ^keys)
+        .Loop(_, body, _) | .While(_, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) -> {
+            stmt_keys(interner, tree, body, functions, ^keys)
+        }
+        .Match(_, arms, _, _) -> {
+            loop arm in arms { stmt_keys(interner, tree, arm.body, functions, ^keys) }
+        }
+        .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
     }
 }
 
@@ -408,11 +413,16 @@ stmt_keys: fn(interner: foundation.Interner, tree: foundation.Tree, statements: 
 // callee row (`decl_rows` by its DeclID row) goes straight to `targets`.
 // Children are walked by the caller.
 expr_keys: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, functions: [foundation.FnBody], symbols: types.SymbolTable, keys: ^[String], source_keys: ReachSources, decl_rows: [Int], targets: ^[Int]) {
-    row: body_mod.node_index(tree, expression)
-    if tree.nodes[row].kind == .Wide(slot) {
-        core_reach_node_keys(interner, tree, tree.wide_nodes[slot], functions, symbols, ^keys, source_keys, decl_rows, ^targets)
-    } else {
-        core_reach_node_keys(interner, tree, body_mod.kind_at(tree, row), functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+    expr_keys_at(interner, tree, body_mod.node_index(tree, expression), functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+}
+
+priv expr_keys_at: fn(interner: foundation.Interner, tree: foundation.Tree, row: Int, functions: [foundation.FnBody], symbols: types.SymbolTable, keys: ^[String], source_keys: ReachSources, decl_rows: [Int], targets: ^[Int]) {
+    if tree.nodes[row].kind == {
+        .Wide(slot) -> core_reach_node_keys(interner, tree, tree.wide_nodes[slot], functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+        .ConstRef(symbol) -> { add2(^keys, types.symbol_key(symbols, tree.symbols, symbol)) }
+        .DecodeUnder(_, _) -> { add2(^keys, source_key(source_keys, "DecodeUnder") ?? "") }
+        .InlineBlock(body) -> { stmt_keys(interner, tree, body, functions, ^keys) }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .Uninit | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
     }
 }
 
@@ -530,8 +540,9 @@ function_keys: fn(interner: foundation.Interner, function: foundation.FnBody, fu
     }
     loop pending.len() > 0 {
         expression: pending.pop() ?? break
-        expr_keys(interner, function.tree, expression, functions, symbols, ^keys, source_keys, decl_rows, ^targets)
-        expr_children(function.tree, expression, ^pending)
+        row: body_mod.node_index(function.tree, expression)
+        expr_keys_at(interner, function.tree, row, functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+        expr_children_at(function.tree, row, ^pending)
     }
     keys
 }
@@ -544,11 +555,116 @@ statement_roots: fn(tree: foundation.Tree, statement: Int, pending: ^[Int]) {
 
 // The child expressions of `expression`, appended to `pending`.
 expr_children: fn(tree: foundation.Tree, expression: Int, pending: ^[Int]) {
-    row: body_mod.node_index(tree, expression)
-    if tree.nodes[row].kind == .Wide(slot) {
-        body_mod.each_node_kind_child(tree, tree.wide_nodes[slot], fn(^pending, child: Int) { pending.push(child) })
-    } else {
-        body_mod.each_node_kind_child(tree, body_mod.kind_at(tree, row), fn(^pending, child: Int) { pending.push(child) })
+    expr_children_at(tree, body_mod.node_index(tree, expression), ^pending)
+}
+
+priv push_wide_node_children: fn(tree: foundation.Tree, value: foundation.NodeKind, pending: ^[Int]) {
+    if value == {
+        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) -> {}
+        .Call(_, _, args) -> {
+            loop item in args { pending.push(item.value) }
+        }
+        .IndirectCall(callee, _, args, _) -> {
+            pending.push(callee)
+            loop item in args { pending.push(item.value) }
+        }
+        .MethodCall(receiver, _, _, args) -> {
+            pending.push(receiver)
+            loop item in args { pending.push(item.value) }
+        }
+        .StaticCall(_, _, _, _, args) | .AllocNew(_, args) -> {
+            loop item in args { pending.push(item.value) }
+        }
+        .Field(v, _) | .DistinctConvert(_, v, _, _, _) | .Try(v, _, _) | .SharedGuardSplit(v, _, _, _) | .NumericMethod(v, _) -> {
+            pending.push(v)
+        }
+        .Index(a, b, _, _, _, _) | .PoolSlot(a, b, _, _, _, _) | .OptMethodCall(a, _, b, _) | .NumericBinaryMethod(a, _, b) | .OverflowOpt(_, _, _, a, b) -> {
+            pending.push(a)
+            pending.push(b)
+        }
+        .TryWithContext(a, b, _, _, _, _) -> {
+            pending.push(a)
+            if b == .Val(inner) { pending.push(inner) }
+        }
+        .UnitConvert(a, _, _, rounding, _, _, _, _) -> {
+            pending.push(a)
+            if rounding == .Val(r) { pending.push(r.digits) }
+        }
+        .Slice(a, b, c, d, _) -> {
+            pending.push(a)
+            pending.push(b)
+            pending.push(c)
+            if d == .Val(inner) { pending.push(inner) }
+        }
+        .BuiltinMethod(recv, _, args) | .HandleMethod(recv, _, args) -> {
+            pending.push(recv)
+            loop item in args { pending.push(item) }
+        }
+        .MathBuiltin(_, _, args) | .PreciseBuiltin(_, _, args) | .CompareChain(args, _, _) -> {
+            loop item in args { pending.push(item) }
+        }
+        .RequireStop(_, _, _) | .EnumCtor(_, _, _) | .EnumLit(_, _, _) | .Lambda(_) | .RawAddressOf(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .IfExpr(_, _, _, _, _) | .OrFallback(_, _, _) | .PatternMatches(_, _) | .CoreClosureCall(_) | .FnValue(_) | .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {
+            body_mod.each_node_kind_child(tree, value, fn(^pending, child: Int) { pending.push(child) })
+        }
+    }
+}
+
+priv expr_children_at: fn(tree: foundation.Tree, row: Int, pending: ^[Int]) {
+    if tree.nodes[row].kind == {
+        .Wide(slot) -> push_wide_node_children(tree, tree.wide_nodes[slot], ^pending)
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+        .DistinctCtor(v) | .TraitBox(v, _) | .Print(v) | .Drop(v) | .Close(v) | .Move(v) | .Unary(_, v) | .Borrow(v, _) | .Deref(v) | .PtrFromAddr(v, _) | .LayoutLiteral(v) | .SharedGuardValue(v) | .SharedGuardMap(v, _, _) | .ConditionNotify(v, _) | .Clone(v, _) | .ExplicitCopy(v) | .MaterializeView(v) | .RawOf(v) | .DistinctRaw(v) | .Present(v) | .Ok(v) | .Err(v) | .OptField(v, _, _) | .TaskGroupAll(v) | .TaskGroupRace(v) | .TaskGroupAny(v) | .SelectWait(v, _) -> {
+            pending.push(v)
+        }
+        .Binary(_, _, _, lhs, rhs) | .Range(lhs, rhs, _) | .LayoutCompare(_, lhs, rhs) | .DecodeUnder(lhs, rhs) | .SelectRecv(lhs, rhs) -> {
+            pending.push(lhs)
+            pending.push(rhs)
+        }
+        .OptionLift2(a, b, c) -> {
+            pending.push(a)
+            pending.push(b)
+            pending.push(c)
+        }
+        .SelectAfter(a, b, c) -> {
+            pending.push(a)
+            pending.push(b)
+            if c == .Val(inner) { pending.push(inner) }
+        }
+        .StrLit(parts) -> {
+            loop item in parts {
+                if item == .Interpolation(v, _) { pending.push(v) }
+            }
+        }
+        .InlineBlock(body) -> {
+            loop item in body { statement_roots(tree, item, ^pending) }
+        }
+        .StructLit(fields) -> {
+            loop item in fields { pending.push(item.value) }
+        }
+        .Tuple(values) | .List(values, _) | .ListLit(values) -> {
+            loop item in values { pending.push(item) }
+        }
+        .Map(entries) | .MapLit(entries) -> {
+            loop item in entries {
+                pending.push(item.key)
+                pending.push(item.value)
+            }
+        }
+        .JSONLit(_, arg, _) -> {
+            if arg == .Val(inner) { pending.push(inner) }
+        }
+        .ListSpread(parts) -> {
+            loop item in parts {
+                if item == {
+                    .Element(v) -> pending.push(v)
+                    .Spread(v) -> pending.push(v)
+                }
+            }
+        }
+        .ClosureMethod(receiver, _, args) -> {
+            pending.push(receiver)
+            loop item in args { pending.push(item) }
+        }
     }
 }
 
@@ -587,10 +703,29 @@ CORE_MAP_ROLES: [String]{"MapNew", "MapLiteral", "MapIndex", "MapFind", "MapStar
 // expression `expression` runs and `found` lacks.
 core_expr_roles: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, found: ^[String]) {
     row: body_mod.node_index(tree, expression)
-    if tree.nodes[row].kind == .Wide(slot) {
-        core_node_roles(interner, type_delta, tree, expression, tree.wide_nodes[slot], ^found)
-    } else {
-        core_node_roles(interner, type_delta, tree, expression, body_mod.kind_at(tree, row), ^found)
+    if tree.nodes[row].kind == {
+        .Wide(slot) -> core_node_roles(interner, type_delta, tree, expression, tree.wide_nodes[slot], ^found)
+        .Map(_) | .MapLit(_) -> {
+            loop role in CORE_MAP_ROLES {
+                core_add_role(^found, Val(role.copy()))
+            }
+            core_add_role(^found, Val("TableSlotsCopy"))
+            core_add_role(^found, Val("TableSlotsLetGo"))
+        }
+        .Binary(op, _, _, _, _) -> {
+            if op == .Pow {
+                ^bare: body_mod.type_id(tree, expression)
+                loop {
+                    if foundation.types_view(interner, type_delta, bare) == .Tagged(_, inner) { bare = inner } else { break }
+                }
+                if bare == foundation.TYPE_ID_FLOAT {
+                    core_add_role(^found, shared3.precise_source_role("Float", "pow"))
+                } else if bare == foundation.TYPE_ID_FLOAT32 {
+                    core_add_role(^found, shared3.precise_source_role("F32", "pow"))
+                }
+            }
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
     }
 }
 
@@ -717,7 +852,14 @@ named_function_tree: fn(tree: foundation.Tree, expression: Int, keys: ^[String],
     if tree.nodes[row].kind == .Wide(slot) {
         named_function_node(tree, tree.wide_nodes[slot], ^keys, decls, symbols)
     } else {
-        named_function_node(tree, body_mod.kind_at(tree, row), ^keys, decls, symbols)
+        if tree.nodes[row].kind == .ConstRef(symbol) {
+            key: types.symbol_key(symbols, tree.symbols, symbol)
+            if key.starts_with("function:") && !keys.contains(key) { keys.push(key) }
+            return
+        }
+        ^walk_children_548: [Int]{}
+        expr_children_at(tree, row, ^walk_children_548)
+        loop child in walk_children_548 { named_function_tree(tree, child, ^keys, decls, symbols) }
     }
 }
 
@@ -808,7 +950,9 @@ comptime_codec_tree: fn(interner: foundation.Interner, tree: foundation.Tree, ex
     if tree.nodes[row].kind == .Wide(slot) {
         comptime_codec_node(interner, tree, tree.wide_nodes[slot], ^targets)
     } else {
-        comptime_codec_node(interner, tree, body_mod.kind_at(tree, row), ^targets)
+        ^walk_children_602: [Int]{}
+        expr_children_at(tree, row, ^walk_children_602)
+        loop child in walk_children_602 { comptime_codec_tree(interner, tree, child, ^targets) }
     }
 }
 
