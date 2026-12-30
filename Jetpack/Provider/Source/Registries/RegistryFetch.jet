@@ -9,7 +9,9 @@
 // by the preflight, then its members read by the strict local tar reader.
 use {
     files: core.files
+    foundation_paths: core.files.path
     process: core.process
+    sys: core.sys
     http_client: core.http.client
     gzip: core.compress.gzip
     ip: core.net.ip
@@ -196,7 +198,35 @@ provider_registry_dependency_objects: fn(root: String, objects: [RegistrySourceO
 }
 
 // A tool on PATH (the first `PATH` entry holding a file).
-provider_registry_which: fn(tool: String) -[FS, Env]> String? { files.which(tool) }
+// Resolve an executable on absolute `PATH` segments only, canonicalized, and
+// never inside the current working directory or `project_dir`.
+provider_registry_which: fn(tool: String, *, project_dir: String?{None}) -[FS, Env]> String? {
+    if tool == "" || tool.contains("/") || tool.contains("\\") { return None }
+    path_env: sys.get("PATH") ?? return None
+    sep: if sys.is_windows() { ";" } else { ":" }
+    cwd_canon: if sys.current_dir() == {
+        .Ok(dir) -> if files.canonicalize(dir) == { .Ok(c) -> Val(c), .Err(_) -> String?{None} }
+        .Err(_) -> String?{None}
+    }
+    proj_canon: if project_dir == {
+        .Val(dir) -> if files.canonicalize(dir) == { .Ok(c) -> Val(c), .Err(_) -> String?{None} }
+        .None -> String?{None}
+    }
+    loop dir in path_env.split(sep).to_list() {
+        if dir == "" || !files.is_abs(dir) { skip }
+        candidate: files.join(dir, tool)
+        if !files.is_file(candidate) || !files.can_execute(candidate) { skip }
+        canon: files.canonicalize(candidate) !! skip
+        if cwd_canon == .Val(c) {
+            if foundation_paths.is_relative_to(foundation_paths.of(canon), foundation_paths.of(c)) { skip }
+        }
+        if proj_canon == .Val(p) {
+            if foundation_paths.is_relative_to(foundation_paths.of(canon), foundation_paths.of(p)) { skip }
+        }
+        return Val(canon)
+    }
+    None
+}
 
 // Run one provisioned tool and require success: `could not {action}: {error}`
 // when it cannot start, `failure` when it exits unsuccessfully.
@@ -394,7 +424,7 @@ provider_registry_producer: fn(provider: String, action_kind: String, source_has
 // Exact installed output under the store: `<name>-<version>-<hash[..12]>`,
 // refused when anything already sits there.
 provider_registry_fresh_output: fn(store: String, name: String, version: String, source_hash: String) -[FS]> String RegistryError! {
-    out_dir: files.join(store, "{name}-{version}-{provider_registry_slice(source_hash, 0, 12)}")
+    out_dir: files.join(store, pkg_path_component(name, Val(version), Val(provider_registry_slice(source_hash, 0, 12))) ?? return Err(RegistryError.Reason("invalid package name or version")))
     if files.exists(out_dir) {
         return Err(RegistryError.Reason("unverified existing output {out_dir}; run `jet clean` before rebuilding"))
     }

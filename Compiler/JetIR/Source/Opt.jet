@@ -56,6 +56,10 @@ use {
     names_mod: jet_foundation.names
     trace: jet_foundation.trace
 }
+use {
+    function_store
+    incremental_x64
+}
 
 // The `inline` build option's value as an IROptInline.
 inline_of: fn(value: String) -> shared3.Inline {
@@ -117,12 +121,23 @@ dump2: fn(m: shared3.Module, names: [String], stage: String, report: ^shared3.Re
 // ir_opt_inline_marked_module), on every tier and under every `inline`
 // value, before any pass that reads the call graph.
 module_start: fn(m: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.Report {
+    ^kept: function_store.KeptFunctions{}
+    module_start_kept(^m, options, threads, trace_sink, ^kept)
+}
+
+// module_start with the build's store of checked functions.
+module_start_kept: fn(m: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, kept: ^function_store.KeptFunctions) -> shared3.Report {
     ^report: shared3.report2(options.level)
     // Every level, including fast O0, checks ownership before any slot
     // rewrite, independently of per-pass lint. Return all findings to the
     // caller's ICE census; panicking here would produce a guest stop.
     if trace_sink == .Val(sink) { sink.begin("ir.opt.verify_own", "", -1, -1) }
-    report.lint = shared3.module4(^m, "ir.build", threads)
+    report.lint = shared3.module_kept(^m, "ir.build", threads, ^kept)
+    if trace_sink == .Val(sink) && kept.start != "" {
+        sink.progress("counters.ir.opt.checks_kept", kept.hits, kept.hits + kept.misses)
+        kept.hits = 0
+        kept.misses = 0
+    }
     if trace_sink == .Val(sink) { sink.end("ir.opt.verify_own", m.functions.len()) }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.drop_lists", "", -1, -1) }
     shared3.drop_lists_module(^m, options, threads)
@@ -370,7 +385,7 @@ body_run: fn(view: shared3.Module, work: BodyWork, options: shared3.Options, lin
     if work.licm && shared3.with(view, work.stop_keys, work.safe_routes, work.routes, ^f) > 0 {
         if options.verify { ^_: shared3.lint2(view, lint, f, "licm", ^report) }
     }
-    if work.strength && shared3.opt_strength(view, ^f) > 0 {
+    if work.strength && shared3.opt_strength(view, ^f, shared3.facts3(f)) > 0 {
         if options.verify { ^_: shared3.lint2(view, lint, f, "strength", ^report) }
     }
     if work.strip_mine && opt_strip_candidate(f) && shared3.opt_strip_mine_with(view, ^f, work.poll, work.trap, work.turn) > 0 {
@@ -583,6 +598,8 @@ mark_cold: fn(functions: ^[shared3.Function], sites: [Int], calls: shared3.Calls
 Published: struct {
     body: [shared3.Function],
     summary: shared3.OptCalleeSummary,
+    // The body's digest (FunctionStore.jet kept_result), with a store.
+    result: [Int]{[Int]{}},
 }
 
 // Each body moves into a lock-guarded cell of its own, at its function's
@@ -1295,6 +1312,7 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     if effect_specialized && checking { checking = shared3.lint2(m, lint, out, "effect", ^report) }
     // A rewrite invalidates the analyses but not their backing storage.
     scratch.converge = level != 1 || effect_specialized
+    scratch.effect = effect_specialized
     small_budget: level == 1 && !effect_specialized && !caps.loops && !caps.find && !caps.push
     leaf: small_budget && !caps.direct && !caps.stack && !caps.boxes && !caps.finish
     tiny_input: small_budget && opt_tiny(out, leaf)
@@ -1332,7 +1350,7 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     // lives in registers there too); its loans (`promote`) wait for O2: the
     // fields' trips to the storage around each loan grow the code.
     if caps.stack && level >= 1 && enabled2(options, "scalar") {
-        replaced: shared3.replace2(m, ^out, level >= 2 && enabled2(options, "promote"))
+        replaced: shared3.replace2(m, ^out, shared3.facts3(out), level >= 2 && enabled2(options, "promote"))
         report.aggregates_replaced += replaced
         if replaced > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
         if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
@@ -1344,7 +1362,7 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
                 if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
                 shared3.with2(m, ^out, ^scratch, ^report)
                 if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
-                second: shared3.replace2(m, ^out, level >= 2 && enabled2(options, "promote"))
+                second: shared3.replace2(m, ^out, shared3.facts3(out), level >= 2 && enabled2(options, "promote"))
                 report.aggregates_replaced += second
                 if second > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
                 if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
@@ -1352,7 +1370,7 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
         }
     }
     if box_notes.len() > 0 { foundation.compiler_transfer_rows<String>(^report.steps, ^box_notes) }
-    if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") && shared3.opt_strength(m, ^out) > 0 {
+    if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") && shared3.opt_strength(m, ^out, shared3.facts3(out)) > 0 {
         if checking { checking = shared3.lint2(m, lint, out, "strength", ^report) }
         shared3.with2(m, ^out, ^scratch, ^report)
         if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
@@ -1376,7 +1394,7 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
             ranges: shared3.range_wanted(m, out)
             wanted = Val(ranges)
             if ranges && may_loop && out.op.contains(shared3.Op2.Loop) {
-                ssa_done = shared3.function5(m, ^out, if level >= 2 { shared3.VERSION_BODY } else { shared3.VERSION_BODY_SMALL }, options, lint, ^checking, ^report)
+                ssa_done = shared3.function5(m, ^out, shared3.facts3(out), if level >= 2 { shared3.VERSION_BODY } else { shared3.VERSION_BODY_SMALL }, options, lint, ^checking, ^report)
                 if checking && ssa_done { checking = shared3.lint2(m, lint, out, "ssa", ^report) }
             } else if ranges {
                 // With no loop, versioning only compacts and lints. Avoid
@@ -1560,9 +1578,10 @@ priv opt_scheduled_edges: fn(m: shared3.Module, functions: [shared3.Function], k
 // A function is published before its last dependent edge is released.
 // Each ID is pushed once, so the ready stacks cannot suffer ABA. No worker
 // holds a body guard during optimization or waits for a dependency level.
-scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: ^^shared3.BoxDropTable, order: Order2, sites: ^^[Int], calls: shared3.Calls, weights: [Int], prepared: ^^[shared3.Capabilities], options: shared3.Options, lint: ^^shared3.Context2, workers: Int, report: ^shared3.Report, live: [Bool], loop_ids: ^[Int]) {
+scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], box_drops: ^^shared3.BoxDropTable, order: Order2, sites: ^^[Int], calls: shared3.Calls, weights: [Int], prepared: ^^[shared3.Capabilities], options: shared3.Options, lint: ^^shared3.Context2, workers: Int, report: ^shared3.Report, live: [Bool], loop_ids: ^[Int], kept: ^function_store.KeptFunctions) {
     count: functions.len()
     if count == 0 { return }
+    ^lent: opt_keep(m, functions, options, workers, ^kept)
     ^callee_start: [Int]{}
     ^callees: [Int]{}
     ^heavy: [Int]{}
@@ -1649,10 +1668,15 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     ^all_text_ranks: [Int]{}
     ^all_dump_ranks: [Int]{}
     ^all_lint_ranks: [Int]{}
-    ^done: opt_ready_threads(flow, keys, glue, order.recursive, ranks, options, queue, workers)
+    ^done: opt_ready_threads(flow, keys, glue, order.recursive, ranks, options, queue, workers, lent)
+    kept.hits = 0
+    kept.misses = 0
     ^loops: ([loop _ in 0..<count { false }])
     loop part_idx in 0..<done.len() {
         loop id in done[part_idx].loop_ids { loops[id] = true }
+        kept.hits += done[part_idx].hits
+        kept.misses += done[part_idx].misses
+        kept.packs.push(replace(^done[part_idx].pack, incremental_x64.IRX64IncPack{}))
         shared3.report_add(^sched_report, ^done[part_idx].report)
         all_inline_ranks.extend(foundation.compiler_take_rows<Int>(^done[part_idx].inline_ranks))
         all_reduction_ranks.extend(foundation.compiler_take_rows<Int>(^done[part_idx].reduction_ranks))
@@ -1662,6 +1686,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
         all_lint_ranks.extend(foundation.compiler_take_rows<Int>(^done[part_idx].lint_ranks))
     }
     shared3.lend_into(^m, ^flow.view)
+    if lent.on { kept.store = replace(^lent.store, incremental_x64.IRX64IncStore{}) }
     loop id in 0..<count {
         idx: flow.bodies.slot[id]
         if idx < 0 {
@@ -1679,6 +1704,69 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     opt_sort_by_rank<String>(^sched_report.dumps, all_dump_ranks)
     opt_sort_by_rank<shared3.Finding>(^sched_report.lint, all_lint_ranks)
     shared3.report_add(^report, ^sched_report)
+}
+
+// What the workers read of the build's store (FunctionStore.jet).
+priv Kept: struct {
+    on: Bool{false},
+    compare: Bool{false},
+    store: incremental_x64.IRX64IncStore{incremental_x64.IRX64IncStore{}},
+    rows: function_store.KeptRows{function_store.KeptRows{}},
+    start: function_store.KeptHash{function_store.KeptHash{}},
+}
+
+// The store lent to the workers of `scheduled`, `functions` being `m`'s
+// bodies. Off where a run answers more than bodies (lint after each pass,
+// dumps) or inlines nothing.
+priv opt_keep: fn(m: shared3.Module, functions: [shared3.Function], options: shared3.Options, workers: Int, kept: ^function_store.KeptFunctions) -> Kept {
+    if kept.start == "" || options.verify || options.stress || options.dump != "" || options.inline == .Marked { return Kept{} }
+    ^rows: function_store.kept_rows(m, functions, threads_mod.CompilerThreads{cap: Val(workers), cores: workers, memory_available: None})
+    function_store.kept_index(^rows)
+    Kept{on: true, compare: kept.compare, store: replace(^kept.store, incremental_x64.IRX64IncStore{}), rows: rows.move(), start: function_store.kept_optimizer_start(kept, m)}
+}
+
+// The key of body `body` (row `id`) as the passes get it. Its callees are
+// final. `called`: a caller waits for it, so its summary is worked out.
+priv opt_kept_key: fn(flow: Flow, lent: Kept, words: ^function_store.KeptScratch, body: shared3.Function, id: Int, recursive: [Bool], options: shared3.Options, called: Bool) -> String {
+    caps: flow.prepared[id]
+    ^marks: if called { 1 } else { 0 }
+    loop flag in ([Bool]{recursive[id], caps.valid, caps.direct, caps.loops, caps.multiply, caps.stack, caps.boxes, caps.finish, caps.length, caps.push, caps.find, caps.stops}) { marks = 2 * marks + (if flag { 1 } else { 0 }) }
+    ^hash: lent.start.copy()
+    function_store.kept_optimizer_body(^hash, lent.rows, ^words, body, id, marks)
+    once: options.level >= 2
+    ^last: -1
+    loop at in 0..<body.op.len() {
+        if body.op[at] != .Call { skip }
+        callee: body.a[at]
+        if callee < 0 || callee == last || callee == flow.pass_ids.poll || callee == flow.pass_ids.trap || callee == flow.pass_ids.turn { skip }
+        last = callee
+        slot: flow.bodies.slot[callee]
+        if recursive[callee] || slot < 0 {
+            function_store.kept_callee(^hash, lent.rows, id, callee, 1, 0, 0)
+            skip
+        }
+        if once { function_store.kept_callee(^hash, lent.rows, id, callee, if flow.sites[callee] == 1 { 2 } else { 3 }, 0, 0) }
+        ready: flow.bodies.published[slot].guard_read()
+        if ready.value.summary.forbidden || ready.value.result.len() < 2 {
+            function_store.kept_callee(^hash, lent.rows, id, callee, 4, 0, 0)
+        } else {
+            function_store.kept_callee(^hash, lent.rows, id, callee, 0, ready.value.result[0], ready.value.result[1])
+        }
+    }
+    function_store.kept_key(hash)
+}
+
+// What the store holds under `key` ("": nothing) for body `body` (row `id`).
+priv opt_kept_found: fn(lent: Kept, key: String, body: shared3.Function, id: Int) -> function_store.KeptBody? {
+    if key == "" { return None }
+    at: lent.store.row_of.get(key) ?? return None
+    function_store.kept_read(lent.rows, incremental_x64.x64_inc_kept(lent.store, at), body, id)
+}
+
+// Adds the entry under `key` to `pack` once more: this build replaces the
+// packs it read.
+priv opt_kept_again: fn(lent: Kept, key: String, pack: ^incremental_x64.IRX64IncPack) {
+    if lent.store.row_of.get(key) == .Val(at) { incremental_x64.x64_inc_pack_add(^pack, key, incremental_x64.x64_inc_kept(lent.store, at)) }
 }
 
 // Immutable inputs shared by the workers; only publication cells change.
@@ -1751,8 +1839,9 @@ priv opt_published_take: fn(cell: Shared<Published>) -> shared3.Function {
     threads_mod.compiler_threads_taken(^permit.value.body)
 }
 
-priv opt_publish: fn(cell: Shared<Published>, body: ^^shared3.Function, summary: shared3.OptCalleeSummary) {
+priv opt_publish: fn(cell: Shared<Published>, body: ^^shared3.Function, summary: shared3.OptCalleeSummary, result: ^^[Int]) {
     ^permit: cell.guard_edit()
+    permit.value.result = result
     permit.value.body.push(body)
     permit.value.summary = summary.copy()
 }
@@ -1767,24 +1856,28 @@ priv OptReadyDone: struct {
     text_ranks: [Int],
     dump_ranks: [Int],
     lint_ranks: [Int],
+    // What this worker adds to the store.
+    pack: incremental_x64.IRX64IncPack,
+    hits: Int,
+    misses: Int,
 }
 
-priv opt_ready_threads: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: OptReady, workers: Int) -> [OptReadyDone] {
+priv opt_ready_threads: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: OptReady, workers: Int, lent: Kept) -> [OptReadyDone] {
     ^done: [OptReadyDone]{}
     if workers <= 1 {
-        done.push(opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, 0))
+        done.push(opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, 0, lent))
         return done
     }
     ir_opt_ready_group: #Task(.Group) {
-        head: #Task opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, workers - 1)
-        rest: opt_ready_threads(flow, keys, glue, recursive, ranks, options, queue, workers - 1)
+        head: #Task opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, workers - 1, lent)
+        rest: opt_ready_threads(flow, keys, glue, recursive, ranks, options, queue, workers - 1, lent)
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: OptReady, seat: Int) -> OptReadyDone {
+priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: OptReady, seat: Int, lent: Kept) -> OptReadyDone {
     ^part_report: shared3.report2(options.level)
     ^loop_ids: [Int]{}
     ^inline_ranks: [Int]{}
@@ -1794,6 +1887,10 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [B
     ^dump_ranks: [Int]{}
     ^lint_ranks: [Int]{}
     ^scratch: shared3.opt_scratch()
+    ^words: function_store.kept_scratch(lent.rows.digest.len() /% 2)
+    ^pack: incremental_x64.IRX64IncPack{}
+    ^hits: 0
+    ^misses: 0
     loop {
         id: opt_ready_claim(queue, seat)
         if id < 0 { break }
@@ -1806,13 +1903,42 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [B
         texts_before: part_report.text_lengths.len()
         dumps_before: part_report.dumps.len()
         lint_before: part_report.lint.len()
-        ^may_loop: false
-        optimized: opt_function_with(flow.view, flow.bodies, keys, glue, flow.box_drops, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
         first: queue.caller_start[id]
         limit: queue.caller_start[id + 1]
-        summary: if first < limit { shared3.opt_callee_summary(flow.view, optimized, flow.pass_ids.poll, flow.pass_ids.trap, flow.pass_ids.turn, flow.pass_ids.trace_name, flow.pass_ids.summary_cap) } else { shared3.opt_callee_summary_none() }
-        if may_loop && optimized.op.contains(shared3.Op2.Loop) { loop_ids.push(id) }
-        opt_publish(flow.bodies.published[idx], ^^optimized, summary)
+        // An entry wrapper takes marked callees only and waits for no other.
+        key: if lent.on && !body.asm && !keys[id].ends_with(shared3.ENTRY_WRAPPER_SUFFIX) { opt_kept_key(flow, lent, ^words, body, id, recursive, options, first < limit) } else { "" }
+        ^found: opt_kept_found(lent, key, body, id)
+        if found != None && lent.store.renew { opt_kept_again(lent, key, ^pack) }
+        if found != None && !lent.compare {
+            answer: replace(^found, None) ?? break
+            hits += 1
+            if answer.loops { loop_ids.push(id) }
+            result: [Int]{answer.result_a, answer.result_b}
+            opt_publish(flow.bodies.published[idx], answer.body.move(), answer.summary, result)
+        } else {
+            ^may_loop: false
+            optimized: opt_function_with(flow.view, flow.bodies, keys, glue, flow.box_drops, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
+            summary: if first < limit { shared3.opt_callee_summary(flow.view, optimized, flow.pass_ids.poll, flow.pass_ids.trap, flow.pass_ids.turn, flow.pass_ids.trace_name, flow.pass_ids.summary_cap) } else { shared3.opt_callee_summary_none() }
+            loops: may_loop && optimized.op.contains(shared3.Op2.Loop)
+            if loops { loop_ids.push(id) }
+            ^result: [Int]{}
+            if lent.on && !optimized.asm {
+                result = function_store.kept_result(lent.rows, ^words, optimized, id)
+                if replace(^found, None) == .Val(answer) {
+                    hits += 1
+                    // copy: kept_same writes the kept body's words into the scratch.
+                    fresh: words.words.copy()
+                    refs: words.refs.copy()
+                    if !function_store.kept_same(lent.rows, ^words, answer, id, fresh, refs, summary, loops) {
+                        part_report.lint.push(shared3.Finding{function: "{shared3.name2(flow.view, optimized.name)} [{keys[id]}]", key: keys[id].copy(), pass: "ir.opt.kept", rule: "kept.same", message: "the kept body isn't the one the passes make now"})
+                    }
+                } else if key != "" {
+                    misses += 1
+                    if !scratch.effect && function_store.kept_entry(lent.rows, words, summary, loops, result) == .Val(entry) { incremental_x64.x64_inc_pack_add(^pack, key, entry) }
+                }
+            }
+            opt_publish(flow.bodies.published[idx], ^^optimized, summary, result)
+        }
         loop edge in first..<limit {
             caller: queue.callers[edge]
             if queue.nodes[caller].pending.add(-1) == 1 { opt_ready_push(queue, seat, caller) }
@@ -1833,6 +1959,9 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [B
         text_ranks: text_ranks.move(),
         dump_ranks: dump_ranks.move(),
         lint_ranks: lint_ranks.move(),
+        pack: pack.move(),
+        hits: hits,
+        misses: misses,
     }
 }
 
@@ -2690,8 +2819,14 @@ FRAME_BOX_FUNCTION_LIMIT: 512
 // run (ir_opt_module_facts). The report's instruction counts stay 0;
 // ir_optimize_module_measured fills them.
 optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}) -> Report {
+    ^kept: function_store.KeptFunctions{}
+    optimize_module_kept(^m, options, threads, trace_sink, program_only, ^kept)
+}
+
+// optimize_module past the functions `kept` holds, which gains the others.
+optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, program_only: Bool, kept: ^function_store.KeptFunctions) -> Report {
     level: options.level
-    ^report: module_start(^m, options, threads, trace_sink)
+    ^report: module_start_kept(^m, options, threads, trace_sink, ^kept)
     if report.lint.len() > 0 { return report }
     names: dump_names(options)
     if level <= 0 {
@@ -2794,13 +2929,16 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
     if trace_sink == .Val(sink) { sink.begin("ir.opt.scheduled", "", -1, -1) }
     ^loop_ids: [Int]{}
     if workers > 1 {
-        scheduled(^m, ^functions, keys, glue, ^^box_drops, order, ^^sites, calls, weights, ^^prepared, options, lint, workers, ^report, live, ^loop_ids)
+        scheduled(^m, ^functions, keys, glue, ^^box_drops, order, ^^sites, calls, weights, ^^prepared, options, lint, workers, ^report, live, ^loop_ids, ^kept)
     } else {
         ^view: lend2(^m)
         serial_flat(view, ^functions, keys, glue, box_drops, order.recursive, sites, options, lint, order.order, ^report, live)
         lend_into(^m, ^view)
     }
-    if trace_sink == .Val(sink) { sink.end("ir.opt.scheduled", fn_count) }
+    if trace_sink == .Val(sink) {
+        sink.end("ir.opt.scheduled", fn_count)
+        if kept.start != "" { sink.progress("counters.ir.opt.bodies_kept", kept.hits, kept.hits + kept.misses) }
+    }
     version_entries: level >= 2 && enabled2(options, "version") && enabled2(options, "range") && enabled2(options, "ssa")
     if version_entries {
         version_entries2(^m, ^functions, options, entry_lint, threads, ^report)
@@ -3267,7 +3405,7 @@ compact: fn(f: ^Function) {
         op: f.op[at]
         if op == .Nop { skip }
         if kept != at {
-            f.op[kept] = op
+            f.op[kept] = op.copy()
             f.dst[kept] = f.dst[at]
             f.a[kept] = f.a[at]
             f.b[kept] = f.b[at]
@@ -3335,7 +3473,7 @@ compact_facts: fn(f: ^Function, facts: ^Facts) {
             if written >= 0 && written < count && facts.def_at[written] == at {
                 facts.def_at[written] = kept
             }
-            f.op[kept] = op
+            f.op[kept] = op.copy()
             f.dst[kept] = f.dst[at]
             f.a[kept] = f.a[at]
             f.b[kept] = f.b[at]
@@ -3440,7 +3578,7 @@ drop_lists_expand: fn(f: ^Function) {
             }
         } else {
             to -= 1
-            f.op[to] = f.op[at]
+            f.op[to] = f.op[at].copy()
             f.dst[to] = f.dst[at]
             f.a[to] = f.a[at]
             f.b[to] = f.b[at]

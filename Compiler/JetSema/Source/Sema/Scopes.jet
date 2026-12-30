@@ -2150,7 +2150,7 @@ CheckContext: struct {
     generic_calls: [GenericCall],
     // Ownership/GenericDuties.jet: where this body copies or takes a value
     // of a type parameter out of a place.
-    generic_duties: [GenericDuty],
+    generic_duties: [RecordedDuty],
     // The clean crossing walks of this body's generic calls, one per crossing.
     crossing_walks: [CrossingBodyWalk]{[CrossingBodyWalk]{}},
     autodiff_safe_panic: Bool,
@@ -2679,6 +2679,24 @@ function_ownership_return: fn(scratch: ^FunctionScratch, state: ^OwnershipState,
     function_ownership_swap(^scratch, ^state, ^tails)
 }
 
+// A method-call receiver already checked in the caller's exact context,
+// eligible for O(1) reuse only when `lowering_can_reuse_prechecked` proves
+// the template splice asks the identical question in straight-line scope.
+PrecheckedReceiver: struct {
+    expr: foundation.ExprNode,
+    value: TExpr,
+    template_frame: Int,
+    duty_scope_depth: Int,
+    loop_depth: Int,
+    unsafe_depth: Int,
+    sealed_present: Bool,
+    sealed_construct: String,
+    defer_present: Bool,
+    deep_present: Bool,
+    comptime_execution_depth: Int,
+    transaction_depth: Int,
+}
+
 // One active call-site lowering rule frame on `SemaScopeTable.lowering_rules`.
 LoweringRuleScope: struct {
     module_identity: names_mod.ModuleID,
@@ -2690,6 +2708,10 @@ LoweringRuleScope: struct {
     bindings_start: Int{0},
     call_span: foundation.Span{foundation.Span{start: 0, end: 0}},
     receiver_span: foundation.Span?{None},
+    template_base: Int{0},
+    template_end: Int{0},
+    site_prefix: String{""},
+    prechecked: PrecheckedReceiver?{None},
 }
 
 // A loop around the statements being checked: its label, the scope depth
@@ -3216,7 +3238,7 @@ check_context_init: fn() -> CheckContext {
         comptime_body_source_rows: [ComptimePlaceRows]{},
         generic_crossings: [GenericCrossing]{},
         generic_calls: [GenericCall]{},
-        generic_duties: [GenericDuty]{},
+        generic_duties: [RecordedDuty]{},
         autodiff_safe_panic: false,
         autodiff_unsafe_panic: false,
         autodiff_safe_panic_context: false,
@@ -3306,6 +3328,7 @@ name_delta_clone: fn(source: [foundation.InternerDelta]) -> [foundation.Interner
     loop idx in 1..<source[0].names.texts.len() {
         ^_: names_mod.name_intern(^d.names, source[0].names.texts[idx])
     }
+    ^_: names_mod.name_table_merge(^d.places, source[0].places, 1)
     [foundation.InternerDelta]{d}
 }
 
@@ -3423,7 +3446,7 @@ check_context_snapshot: fn(source: CheckContext) -> CheckContext {
         next_expr_id: source.next_expr_id,
         fresh_expr_ids: source.fresh_expr_ids,
         type_delta: name_delta_clone(source.type_delta),
-        interner_marks: foundation.InternerMarks{names: source.interner_marks.names, types: source.interner_marks.types, key_spans: source.interner_marks.key_spans, ranges: source.interner_marks.ranges, nodes: source.interner_marks.nodes},
+        interner_marks: foundation.InternerMarks{names: source.interner_marks.names, types: source.interner_marks.types, key_spans: source.interner_marks.key_spans, ranges: source.interner_marks.ranges, nodes: source.interner_marks.nodes, places: source.interner_marks.places},
         is_snapshot: true,
         requested_lints: source.requested_lints.copy(),
         suppress_positional_bool_lint: source.suppress_positional_bool_lint,
@@ -4205,6 +4228,51 @@ scope_is_lowering_splice_root: fn(roots: [foundation.ExprNode], expr: foundation
         if root.id == expr.id { return true }
     }
     false
+}
+
+// Find the lowering frame whose template buffer owns `span`, if any.
+// Disjoint [template_base, template_end) ranges make this exact even when
+// an inner template splices a node authored by an outer template.
+scope_lowering_owner_for_span: fn(table: ScopeTable, span: foundation.Span) -> Int? {
+    ^i: table.lowering_rules.len()
+    loop i > 0 {
+        i -= 1
+        rule: table.lowering_rules[i]
+        if span.start >= rule.template_base && span.start < rule.template_end {
+            return Val(i)
+        }
+    }
+    None
+}
+
+// The single positive allowlist deciding whether a lowering template's
+// splice of `expr` asks the provably identical checking question as the
+// outer call's first check of its receiver. Everything outside this
+// allowlist falls through to a fresh check.
+lowering_can_reuse_prechecked: fn(top: LoweringRuleScope, expr: foundation.ExprNode, expected: foundation.TypeID, check: BodyCheck) -> Bool {
+    if top.in_splice != 0 { return false }
+    pre: top.prechecked ?? return false
+    if pre.expr.id != expr.id { return false }
+    if !foundation.type_is_none(expected) { return false }
+    if check.scopes.current != pre.template_frame { return false }
+    if check.context.duty_scope_depth != pre.duty_scope_depth { return false }
+    if check.scopes.loop_depth != pre.loop_depth { return false }
+    if check.context.unsafe_depth != pre.unsafe_depth { return false }
+    if check.scopes.comptime_execution_depth != pre.comptime_execution_depth { return false }
+    if check.scopes.transaction_depth != pre.transaction_depth { return false }
+    if check.scopes.sealed_body == .Val(sealed) {
+        if !pre.sealed_present || sealed.construct != pre.sealed_construct { return false }
+    } else if pre.sealed_present {
+        return false
+    }
+    if (check.context.defer_frame != None) != pre.defer_present { return false }
+    if (check.scopes.deep_check != None) != pre.deep_present { return false }
+    if check.context.borrow_ctx { return false }
+    if check.context.failure_carrier_root { return false }
+    if check.context.failure_success_view { return false }
+    if check.context.suppress_partial_move_root_read { return false }
+    if check.context.allow_string_view_read { return false }
+    true
 }
 
 scope_effective_definition_module: fn(environment: ScopeEnvironment, table: ScopeTable) -> String {

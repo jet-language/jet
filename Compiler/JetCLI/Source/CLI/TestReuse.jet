@@ -8,6 +8,7 @@ use {
     cli_sys: core.sys
     environment_names: jet_environment_names
     evidence_io: jet_foundation.evidence_io
+    input_recorder: jet_backend.input_recorder
     input_state: jet_foundation.input_state
     input_trace: jet_backend.input_trace
     kit: jet_testkit.kit
@@ -19,6 +20,157 @@ use {
 }
 
 shared5: module {
+    TestReuseChildResult: struct {
+        success: Bool,
+        code: Int,
+        signal: Int?,
+        timed_out: Bool,
+        output: String,
+        errors: String,
+    }
+
+    // Active in-process reuse session state for a plain `jet test --reuse` miss.
+    ^reuse_live: Bool{false}
+    ^reuse_file: String{""}
+    ^reuse_tree: String{""}
+    ^reuse_own: String{""}
+    ^reuse_scratch: String{""}
+    ^reuse_quiet: Bool{false}
+    ^reuse_id: String{""}
+    ^reuse_settled: String{""}
+    ^reuse_binary: String{""}
+    ^reuse_binary_env: [String]{[String]{}}
+    ^reuse_traces: [input_trace.InputTrace]{[input_trace.InputTrace]{}}
+    ^reuse_store: reuse.Store{reuse.store_off()}
+
+    test_reuse_active: fn() -> Bool { reuse_live }
+
+    test_reuse_own_dir: fn() -> String? {
+        if reuse_live { Val("{reuse_own}") } else { None }
+    }
+
+    // Arm the in-process compiler read log before `front2` when plain
+    // `jet test --reuse` is invoked on Linux x86-64.
+    test_reuse_pre_arm: fn(clean: [String]) -[Env, FFI, State.Read, State.Replace]> {
+        if !cli_sys.is_linux() || cli_sys.arch() != "x86_64" { return }
+        if clean.len() == 0 || clean[0] != "test" || !clean.contains("--reuse") { return }
+        if evidence_io.handoff_get(reuse.PLAIN_KEY) != None || cli_sys.get(ENV) != None || test_handoff() { return }
+        if cli_sys.get("JET_TEST_REUSE_SECCOMP_ALL") != None { return }
+        ^_: input_recorder.self_log_arm()
+    }
+
+    // Disarm the read log if no in-process reuse session took ownership of it.
+    test_reuse_disarm_unused: fn() -[Env, FFI, State.Read, State.Replace]> {
+        if input_recorder.self_log_active() && !reuse_live {
+            ^_: input_recorder.self_log_disarm()
+        }
+    }
+
+    // Record the compiled test binary path and its extra environment variables
+    // (`NAME=value`) before `native_test_run` executes it.
+    test_reuse_set_binary: fn(binary: String, extra_env: ^^[String]) {
+        if reuse_live {
+            reuse_binary = "{binary}"
+            reuse_binary_env = extra_env
+        }
+    }
+
+    // Run the active test binary under the full seccomp recorder with stdout/stderr
+    // captured, adding its inputs to the active reuse session.
+    test_reuse_exec_binary: fn(extra_key: String, extra_val: String, test_id: String?) -[FS, Env, FFI, State.Read, State.Replace]> TestReuseChildResult? {
+        if !reuse_live || reuse_binary == "" { return None }
+        input_recorder.self_log_pause(true)
+        ^env: input_state.input_environment()
+        env.retain(fn(row) {
+            !row.starts_with("{environment_names.ENV_JET_NATIVE_TEST_ID}=") &&
+            !row.starts_with("{environment_names.ENV_JET_NATIVE_TEST_REPORT_PATH}=") &&
+            !row.starts_with("{environment_names.ENV_JET_NATIVE_TEST_RECORDS_PATH}=") &&
+            !row.starts_with("TMPDIR=") &&
+            !row.starts_with("XDG_RUNTIME_DIR=")
+        })
+        env.push("TMPDIR={reuse_own}/t")
+        env.push("XDG_RUNTIME_DIR={reuse_own}/r")
+        loop row in reuse_binary_env {
+            name: row.partition("=").head
+            env.retain(fn(existing) { !existing.starts_with("{name}=") })
+            env.push("{row}")
+        }
+        if extra_key != "" {
+            env.push("{extra_key}={extra_val}")
+        }
+        if test_id == .Val(id_text) {
+            env.push("{environment_names.ENV_JET_NATIVE_TEST_ID}={id_text}")
+        }
+        program: cli_files.canonicalize(reuse_binary) !! "{reuse_binary}"
+        argv: [String]{"{reuse_binary}"}
+        tools: [String]{cli_sys.executable()}
+        captured: input_trace.trace_command_captured(program, argv, env, "{reuse_tree}", [String]{"{reuse_own}"}, tools)
+        input_recorder.self_log_pause(false)
+        reuse_traces.push(input_trace.InputTrace{status: captured.status, inputs: captured.inputs.copy(), refusal: captured.refusal.copy(), made: captured.made.copy()})
+        if captured.status < 0 {
+            return None
+        }
+        sig: captured.status & 0x7f
+        code: if sig != 0 { 128 + sig } else { (captured.status >> 8) & 0xff }
+        Val(TestReuseChildResult{
+            success: sig == 0 && code == 0,
+            code: code,
+            signal: if sig != 0 { Val(sig) } else { None },
+            timed_out: false,
+            output: captured.stdout.copy(),
+            errors: captured.stderr.copy(),
+        })
+    }
+
+    // Finish an active in-process reuse session after `compile_on_worker` completes:
+    // drain the compiler read log, merge with the test binary's seccomp traces,
+    // record into the reuse store, and remove temporary scratch files.
+    test_reuse_finish: fn(output: verbs.VerbOutput) -[FS, Env, FFI, IO, State.Read, State.Replace, Time]> {
+        if !reuse_live {
+            test_reuse_disarm_unused()
+            return
+        }
+        reuse_live = false
+        drain: input_recorder.self_log_disarm()
+        env_now: input_state.input_environment()
+        ^merged: input_trace.trace_drain_self(drain, env_now, "{reuse_tree}", [String]{"{reuse_own}"}, cli_sys.executable())
+        traces: reuse_traces.move()
+        reuse_traces = [input_trace.InputTrace]{}
+        loop child_trace in traces {
+            child: child_trace.copy()
+            merged = input_trace.trace_merge(^^merged, ^^child, env_now, "{reuse_tree}")
+        }
+        ^refusal: merged.refusal.move()
+        ^lines: [String]{}
+        loop input in merged.inputs {
+            lines.push(
+                input_state.input_line_of(input.path, input.form, input.stamp, "", 0) ?? {
+                    refusal = "a path it read has a line break"
+                    skip
+                },
+            )
+        }
+        trace_path: "{reuse_scratch}/inputs"
+        text: "{reuse.TRACE_HEAD}\t{reuse.text_line(refusal)}\n{if lines.len() == 0 { "" } else { "{lines.join("\n")}\n" }}end"
+        cli_files.write(trace_path, text).drop("without its inputs the run is only not kept")
+        if output.exit_code == verbs.EXIT_OK2 && reuse.all_passed(output.stdout) {
+            reuse.store_keep(^reuse_store, "{reuse_id}", reuse_settled, trace_path, "{reuse.text_line(output.stdout)}\t{reuse.text_line(output.stderr)}")
+            if reuse_store.units.get(reuse_id) == .Val(unit) {
+                if unit.refusal != "" && !reuse_quiet {
+                    write_notice("jet test: `{reuse_file}`: the result isn't kept: {unit.refusal}\n")
+                }
+            }
+        } else {
+            reuse.store_forget(^reuse_store, reuse_id)
+        }
+        reuse.store_save(^reuse_store)
+        reuse_store = reuse.store_off()
+        reuse_binary = ""
+        reuse_binary_env = [String]{}
+        cli_files.remove_all(reuse_scratch).drop("scratch cleanup is best effort")
+        reuse_scratch = ""
+    }
+
     // The exit status of a private command, None when this process runs none.
     test_reuse_command: fn(argv: [String]) -> Int? {
         if evidence_io.handoff_get(reuse.UNIT_KEY) == .Val(unit) {
@@ -32,20 +184,30 @@ shared5: module {
     }
 
     // A plain `jet test --reuse` of one target (`file`, its entry): the kept
-    // output while everything the run read is unchanged, else this command again
-    // as a recorded child, whose output is kept when every test passed. None when
-    // this process runs the tests itself: reuse is off, a profile's run or the
-    // recorded child is one already, or the run writes or measures something.
+    // output while everything the run read is unchanged, else runs in-process
+    // with the compiler read log armed (and the compiled test binary under
+    // seccomp), keeping the output when every test passes. Falls back to the
+    // full-seccomp child recorder when `JET_TEST_REUSE_SECCOMP_ALL` is set or
+    // when reuse was enabled only in `package.jet` after `front2` ran.
     test_reuse_run: fn(args: [String], file: String, color: Bool, options: TestOptions) -> verbs.VerbOutput? {
         settings: options.settings
         if !test_settings.settings_on(settings, "reuse") || evidence_io.handoff_get(reuse.PLAIN_KEY) != None || cli_sys.get(ENV) != None || test_handoff() {
+            test_reuse_disarm_unused()
             return None
         }
         if ["update_snapshots", "list", "measure"].any(fn(name) { test_settings.settings_on(settings, name) }) || ["record", "results"].any(fn(name) { test_settings.settings_get(settings, name) != None }) {
+            test_reuse_disarm_unused()
             return None
         }
         carried: args.len() > 1 && args[0] == evidence_io.HANDOFF_FLAG
-        if carried && args[1].starts_with("@") { return None }
+        if carried && args[1].starts_with("@") {
+            test_reuse_disarm_unused()
+            return None
+        }
+        // Pause compiler self-logging while opening the store and checking stamps
+        // so reuse metadata reads never enter the compiler's recorded inputs.
+        was_armed: input_recorder.self_log_active()
+        if was_armed { input_recorder.self_log_pause(true) }
         payload: if carried { evidence_io.handoff_push(args[1], reuse.PLAIN_KEY, "1") } else { evidence_io.handoff_push("", reuse.PLAIN_KEY, "1") }
         ^argv: [String]{cli_sys.executable(), evidence_io.HANDOFF_FLAG, payload}
         ^words: tail2(args, if carried { 2 } else { 0 })
@@ -55,21 +217,36 @@ shared5: module {
             words.insert(2, "always")
         }
         argv.extend(words)
-        place: cli_files.cwd() !! return test_unkept(file, "the working directory: {err}")
-        entry: cli_files.canonicalize(file) !! return test_unkept(file, "{file}: {err}")
-        root: if options.project_root == .Val(project) {
-            cli_files.canonicalize(project) !! return test_unkept(file, "{project}: {err}")
-        } else {
-            cli_files.canonicalize(parent2(entry) ?? "/") !! return test_unkept(file, "its folder: {err}")
+        place: cli_files.cwd() !! {
+            test_reuse_disarm_unused()
+            return test_unkept(file, "the working directory: {err}")
         }
-        state: kit.state_dir(root) !! return test_unkept(file, "the folder for kept results: {err}")
-        scratch: cli_files.temp_dir("jet-reuse") !! return test_unkept(file, "a temporary folder: {err}")
+        entry: cli_files.canonicalize(file) !! {
+            test_reuse_disarm_unused()
+            return test_unkept(file, "{file}: {err}")
+        }
+        root: if options.project_root == .Val(project) {
+            cli_files.canonicalize(project) !! {
+                test_reuse_disarm_unused()
+                return test_unkept(file, "{project}: {err}")
+            }
+        } else {
+            cli_files.canonicalize(parent2(entry) ?? "/") !! {
+                test_reuse_disarm_unused()
+                return test_unkept(file, "its folder: {err}")
+            }
+        }
+        state: kit.state_dir(root) !! {
+            test_reuse_disarm_unused()
+            return test_unkept(file, "the folder for kept results: {err}")
+        }
         ^store: reuse.store_open(state, "test-{input_state.input_digest_of(entry.bytes()).slice(0, 16)}")
         settled: "{argv.join("\n")}\n{place}\n{entry}"
         id: input_state.input_digest_of(settled.bytes())
         found: reuse.store_find(^store, id, settled)
         if !options.quiet { write_notice("jet test: `{file}`: {found.note}\n") }
         if found.stands {
+            test_reuse_disarm_unused()
             unit: store.units.get(id) ?? return None
             kept: unit.output.partition("\t")
             return Val(verbs.VerbOutput{stdout: reuse.text_read(kept.head), stderr: reuse.text_read(kept.tail), exit_code: verbs.EXIT_OK2})
@@ -81,21 +258,58 @@ shared5: module {
         cli_files.create_dir_all("{kept_root}/.jet").drop("the run then says why it isn't kept")
         receipt_root: state_root(project_root.receipt_project_root(^cache, cli_files.dirname(entry))) !! return None
         cli_files.create_dir_all("{receipt_root}/.jet").drop("the run then says why it isn't kept")
-        receipt: cli_process.cmd(reuse.recorded_argv(cli_sys.executable(), argv, "{scratch.path}/inputs", root, [String]{"{scratch.path}/own"})).run() !! return None
-        if receipt.success && reuse.all_passed(receipt.output) {
-            reuse.store_keep(^store, input_state.input_digest_of(settled.bytes()), settled, "{scratch.path}/inputs", "{reuse.text_line(receipt.output)}\t{reuse.text_line(receipt.errors)}")
-            if store.units.get(id) == .Val(unit) {
-                if unit.refusal != "" && !options.quiet {
-                    write_notice("jet test: `{file}`: the result isn't kept: {unit.refusal}\n")
+        force_full: cli_sys.get("JET_TEST_REUSE_SECCOMP_ALL") != None || test_settings.time_limit_ms(settings) != None
+        if {
+            was_armed && !force_full -> {
+                run_scratch: "{state}/reuse-run-{cli_process.current_pid()}"
+                own_dir: "{run_scratch}/own"
+                cli_files.create_dir_all("{own_dir}/t") !! {
+                    test_reuse_disarm_unused()
+                    return test_unkept(file, "a temporary folder: {err}")
                 }
+                cli_files.create_dir_all("{own_dir}/r") !! {
+                    test_reuse_disarm_unused()
+                    return test_unkept(file, "a temporary folder: {err}")
+                }
+                cli_files.set_mode("{own_dir}/t", 0o700).drop("best effort mode")
+                cli_files.set_mode("{own_dir}/r", 0o700).drop("best effort mode")
+                canon_own: cli_files.canonicalize(own_dir) !! own_dir
+                tree: test_tree(root)
+                reuse_file = "{file}"
+                reuse_tree = tree
+                reuse_own = canon_own
+                reuse_scratch = run_scratch
+                reuse_quiet = options.quiet
+                reuse_id = id
+                reuse_settled = settled
+                reuse_binary = ""
+                reuse_binary_env = [String]{}
+                reuse_traces = [input_trace.InputTrace]{}
+                reuse_live = true
+                input_recorder.self_log_pause(false)
+                reuse_store = replace(^store, reuse.store_off())
+                None
             }
-        } else {
-            reuse.store_forget(^store, id)
+            else -> {
+                test_reuse_disarm_unused()
+                scratch: cli_files.temp_dir("jet-reuse") !! return test_unkept(file, "a temporary folder: {err}")
+                receipt: cli_process.cmd(reuse.recorded_argv(cli_sys.executable(), argv, "{scratch.path}/inputs", root, [String]{"{scratch.path}/own"})).run() !! return None
+                if receipt.success && reuse.all_passed(receipt.output) {
+                    reuse.store_keep(^store, input_state.input_digest_of(settled.bytes()), settled, "{scratch.path}/inputs", "{reuse.text_line(receipt.output)}\t{reuse.text_line(receipt.errors)}")
+                    if store.units.get(id) == .Val(unit) {
+                        if unit.refusal != "" && !options.quiet {
+                            write_notice("jet test: `{file}`: the result isn't kept: {unit.refusal}\n")
+                        }
+                    }
+                } else {
+                    reuse.store_forget(^store, id)
+                }
+                reuse.store_save(^store)
+                ^code: receipt.code
+                if !receipt.success && code <= 0 { code = verbs.EXIT_USER_ERROR2 }
+                Val(verbs.VerbOutput{stdout: receipt.output.move(), stderr: receipt.errors.move(), exit_code: code})
+            }
         }
-        reuse.store_save(^store)
-        ^code: receipt.code
-        if !receipt.success && code <= 0 { code = verbs.EXIT_USER_ERROR2 }
-        Val(verbs.VerbOutput{stdout: receipt.output.move(), stderr: receipt.errors.move(), exit_code: code})
     }
 
     // A run that can keep nothing says why, also under `--quiet`, and runs its

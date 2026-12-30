@@ -1211,52 +1211,40 @@ kbn_init: fn(p: ^conn.AggState, x: Int) {
     }
 }
 
-// sumStep: integers sum exactly until one overflows or a REAL arrives,
-// then the sum is approximate.
-sum_step: fn(v: ^conn.Vdbe) {
+// Adding and removing a row have the same overflow boundary. Keep the
+// compensated value for total() and avg() even when sum() must report it.
+sum_step: fn(v: ^conn.Vdbe, inverse: Bool) {
     k: api.aggregate_context(^v, 48)
     numeric_kind: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
-    if k < 0 || numeric_kind == base.SQL_NULL {
+    if k < 0 || numeric_kind == base.SQL_NULL { return }
+    v.aggs[k].n += if inverse { -1 } else { 1 }
+    if numeric_kind != base.SQL_INTEGER {
+        if !v.aggs[k].approx {
+            kbn_init(^v.aggs[k], v.aggs[k].i)
+            v.aggs[k].approx = true
+        }
+        if !inverse { v.aggs[k].overflow = false }
+        r: arg_double(v, 0)
+        kbn_step(^v.aggs[k], if inverse { -r } else { r })
         return
     }
-    v.aggs[k].n += 1
     x: arg_int64(v, 0)
     if !v.aggs[k].approx {
-        if numeric_kind != base.SQL_INTEGER {
-            kbn_init(^v.aggs[k], v.aggs[k].i)
-            v.aggs[k].approx = true
-            r: arg_double(v, 0)
-            kbn_step(^v.aggs[k], r)
-        } else if util.add_int64(v.aggs[k].i, x) == .Val(s) { v.aggs[k].i = s } else {
-            v.aggs[k].overflow = true
-            kbn_init(^v.aggs[k], v.aggs[k].i)
-            v.aggs[k].approx = true
-            kbn_step_int64(^v.aggs[k], x)
+        current: v.aggs[k].i
+        next: if inverse { util.sub_int64(current, x) } else { util.add_int64(current, x) }
+        if next == .Val(s) {
+            v.aggs[k].i = s
+            return
         }
-    } else if numeric_kind == base.SQL_INTEGER { kbn_step_int64(^v.aggs[k], x) } else {
-        v.aggs[k].overflow = false
-        r: arg_double(v, 0)
-        kbn_step(^v.aggs[k], r)
+        v.aggs[k].overflow = true
+        kbn_init(^v.aggs[k], current)
+        v.aggs[k].approx = true
     }
-}
-
-// sumInverse.
-sum_inverse: fn(v: ^conn.Vdbe) {
-    k: api.aggregate_context(^v, 48)
-    numeric_kind: mem.value_numeric_type(^v.mem[arg_reg(v, 0)])
-    if k < 0 || numeric_kind == base.SQL_NULL {
-        return
-    }
-    v.aggs[k].n -= 1
-    x: arg_int64(v, 0)
-    if !v.aggs[k].approx { v.aggs[k].i = util.wrap_i64(v.aggs[k].i - x) } else if numeric_kind == base.SQL_INTEGER {
-        if x != base.I64_MIN { kbn_step_int64(^v.aggs[k], -x) } else {
-            kbn_step_int64(^v.aggs[k], base.I64_MAX)
-            kbn_step_int64(^v.aggs[k], 1)
-        }
+    if inverse && x == base.I64_MIN {
+        kbn_step_int64(^v.aggs[k], base.I64_MAX)
+        kbn_step_int64(^v.aggs[k], 1)
     } else {
-        r: arg_double(v, 0)
-        kbn_step(^v.aggs[k], -r)
+        kbn_step_int64(^v.aggs[k], if inverse { -x } else { x })
     }
 }
 
@@ -2691,7 +2679,7 @@ builtin_call: fn(db: ^conn.Conn, v: ^conn.Vdbe, method: Int) -[DB]> {
     } else if id == cat.FI_REPLACE { replace_func(db, ^v) } else if id == cat.FI_ZEROBLOB {
         zeroblob_func(db, ^v)
     } else if id == cat.FI_SUBSTR { substr_func(db, ^v) } else if id == cat.FI_SUM || id == cat.FI_TOTAL || id == cat.FI_AVG {
-        if step { sum_step(^v) } else if inverse { sum_inverse(^v) } else if id == cat.FI_SUM {
+        if step || inverse { sum_step(^v, inverse) } else if id == cat.FI_SUM {
             sum_finalize(db, ^v)
         } else if id == cat.FI_TOTAL { total_finalize(^v) } else { avg_finalize(^v) }
     } else if id == cat.FI_COUNT {

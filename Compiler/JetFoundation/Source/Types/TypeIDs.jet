@@ -1072,6 +1072,7 @@ TypeRange: struct {
 
 Interner: struct {
     names: names_mod.NameTable,
+    places: names_mod.NameTable{names_mod.name_table_sized(4)},
     types: TypeColumns,
     key_spans: TypeSides<Span>,
     ranges: TypeSides<TypeRange>,
@@ -1090,6 +1091,7 @@ InternerMarks: struct {
     key_spans: Int{0},
     ranges: Int{0},
     nodes: Int{0},
+    places: Int{0},
 }
 
 // A name that stands for a type: the alias in row `row` of module `owner`, or,
@@ -1130,16 +1132,15 @@ AskedRow: struct {
 InternerDelta: struct {
     base: InternerMarks,
     names: names_mod.NameTable,
+    places: names_mod.NameTable{names_mod.name_table_sized(4)},
     types: TypeColumns,
     key_spans: TypeSides<Span>,
     ranges: TypeSides<TypeRange>,
     nodes: TypeSides<TypeNode>,
-    // What each type resolves to, by type id and module row, while one body is
-    // checked: its registration graph is settled (type_resolve_declared_recursive).
-    resolved: [Int:TypeID]{[Int:TypeID]{}},
+    // What is known of each type seen from a module row, while one body is
+    // checked: its registration graph is settled (type_fact_key in JetSema).
+    answers: AnswerTable{AnswerTable{}},
     keeps_resolved: Bool{false},
-    // The yes and no answers kept with them (type_facts_kept).
-    facts: [Int:Int]{[Int:Int]{}},
     settled: SettledTypes{SettledTypes{}},
     // The aliases and associated types being opened, outermost first: one met
     // again while its own type is resolved has no type (type_name_open).
@@ -1158,8 +1159,59 @@ InternerDelta: struct {
 // none are kept.
 SettledTypes: struct {
     base: Int{0},
-    resolved: [Int:TypeID]{[Int:TypeID]{}},
-    facts: [Int:Int]{[Int:Int]{}},
+    answers: AnswerTable{AnswerTable{}},
+}
+
+// Answers by number, open slots over two lists: a key is never 0, and 0 is
+// no answer. Never more than half full.
+AnswerTable: struct {
+    keys: [Int]{[Int]{}},
+    values: [Int]{[Int]{}},
+    used: Int{0},
+}
+
+// The slot of `key`, or the empty one where it would go.
+answer_slot: fn(keys: [Int], key: Int) -> Int {
+    mask: keys.len() - 1
+    ^slot: (key ~ (key >> 24) * 31 ~ (key >> 47)) & mask
+    loop keys[slot] != key && keys[slot] != 0 { slot = (slot + 1) & mask }
+    slot
+}
+
+answer_get: fn(table: AnswerTable, key: Int) -> Int {
+    if table.used == 0 { return 0 }
+    table.values[answer_slot(table.keys, key)]
+}
+
+answer_put: fn(table: ^AnswerTable, key: Int, value: Int) {
+    if table.used * 2 >= table.keys.len() {
+        room: if table.keys.len() == 0 { 64 } else { table.keys.len() * 2 }
+        keys: replace(^table.keys, [loop _ in 0..<room { 0 }])
+        values: replace(^table.values, [loop _ in 0..<room { 0 }])
+        loop at in 0..<keys.len() {
+            if keys[at] == 0 { skip }
+            slot: answer_slot(table.keys, keys[at])
+            table.keys[slot] = keys[at]
+            table.values[slot] = values[at]
+        }
+    }
+    slot: answer_slot(table.keys, key)
+    if table.keys[slot] == 0 {
+        table.keys[slot] = key
+        table.used += 1
+    }
+    table.values[slot] = value
+}
+
+#Test("the answer table keeps every answer while it grows, and the last one for a key") {
+    ^table: AnswerTable{}
+    assert_eq(answer_get(table, 5), 0)
+    loop at in 1..500 { answer_put(^table, at * 67108864 + at % 7, at) }
+    answer_put(^table, 67108865, 9)
+    assert_eq(table.used, 500)
+    assert_eq(answer_get(table, 67108865), 9)
+    loop at in 2..500 { assert_eq(answer_get(table, at * 67108864 + at % 7), at) }
+    assert_eq(answer_get(table, 501 * 67108864), 0)
 }
 
 // The ids of a worker's own rows in the compilation's interner after
@@ -1224,7 +1276,7 @@ interner_fork_delta: fn(shared: Interner) -> InternerDelta {
 }
 
 interner_marks: fn(table: Interner) -> InternerMarks {
-    InternerMarks{names: table.names.texts.len(), types: table.types.kind.len(), key_spans: table.key_spans.rows.len(), ranges: table.ranges.rows.len(), nodes: table.nodes.rows.len()}
+    InternerMarks{names: table.names.texts.len(), types: table.types.kind.len(), key_spans: table.key_spans.rows.len(), ranges: table.ranges.rows.len(), nodes: table.nodes.rows.len(), places: table.places.texts.len()}
 }
 
 // Drops every row and name `table` added after `marks` (interner_marks of

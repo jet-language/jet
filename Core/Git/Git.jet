@@ -160,7 +160,7 @@ Repo: struct {
     /// ```
     export: fn(self, commit: String, dir: String) -[Exec, Time.Wait, FS.Add]> IOError! {
         core.files.create_dir_all(dir)!
-        receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{git archive {commit}}), Sh{tar -x -C {dir}}.spec()})!
+        receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{git archive --end-of-options {commit}}), Sh{tar -x -C {dir}}.spec()})!
         core.process.check(receipt)!
     }
 
@@ -419,6 +419,34 @@ priv internal: module {
     assert(git_ran(w.spec(Sh{git config user.name kat})) && git_ran(w.spec(Sh{git config user.email kat@example.com})))
     core.files.write(core.files.join(work, "a.txt"), "one\n") !! panic("a")
     _: w.commit([String]{"a.txt"}, "init\n") !! panic("commit")
+    assert_eq(w.patch_paths("-"), [String]{})
+    assert(w.land("-", "stdin\n") == .Err(.NoApply))
+    assert_eq(w.patch_paths("--help"), [String]{})
+    assert(w.land("--help", "flag\n") == .Err(.NoApply))
+    core.files.write(core.files.join(work, "untracked.txt"), "stay untracked\n") !! panic("untracked")
+    assert(w.commit([String]{}, "empty\n") == .Err(.NoCommit))
+    assert(w.clean() == false)
+    core.files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("leading-dash commit and patch names are treated as names, not git options") {
+    root: core.files.mktemp("git-dash-names")
+    work: core.files.join(root, "work")
+    core.files.create_dir_all(work) !! panic("work")
+    w: repo(work)
+    if !git_ran(w.spec(Sh{git init -q})) {
+        core.files.remove_all(root) !! panic("cleanup")
+        return
+    }
+    assert(git_ran(w.spec(Sh{git config user.name kat})) && git_ran(w.spec(Sh{git config user.email kat@example.com})))
+    core.files.write(core.files.join(work, "a.txt"), "one\n") !! panic("a")
+    _: w.commit([String]{"a.txt"}, "init\n") !! panic("commit")
+    out: core.files.join(root, "out")
+    exported_flag: if w.export("--list", out) == {
+        .Ok(_) -> false
+        .Err(_) -> true
+    }
+    assert(exported_flag, "export must refuse a leading-dash option as commit name")
     assert_eq(w.patch_paths("-"), [String]{})
     assert(w.land("-", "stdin\n") == .Err(.NoApply))
     assert_eq(w.patch_paths("--help"), [String]{})

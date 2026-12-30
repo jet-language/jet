@@ -26,6 +26,10 @@ use {
     foundation: jet_foundation.common
     names: jet_foundation.names
 }
+use {
+    function_store
+    incremental_x64
+}
 
 DOUBLE_DROP: "own.double_drop"
 
@@ -293,6 +297,9 @@ FrameList: struct {
     // Dense offsets for fixups without a static member-drop bit. Shared
     // across branches so their partial masks can be joined by union.
     fixup_offsets: [Int]{[Int]{}},
+    // The walk asked what the drop of a zeroed value ends, which reads the
+    // glue of its members too (verify_own_inert).
+    opened: Bool{false},
 }
 
 priv verify_own_collect_struct_drop: fn(m: shared3.Module, g: shared3.Function, is_raw_free_names: [Bool], out_offsets: ^[Int]) -> Int {
@@ -712,9 +719,11 @@ priv RowFindings: struct {
 // `m.functions`. The walk's cost grows with a function's instructions, so
 // their count places the rows, heaviest first, each on the least loaded worker.
 // `live` (empty: every row) leaves out the rows it does not mark.
-priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool]) -> [shared3.Finding] {
+priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], kept: ^function_store.KeptFunctions) -> [shared3.Finding] {
     ^out: [shared3.Finding]{}
     context: shared3.context3(m)
+    keeps: kept.start != ""
+    rows: if keeps { function_store.kept_rows(m, m.functions, threads) } else { function_store.KeptRows{} }
     ^weights: [Int]{}
     weights.try_reserve(m.functions.len()) !! ()
     ^total: 0
@@ -756,7 +765,14 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
         shares[lightest].push(row)
     }
     // Each row is in one share: its place in `m` orders the report.
-    ^found: verify_own_shares(m, context, pass, shares, 0)
+    ^found: [RowFindings]{}
+    loop part in verify_own_shares(m, context, pass, shares, 0, kept, rows) {
+        ^share: part
+        found.extend(foundation.compiler_take_rows<RowFindings>(^share.found))
+        kept.hits += share.hits
+        kept.misses += share.misses
+        kept.packs.push(share.pack.move())
+    }
     found.sort_by(fn(item) { item.row })
     loop item in found.move() {
         loop finding in item.found.move() { out.push(finding) }
@@ -764,24 +780,50 @@ priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: thread
     out
 }
 
-priv verify_own_shares: fn(m: shared3.Module, context: Context3, pass: String, shares: [[Int]], at: Int) -> [RowFindings] {
-    if at >= shares.len() - 1 { return verify_own_share(m, context, pass, shares, at) }
-    ^done: [RowFindings]{}
+// What one worker found and what it adds to the store.
+priv Share: struct {
+    found: [RowFindings]{[RowFindings]{}},
+    pack: incremental_x64.IRX64IncPack{incremental_x64.IRX64IncPack{}},
+    hits: Int{0},
+    misses: Int{0},
+}
+
+priv verify_own_shares: fn(m: shared3.Module, context: Context3, pass: String, shares: [[Int]], at: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> [Share] {
+    if at >= shares.len() - 1 { return [Share]{verify_own_share(m, context, pass, shares, at, kept, rows)} }
+    ^done: [Share]{}
     verify_own_group: #Task(.Group) {
-        head: #Task verify_own_share(m, context, pass, shares, at)
-        rest: verify_own_shares(m, context, pass, shares, at + 1)
-        done.extend(threads_mod.compiler_threads_joined(head))
+        head: #Task verify_own_share(m, context, pass, shares, at, kept, rows)
+        rest: verify_own_shares(m, context, pass, shares, at + 1, kept, rows)
+        done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-priv verify_own_share: fn(m: shared3.Module, context: Context3, pass: String, shares: [[Int]], at: Int) -> [RowFindings] {
-    ^done: [RowFindings]{}
+// A function with no finding keeps its key alone: the entry is empty.
+priv verify_own_share: fn(m: shared3.Module, context: Context3, pass: String, shares: [[Int]], at: Int, kept: function_store.KeptFunctions, rows: function_store.KeptRows) -> Share {
+    ^done: Share{}
+    keeps: kept.start != ""
+    ^scratch: function_store.kept_scratch(if keeps { rows.digest.len() /% 2 } else { 0 })
     loop row in shares[at] {
+        f: m.functions[row]
+        ^key: ""
+        ^known: false
+        if keeps && !f.asm && !f.unsafe_fn && f.op.len() > 0 {
+            key = function_store.kept_check_key(kept, rows, ^scratch, f, row, context.param_consumed_start, context.param_consumed)
+            known = kept.store.row_of.get(key) != None
+            if known {
+                done.hits += 1
+                if kept.store.renew { incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{}) }
+                if !kept.compare { skip }
+            } else {
+                done.misses += 1
+            }
+        }
         ^found: [shared3.Finding]{}
-        shared3.function6(m, context, m.functions[row], pass, ^found)
-        if found.len() > 0 { done.push(RowFindings{row: row, found: found.move()}) }
+        opened: shared3.function_checked(m, context, f, pass, ^found)
+        if key != "" && !known && !opened && found.len() == 0 { incremental_x64.x64_inc_pack_add(^done.pack, key, [U8]{}) }
+        if found.len() > 0 { done.found.push(RowFindings{row: row, found: found.move()}) }
     }
     done
 }
@@ -2734,7 +2776,8 @@ priv verify_own_is_post_call_cleanup: fn(context: Context3, f: shared3.Function,
     }
 }
 
-// Walks structured IR instructions in `start..<end_pos`.
+// Walks structured IR instructions in `start..<end_pos`; whether it opened
+// glue of glue (FrameList.opened).
 priv verify_own_range: fn(
     m: shared3.Module,
     context: Context3,
@@ -2747,11 +2790,12 @@ priv verify_own_range: fn(
     frames_in: ^[Frame],
     pass: String,
     out: ^[shared3.Finding],
-) {
+) -> Bool {
     ^flist: FrameList{items: [Frame]{}}
     foundation.compiler_transfer_rows<Frame>(^flist.items, ^frames_in)
     verify_own_walk(m, context, prescan, f, owned_slot, start, end_pos, ^state, ^flist, pass, ^out)
     foundation.compiler_transfer_rows<Frame>(^frames_in, ^flist.items)
+    flist.opened
 }
 
 priv verify_own_walk: fn(
@@ -3030,6 +3074,7 @@ priv verify_own_end: fn(
             return
         }
         st: state.rows[a].own
+        if st == OWN_DEAD && (state.rows[a].const_mask & OWN_HUSK) != 0 { frames.opened = true }
         if op != .Close && verify_own_disarmed(m, context, f, state, a) {
             // Only once: a second drop finds an ordinary dead slot.
             verify_own_forget_zeroed(^state, a)
@@ -3858,6 +3903,7 @@ priv verify_own_step: fn(
                     takes: pstart >= 0 && pstart + k < pend && context.param_consumed[pstart + k] && owned_slot[arg]
                     // Closing the parts of a record that all left it closes
                     // nothing and leaves it so.
+                    if k == 0 && owned_slot[arg] && state.rows[arg].own == OWN_DEAD && (state.rows[arg].const_mask & OWN_HUSK) != 0 { frames.opened = true }
                     if k == 0 && !takes && owned_slot[arg] && verify_own_closes_disarmed(m, context, f, state, a, b, c) { skip }
                     verify_own_invalidate_window(^state, arg)
                     verify_own_check_read(m, f, owned_slot, state, is_unsafe, arg, at, pass, ^out, takes)
@@ -4130,6 +4176,17 @@ priv verify_own_step: fn(
 }
 
 shared3: module {
+ended_count: fn(f: Function, at: Int) -> Int {
+    op: f.op[at]
+    if op == .Drop || op == .Close { return 1 }
+    if op == .DropList { return f.c[at] }
+    0
+}
+
+ended_slot: fn(f: Function, at: Int, k: Int) -> Int {
+    if f.op[at] == .DropList { f.args[f.b[at] + k] } else { f.a[at] }
+}
+
 // Rule names reported in `IRLintFinding.rule`.
 LEAK: "own.leak"
 
@@ -4152,7 +4209,7 @@ context3: fn(m: Module) -> Context3 {
     ^is_aggregate: [Bool]{}
     loop ty in m.types {
         owned_types.push(ty.drop.id != U32{0})
-        type_kinds.push(ty.kind)
+        type_kinds.push(ty.kind.copy())
         int_clone_types.push(ty.kind == .Int || name_is(m, ty.clone, "jet_rt_int_clone"))
         clone_shares.push(clone_shares_name(m, ty.clone))
         option_inline_types.push(ty.option_word)
@@ -4288,14 +4345,24 @@ context3: fn(m: Module) -> Context3 {
 // for those `live` marks when it is given (one entry per function).
 // Returns all findings in deterministic function order regardless of thread count.
 module4: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool]{[Bool]{}}) -> [Finding] {
-    verify_own_module_read(m, pass, threads, live)
+    ^kept: function_store.KeptFunctions{}
+    verify_own_module_read(m, pass, threads, live, ^kept)
+}
+
+// module4 of the whole module, past the functions `kept` knows to be clean.
+module_kept: fn(m: ^Module, pass: String, threads: threads_mod.CompilerThreads, kept: ^function_store.KeptFunctions) -> [Finding] {
+    verify_own_module_read(m, pass, threads, [Bool]{}, ^kept)
 }
 
 // Checks a single function body. As built, only a Drop may free a value: a
 // Call of its argument's own drop glue frees it outside the ledger. The
 // optimizer makes such Calls of Drops (OptGlue.jet ir_opt_glue_calls), so
 // its bodies may hold them.
-function6: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) {
+function6: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) { ^_: function_checked(m, context, f, pass, ^out) }
+
+// function6; whether the check read more than its key covers
+// (FunctionStore.jet kept_check_key), so its answer may not be kept.
+function_checked: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) -> Bool {
     loop at in 0..<(if pass == "ir.build" { f.op.len() } else { 0 }) {
         if f.op[at] != .Call || f.a[at] < 0 || !site3(m, f, f, f.a[at], at) { skip }
         ^found: at3(f, at, pass, GLUE_CALL, "calls {name2(m, m.functions[f.a[at]].key)}, the drop glue of its own argument: emit a Drop")
@@ -4303,13 +4370,16 @@ function6: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Fi
         found.key = name2(m, f.key)
         out.push(found)
     }
-    _: verify_own_function(m, context, f, pass, ^out)
+    ^opened: false
+    _: verify_own_function(m, context, f, pass, ^out, ^opened)
+    opened
 }
 
 // Checks a single function body and returns how many slot rows its forks,
 // joins and exit checks went over (0 when it has nothing to verify): a
-// measure of the walk that no clock or machine changes.
-verify_own_function: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding]) -> Int {
+// measure of the walk that no clock or machine changes. `opened` answers as
+// function_checked does.
+verify_own_function: fn(m: Module, context: Context3, f: Function, pass: String, out: ^[Finding], opened: ^Bool) -> Int {
     if f.asm || f.unsafe_fn || f.op.len() == 0 {
         return 0
     }
@@ -4336,7 +4406,7 @@ verify_own_function: fn(m: Module, context: Context3, f: Function, pass: String,
     before: out.len()
     ^state: verify_own_state_new(slot_count, f.param_count, owned_slot, context, key, f)
     ^frames: [Frame]{}
-    verify_own_range(m, context, prescan, f, owned_slot, 0, f.op.len(), ^state, ^frames, pass, ^out)
+    opened = verify_own_range(m, context, prescan, f, owned_slot, 0, f.op.len(), ^state, ^frames, pass, ^out)
     last_op: f.op.len() - 1
     // Raw operations exempt the slots they manipulate, not other owners
     // still live at a return, fallthrough or loop back-edge.

@@ -4,6 +4,7 @@ use foundation: jet_foundation.common
 use {
     body_remap: jet_foundation.body_remap
     diagnostic_mod: jet_foundation.diagnostic
+    edition
     items: jet_foundation.items
     names_mod: jet_foundation.names
     remap_mod: jet_foundation.remap
@@ -628,10 +629,11 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     ^core_modules: [shared3.CoreModuleUsageResult]{}
     // Every later pass locates its reports through its module's segments.
     loop index in 0..<modules.len() { shared3.source_segments_take_templates(^final_graph.modules[index].source_segments, modules[index].functions) }
-    side_checked: side_checks(^type_delta, ^^final_graph, modules, plan, ^^side_index, threads, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint_prepared, ^typestate_found, ^core_modules, trace_sink)!
+    side_checked: side_checks(^type_delta, ^^final_graph, modules, plan, ^^side_index, threads, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint_prepared, ^typestate_found, ^core_modules, stage.package_policies, trace_sink)!
     final_graph = side_checked.graph.move()
     if side_checked.incomplete { complete = false }
     liveness: side_checked.liveness.move()
+    lifecycle: side_checked.lifecycle.move()
     field_caps: side_checked.type_caps.move()
     ^reserved_reads: [PackedReads]{}
     ^read_count: 0
@@ -889,11 +891,9 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     }
     // Bundle-owned structure verdicts share the same checked references on
     // success and failure; consumers never reconstruct them from source text.
-    // The liveness verdicts were read with the side checks, before the effect
-    // pass, which changes no reference, call fact or declaration they read.
-    if trace_sink == .Val(sink) { sink.begin("sema.lifecycle", "", -1, -1) }
-    lifecycle: shared3.lifecycle_structure(final_graph, modules, stage.package_policies)
-    if trace_sink == .Val(sink) { sink.end("sema.lifecycle", lifecycle.facts.len()) }
+    // The liveness and lifecycle verdicts were read with the side checks,
+    // before the effect pass, which changes no reference, call fact or
+    // declaration they read.
     loop diagnostic in liveness.diagnostics { diagnostics.push(diagnostic) }
     loop diagnostic in lifecycle.diagnostics {
         if diagnostic.severity == diagnostic_mod.ERROR { complete = false }
@@ -1540,7 +1540,9 @@ side_references: fn(parts: Int) -> Int { side_effect_first(parts) + parts }
 
 side_taint: fn(parts: Int) -> Int { side_references(parts) + parts }
 
-side_jobs2: fn(parts: Int) -> Int { side_taint(parts) + parts }
+side_lifecycle: fn(parts: Int) -> Int { side_taint(parts) + parts }
+
+side_jobs2: fn(parts: Int) -> Int { side_lifecycle(parts) + 1 }
 
 // One side check's result: a declaration check's diagnostics and whether it
 // found any, an effect part's inputs and graph rows, references or taint facts.
@@ -1553,6 +1555,7 @@ Side: struct {
     reached_rows: [Int]{[Int]{}},
     references: [shared3.SideReferences]{[shared3.SideReferences]{}},
     taint: [shared3.Part2]{[shared3.Part2]{}},
+    lifecycle: [edition.LifecycleResult]{[edition.LifecycleResult]{}},
 }
 
 side_new: fn(job: Int) -> Side {
@@ -1574,6 +1577,7 @@ SideInputs: struct {
     index: shared3.SideIndex,
     effect_bounds: [Int],
     indexed: [Bool],
+    policies: [shared3.RegistrationPackagePolicy],
 }
 
 // Express checked-tree work in equivalent source bytes. Jobs retain their
@@ -1597,6 +1601,8 @@ side_order: fn(sources: [Int], bodies: [Int], source_bounds: [Int], effect_bound
         weights[side_effect_first(parts) + part] = body * bytes /% trees
         weights[side_references(parts) + part] = body * bytes /% trees
     }
+    // The lifecycle verdicts are one walk of every reference and call.
+    weights[side_lifecycle(parts)] = bytes /% 8
     if typestate {
         loop weight in bodies { weights.push(weight * bytes /% trees) }
     }
@@ -1655,6 +1661,7 @@ SideChecksResult: struct {
     graph: shared3.RegistrationGraph,
     incomplete: Bool,
     liveness: shared3.Result3,
+    lifecycle: edition.LifecycleResult,
     type_caps: [U32:shared3.EffectTypeCap],
 }
 
@@ -1682,7 +1689,7 @@ priv finalize_type_caps: fn(graph: shared3.RegistrationGraph) -> [U32:shared3.Ef
     shared3.effect_type_caps(graph.modules)
 }
 
-side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], plan: Weights, declarations: ^^shared3.SideIndex, threads: threads_mod.CompilerThreads, diagnostics: ^[foundation.Diagnostic], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared, taint: ^[shared3.Prepared], typestate_found: ^[foundation.Diagnostic], cores: ^[shared3.CoreModuleUsageResult], trace_sink: trace.CompilerTraceSink?) -> SideChecksResult Err! {
+side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], plan: Weights, declarations: ^^shared3.SideIndex, threads: threads_mod.CompilerThreads, diagnostics: ^[foundation.Diagnostic], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared, taint: ^[shared3.Prepared], typestate_found: ^[foundation.Diagnostic], cores: ^[shared3.CoreModuleUsageResult], policies: [shared3.RegistrationPackagePolicy], trace_sink: trace.CompilerTraceSink?) -> SideChecksResult Err! {
     ^owned: graph.move()
     ^table: shared3.state_table_new()
     ^type_caps: [U32:shared3.EffectTypeCap]{}
@@ -1729,7 +1736,8 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         // One effect part: every module.
         whole: [Int]{0, modules.len()}
         sources: [Int]{0, owned.modules.len()}
-        sides: [loop job in 0..<side_jobs2(1) { side_run(^type_delta, job, owned, modules, type_caps, library, leaves, index, sources, whole, indexed)! }]
+        ^sides: [loop job in 0..<side_jobs2(1) { side_run(^type_delta, job, owned, modules, type_caps, library, leaves, index, sources, whole, indexed, policies)! }]
+        lifecycle: threads_mod.compiler_threads_taken(^sides[side_lifecycle(1)].lifecycle)
         joined: side_join(^type_delta, owned, modules, ^index, source_weights, verdict_bounds, ^^sides, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint)
         loop module_row in modules {
             if module_row.functions.len() == 0 { skip }
@@ -1741,7 +1749,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
             shared3.core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[mod_idx].program.tables, owned.modules[mod_idx].program.items, 0, owned.modules[mod_idx].program.items.len(), context, ^collected)
             cores.push(shared3.core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.module_table, owned.modules[mod_idx].program.tables, owned.modules[mod_idx], context, modules[mod_idx].exact_int_reachable, collected))
         }
-        return SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), type_caps: type_caps.move()}
+        return SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), lifecycle: lifecycle.move(), type_caps: type_caps.move()}
     }
     ^count: workers * CORE_JOBS_PER_THREAD
     if count > weights.len() { count = weights.len() }
@@ -1760,7 +1768,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         width: if workers < split.len() { workers } else { split.len() }
         finalize_core_contexts(owned, modules, split, 0, width, ^contexts)!
     }
-    inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: index.move(), effect_bounds: effect_bounds, indexed: indexed}
+    inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: index.move(), effect_bounds: effect_bounds, indexed: indexed, policies: policies.copy()}
     ^sides: [loop job in 0..<side_jobs2(parts) { side_new(job) }]
     ^found: [loop _ in modules { [foundation.Diagnostic]{} }]
     ^core_rows: [loop job in 0..<inputs.jobs.len() { CoreCollected2{job: job, collected: shared3.core_collected_empty(), assembled: None} }]
@@ -1770,6 +1778,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     out_type_caps: inputs.type_caps.move()
     ^joined_index: inputs.index.move()
     if trace_sink == .Val(sink) { sink.begin("sema.side.join", "", -1, -1) }
+    lifecycle: threads_mod.compiler_threads_taken(^sides[side_lifecycle(parts)].lifecycle)
     joined: side_join(^type_delta, owned, modules, ^joined_index, source_weights, verdict_bounds, ^^sides, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint)
     if trace_sink == .Val(sink) {
         sink.end("sema.side.join", effect_inputs.len())
@@ -1804,7 +1813,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         cores.push(result.move() ?? panic("missing Core module usage"))
     }
     if trace_sink == .Val(sink) { sink.end("sema.side.core", pending.len()) }
-    SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), type_caps: out_type_caps.move()}
+    SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), lifecycle: lifecycle.move(), type_caps: out_type_caps.move()}
 }
 
 priv finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], first: Int, last: Int) -> [shared3.CoreModuleUsageResult] {
@@ -1847,10 +1856,11 @@ priv finalize_core_assemble_parts: fn(graph: shared3.RegistrationGraph, modules:
 
 // Declaration ranges balance source bytes; effect preparation balances
 // checked body sizes. Both read the same resolved library.
-side_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], type_caps: [U32:shared3.EffectTypeCap], library: [shared3.Effect2], leaves: [shared3.EffectLeaf], index: shared3.SideIndex, source_bounds: [Int], effect_bounds: [Int], indexed: [Bool]) -> Side Err! {
+side_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], type_caps: [U32:shared3.EffectTypeCap], library: [shared3.Effect2], leaves: [shared3.EffectLeaf], index: shared3.SideIndex, source_bounds: [Int], effect_bounds: [Int], indexed: [Bool], policies: [shared3.RegistrationPackagePolicy]) -> Side Err! {
     ^side: side_new(job)
     parts: effect_bounds.len() - 1
     if {
+        job == side_lifecycle(parts) -> side.lifecycle.push(shared3.lifecycle_structure(graph, modules, policies))
         job < side_authority_first(parts) -> {
             part: job - SIDE_LEAF_FIRST
             side.found = shared3.effect_check_declared_leaves(^type_delta, graph, leaves, library, source_bounds[part], source_bounds[part + 1], ^side.diagnostics)
@@ -2102,14 +2112,15 @@ side_claimed: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModule
                 slot < side_effect_first(parts) -> "authority"
                 slot < side_references(parts) -> "effect"
                 slot < side_taint(parts) -> "references"
-                slot < side_jobs -> "taint"
+                slot < side_lifecycle(parts) -> "taint"
+                slot < side_jobs -> "lifecycle"
                 slot < side_jobs + modules.len() -> "typestate"
                 else -> "core"
             }
             sink.begin("sema.side.job", kind, slot, side_jobs + modules.len() + inputs.jobs.len())
         }
         if slot < side_jobs {
-            claimed.sides.push(side_run(^type_delta, slot, graph, modules, inputs.type_caps, inputs.library, inputs.leaves, inputs.index, inputs.source_bounds, inputs.effect_bounds, inputs.indexed)!)
+            claimed.sides.push(side_run(^type_delta, slot, graph, modules, inputs.type_caps, inputs.library, inputs.leaves, inputs.index, inputs.source_bounds, inputs.effect_bounds, inputs.indexed, inputs.policies)!)
         } else {
             mod_idx: slot - side_jobs
             if mod_idx < modules.len() {

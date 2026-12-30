@@ -2,6 +2,7 @@ use body_mod: jet_foundation.body
 use {
     foundation: jet_foundation.common
     names: jet_foundation.names
+    build_static
     build_types
 }
 
@@ -32,20 +33,53 @@ use {
 // which it returns.
 sentry_gate_enter: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, gate: foundation.TUnsafeGate) -> Int {
     save: sentry_save(^m, ^b)
-    file: shared3.static_text(p, ^m, ^b, gate.file)
-    reason: shared3.static_text(p, ^m, ^b, gate.reason)
-    enabled: shared3.word_const(^m, ^b, if gate.enabled { 1 } else { 0 })
-    fenced: shared3.word_const(^m, ^b, if gate.fenced { 1 } else { 0 })
-    line: shared3.word_const(^m, ^b, gate.line)
-    _: shared3.runtime3(^m, ^b, "jet_rt_sentry_scope_enter", [Int]{save, enabled, fenced, file[0], file[1], line, reason[0], reason[1]}, -1)
+    enabled: if gate.enabled { 1 } else { 0 }
+    flags: if gate.fenced { enabled + 2 } else { enabled }
+    record: sentry_record(^m, ^b, "sentry-gate:{gate.line}:{flags}:{gate.file.bytes().len()}:{gate.file}:{gate.reason}", [SentryText]{SentryText{offset: 0, text: gate.file.copy()}, SentryText{offset: 24, text: gate.reason.copy()}}, [SentryWord]{SentryWord{offset: 16, value: gate.line}, SentryWord{offset: 40, value: flags}}, 48)
+    _: shared3.runtime3(^m, ^b, "jet_rt_sentry_scope_enter", [Int]{save, record}, -1)
     save
 }
 
-// The stack save area of the gate a scope replaces: seven words.
+// A text of a sentry record: its address at `offset`, its byte length in the
+// next word.
+SentryText: struct {
+    offset: Int,
+    text: String,
+}
+
+SentryWord: struct {
+    offset: Int,
+    value: Int,
+}
+
+// The address of the static object `key` names, `size` bytes of `texts` and
+// `words` (offset, value): what one `#Raw` block or one raw access tells the
+// runtime (Sentry.jet SENTRY_GATE_FILE, SENTRY_SITE_POSITION) that never
+// changes, laid out once, so the running code passes one address.
+sentry_record: fn(m: ^shared3.Module, b: ^shared3.Builder, key: String, texts: [SentryText], words: [SentryWord], size: Int) -> Int {
+    ^object: names.name_column_value(m.constant_rows_keys, m.constant_rows, key) ?? -1
+    if object < 0 {
+        ^s: shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}
+        node: shared3.static_new(^s, size)
+        loop item in texts {
+            shared3.static_put(^s, node, item.offset, shared3.StaticWord{word: 0, target: shared3.intern_text(^m, item.text)}, 8)
+            shared3.static_put(^s, node, item.offset + 8, shared3.StaticWord{word: item.text.bytes().len()}, 8)
+        }
+        loop word in words { shared3.static_put(^s, node, word.offset, shared3.StaticWord{word: word.value}, 8) }
+        object = build_static.static_commit(^m, ^^s) + node
+        names.name_column_set(^m.constant_rows_keys, ^m.constant_rows, key, object)
+    }
+    pointer_row: shared3.pointer_row2(^m)
+    address: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.DataAddress, address, object, -1, -1, b.line)
+    address
+}
+
+// The stack save area of the gate a scope replaces: three words.
 sentry_save: fn(m: ^shared3.Module, b: ^shared3.Builder) -> Int {
     pointer_row: shared3.pointer_row2(^m)
     save: shared3.temp2(m, ^b, pointer_row)
-    shared3.emit2(^b.f, shared3.Op2.StackAddress, save, 56, 8, -1, b.line)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, save, 24, 8, -1, b.line)
     save
 }
 
@@ -279,15 +313,18 @@ sentry_access: fn(m: ^Module, p: Program, b: ^Builder, pointer: Int, row: Int, o
     bytes: m.types[row].size
     alignment: m.types[row].align
     size: word_const(^m, ^b, bytes)
-    align: word_const(^m, ^b, alignment)
-    site: sentry_site(^m, p, ^b, span)
+    mode: if operation == "" || operation == "volatile_read" || operation == "ptr_read_move" || operation == "ptr_drop_in_place" || operation == "ptr_drop_storage" { SENTRY_READ } else { SENTRY_WRITE }
+    site: sentry_site_record(^m, p, ^b, operation, alignment, mode, span)
     pointer_row: pointer_row2(^m)
-    if operation == "" {
-        return runtime3(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site[0], site[1], site[2]}, pointer_row)
-    }
-    name: static_text(p, ^m, ^b, operation)
-    mode: word_const(^m, ^b, if operation == "volatile_read" || operation == "ptr_read_move" || operation == "ptr_drop_in_place" || operation == "ptr_drop_storage" { SENTRY_READ } else { SENTRY_WRITE })
-    runtime3(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site[0], site[1], site[2], mode}, pointer_row)
+    runtime3(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, site}, pointer_row)
+}
+
+// The static record of a raw access (Sentry.jet SENTRY_SITE_POSITION).
+sentry_site_record: fn(m: ^Module, p: Program, b: ^Builder, operation: String, alignment: Int, mode: Int, span: foundation.Span) -> Int {
+    source_file: name2(m, b.f.source_file)
+    position: sentry_position(p, source_file, span)
+    key: "sentry-site:{operation}:{alignment}:{mode}:{position}:{source_file}"
+    sentry_record(^m, ^b, key, [SentryText]{SentryText{offset: 0, text: operation.copy()}, SentryText{offset: 24, text: source_file}}, [SentryWord]{SentryWord{offset: 16, value: position}, SentryWord{offset: 40, value: alignment}, SentryWord{offset: 48, value: mode}}, 56)
 }
 
 // jet_rt_sentry_access and jet_rt_sentry_foreign modes: a read needs its
@@ -310,12 +347,8 @@ sentry_range: fn(m: ^Module, p: Program, b: ^Builder, pointer: Int, bytes: Int, 
     address: temp2(m, ^b, word_row)
     emit2(^b.f, Op2.Copy, address, pointer, -1, -1, b.line)
     if !p.sentries { return address }
-    alignment: m.types[row].align
-    align: word_const(^m, ^b, alignment)
-    name: static_text(p, ^m, ^b, operation)
-    site: sentry_site(^m, p, ^b, span)
-    access: word_const(^m, ^b, mode)
-    runtime3(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, align, name[0], name[1], site[0], site[1], site[2], access}, word_row)
+    site: sentry_site_record(^m, p, ^b, operation, m.types[row].align, mode, span)
+    runtime3(^m, ^b, "jet_rt_sentry_access", [Int]{address, bytes, site}, word_row)
 }
 
 // A sentry route's access site, three words: the 1-based line of `span` in
@@ -328,11 +361,15 @@ sentry_range: fn(m: ^Module, p: Program, b: ^Builder, pointer: Int, bytes: Int, 
 // checked source.
 sentry_site: fn(m: ^Module, p: Program, b: ^Builder, span: foundation.Span) -> [Int] {
     source_file: name2(m, b.f.source_file)
+    file: static_text(p, ^m, ^b, source_file)
+    [Int]{word_const(^m, ^b, sentry_position(p, source_file, span)), file[0], file[1]}
+}
+
+// The first word of a sentry_site.
+sentry_position: fn(p: Program, source_file: String, span: foundation.Span) -> Int {
     line: source_line_of(p, source_file, span.start) ?? 0
     column: source_column(p, source_file, span.start) ?? 0
-    packed: if line < 1 || line > 4294967295 || column < 1 || column > 2147483647 { 0 } else { line + column * 4294967296 }
-    file: static_text(p, ^m, ^b, source_file)
-    [Int]{word_const(^m, ^b, packed), file[0], file[1]}
+    if line < 1 || line > 4294967295 || column < 1 || column > 2147483647 { 0 } else { line + column * 4294967296 }
 }
 
 // `core.mem.volatile_read<T>(pointer)` / `core.mem.volatile_write<T>(pointer,
@@ -428,6 +465,7 @@ core_ptr_move: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrins
         old: load_at2(m, ^b, address, 0, row)
         if glue >= 0 { close_call(^b, glue, old) }
         if drops { emit2(^b.f, Op2.Drop, -1, old, -1, -1, b.line) }
+        if glue >= 0 { stop_check(^m, ^b) }
     }
     -1
 }
@@ -960,10 +998,15 @@ core_free_raw: fn(m: ^Module, p: Program, b: ^Builder, args: [Int], span: founda
     if args.len() != 1 {
         return fail_slot(^b, span, "core.mem.free_raw without its checked argument")
     }
-    byte_ty: foundation.TYPE_ID_U8
-    byte_row: value_type2(^m, p, byte_ty) ?? return type_fail(m, p, ^b, span, byte_ty)
     pointer: expr2(^m, p, ^b, args[0])
     if failed2(b) || pointer < 0 { return -1 }
+    free_raw_at(^m, p, ^b, pointer, span)
+    return -1
+}
+
+// The release ir_core_free_raw makes, of the block at `pointer`.
+free_raw_at: fn(m: ^Module, p: Program, b: ^Builder, pointer: Int, span: foundation.Span) {
+    byte_row: value_type2(^m, p, foundation.TYPE_ID_U8) ?? return fail(^b, span, "type U8")
     one: word_const(^m, ^b, 1)
     start: sentry_range(^m, p, ^b, pointer, one, byte_row, "free_raw", SENTRY_RELEASE, span)
     eight: word_const(^m, ^b, 8)
@@ -986,7 +1029,6 @@ core_free_raw: fn(m: ^Module, p: Program, b: ^Builder, args: [Int], span: founda
     total_wide: word_op(p, ^m, ^b, Op2.Add, size, marked)
     _: if sentry_hardened(p) { runtime3(^m, ^b, "jet_rt_sentry_park", [Int]{base, total_wide, marked}, -1) } else { runtime3(^m, ^b, "jet_rt_free", [Int]{base, total_wide, marked}, -1) }
     end2(^b.f, b.line)
-    return -1
 }
 
 // `core.mem.mapped(address, bytes)` (`fresh`) and `unmapping(address,

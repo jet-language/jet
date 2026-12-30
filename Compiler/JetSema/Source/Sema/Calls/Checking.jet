@@ -191,10 +191,12 @@ call_static_text_literal: fn(tables: foundation.ASTTables, own: foundation.ASTTa
 }
 
 // A registered function's body. A registration row's declaration may hold
-// none; sema_registration_function_body reads it from the row's item.
-call_registered_function_body: fn(program: shared3.ProgramTables, function: shared3.RegistrationFunction) -> [foundation.StmtNode] {
+// none; sema_registration_function_body reads it from the row's item. The
+// check of module `reader` rests on it, so its file is noted.
+call_registered_function_body: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, function: shared3.RegistrationFunction, reader: names_mod.ModuleID) -> [foundation.StmtNode] {
     graph: program.registration_graph
     if shared3.registration_module_index2(graph, function.symbol.module_identity) == .Val(owner_row) {
+        shared3.place_note_body(graph, ^type_delta, owner_row, reader)
         return shared3.registration_function_body(graph.modules[owner_row], function)
     }
     function.declaration.body.copy()
@@ -210,7 +212,7 @@ call_c_callback_unsafe: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, argument)
             name: ident_view.name
             function: find_function(program, environment, check, shared3.name_text2(program, check.context, name)) ?? return false
-            !call_foreign_thread_safe_func(tables, check.tables_own, function.declaration, call_registered_function_body(program, function))
+            !call_foreign_thread_safe_func(tables, check.tables_own, function.declaration, call_registered_function_body(^type_delta, program, function, environment.module_identity))
         }
         .Lambda -> {
             lambda_view: foundation.ast_over_expr_lambda(tables, check.tables_own, argument)
@@ -258,7 +260,7 @@ call_c_callback_context_read: fn(type_delta: ^[foundation.InternerDelta], enviro
         ^_: names_mod.name_intern(^visited, shared3.name_text2(program, check.context, name))
         function: find_function(program, environment, check, shared3.name_text2(program, check.context, name)) ?? return None
         loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
-        body: call_registered_function_body(program, function)
+        body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
         // The function's own module's tables: the environment's when it is
         // that module, else its registration row's.
         if {
@@ -316,7 +318,7 @@ call_c_callback_context_in_callees: fn(type_delta: ^[foundation.InternerDelta], 
         loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
         ^reads: [CallContextReadSite]{}
         ^nested: [String]{}
-        body: call_registered_function_body(program, function)
+        body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
         if {
             function.symbol.module_identity == environment.module_identity -> call_note_context_body(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, check.tables_own, body, ^reads, ^nested)
             else -> {
@@ -390,7 +392,7 @@ call_c_callback_storage_touch: fn(type_delta: ^[foundation.InternerDelta], envir
         ^_: names_mod.name_intern(^visited, shared3.name_text2(program, check.context, name))
         function: find_function(program, environment, check, shared3.name_text2(program, check.context, name)) ?? return None
         loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
-        body: call_registered_function_body(program, function)
+        body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
         // The function's own module's tables: the environment's when it is
         // that module, else its registration row's.
         if {
@@ -462,7 +464,7 @@ call_c_callback_storage_in_callees: fn(type_delta: ^[foundation.InternerDelta], 
         loop parameter in function.declaration.params { inner.push(shared3.name_text2(program, check.context, parameter.name)) }
         ^names: [String]{}
         ^nested: [String]{}
-        body: call_registered_function_body(program, function)
+        body: call_registered_function_body(^type_delta, program, function, environment.module_identity)
         if {
             function.symbol.module_identity == environment.module_identity -> call_collect_storage_names(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, check.tables_own, body, ^inner, ^names, ^nested)
             else -> {
@@ -876,7 +878,7 @@ call_argument_mismatch: fn(type_delta: ^[foundation.InternerDelta], tables: foun
 // A Decimal argument to a Float parameter is taught on the argument as
 // written: its literal as a Float, or its binding converted.
 call_argument_fix_hint: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, required: foundation.TypeID, offered: foundation.TypeID, value: foundation.ExprNode) -> String {
-    if required == foundation.TYPE_ID_FLOAT && shared3.type_nominal_leaf(type_table, type_delta, offered) == "Decimal" {
+    if required == foundation.TYPE_ID_FLOAT && foundation.builtin_type_is(shared3.type_nominal_head(type_table, type_delta, offered), "Decimal") {
         if foundation.ast_over_expr_kind(tables, own, value) == {
             .Float -> {
                 float_view: foundation.ast_over_expr_float(tables, own, value)
@@ -1995,7 +1997,7 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
         if is_default {
             // A `#caller` default is the place of this call.
             if site_is_caller(program.registration_graph.interner.names, tables, check.tables_own, args[index].expr) {
-                args[index].expr = site_location_expr("", environment, program, span, ^check)
+                args[index].expr = site_location_expr(^type_delta, "", environment, program, span, ^check)
             }
             // A script variable's default reads the caller's binding at the
             // call; a caller that hasn't bound it is refused, and so is a task

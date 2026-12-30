@@ -1449,6 +1449,36 @@ busy_timeout: fn(db: ^conn.Conn, ms: Int) -> Int {
 // sqlite3_get_autocommit.
 get_autocommit: fn(db: conn.Conn) -> Bool { db.auto_commit }
 
+// Internal call coordinator only. No intervening statements are allowed.
+// SQLite's rollback phase one is reversible. Its WAL phase one commits,
+// so stage an uncommitted spill instead. A final I/O fault is still possible.
+prepare_commit: fn(db: ^conn.Conn) -[DB]> Int {
+    error_clear(^db)
+    ^rc: base.OK
+    if db.auto_commit { rc = base.MISUSE }
+    if db.n_vdbe_write != 0 { rc = base.BUSY }
+    if db.n_deferred_cons + db.n_deferred_imm_cons > 0 { rc = base.CONSTRAINT_FOREIGNKEY }
+    conn.sync_btrees(^db)
+    loop slot in db.dbs {
+        if rc != base.OK { break }
+        b: slot.bt
+        if b < 0 || btree.btree_txn_state(db.btrees[b]) != btree.TRANS_WRITE { skip }
+        rc = pgr.pager_exclusive_lock(^db.btrees[b].pager)
+        if rc != base.OK { break }
+        if db.btrees[b].pager.wal.open {
+            if db.btrees[b].wal_prepared { skip }
+            rc = btree.btree_finish_changes(^db.btrees[b])
+            if rc == base.OK { rc = pgr.pager_prepare_wal(^db.btrees[b].pager) }
+            if rc == base.OK { db.btrees[b].wal_prepared = true }
+        } else {
+            rc = btree.btree_commit_phase_one(^db.btrees[b], None)
+        }
+    }
+    db.err_code = rc
+    rc
+}
+
+
 // sqlite3_changes64.
 changes: fn(db: conn.Conn) -> Int { db.n_change }
 

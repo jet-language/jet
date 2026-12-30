@@ -26,6 +26,7 @@ TransactionRecord: struct {
     temp: String,
     destination_id: cli_files.FileID,
     temp_id: cli_files.FileID,
+    rollback: Bool,
     mode: Int,
     parent: shared5.RootedDirectory?,
 
@@ -45,6 +46,17 @@ TransactionRecord: struct {
         project.stage(self.name, bytes, Val(self.mode))!
     }
 
+    stage_before: fn(self, project: shared5.RootedDirectory) -[FS, Time.Wait]> cli_files.FileID status_read.ReadError! {
+        if !self.temp.starts_with(".jet-stage-") || self.temp == self.name {
+            return Err(status_read.read_error("invalid rollback staging name; journal preserved"))
+        }
+        staged: if {
+            self.parent == .Val(parent) -> parent.stage_at(self.temp, self.change.before, Val(self.mode))!
+            else -> project.stage_at(self.temp, self.change.before, Val(self.mode))!
+        }
+        Ok(staged ?? return Err(status_read.read_error("rollback staging name is occupied; journal preserved")))
+    }
+
     publish: fn(self, project: shared5.RootedDirectory, temp: String, destination_id: cli_files.FileID, temp_id: cli_files.FileID) -[FS]> status_read.ReadError! {
         if self.parent == .Val(parent) {
             return parent.publish_staged(temp, self.name, destination_id, temp_id)!
@@ -60,7 +72,8 @@ TransactionRecord: struct {
             return
         }
         info: self.stat(project, self.temp)!
-        if info.id != self.temp_id {
+        expected: if self.rollback { self.destination_id.copy() } else { self.temp_id.copy() }
+        if info.id != expected {
             return Err(status_read.read_error("staged transaction identity changed; journal preserved"))
         }
         if self.parent == .Val(parent) { _: parent.remove(self.temp)! } else {
@@ -100,7 +113,7 @@ transaction_record: fn(project: shared5.RootedDirectory, change: shared5.SourceC
         else -> { info = Val(project.transaction_stat(name)!) }
     }
     stat: info ?? return Err(status_read.read_error("transaction destination has no identity"))
-    Ok(TransactionRecord{change: change.copy(), name: name, temp: "", destination_id: stat.id.copy(), temp_id: stat.id.copy(), mode: stat.mode, parent: parent})
+    Ok(TransactionRecord{change: change.copy(), name: name, temp: "", destination_id: stat.id.copy(), temp_id: stat.id.copy(), rollback: false, mode: stat.mode, parent: parent})
 }
 
 transaction_id_json: fn(id: cli_files.FileID) -> String {
@@ -118,7 +131,7 @@ transaction_journal: fn(tx: String, completed: Int, records: [TransactionRecord]
         after: cli_transaction_hex.encode(record.change.after)
         destination_id: transaction_id_json(record.destination_id)
         temp_id: transaction_id_json(record.temp_id)
-        rows.push("{{\"path\":{path_json},\"temp\":{temp_json},\"before\":\"{before}\",\"after\":\"{after}\",\"destination_id\":{destination_id},\"temp_id\":{temp_id}}}")
+        rows.push("{{\"path\":{path_json},\"temp\":{temp_json},\"rollback\":{record.rollback},\"before\":\"{before}\",\"after\":\"{after}\",\"destination_id\":{destination_id},\"temp_id\":{temp_id}}}")
     }
     tx_json: json.quote2(tx)
     log_json: json.quote2(log_path)
@@ -180,6 +193,17 @@ transaction_known_fields: fn(value: status.Value2, allowed: [String], label: Str
     Err(status_read.read_error("{label} must be an object"))
 }
 
+// Record the staged before-image before the rename. The caller owns cleanup
+// on every error, including a directory flush failure after either rename.
+transaction_restore: fn(project: shared5.RootedDirectory, journal: shared5.RootedDirectory, record: TransactionRecord, updated: [U8]) -[FS, Env, Time.Wait]> status_read.ReadError! {
+    if updated.len() > TRANSACTION_MAX_BYTES { return Err(status_read.read_error("recovery journal would exceed its read limit")) }
+    journal.replace("transaction.journal", updated, Val(0o600))!
+    if record.read(project)! != record.change.after {
+        return Err(status_read.read_error("source changed before rollback; journal preserved"))
+    }
+    record.publish(project, record.temp, record.temp_id, record.destination_id)!
+}
+
 shared5: module {
 SourceChange: struct {
     path: String,
@@ -219,6 +243,9 @@ transaction_recover: fn(project: RootedDirectory, journal: RootedDirectory) -[FS
         ^record: transaction_record(project, SourceChange{path: path.copy(), before: before.copy(), after: after.copy()})!
         record.destination_id = transaction_identity(row, "destination_id")!
         record.temp_id = transaction_identity(row, "temp_id")!
+        if status_read.status_get(row, "rollback") == .Val(flag) {
+            record.rollback = status_read.status_boolean(Val(flag)) ?? return Err(status_read.read_error("invalid rollback marker"))
+        }
         record.temp = file_name2(temp_path)
         rooted_validate_name(record.temp)!
         if parent2(temp_path) != parent2(path) {
@@ -234,20 +261,24 @@ transaction_recover: fn(project: RootedDirectory, journal: RootedDirectory) -[FS
         }
         identities[identity] = true
         current: record.read(project)!
-        if current != after { all_after = false }
+        if current != after || record.rollback { all_after = false }
         if current != before && current != after {
             return Err(status_read.read_error("codemod recovery found concurrent drift; journal preserved: {path}"))
         }
         // prepare_recovery_handles: a staged temp that still exists must be the
-        // recorded single-link file holding exactly the journaled after-image,
+        // recorded single-link file holding the image for this direction,
         // before any byte is restored or removed.
         temp_present: if record.parent == .Val(parent) { parent.member_present(record.temp)! } else { project.member_present(record.temp)! }
         if temp_present {
             temp_info: record.stat(project, record.temp)!
             staged: if record.parent == .Val(parent) { parent.read(record.temp, TRANSACTION_MAX_BYTES)! } else { project.read(record.temp, TRANSACTION_MAX_BYTES)! }
-            content_matches: if staged == .Val(content) { content == after } else { false }
+            expected: if record.rollback { record.destination_id.copy() } else { record.temp_id.copy() }
+            content_matches: if {
+                staged == .Val(content) -> if record.rollback { content == before } else { content == after }
+                else -> false
+            }
             temp_identity: transaction_id_json(temp_info.id)
-            if temp_info.id != record.temp_id || !content_matches || identities.get(temp_identity) != None {
+            if temp_info.id != expected || !content_matches || identities.get(temp_identity) != None {
                 return Err(status_read.read_error("recovery temp identity changed, contents differ, or aliases another row; journal preserved"))
             }
             identities[temp_identity] = true
@@ -259,13 +290,24 @@ transaction_recover: fn(project: RootedDirectory, journal: RootedDirectory) -[FS
             _: journal.publish_immutable(log_name, log, Val(0o600), TRANSACTION_MAX_BYTES)!
         }
         else -> {
-            loop record in records {
-                current: record.read(project)!
-                if current == record.change.before { skip }
-                destination_id: record.stat(project, record.name)!.id
-                temp: record.stage(project, record.change.before)!
-                temp_id: record.stat(project, temp)!.id
-                record.publish(project, temp, destination_id, temp_id)!
+            tx: transaction_text(value, "tx")!
+            loop index in 0..<records.len() {
+                current: records[index].read(project)!
+                if current == records[index].change.before { skip }
+                if current != records[index].change.after || records[index].stat(project, records[index].name)!.id != records[index].temp_id {
+                    return Err(status_read.read_error("codemod recovery found concurrent drift; journal preserved"))
+                }
+                // The forward rename vacated this exact name. Reuse it so
+                // one rollback never occupies a different row's staging slot.
+                if records[index].rollback { records[index].discard(project)! }
+                restored_id: records[index].stage_before(project)!
+                records[index].destination_id = restored_id
+                records[index].rollback = true
+                updated: transaction_journal(tx, 0, records, log_path, log)
+                transaction_restore(project, journal, records[index], updated) !! {
+                    records[index].discard(project).drop("preserve the first recovery error and refuse changed entries")
+                    return Err(err)
+                }
             }
         }
     }
@@ -309,6 +351,11 @@ transaction_commit_locked: fn(project: RootedDirectory, journal: RootedDirectory
     tx: "{cli_process.current_pid()}-{cli_time.unix_ns()}"
     log_path: rooted_join(journal.path, log_name)
     first: transaction_journal(tx, 0, records, log_path, log)
+    // Reserve space for growing completion counts and rollback inode IDs.
+    if first.len() + 20 + records.len() * 40 > TRANSACTION_MAX_BYTES {
+        loop record in records { record.discard(project)! }
+        return Err(status_read.read_error("the edit exceeds the recovery journal size limit; no files changed"))
+    }
     journal.replace("transaction.journal", first, Val(0o600)) !! {
         loop record in records { record.discard(project)! }
         return Err(err)
@@ -317,8 +364,13 @@ transaction_commit_locked: fn(project: RootedDirectory, journal: RootedDirectory
         cli_process.exit(87)
     }
     loop (index, record) in records {
-        if record.read(project)! != record.change.before {
-            return Err(status_read.read_error("observed drift before rename; journal preserved: {record.change.path}"))
+        matches: if record.read(project) == {
+            .Ok(found) -> found == record.change.before
+            .Err(_) -> false
+        }
+        if !matches {
+            transaction_recover(project, journal)!
+            return Err(status_read.read_error("observed drift before rename: {record.change.path}"))
         }
         record.publish(project, record.temp, record.destination_id, record.temp_id) !! {
             // Recovery restores only exact before/after states and retains the
@@ -327,7 +379,10 @@ transaction_commit_locked: fn(project: RootedDirectory, journal: RootedDirectory
             return Err(status_read.read_error("codemod rename failed; transaction recovered"))
         }
         updated: transaction_journal(tx, index + 1, records, log_path, log)
-        journal.replace("transaction.journal", updated, Val(0o600))!
+        journal.replace("transaction.journal", updated, Val(0o600)) !! {
+            transaction_recover(project, journal)!
+            return Err(err)
+        }
         if cli_sys.get(environment_names.ENV_JET_CODEMOD_CRASH_AFTER_RENAME) == .Val(trigger) && trigger == "{index + 1}" {
             cli_process.exit(86)
         }
@@ -545,4 +600,38 @@ undo_source_changes: fn(root: String, log_name: String) -[FS, Env, Exec, Time]> 
     log_path: rooted_join(journal.path, log_name)
     Ok("Codemod undo `{name}` applied\n  Files: {changes.len()}\n  Source log: {log_path}\n")
 }
+}
+
+#Test("codemod recovery cleans a failed rollback stage and retries from the journal") {
+    scratch: cli_files.temp_dir("codemod-rollback") !! panic("{err:Debug}")
+    root: cli_files.canonicalize(scratch.path) !! panic("{err:Debug}")
+    project: shared5.RootedDirectory.open(root, [String]{}, false) !! panic("{err:Debug}")
+    journal: project.descendant([String]{"journal"}, true) !! panic("{err:Debug}")
+    path: shared5.rooted_join(root, "main.jet")
+    cli_files.write(path, "after") !! panic("{err:Debug}")
+    change: shared5.SourceChange{path: path.copy(), before: "before".bytes(), after: "after".bytes()}
+    ^record: transaction_record(project, change) !! panic("{err:Debug}")
+    // A previous recovery stopped after recording the before-image.
+    record.temp = ".jet-stage-1-0"
+    record.rollback = true
+    record.destination_id = record.stage_before(project) !! panic("{err:Debug}")
+    records: [TransactionRecord]{record}
+    log_path: shared5.rooted_join(journal.path, "retry.log.json")
+    encoded: transaction_journal("retry", 0, records, log_path, [U8]{})
+    journal.replace("transaction.journal", encoded, Val(0o600)) !! panic("{err:Debug}")
+    // Exhaust only the journal's staging slots. The project remains writable.
+    pid: cli_process.current_pid()
+    loop attempt in 0..<64 {
+        cli_files.write("{journal.path}/.jet-stage-{pid}-{attempt}", "occupied") !! panic("{err:Debug}")
+    }
+    assert(shared5.transaction_recover(project, journal) == .Err(_), "journal replacement must fail")
+    assert_eq(cli_files.read(path) !! panic("{err:Debug}"), "after")
+    assert(cli_files.exists("{journal.path}/transaction.journal"))
+    loop entry in cli_files.list_dir(root) !! panic("{err:Debug}") {
+        assert(!entry.name.starts_with(".jet-stage-"), "abandoned rollback stage")
+    }
+    _: journal.remove(".jet-stage-{pid}-0") !! panic("{err:Debug}")
+    shared5.transaction_recover(project, journal) !! panic("{err:Debug}")
+    assert_eq(cli_files.read(path) !! panic("{err:Debug}"), "before")
+    assert(!cli_files.exists("{journal.path}/transaction.journal"))
 }

@@ -1,11 +1,40 @@
 // The shipped 256-register HyperLogLog, stored as an independent plain value.
 use {
     math: core.math
+    random: core.math.random
     sketch: core.data.sketch
+}
+
+// Older sketches used a different hash and included eight padding bits
+// in the rank. Neither change can be undone without the original keys.
+priv SavedRanks: struct {
+    version: Int?,
+    registers: [U8],
 }
 
 HyperLogLog: struct {
     registers: [U8],
+
+    impl Encode {
+        /// Save the register layout together with its hash and rank version.
+        encode: fn(self) -> Dyn {
+            SavedRanks{version: Val(2), registers: self.registers.copy()}.encode()
+        }
+    }
+
+    impl Decode {
+        /// Refuse incompatible saved sketches before they can be counted.
+        decode: fn(tree: Dyn) -> HyperLogLog [FieldError]! {
+            saved: tree.decode<SavedRanks>()!
+            if saved.version != Val(2) {
+                return Err([FieldError]{FieldError{path: "version", reason: "incompatible HyperLogLog version, rebuild from the original keys"}})
+            }
+            if saved.registers.len() != 256 || saved.registers.any(fn(rank) { rank > U8{57} }) {
+                return Err([FieldError]{FieldError{path: "registers", reason: "invalid HyperLogLog registers, rebuild from the original keys"}})
+            }
+            Ok(HyperLogLog{registers: saved.registers.copy()})
+        }
+    }
 
     impl Display {
         /// The type's name with its distinct-count estimate.
@@ -38,10 +67,14 @@ HyperLogLog: struct {
     /// hll.count() // => 1
     /// ```
     add: fn(^self, key: String) {
-        hash: sketch.__fnv1a64(key, U64{14695981039346656037})
+        // FNV on consecutive strings leaves correlated high bits. Mix the
+        // entire word before splitting the register index from its rank.
+        ^state: sketch.__fnv1a64(key, U64{14695981039346656037})
+        hash: random.seeded_next(^state)
         index: Int{hash & U64{255}}
         rest: hash >> 8
-        zeros: if rest == (U64{0}) { 57 } else { rest.leading_zeros() + 1 }
+        // The shift introduced eight zeros, including for the all-zero tail.
+        zeros: rest.leading_zeros() - 8 + 1
         if zeros > (Int{self.registers[index]}) { self.registers[index] = (U8{zeros}) }
     }
 
@@ -60,11 +93,14 @@ HyperLogLog: struct {
             if register == (U8{0}) { empty += 1 }
         }
         width: Float{256.0}
-        if empty > 0 { return rounded_count(width * math.ln(width / Float{empty})) }
         ^sum: Float{0.0}
         loop register in self.registers { sum += math.from_bits((1023 - Int{register}) << 52) }
         alpha: Float{0.7213} / (Float{1.0} + Float{1.079} / width)
-        rounded_count(alpha * width * width / sum)
+        estimate: alpha * width * width / sum
+        if estimate <= 2.5 * width && empty > 0 {
+            return rounded_count(width * math.ln(width / Float{empty}))
+        }
+        rounded_count(estimate)
     }
 }
 

@@ -13,6 +13,10 @@
 //   or its base is known dereferenceable at `[offset .. offset + size)` (an
 //   Aggregate parameter or StackAddress whose size covers the access, or a base
 //   already loaded unconditionally at the loop header).
+// - A Load of the function's own frame storage (a local list's header) needs
+//   no memory-pure loop, only one that writes none of its bytes: while no
+//   instruction hands the storage's address on (FrameWords), a Store through
+//   any other pointer, and any call, leaves it as it is.
 // - Only instructions at top level of the loop (not inside an If or inner Loop)
 //   are hoisted, so cold error/bounds-stop paths never move into hot preheaders.
 // - A context lookup `jet_ctx_value_find(key)` is hoisted when `key` is a
@@ -121,6 +125,89 @@ licm_base_size: fn(m: shared3.Module, f: shared3.Function, write_at: [Int], slot
     def: write_at[slot]
     if def >= 0 && f.op[def] == .StackAddress && f.a[def] > 0 { return f.a[def] }
     0
+}
+
+// The frame storage each slot points into: the slot of its StackAddress
+// (`root`, -1: none known) and how many bytes in (`disp`), and per
+// StackAddress slot the first instruction that hands its address on, as a
+// value stored, a call's argument or anything but an address inside it
+// (`shared_at`, the op count when none does). What a dead end does with it
+// counts nowhere: no Loop runs after it.
+FrameWords: struct {
+    root: [Int],
+    disp: [Int],
+    shared_at: [Int],
+}
+
+licm_frame_words: fn(f: shared3.Function, writes: [Int]) -> FrameWords {
+    slots: f.slot_type.len()
+    count: f.op.len()
+    ^root: [loop _ in 0..<slots { -1 }]
+    ^disp: [loop _ in 0..<slots { 0 }]
+    ^shared_at: [loop _ in 0..<slots { count }]
+    ^reads: [Int]{}
+    ^at: 0
+    loop at < count {
+        exit: shared3.opt_dead_end(f, at)
+        if exit > at {
+            at = exit
+            skip
+        }
+        op: f.op[at]
+        dst: f.dst[at]
+        tracked: dst >= f.param_count && dst < slots && writes[dst] == 1
+        if op == .StackAddress {
+            if tracked { root[dst] = dst }
+            at += 1
+            skip
+        }
+        shared3.x64_reads_into(f, at, ^reads)
+        loop slot in reads {
+            if slot < 0 || slot >= slots || root[slot] < 0 { skip }
+            keeps: if op == {
+                .Load -> f.a[at] == slot
+                .Store | .StreamStore -> f.a[at] == slot && f.c[at] != slot
+                .CopyBytes | .Return | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> true
+                .Offset | .Move | .Copy -> {
+                    // A slot read before this in the text saw no root.
+                    if tracked && (op != .Offset || f.b[at] >= 0) {
+                        root[dst] = root[slot]
+                        disp[dst] = disp[slot] + (if op == .Offset { f.b[at] } else { 0 })
+                        true
+                    } else { false }
+                }
+                .CallRuntime -> false
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> false
+            }
+            base: root[slot]
+            if !keeps && at < shared_at[base] { shared_at[base] = at }
+        }
+        at += 1
+    }
+    FrameWords{root: root.move(), disp: disp.move(), shared_at: shared_at.move()}
+}
+
+// Whether the Load at `at` in the Loop `loop_at + 1 ..< loop_end` reads frame
+// storage whose address nothing hands on before `nest_end` (the End of the
+// outermost Loop around it) and whose bytes the Loop never writes.
+licm_frame_load: fn(m: shared3.Module, f: shared3.Function, words: FrameWords, write_at: [Int], at: Int, loop_at: Int, loop_end: Int, nest_end: Int) -> Bool {
+    slot: f.a[at]
+    if slot < 0 || slot >= words.root.len() || words.root[slot] < 0 { return false }
+    base: words.root[slot]
+    if words.shared_at[base] < nest_end { return false }
+    low: words.disp[slot] + f.b[at]
+    high: low + m.types[f.slot_type[f.dst[at]]].size
+    if low < 0 || high > f.a[write_at[base]] { return false }
+    loop k in (loop_at + 1)..<loop_end {
+        op: f.op[k]
+        if op != .Store && op != .StreamStore && op != .CopyBytes { skip }
+        place: f.a[k]
+        if place < 0 || place >= words.root.len() || words.root[place] != base { skip }
+        start: words.disp[place] + (if op == .CopyBytes { 0 } else { f.b[k] })
+        size: if op == .CopyBytes { f.c[k] } else { m.types[f.slot_type[f.c[k]]].size }
+        if start < high && start + size > low { return false }
+    }
+    true
 }
 
 // Hoists loop-invariant Loads and pure ops out of loops in `f`, innermost first.
@@ -242,6 +329,81 @@ opt_licm: fn(m: shared3.Module, stop_keys: [Bool], f: ^shared3.Function) -> Int 
         if f.op[at] == .Load { loads_inside += 1 }
     }
     assert_eq(loads_inside, 1)
+}
+
+// The Loads left in a Loop storing through a pointer: of a list header in
+// the frame its length and buffer, asked after a bounds test. `mode` 1: a
+// call in the Loop is handed the header; 2: the Loop stores its length;
+// 3: a call before the Loop is handed it; 4: only a stop's edge is; 5: a
+// call in the Loop is handed other storage.
+frame_header_test: fn(mode: Int) -> Int {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^g: shared3.function_new(^m, "fill", "test:licm.jet.fill", "", "licm.jet", 1)
+    data: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "data"), 1)
+    n: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+    header: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^g, shared3.Op2.StackAddress, header, 24, 8, -1, 1)
+    other: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^g, shared3.Op2.StackAddress, other, 24, 8, -1, 1)
+    ^_: shared3.emit2(^g, shared3.Op2.Store, -1, header, 0, n, 1)
+    ^_: shared3.emit2(^g, shared3.Op2.Store, -1, header, 16, data, 1)
+    i: shared3.slot2(^g, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 1)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, i, 0, -1, -1, 1)
+    one: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 1)
+    ^_: shared3.emit2(^g, shared3.Op2.Const, one, 1, -1, -1, 1)
+    handed: shared3.args2(^g, [Int]{header})
+    if mode == 3 { ^_: shared3.emit2(^g, shared3.Op2.Call, -1, 1, handed, 1, 1) }
+    if mode == 4 {
+        stopped: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 1)
+        ^_: shared3.emit2(^g, shared3.Op2.Eq, stopped, n, one, -1, 1)
+        shared3.open_if(^g, stopped, 1)
+        ^_: shared3.emit2(^g, shared3.Op2.Call, -1, 1, handed, 1, 1)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        shared3.end2(^g, 1)
+    }
+    ^_: shared3.open2(^g, shared3.Op2.Block, 2)
+    ^_: shared3.open2(^g, shared3.Op2.Loop, 2)
+    length: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, length, header, 0, -1, 2)
+    done: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Ge, done, i, length, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, done, 1, -1, 2)
+    buffer: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Load, buffer, header, 16, -1, 2)
+    place: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Add, place, buffer, i, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Store, -1, place, 0, one, 2)
+    if mode == 1 { ^_: shared3.emit2(^g, shared3.Op2.Call, -1, 1, handed, 1, 2) }
+    if mode == 2 { ^_: shared3.emit2(^g, shared3.Op2.Store, -1, header, 0, i, 2) }
+    if mode == 5 {
+        apart: shared3.args2(^g, [Int]{other})
+        ^_: shared3.emit2(^g, shared3.Op2.Call, -1, 1, apart, 1, 2)
+    }
+    ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 2)
+    shared3.end2(^g, 2)
+    shared3.end2(^g, 2)
+    ^_: shared3.emit2(^g, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^g)
+    ^_: opt_licm(m, [Bool]{false, false}, ^g)
+    ^inside: 0
+    ^looped: false
+    loop at in 0..<g.op.len() {
+        if g.op[at] == .Loop { looped = true }
+        if looped && g.op[at] == .Load { inside += 1 }
+    }
+    inside
+}
+
+#Test("LICM takes a frame list header's words out of a loop that stores elsewhere") {
+    assert_eq(frame_header_test(0), 0)
+    assert_eq(frame_header_test(1), 2)
+    assert_eq(frame_header_test(2), 1)
+    assert_eq(frame_header_test(3), 2)
+    assert_eq(frame_header_test(4), 0)
+    assert_eq(frame_header_test(5), 0)
 }
 
 #Test("LICM hoists an IR_LOAD_LENGTH Int load from a memory-pure loop") {
@@ -494,6 +656,16 @@ with: fn(m: Module, stop_keys: [Bool], safe_routes: [Int], routes: LicmRoutes, f
         if f.op[at] == .CallRuntime && f.a[at] == routes.ctx_find { has_find = true }
     }
 
+    // The End of the outermost Loop around each Loop.
+    ^nest_end: [loop _ in 0..<count { -1 }]
+    ^nest: -1
+    loop at in 0..<count {
+        if f.op[at] != .Loop { skip }
+        if f.a[at] > nest { nest = f.a[at] }
+        nest_end[at] = nest
+    }
+    words: licm_frame_words(f, writes)
+
     // Collect loops innermost-first (reverse order of Loop opener index).
     ^loops: [Int]{}
     ^idx: count - 1
@@ -599,11 +771,12 @@ with: fn(m: Module, stop_keys: [Bool], safe_routes: [Int], routes: LicmRoutes, f
                 }
 
                 if op == .Load {
-                    if !mem_pure { skip }
+                    own: licm_frame_load(m, f, words, write_at, k, loop_at, loop_end, nest_end[loop_at])
+                    if !mem_pure && !own { skip }
                     if m.types[dst_row].drop != names_mod.name_empty() && !(m.types[dst_row].kind == .Int && f.c[k] == LOAD_LENGTH) {
                         skip
                     }
-                    if !always_runs[k - loop_at] {
+                    if !own && !always_runs[k - loop_at] {
                         base: f.a[k]
                         offset: f.b[k]
                         base_size: licm_base_size(m, f, write_at, base)

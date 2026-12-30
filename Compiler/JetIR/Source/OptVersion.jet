@@ -422,14 +422,24 @@ version_gain: fn(m: shared3.Module, f: shared3.Function, k: Int) -> Bool {
 // `start`) reads in an ir_version_gain operation and that come in from
 // before it: named before the region or a parameter, and first named in
 // the body by a read. Not a constant; up to IR_VERSION_GUARDS of them;
-// none when the loop holds another.
-version_guarded: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, first: [Int], start: Int, at: Int, end: Int) -> [Int] {
+// none when the loop holds another. `first` (per slot, the first
+// instruction naming it) is filled when a loop first needs it.
+version_guarded: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, first: ^[Int], start: Int, at: Int, end: Int) -> [Int] {
+    if shared3.version_holds_loop(f, at, end) { return [Int]{} }
+    ^gains: false
+    loop k in (at + 1)..<end {
+        if version_gain(m, f, k) {
+            gains = true
+            break
+        }
+    }
+    if !gains { return [Int]{} }
+    if first.len() == 0 { first = shared3.version_first(f) }
     // Per slot: 0 not yet named in the body, 1 first read, 2 first written.
     ^state: [Int]{}
     loop _ in 0..<f.slot_type.len() { state.push(0) }
     ^out: [Int]{}
     ^reads: [Int]{}
-    if shared3.version_holds_loop(f, at, end) { return [Int]{} }
     loop k in (at + 1)..<end {
         shared3.x64_reads_into(f, k, ^reads)
         gain: version_gain(m, f, k)
@@ -1526,25 +1536,46 @@ LOOP_VERSIONED: 1
 // so does each factor (IR_VERSION_PRODUCT_BITS).
 loops4: fn(m: Module, f: ^Function, body: Int, report: ^Report) -> Int {
     compact(^f)
-    facts: facts3(f)
-    // Per slot the first and last instruction naming it.
+    ^plain: [Function]{}
+    loops_kept(m, ^f, facts3(f), body, ^report, ^plain)
+}
+
+// Per slot the first instruction naming it.
+version_first: fn(f: Function) -> [Int] {
     ^first: [Int]{}
-    ^latest: [Int]{}
-    loop _ in 0..<f.slot_type.len() {
-        first.push(f.op.len())
-        latest.push(-1)
-    }
+    loop _ in 0..<f.slot_type.len() { first.push(f.op.len()) }
     ^reads: [Int]{}
     loop k in 0..<f.op.len() {
         x64_reads_into(f, k, ^reads)
         written: x64_write(f, k)
         if written >= 0 { reads.push(written) }
         loop slot in reads {
-            if slot < 0 { skip }
-            if k < first[slot] { first[slot] = k }
-            if k > latest[slot] { latest[slot] = k }
+            if slot >= 0 && k < first[slot] { first[slot] = k }
         }
     }
+    first
+}
+
+// Per slot the last instruction naming it.
+version_latest: fn(f: Function) -> [Int] {
+    ^latest: [Int]{}
+    loop _ in 0..<f.slot_type.len() { latest.push(-1) }
+    ^reads: [Int]{}
+    loop k in 0..<f.op.len() {
+        x64_reads_into(f, k, ^reads)
+        written: x64_write(f, k)
+        if written >= 0 { reads.push(written) }
+        loop slot in reads {
+            if slot >= 0 { latest[slot] = k }
+        }
+    }
+    latest
+}
+
+// ir_opt_version_loops of a compacted `f` whose facts are `facts`. When it
+// copies a loop, `plain` gets the body as it was.
+loops_kept: fn(m: Module, f: ^Function, facts: Facts, body: Int, report: ^Report, plain: ^[Function]) -> Int {
+    ^first: [Int]{}
     bool_row: version_bool_row(m, f)
     ^starts: [Int]{}
     ^lasts: [Int]{}
@@ -1588,7 +1619,7 @@ loops4: fn(m: Module, f: ^Function, body: Int, report: ^Report) -> Int {
         bound: version_bound(m, f, facts, at)
         ^guards: [Int]{}
         if bound < 0 && bool_row >= 0 {
-            guards = version_guarded(m, f, facts, first, start, at, end)
+            guards = version_guarded(m, f, facts, ^first, start, at, end)
         }
         if bound < 0 && guards.len() == 0 { skip }
         if size > body || size > budget { skip }
@@ -1639,6 +1670,9 @@ loops4: fn(m: Module, f: ^Function, body: Int, report: ^Report) -> Int {
         word_maxes.push(accum.word_max)
     }
     if starts.len() == 0 { return 0 }
+    plain.push(f.copy())
+    if first.len() == 0 { first = version_first(f) }
+    latest: version_latest(f)
     ^code: OptCode{op: [Op2]{}, dst: [Int]{}, a: [Int]{}, b: [Int]{}, c: [Int]{}, line: [Int]{}}
     ^region: 0
     ^at: 0
@@ -1703,16 +1737,16 @@ loops4: fn(m: Module, f: ^Function, body: Int, report: ^Report) -> Int {
 // versioned and false is returned, the round trip the caller's. With
 // `checking`, IR Lint runs on the versioned body (pass "version"), and an
 // invalid SSA form clears `checking`.
-function5: fn(m: Module, f: ^Function, body: Int, options: Options, lint: Context2, checking: ^Bool, report: ^Report) -> Bool {
+function5: fn(m: Module, f: ^Function, facts: Facts, body: Int, options: Options, lint: Context2, checking: ^Bool, report: ^Report) -> Bool {
     if (options.verify && !checking) || !f.op.contains(Op2.Loop) {
         ^_: loops4(m, ^f, body, ^report)
         if checking { checking = lint2(m, lint, f, "version", ^report) }
         return false
     }
-    ^plain: f.copy()
     slots: f.slot_type.len()
     ^versioned: report2(report.level)
-    copies: loops4(m, ^f, body, ^versioned)
+    ^plain: [Function]{}
+    copies: loops_kept(m, ^f, facts, body, ^versioned, ^plain)
     if checking { checking = lint2(m, lint, f, "version", ^versioned) }
     if copies == 0 || (options.verify && !checking) {
         report_add(^report, ^versioned)
@@ -1730,9 +1764,9 @@ function5: fn(m: Module, f: ^Function, body: Int, options: Options, lint: Contex
         return true
     }
     ^trial: report2(report.level)
-    ssa(m, ^plain, options, lint, ^trial)
-    if trial.lint.len() == 0 && (!profitable || version_gains(m, plain, slots) == 0) {
-        f = plain.move()
+    ssa(m, ^plain[0], options, lint, ^trial)
+    if trial.lint.len() == 0 && (!profitable || version_gains(m, plain[0], slots) == 0) {
+        f = plain.pop() ?? return true
         report_add(^report, ^trial)
     } else { report_add(^report, ^versioned) }
     true

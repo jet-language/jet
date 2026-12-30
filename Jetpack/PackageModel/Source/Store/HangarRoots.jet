@@ -177,6 +177,13 @@ pkg_parse_meta: fn(text: String) -> ParsedMeta? {
     tree: json.parse(text) !! return None
     object: json_tree.pkg_json_object(tree) ?? return None
     name: pkg_meta_text(object, "name") ?? return None
+    if !shared4.pkg_validate_dependency_name(name) { return None }
+    version: pkg_meta_text(object, "version") ?? ""
+    if version != "" && !shared4.pkg_validate_dependency_name(version) { return None }
+    output_hash: pkg_meta_text(object, "output_hash") ?? ""
+    receipt: pkg_meta_text(object, "receipt") ?? ""
+    if output_hash != "" && !shared4.pkg_validate_dependency_name(output_hash) { return None }
+    if receipt != "" && !shared4.pkg_validate_dependency_name(receipt) { return None }
     reference: pkg_meta_text(object, "ref") ?? return None
     out: pkg_meta_text(object, "out") ?? return None
     bin: pkg_meta_text(object, "bin") ?? return None
@@ -197,6 +204,7 @@ pkg_parse_meta: fn(text: String) -> ParsedMeta? {
             fields: json_tree.pkg_json_object(value) ?? [String:Dyn]{}
             loop field in fields {
                 digest: json_tree.pkg_json_text(field.value) ?? skip
+                if !shared4.pkg_validate_dependency_name(digest) { return None }
                 named_outputs[field.key] = digest
             }
         }
@@ -204,13 +212,13 @@ pkg_parse_meta: fn(text: String) -> ParsedMeta? {
     }
     Val(ParsedMeta{
         name: name,
-        version: pkg_meta_text(object, "version") ?? "",
+        version: version,
         reference: reference,
         out: out,
         bin: bin,
         rlib: pkg_meta_text(object, "rlib") ?? "",
         envelope: shared6.Envelope{
-            output_hash: pkg_meta_text(object, "output_hash") ?? "",
+            output_hash: output_hash,
             platform: pkg_meta_text(object, "platform") ?? "",
             signature: pkg_meta_text(object, "signature") ?? "",
             provenance: pkg_meta_text(object, "provenance") ?? "",
@@ -225,7 +233,7 @@ pkg_parse_meta: fn(text: String) -> ParsedMeta? {
         named_outputs: named_outputs,
         platform_artifact_kind: pkg_meta_text(object, "platform_artifact_kind") ?? "",
         producer_record: pkg_meta_text(object, "producer_record") ?? "",
-        receipt: pkg_meta_text(object, "receipt") ?? "",
+        receipt: receipt,
         realized_at: pkg_meta_unsigned(object, "realized_at"),
         last_used_at: pkg_meta_unsigned(object, "last_used_at"),
     })
@@ -324,7 +332,7 @@ pkg_store_list_impl: fn(roots: shared6.HangarRoots, strict: Bool) -[FS, Env]> [S
             .Val(found) -> found
             .None -> {
                 if !strict { skip }
-                return Err(HangarReadError.InvalidData("invalid Hangar metadata `{meta}`"))
+                return Err(HangarReadError.InvalidData("invalid Hangar metadata `{meta}`; use a nonempty package name without a leading dot, consecutive dots, slashes, colons or control characters"))
             }
         }
         out.push(
@@ -365,6 +373,8 @@ pkg_hangar_read_bounded_text: fn(path: String, limit: Int) -[FS]> String HangarR
     text: String.from_bytes(bytes) !! return Err(HangarReadError.InvalidData("Hangar metadata `{path}` is not UTF-8"))
     Ok(text)
 }
+
+shared4: module {}
 
 shared5: module {}
 

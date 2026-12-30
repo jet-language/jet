@@ -72,13 +72,17 @@ priv expand_items_data_type: fn(ast_names: names.NameTable, assoc_types: [founda
     ""
 }
 
-priv expand_items_is_trait_name: fn(text: String) -> Bool {
-    text == TRAIT || text.ends_with(".{TRAIT}")
+// Expansion precedes registration. Resolve the written import here just
+// as the expanding binding resolves its provider. A local trait wins.
+priv expand_items_is_trait_name: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], local_trait: Bool, text: String) -> Bool {
+    if local_trait && text == TRAIT { return false }
+    if head_path(ast_names, imports, text) == .Val(path) { return path == "core.prelude.ExpandItems" }
+    text == TRAIT
 }
 
-priv expand_items_block_data_type: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock]) -> String? {
+priv expand_items_block_data_type: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], local_trait: Bool, blocks: [foundation.TraitImplBlock]) -> String? {
     loop block in blocks {
-        if expand_items_is_trait_name(names.ast_name_text(ast_names, block.trait_name)) {
+        if expand_items_is_trait_name(ast_names, imports, local_trait, names.ast_name_text(ast_names, block.trait_name)) {
             return Val(expand_items_data_type(ast_names, block.assoc_type_impls))
         }
     }
@@ -87,11 +91,17 @@ priv expand_items_block_data_type: fn(ast_names: names.NameTable, blocks: [found
 
 // Collects every type in `items` of one module that implements `ExpandItems`
 // (either an in-body `impl ExpandItems` block or a top-level `impl T.ExpandItems`).
-module_providers: fn(ast_names: names.NameTable, module_identity: String, module_name: String, package_identity: String, items: [foundation.Item], out: ^[Provider]) {
+module_providers: fn(ast_names: names.NameTable, module_identity: String, module_name: String, package_identity: String, imports: [foundation.ImportDecl], items: [foundation.Item], out: ^[Provider]) {
+    ^local_trait: false
+    if module_identity != "<corelib>/core.prelude" {
+        loop item in items {
+            if item == .Trait(decl) && names.ast_name_text(ast_names, decl.name) == TRAIT { local_trait = true }
+        }
+    }
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if expand_items_block_data_type(ast_names, definition.trait_impls) == .Val(data_ty) {
+                if expand_items_block_data_type(ast_names, imports, local_trait, definition.trait_impls) == .Val(data_ty) {
                     out.push(Provider{
                         module_identity: "{module_identity}",
                         module_name: "{module_name}",
@@ -102,7 +112,7 @@ module_providers: fn(ast_names: names.NameTable, module_identity: String, module
                 }
             }
             .Enum(definition) -> {
-                if expand_items_block_data_type(ast_names, definition.trait_impls) == .Val(data_ty) {
+                if expand_items_block_data_type(ast_names, imports, local_trait, definition.trait_impls) == .Val(data_ty) {
                     out.push(Provider{
                         module_identity: "{module_identity}",
                         module_name: "{module_name}",
@@ -113,7 +123,7 @@ module_providers: fn(ast_names: names.NameTable, module_identity: String, module
                 }
             }
             .Impl(definition) -> {
-                if definition.trait_name != names.name_empty() && expand_items_is_trait_name(names.ast_name_text(ast_names, definition.trait_name)) {
+                if definition.trait_name != names.name_empty() && expand_items_is_trait_name(ast_names, imports, local_trait, names.ast_name_text(ast_names, definition.trait_name)) {
                     out.push(Provider{
                         module_identity: "{module_identity}",
                         module_name: "{module_name}",

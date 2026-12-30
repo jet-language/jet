@@ -47,6 +47,9 @@ IRX64IncrementalConfig: struct {
     target: String{""},
     opt_level: Int{0},
     debug_info: Bool{true},
+    // Works every kept check and optimized body out again and compares
+    // (FunctionStore.jet).
+    compare: Bool{false},
 }
 
 // Canonical content key and index remapping tables for one IR function.
@@ -59,11 +62,11 @@ IRX64IncKey: struct {
 }
 
 // Minimal LEB128 binary writer (zero copies, self-contained in JetIR).
-priv IRX64Buf: struct {
+IRX64Buf: struct {
     bytes: [U8],
 }
 
-priv IRX64Cursor: struct {
+IRX64Cursor: struct {
     at: Int,
     end: Int,
     failed: Bool,
@@ -103,12 +106,12 @@ priv x64_get_uvarint: fn(bytes: [U8], cur: ^IRX64Cursor) -> Int {
     }
 }
 
-priv x64_put_int: fn(buf: ^IRX64Buf, value: Int) {
+x64_put_int: fn(buf: ^IRX64Buf, value: Int) {
     encoded: if value >= 0 { value << 1 } else { ((-value) << 1) - 1 }
     x64_put_uvarint(^buf, encoded)
 }
 
-priv x64_get_int: fn(bytes: [U8], cur: ^IRX64Cursor) -> Int {
+x64_get_int: fn(bytes: [U8], cur: ^IRX64Cursor) -> Int {
     raw: x64_get_uvarint(bytes, ^cur)
     if (raw & 1) == 0 { raw >> 1 } else { -((raw >> 1) + 1) }
 }
@@ -183,7 +186,7 @@ priv x64_get_ints: fn(bytes: [U8], cur: ^IRX64Cursor) -> [Int] {
 
 // --- Enum tag helpers (exhaustive, total) ---
 
-priv x64_op_tag: fn(op: shared3.Op2) -> Int {
+x64_op_tag: fn(op: shared3.Op2) -> Int {
     if op == {
         .Nop -> 0
         .Const -> 1
@@ -240,7 +243,7 @@ priv x64_op_tag: fn(op: shared3.Op2) -> Int {
     }
 }
 
-priv x64_type_kind_tag: fn(k: shared3.TypeKind2) -> Int {
+x64_type_kind_tag: fn(k: shared3.TypeKind2) -> Int {
     if k == {
         .Unit -> 0
         .Bool -> 1
@@ -254,7 +257,7 @@ priv x64_type_kind_tag: fn(k: shared3.TypeKind2) -> Int {
     }
 }
 
-priv x64_class_tag: fn(c: shared3.Class) -> Int {
+x64_class_tag: fn(c: shared3.Class) -> Int {
     if c == {
         .Integer -> 0
         .Pointer -> 1
@@ -404,6 +407,7 @@ priv x64_inc_hash_callee: fn(m: shared3.Module, callee_row: Int, poll: Int, trap
         x64_put_ints(^buf, cf.asm_regs)
         x64_put_int(^buf, cf.asm_result)
         x64_put_bool(^buf, cf.asm_quiet)
+        x64_put_int(^buf, cf.asm_writes)
     }
 }
 
@@ -470,6 +474,7 @@ x64_inc_function_key: fn(m: shared3.Module, row: Int, config: IRX64IncrementalCo
         x64_put_ints(^buf, f.asm_regs)
         x64_put_int(^buf, f.asm_result)
         x64_put_bool(^buf, f.asm_quiet)
+        x64_put_int(^buf, f.asm_writes)
         x64_put_ints(^buf, f.asm_syscalls)
     }
     // Result & slot layouts.
@@ -950,7 +955,7 @@ IRX64IncStore: struct {
 }
 
 // The functions of one thread's next pack.
-priv IRX64IncPack: struct {
+IRX64IncPack: struct {
     // The first function's key, which names the file.
     name: String{""},
     count: Int{0},
@@ -959,8 +964,8 @@ priv IRX64IncPack: struct {
     body: IRX64Buf{IRX64Buf{bytes: [U8]{}}},
 }
 
-priv x64_inc_open: fn(cache_dir: String) -[FS.Read]> IRX64IncStore {
-    ^store: IRX64IncStore{dir: "{cache_dir}/x64"}
+x64_inc_open: fn(dir: String) -[FS.Read]> IRX64IncStore {
+    ^store: IRX64IncStore{dir: dir.copy()}
     ^total: 0
     loop entry in inc_x64_files.list_dir_or(store.dir, [inc_x64_files.DirEntry]{}, "*.pack") {
         mapped: inc_x64_files.map("{store.dir}/{entry.name}") !! skip
@@ -1008,11 +1013,11 @@ priv x64_inc_index: fn(store: ^IRX64IncStore, mapped: inc_x64_files.MappedFile) 
 }
 
 // The bytes of the function listed at `at`.
-priv x64_inc_kept: fn(store: IRX64IncStore, at: Int) -> [U8] {
+x64_inc_kept: fn(store: IRX64IncStore, at: Int) -> [U8] {
     store.maps[store.map[at]].bytes[store.start[at]..<store.end[at]]
 }
 
-priv x64_inc_pack_add: fn(pack: ^IRX64IncPack, hash: String, bytes: [U8]) {
+x64_inc_pack_add: fn(pack: ^IRX64IncPack, hash: String, bytes: [U8]) {
     if pack.count == 0 { pack.name = "{hash}" }
     pack.count += 1
     x64_put_str(^pack.head, hash)
@@ -1020,7 +1025,7 @@ priv x64_inc_pack_add: fn(pack: ^IRX64IncPack, hash: String, bytes: [U8]) {
     pack.body.bytes.extend(bytes[0..<bytes.len()])
 }
 
-priv x64_inc_pack_write: fn(pack: ^IRX64IncPack, dir: String, tag: String) -[FS]> () {
+x64_inc_pack_write: fn(pack: ^IRX64IncPack, dir: String, tag: String) -[FS]> () {
     if pack.count == 0 { return }
     ^file: x64_buf_new()
     x64_put_str(^file, X64_INC_PACK_MAGIC)
@@ -1041,7 +1046,7 @@ priv x64_inc_pack_write: fn(pack: ^IRX64IncPack, dir: String, tag: String) -[FS]
 }
 
 // Removes the packs a renewing build read, once its own are written.
-priv x64_inc_close: fn(store: IRX64IncStore) -[FS]> () {
+x64_inc_close: fn(store: IRX64IncStore) -[FS]> () {
     if !store.renew { return }
     loop mapped in store.maps { inc_x64_files.remove(mapped.path) !! () }
 }
@@ -1243,9 +1248,9 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
     ^errors: [String]{}
     pid: inc_x64_sys.pid()
     inc_config: IRX64IncrementalConfig{cache_dir: "{config.cache_dir}", compiler_identity: "{config.compiler_identity}", target: "{config.target}", opt_level: config.opt_level, debug_info: config.debug_info}
-    inc_state: IRX64IncWorkerState{config: inc_config, store: x64_inc_open(config.cache_dir), pid: pid, hits: 0, misses: 0}
+    inc_state: IRX64IncWorkerState{config: inc_config, store: x64_inc_open("{config.cache_dir}/x64"), pid: pid, hits: 0, misses: 0}
     if workers <= 1 {
-        fast: if m.fast_o0 { shared3.x64_fast_module_new(m, true) } else { shared3.x64_fast_module_empty() }
+        fast: shared3.x64_fast_module_new(m, true)
         ^tables: x64_module.x64_tables_start(m)
         ^patch: shared3.patch_emitter_new()
         ^pack: IRX64IncPack{}
@@ -1290,7 +1295,7 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
     ^seats: [x64_module.IRX64Seat]{}
     loop _ in 0..<workers { seats.push(x64_module.IRX64Seat{row: -1}) }
     order: if m.fast_o0 { x64_module.x64_fast_order(weights) } else { threads_mod.compiler_threads_heaviest_first(weights) }
-    fast: if m.fast_o0 { shared3.x64_fast_module_new(m, true) } else { shared3.x64_fast_module_empty() }
+    fast: shared3.x64_fast_module_new(m, true)
     ^inputs: x64_module.IRX64Inputs{fast: fast.move(), order: order.move(), next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
     ^outputs: [shared3.IRX64FunctionResult?]{}
     ^stops: [String]{}
@@ -1361,7 +1366,7 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
 
 // --- Unit Tests ---
 
-priv x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shared3.Module {
+x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shared3.Module {
     ^m: shared3.module_new()
     if insert_prefix {
         // Shift type rows, data rows, and function rows before our target.

@@ -267,23 +267,57 @@ test_spawn_many: fn(env: common.Env2, root: String, count: Int) -> Int {
     files.remove_all(root) !! panic("remove pool scratch")
 }
 
-#Test("a step whose stray job holds its output or terminal ends at the wall-clock limit as TIMEOUT") {
+#Test("a step whose stray job holds its output or terminal is reaped at exit and a timed-out step reaps its stray job") {
     root: shared3.cases_test_root("lingering-holder")
     env: common.Env2{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 2s, memory_limit: 0}
-    // Job control gives the sleep a process group of its own: the child's
-    // group sweep misses it and it keeps the captured stdout (or the terminal) open.
-    stray: ["/bin/sh", "-c", "set -m; sleep 60 2>/dev/null & exit 0"]
+    // Job control gives the sleep a process group of its own: the per-step
+    // subreaper stops it when the step exits so captured pipes and terminals
+    // close cleanly without hanging, and stops it at the wall-clock limit too.
+    stray_exit: ["/bin/sh", "-c", "set -m; sleep 60 2>/dev/null & echo $!; exit 0"]
+    stray_hang: ["/bin/sh", "-c", "set -m; sleep 60 2>/dev/null & echo $!; sleep 60"]
     started: time.instant()
-    piped: common.kit_exec_invoke(env, stray, root, files.join(root, "piped"), "")
-    terminal: common.kit_exec_invoke_terminal(env, stray, root, files.join(root, "terminal"), [U8]{}, [common.EnvVar]{}, common.Terminal{rows: 24, cols: 80})
-    common.kit_exec_stop_strays(root)
-    loop run in [piped, terminal] {
-        assert(run.timed_out)
-        assert_eq((common.kit_exec_process_failure(run) ?? panic("timeout")).status, "TIMEOUT")
+    piped: common.kit_exec_invoke(env, stray_exit, root, files.join(root, "piped"), "")
+    terminal: common.kit_exec_invoke_terminal(env, stray_exit, root, files.join(root, "terminal"), [U8]{}, [common.EnvVar]{}, common.Terminal{rows: 24, cols: 80})
+    timed: common.kit_exec_invoke(env, stray_hang, root, files.join(root, "timed"), "")
+    assert(!piped.timed_out && piped.code == 0)
+    assert(!terminal.timed_out && terminal.code == 0)
+    assert(timed.timed_out)
+    assert_eq((common.kit_exec_process_failure(timed) ?? panic("timeout")).status, "TIMEOUT")
+    loop run in [piped, terminal, timed] {
+        pid: Int.parse(run.stdout.trim()) !! panic("stray pid: {run.stdout}")
+        assert(!common.kit_steps_process_nonzombie(pid, "proc-readable-nonzombie"))
     }
-    // Two 2 s limits; a holder the limit missed would keep these waits for 60 s.
     assert(started.elapsed().ns < 20000000000)
     files.remove_all(root) !! panic("remove lingering-holder scratch")
+}
+
+#Test("a case that spawns a child, a new-session grandchild, and a SIGTERM-ignoring process leaves none behind while keeping a bystander") {
+    root: shared3.cases_test_root("reap-tree")
+    env: common.Env2{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 2s, memory_limit: 0}
+    // Same-user bystander running the same binary (`sleep`) outside the case.
+    bystander: process.cmd(["/bin/sh", "-c", "exec sleep 300"]).detached().spawn() !! panic("spawn bystander: {err:Debug}")
+    bystander_pid: bystander.id()
+    assert(common.kit_steps_process_nonzombie(bystander_pid, "proc-readable-nonzombie"))
+    pid_file_normal: files.join(root, "normal.pids")
+    pid_file_limit: files.join(root, "limit.pids")
+    spawn_three: "sleep 300 >/dev/null 2>&1 </dev/null & p1=$!; setsid sleep 300 >/dev/null 2>&1 </dev/null & p2=$!; setsid /bin/sh -c 'trap \"\" TERM; exec sleep 300' >/dev/null 2>&1 </dev/null & p3=$!; printf '%s\\n%s\\n%s\\n' \"$p1\" \"$p2\" \"$p3\" > \"$1\""
+    normal: common.kit_exec_invoke(env, ["/bin/sh", "-c", "{spawn_three}; exit 0", "_", pid_file_normal.copy()], root, files.join(root, "normal"), "")
+    assert(!normal.timed_out && normal.code == 0)
+    limit_run: common.kit_exec_invoke(env, ["/bin/sh", "-c", "{spawn_three}; sleep 300", "_", pid_file_limit.copy()], root, files.join(root, "limit"), "")
+    assert(limit_run.timed_out)
+    loop path in [pid_file_normal, pid_file_limit] {
+        text: files.read(path) !! panic("read {path}: {err:Debug}")
+        lines: [loop raw in text.split("\n") if raw.trim() != "" { raw.trim().copy() }]
+        assert_eq(lines.len(), 3)
+        loop raw_pid in lines {
+            pid: Int.parse(raw_pid) !! panic("pid: {raw_pid}")
+            assert(!common.kit_steps_process_nonzombie(pid, "proc-readable-nonzombie"), "descendant {pid} survived {path}")
+        }
+    }
+    assert(common.kit_steps_process_nonzombie(bystander_pid, "proc-readable-nonzombie"))
+    bystander.kill().drop("bystander cleanup")
+    bystander.wait().drop("reap bystander")
+    files.remove_all(root) !! panic("remove reap-tree scratch")
 }
 
 kit_test_pool_entry: fn(env: common.Env2, root: String, index: Int) -> common.Run {

@@ -1317,6 +1317,11 @@ file_stamp: fn(path: String) -> [Int] {
 // Open `path` read-only and close-on-exec: the descriptor, or -errno.
 open2: fn(path: String) -> Int { open_as(path, linux.OS_O_RDONLY_CLOEXEC) }
 
+// Optional process-wide path-syscall observer stub (kept pure so open_as stays State-free).
+loader_path_observer_set: fn(_observer: ^^(fn(Int, Int, Int, Int, Int, Int))?) {}
+
+loader_path_note: fn(_id: Int, _a: Int, _b: Int, _c: Int, _d: Int, _e: Int) -[]> {}
+
 // Open the existing `path` with `flags` (OS_O_*): the descriptor, or -errno.
 open_as: fn(path: String, flags: Int) -> Int {
     name: c_string(path)
@@ -1979,6 +1984,10 @@ LANDLOCK_READ_DIR: 8
 // block device or symbolic link (16 through 4096).
 LANDLOCK_WRITE_DIR: 8176
 
+// Additive directory changes only: making entries (64 through 4096),
+// withholding REMOVE_DIR (16) and REMOVE_FILE (32).
+LANDLOCK_ADD_DIR: 8128
+
 // Truncating a file, which Landlock handles from its ABI 3 on.
 LANDLOCK_TRUNCATE: 16384
 
@@ -1989,13 +1998,16 @@ LANDLOCK_CREATE_RULESET_VERSION: 1
 
 // Confine this thread, and every process it becomes or starts, with
 // Landlock: when `scope.read` is not empty, to reading only what it names;
-// when `scope.write` is not empty, to writing, creating and removing only
-// within what it names. Each path is a directory and everything beneath it,
-// or one file, relative to the working directory. The kernel checks the
-// file an access reaches, so neither `..` nor a symbolic link leads out.
-// An access whose list is empty, running programs, and access through a
-// descriptor already open stay as they were. "" when it holds or confines
-// nothing; else why it couldn't, and then nothing is confined.
+// when `scope.write` is not empty, to writing within what it names. Paths
+// granted only for `FS.Add` (`scope.add` without `scope.replace`) receive
+// additive directory rights and `WRITE_FILE` without `REMOVE_DIR`,
+// `REMOVE_FILE`, or `TRUNCATE`; paths in `scope.replace` receive full write
+// rights. Each path is a directory and everything beneath it, or one file,
+// relative to the working directory. The kernel checks the file an access
+// reaches, so neither `..` nor a symbolic link leads out. An access whose
+// list is empty, running programs, and access through a descriptor already
+// open stay as they were. "" when it holds or confines nothing; else why it
+// couldn't, and then nothing is confined.
 x64_confine: fn(scope: effect_scope.Paths) -> String {
     if scope.read.len() == 0 && scope.write.len() == 0 { return "" }
     read_dir: if scope.read.len() > 0 { LANDLOCK_READ_FILE + LANDLOCK_READ_DIR } else { 0 }
@@ -2007,6 +2019,7 @@ x64_confine: fn(scope: effect_scope.Paths) -> String {
         write_file_rights = if abi >= 3 { LANDLOCK_WRITE_FILE + LANDLOCK_TRUNCATE } else { LANDLOCK_WRITE_FILE }
     }
     write_dir: if write_file_rights != 0 { write_file_rights + LANDLOCK_WRITE_DIR } else { 0 }
+    add_dir: LANDLOCK_WRITE_FILE + LANDLOCK_ADD_DIR
     page: linux.os_map(linux.OS_PAGE_SIZE, linux.OS_PROT_READ + linux.OS_PROT_WRITE)
     if linux.os_failed(page) { return "mapping the file confinement failed (errno {-page})" }
     ^ruleset: 0
@@ -2025,12 +2038,30 @@ x64_confine: fn(scope: effect_scope.Paths) -> String {
         }
         if failure != "" { break }
     }
-    if failure == "" {
-        loop path in scope.write {
-            #Raw("`page` is this function's fresh scratch page") {
-                failure = landlock_allow(ruleset, page, path, write_dir, write_file_rights, "write")
+    if failure == "" && scope.write.len() > 0 {
+        if scope.add.len() > 0 || scope.replace.len() > 0 {
+            loop path in scope.replace {
+                #Raw("`page` is this function's fresh scratch page") {
+                    failure = landlock_allow(ruleset, page, path, write_dir, write_file_rights, "write")
+                }
+                if failure != "" { break }
             }
-            if failure != "" { break }
+            if failure == "" {
+                loop path in scope.add {
+                    if scope.replace.contains(path) { skip }
+                    #Raw("`page` is this function's fresh scratch page") {
+                        failure = landlock_allow(ruleset, page, path, add_dir, LANDLOCK_WRITE_FILE, "write")
+                    }
+                    if failure != "" { break }
+                }
+            }
+        } else {
+            loop path in scope.write {
+                #Raw("`page` is this function's fresh scratch page") {
+                    failure = landlock_allow(ruleset, page, path, write_dir, write_file_rights, "write")
+                }
+                if failure != "" { break }
+            }
         }
     }
     // no_new_privs and landlock_restrict_self change only this thread's own
@@ -2059,9 +2090,11 @@ landlock_allow: fn(ruleset: Int, page: Int, path: String, dir: Int, file: Int, a
     name: c_string(path)
     if name == 0 { return "mapping the granted path `{path}` failed" }
     ^rights: dir
+    loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, name, linux.OS_O_PATH_CLOEXEC + linux.OS_O_DIRECTORY, 0, 0)
     ^fd: Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{name}, I64{linux.OS_O_PATH_CLOEXEC + linux.OS_O_DIRECTORY}, I64{0})}
     if fd == -linux.OS_ENOTDIR {
         rights = file
+        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, name, linux.OS_O_PATH_CLOEXEC, 0, 0)
         fd = Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{name}, I64{linux.OS_O_PATH_CLOEXEC}, I64{0})}
     }
     ^_: linux.os_unmap(name, path.len() + 1)
@@ -2133,6 +2166,7 @@ x64_file_exec: fn(path: String, launch: X64Launch) -> String {
         return confined
     }
     // execve keeps the signal mask; the program starts with none blocked.
+    loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_EXECVE, exec.path, exec.argv, exec.envp, 0, 0)
     ^_: linux.os_rt_sigprocmask_i64(I64{2}, I64{0})
     result: Int{linux.os_execve_i64(I64{exec.path}, I64{exec.argv}, I64{exec.envp})}
     ^_: linux.os_unmap(exec.block, exec.size)
@@ -2607,6 +2641,7 @@ trace_start: fn(path: String, argv: [String], env: [String]?, input: Int, output
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
+        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
         #Raw("fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block") {
             helper = Int{linux.os_fork_i64()}
             if helper == 0 {
@@ -2846,6 +2881,7 @@ x64_trace_attach: fn(pid: Int) -> X64Trace {
         lifeline: I64{life}
         input: I64{null}
         program: I64{pid}
+        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
         #Raw("fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it") {
             helper = Int{linux.os_fork_i64()}
             if helper == 0 {
@@ -3132,6 +3168,7 @@ x64_trace_write: fn(trace: X64Trace, address: Int, bytes: [U8]) -> Bool {
     #Raw("the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there") {
         loop (k, byte) in path { linux.os_store_byte(trace.scratch + TRACE_BYTES + k, Int{byte}) }
         linux.os_store_byte(trace.scratch + TRACE_BYTES + path.len(), 0)
+        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, trace.scratch + TRACE_BYTES, linux.OS_O_RDWR_CLOEXEC, 0, 0)
         fd = Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{trace.scratch + TRACE_BYTES}, I64{linux.OS_O_RDWR_CLOEXEC}, I64{0})}
         loop !linux.os_failed(fd) && done < bytes.len() {
             want: if bytes.len() - done < chunk { bytes.len() - done } else { chunk }
@@ -3851,6 +3888,7 @@ command_fork: fn(path: String, argv: [String], env: [String]?) -> Command {
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
+        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
         #Raw("fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block") {
             child = Int{linux.os_fork_i64()}
             if child == 0 {

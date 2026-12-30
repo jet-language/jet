@@ -516,7 +516,7 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 }
 
 // The language forms the IR lowers to Core calls (JetIR BuildMapForms.jet):
-// `m[key]` (MapIndex); the keyed `assert_eq` diff (MapFind); `m[key] = value`
+// `m[key]` (MapIndex, or MapFind and MapMissing where the value is lent); the keyed `assert_eq` diff (MapFind); `m[key] = value`
 // (MapSet); the compound `m[key] op= value` and a `^m[key]` place, which
 // write the entry where it lies (MapFind, then MapStart or MapNoStart for a
 // missing key); the literal `[k: v, ...]` (MapLiteral); the
@@ -525,6 +525,10 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 #Builtin.Role(.MapIndex) priv __map_index: fn<K, V>(map: Map<K, V>, key: K) -> V {
     map.table.get(key) ?? map_missing_key<K>(key)
 }
+
+// The stop of a read that lends the value of the missing entry `key`: it needs
+// no copy of a value, so a map of files or tasks has it too.
+#Builtin.Role(.MapMissing) priv __map_missing: fn<K, V>(_map: [K: V], key: K) -> I64 { map_missing_key<K>(key) }
 
 // A lookup lends its slot. Only callers that need an owned value copy it.
 #Builtin.Role(.MapFind) priv __map_find: fn<K, V>(map: Map<K, V>, key: K) -> I64 {
@@ -847,7 +851,7 @@ priv HashMapTable: struct<K, V> {
         if self.slots.len() >= self.slots.capacity() {
             self.rehash(self.slots.index_len() * 2)
             mask: self.slots.index_len() - 1
-            at = self.slots.find_empty_bucket(h & mask, mask)
+            at = self.slots.find_empty_bucket(h & mask)
         }
         pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
         self.slots.trailer_set(at, (U64{h} << U64{32}) | U64{pos + 1})
@@ -856,7 +860,7 @@ priv HashMapTable: struct<K, V> {
     // `place` for a key a probe outside the table missed.
     place_new: fn(^self, key: ^^K, value: ^^V, h: Int) {
         cap: self.slots.index_len()
-        bucket: if self.slots.len() >= self.slots.capacity() { -1 } else { self.slots.find_empty_bucket(h & (cap - 1), cap - 1) }
+        bucket: if self.slots.len() >= self.slots.capacity() { -1 } else { self.slots.find_empty_bucket(h & (cap - 1)) }
         self.place(^^key, ^^value, h, bucket)
     }
 

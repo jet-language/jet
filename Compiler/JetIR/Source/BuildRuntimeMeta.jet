@@ -1,8 +1,8 @@
-// The IR builder's runtime metadata for Iter and Shared values: the C
-// export of an Iter route symbol, the descriptor kind and clone facts of a
-// type, the helper functions built once per type (lazy.clone, lazy.drop,
-// lazy.equal, lazy.show, lazy.callback), and the nine-word
-// element descriptor the runtime kernels read (BuildLazy.jet, BuildShared.jet).
+// The IR builder's runtime metadata for Shared, task and generator values:
+// the descriptor kind and clone facts of a type, the helper functions built
+// once per type (lazy.clone, lazy.drop, lazy.debug, lazy.callback), and the
+// nine-word element descriptor the runtime kernels read (BuildShared.jet,
+// BuildGenerator.jet).
 use foundation: jet_foundation.common
 use {
     names: jet_foundation.names
@@ -23,9 +23,6 @@ lazy_storage: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -
     }
     ty.copy()
 }
-
-// The high kind-word bit of an inline Option descriptor (kind 7).
-LAZY_INLINE_OPTION: 4294967296
 
 // The descriptor kind word the runtime dispatches show, equality and ordering
 // on. A fixed-width integer carries its bit width in the high 32 bits; 11 is
@@ -89,7 +86,10 @@ lazy_can_clone: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID
     if shared3.lazy_definition(m, p, ty) == .Val(row) {
         if p.types[row].linear { return false }
         if p.types[row].kind == {
-            .Distinct(base, _) | .Alias(base) -> return lazy_can_clone(^m, p, base, ^seen)
+            .Distinct(base, _) | .Alias(base) -> {
+                base_ty: shared3.type_def_instance_type(^m, p, p.types[row], shared3.type_args2(m, p, ty), base)
+                return lazy_can_clone(^m, p, base_ty, ^seen)
+            }
             .Struct(_, _) | .Enum(_, _) | .UnitFamily(_, _) -> {}
         }
     }
@@ -121,7 +121,13 @@ lazy_can_clone: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID
                 if !lazy_can_clone(^m, p, field.ty, ^seen) { return false }
             }
         }
-        .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .FixedList(inner, _) | .Case(_, inner) -> return lazy_can_clone(^m, p, inner, ^seen)
+        .Union(members) -> {
+            loop member in members {
+                if !lazy_can_clone(^m, p, member, ^seen) { return false }
+            }
+        }
+        .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     if shared3.lazy_definition(m, p, storage) == .Val(row) {
         // A generic declaration's member holds what this instance puts there:
@@ -213,33 +219,15 @@ lazy_retire_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder
     _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
 }
 
-// lazy.equal(left, right) -> Bool.
-lazy_equal_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, span: foundation.Span) {
-    pointer_row: shared3.pointer_row2(^m)
-    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
-    a.f.result = bool_row
-    left_slot: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "left"))
-    right_slot: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "right"))
-    row: shared3.value_type2(^m, p, ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, ty)}")
-    left: shared3.load_at2(m, ^a, left_slot, 0, row)
-    right: shared3.load_at2(m, ^a, right_slot, 0, row)
-    ^same: -1
-    if left < 0 { same = shared3.int_constant(p, ^m, ^a, bool_row, 1) } else {
-        same = shared3.equal2(^m, p, ^a, left, right, span)
-    }
-    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, same, -1, -1, a.line)
-}
-
-// lazy.show(slot, out): the value rendered for display, written as the
-// String value at `out`, which the runtime owns; lazy.debug renders it
-// through Debug.
-lazy_show_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, mode: shared3.Render, span: foundation.Span) {
+// lazy.debug(slot, out): the value rendered through Debug, written as the
+// String value at `out`, which the runtime owns.
+lazy_debug_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, span: foundation.Span) {
     pointer_row: shared3.pointer_row2(^m)
     slot: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "slot"))
     out: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "out"))
     row: shared3.value_type2(^m, p, ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, ty)}")
     value: shared3.load_at2(m, ^a, slot, 0, row)
-    text: shared3.render2(^m, p, ^a, ty, value, mode, span)
+    text: shared3.render2(^m, p, ^a, ty, value, shared3.Render.Debug, span)
     if shared3.failed2(a) || text < 0 {
         return
     }
@@ -252,10 +240,8 @@ lazy_show_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, 
 // into `out`. An IR closure never owns its parameters, so the kernel keeps
 // every input: the mask is 0. lazy.callback_write (`lend_write`) lends a
 // write parameter its slot itself (a host write callback edits the value a
-// Shared or Cell lends in place). `unwrap` (the lazy.carried role): a closure
-// value of a `T Never!` function hands back its Result carrier, and `out`
-// gets its Ok payload (ir_lazy_closure_method's items are the success type).
-lazy_callback_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, lend_write: Bool, unwrap: Bool, span: foundation.Span) {
+// Shared or Cell lends in place).
+lazy_callback_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, ty: foundation.TypeID, lend_write: Bool, span: foundation.Span) {
     pointer_row: shared3.pointer_row2(^m)
     word_row: shared3.word_row2(^m)
     a.f.result = word_row
@@ -290,23 +276,14 @@ lazy_callback_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Build
         args.push(value)
     }
     ^result_row: -1
-    ^success: foundation.type_none()
     if returned == .Val(ret) {
         ret_id: shared3.intern_tid(^m, p, ret)
         if !shared3.unit_type(m, p, ret_id) && !shared3.never_type(m, p, ret_id) {
             result_row = shared3.value_type2(^m, p, ret_id) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, ret_id)}")
-            if unwrap { success = shared3.never_carrier_success(m, p, ret_id) }
         }
     }
     result: shared3.call_closure(^m, p, ^a, env, args, result_row)
-    ^stored: result
-    if !foundation.type_is_none(success) && result >= 0 {
-        payload: success
-        payload_row: shared3.value_type2(^m, p, payload) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, payload)}")
-        a.fresh[result] = true
-        stored = shared3.box_take(^m, p, ^a, result, 8, payload_row)
-    }
-    if stored >= 0 { shared3.store_at(^m, p, ^a, out, 0, stored) }
+    if result >= 0 { shared3.store_at(^m, p, ^a, out, 0, result) }
     mask: shared3.word_const(^m, ^a, 0)
     _: shared3.emit2(^a.f, shared3.Op2.Return, -1, mask, -1, -1, a.line)
 }
@@ -317,8 +294,15 @@ lazy_store_word: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder,
 }
 
 shared3: module {
-// The C export of an Iter route symbol: `jet_iter_map` is
-// jet_rt_native_iter_map.
+lazy_moved: fn(p: Program, m: ^Module, b: ^Builder, value: Int) -> Int {
+    fresh: value >= 0 && b.fresh[value]
+    flag: word_const(^m, ^b, if fresh { 1 } else { 0 })
+    if fresh { b.fresh[value] = false }
+    flag
+}
+
+// The C export of an Iter route symbol: `jet_iter_empty` is
+// jet_rt_native_iter_empty.
 lazy_runtime_symbol: fn(symbol: String) -> String {
     bytes: symbol.bytes()
     // Valid UTF-8: the cut follows the four-byte ASCII `jet_` every lazy route symbol starts with, so the lossy decode keeps every byte.
@@ -365,17 +349,17 @@ lazy_helper: fn(m: ^Module, p: Program, b: ^Builder, role: String, ty: foundatio
     ^a: builder_new(hashed_function(^m, "lazy.{role}", key, "jet_ir_lazy_{role}_", "", 0))
     if role == "clone" { lazy_clone_body(^m, p, ^a, ty, span) } else if role == "drop" {
         lazy_drop_body(^m, p, ^a, ty, span)
-    } else if role == "retire" { lazy_retire_body(^m, p, ^a, ty, span) } else if role == "equal" {
-        lazy_equal_body(^m, p, ^a, ty, span)
-    } else if role == "show" { lazy_show_body(^m, p, ^a, ty, Render.Show, span) } else if role == "debug" {
-        lazy_show_body(^m, p, ^a, ty, Render.Debug, span)
+    } else if role == "retire" { lazy_retire_body(^m, p, ^a, ty, span) } else if role == "rest" {
+        shared3.list_rest_body(^m, p, ^a, ty, span)
+    } else if role == "end" {
+        shared3.list_end_body(^m, p, ^a, ty, span)
+    } else if role == "debug" {
+        lazy_debug_body(^m, p, ^a, ty, span)
     } else if role == "release" { task_release_body(p, ^m, ^a) } else if role == "line_next" {
         line_next_body(^m, p, ^a, ty, span)
-    } else if role == "line_release" { line_release_body(^m, p, ^a, ty, false, span) } else if role == "line_release_boxed" {
-        line_release_body(^m, p, ^a, ty, true, span)
-    } else if role == "line_clone" { line_clone_body(^m, p, ^a, ty, span) } else if role == "ui_drop" {
+    } else if role == "ui_drop" {
         ui_drop_body(^m, p, ^a, ty, span)
-    } else { lazy_callback_body(^m, p, ^a, ty, role == "callback_write", role == "carried", span) }
+    } else { lazy_callback_body(^m, p, ^a, ty, role == "callback_write", span) }
     failed: failed2(a)
     message: a.error.copy()
     resolve_deferred(^m, p, ^a)
@@ -432,13 +416,11 @@ lazy_meta: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, span: 
     emit2(^b.f, Op2.StackAddress, descriptor, 72, 8, -1, b.line)
     stride: list_stride(m, row)
     has_drop: m.types[row].drop.id != U32{0}
-    // An inline Option carrier is no box: the runtime's iter_unbox reads its
-    // word (JetRuntime Iter.jet ITER_INLINE_OPTION), whose None is the Int
-    // niche, so an optional raw pointer (None null) is not a carrier yet.
+    // An optional raw pointer (None null) is not a carrier yet.
     if m.types[row].option_null {
         return fail_slot(^b, span, "a lazy chain over {type_name2(m, p, ty)} is not lowered yet")
     }
-    kind: lazy_kind(^m, p, ty) + (if option_inline(m, row) { LAZY_INLINE_OPTION } else { 0 })
+    kind: lazy_kind(^m, p, ty)
     zero: word_const(^m, ^b, 0)
     ^clone: zero
     if lazy_type_can_clone(^m, p, ty) {
@@ -483,16 +465,15 @@ lazy_meta: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, span: 
     descriptor
 }
 
-// Registers the `role` trait bridge (show, debug or equal) of descriptor
+// Registers the `role` trait bridge (debug) of descriptor
 // `meta`; only a checked operation requiring it does.
 lazy_meta_trait: fn(m: ^Module, p: Program, b: ^Builder, meta: Int, ty: foundation.TypeID, role: String, span: foundation.Span) {
-    offset: if role == "equal" { 32 } else { 24 }
     id: lazy_helper(^m, p, ^b, role, ty, span)
     if id < 0 {
         return
     }
     callback: lazy_address(^m, ^b, id)
-    _: emit2(^b.f, Op2.Store, -1, meta, offset, callback, b.line)
+    _: emit2(^b.f, Op2.Store, -1, meta, 24, callback, b.line)
 }
 
 // The address of a value the runtime reads by address: an aggregate is its
@@ -505,15 +486,6 @@ lazy_value_slot: fn(m: ^Module, b: ^Builder, value: Int) -> Int {
     emit2(^b.f, Op2.StackAddress, slot, align8(size), 8, -1, b.line)
     if value >= 0 { emit2(^b.f, Op2.Store, -1, slot, 0, value, b.line) }
     slot
-}
-
-// The `by_value` flag for an owned operand: 1 for a fresh value the runtime
-// takes over (no longer the frame's to drop), 0 for one it copies.
-lazy_moved: fn(p: Program, m: ^Module, b: ^Builder, value: Int) -> Int {
-    fresh: value >= 0 && b.fresh[value]
-    flag: word_const(^m, ^b, if fresh { 1 } else { 0 })
-    if fresh { b.fresh[value] = false }
-    flag
 }
 
 // Whether the type of `row` is a List whose items have no clone glue (a

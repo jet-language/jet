@@ -3,9 +3,11 @@
 // written to stdout as little-endian 32-bit result words for check.c.
 //
 // usage: scan FUNCTION LO HI   (LO and HI decimal, 0 <= LO <= HI <= 2^32)
-use math: core.math
-use process: core.process
-use term: core.term
+use {
+    math: core.math
+    process: core.process
+    term: core.term
+}
 
 // 4 MiB of result words per write.
 BUFFER_BYTES: 4194304
@@ -29,6 +31,61 @@ scan: fn(f: fn(F32) -> F32, lo: Int, hi: Int) {
     }
     if buffer.len() > 0 { out.write_bytes(buffer) !! panic("stdout: {err:Debug}") }
     out.flush() !! panic("stdout: {err:Debug}")
+}
+
+bit_length: fn(v: Int) -> Int {
+    ^n: 0
+    ^rest: v
+    loop rest > 0 {
+        rest = rest >> 1
+        n += 1
+    }
+    n
+}
+
+// How `second` picks a second operand.
+Law: enum { Near, Power, Whole }
+
+// The second operand of a function of two for the first operand's bits i:
+// check.c's `second`, which says how it is chosen.
+second: fn(law: Law, i: Int) -> F32 {
+    ^h: (i * 1103515245 + 12345) & 0xFFFF_FFFF
+    h = h ~ (h >> 15)
+    h = (h * 1597334677) & 0xFFFF_FFFF
+    h = h ~ (h >> 16)
+    if law == Law.Whole {
+        bits: h % 24
+        n: F32{(1 << bits) | ((h >> 7) & ((1 << bits) - 1))}
+        return if (h >> 31) == 1 { -n } else { n }
+    }
+    if h & 15 == 0 { return math.f32_from_bits(U32{(h * 1103515245 + 12345) & 0xFFFF_FFFF}) }
+    ex: (i >> 23) & 255
+    pick: (h >> 23) & 255
+    d: if ex > 127 { ex - 127 } else { 127 - ex }
+    ^ey: ex + (pick & 31) - 15
+    if law == Law.Power {
+        if (i >> 31) == 1 {
+            n: F32{1 + (h >> 4) % (150 /% (d + 1) + 1)}
+            return if (h >> 31) == 1 { -n } else { n }
+        }
+        if ex == 126 || ex == 127 {
+            one: 0x3F80_0000
+            ey = 157 - bit_length(if i > one { i - one } else { one - i }) - (pick & 15)
+        } else {
+            ey = 134 - bit_length(d) - (pick & 15)
+        }
+    }
+    if ey < 0 { ey = 0 }
+    if ey > 254 { ey = 254 }
+    math.f32_from_bits(U32{(h & 0x807F_FFFF) | (ey << 23)})
+}
+
+// A whole F32 as an Int.
+whole: fn(n: F32) -> Int { Int{Float.from_f32(n)} }
+
+// scan for a function of two operands, the second from `second`.
+pairs: fn(f: fn(F32, F32) -> F32, law: Law, lo: Int, hi: Int) {
+    scan(fn(a: F32) -> F32 { f(a, second(law, Int{math.f32_to_bits(a)})) }, lo, hi)
 }
 
 run: fn() {
@@ -75,6 +132,15 @@ run: fn() {
         "erfc" -> return scan(fn(a: F32) -> F32 { math.erfc(a) }, lo, hi)
         "tgamma" -> return scan(fn(a: F32) -> F32 { math.gamma(a) }, lo, hi)
         "lgamma" -> return scan(fn(a: F32) -> F32 { math.lgamma(a) }, lo, hi)
+        "pow" -> return pairs(fn(a: F32, b: F32) -> F32 { a.pow(b) }, Law.Power, lo, hi)
+        "hypot" -> return pairs(fn(a: F32, b: F32) -> F32 { math.hypot(a, b) }, Law.Near, lo, hi)
+        "atan2" -> return pairs(fn(a: F32, b: F32) -> F32 { math.atan2(a, b) }, Law.Near, lo, hi)
+        "atan2pi" -> return pairs(fn(a: F32, b: F32) -> F32 { math.atan2_pi(a, b) }, Law.Near, lo, hi)
+        "powr" -> return pairs(fn(a: F32, b: F32) -> F32 { math.pow_r(a, b) }, Law.Power, lo, hi)
+        "pown" -> return pairs(fn(a: F32, b: F32) -> F32 { math.pow_n(a, whole(b)) }, Law.Whole, lo, hi)
+        "rootn" -> return pairs(fn(a: F32, b: F32) -> F32 { math.root_n(a, whole(b)) }, Law.Whole, lo, hi)
+        "compoundn" -> return pairs(fn(a: F32, b: F32) -> F32 { math.compound_n(a, whole(b)) }, Law.Whole, lo, hi)
+        "sqrt" -> return scan(fn(a: F32) -> F32 { math.sqrt(a) }, lo, hi)
         else -> {}
     }
     panic("no scanned function {name}")

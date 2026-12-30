@@ -1,0 +1,967 @@
+// What the own-IR check (VerifyOwn.jet) and the optimizer (Opt.jet) found out
+// about each function in an earlier build, so a build does neither again for a
+// function nothing changed for. Only with the per-function store of
+// IncrementalX64.jet, whose pack files it uses.
+//
+// A key is the content of everything the answer reads:
+// - the function's body as it goes in, every row it names spelled by a digest
+//   of that row's content (KeptRows), so it holds in any program;
+// - a type's digest holds its layout, its drop and clone routines and, when
+//   those are generated glue, their bodies (which members a drop ends);
+// - a function's digest holds its signature, its marks and, per parameter,
+//   whether the body takes it; generated glue adds its whole body;
+// - for the check, which parameters each callee ends; for the optimizer, the
+//   finished body of each callee it may inline.
+// A function whose answer read more than that isn't kept.
+//
+// Lines are kept relative to the function they are in, so a line added above
+// a function changes neither its key nor what is kept.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    threads_mod: jet_foundation.threads
+}
+use incremental_x64
+
+// Counts up when what a key covers or an entry holds changes shape.
+KEPT_FORM: 1
+
+// The runtime routes the passes look up by name: whether the program has the
+// name decides what a pass may write, so it belongs to every key.
+KEPT_ROUTES: [String]{
+    "jet_char_len",
+    "jet_ctx_pop_allocator",
+    "jet_ctx_push_allocator",
+    "jet_ctx_push_arena",
+    "jet_ctx_value_find",
+    "jet_ctx_value_pop",
+    "jet_ctx_value_push",
+    "jet_int_checked_fixed",
+    "jet_int_checked_widen",
+    "jet_int_native_i64_at",
+    "jet_int_owned_from_i64",
+    "jet_int_owned_to_i64",
+    "jet_reader_take",
+    "jet_rt_alloc",
+    "jet_rt_alloc_value",
+    "jet_rt_block_release",
+    "jet_rt_block_unique",
+    "jet_rt_cleanup_enter",
+    "jet_rt_cleanup_leave",
+    "jet_rt_context_trace_into",
+    "jet_rt_free",
+    "jet_rt_free_8",
+    "jet_rt_handle_drop_jet_reader",
+    "jet_rt_int_clone",
+    "jet_rt_string_builder_finish_into",
+    "jet_string_bytes",
+}
+
+// One build's store: what earlier builds kept, and what this one adds.
+KeptFunctions: struct {
+    // The compiler, target and options every key starts from; "" keeps nothing.
+    start: String{""},
+    // Every kept answer is worked out again and must be the same.
+    compare: Bool{false},
+    store: incremental_x64.IRX64IncStore{incremental_x64.IRX64IncStore{}},
+    packs: [incremental_x64.IRX64IncPack]{[incremental_x64.IRX64IncPack]{}},
+    hits: Int{0},
+    misses: Int{0},
+}
+
+// The store under `config`'s folder for a build with the options `spelled`.
+kept_open: fn(config: incremental_x64.IRX64IncrementalConfig, spelled: String) -[FS.Read]> KeptFunctions {
+    if config.cache_dir == "" || config.compiler_identity == "" { return KeptFunctions{} }
+    KeptFunctions{
+        start: "{KEPT_FORM}|{config.compiler_identity}|{config.target}|{spelled}",
+        compare: config.compare,
+        store: incremental_x64.x64_inc_open("{config.cache_dir}/ir"),
+    }
+}
+
+// Writes what this build added.
+kept_close: fn(kept: ^KeptFunctions, pid: Int) -[FS]> () {
+    if kept.start == "" { return }
+    loop at in 0..<kept.packs.len() {
+        incremental_x64.x64_inc_pack_write(^kept.packs[at], kept.store.dir, "{pid}.{at}")
+    }
+    incremental_x64.x64_inc_close(kept.store)
+}
+
+// Two independent 64-bit lanes over a run of words.
+KeptHash: struct {
+    a: I64{I64{-3750763034362895579}},
+    b: I64{I64{7809847782465536322}},
+}
+
+priv kept_mix: fn(hash: ^KeptHash, word: Int) {
+    value: I64{word}
+    a: wrapping((hash.a ~ value) * I64{-7046029254386353131})
+    hash.a = a ~ ((a >> I64{29}) & I64{34359738367})
+    b: wrapping((hash.b ~ value) * I64{-4417276706812531889})
+    hash.b = b ~ ((b >> I64{32}) & I64{4294967295})
+}
+
+priv kept_lane: fn(lane: I64) -> Int {
+    ^hash: lane ~ ((lane >> I64{33}) & I64{2147483647})
+    hash = wrapping(hash * I64{-49064778989728563})
+    hash ~= (hash >> I64{33}) & I64{2147483647}
+    Int{hash & I64{4611686018427387903}}
+}
+
+priv kept_bytes: fn(hash: ^KeptHash, bytes: [U8], start: Int, end: Int) {
+    kept_mix(^hash, end - start)
+    ^at: start
+    loop at + 8 <= end {
+        word: I64{bytes[at]} | (I64{bytes[at + 1]} << I64{8}) | (I64{bytes[at + 2]} << I64{16}) | (I64{bytes[at + 3]} << I64{24}) | (I64{bytes[at + 4]} << I64{32}) | (I64{bytes[at + 5]} << I64{40}) | (I64{bytes[at + 6]} << I64{48})
+        kept_mix(^hash, Int{word})
+        kept_mix(^hash, Int{bytes[at + 7]})
+        at += 8
+    }
+    loop at < end {
+        kept_mix(^hash, Int{bytes[at]})
+        at += 1
+    }
+}
+
+priv kept_text: fn(hash: ^KeptHash, text: String) {
+    bytes: text.bytes()
+    kept_bytes(^hash, bytes, 0, bytes.len())
+}
+
+priv kept_push: fn(out: ^[Int], hash: KeptHash) {
+    out.push(kept_lane(hash.a))
+    out.push(kept_lane(hash.b))
+}
+
+// Every row a body can name, by content: the types from row 0, then the
+// functions, the names and the data rows. Rows of two kinds never share a
+// digest (each kind starts its own).
+KeptRows: struct {
+    functions: Int{0},
+    names: Int{0},
+    data: Int{0},
+    // Two words a row.
+    digest: [Int]{[Int]{}},
+    // Per function row, its first line and the name of its source file.
+    line: [Int]{[Int]{}},
+    file: [Int]{[Int]{}},
+    // Rows by digest (kept_index): open addressing, row + 1, 0 when free.
+    slots: [Int]{[Int]{}},
+    // Rows another row equals: a kept body can't say which one it means.
+    twin: [Bool]{[Bool]{}},
+}
+
+priv kept_row_mix: fn(hash: ^KeptHash, digest: [Int], row: Int) {
+    if row < 0 {
+        kept_mix(^hash, row)
+        return
+    }
+    kept_mix(^hash, digest[2 * row])
+    kept_mix(^hash, digest[2 * row + 1])
+}
+
+// The digests of `m`'s rows, `functions` its bodies (Opt.jet takes them out).
+kept_rows: fn(m: shared3.Module, functions: [shared3.Function], threads: threads_mod.CompilerThreads) -> KeptRows {
+    type_count: m.types.len()
+    ^rows: KeptRows{functions: type_count, names: type_count + functions.len()}
+    rows.data = rows.names + names_mod.name_count(m.names)
+    rows.line.try_reserve(functions.len()) !! ()
+    rows.file.try_reserve(functions.len()) !! ()
+    ^weights: [Int]{}
+    weights.try_reserve(functions.len()) !! ()
+    loop f in functions {
+        rows.line.push(f.line)
+        rows.file.push(Int{f.source_file.id})
+        weights.push(8 + f.op.len())
+    }
+    workers: threads_mod.compiler_threads_limit(threads)
+    ^parts: KeptParts{}
+    parts.names = kept_part_all(m, functions, rows, parts, 0, kept_even(names_mod.name_count(m.names), workers), 0)
+    parts.data = kept_part_all(m, functions, rows, parts, 1, threads_mod.compiler_threads_partition(m.data_len, workers), 0)
+    parts.types = kept_part_all(m, functions, rows, parts, 2, kept_even(type_count, workers), 0)
+    parts.functions = kept_part_all(m, functions, rows, parts, 3, threads_mod.compiler_threads_partition(weights, workers), 0)
+    // A type with the routines that end and copy it.
+    ^types: kept_part_all(m, functions, rows, parts, 4, kept_even(type_count, workers), 0)
+    loop range in m.field_ranges {
+        ^hash: KeptHash{}
+        kept_row_mix(^hash, types, range.row)
+        kept_mix(^hash, range.offset)
+        kept_text(^hash, "{range.lo} {range.hi} {range.inline}")
+        types[2 * range.row] = kept_lane(hash.a)
+        types[2 * range.row + 1] = kept_lane(hash.b)
+    }
+    // The check takes a name some type drops by for a routine that frees.
+    ^frees: ([loop _ in 0..<names_mod.name_count(m.names) { false }])
+    loop ty in m.types {
+        id: Int{ty.drop.id}
+        if id == 0 || frees[id] { skip }
+        frees[id] = true
+        parts.names[2 * id] = parts.names[2 * id] ~ 1
+    }
+    rows.digest = types.move()
+    rows.digest.try_reserve(2 * (rows.data + m.data_len.len())) !! ()
+    rows.digest.extend(foundation.compiler_take_rows<Int>(^parts.functions))
+    rows.digest.extend(foundation.compiler_take_rows<Int>(^parts.names))
+    rows.digest.extend(foundation.compiler_take_rows<Int>(^parts.data))
+    rows
+}
+
+// The digests kept_rows has made so far, each kind's rows from 0.
+priv KeptParts: struct {
+    names: [Int]{[Int]{}},
+    data: [Int]{[Int]{}},
+    types: [Int]{[Int]{}},
+    functions: [Int]{[Int]{}},
+}
+
+priv kept_even: fn(count: Int, workers: Int) -> [Int] {
+    [loop at in 0..<(workers + 1) { (count * at) /% workers }]
+}
+
+priv kept_part_all: fn(m: shared3.Module, functions: [shared3.Function], rows: KeptRows, parts: KeptParts, kind: Int, bounds: [Int], at: Int) -> [Int] {
+    if at + 2 >= bounds.len() { return kept_part(m, functions, rows, parts, kind, bounds[at], bounds[at + 1]) }
+    ^done: [Int]{}
+    kept_rows_group: #Task(.Group) {
+        head: #Task kept_part(m, functions, rows, parts, kind, bounds[at], bounds[at + 1])
+        ^rest: kept_part_all(m, functions, rows, parts, kind, bounds, at + 1)
+        done = threads_mod.compiler_threads_joined(head)
+        done.extend(foundation.compiler_take_rows<Int>(^rest))
+    }
+    done
+}
+
+priv kept_part: fn(m: shared3.Module, functions: [shared3.Function], rows: KeptRows, parts: KeptParts, kind: Int, from: Int, to: Int) -> [Int] {
+    ^out: [Int]{}
+    out.try_reserve(2 * (to - from)) !! ()
+    ^scratch: if kind == 3 { kept_scratch(rows.data + m.data_len.len()) } else { KeptScratch{} }
+    loop row in from..<to {
+        ^hash: KeptHash{}
+        kept_mix(^hash, if kind == 4 { 2 } else { kind })
+        if kind == {
+            0 -> kept_bytes(^hash, m.names.bytes, names_mod.name_start(m.names, row), m.names.ends[row])
+            1 -> kept_data(^hash, m, parts.names, row)
+            2 -> kept_type(^hash, m, parts.names, row)
+            3 -> kept_function(^hash, m, functions, rows, parts, row, ^scratch)
+            else -> {
+                ty: m.types[row]
+                kept_row_mix(^hash, parts.types, row)
+                loop routine in ([names_mod.Name]{ty.drop, ty.clone}) {
+                    at: if routine == names_mod.name_empty() { -1 } else { shared3.named_function(m, routine) ?? -1 }
+                    kept_row_mix(^hash, parts.functions, if at < functions.len() { at } else { -1 })
+                }
+                kept_mix(^hash, if row < m.drop_frees.len() && m.drop_frees[row] { 1 } else { 0 })
+            }
+        }
+        kept_push(^out, hash)
+    }
+    out
+}
+
+priv kept_type: fn(hash: ^KeptHash, m: shared3.Module, names: [Int], row: Int) {
+    ty: m.types[row]
+    kept_text(^hash, shared3.row_key2(m, row))
+    kept_mix(^hash, incremental_x64.x64_type_kind_tag(ty.kind))
+    kept_mix(^hash, ty.size)
+    kept_mix(^hash, ty.align)
+    kept_mix(^hash, incremental_x64.x64_class_tag(ty.class))
+    kept_mix(^hash, ty.bits)
+    kept_mix(^hash, (if ty.signed { 1 } else { 0 }) + (if ty.option_word { 2 } else { 0 }) + (if ty.option_null { 4 } else { 0 }))
+    kept_row_mix(^hash, names, Int{ty.drop.id})
+    kept_row_mix(^hash, names, Int{ty.clone.id})
+    if m.alloc_held.get(row) == .Val(held) { kept_text(^hash, shared3.row_key2(m, held)) }
+}
+
+// A data row's bytes. An address in it counts by the length and first bytes
+// of the row it names: rows alike in all of that are twins (kept_index).
+priv kept_data: fn(hash: ^KeptHash, m: shared3.Module, names: [Int], row: Int) {
+    kept_bytes(^hash, m.data_bytes, m.data_start[row], m.data_start[row] + m.data_len[row])
+    if m.core_cells.get(row) == .Val(cell) { kept_row_mix(^hash, names, Int{cell.id}) }
+    first: if row < m.reloc_start.len() { m.reloc_start[row] } else { -1 }
+    kept_mix(^hash, if first < 0 { 0 } else { 1 })
+    if first < 0 { return }
+    loop at in first..<(first + m.reloc_count[row]) {
+        reloc: m.relocs[at]
+        kept_mix(^hash, reloc.offset)
+        kept_mix(^hash, reloc.addend)
+        start: m.data_start[reloc.target]
+        size: m.data_len[reloc.target]
+        kept_mix(^hash, size)
+        kept_bytes(^hash, m.data_bytes, start, start + (if size < 64 { size } else { 64 }))
+    }
+}
+
+priv kept_function: fn(hash: ^KeptHash, m: shared3.Module, functions: [shared3.Function], rows: KeptRows, parts: KeptParts, row: Int, scratch: ^KeptScratch) {
+    f: functions[row]
+    loop name in ([names_mod.Name]{f.key, f.name, f.symbol, f.source_file, f.host_symbol}) { kept_row_mix(^hash, parts.names, Int{name.id}) }
+    kept_mix(^hash, f.param_count)
+    kept_row_mix(^hash, parts.types, f.result)
+    loop param in 0..<f.param_count {
+        kept_row_mix(^hash, parts.types, f.slot_type[param])
+        kept_mix(^hash, if f.slot_fixed[param] { 1 } else { 0 })
+    }
+    kept_mix(^hash, (if f.asm { 1 } else { 0 }) + (if f.inline_always { 2 } else { 0 }) + (if f.unsafe_fn { 4 } else { 0 }) + (if f.effect_dispatch { 8 } else { 0 }))
+    kept_mix(^hash, f.param_moved.len())
+    loop moved in f.param_moved { kept_mix(^hash, if moved { 1 } else { 0 }) }
+    // Generated glue is read as a body by the check of its callers.
+    if f.asm || f.source_file != names_mod.name_empty() { return }
+    kept_words(rows, ^scratch, f, row)
+    loop word in scratch.words { kept_mix(^hash, word) }
+    loop named in scratch.refs {
+        if {
+            named < rows.functions -> kept_row_mix(^hash, parts.types, named)
+            named < rows.names -> kept_row_mix(^hash, parts.names, Int{functions[named - rows.functions].key.id})
+            named < rows.data -> kept_row_mix(^hash, parts.names, named - rows.names)
+            else -> kept_row_mix(^hash, parts.data, named - rows.data)
+        }
+    }
+}
+
+// Finds rows by digest from here on (kept_find).
+kept_index: fn(rows: ^KeptRows) {
+    count: rows.digest.len() /% 2
+    ^size: 16
+    loop size < 2 * count { size = size * 2 }
+    rows.slots = [loop _ in 0..<size { 0 }]
+    rows.twin = [loop _ in 0..<count { false }]
+    loop row in 0..<count {
+        ^slot: rows.digest[2 * row] & (size - 1)
+        loop rows.slots[slot] != 0 {
+            other: rows.slots[slot] - 1
+            if rows.digest[2 * other] == rows.digest[2 * row] && rows.digest[2 * other + 1] == rows.digest[2 * row + 1] {
+                rows.twin[other] = true
+                rows.twin[row] = true
+                break
+            }
+            slot = (slot + 1) & (size - 1)
+        }
+        if !rows.twin[row] { rows.slots[slot] = row + 1 }
+    }
+}
+
+// The row whose digest is `a`, `b`; -1 when none or more than one is.
+priv kept_find: fn(rows: KeptRows, a: Int, b: Int) -> Int {
+    mask: rows.slots.len() - 1
+    ^slot: a & mask
+    loop rows.slots[slot] != 0 {
+        row: rows.slots[slot] - 1
+        if rows.digest[2 * row] == a && rows.digest[2 * row + 1] == b { return if rows.twin[row] { -1 } else { row } }
+        slot = (slot + 1) & mask
+    }
+    -1
+}
+
+// One thread's body in the form that is hashed, kept and compared.
+KeptScratch: struct {
+    // The body; a row it names stands as that row's place in `refs`.
+    words: [Int]{[Int]{}},
+    refs: [Int]{[Int]{}},
+    // Per row, its place in `refs`, or -1.
+    seen: [Int]{[Int]{}},
+}
+
+kept_scratch: fn(rows: Int) -> KeptScratch { KeptScratch{seen: ([loop _ in 0..<rows { -1 }])} }
+
+priv kept_ref: fn(scratch: ^KeptScratch, first: Int, row: Int) {
+    if row < 0 {
+        scratch.words.push(row)
+        return
+    }
+    at: first + row
+    if scratch.seen[at] < 0 {
+        scratch.seen[at] = scratch.refs.len()
+        scratch.refs.push(at)
+    }
+    scratch.words.push(scratch.seen[at])
+}
+
+// A word of any size: outside 62 bits it goes as three.
+priv kept_wide: fn(words: ^[Int], value: Int) {
+    if value > -2305843009213693952 && value < 2305843009213693952 {
+        words.push(0)
+        words.push(value)
+        return
+    }
+    words.push(1)
+    words.push(value >> 32)
+    words.push(value & 4294967295)
+}
+
+// Line `line` against `base`: even when it names a source line.
+priv kept_line: fn(line: Int, base: Int) -> Int { if line <= 0 { 1 - 2 * line } else { 2 * (line - base) } }
+
+priv kept_line_back: fn(word: Int, base: Int) -> Int { if (word & 1) != 0 { (1 - word) >> 1 } else { (word >> 1) + base } }
+
+// The first line of the function that inline site `site` of a body put there;
+// the body's own first line `own` for site 0.
+priv kept_site_line: fn(rows: KeptRows, sites: [Int], site: Int, own: Int) -> Int {
+    if site <= 0 { return own }
+    rows.line[sites[shared3.INLINE_SITE_WORDS * (site - 1)]]
+}
+
+priv kept_list: fn(words: ^[Int], list: [Int]) {
+    words.push(list.len())
+    loop word in list { words.push(word) }
+}
+
+priv kept_flags: fn(words: ^[Int], list: [Bool]) {
+    words.push(list.len())
+    loop flag in list { words.push(if flag { 1 } else { 0 }) }
+}
+
+// Body `f`, function row `id`, as words (kept_body reads them back). Its own
+// names, line and symbol hash stay out: they are the function's, not the
+// body's.
+kept_words: fn(rows: KeptRows, scratch: ^KeptScratch, f: shared3.Function, id: Int) {
+    loop row in scratch.refs { scratch.seen[row] = -1 }
+    scratch.refs.clear()
+    scratch.words.clear()
+    own: rows.line[id]
+    slots: f.slot_type.len()
+    scratch.words.try_reserve(64 + 6 * slots + 7 * f.op.len() + f.args.len()) !! ()
+    scratch.words.push(f.param_count)
+    kept_ref(^scratch, 0, f.result)
+    kept_ref(^scratch, rows.names, Int{f.host_symbol.id})
+    scratch.words.push((if f.cold { 1 } else { 0 }) + (if f.toolchain_entry { 2 } else { 0 }) + (if f.effect_dispatch { 4 } else { 0 }) + (if f.stack_check { 8 } else { 0 }) + (if f.unsafe_fn { 16 } else { 0 }) + (if f.inline_always { 32 } else { 0 }))
+    scratch.words.push(f.frame_bound)
+    scratch.words.push(f.max_depth)
+    scratch.words.push(f.entry_check)
+    sites: f.inline_sites.len() /% shared3.INLINE_SITE_WORDS
+    scratch.words.push(sites)
+    loop site in 0..<sites {
+        word: shared3.INLINE_SITE_WORDS * site
+        kept_ref(^scratch, rows.functions, f.inline_sites[word])
+        scratch.words.push(f.inline_sites[word + 1])
+        scratch.words.push(kept_line(f.inline_sites[word + 2], kept_site_line(rows, f.inline_sites, f.inline_sites[word + 1], own)))
+    }
+    scratch.words.push(slots)
+    loop slot in 0..<slots {
+        kept_ref(^scratch, 0, f.slot_type[slot])
+        kept_ref(^scratch, rows.names, f.slot_name[slot])
+        kind: if f.slot_kind[slot] == {
+            .Param -> 0
+            .Local -> 1
+            .Temp -> 2
+        }
+        scratch.words.push(kind + (if f.slot_fixed[slot] { 4 } else { 0 }) + (if f.slot_formal[slot] { 8 } else { 0 }))
+        site: f.slot_site[slot]
+        scratch.words.push(site)
+        scratch.words.push(kept_line(f.slot_line[slot], kept_site_line(rows, f.inline_sites, site, own)))
+    }
+    scratch.words.push(f.op.len())
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        line: f.code_line[at]
+        scratch.words.push(incremental_x64.x64_op_tag(op))
+        scratch.words.push(f.dst[at])
+        scratch.words.push(kept_line(shared3.code_line_source(line), own))
+        scratch.words.push(if line >= shared3.CODE_LINE_CALL { line >> 24 } else { 0 })
+        if op == {
+            .Const -> {
+                kept_wide(^scratch.words, f.a[at])
+                scratch.words.push(f.b[at])
+                scratch.words.push(f.c[at])
+            }
+            .Close -> {
+                scratch.words.push(f.a[at])
+                kept_ref(^scratch, rows.names, f.b[at])
+                scratch.words.push(f.c[at])
+            }
+            .ConstText | .DataAddress -> {
+                kept_ref(^scratch, rows.data, f.a[at])
+                scratch.words.push(f.b[at])
+                scratch.words.push(f.c[at])
+            }
+            .ConstBigInt | .CallRuntime -> {
+                kept_ref(^scratch, rows.names, f.a[at])
+                scratch.words.push(f.b[at])
+                scratch.words.push(f.c[at])
+            }
+            .Call | .FunctionAddress -> {
+                kept_ref(^scratch, rows.functions, f.a[at])
+                scratch.words.push(f.b[at])
+                scratch.words.push(f.c[at])
+            }
+            .Nop | .Copy | .Move | .Drop | .DropList | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallIndirect | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+                scratch.words.push(f.a[at])
+                scratch.words.push(f.b[at])
+                scratch.words.push(f.c[at])
+            }
+        }
+    }
+    kept_list(^scratch.words, f.args)
+    kept_list(^scratch.words, f.open)
+    calls: f.call_sites.len() /% shared3.CALL_SITE_WORDS
+    scratch.words.push(calls)
+    loop call in 0..<calls {
+        scratch.words.push(kept_line(f.call_sites[shared3.CALL_SITE_WORDS * call], own))
+        scratch.words.push(f.call_sites[shared3.CALL_SITE_WORDS * call + 1])
+    }
+    scratch.words.push(f.masked.len())
+    loop line in f.masked { scratch.words.push(kept_line(line, own)) }
+    scratch.words.push(f.loop_proofs.len())
+    loop proof in f.loop_proofs {
+        scratch.words.push(kept_line(proof.line, own))
+        kept_ref(^scratch, rows.names, Int{proof.local.id})
+        kept_wide(^scratch.words, proof.extent)
+        kept_ref(^scratch, rows.names, Int{proof.element.id})
+        scratch.words.push((if proof.no_aliasing { 1 } else { 0 }) + (if proof.no_early_exit { 2 } else { 0 }) + (if proof.effect_free { 4 } else { 0 }) + (if proof.independent { 8 } else { 0 }))
+        scratch.words.push(proof.recorded)
+        scratch.words.push(proof.lowered)
+    }
+    kept_list(^scratch.words, f.splits)
+    kept_list(^scratch.words, f.binds)
+    kept_list(^scratch.words, f.scattered)
+    kept_flags(^scratch.words, f.param_moved)
+    kept_list(^scratch.words, f.unsafe_ranges)
+    kept_list(^scratch.words, f.borrow_moves)
+    kept_list(^scratch.words, f.owned_loads)
+    kept_list(^scratch.words, f.call_move_masks)
+    kept_list(^scratch.words, f.transfer_copies)
+    kept_list(^scratch.words, f.prefill_copies)
+    kept_list(^scratch.words, f.borrow_copies)
+    kept_list(^scratch.words, f.retire_stores)
+}
+
+// The digest of the body in `scratch`.
+priv kept_hash: fn(rows: KeptRows, scratch: KeptScratch) -> KeptHash {
+    ^hash: KeptHash{}
+    loop word in scratch.words { kept_mix(^hash, word) }
+    loop row in scratch.refs { kept_row_mix(^hash, rows.digest, row) }
+    hash
+}
+
+// Reads words back; a word of a row becomes the row.
+priv KeptReader: struct {
+    cur: incremental_x64.IRX64Cursor,
+    refs: [Int],
+}
+
+priv kept_int: fn(bytes: [U8], reader: ^KeptReader) -> Int { incremental_x64.x64_get_int(bytes, ^reader.cur) }
+
+priv kept_int_wide: fn(bytes: [U8], reader: ^KeptReader) -> Int {
+    if kept_int(bytes, ^reader) == 0 { return kept_int(bytes, ^reader) }
+    high: kept_int(bytes, ^reader)
+    (high << 32) | kept_int(bytes, ^reader)
+}
+
+priv kept_int_ref: fn(bytes: [U8], reader: ^KeptReader, first: Int) -> Int {
+    word: kept_int(bytes, ^reader)
+    if word < 0 { return word }
+    if word >= reader.refs.len() {
+        reader.cur.failed = true
+        return -1
+    }
+    reader.refs[word] - first
+}
+
+priv kept_name: fn(bytes: [U8], reader: ^KeptReader, first: Int) -> names_mod.Name {
+    id: kept_int_ref(bytes, ^reader, first)
+    if id < 0 {
+        reader.cur.failed = true
+        return names_mod.name_empty()
+    }
+    names_mod.Name{id: U32{id}}
+}
+
+priv kept_count: fn(bytes: [U8], reader: ^KeptReader) -> Int {
+    count: kept_int(bytes, ^reader)
+    if reader.cur.failed || count < 0 || count > reader.cur.end - reader.cur.at {
+        reader.cur.failed = true
+        return 0
+    }
+    count
+}
+
+priv kept_ints: fn(bytes: [U8], reader: ^KeptReader) -> [Int] {
+    count: kept_count(bytes, ^reader)
+    ^out: [Int]{}
+    out.try_reserve(count) !! ()
+    loop _ in 0..<count { out.push(kept_int(bytes, ^reader)) }
+    out
+}
+
+priv kept_bools: fn(bytes: [U8], reader: ^KeptReader) -> [Bool] {
+    count: kept_count(bytes, ^reader)
+    ^out: [Bool]{}
+    out.try_reserve(count) !! ()
+    loop _ in 0..<count { out.push(kept_int(bytes, ^reader) != 0) }
+    out
+}
+
+// The body kept_words wrote, for function row `id`, whose names, line and
+// symbol hash `head` holds.
+priv kept_body: fn(rows: KeptRows, bytes: [U8], reader: ^KeptReader, head: shared3.Function, id: Int) -> shared3.Function? {
+    own: rows.line[id]
+    ^f: shared3.function_named(head.name, head.key, head.symbol, head.source_file, head.line)
+    f.symbol_hash = head.symbol_hash
+    f.param_count = kept_int(bytes, ^reader)
+    f.result = kept_int_ref(bytes, ^reader, 0)
+    f.host_symbol = kept_name(bytes, ^reader, rows.names)
+    flags: kept_int(bytes, ^reader)
+    f.cold = (flags & 1) != 0
+    f.toolchain_entry = (flags & 2) != 0
+    f.effect_dispatch = (flags & 4) != 0
+    f.stack_check = (flags & 8) != 0
+    f.unsafe_fn = (flags & 16) != 0
+    f.inline_always = (flags & 32) != 0
+    f.frame_bound = kept_int(bytes, ^reader)
+    f.max_depth = kept_int(bytes, ^reader)
+    f.entry_check = kept_int(bytes, ^reader)
+    loop _ in 0..<kept_count(bytes, ^reader) {
+        inlined: kept_int_ref(bytes, ^reader, rows.functions)
+        parent: kept_int(bytes, ^reader)
+        line: kept_int(bytes, ^reader)
+        // A site's parent is an earlier one.
+        if reader.cur.failed || inlined < 0 || inlined >= rows.line.len() || parent * shared3.INLINE_SITE_WORDS > f.inline_sites.len() { return None }
+        base: kept_site_line(rows, f.inline_sites, parent, own)
+        f.inline_sites.push(inlined)
+        f.inline_sites.push(parent)
+        f.inline_sites.push(kept_line_back(line, base))
+    }
+    slots: kept_count(bytes, ^reader)
+    f.slot_type.try_reserve(slots) !! ()
+    f.slot_name.try_reserve(slots) !! ()
+    f.slot_kind.try_reserve(slots) !! ()
+    f.slot_fixed.try_reserve(slots) !! ()
+    f.slot_formal.try_reserve(slots) !! ()
+    f.slot_site.try_reserve(slots) !! ()
+    f.slot_line.try_reserve(slots) !! ()
+    loop _ in 0..<slots {
+        f.slot_type.push(kept_int_ref(bytes, ^reader, 0))
+        f.slot_name.push(kept_int_ref(bytes, ^reader, rows.names))
+        marks: kept_int(bytes, ^reader)
+        f.slot_kind.push(if (marks & 3) == {
+            0 -> shared3.SlotKind.Param
+            1 -> shared3.SlotKind.Local
+            else -> shared3.SlotKind.Temp
+        })
+        f.slot_fixed.push((marks & 4) != 0)
+        f.slot_formal.push((marks & 8) != 0)
+        site: kept_int(bytes, ^reader)
+        line: kept_int(bytes, ^reader)
+        if reader.cur.failed || site * shared3.INLINE_SITE_WORDS > f.inline_sites.len() { return None }
+        f.slot_site.push(site)
+        f.slot_line.push(kept_line_back(line, kept_site_line(rows, f.inline_sites, site, own)))
+    }
+    count: kept_count(bytes, ^reader)
+    f.op.try_reserve(count) !! ()
+    f.dst.try_reserve(count) !! ()
+    f.a.try_reserve(count) !! ()
+    f.b.try_reserve(count) !! ()
+    f.c.try_reserve(count) !! ()
+    f.code_line.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        op: kept_op(kept_int(bytes, ^reader), ^reader)
+        f.dst.push(kept_int(bytes, ^reader))
+        line: kept_line_back(kept_int(bytes, ^reader), own)
+        high: kept_int(bytes, ^reader)
+        f.code_line.push(if high == 0 { line } else { line + (high << 24) })
+        if op == {
+            .Const -> {
+                f.a.push(kept_int_wide(bytes, ^reader))
+                f.b.push(kept_int(bytes, ^reader))
+            }
+            .Close -> {
+                f.a.push(kept_int(bytes, ^reader))
+                f.b.push(kept_int_ref(bytes, ^reader, rows.names))
+            }
+            .ConstText | .DataAddress -> {
+                f.a.push(kept_int_ref(bytes, ^reader, rows.data))
+                f.b.push(kept_int(bytes, ^reader))
+            }
+            .ConstBigInt | .CallRuntime -> {
+                f.a.push(kept_int_ref(bytes, ^reader, rows.names))
+                f.b.push(kept_int(bytes, ^reader))
+            }
+            .Call | .FunctionAddress -> {
+                f.a.push(kept_int_ref(bytes, ^reader, rows.functions))
+                f.b.push(kept_int(bytes, ^reader))
+            }
+            .Nop | .Copy | .Move | .Drop | .DropList | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallIndirect | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
+                f.a.push(kept_int(bytes, ^reader))
+                f.b.push(kept_int(bytes, ^reader))
+            }
+        }
+        f.c.push(kept_int(bytes, ^reader))
+        f.op.push(op)
+    }
+    f.args = kept_ints(bytes, ^reader)
+    f.open = kept_ints(bytes, ^reader)
+    loop _ in 0..<kept_count(bytes, ^reader) {
+        f.call_sites.push(kept_line_back(kept_int(bytes, ^reader), own))
+        f.call_sites.push(kept_int(bytes, ^reader))
+    }
+    loop _ in 0..<kept_count(bytes, ^reader) { f.masked.push(kept_line_back(kept_int(bytes, ^reader), own)) }
+    loop _ in 0..<kept_count(bytes, ^reader) {
+        line: kept_line_back(kept_int(bytes, ^reader), own)
+        local: kept_name(bytes, ^reader, rows.names)
+        extent: kept_int_wide(bytes, ^reader)
+        element: kept_name(bytes, ^reader, rows.names)
+        marks: kept_int(bytes, ^reader)
+        recorded: kept_int(bytes, ^reader)
+        lowered: kept_int(bytes, ^reader)
+        f.loop_proofs.push(shared3.LoopProof{line: line, local: local, extent: extent, element: element, no_aliasing: (marks & 1) != 0, no_early_exit: (marks & 2) != 0, effect_free: (marks & 4) != 0, independent: (marks & 8) != 0, recorded: recorded, lowered: lowered})
+    }
+    f.splits = kept_ints(bytes, ^reader)
+    f.binds = kept_ints(bytes, ^reader)
+    f.scattered = kept_ints(bytes, ^reader)
+    f.param_moved = kept_bools(bytes, ^reader)
+    f.unsafe_ranges = kept_ints(bytes, ^reader)
+    f.borrow_moves = kept_ints(bytes, ^reader)
+    f.owned_loads = kept_ints(bytes, ^reader)
+    f.call_move_masks = kept_ints(bytes, ^reader)
+    f.transfer_copies = kept_ints(bytes, ^reader)
+    f.prefill_copies = kept_ints(bytes, ^reader)
+    f.borrow_copies = kept_ints(bytes, ^reader)
+    f.retire_stores = kept_ints(bytes, ^reader)
+    if reader.cur.failed || reader.cur.at != reader.cur.end { return None }
+    Val(f)
+}
+
+// The operation x64_op_tag numbers `tag`.
+priv kept_op: fn(tag: Int, reader: ^KeptReader) -> shared3.Op2 {
+    if tag == {
+        0 -> shared3.Op2.Nop
+        1 -> shared3.Op2.Const
+        2 -> shared3.Op2.ConstText
+        3 -> shared3.Op2.ConstBigInt
+        4 -> shared3.Op2.Copy
+        5 -> shared3.Op2.Move
+        6 -> shared3.Op2.Drop
+        7 -> shared3.Op2.Close
+        8 -> shared3.Op2.Add
+        9 -> shared3.Op2.Sub
+        10 -> shared3.Op2.Mul
+        11 -> shared3.Op2.Div
+        12 -> shared3.Op2.Rem
+        13 -> shared3.Op2.FloorDiv
+        14 -> shared3.Op2.Mod
+        15 -> shared3.Op2.BitAnd
+        16 -> shared3.Op2.BitOr
+        17 -> shared3.Op2.BitXor
+        18 -> shared3.Op2.Shl
+        19 -> shared3.Op2.Shr
+        20 -> shared3.Op2.Eq
+        21 -> shared3.Op2.Ne
+        22 -> shared3.Op2.Lt
+        23 -> shared3.Op2.Le
+        24 -> shared3.Op2.Gt
+        25 -> shared3.Op2.Ge
+        26 -> shared3.Op2.Neg
+        27 -> shared3.Op2.Not
+        28 -> shared3.Op2.Convert
+        29 -> shared3.Op2.Call
+        30 -> shared3.Op2.CallRuntime
+        31 -> shared3.Op2.CallIndirect
+        32 -> shared3.Op2.FunctionAddress
+        33 -> shared3.Op2.DataAddress
+        34 -> shared3.Op2.Load
+        35 -> shared3.Op2.Store
+        36 -> shared3.Op2.StackAddress
+        37 -> shared3.Op2.Offset
+        38 -> shared3.Op2.CopyBytes
+        39 -> shared3.Op2.Block
+        40 -> shared3.Op2.Loop
+        41 -> shared3.Op2.If
+        42 -> shared3.Op2.Else
+        43 -> shared3.Op2.End
+        44 -> shared3.Op2.Br
+        45 -> shared3.Op2.BrIf
+        46 -> shared3.Op2.Return
+        47 -> shared3.Op2.Unreachable
+        48 -> shared3.Op2.Sqrt
+        49 -> shared3.Op2.IntBig
+        50 -> shared3.Op2.StreamStore
+        51 -> shared3.Op2.DropList
+        else -> {
+            reader.cur.failed = true
+            shared3.Op2.Nop
+        }
+    }
+}
+
+// --- What is kept of a function ---
+
+// The key under which the own-IR check keeps that body `f` (row `id`) has no
+// finding. `takes` is per parameter whether a callee ends it, `take_start`
+// where each function's parameters start there.
+kept_check_key: fn(kept: KeptFunctions, rows: KeptRows, scratch: ^KeptScratch, f: shared3.Function, id: Int, take_start: [Int], takes: [Bool]) -> String {
+    kept_words(rows, ^scratch, f, id)
+    ^hash: kept_hash(rows, scratch)
+    kept_text(^hash, kept.start)
+    kept_row_mix(^hash, rows.digest, rows.functions + id)
+    loop row in scratch.refs {
+        if row < rows.functions || row >= rows.names { skip }
+        callee: row - rows.functions
+        loop at in take_start[callee]..<take_start[callee + 1] { kept_mix(^hash, if takes[at] { 1 } else { 0 }) }
+    }
+    "c{kept_lane(hash.a)}-{kept_lane(hash.b)}"
+}
+
+// What the optimizer hands to a function's callers and to the passes after.
+KeptBody: struct {
+    body: shared3.Function,
+    summary: shared3.OptCalleeSummary,
+    // Whether the finished body holds a Loop.
+    loops: Bool,
+    // The finished body's digest (kept_result).
+    result_a: Int,
+    result_b: Int,
+}
+
+// Every key of the optimizer's store starts with this digest: the program
+// has these routes and stop points, the build these options.
+kept_optimizer_start: fn(kept: KeptFunctions, m: shared3.Module) -> KeptHash {
+    ^hash: KeptHash{}
+    kept_text(^hash, kept.start)
+    loop route in KEPT_ROUTES { kept_mix(^hash, if shared3.interned_name(m, route) == None { 0 } else { 1 }) }
+    loop key in ([String]{shared3.STOP_POLL_KEY, shared3.STOP_TRAP_KEY, shared3.STOP_TURN_KEY}) { kept_mix(^hash, if shared3.keyed_function(m, key) == None { 0 } else { 1 }) }
+    hash
+}
+
+// Adds body `f` (row `id`) as the passes get it; its callees follow
+// (kept_callee), then kept_key.
+kept_optimizer_body: fn(hash: ^KeptHash, rows: KeptRows, scratch: ^KeptScratch, f: shared3.Function, id: Int, caps: Int) {
+    kept_words(rows, ^scratch, f, id)
+    body: kept_hash(rows, scratch)
+    kept_mix(^hash, kept_lane(body.a))
+    kept_mix(^hash, kept_lane(body.b))
+    kept_row_mix(^hash, rows.digest, rows.functions + id)
+    kept_mix(^hash, caps)
+}
+
+// Adds callee `callee` of function `id`: what bars it from being inlined
+// (`marks`), else the digest of its finished body and, in the same file, how
+// far its lines are from `id`'s.
+kept_callee: fn(hash: ^KeptHash, rows: KeptRows, id: Int, callee: Int, marks: Int, result_a: Int, result_b: Int) {
+    kept_mix(^hash, marks)
+    if marks != 0 { return }
+    kept_mix(^hash, result_a)
+    kept_mix(^hash, result_b)
+    if rows.file[callee] == rows.file[id] { kept_mix(^hash, rows.line[callee] - rows.line[id]) }
+}
+
+kept_key: fn(hash: KeptHash) -> String { "o{kept_lane(hash.a)}-{kept_lane(hash.b)}" }
+
+// The digest of finished body `f` (row `id`), which stays in `scratch`.
+kept_result: fn(rows: KeptRows, scratch: ^KeptScratch, f: shared3.Function, id: Int) -> [Int] {
+    kept_words(rows, ^scratch, f, id)
+    hash: kept_hash(rows, scratch)
+    [Int]{kept_lane(hash.a), kept_lane(hash.b)}
+}
+
+// The entry of the finished body in `scratch` (kept_result). None when it
+// names a row another row equals.
+kept_entry: fn(rows: KeptRows, scratch: KeptScratch, summary: shared3.OptCalleeSummary, loops: Bool, result: [Int]) -> [U8]? {
+    loop row in scratch.refs { if rows.twin[row] { return None } }
+    ^out: incremental_x64.IRX64Buf{bytes: [U8]{}}
+    out.bytes.try_reserve(32 + 20 * scratch.refs.len() + scratch.words.len()) !! ()
+    incremental_x64.x64_put_int(^out, result[0])
+    incremental_x64.x64_put_int(^out, result[1])
+    incremental_x64.x64_put_int(^out, (if loops { 1 } else { 0 }) + (if summary.forbidden { 2 } else { 0 }) + (if summary.writes_param { 4 } else { 0 }) + (if summary.has_located { 8 } else { 0 }) + (if summary.timing_marked { 16 } else { 0 }) + (if summary.quiet { 32 } else { 0 }))
+    incremental_x64.x64_put_int(^out, summary.cost)
+    incremental_x64.x64_put_int(^out, summary.size)
+    incremental_x64.x64_put_int(^out, scratch.refs.len())
+    loop row in scratch.refs {
+        incremental_x64.x64_put_int(^out, rows.digest[2 * row])
+        incremental_x64.x64_put_int(^out, rows.digest[2 * row + 1])
+    }
+    loop word in scratch.words { incremental_x64.x64_put_int(^out, word) }
+    Val(out.bytes.move())
+}
+
+// The entry `bytes` for function row `id`, `head` its body as the passes get
+// it. None when it names a row this program lacks.
+kept_read: fn(rows: KeptRows, bytes: [U8], head: shared3.Function, id: Int) -> KeptBody? {
+    ^reader: KeptReader{cur: incremental_x64.IRX64Cursor{at: 0, end: bytes.len(), failed: false}, refs: [Int]{}}
+    result_a: kept_int(bytes, ^reader)
+    result_b: kept_int(bytes, ^reader)
+    marks: kept_int(bytes, ^reader)
+    cost: kept_int(bytes, ^reader)
+    size: kept_int(bytes, ^reader)
+    loop _ in 0..<kept_count(bytes, ^reader) {
+        a: kept_int(bytes, ^reader)
+        b: kept_int(bytes, ^reader)
+        row: if reader.cur.failed { -1 } else { kept_find(rows, a, b) }
+        if row < 0 { return None }
+        reader.refs.push(row)
+    }
+    body: kept_body(rows, bytes, ^reader, head, id) ?? return None
+    summary: shared3.OptCalleeSummary{cost: cost, size: size, forbidden: (marks & 2) != 0, writes_param: (marks & 4) != 0, has_located: (marks & 8) != 0, timing_marked: (marks & 16) != 0, quiet: (marks & 32) != 0}
+    Val(KeptBody{body: body, summary: summary, loops: (marks & 1) != 0, result_a: result_a, result_b: result_b})
+}
+
+// Whether `kept` holds what was just worked out: the same body, whose words
+// are `words` and `refs`, and the same answers for its callers.
+kept_same: fn(rows: KeptRows, scratch: ^KeptScratch, kept: KeptBody, id: Int, words: [Int], refs: [Int], summary: shared3.OptCalleeSummary, loops: Bool) -> Bool {
+    kept_words(rows, ^scratch, kept.body, id)
+    scratch.words == words && scratch.refs == refs && kept.loops == loops && kept.summary == summary
+}
+
+// The key and entry of `pkg/mod.entry` in `m`, `add_line` lines further down.
+priv kept_test_entry: fn(m: ^shared3.Module, add_line: Int) -> {key: String, entry: [U8], rows: KeptRows, id: Int} {
+    id: shared3.keyed_function(m, "pkg/mod.entry") ?? 0
+    m.functions[id].line += add_line
+    loop at in 0..<m.functions[id].code_line.len() { m.functions[id].code_line[at] += add_line }
+    loop slot in 0..<m.functions[id].slot_line.len() { m.functions[id].slot_line[slot] += add_line }
+    ^rows: kept_rows(m, m.functions, threads_mod.compiler_threads_single())
+    kept_index(^rows)
+    ^scratch: kept_scratch(rows.digest.len() /% 2)
+    ^hash: KeptHash{}
+    kept_optimizer_body(^hash, rows, ^scratch, m.functions[id], id, 0)
+    result: kept_result(rows, ^scratch, m.functions[id], id)
+    entry: kept_entry(rows, scratch, shared3.opt_callee_summary_none(), true, result) ?? [U8]{}
+    {key: kept_key(hash), entry: entry, rows: rows, id: id}
+}
+
+#Test("a kept body is found and read back where its rows have other numbers and its lines moved") {
+    ^base: incremental_x64.x64_inc_test_build_pair(false, 7)
+    ^moved: incremental_x64.x64_inc_test_build_pair(true, 7)
+    first: kept_test_entry(^base, 0)
+    second: kept_test_entry(^moved, 20)
+    assert(first.id != second.id, "the padding function moves the row")
+    assert(first.entry.len() > 0, "the body can be kept")
+    assert_eq(second.key, first.key)
+    assert_eq(second.entry, first.entry)
+    head: moved.functions[second.id]
+    read: kept_read(second.rows, first.entry, head, second.id) ?? panic("the entry reads back")
+    assert(read.loops && read.summary.forbidden)
+    assert_eq(shared3.function_text2(moved, read.body), shared3.function_text2(moved, head))
+    assert_eq(read.body.code_line, head.code_line)
+    assert_eq(read.body.slot_line, head.slot_line)
+    // Cut short, or naming a row the program lacks, it is no entry.
+    assert(kept_read(second.rows, first.entry.slice(0, first.entry.len() - 1), head, second.id) == None)
+    ^without: incremental_x64.x64_inc_test_build_pair(false, 7)
+    without.data_bytes[0] = U8{33}
+    other: kept_test_entry(^without, 0)
+    assert(other.key != first.key, "a text's bytes are in the key")
+    assert(kept_read(other.rows, first.entry, without.functions[other.id], other.id) == None)
+}
+
+#Test("a kept key holds the body, a callee's finished body and how far away its lines are") {
+    ^m: incremental_x64.x64_inc_test_build_pair(false, 7)
+    base: kept_test_entry(^m, 0)
+    callee: shared3.keyed_function(m, "pkg/mod.helper") ?? 0
+    key: fn(rows: KeptRows, marks: Int, result: Int) -> String {
+        ^hash: KeptHash{}
+        kept_callee(^hash, rows, 1, 0, marks, result, 0)
+        kept_key(hash)
+    }
+    assert(callee == 0 && base.id == 1)
+    assert(key(base.rows, 0, 5) != key(base.rows, 0, 6), "the callee's body counts when it may be inlined")
+    assert_eq(key(base.rows, 4, 5), key(base.rows, 4, 6))
+    ^apart: base.rows.copy()
+    apart.line[0] = apart.line[0] - 1
+    assert(key(apart, 0, 5) != key(base.rows, 0, 5), "a line between the two counts")
+    m.functions[base.id].code_line[0] += 1
+    assert(kept_test_entry(^m, 0).key != base.key, "a line inside the function counts")
+}
+
+#Test("two equal data rows are no answer to which one a kept body means") {
+    ^m: incremental_x64.x64_inc_test_build_pair(false, 7)
+    ^_: shared3.data_add(^m, "hello-inc".bytes())
+    assert_eq(kept_test_entry(^m, 0).entry.len(), 0)
+}
+
+shared3: module {}

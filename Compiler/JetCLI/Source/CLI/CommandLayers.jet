@@ -82,7 +82,7 @@ at3: fn(directory: String, config: String?) -[FS]> CommandLayers {
                 .Ok(text) -> {
                     if package_parse.pkg_parse_user_settings(text) == {
                         .Ok(entries) -> {
-                            layers.push(command_layer(file, layers_files.dirname(file), text, entries))
+                            layers.push(command_layer(file, layers_files.dirname(file), text, entries, false))
                         }
                         .Err(error) -> reports.push(user_settings_refused(file, error))
                     }
@@ -98,7 +98,7 @@ at3: fn(directory: String, config: String?) -[FS]> CommandLayers {
                 if package_parse.pkg_package_command_settings(text) == {
                     .Ok(entries) -> {
                         if entries.len() > 0 {
-                            layers.push(command_layer(file, root, text, entries))
+                            layers.push(command_layer(file, root, text, entries, true))
                         }
                     }
                     .Err(error) -> {
@@ -128,18 +128,18 @@ user_settings_refused: fn(file: String, error: shared4.PackageParseError) -> fou
 // One file's settings as a layer named by `file`: each value read as data
 // (true or false, a string, or a list of strings; anything else is kept as
 // null, which the resolver refuses), on the line its key is written. A
-// relative path a control takes is resolved against `base`, the directory of
-// the file that declares it.
-command_layer: fn(file: String, base: String, text: String, entries: [shared4.ManifestEntry]) -> shared5.CommandSettingLayer {
+// user control path is relative to its file. Keep a project's spelling
+// until its flag row has checked the path.
+command_layer: fn(file: String, base: String, text: String, entries: [shared4.ManifestEntry], project: Bool) -> shared5.CommandSettingLayer {
     ^settings: [shared5.CommandSetting]{}
     loop entry in entries {
         ^value: layers_json.parse(entry.value) !! Dyn.Null
-        if command_setting_path(entry.key) && value == .Text(path) && path != "" && path != "off" && !layers_files.is_absolute(path) {
+        if !project && command_setting_path(entry.key) && value == .Text(path) && path != "" && path != "off" && !(entry.key.ends_with(".trace_file") && path == "-") && !layers_files.is_absolute(path) {
             value = Dyn.Text(layers_files.join(base, path))
         }
         settings.push(shared5.CommandSetting{key: entry.key.copy(), value: value, line: command_setting_line(text, entry.key)})  // copy: the entry list keeps its key.
     }
-    shared5.CommandSettingLayer{source: file.copy(), settings: settings}  // copy: the caller keeps its file name.
+    shared5.CommandSettingLayer{project: project, source: file.copy(), settings: settings}  // copy: the caller keeps its file name.
 }
 
 // Whether the setting `key` (`<command>.<flag>`) names a compiler control

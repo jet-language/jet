@@ -156,6 +156,7 @@ kit_test_golden_step: fn(argv: [String], action: String) -> common.Step {
     loop program in [entry.copy(), once.copy()] {
         common.kit_exec_write(files.join(root, program.path), "run: fn() {{ print(\"hello\") }}\n")
         common.kit_exec_write(files.join(root, "{program.expected}.out"), "hello\n")
+        common.kit_exec_write(files.join(root, "{program.expected}.stderr.out"), "7 blocks live at exit\n")
     }
     common.kit_exec_write(files.join(root, "{entry.expected}.test.out"), "1 passed, 0 failed\n")
     // Its steps never build: one `-` row, whatever the selected tiers.
@@ -163,7 +164,7 @@ kit_test_golden_step: fn(argv: [String], action: String) -> common.Step {
     // Stand in for the driver and its artifact. The companion replaces the
     // final streams but does not own the program's exit sweep.
     driver: files.join(root, "driver")
-    common.kit_exec_write(driver, "#!/bin/sh\nset -e\ncase \"$1\" in\nbuild) test \"$2\" = --checked-alloc; mkdir -p Examples/topic/.jet/build; cp \"$0\" Examples/topic/.jet/build/hello; exit 0 ;;\ntest) echo '1 passed, 0 failed'; exit 0 ;;\nrun) test \"$2\" = --checked-alloc ;;\nesac\nprintf 'checked-alloc 1 complete 0 7 0 0\\n' > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\necho hello\n")
+    common.kit_exec_write(driver, "#!/bin/sh\nset -e\ncase \"$1\" in\nbuild) test \"$2\" = --checked-alloc; mkdir -p Examples/topic/.jet/build; cp \"$0\" Examples/topic/.jet/build/hello; exit 0 ;;\ntest) echo '1 passed, 0 failed'; exit 0 ;;\nrun) test \"$2\" = --checked-alloc ;;\nesac\nprintf 'checked-alloc 1 complete 0 7 0 0\\n' > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\necho '7 blocks live at exit' >&2\necho hello\n")
     files.chmod(driver, 0o755) !! panic("chmod driver: {err:Debug}")
     ^context: shared3.cases_test_context(root, files.join(root, "scratch"))
     context.env.jet = driver
@@ -193,6 +194,12 @@ kit_test_golden_step: fn(argv: [String], action: String) -> common.Step {
         assert_eq(common.kit_steps_json_test(report, "doc", "$.results[{index}].allocations_expected", "=", "{{\"complete\":1,\"fatal\":0,\"unchecked\":0}}"), None)
         assert_eq(common.kit_steps_json_test(report, "doc", "$.results[{index}].allocations", "=", "[{{\"status\":\"complete\",\"owned\":0,\"unmanaged\":7,\"handles\":0,\"cycles\":0}}]"), None)
     }
+    // With no expected stderr nothing expects the lost `#Raw` blocks.
+    files.remove(files.join(root, "{entry.expected}.stderr.out")) !! panic("{err:Debug}")
+    context.options.tiers = ["o0", "o1", "o2"]
+    lost: common.kit_golden_run_suite(entry, context)!
+    assert_eq(lost.len(), 3)
+    loop outcome in lost { assert(outcome.verdict.status == "ERROR" && outcome.verdict.detail.contains("7 unmanaged"), "{outcome.verdict.status}: {outcome.verdict.detail}") }
     files.remove_all(root) !! panic("remove allocation golden scratch")
 }
 

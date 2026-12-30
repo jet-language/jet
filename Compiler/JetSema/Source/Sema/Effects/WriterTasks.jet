@@ -86,12 +86,12 @@ priv WriterTaskDirectPart: struct {
     marks: [[Bool]],
 }
 
-priv WriterTaskScanPart: struct {
+WriterTaskScanPart: struct {
     edges: [WriterTaskEdge],
     sites: [WriterTaskSite],
 }
 
-priv WriterEscapeSitesPart: struct {
+WriterEscapeSitesPart: struct {
     sites: [WriterTaskSite],
     diagnostics: [foundation.Diagnostic],
 }
@@ -174,7 +174,7 @@ priv writer_task_scan_call: fn(modules: [shared3.GraphModuleResult], facts: Writ
     writer_task_note_args(modules, facts, function, writers, node_index, node_count, callee, args, at, ^edges, ^sites)
 }
 
-priv writer_task_scan_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterTaskScanPart {
+writer_task_scan_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterTaskScanPart {
     ^edges: [WriterTaskEdge]{}
     ^sites: [WriterTaskSite]{}
     loop input_index in from..<to {
@@ -694,7 +694,7 @@ priv writer_escape_scan_call: fn(modules: [shared3.GraphModuleResult], facts: Wr
     }
 }
 
-priv writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterEscapeSitesPart {
+writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterEscapeSitesPart {
     ^sites: [WriterTaskSite]{}
     ^diagnostics: [foundation.Diagnostic]{}
     loop input_index in from..<to {
@@ -1101,6 +1101,29 @@ writer_escape_mark_captures: fn(function: foundation.FnBody, lambda: foundation.
     }
 }
 
+// Where each graph node's function sits, with no parameter marked yet.
+writer_facts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int) -> WriterTaskFacts {
+    ^facts: WriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
+    facts.task_params.try_reserve(node_count) !! ()
+    facts.module_rows.try_reserve(node_count) !! ()
+    facts.function_rows.try_reserve(node_count) !! ()
+    loop _ in 0..<node_count {
+        facts.task_params.push([Bool]{})
+        facts.module_rows.push(-1)
+        facts.function_rows.push(-1)
+    }
+    loop (input_index, module_row) in inputs {
+        loop (function_index, function) in modules[module_row.module_index].functions {
+            node_index: function_nodes[input_index][function_index]
+            if node_index < 0 || node_index >= node_count { skip }
+            facts.module_rows[node_index] = module_row.module_index
+            facts.function_rows[node_index] = function_index
+            facts.task_params[node_index] = [loop _ in function.params { false }]
+        }
+    }
+    facts
+}
+
 writer_escape_core_lambda: fn(kind: foundation.CoreClosureKind) -> foundation.Lambda2 {
     if kind == {
         .Spawn(_, _, _, executable) -> executable
@@ -1223,24 +1246,7 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
 // other function value there keeps it. A site E0234 or E1102 already
 // reported (`shared`) is not reported again.
 effect_check_writer_escapes: fn(modules: [GraphModuleResult], inputs: [EffectModuleInput], function_nodes: [[Int]], node_count: Int, calls: EffectCallIndex, shared: [WriterTaskSite], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
-    ^facts: WriterTaskFacts{task_params: [[Bool]]{}, module_rows: [Int]{}, function_rows: [Int]{}}
-    facts.task_params.try_reserve(node_count) !! ()
-    facts.module_rows.try_reserve(node_count) !! ()
-    facts.function_rows.try_reserve(node_count) !! ()
-    loop _ in 0..<node_count {
-        facts.task_params.push([Bool]{})
-        facts.module_rows.push(-1)
-        facts.function_rows.push(-1)
-    }
-    loop (input_index, module_row) in inputs {
-        loop (function_index, function) in modules[module_row.module_index].functions {
-            node_index: function_nodes[input_index][function_index]
-            if node_index < 0 || node_index >= node_count { skip }
-            facts.module_rows[node_index] = module_row.module_index
-            facts.function_rows[node_index] = function_index
-            facts.task_params[node_index] = [loop _ in function.params { false }]
-        }
-    }
+    ^facts: writer_facts(modules, inputs, function_nodes, node_count)
     weights: writer_input_weights(modules, inputs)
     workers: threads_mod.compiler_threads_admit(threads, inputs.len(), writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
     // The sites first: most programs pass no lent lambda to a program

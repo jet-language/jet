@@ -217,9 +217,11 @@ expr_check_method_call: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     // `alloc` and `reset` on an allocator name run no owner read on it, or
     // a live arena view would be E0220 before `reset` can invalidate it.
     previous_root_read: check.context.suppress_partial_move_root_read
-    if expr_allocator_view_receiver(^type_delta, tables, receiver, method, program, environment, check) || (OWNERSHIP_DISJOINT_METHOD_FOOTPRINT && (check.state.views.len() > 0 || check.state.loans.len() > 0) && expr_receiver_has_method_footprint(^type_delta, tables, receiver, method, program, environment, check)) {
+    suppress_root_read: expr_allocator_view_receiver(^type_delta, tables, receiver, method, program, environment, check) || (OWNERSHIP_DISJOINT_METHOD_FOOTPRINT && (check.state.views.len() > 0 || check.state.loans.len() > 0) && expr_receiver_has_method_footprint(^type_delta, tables, receiver, method, program, environment, check))
+    if suppress_root_read {
         check.context.suppress_partial_move_root_read = true
     }
+    receiver_diag_start: check.diagnostics.len()
     receiver_checked: check_expression(^type_delta, tables, receiver, foundation.type_none(), program, environment, ^check)
     check.context.suppress_partial_move_root_read = previous_root_read
     check.context.allow_string_view_read = previous_string_view_read
@@ -234,6 +236,7 @@ expr_check_method_call: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         call_dotted_idiom_edit(program.registration_graph.interner.names, tables, check.tables_own, receiver, method, method_span, ^check.diagnostics)
         return None
     }
+    receiver_clean: !has_error_since(check.diagnostics, receiver_diag_start) && !exempt_view_receiver && !suppress_root_read && !previous_string_view_read && !previous_root_read && !check.context.borrow_ctx && !check.context.failure_carrier_root && !check.context.failure_success_view
     // A method call on a struct or enum that carries a marker hears that
     // marker's `check` rule before the method resolves (Calls/CheckRules.jet).
     ^rules: [CallRule]{}
@@ -267,7 +270,7 @@ expr_check_method_call: fn(type_delta: ^[foundation.InternerDelta], tables: foun
 }
 
 // sema_expr_check_method_call once its receiver is checked.
-expr_check_method_on: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+expr_check_method_on: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, receiver_clean: Bool{false}) -> TExpr? {
     if method == {
         "text" -> expr_lint_default_body_text(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, receiver, receiver_value.ty, args, ^check)
         "replace" -> expr_lint_fixed_cleanup(program.registration_graph.interner.names, tables, check.tables_own, receiver, receiver_value.ty, args, method_span, ^check.diagnostics)
@@ -344,7 +347,7 @@ expr_check_method_on: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 
 // The ordinary registered-method call: operator or declared candidates,
 // inference over the argument types, then the checked candidate.
-expr_check_declared_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, routed_method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+expr_check_declared_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, routed_method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, receiver_clean: Bool{false}) -> TExpr? {
     before: check.diagnostics.len()
     operator_trait: owned_traits.owned_trait_for_operator_hook(method)
     ^argument_types: [foundation.Type?]{}

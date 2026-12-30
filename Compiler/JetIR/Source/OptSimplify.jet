@@ -1124,17 +1124,6 @@ opt_propagate_binds: fn(f: ^shared3.Function, facts: shared3.Facts, slot_map: [I
     loop k in 0..<f.scattered.len() { f.scattered[k] = opt_renamed(slot_map, f.scattered[k]) }
 }
 
-// Renames `from` to `to` among the slots IRFunction.binds locates named
-// slots in.
-opt_rebind: fn(f: ^shared3.Function, from: Int, to: Int) {
-    loop k in 0..<(f.binds.len() /% 2) {
-        if f.binds[2 * k + 1] == from { f.binds[2 * k + 1] = to }
-    }
-    loop k in 0..<f.scattered.len() {
-        if f.scattered[k] == from { f.scattered[k] = to }
-    }
-}
-
 // Rewrites the slots instruction `at` reads through `slot_map` (-1: kept).
 opt_rename_reads: fn(f: ^shared3.Function, at: Int, slot_map: [Int]) {
     op: f.op[at]
@@ -1355,7 +1344,7 @@ priv opt_coalesce: fn(f: ^shared3.Function, facts: ^shared3.Facts, report: ^shar
         facts.uses[t] = 0
         facts.def_at[t] = -1
         f.dst[def] = x
-        opt_rebind(^f, t, x)
+        shared3.opt_rebind(^f, t, x)
         shared3.kill2(^f, at)
         report.copies_coalesced += 1
         changed += 1
@@ -1449,14 +1438,14 @@ opt_rotate: fn(f: ^shared3.Function, from: Int, to: Int) {
     c: f.c[from]
     line: f.code_line[from]
     loop k in from..<to {
-        f.op[k] = f.op[k + 1]
+        f.op[k] = f.op[k + 1].copy()
         f.dst[k] = f.dst[k + 1]
         f.a[k] = f.a[k + 1]
         f.b[k] = f.b[k + 1]
         f.c[k] = f.c[k + 1]
         f.code_line[k] = f.code_line[k + 1]
     }
-    f.op[to] = op
+    f.op[to] = op.copy()
     f.dst[to] = dst
     f.a[to] = a
     f.b[to] = b
@@ -2148,11 +2137,25 @@ priv opt_unwrap: fn(f: ^shared3.Function, open: ^[Int], targeted: ^[Bool]) -> In
 }
 
 shared3: module {
+// Renames `from` to `to` among the slots IRFunction.binds locates named
+// slots in.
+opt_rebind: fn(f: ^Function, from: Int, to: Int) {
+    loop k in 0..<(f.binds.len() /% 2) {
+        if f.binds[2 * k + 1] == from { f.binds[2 * k + 1] = to }
+    }
+    loop k in 0..<f.scattered.len() {
+        if f.scattered[k] == from { f.scattered[k] = to }
+    }
+}
+
 OptScratch: struct {
     facts: Facts,
     work: OptRound,
     ssa: Ssa,
     converge: Bool{true},
+    // The last body was specialized to its effect context, and so read the
+    // bodies its callees call too (Opt.jet opt_function_with).
+    effect: Bool{false},
 }
 
 opt_scratch: fn() -> OptScratch {

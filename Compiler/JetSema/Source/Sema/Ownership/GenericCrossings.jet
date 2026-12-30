@@ -169,24 +169,54 @@ generic_crossing_plain: fn(type_table: foundation.Interner, type_delta: [foundat
     }
 }
 
+// What each associated type of `owner`, the type argument a call gives
+// parameter path `path`, answers to the callee's written copies: one argument
+// per path (`I.Item`, `I.Item.Output`) whose type can't be copied or copies a
+// parameter of the caller's own.
+generic_call_projections: fn(type_delta: ^[foundation.InternerDelta], path: String, owner: foundation.TypeID, depth: Int, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, context: CheckContext, arguments: ^[GenericCallArgument]) {
+    graph: program.registration_graph
+    caller: type_module_row(graph, environment.module_identity)
+    loop member in projection_members(^type_delta, graph, caller, owner, context.generic_params) {
+        inner: "{path}.{member.name}"
+        copied: generic_call_copies(^type_delta, member.ty, span, environment, program, context)
+        if copied.why != None || copied.reaches.len() > 0 {
+            arguments.push(GenericCallArgument{param: inner.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(graph.interner, type_delta, member.ty))), given: None, kept: None, strict: None, cloneable: copied.facts.cloneable, holds_resource: false, reaches: [CrossingGenericReach]{}, copy_why: copied.why.move(), copy_reaches: copied.reaches.move()})
+        }
+        if depth < PROJECTION_CALL_DEPTH {
+            generic_call_projections(^type_delta, inner, member.ty, depth + 1, span, environment, program, context, ^arguments)
+        }
+    }
+}
+
+// Whether a written copy of a `ty` value is refused, and which of the
+// caller's own type parameters decide it.
+generic_call_copies: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, context: CheckContext) -> {facts: Facts, why: String?, reaches: [CrossingGenericReach]} {
+    facts: classify(^type_delta, ty, Intent.Clone, environment, program, context.generic_params, false)
+    ^why: String?{None}
+    if facts.complete && !facts.accepted {
+        if refusal2(^type_delta, facts, span, environment, program) == .Val(refusal) { why = Val(refusal.why.copy()) }
+    }
+    {facts: facts, why: why, reaches: generic_reach(^type_delta, ty, environment, program, context.generic_params)}
+}
+
 // A call to generic function `callee` whose type arguments are settled.
 generic_call_note: fn(type_delta: ^[foundation.InternerDelta], callee: String, name: String, substitutions: [InferenceBinding], span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) {
-    arguments: [loop binding in substitutions {
+    ^arguments: [loop binding in substitutions {
         if generic_crossing_plain(program.registration_graph.interner, type_delta, binding.ty) { skip }
         given: ownership_crossing_body_problem(type_delta, binding.ty, SendCrossing.TaskCapture, true, environment, program, ^context)
         kept: ownership_crossing_body_problem(type_delta, binding.ty, SendCrossing.TaskCapture, false, environment, program, ^context)
         strict: ownership_crossing_body_problem(type_delta, binding.ty, SendCrossing.ParallelWorker, true, environment, program, ^context)
         reaches: ownership_crossing_generic_reach(type_delta, binding.ty, SendCrossing.TaskCapture, environment, program, context)
-        facts: classify(^type_delta, binding.ty, Intent.Clone, environment, program, context.generic_params, false)
+        copied: generic_call_copies(^type_delta, binding.ty, span, environment, program, context)
+        facts: copied.facts
         holds_resource: facts.complete && facts.holds_resource
-        ^copy_why: String?{None}
-        if facts.complete && !facts.accepted {
-            if refusal2(^type_delta, facts, span, environment, program) == .Val(refusal) { copy_why = Val(refusal.why.copy()) }
-        }
-        copy_reaches: generic_reach(^type_delta, binding.ty, environment, program, context.generic_params)
-        if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource && copy_why == None && copy_reaches.len() == 0 { skip }
-        GenericCallArgument{param: binding.name.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(program.registration_graph.interner, type_delta, binding.ty))), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copy_why, copy_reaches: copy_reaches}
+        if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource && copied.why == None && copied.reaches.len() == 0 { skip }
+        GenericCallArgument{param: binding.name.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(program.registration_graph.interner, type_delta, binding.ty))), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copied.why.move(), copy_reaches: copied.reaches.move()}
     }]
+    loop binding in substitutions {
+        if generic_crossing_plain(program.registration_graph.interner, type_delta, binding.ty) { skip }
+        generic_call_projections(^type_delta, binding.name, binding.ty, 1, span, environment, program, context, ^arguments)
+    }
     if arguments.len() == 0 {
         return
     }

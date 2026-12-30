@@ -22,6 +22,7 @@ use {
     patterns: jet_foundation.patterns
     spellings: jet_foundation.spellings
     syntax_registry: jet_foundation.syntax_registry
+    type_constraints: jet_foundation.type_constraints
     type_i_ds: jet_foundation.type_i_ds
     type_nodes: jet_foundation.type_nodes
     types: jet_foundation.types
@@ -77,6 +78,9 @@ OwnershipMoveOrigin: struct {
     // The moved binding's type when the move names a plain binding, so the
     // later use can say why a one-pass source has no copy to give.
     moved_ty: foundation.TypeID{foundation.TypeID{id: U32{0}}},
+    // The moved value holds a resource or refuses a copy, so a later use can't
+    // be told to give one.
+    no_copy: Bool{false},
     // The whole `place.move()` of an exact move: the E0121 label covers the mark
     // that moved the value, not only the place after it.
     label_span: foundation.Span?{None},
@@ -84,6 +88,10 @@ OwnershipMoveOrigin: struct {
     // its own copy: a lambda capture of a value whose clone is structurally
     // known (spec "copyable captures are copied at closure creation").
     copies_each_pass: Bool{false},
+    // A task captured a copy of a value whose type a type parameter decides: a
+    // later use is right for an argument that copies, so it is noted here, and
+    // each call's argument answers for it (GenericDuties.jet).
+    reuse: Shared<Bool>?{None},
     // The written `^^` of a whole-name argument take: a later use names the
     // mark. For a move-equivalent type (`take_copy`) it offers removing the
     // mark; for any other type whose copy is accepted (`take_copy_edit`), it
@@ -1682,7 +1690,7 @@ ownership_diag_moved: fn(type_table: foundation.Interner, type_delta: [foundatio
     consumer: origin.consumer
     same_site: origin.span.start == span.start && origin.span.end == span.end
     label: if same_site { "`{place}` moved to {consumer} here on an earlier loop iteration" } else { "`{place}` moved to {consumer} here" }
-    ^fix: "Stop using `{place}` after the move, or give {consumer} a copy with `{place}.copy()` where it moved."
+    ^fix: if origin.no_copy { "Use `{place}` before it moves, or use the value where it went: it can't be copied, so there is none to give {consumer}." } else { "Stop using `{place}` after the move, or give {consumer} a copy with `{place}.copy()` where it moved." }
     if (!foundation.type_is_none(origin.moved_ty) && foundation.types_kind(type_table, type_delta, origin.moved_ty) == foundation.TypeKind.Fn) {
         fix = if consumer == "a task that captures it" { "Stop using `{place}` after the move, or spawn the task in a `#Task(.Group)`, whose child borrows `{place}` until the join: a function value has no copy to give." } else { "Stop using `{place}` after the move: a function value has no copy to give, so make another one for {consumer}." }
     }
@@ -1719,12 +1727,12 @@ ownership_one_pass_note: fn(type_table: foundation.Interner, type_delta: [founda
     if foundation.types_kind(type_table, type_delta, ty) == {
         .Apply -> {
             name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
-            leaf: shared3.call_reflection_leaf_name(name)
+            leaf: foundation.builtin_type_name(name)
             if leaf == "Iter" || leaf == "ViewIter" { materializer = ".to_list()" }
         }
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
-            if shared3.call_reflection_leaf_name(name) == "Body" { materializer = ".text(limit)" }
+            if foundation.builtin_type_is(name, "Body", "core.http") { materializer = ".text(limit)" }
         }
         .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
     }
@@ -2025,7 +2033,7 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
         if action == "be assigned" && ownership_report_assignment_capability(type_table, type_delta, ast_names, tables, own, expr, places[0].root, info, ^diagnostics) {
             return false
         }
-        call_why: if callee == "" { "" } else if callee == "__para_put" { "`.para().each` changes this input" } else { "{shared3.ownership_signature_line(type_table, ^type_delta, callee, receiver, params)} changes this input" }
+        call_why: if callee == "" { "" } else { "{shared3.ownership_signature_line(type_table, ^type_delta, callee, receiver, params)} changes this input" }
         if expressions.pipe_value_is_name(places[0].root) {
             diagnostics.push(ownership_diag_pipe_head_write(overlay.ast_over_expr_span(tables, own, expr), call_why))
             return false
@@ -2182,12 +2190,16 @@ ownership_mark_move_as: fn(type_delta: ^[foundation.InternerDelta], tables: foun
 }
 
 ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable, consumer: String, unmarked: Bool, allow_borrowed_gap: Bool, diagnostics: ^[foundation.Diagnostic]) -> Bool {
-    // A `#Linear` name an owning position wraps in `Val`, `Ok` or `Err`
-    // (`return Ok(block)`) moves into the wrapper with its duty; it never
-    // copies, so the wrapper's move is the name's own.
-    wrapped: if foundation.ast_over_expr_kind(tables, own, expr) == .Ident { false } else { true }
-    if unmarked && wrapped && ownership_moved_name(program.registration_graph.interner.names, tables, own, expr) == .Val(inner) && shared3.argument2(program.registration_graph.interner.names, tables, own, state, inner, scopes) != None {
-        return ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, inner, scopes, consumer, unmarked, allow_borrowed_gap, ^diagnostics)
+    // A name an owning position wraps in `Val`, `Ok` or `Err` (`return
+    // Ok(block)`, `kept: Val(handle)`) has moved into the wrapper where that
+    // was checked (ownership_wrapper_takes). A `#Linear` one moves here with
+    // its duty.
+    if unmarked && foundation.ast_over_expr_kind(tables, own, expr) != .Ident && shared3.ownership_moved_name(program.registration_graph.interner.names, tables, own, expr, true) == .Val(inner) {
+        in_wrapper: shared3.copy_site_carrier_payload(program.registration_graph.interner.names, tables, own, shared3.unparen(tables, own, expr)) != None
+        if in_wrapper && shared3.ownership_wrapper_takes(^type_delta, tables, own, program, environment, state, inner, scopes) { return true }
+        if !in_wrapper || shared3.argument2(program.registration_graph.interner.names, tables, own, state, inner, scopes) != None {
+            return ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, inner, scopes, consumer, unmarked, allow_borrowed_gap, ^diagnostics)
+        }
     }
     if shared3.ownership_report_invalidated_view(program.registration_graph.interner.names, tables, own, state, expr, scopes, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics) {
         return false
@@ -2220,7 +2232,7 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
         // would have to copy). A function item names immutable code, so naming
         // it as a value moves nothing.
         root_ty: foundation.type_or(info.symbol.ty, foundation.TYPE_ID_UNIT)
-        if shared3.ownership_state_type_is_copy(^type_delta, program, environment, state, root_ty) || info.symbol.kind == types.SymbolKind.Function || shared3.binding_flag(info, shared3.BINDING_FLAG_STRING_VIEW) || (unmarked && shared3.ownership_binding_lends(info)) || (unmarked && !shared3.ownership_unmarked_moves_name(tables, own, expr)) {
+        if shared3.ownership_state_type_is_copy(^type_delta, program, environment, state, root_ty) || info.symbol.kind == types.SymbolKind.Function || shared3.binding_flag(info, shared3.BINDING_FLAG_STRING_VIEW) || (unmarked && shared3.ownership_binding_lends(info)) || (unmarked && shared3.ownership_moved_name(program.registration_graph.interner.names, tables, own, expr, false) == None) {
             loop place in places {
                 shared3.ownership_note_place_reference(program.registration_graph.interner.names, tables, own, ^state, expr, place, overlay.ast_over_expr_span(tables, own, expr), scopes, foundation.AccessConvention.Move)
             }
@@ -2239,19 +2251,23 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
     // borrowed collection. An explicit `.move()` on a `^` write parameter or
     // named write window opens a tracked moved-out gap that must be refilled.
     ^opens_borrowed_gap: false
-    if !unmarked && binding != None && shared3.ownership_unmarked_moves_name(tables, own, expr) && !ownership_expr_site_listed(tables, own, state.implicit_take_ok, expr) {
+    if !unmarked && binding != None && shared3.ownership_moved_name(program.registration_graph.interner.names, tables, own, expr, false) != None && !ownership_expr_site_listed(tables, own, state.implicit_take_ok, expr) {
         info: binding
         if shared3.ownership_binding_is_borrowed_param(info) {
             if allow_borrowed_gap && info.access == foundation.AccessConvention.Write {
                 opens_borrowed_gap = true
             } else {
                 param_type: if foundation.type_is_none(info.symbol.ty) { "T" } else { foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, info.symbol.ty)) }
+                if shared3.ownership_has_no_copy(^type_delta, info.symbol.ty, program, environment) {
+                    diagnostics.push(shared3.error2("E0201", overlay.ast_over_expr_span(tables, own, expr), "`{info.symbol.name}` cannot be moved from borrowed storage", "`{info.symbol.name}` is a read or write parameter, so its caller keeps the value, and `{param_type}` can't be copied for {consumer}", "declare the parameter `{info.symbol.name}: ^^{param_type}` so the caller hands the value over"))
+                    return false
+                }
                 diagnostics.push(shared3.error2("E0201", overlay.ast_over_expr_span(tables, own, expr), "`{info.symbol.name}` cannot be moved from borrowed storage", "`{info.symbol.name}` is a read or write parameter, so its caller keeps the value; moving it here would copy it", "write `{info.symbol.name}.copy()` when {consumer} should receive a copy, or declare the parameter `{info.symbol.name}: ^^{param_type}` so the caller hands the value over"))
                 return false
             }
         }
         if shared3.binding_flag(info, shared3.BINDING_FLAG_PLACE_ALIAS) {
-            diagnostics.push(ownership_diag_place_alias_move(info.symbol.name, consumer, overlay.ast_over_expr_span(tables, own, expr)))
+            diagnostics.push(shared3.ownership_diag_place_alias_move(info.symbol.name, consumer, shared3.ownership_has_no_copy(^type_delta, info.symbol.ty, program, environment), overlay.ast_over_expr_span(tables, own, expr)))
             return false
         }
     }
@@ -2377,46 +2393,8 @@ ownership_expr_is_view_mut_carrier: fn(type_table: foundation.Interner, type_del
 // places.
 ownership_moved_record_override: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: shared3.ScopeTable, unmarked: Bool) -> shared3.OwnershipPlace? {
     if !unmarked { return None }
-    name: ownership_moved_name(ast_names, tables, own, expr) ?? return None
+    name: shared3.ownership_moved_name(ast_names, tables, own, expr, true) ?? return None
     shared3.ownership_place_from_expr_inner(ast_names, tables, own, name, scopes)
-}
-
-ownership_moved_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode? {
-    if foundation.ast_over_expr_kind(tables, own, expr) == {
-        .Ident -> Val(expr)
-        .Paren -> {
-            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
-            inner: paren_view.value
-            ownership_moved_name(ast_names, tables, own, inner)
-        }
-        .Present -> {
-            present_view: foundation.ast_over_expr_present(tables, own, expr)
-            inner: present_view.value
-            ownership_moved_name(ast_names, tables, own, inner)
-        }
-        .Ok -> {
-            ok_view: foundation.ast_over_expr_ok(tables, own, expr)
-            inner: ok_view.value
-            ownership_moved_name(ast_names, tables, own, inner)
-        }
-        .Err -> {
-            err_view: foundation.ast_over_expr_err(tables, own, expr)
-            inner: err_view.value
-            ownership_moved_name(ast_names, tables, own, inner)
-        }
-        .Tainted -> {
-            tainted_view: foundation.ast_over_expr_tainted(tables, own, expr)
-            inner: tainted_view.value
-            ownership_moved_name(ast_names, tables, own, inner)
-        }
-        // Source spells the carriers `Val(x)` (a bare variant) and `Ok(x)`,
-        // `Err(x)` (calls); sema_copy_site_carrier_payload reads all three.
-        .Call | .EnumLit -> {
-            payload: shared3.copy_site_carrier_payload(ast_names, tables, own, expr) ?? return None
-            ownership_moved_name(ast_names, tables, own, payload)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
-    }
 }
 
 // Moves just recorded at `origin_span` show their E0121 label on `label_span`:
@@ -2526,10 +2504,6 @@ ownership_call_diag_write_range_window: fn(span: foundation.Span) -> foundation.
     shared3.error2("E0212", span, "a range write window can't fill a list parameter that may resize", "a range window has a fixed length, but this function may grow or shrink the list it receives through its write parameter", "pass the whole list: `fill(values)`")
 }
 
-ownership_diag_place_alias_move: fn(name: String, consumer: String, span: foundation.Span) -> foundation.Diagnostic {
-    shared3.error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value; moving it here would copy it", "write `{name}.copy()` when {consumer} should receive a copy, or move the place itself with `.move()` when this scope owns it")
-}
-
 // The arguments in the order they run: the written ones as the call writes
 // them, then the defaults.
 ownership_written_order: fn(args: [foundation.CallArg]) -> [Int] {
@@ -2618,7 +2592,7 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
         // E0204: an earlier argument of this call already holds the name, or
         // the projected place (`pair(d.title, d.title.move())`), a take
         // parameter would receive.
-        take_lent: param.convention == foundation.AccessConvention.Move && !binder_rooted && (shared3.ownership_unmarked_moves_name(tables, own, arg.expr) || ownership_takes_projected_place(tables, own, arg)) && !param_is_copy && ownership_call_places_lent(accesses, places)
+        take_lent: param.convention == foundation.AccessConvention.Move && !binder_rooted && (shared3.ownership_moved_name(program.registration_graph.interner.names, tables, own, arg.expr, false) != None || ownership_takes_projected_place(program.registration_graph.interner.names, tables, own, arg)) && !param_is_copy && ownership_call_places_lent(accesses, places)
         if !binder_rooted && !shared3.ownership_check_argument_evaluation(^type_delta, tables, ^own, program, environment, ^state, accesses, arg, places.len() > 0, scopes, known, ^diagnostics) {
             accepted = false
         }
@@ -2713,12 +2687,12 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
         // Exact-place inference already consumed a projected take; while an
         // earlier argument still reads that place, the take is E0204, never a
         // move the backend would find used after it was moved.
-        if take_lent && ownership_takes_projected_place(tables, own, arg) {
+        if take_lent && ownership_takes_projected_place(program.registration_graph.interner.names, tables, own, arg) {
             accepted = false
             diagnostics.push(ownership_diag_take_while_lent(ownership_taken_name(program.registration_graph.interner.names, tables, own, arg, places), callee, overlay.ast_over_expr_source_span(tables, own, arg.expr)))
             skip
         }
-        if !mark_implicit_take && param.convention == foundation.AccessConvention.Move && arg.convention == foundation.AccessConvention.Move && !binder_rooted && shared3.ownership_unmarked_moves_name(tables, own, arg.expr) {
+        if !mark_implicit_take && param.convention == foundation.AccessConvention.Move && arg.convention == foundation.AccessConvention.Move && !binder_rooted && shared3.ownership_moved_name(program.registration_graph.interner.names, tables, own, arg.expr, false) != None {
             if take_lent {
                 accepted = false
                 diagnostics.push(ownership_diag_take_while_lent(ownership_taken_name(program.registration_graph.interner.names, tables, own, arg, places), callee, overlay.ast_over_expr_source_span(tables, own, arg.expr)))
@@ -2764,14 +2738,14 @@ ownership_call_places_lent: fn(accesses: [shared3.OwnershipCallAccess], places: 
 
 // A `.move()` argument naming a projected place (`d.title.move()`), which
 // exact-place inference moves as that field, never as its whole owner.
-ownership_takes_projected_place: fn(tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> Bool {
+ownership_takes_projected_place: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg) -> Bool {
     if arg.convention != foundation.AccessConvention.Move { return false }
     if foundation.ast_over_expr_kind(tables, own, arg.expr) == {
         .Place -> {
             place_view: foundation.ast_over_expr_place(tables, own, arg.expr)
             value: place_view.value
             access: place_view.access
-            access == foundation.PlaceAccess.Take && !shared3.ownership_unmarked_moves_name(tables, own, value)
+            access == foundation.PlaceAccess.Take && shared3.ownership_moved_name(ast_names, tables, own, value, false) == None
         }
         .Field -> true
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
@@ -7362,6 +7336,14 @@ ownership_head_is: fn(table: foundation.Interner, delta: [foundation.InternerDel
     delta[0].names.texts[local] == expected
 }
 
+// Whether `ty` names an associated type of one of `generic_params` (`I.Item`).
+ownership_head_is_generic_path: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID, generic_params: [foundation.TGenericParam]) -> Bool {
+    head: type_i_ds.types_a_name(table, delta, ty)
+    local: type_i_ds.types_name_local(delta, head)
+    if local == 0 { return projection_is_generic_path(table.names.texts[Int{head.id}], generic_params) }
+    projection_is_generic_path(delta[0].names.texts[local], generic_params)
+}
+
 // Only for APIs that consume a whole substitution list.
 ownership_type_args: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> [foundation.TypeID] {
     [loop index in 0..<foundation.types_child_count(table, delta, ty) { type_i_ds.types_child_type(table, delta, ty, index) }]
@@ -8210,7 +8192,7 @@ ownership_payload_owner_places: fn(ast_names: names_mod.NameTable, tables: found
         }
     }
     ^found: ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, source, check.scopes, check.state)
-    if found.len() == 0 { stmt_lent_places(ast_names, tables, check.tables_own, root, check.scopes, check.state, check.context, ^found) }
+    if found.len() == 0 { stmt_lent_places(ast_names, tables, check.tables_own, root, check.scopes, check.state, check.context, false, ^found) }
     loop place in found {
         ownership_append_place_unique(^places, place)
         ownership_append_held_owners(check.state, place.root_id, true, ^places)
@@ -8840,17 +8822,25 @@ ownership_note_exit_moves: fn(state: ^OwnershipState, frame_depth: Int) {
 // copy to give, so they keep the move and a later use is E0121.
 ownership_move_origin: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, generic_params: [foundation.TGenericParam], expr: foundation.ExprNode, ty: foundation.TypeID, consumer: String, unmarked: Bool) -> OwnershipMoveOrigin {
     names: program.registration_graph.interner.names
-    named: ownership_moved_name(names, tables, own, expr)
+    named: ownership_moved_name(names, tables, own, expr, true)
     moved_ty: if named != None { ty } else { foundation.type_none() }
     ^origin: OwnershipMoveOrigin{span: overlay.ast_over_expr_span(tables, own, expr), consumer: consumer.copy(), retained_ty: foundation.type_none(), moved_ty: moved_ty}
-    name: named ?? return origin
-    if !unmarked || call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) { return origin }
+    if foundation.type_is_none(ty) || call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) { return origin }
     facts: classify(^type_delta, ty, Intent.Clone, environment, program, generic_params, false)
+    origin.no_copy = facts.complete && (facts.holds_resource || !facts.accepted)
+    name: named ?? return origin
+    if !unmarked { return origin }
     if (facts.complete && !facts.accepted) || facts.materializes_view { return origin }
     origin.retained_ty = ty
     origin.retained_name = Val(overlay.ast_over_expr_span(tables, own, name))
     origin.retained_edit = facts.accepted
     origin
+}
+
+// The origin of a name given away at `span` in generic code: `reuse` is set
+// once the body uses the name again (RecordedDuty.reused).
+ownership_given_origin: fn(span: foundation.Span) -> OwnershipMoveOrigin {
+    OwnershipMoveOrigin{span: span, consumer: "generic code", retained_ty: foundation.type_none(), reuse: Val(Shared{false})}
 }
 
 // A use after a move is E0121, except after an unmarked move by plain name
@@ -8859,6 +8849,11 @@ ownership_move_origin: fn(type_delta: ^[foundation.InternerDelta], tables: found
 // `.move()` names the moved place; an unmarked move of a whole binding names
 // the binding.
 ownership_report_moved: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], moved: OwnershipMovedPlace, used: OwnershipPlace, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+    if moved.origin.reuse == .Val(reuse) {
+        ^seen: reuse.guard_edit()
+        seen.value = true
+        return
+    }
     if moved.origin.once_fn {
         name: ownership_place_name(moved.place)
         label: if ownership_span_same(moved.origin.span, span) { "`{name}` was called here on an earlier loop iteration" } else { "`{name}` was called here" }
@@ -8892,6 +8887,7 @@ ownership_report_moved: fn(type_table: foundation.Interner, type_delta: [foundat
 // run (a write it makes still counts for E0514, a binding it fills still
 // registers). Mirrors the branches of sema_ownership_report_moved.
 ownership_moved_refuses_use: fn(moved: OwnershipMovedPlace) -> Bool {
+    if moved.origin.reuse != None { return false }
     if moved.origin.once_fn || moved.origin.once_capture != None { return true }
     if moved.origin.implicit_take != None { return false }
     moved.origin.take_mark != None || foundation.type_is_none(moved.origin.retained_ty)
@@ -9501,43 +9497,6 @@ ownership_mark_unmarked_move: fn(type_delta: ^[foundation.InternerDelta], tables
     ownership_mark_move_as(^type_delta, tables, own, program, environment, ^state, expr, scopes, consumer, true, ^diagnostics)
 }
 
-// An unmarked owning position (binding, assignment, return, element) moves only
-// a bare name, seen through parentheses and the `Val`/`Ok`/`Err`/tainted
-// constructors. A field or element read there (`m: parts[0]`, `x = row.width`)
-// leaves its owner whole; a copy of an owned local's field that does more
-// than its move is written `.copy()` (sema_copy_site_require_move_mark).
-ownership_unmarked_moves_name: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
-    if foundation.ast_over_expr_kind(tables, own, expr) == {
-        .Ident -> true
-        .Paren -> {
-            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
-            inner: paren_view.value
-            ownership_unmarked_moves_name(tables, own, inner)
-        }
-        .Present -> {
-            present_view: foundation.ast_over_expr_present(tables, own, expr)
-            inner: present_view.value
-            ownership_unmarked_moves_name(tables, own, inner)
-        }
-        .Ok -> {
-            ok_view: foundation.ast_over_expr_ok(tables, own, expr)
-            inner: ok_view.value
-            ownership_unmarked_moves_name(tables, own, inner)
-        }
-        .Err -> {
-            err_view: foundation.ast_over_expr_err(tables, own, expr)
-            inner: err_view.value
-            ownership_unmarked_moves_name(tables, own, inner)
-        }
-        .Tainted -> {
-            tainted_view: foundation.ast_over_expr_tainted(tables, own, expr)
-            inner: tainted_view.value
-            ownership_unmarked_moves_name(tables, own, inner)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
-    }
-}
-
 // Extracting an exclusive `ViewMut<T>` from an owned aggregate or carrier
 // (`selected: aggregate.values`, `if optional == Val(selected)`) retires the
 // source aggregate's binding so `selected` becomes the sole write-view carrier
@@ -9699,6 +9658,13 @@ ownership_diag_expiring_secret_loan_change: fn(name: String, action: String, spa
     error2("E0201", span, "ExpiringSecret loan `{name}` cannot {action}", "the callback receives temporary read access; moving, changing, or dropping it could let the credential escape its expiry boundary", "use the loan only for read-only operations inside this callback")
 }
 
+ownership_diag_place_alias_move: fn(name: String, consumer: String, no_copy: Bool, span: foundation.Span) -> foundation.Diagnostic {
+    if no_copy {
+        return error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value, and the value can't be copied for {consumer}", "use `{name}` where it is, or move the place itself with `.move()` when this scope owns it")
+    }
+    error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value; moving it here would copy it", "write `{name}.copy()` when {consumer} should receive a copy, or move the place itself with `.move()` when this scope owns it")
+}
+
 // `ty` is the parameter's declared type, when `name` is that parameter.
 ownership_diag_move_from_borrowed: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], name: String, ty: foundation.TypeID, span: foundation.Span) -> foundation.Diagnostic {
     if type_id_is_once_fn(type_table, type_delta, ty) {
@@ -9735,17 +9701,16 @@ ownership_reject_read_param_move: fn(type_table: foundation.Interner, type_delta
 // in place) has no storage of its own to give up: E0201, as
 // sema_ownership_mark_move_as reports for a call argument. True when
 // rejected.
-ownership_reject_place_alias_move: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, expr: foundation.ExprNode, consumer: String) -> Bool {
-    root: ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, expr, check.scopes) ?? return false
+ownership_reject_place_alias_move: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, check: ^BodyCheck, expr: foundation.ExprNode, consumer: String) -> Bool {
+    root: ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, expr, check.scopes) ?? return false
     if !binding_flag(root, BINDING_FLAG_PLACE_ALIAS) { return false }
-    check.diagnostics.push(ownership_diag_place_alias_move(root.symbol.name, consumer, overlay.ast_over_expr_span(tables, check.tables_own, expr)))
+    check.diagnostics.push(ownership_diag_place_alias_move(root.symbol.name, consumer, ownership_has_no_copy(^type_delta, root.symbol.ty, program, environment), overlay.ast_over_expr_span(tables, check.tables_own, expr)))
     true
 }
 
 // The callee as a diagnostic names it: a built-in collection method by its
 // call shape (`.push()`), any other callee by its name.
 ownership_callee_text: fn(callee: String) -> String {
-    if callee == "__para_put" { return "`.para().each`" }
     if callee.starts_with("collection.") { return "`.{callee.slice(11, callee.len())}()`" }
     "`{callee}`"
 }
@@ -10365,22 +10330,96 @@ ownership_note_implicit_take_twice: fn(state: ^OwnershipState, span: foundation.
     state.implicit_take_twice.push(key)
 }
 
+// Whether a value of type `ty` can't be copied: it holds a resource, or its
+// type refuses a copy. A diagnostic then names no `.copy()`.
+ownership_has_no_copy: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    facts: shared3.classify(^type_delta, ty, shared3.Intent.Clone, environment, program, environment.generic_params, false)
+    facts.complete && (facts.holds_resource || !facts.accepted)
+}
+
+// The name `expr` gives away: the name itself, through any number of
+// parentheses and `Val`, `Ok`, `Err` and tainted constructors. Every owning
+// place (binding, field, element, payload, map entry, argument, `Shared{x}`,
+// return, `break`) asks here, so no place sees fewer wrappers than another.
+// A field or element read there (`m: parts[0]`, `x = row.width`) leaves its
+// owner whole and names nothing. Without `written`, a constructor the source
+// writes (`Val(x)`) ends the walk: it copies a plain `x`, and one that never
+// copies on its own has moved into it (ownership_wrapper_takes).
+ownership_moved_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, written: Bool) -> foundation.ExprNode? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> Val(expr)
+        .Paren -> {
+            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            ownership_moved_name(ast_names, tables, own, inner, written)
+        }
+        .Present -> {
+            present_view: foundation.ast_over_expr_present(tables, own, expr)
+            inner: present_view.value
+            ownership_moved_name(ast_names, tables, own, inner, written)
+        }
+        .Ok -> {
+            ok_view: foundation.ast_over_expr_ok(tables, own, expr)
+            inner: ok_view.value
+            ownership_moved_name(ast_names, tables, own, inner, written)
+        }
+        .Err -> {
+            err_view: foundation.ast_over_expr_err(tables, own, expr)
+            inner: err_view.value
+            ownership_moved_name(ast_names, tables, own, inner, written)
+        }
+        .Tainted -> {
+            tainted_view: foundation.ast_over_expr_tainted(tables, own, expr)
+            inner: tainted_view.value
+            ownership_moved_name(ast_names, tables, own, inner, written)
+        }
+        // Source spells the carriers `Val(x)` (a bare variant) and `Ok(x)`,
+        // `Err(x)` (calls); sema_copy_site_carrier_payload reads all three.
+        .Call | .EnumLit -> {
+            if !written { return None }
+            payload: copy_site_carrier_payload(ast_names, tables, own, expr) ?? return None
+            ownership_moved_name(ast_names, tables, own, payload, written)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
+}
+
+// Whether `Val(name)`, `Ok(name)` and `Err(name)` take `name` into themselves
+// wherever they stand, as a variant payload does: it never copies on its own.
+// A `#Linear` name keeps its duty until an owning place takes the wrapper.
+ownership_wrapper_takes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, state: OwnershipState, name: foundation.ExprNode, scopes: ScopeTable) -> Bool {
+    ident: foundation.ast_over_expr_ident(tables, own, name)
+    index: scope_resolve_index_at(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, ident.name), ident.span) ?? return false
+    if !ownership_never_copies(^type_delta, foundation.type_or(scopes.bindings[index].symbol.ty, foundation.TYPE_ID_UNIT), program, environment, state.copy_generics) { return false }
+    argument2(program.registration_graph.interner.names, tables, own, state, name, scopes) == None
+}
+
+// Whether no position may copy a value of type `ty` on its own: it holds a
+// resource, which closes once, or a type parameter decides its type, and so
+// whether it does.
+ownership_never_copies: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, generic_params: [foundation.TGenericParam]) -> Bool {
+    if ownership_type_mentions_generic(program.registration_graph.interner, type_delta, ty, generic_params) { return true }
+    shared3.classify(^type_delta, ty, shared3.Intent.Clone, environment, program, generic_params, false).holds_resource
+}
+
 ownership_type_mentions_generic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic_params: [foundation.TGenericParam]) -> Bool {
     ownership_type_mentions_generic_named(type_table, type_delta, ty, generic_params, "")
 }
 
-// Whether `ty` mentions a parameter of `generic_params`, or, with `only`
-// written, the parameter of that name.
+// Whether `ty` mentions a parameter of `generic_params` or an associated type
+// of one (`I.Item`), or, with `only` written, the parameter of that name.
 ownership_type_mentions_generic_named: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic_params: [foundation.TGenericParam], only: String) -> Bool {
     if generic_params.len() == 0 { return false }
     kind: foundation.types_kind(type_table, type_delta, ty)
     if kind == {
         .Named | .Never -> {
-            if only != "" && !ownership_head_is(type_table, type_delta, ty, only) { return false }
             loop param in generic_params {
+                if only != "" && param.name != only { skip }
                 if ownership_head_is(type_table, type_delta, ty, param.name) { return true }
             }
-            false
+            if !ownership_head_is_generic_path(type_table, type_delta, ty, generic_params) { return false }
+            only == "" || type_constraints.type_constraint_root(type_i_ds.types_a_name_text(type_table, type_delta, ty)) == only
         }
         .Apply | .Tuple -> {
             loop index in 0..<foundation.types_child_count(type_table, type_delta, ty) {
@@ -10411,6 +10450,18 @@ ownership_check_call_receiver: fn(type_delta: ^[foundation.InternerDelta], table
 // it moved into (`t` was consumed by `.join()`), never a generic phrase.
 ownership_check_method_receiver: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, receiver: foundation.ExprNode, convention: foundation.AccessConvention, method: String, span: foundation.Span) -> Bool {
     ownership_check_call_receiver_as(^type_delta, tables, program, environment, ^check, receiver, convention, true, "", "`.{method}()`", [CallParam]{}, span, overlay.ast_over_expr_span(tables, check.tables_own, receiver))
+}
+
+// The receiver a built-in method takes over (`job.held.join()`), as lowering
+// hands it on. It follows a taking method written in Jet: a place that keeps
+// owning its value (an element, a field of a read or write parameter) gives
+// none away (E0211), and an owned name, field or match payload moves out of its
+// holder, so the holder ends nothing the method already took. None: refused.
+ownership_take_method_receiver: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, receiver: foundation.ExprNode, value: ^^TExpr, method: String, span: foundation.Span) -> TExpr? {
+    if !copy_site_refuse_in_place_take(^type_delta, value, program, environment, ^check) { return None }
+    if !ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Move, method, span) { return None }
+    taken: !is_copy2(^type_delta, value.ty, environment, program, check.context.generic_params) && call_marked_move_place(^type_delta, tables, check.tables_own, receiver, value, program, environment)
+    call_marked_move_value(^type_delta, tables, program, environment, ^check, taken, receiver, ^^value)
 }
 
 // Records the receiver's resolved convention for the mark check and the call's
@@ -12863,9 +12914,42 @@ ownership_reject_frozen_write_go: fn(ast_names: names_mod.NameTable, tables: fou
     answer
 }
 
-ownership_reject_place_alias_move_go: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, expr: foundation.ExprNode, consumer: String) -> Bool {
+// than its move is written `.copy()` (sema_copy_site_require_move_mark).
+ownership_unmarked_moves_name: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> true
+        .Paren -> {
+            paren_view: foundation.ast_over_expr_paren(tables, own, expr)
+            inner: paren_view.value
+            ownership_unmarked_moves_name(tables, own, inner)
+        }
+        .Present -> {
+            present_view: foundation.ast_over_expr_present(tables, own, expr)
+            inner: present_view.value
+            ownership_unmarked_moves_name(tables, own, inner)
+        }
+        .Ok -> {
+            ok_view: foundation.ast_over_expr_ok(tables, own, expr)
+            inner: ok_view.value
+            ownership_unmarked_moves_name(tables, own, inner)
+        }
+        .Err -> {
+            err_view: foundation.ast_over_expr_err(tables, own, expr)
+            inner: err_view.value
+            ownership_unmarked_moves_name(tables, own, inner)
+        }
+        .Tainted -> {
+            tainted_view: foundation.ast_over_expr_tainted(tables, own, expr)
+            inner: tainted_view.value
+            ownership_unmarked_moves_name(tables, own, inner)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+    }
+}
+
+ownership_reject_place_alias_move_go: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, check: ^BodyCheck, expr: foundation.ExprNode, consumer: String) -> Bool {
     before_count: check.diagnostics.len()
-    answer: ownership_reject_place_alias_move(ast_names, tables, ^check, expr, consumer)
+    answer: ownership_reject_place_alias_move(^type_delta, program, environment, tables, ^check, expr, consumer)
     if check.diagnostics.len() > before_count && has_error_since(check.diagnostics, before_count) { return false }
     answer
 }

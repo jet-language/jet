@@ -194,14 +194,14 @@ field_list: fn(line: String, key: String) -> [String] {
 }
 
 // The system calls each effect allows, and under "" the runtime's own.
-allowed_calls: fn(table: String, numbers: ^[String:Bool]) -> [String:[String]] {
+allowed_calls: fn(table: String, numbers: ^[String:Bool], *, runtime: Bool{true}) -> [String:[String]] {
     ^allowed: [String:[String]]{"": [String]{}}
     loop line in table.split("\n") {
         if !line.contains("{{name: \"") || !line.contains(" leaves: [String]{{") { skip }
         name: field(line, "name")
         numbers[name] = true
         ^under: field_list(line, "leaves")
-        if line.contains("runtime_need: true") { under.push("") }
+        if runtime && line.contains("runtime_need: true") { under.push("") }
         loop effect_name in under {
             if !allowed.has_key(effect_name) { allowed[effect_name] = [String]{} }
             allowed[effect_name].push(name.copy())
@@ -227,9 +227,75 @@ allows: fn(allowed: [String:[String]], effects: [String], name: String, needed: 
     found
 }
 
+// The filter grants startup and runtime code some system calls even in a
+// pure program. Those grants do not describe an application's own access.
+// Follow the same graph to the Linux leaves, without the filter floor.
+machine_calls: fn(code: [String:Code], symbol: String) -> [String:String] {
+    ^cut: OBSERVED.copy()
+    loop internal in [
+        // Emergency reporting, allocation, instrumentation and scheduling
+        // do not perform operations requested by the caller.
+        "alloc_map_", "alloc_grow_", "alloc_try_", "rt_sink_", "scheduler_", "schedule_",
+        "thread_spawn", "shared_acquire", "net_fd_closed", "jet_rt_trap_", "sync_vdso_lookup",
+        "alloc_abort", "alloc_out_of_memory", "rt_trap_", "trap_", "jet_rt_unreachable",
+        "host_refused", "rt_seq_capacity_overflow_stop", "jet_scheduler_native_propagate",
+        "jet_rt_coded_stop", "jet_rt_alloc", "jet_rt_free", "jet_rt_observe_task_",
+        "leaf_ledger_", "leaf_check_", "host_sys_count_", "perf_", "sync_park",
+        "sync_mutex_", "sync_lock_", "sync_unlock_", "sync_deadline", "task_live_", "deadline_remaining_ns",
+        "thread_gone", "wait_cycle_", "rt_prove_journal_", "replay_",
+        "compiler_fs_repl_confine", "effect_scope_admit_path", "jet_rt_effect_scope_enter",
+    ] { cut.push(internal.copy()) }
+    // Only these bindings own the following runtime work. Keep each cut
+    // local to the binding so that a new caller of the helper is checked.
+    if symbol == {
+        "jet_files_atomic_pid_raw" -> cut.push("jet_std_os_pid")
+        "jet_std_files_writer_refusal" -> cut.push("compiler_mapped_key_into")
+        "jet_crypto_jetc_close" -> cut.push("host_sys_call_close")
+        "jet_rt_observe_now_ns" -> cut.push("sync_now_ns")
+        "jet_rt_observe_thread_cpu_ns" -> cut.push("sync_thread_cpu_ns")
+        "jet_process_spec_stdin" | "jet_process_spec_stdout" | "jet_process_spec_stderr" -> cut.push("jet_rt_handle_drop_process_spec")
+        "jet_async_frame_failed" -> cut.push("host_stdio_text_failure")
+        "jet_rt_callback_start" -> cut.push("realtime_now_ns")
+        "jet_testing_world_run" -> cut.push("deadline_clock_")
+        "jet_testing_temp_facts_raw" -> cut.push("host_sys_getpid")
+        "jet_testing_temp_join_raw" -> cut.push("host_test_root")
+        "jet_test_setting" -> {
+            cut.push("jet_files_append_bytes_os")
+            cut.push("jet_std_process_exit_owned")
+            cut.push("jet_rt_test_eprint")
+        }
+        // The app's private device store has its own filter grant (Device).
+        "jet_rt_device_load" -> cut.push("device_store_entry")
+        "jet_rt_device_replace" -> {
+            cut.push("device_store_entry")
+            cut.push("device_store_write")
+        }
+        else -> {}
+    }
+    reached(code, symbol, cut, machine: true)
+}
+
+// Unlike system calls, a process environment read can be answered from
+// memory. Both the logical and host environment can supply a value.
+environment_read: fn(name: String) -> Bool {
+    [String]{"host_environment_value", "logical_environment_current", "jet_std_env_get", "rt_logical_env_get", "journey_env_present"}.contains(name)
+}
+
+check_machine: fn(code: [String:Code], leaves: [String:[String]], member: String, symbol: String, effects: [String], differences: ^[String]) {
+    ^unused: [String:Bool]{}
+    loop (call, way) in machine_calls(code, symbol) {
+        if allows(leaves, effects, call, ^unused) { skip }
+        ^rights: [String]{}
+        loop (right, calls) in leaves { if calls.contains(call) { rights.push(right.copy()) } }
+        if rights.len() == 0 { skip }
+        rights.sort()
+        differences.push("{member} -[{effects.join(", ")}]> reaches {call} under {rights.join(" or ")}: {way}")
+    }
+}
+
 // Each system call reached from `root` without entering a function that
 // starts with one of `cut`, with the way there.
-reached: fn(code: [String:Code], root: String, cut: [String]) -> [String:String] {
+reached: fn(code: [String:Code], root: String, cut: [String], *, machine: Bool{false}) -> [String:String] {
     ^found: [String:String]{}
     ^from: [String:String]{"{root}": ""}
     ^queue: [String]{root.copy()}
@@ -238,7 +304,9 @@ reached: fn(code: [String:Code], root: String, cut: [String]) -> [String:String]
         name: queue[at].copy()
         at += 1
         here: code[name]
-        loop call in here.system {
+        ^calls: here.system.copy()
+        if machine && environment_read(name) { calls.push("environment") }
+        loop call in calls {
             if found.has_key(call) { skip }
             ^way: name.copy()
             ^step: from[name].copy()
@@ -322,7 +390,10 @@ run: fn() {
     }
     root: sys.executable().removesuffix(TOOL)
     ^numbers: [String:Bool]{}
-    allowed: allowed_calls(read_text(root, LEAVES), ^numbers)
+    table: read_text(root, LEAVES)
+    allowed: allowed_calls(table, ^numbers)
+    ^leaves: allowed_calls(table, ^numbers, runtime: false)
+    leaves["Env.Read"].push("environment")
     ^bodies: [String:String]{}
     ^listed: [String]{KERNEL.copy()}
     loop line in read_text(root, "Compiler/JetRuntime/sources.list").split("\n") {
@@ -366,13 +437,15 @@ run: fn() {
         if !line.contains("InterfaceRow{{module_name:") { skip }
         member: "{field(line, "module_name").remove_prefix("jet.runtime.")}.{field(line, "member")}"
         effects: row_effects(field(line, "declaration"))
-        if unfiltered_row(effects) {
-            unfiltered += 1
-            skip
-        }
         symbol: field(line, "symbol")
         if !code.has_key(symbol) {
             differences.push("{member}: no runtime source defines {symbol}")
+            skip
+        }
+        // A missing row cannot borrow a syscall from the runtime floor.
+        if effects.len() == 0 { check_machine(code, leaves, member, symbol, effects, ^differences) }
+        if unfiltered_row(effects) {
+            unfiltered += 1
             skip
         }
         ^cut: OBSERVED.copy()
@@ -387,7 +460,11 @@ run: fn() {
         starts.push(symbol.copy())
         loop start in starts {
             loop (call, way) in reached(code, start, cut) {
-                if !allows(allowed, effects, call, ^needed) && !allows(allowed, own_files(symbol), call, ^needed) {
+                // A call can belong to both the program and the runner.
+                // Count both grants even when the first one suffices.
+                program: allows(allowed, effects, call, ^needed)
+                internal: allows(allowed, own_files(symbol), call, ^needed)
+                if !program && !internal {
                     differences.push("{member} -[{effects.join(", ")}]> reaches {call}, which these effects don't allow: {way}")
                 }
             }
@@ -444,4 +521,24 @@ run: fn() {
         process.exit(1)
     }
     print("program-filter-rows: ok ({checked} members, {unfiltered} without a filter, {own} calls of the compiler, {observed} profiling functions, 0 differences)")
+}
+
+#Test("a pure binding cannot borrow the runtime's own system calls through helpers") {
+    ^numbers: [String:Bool]{}
+    loop call in ["write", "getrandom", "clock_gettime", "ioctl", "pwrite64", "open"] {
+        table: "{{name: \"{call}\", runtime_need: true, leaves: [String]{{\"IO\"}}}}"
+        filter: allowed_calls(table, ^numbers)
+        leaves: allowed_calls(table, ^numbers, runtime: false)
+        ^used: [String:Bool]{}
+        assert(allows(filter, [String]{}, call, ^used))
+        code: [String:Code]{
+            "root": Code{calls: [String]{"middle"}, system: [String]{}},
+            "middle": Code{calls: [String]{"end"}, system: [String]{}},
+            "end": Code{calls: [String]{}, system: [String]{call.copy()}},
+        }
+        ^issues: [String]{}
+        check_machine(code, leaves, "other.member", "root", [String]{}, ^issues)
+        assert_eq(issues.len(), 1)
+        assert(issues[0].contains("root > middle > end"))
+    }
 }

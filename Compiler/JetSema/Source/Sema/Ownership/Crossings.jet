@@ -85,6 +85,12 @@ ownership_crossing_named: fn(type_delta: [foundation.InternerDelta], ty: foundat
         key: "{shared3.scope_module_text(environment, program, nominal.symbol.module_identity)}.{nominal.symbol.name}"
         return Val(ownership_crossing_new_problem(shared3.SendProblemKind.DeclaredLocal{key: key}))
     }
+    if nominal.compiler_owned || names_mod.module_text(program.registration_graph.module_table, nominal.symbol.module_identity).starts_with("core.") {
+        core_key: "<corelib>/{names_mod.module_text(program.registration_graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
+        if ownership_crossing_runtime_handle_confined(core_key, core_key) {
+            return Val(ownership_crossing_new_problem(shared3.SendProblemKind.ThreadConfined{name: nominal.symbol.name.copy()}))
+        }
+    }
     if nominal.kind == shared3.RegistrationNominalKind.ForeignHandle {
         if nominal.source == {
             .ForeignHandle(facts) -> {
@@ -185,19 +191,29 @@ ownership_crossing_named_type: fn(type_delta: [foundation.InternerDelta], ty: fo
     // gives a `Browser`) has no nominal row in the caller's scope; its
     // declaration in its owning Core module still says whether it is `#Local`.
     if shared3.named_is_core(name) {
-        if cell_only { return None }
         leaf: ownership_crossing_type_leaf(name)
-        modules: core_modules.core_type_modules(leaf)
-        loop row in shared3.registration_nominal_rows_named(graph, leaf) {
-            nominal: graph.modules[row.module_index].nominals[row.row]
-            key: "{names_mod.module_text(graph.module_table, nominal.symbol.module_identity)}.{leaf}"
-            ^owned: false
-            loop module_name in modules {
-                if core_modules.core_identity_is(key, module_name, leaf) { owned = true }
+        if !cell_only {
+            modules: core_modules.core_type_modules(leaf)
+            loop row in shared3.registration_nominal_rows_named(graph, leaf) {
+                nominal: graph.modules[row.module_index].nominals[row.row]
+                key: "{names_mod.module_text(graph.module_table, nominal.symbol.module_identity)}.{leaf}"
+                ^owned: false
+                loop module_name in modules {
+                    if core_modules.core_identity_is(key, module_name, leaf) { owned = true }
+                }
+                if owned && shared3.nominal_declares(program.registration_graph.interner.names, nominal, marker_hooks.MarkerHook.Local) {
+                    return Val(ownership_crossing_new_problem(shared3.SendProblemKind.DeclaredLocal{key: key}))
+                }
             }
-            if owned && shared3.nominal_declares(program.registration_graph.interner.names, nominal, marker_hooks.MarkerHook.Local) {
-                return Val(ownership_crossing_new_problem(shared3.SendProblemKind.DeclaredLocal{key: key}))
-            }
+        }
+        if ownership_crossing_runtime_handle_confined(name, leaf) {
+            return Val(ownership_crossing_new_problem(shared3.SendProblemKind.ThreadConfined{name: leaf}))
+        }
+        return None
+    }
+    if foundation.ir_runtime_handle_sendable(name) == .Val(sendable) {
+        if !sendable {
+            return Val(ownership_crossing_new_problem(shared3.SendProblemKind.ThreadConfined{name: ownership_crossing_type_leaf(name)}))
         }
         return None
     }
@@ -320,11 +336,11 @@ ownership_crossing_type_inner: fn(type_delta: [foundation.InternerDelta], ty: fo
             if view_apply {
                 return Val(ownership_crossing_new_problem(shared3.SendProblemKind.ViewBorrow))
             }
-            // A local Cell is thread-confined Shared, and a Plugin's instance,
-            // active call and owner count are words its thread updates
-            // unlocked, so a second thread would race them.
+            // A local Cell is thread-confined Shared, and any runtime handle
+            // whose RuntimeHandles.jet row does not declare `send: true` owns
+            // thread-local state and must stay on its creating thread.
             cell: shared3.is_cell_name(name) && foundation.types_child_count(table, walk.type_delta, ty) == 1 && !foundation.type_is_none(type_i_ds.types_child_type(table, walk.type_delta, ty, 0))
-            if (cell || leaf == "Plugin") && ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) {
+            if (cell || ownership_crossing_runtime_handle_confined(name, leaf)) && ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) {
                 return Val(ownership_crossing_new_problem(shared3.SendProblemKind.ThreadConfined{name: leaf}))
             }
             // A weak link counts the same lock-backed cell a Shared cell does
@@ -434,12 +450,20 @@ ownership_crossing_local_cell: fn(problem: shared3.SendabilityProblem) -> Bool {
     }
 }
 
-// Whether the value is a loaded plugin: one guest instance its thread calls.
-ownership_crossing_plugin: fn(problem: shared3.SendabilityProblem) -> Bool {
-    if problem.kind == {
-        .ThreadConfined(name) -> name == "Plugin"
-        .ClosureNeedsTake | .ClosureCaptures | .CallableValue | .TraitValue(_) | .DeclaredLocal(_) | .LocalReactive(_) | .ViewBorrow | .SharedMutation | .UnknownType(_) -> false
+// Whether `name` or its leaf names a registered runtime handle whose row does
+// not opt into `send: true` (default is false = refused).
+ownership_crossing_runtime_handle_confined: fn(name: String, leaf: String) -> Bool {
+    if foundation.ir_runtime_handle_sendable(name) == .Val(sendable) { return !sendable }
+    if foundation.ir_runtime_handle_sendable(leaf) == .Val(sendable) { return !sendable }
+    false
+}
+
+// Per-handle fix hint from RuntimeHandles.jet for a thread-confined handle.
+ownership_crossing_confined_fix: fn(problem: shared3.SendabilityProblem) -> String {
+    if problem.kind == .ThreadConfined(name) {
+        return foundation.ir_runtime_handle_confined_fix(name)
     }
+    ""
 }
 
 // How the headline names the crossing value's type. A `#Local` type is keyed
@@ -462,8 +486,11 @@ ownership_crossing_type_shown: fn(type_table: foundation.Interner, type_delta: [
             }
         }
     }
-    // A loaded plugin's type argument is a generated interface identity.
-    if ownership_crossing_plugin(problem) { return "Plugin" }
+    // A thread-confined runtime handle applied to generated type arguments
+    // (such as a loaded plugin's interface identity) names the handle itself.
+    if problem.kind == .ThreadConfined(confined_name) && ownership_crossing_runtime_handle_confined(confined_name, confined_name) {
+        return confined_name.copy()
+    }
     foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))
 }
 
@@ -735,6 +762,7 @@ ownership_crossing_diagnostic: fn(type_table: foundation.Interner, type_delta: [
         else -> "{description}; tasks and channels move owned values between threads"
     }
     local_cell: ownership_crossing_local_cell(problem)
+    confined_fix: ownership_crossing_confined_fix(problem)
     fix: if {
         local_reactive && crossing == SendCrossing.TaskCapture -> "remove `#Local`, or send owned values through a channel"
         local_reactive && crossing == SendCrossing.ChannelSend -> "remove `#Local`, or send an owned copy of the value"
@@ -748,7 +776,7 @@ ownership_crossing_diagnostic: fn(type_table: foundation.Interner, type_delta: [
         local_cell && crossing == SendCrossing.ParallelWorker -> "create the `Cell<T>` inside each worker, or use `Shared<T>` for synchronized state"
         local_cell && crossing == SendCrossing.HTTPHandler -> "capture only owned sendable values in the HTTP handler, or use `Shared<T>` for synchronized state"
         local_cell && crossing == SendCrossing.Kernel -> "pass an owned sendable value to the kernel, or keep the local cell outside the kernel"
-        ownership_crossing_plugin(problem) && (crossing == SendCrossing.TaskCapture || crossing == SendCrossing.TaskResult) -> "load the plugin inside the task that calls it, or make the calls before spawning"
+        confined_fix != "" && (crossing == SendCrossing.TaskCapture || crossing == SendCrossing.TaskResult || crossing == SendCrossing.ChannelSend || crossing == SendCrossing.ParallelWorker) -> confined_fix
         local_cell && crossing == SendCrossing.InterruptCallback -> "pass a named function, or capture only owned sendable values in the callback"
         crossing == SendCrossing.ChannelSend -> "send plain owned data instead, or rebuild the value as an owned copy before calling `.send()`"
         crossing == SendCrossing.TaskCapture || crossing == SendCrossing.TaskResult -> "give the task plain owned data, or rebuild the value as an owned copy before spawning"

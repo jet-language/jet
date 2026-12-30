@@ -915,9 +915,18 @@ const SHA256_K = new Uint32Array([
 ]);
 
 // The identity the build wrote for a module (web.manifest.json `binding`):
-// "sha256:" and the lowercase hex SHA-256 of its bytes. It is computed here,
-// not with crypto.subtle, which a page served over plain HTTP lacks.
-function moduleIdentity(bytes) {
+// "sha256:" and the lowercase hex SHA-256 of its bytes. A page served over
+// plain HTTP has no crypto.subtle, so there it is computed here.
+async function moduleIdentity(bytes) {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));
+    return "sha256:" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return scriptIdentity(bytes);
+}
+
+function scriptIdentity(bytes) {
   const length = bytes.length;
   const padded = new Uint8Array(((length + 72) >> 6) << 6);
   padded.set(bytes);
@@ -1336,7 +1345,7 @@ class Host {
   async instantiate(url, extra, identity = undefined) {
     const bytes = await load(url);
     if (identity !== undefined) {
-      const actual = moduleIdentity(bytes);
+      const actual = await moduleIdentity(bytes);
       if (actual !== identity) throw new JetHostAbiError("target binding mismatch: " + url.href + " is " + actual + ", the build bound " + identity);
     }
     const imports = {

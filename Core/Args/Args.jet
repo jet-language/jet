@@ -95,7 +95,12 @@ decode_argv: fn(argv: [String]) -> Dyn {
             if eq >= 0 {
                 key: slice_str(rest, 0, eq)
                 val: slice_str(rest, eq + 1, rest.bytes().len())
-                put_entry(^entries, key, parse_atom(val))
+                put_entry(^entries, key, Dyn.Text(val.copy()))
+                i += 1
+                skip
+            }
+            if rest == "help" {
+                put_entry(^entries, "help", Dyn.Bool(true))
                 i += 1
                 skip
             }
@@ -104,9 +109,9 @@ decode_argv: fn(argv: [String]) -> Dyn {
                 i += 1
                 skip
             }
-            // A following negative number is a value, not another option.
-            if i + 1 < argv.len() && argv[i + 1] != "--" && (!starts(argv[i + 1], "-") || negative_number(argv[i + 1])) {
-                put_entry(^entries, rest, parse_atom(argv[i + 1]))
+            // A lone `-` or a following negative number is a value, not another option.
+            if i + 1 < argv.len() && argv[i + 1] != "--" && (!is_short_flag(argv[i + 1]) || is_negative_number(argv[i + 1])) {
+                put_entry(^entries, rest, Dyn.Text(argv[i + 1].copy()))
                 i += 2
                 skip
             }
@@ -135,44 +140,16 @@ decode_argv: fn(argv: [String]) -> Dyn {
         i += 1
     }
     if argv.len() > 0 { put_entry(^entries, "0", Dyn.Text(argv[0].copy())) }
-    entries.push({key: "_", value: Dyn.Array(positional_values)})
+    object_set(^entries, "_", Dyn.Array(positional_values))
     Dyn.Object(entries)
 }
 
-priv parse_atom: fn(text: String) -> Dyn {
-    if text == {
-        "true" -> return Dyn.Bool(true)
-        "false" -> return Dyn.Bool(false)
-        "null" -> return Dyn.Null
-        else -> { ^_: 0 }
-    }
-    ^n: 0
-    ^sign: 1
-    ^i: 0
-    raw: text.bytes()
-    if raw.len() > 0 && raw[0] == (U8{45}) {
-        sign = -1
-        i = 1
-    }
-    if i >= raw.len() { Dyn.Text(text.copy()) }
-    loop {
-        if i >= raw.len() { return Dyn.Int(sign * n) }
-        d: raw[i]
-        if d < 48 || d > 57 { return Dyn.Text(text.copy()) }
-        n = n * 10 + (d - 48)
-        i += 1
-    }
-}
-
-priv negative_number: fn(text: String) -> Bool {
+priv is_negative_number: fn(text: String) -> Bool {
     raw: text.bytes()
     if raw.len() < 2 || raw[0] != (U8{45}) { return false }
-    ^i: 1
-    loop i < raw.len() {
-        if raw[i] < 48 || raw[i] > 57 { return false }
-        i += 1
-    }
-    true
+    second: raw[1]
+    if !((second >= 48 && second <= 57) || second == 46) { return false }
+    is_int(text) || is_float(text)
 }
 
 // The first value named `key`, scanning the object's ordered pairs.
@@ -357,7 +334,8 @@ get_int: fn(tree: Dyn, key: String) -> Int {
             value: v ?? return 0
             if value == {
                 .Int(n) -> return n
-                .Null | .Bool(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return 0
+                .Text(s) -> return Int.parse(s) !! return 0
+                .Null | .Bool(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return 0
             }
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return 0
@@ -571,7 +549,7 @@ apply_defaults: fn(tree: Dyn, defs: [ArgDef]) -> Dyn {
             .Object(entries) -> {
                 if object_get(entries, d.dest) == .None && object_get(entries, d.name) == .None {
                     ^next_entries: entries.copy()
-                    next_entries.push({key: d.dest.copy(), value: parse_atom(d.default_text)})
+                    next_entries.push({key: d.dest.copy(), value: Dyn.Text(d.default_text.copy())})
                     out = Dyn.Object(next_entries)
                 }
             }
@@ -1308,12 +1286,22 @@ priv cli_parse_level: fn(levels: [CLILevel], at: Int, argv: [String], start: Int
         }
     }
     asked_help: cli_get_flag(out, "help") ?? false
+    asked_version: levels[at].accepts_version && (cli_get_flag(out, "version") ?? false)
     if missing.len() > 0 && !root_help && !asked_help {
         return cli_lacking(^^out, format_missing_refusal(missing), at)
     }
     loop input in all {
         if input.required && !input.flag && cli_slot(out.options.names, input.name) < 0 && !root_help && !asked_help {
             return cli_lacking(^^out, "missing required option `--{input.name}`", at)
+        }
+    }
+    if !root_help && !asked_help && !asked_version {
+        loop input in all {
+            if input.flag { skip }
+            if cli_lookup(out.options, input.name) == .Val(value) {
+                refusal: cli_store_error(input, value, float_ok)
+                if refusal.bytes().len() > 0 { return cli_failed(refusal) }
+            }
         }
     }
     out

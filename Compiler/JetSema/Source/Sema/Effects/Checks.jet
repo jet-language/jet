@@ -3592,9 +3592,7 @@ effect_check_storage_concurrency: fn(modules: [shared3.GraphModuleResult], input
     effect_storage_parallel(modules, inputs, function_nodes, nodes, calls, raw_words, ^state_seen, ^state_visited, ^diagnostics, threads_mod.compiler_threads_single())
 }
 
-priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) {
-    // Collect all tracked storage global names referenced in the program for
-    // matching direct reads/writes inside `#Task(.Group)` bodies.
+effect_tracked_names: fn(nodes: [shared3.EffectNode], raw_words: names_mod.NameTable) -> names_mod.NameTable {
     ^tracked_names: names_mod.name_table_sized(8)
     loop node in nodes {
         rare: node.rare ?? skip
@@ -3605,6 +3603,13 @@ priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
             if read.storage && names_mod.name_find(raw_words, read.name) == None { ^_: names_mod.name_intern(^tracked_names, read.name) }
         }
     }
+    tracked_names
+}
+
+priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) {
+    // Collect all tracked storage global names referenced in the program for
+    // matching direct reads/writes inside `#Task(.Group)` bodies.
+    tracked_names: effect_tracked_names(nodes, raw_words)
     if names_mod.name_count(tracked_names) == 0 { return }
     // 1. `#Export(c)` functions may be called by a C host on any thread, so
     // touching any non-raw-word storage global (directly or transitively) is E3219.
@@ -3664,7 +3669,7 @@ priv effect_storage_parts: fn(modules: [shared3.GraphModuleResult], inputs: [sha
     }
 }
 
-priv effect_storage_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable, from: Int, to: Int, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[foundation.Diagnostic]) {
+effect_storage_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable, from: Int, to: Int, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[foundation.Diagnostic]) {
     // 2-5. Task combinators, parallel callbacks, unscoped spawns, and lexical
     // `#Task(.Group)` transitive races.
     loop input_index in from..<to {
@@ -4408,7 +4413,7 @@ priv effect_mark_dormant_implicit_calls: fn(tree: foundation.Tree, nodes: ^[shar
     }
 }
 
-priv effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex) {
+effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex) {
     ^nominal_index: shared3.effect_nominal_index_unbuilt()
     methods: effect_implicit_method_index(type_table, type_delta, modules, registration_modules, ^nominal_index, inputs, function_nodes, calls)
     ^param_hooks: [loop _ in nodes { [EffectImplicitParamHook]{} }]
@@ -6297,6 +6302,15 @@ effect_record_declared_row: fn(nodes: ^[shared3.EffectNode], node_index: Int, fa
                 if !known_callee { diagnostics.push(shared3.effect_unknown(raw, entry.span)) }
                 skip
             }
+            // Charge a conditional file operation to its own service at
+            // the runtime call, before the caller, package and launch rows
+            // merge. The path check enforces denials at the actual open.
+            if effect_row.len() > 1 && (effect_name == "FS" || effect_name.starts_with("FS.")) && effect_runtime_door_callee(callee_key) {
+                supplied: loop bound in effect_row {
+                    if foundation.service_covers(bound.name, effect_name) { break true }
+                } ?? false
+                if supplied { skip }
+            }
             shared3.effect_node_add_direct(^nodes, node_index, effect_name, if known_callee || effect_db_write(effect_name) { fact.span } else { entry.span })
         }
     }
@@ -7539,7 +7553,7 @@ effect_find_nominal: fn(modules: [shared3.GraphModuleResult], registration_modul
 
 // Fills `index` once. Every input is a read param that stays the same for
 // the whole pass, so a built index is kept as it is.
-priv effect_nominal_index_ensure: fn(index: ^shared3.EffectNominalIndex, modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], symbols: types_mod.SymbolTable) {
+effect_nominal_index_ensure: fn(index: ^shared3.EffectNominalIndex, modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], symbols: types_mod.SymbolTable) {
     if index.built { return }
     index.built = true
     index.names = names_mod.name_table_sized(64)
@@ -8546,7 +8560,7 @@ KeyPathScanPart: struct {
     any_trait_dispatch: Bool,
 }
 
-priv effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, any_check_rules: Bool, from: Int, to: Int) -> KeyPathScanPart {
+effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, any_check_rules: Bool, from: Int, to: Int) -> KeyPathScanPart {
     ^local_delta: type_delta.copy()
     ^diagnostics: [foundation.Diagnostic]{}
     ^updates: [KeyPathScanFnUpdate]{}
@@ -13914,7 +13928,7 @@ effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.Effec
     EffectNodeCheckPart{diagnostics: diagnostics.move(), pure_nodes: pure_nodes.move(), pure_rows: pure_rows.move()}
 }
 
-priv effect_nodes_claimed: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: [[String]], secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], keys: shared3.EffectNodeKeys, bounds: [Int], queue: EffectCollectQueue) -> [EffectNodeCheckPart] {
+effect_nodes_claimed: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: [[String]], secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], keys: shared3.EffectNodeKeys, bounds: [Int], queue: EffectCollectQueue) -> [EffectNodeCheckPart] {
     ^claimed: [EffectNodeCheckPart]{}
     loop {
         rank: queue.next.add(1)
@@ -14304,7 +14318,7 @@ effect_build_tfacts_range: fn(modules: [shared3.GraphModuleResult], inputs: [sha
     out
 }
 
-priv effect_heaps: fn(nodes: [shared3.EffectNode]) -> [String] {
+effect_heaps: fn(nodes: [shared3.EffectNode]) -> [String] {
     effect_heap_bounds(nodes, effect_called(nodes))
 }
 
@@ -14491,6 +14505,15 @@ effect_collect_module: fn(type_table: foundation.Interner, type_delta: ^[foundat
 // One function's effect sites into its node `node_index`, and its unsafe
 // calls; `module_index` is the function's input module (its call facts' row).
 effect_collect_one: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], node_index: Int, function: foundation.FnBody, calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], module_index: Int, has_unsafe: Bool, diagnostics: ^[foundation.Diagnostic]) {
+    // What a body of the checker core allocates is in none of its rows. A
+    // proof that asks reports it, and the full checker answers the program.
+    if function.stand_in && !names_mod.module_is_core(nodes[node_index].module_identity) {
+        shared3.effect_record_memory_open(^nodes, node_index, function.source_span, "its allocations are not noted")
+        effect_collect_filed(^nodes, node_index, function, calls, module_facts, module_index, ^diagnostics)
+    }
+    // What a body of the checker core allocates is in none of its rows. A
+    // proof that asks reports it, and the full checker answers the program.
+    if function.stand_in && !names_mod.module_is_core(nodes[node_index].module_identity) { shared3.effect_record_memory_open(^nodes, node_index, function.source_span, "its allocations are not noted") }
     effect_collect_function(type_table, ^type_delta, ^nodes, node_index, function, calls, module_facts, module_index, ^diagnostics)
     // A call needs an audited region only when its callee is a
     // `-[Raw]>` function, an inline foreign function or a C import taking a
@@ -14500,6 +14523,21 @@ effect_collect_one: fn(type_table: foundation.Interner, type_delta: ^[foundation
         caller: shared3.effect_caller_slot(calls, module_index, function.key)
         audited: nodes[node_index].is_unsafe && (function.unsafe_gate.map(fn(gate) { gate.enabled }) ?? true)
         effect_check_unsafe_statements_tree(type_table, ^type_delta, ^nodes, calls, module_facts, caller, function.tree, function.body, audited, ^diagnostics)
+    }
+}
+
+// The calls the checker core filed for a body it took, which has no tree to
+// walk: each is an edge of the function, and charges the row only its site tells.
+effect_collect_filed: fn(nodes: ^[shared3.EffectNode], node_index: Int, function: foundation.FnBody, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], module_index: Int, diagnostics: ^[foundation.Diagnostic]) {
+    caller: shared3.effect_caller_slot(facts, module_index, function.key)
+    if caller.slot < 0 { return }
+    calls: facts.modules[module_index]
+    loop at in effect_caller_from(calls, caller.slot)..<calls.caller_ends[caller.slot] {
+        fact: module_facts[calls.positions[at]]
+        callee: fact.callee ?? skip
+        key: types_mod.symbol_key(facts.symbols, function.tree.symbols, callee)
+        shared3.effect_node_add_edge(^nodes, node_index, key)
+        effect_record_declared_row(^nodes, node_index, fact, key, shared3.effect_node_index(facts.node_by_key, key) != None, ^diagnostics)
     }
 }
 

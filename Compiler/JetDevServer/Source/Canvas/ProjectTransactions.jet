@@ -1078,13 +1078,31 @@ finish_project_changes_with_audit: fn(checker: check.Checker, ctx: shared4.Proje
         if change.before != change.after { changed = true }
     }
     diffs: [loop change in changes { formatter.jet_format_unified_diff(change.rel, change.before, change.after) }]
-    if !preview {
-        write_project_changes_with_rollback(ctx, changes)!
-        if changed && rename {
-            from: shared4.required_project_string(request, "from")!
-            to: shared4.required_project_string(request, "to")!
-            record_project_rename(checker, ctx, changes, from, to)!
+    if !preview && changed {
+        from: if rename { shared4.required_project_string(request, "from")! } else { "" }
+        to: if rename { shared4.required_project_string(request, "to")! } else { "" }
+        // Keep private before-images through receipt publication. Never
+        // apply instructions from an untrusted checkout on startup.
+        directory: tx_files.join(ctx.project_root, ".jet/codemods")
+        source_model.ensure_no_symlink_directory(directory) !! return Err(shared4.project_edit_error("io", err.message))
+        pending: tx_files.join(directory, "canvas-pending.json")
+        rows: [loop change in changes {
+            "{{\"path\":{canvas.str(change.rel)},\"existed\":{canvas.json_bool(change.existed)},\"before\":{canvas.str(change.before)},\"after_hash\":{canvas.str(source_model.source_revision(change.after))}}}"
+        }]
+        journal: "[{rows.join(",")}]\n"
+        source_model.write_new_file_without_symlinks(pending, journal.bytes(), mode: 0o600) !! return Err(shared4.project_edit_error("io", "could not start Canvas edit. Inspect `{pending}` for a previous unfinished edit: {err.message}"))
+        ^written: [Int]{}
+        if write_project_changes_with_rollback(ctx, changes, ^written) == .Err(problem) {
+            recover_project_writes(changes, written, pending, journal)!
+            return Err(problem)
         }
+        if rename {
+            if record_project_rename(checker, ctx, changes, from, to) == .Err(problem) {
+                recover_project_writes(changes, written, pending, journal)!
+                return Err(problem)
+            }
+        }
+        finish_project_journal(pending, journal)!
     }
     touched_files: [loop change in changes { "{{\"path\":{canvas.str(change.rel)},\"revision\":{canvas.str(source_model.source_revision(change.after))},\"changed\":{canvas.json_bool(change.before != change.after)}}}" }]
     ^next_revision: ctx.project_revision.copy()
@@ -1147,8 +1165,8 @@ validate_project_jet_overlay: fn(checker: check.Checker, path: String, src: Stri
 
 // Writes every changed file while the project is still at the revision the
 // transaction was drawn against.
-write_project_changes_with_rollback: fn(ctx: shared4.ProjectContext, changes: [shared4.ProjectChange]) Err! {
-    if write_project_changes(ctx, changes) == .Err(error) {
+write_project_changes_with_rollback: fn(ctx: shared4.ProjectContext, changes: [shared4.ProjectChange], written: ^[Int]) Err! {
+    if write_project_changes(ctx, changes, ^written) == .Err(error) {
         if error == {
             .Conflict -> return Err(shared4.project_edit_conflict("source changed while this Canvas project transaction was prepared", shared4.project_context_for_entry(ctx.entry_path).project_revision))
             .Failed(failure) -> return Err(shared4.project_edit_error("io", failure.message))
@@ -1159,29 +1177,26 @@ write_project_changes_with_rollback: fn(ctx: shared4.ProjectContext, changes: [s
 
 // Writes the changes in order; when one write fails, the files already
 // written go back to their text before the transaction.
-write_project_changes: fn(ctx: shared4.ProjectContext, changes: [shared4.ProjectChange]) source_model.SourceWriteError! {
+write_project_changes: fn(ctx: shared4.ProjectContext, changes: [shared4.ProjectChange], written: ^[Int]) source_model.SourceWriteError! {
     current: shared4.project_context_for_entry(ctx.entry_path)
     if current.authority_diagnostic != None || current.project_revision != ctx.project_revision {
         return Err(source_model.SourceWriteError.Conflict)
     }
-    ^written: [Int]{}
     loop (at, change) in changes {
         if change.before == change.after { skip }
         if shared4.validate_project_path(ctx.project_root, change.path, change.rel) == .Err(error) {
-            rollback_project_writes(changes, written)
             return Err(source_model.SourceWriteError.Failed{error: source_model.SourceError{message: error.message.copy()}})
         }
         parent: tx_files.dirname(change.path)
         if parent != "" {
             if source_model.ensure_no_symlink_directory(parent) == .Err(error) {
-                rollback_project_writes(changes, written)
-                return Err(source_model.SourceWriteError.Failed{error: error})
+                    return Err(source_model.SourceWriteError.Failed{error: error})
             }
         }
         ^expected: String?{None}
         if change.existed { expected = Val(change.before.copy()) }
         if source_model.replace_source_if_unchanged_locked(change.path, expected, Val(change.after)) == .Err(error) {
-            rollback_project_writes(changes, written)
+            if error == .Failed(_) && source_model.read_source_without_symlinks(change.path) == .Ok(found) && found == change.after { written.push(at) }
             return Err(error)
         }
         written.push(at)
@@ -1191,14 +1206,27 @@ write_project_changes: fn(ctx: shared4.ProjectContext, changes: [shared4.Project
 
 // Puts each written file back, newest first; a file someone changed since is
 // left alone.
-rollback_project_writes: fn(changes: [shared4.ProjectChange], written: [Int]) {
+recover_project_writes: fn(changes: [shared4.ProjectChange], written: [Int], pending: String, journal: String) Err! {
+    ^unresolved: [String]{}
     ^index: written.len() - 1
     loop index >= 0 {
         backup: changes[written[index]]
         ^restored: String?{None}
         if backup.existed { restored = Val(backup.before.copy()) }
-        source_model.replace_source_if_unchanged_locked(backup.path, Val(backup.after), restored).drop("a file changed since this transaction keeps its newer text")
+        if source_model.replace_source_if_unchanged_locked(backup.path, Val(backup.after), restored) == .Err(_) {
+            unresolved.push(backup.rel.copy())
+        }
         index -= 1
+    }
+    if unresolved.len() > 0 {
+        return Err(shared4.project_edit_error("io", "Canvas could not restore {unresolved.join(", ")}. Previous text remains in `{pending}`."))
+    }
+    finish_project_journal(pending, journal)!
+}
+
+finish_project_journal: fn(path: String, journal: String) Err! {
+    if source_model.replace_source_if_unchanged_locked(path, Val(journal), None) == .Err(_) {
+        return Err(shared4.project_edit_error("io", "Canvas could not retire the recovery file `{path}`. Check the project before editing again."))
     }
 }
 

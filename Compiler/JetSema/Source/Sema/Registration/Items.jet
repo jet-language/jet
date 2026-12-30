@@ -1059,7 +1059,18 @@ registration_index_callables: fn(graph: ^shared3.RegistrationGraph) {
 RegistrationImplResolved: struct {
     target_nominal: foundation.SymbolID?,
     trait_id: foundation.SymbolID?,
-    dsl: Bool,
+    written: names_mod.Name,
+    target: names_mod.Name,
+    authored: Bool,
+}
+
+// Keep the binding of each inline block even when it has no methods.
+// Its AST name is interned in the graph and scoped by the declaring module.
+registration_block_traits: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, caller: Int, owner: names_mod.Name, blocks: [foundation.TraitImplBlock], rows: ^[RegistrationImplResolved]) {
+    loop block in blocks {
+        id: shared3.type_trait_identity(^type_delta, graph, caller, shared3.graph_name_text(graph, block.trait_name), true)
+        rows.push(RegistrationImplResolved{target_nominal: None, trait_id: id, written: block.trait_name, target: owner, authored: !block.compiler_generated})
+    }
 }
 
 registration_resolve_impl_traits_range: fn(graph: shared3.RegistrationGraph, from: Int, to: Int) -> [[RegistrationImplResolved]] {
@@ -1069,8 +1080,17 @@ registration_resolve_impl_traits_range: fn(graph: shared3.RegistrationGraph, fro
         loop row in 0..<graph.modules[mod_idx].impls.len() {
             target_nominal: shared3.type_graph_impl_target_nominal(^type_delta, graph, graph.modules[mod_idx].impls[row])
             trait_id: shared3.type_graph_impl_trait(^type_delta, graph, graph.modules[mod_idx].impls[row])
-            dsl: shared3.type_graph_is_dsl_impl(^type_delta, graph, graph.modules[mod_idx].impls[row])
-            rows.push(RegistrationImplResolved{target_nominal: target_nominal, trait_id: trait_id, dsl: dsl})
+            implementation: graph.modules[mod_idx].impls[row]
+            rows.push(RegistrationImplResolved{target_nominal: target_nominal, trait_id: trait_id, written: implementation.declaration.trait_name, target: implementation.declaration.type_name, authored: !implementation.compiler_generated && implementation.declaration.derive == None})
+        }
+        loop nominal in graph.modules[mod_idx].nominals {
+            if nominal.source == .SourceAST(item) {
+                if item == .Struct(value) {
+                    registration_block_traits(^type_delta, graph, mod_idx, value.name, value.trait_impls, ^rows)
+                } else if item == .Enum(value) {
+                    registration_block_traits(^type_delta, graph, mod_idx, value.name, value.trait_impls, ^rows)
+                }
+            }
         }
         rows.move()
     }]
@@ -1117,14 +1137,23 @@ registration_index_impl_traits: fn(type_delta: ^[foundation.InternerDelta], grap
     }
     graph.impl_trait_slots = [U32:Int]{}
     graph.impl_trait_buckets = [[shared3.RegistrationRowRef]]{}
-    graph.impl_trait_names = names_mod.name_table_sized(64)
-    graph.impl_trait_name_buckets = [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}
+    graph.impl_trait_bindings = [Int:foundation.SymbolID]{}
     graph.impl_target_slots = [U32:Int]{}
     graph.impl_target_buckets = [[shared3.RegistrationRowRef]]{}
     ^dsl: [shared3.RegistrationRowRef]{}
     loop module_index_value in 0..<graph.modules.len() {
-        loop row in 0..<graph.modules[module_index_value].impls.len() {
-            item: resolved[module_index_value][row]
+        graph.modules[module_index_value].declared_trait_impls = type_metadata.declared_new()
+        module_id: graph.modules[module_index_value].module_identity
+        loop (row, item) in resolved[module_index_value] {
+            if item.trait_id == .Val(selected) {
+                graph.impl_trait_bindings[shared3.registration_impl_binding_key(module_id, item.written)] = selected
+                if item.authored {
+                    target: names_mod.ast_name_text(graph.interner.names, item.target)
+                    type_metadata.declare_impl(^graph.modules[module_index_value].declared_trait_impls, target, selected)
+                }
+            }
+            // Inline methods live on the nominal, not in the external row run.
+            if row >= graph.modules[module_index_value].impls.len() { skip }
             graph.modules[module_index_value].impls[row].target_nominal = item.target_nominal.copy()
             reference: shared3.RegistrationRowRef{module_index: module_index_value, row: row}
             if item.target_nominal == .Val(target) {
@@ -1135,47 +1164,18 @@ registration_index_impl_traits: fn(type_delta: ^[foundation.InternerDelta], grap
                     graph.impl_target_buckets.push([shared3.RegistrationRowRef]{reference.copy()})
                 }
             }
-            if item.dsl {
-                dsl.push(shared3.RegistrationRowRef{module_index: module_index_value, row: row})
-            }
-            // By spelled name: the declared trait name and the registered
-            // trait symbol's name, once when both spell the same name. The
-            // names are copied out first: the push edits the graph.
-            ^declared_name: String?{None}
-            if graph.modules[module_index_value].impls[row].trait_name == .Val(declared) {
-                declared_name = Val(declared.copy())
-            }
-            ^symbol_name: String?{None}
-            if graph.modules[module_index_value].impls[row].trait_symbol == .Val(trait_symbol) {
-                symbol_name = Val(trait_symbol.name.copy())
-            }
-            if declared_name == .Val(name) {
-                registration_impl_trait_name_push(^graph, name, module_index_value, row)
-            }
-            if symbol_name == .Val(name) {
-                if declared_name != Val((name)) {
-                    registration_impl_trait_name_push(^graph, name, module_index_value, row)
-                }
-            }
             trait_id: item.trait_id ?? skip
+            if types.symbol_owned_trait_name(trait_id) == "DSL" { dsl.push(reference.copy()) }
             if graph.impl_trait_slots.get(trait_id.id) == .Val(slot) {
-                graph.impl_trait_buckets[slot].push(reference)
+                graph.impl_trait_buckets[slot].push(reference.copy())
             } else {
                 graph.impl_trait_slots[trait_id.id] = graph.impl_trait_buckets.len()
-                graph.impl_trait_buckets.push([shared3.RegistrationRowRef]{reference})
+                graph.impl_trait_buckets.push([shared3.RegistrationRowRef]{reference.copy()})
             }
         }
     }
     graph.dsl_impl_rows = dsl.move()
     graph.impl_traits_indexed = true
-}
-
-registration_impl_trait_name_push: fn(graph: ^shared3.RegistrationGraph, trait_name: String, module_index_value: Int, row: Int) {
-    slot: names_mod.name_index(names_mod.name_intern(^graph.impl_trait_names, trait_name))
-    loop graph.impl_trait_name_buckets.len() <= slot {
-        graph.impl_trait_name_buckets.push([shared3.RegistrationRowRef]{})
-    }
-    graph.impl_trait_name_buckets[slot].push(shared3.RegistrationRowRef{module_index: module_index_value, row: row})
 }
 
 registration_named_symbol: fn(module_id: names_mod.ModuleID, module_identity: String, symbols: ^types.SymbolTable, name: String, span: foundation.Span, kind: types.SymbolKind, ty: foundation.TypeID, is_pub: Bool, is_package_pub: Bool) -> types.Symbol {
@@ -1793,9 +1793,6 @@ registration_add_foreign_functions: fn(type_table: foundation.Interner, type_del
 registration_push_declaration: fn(ast_names: names_mod.NameTable, module_row: ^shared3.RegistrationModule, item: foundation.Item) {
     if item == .Impl(definition) {
         if definition.derive != None { return }
-        if definition.trait_name != names_mod.name_empty() {
-            type_metadata.declare_impl(^module_row.declared_trait_impls, names_mod.ast_name_text(ast_names, definition.type_name), names_mod.ast_name_text(ast_names, definition.trait_name))
-        }
         if definition.is_lazy_derive {
             return
         }
@@ -2175,7 +2172,7 @@ RegistrationSource: struct {
     bindings: shared3.InlinePreparedBindings,
 }
 
-priv registration_prepare_source: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, input: ^shared3.RegistrationModuleInput, module_text_value: String, templates: [shared3.GenericModuleImport], settings: [shared3.BuildSetting], peers: [shared3.InlinePeer]) -> RegistrationSource {
+registration_prepare_source: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, input: ^shared3.RegistrationModuleInput, module_text_value: String, templates: [shared3.GenericModuleImport], settings: [shared3.BuildSetting], peers: [shared3.InlinePeer]) -> RegistrationSource {
     ^diagnostics: [foundation.Diagnostic]{}
     ^type_delta: [foundation.InternerDelta]{}
     if input.package_identity == "" || names_mod.module_is_none(input.module_identity) || input.module_name == "" || input.module_path == "" || input.source_file == "" {
@@ -5076,7 +5073,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         ^symbols: types.symbol_keys(symbols_cursor, bound)
         symbols_cursor += bound
         symbols.module_identity = input.module_identity.copy()
-        jobs.push(RegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), settings: settings, codecs: module_codecs.move(), prepared: source_header.move(), decode_shape: decode_shape})
+        jobs.push(RegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), settings: settings, codecs: module_codecs.move(), prepared: source_header.move(), decode_shape: decode_shape.copy()})
     }
     registration_trace_end(trace_sink, "register.pre_ast", jobs.len())
     registration_trace_begin(trace_sink, "register.prepare_rows")
@@ -6555,6 +6552,9 @@ RegistrationModule: struct {
     inline_bindings: InlinePreparedBindings{InlinePreparedBindings{}},
     source: String{""},
     source_bytes: [U8]{[U8]{}},
+    // Where the file's own text starts in `source`: an edit puts the new text
+    // behind the one it replaces (BodyEdit.jet). Positions count from 0.
+    text_start: Int{0},
     marker_rows: [Int]{[Int]{}},
     load_error_spans: [foundation.Span]{[foundation.Span]{}},
     // The `#FX(…)` cap of each generic-module template erased from
@@ -6884,13 +6884,9 @@ RegistrationGraph: struct {
     impl_trait_slots: [U32:Int]{[U32:Int]{}},
     impl_trait_buckets: [[RegistrationRowRef]]{[[RegistrationRowRef]]{}},
     impl_traits_indexed: Bool{false},
-    // Spelled trait name (an impl's `trait_name`, and its registered trait
-    // symbol's name) -> the impl rows under that name, in module/row order,
-    // built with the trait index above. The copy-facts and close-owner
-    // queries match impls by trait name (sema_copy_nominal_has_impl), so
-    // they read one name's rows instead of every impl of the graph.
-    impl_trait_names: names_mod.NameTable{names_mod.NameTable{bytes: [U8]{}, ends: [Int]{0}, texts: [String]{""}, hashes: [Int]{0}, slots: [Int]{0, 0}, mask: 1}},
-    impl_trait_name_buckets: [[RegistrationRowRef]]{[[RegistrationRowRef]]{}},
+    // Each written implementation's binding in the declaring module.
+    // All downstream indexes use the selected symbol, never the written key.
+    impl_trait_bindings: [Int:foundation.SymbolID]{[Int:foundation.SymbolID]{}},
     // The impl rows that implement core.prelude's `DSL`
     // (sema_type_graph_is_dsl_impl), in module/row order, built with
     // the trait index above. A typed literal or static call looks its head's
@@ -7044,6 +7040,15 @@ RegistrationGraph: struct {
     walk_uses: [MemberUses]{[MemberUses]{}},
     walk_always: [CoreAlways]{[CoreAlways]{}},
     core_seal_pending: Bool{false},
+    // A `check` whose bodies the checker core judges first (Walk/Entry.jet).
+    walk_core: Bool{false},
+    // An optimized build keeps the rows of the bodies the core takes, and what
+    // it kept (Walk/Keep.jet), one row or none.
+    walk_keep: Bool{false},
+    // The members the bodies it took read and build.
+    core_uses: MemberUses{MemberUses.empty()},
+    // The calls they make on every way out (Jet.EndlessRecursion, L0305).
+    core_always: [CoreAlways]{[CoreAlways]{}},
     core_stand_ins: CoreSeal?{None},
     core_stand_in_wave: Bool{false},
     // This rule demand (sema_codec_index_methods): every generated
@@ -7706,13 +7711,32 @@ registration_nominal_spelling: fn(graph: RegistrationGraph, row: RegistrationRow
     "{names_mod.module_text(graph.module_table, graph.modules[row.module_index].nominals[row.row].symbol.module_identity)}.{graph.modules[row.module_index].nominals[row.row].symbol.name}"
 }
 
-registration_impl_trait_name_slot: fn(graph: RegistrationGraph, trait_name: String) -> Int? {
-    found: names_mod.name_find(graph.impl_trait_names, trait_name) ?? return None
-    slot: names_mod.name_index(found)
-    if slot < graph.impl_trait_name_buckets.len() && graph.impl_trait_name_buckets[slot].len() > 0 {
-        return Val(slot)
+registration_impl_binding_key: fn(module_id: names_mod.ModuleID, name: names_mod.Name) -> Int {
+    (Int{module_id.id} << 32) | Int{name.id}
+}
+
+registration_impl_binding: fn(graph: RegistrationGraph, module_id: names_mod.ModuleID, name: names_mod.Name) -> foundation.SymbolID? {
+    if name == names_mod.name_empty() { return None }
+    graph.impl_trait_bindings.get(registration_impl_binding_key(module_id, name))
+}
+
+registration_impl_id: fn(graph: RegistrationGraph, implementation: RegistrationImpl) -> foundation.SymbolID? {
+    registration_impl_binding(graph, implementation.source_module_identity, implementation.declaration.trait_name)
+}
+
+registration_inline_id: fn(graph: RegistrationGraph, nominal: RegistrationNominal, method: Int) -> foundation.SymbolID? {
+    block: nominal.methods[method].trait_block_index
+    if block < 0 { return None }
+    if nominal.source == .SourceAST(item) {
+        if item == .Struct(value) { return registration_impl_binding(graph, nominal.symbol.module_identity, value.trait_impls[block].trait_name) }
+        if item == .Enum(value) { return registration_impl_binding(graph, nominal.symbol.module_identity, value.trait_impls[block].trait_name) }
     }
     None
+}
+
+registration_owned_trait_slot: fn(graph: RegistrationGraph, trait_name: String) -> Int? {
+    id: types.symbol_builtin(types.SymbolKind.Trait, trait_name) ?? return None
+    graph.impl_trait_slots.get(id.id)
 }
 
 registration_variant_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, payload: foundation.VariantPayload) -> foundation.TypeID {

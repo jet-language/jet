@@ -67,22 +67,84 @@ strength_worth: fn(stride: Int, step: Int) -> Bool {
     assert_eq(muls, 0)
 }
 
+#Test("A slot that ends in a drop list keeps its Mul, as one that ends in a Drop does") {
+    ^reduced: [Int]{}
+    loop mode in 0..<3 {
+        ^m: shared3.module_new()
+        word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        ^g: shared3.function_new(^m, "ended24", "test:strength.jet.ended24", "", "strength.jet", 1)
+        base: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "base"), 1)
+        n: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "n"), 1)
+        g.result = word
+        total: shared3.slot2(^g, word, shared3.SlotKind.Local, shared3.intern_name(^m, "total"), 2)
+        i: shared3.slot2(^g, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+        c1: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        c24: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        cond: shared3.slot2(^g, flag, shared3.SlotKind.Temp, -1, 0)
+        scaled: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        addr: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        val: shared3.slot2(^g, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, total, 0, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, i, 0, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, c1, 1, -1, -1, 2)
+        ^_: shared3.emit2(^g, shared3.Op2.Const, c24, 24, -1, -1, 2)
+        ^_: shared3.open2(^g, shared3.Op2.Block, 3)
+        ^_: shared3.open2(^g, shared3.Op2.Loop, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Ge, cond, i, n, -1, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.BrIf, -1, cond, 1, -1, 3)
+        ^_: shared3.emit2(^g, shared3.Op2.Mul, scaled, i, c24, shared3.OVERFLOW_WRAP, 4)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, addr, base, scaled, shared3.OVERFLOW_WRAP, 4)
+        ^_: shared3.emit2(^g, shared3.Op2.Load, val, addr, 0, -1, 4)
+        if mode == 1 {
+            ^_: shared3.emit2(^g, shared3.Op2.Drop, -1, val, -1, -1, 4)
+            ^_: shared3.emit2(^g, shared3.Op2.Drop, -1, scaled, -1, -1, 4)
+        }
+        if mode == 2 {
+            list: shared3.args2(^g, [Int]{val, scaled})
+            ^_: shared3.emit2(^g, shared3.Op2.DropList, -1, -1, list, 2, 4)
+        }
+        ^_: shared3.emit2(^g, shared3.Op2.Add, total, total, val, shared3.OVERFLOW_WRAP, 4)
+        ^_: shared3.emit2(^g, shared3.Op2.Add, i, i, c1, shared3.OVERFLOW_WRAP, 5)
+        ^_: shared3.emit2(^g, shared3.Op2.Br, -1, 0, -1, -1, 5)
+        shared3.end2(^g, 5)
+        shared3.end2(^g, 5)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, total, -1, -1, 6)
+        shared3.compact(^g)
+        reduced.push(shared3.opt_strength(m, ^g, shared3.facts3(g)))
+    }
+    assert(reduced[0] > 0)
+    assert_eq(reduced[1], 0)
+    assert_eq(reduced[2], 0)
+}
+
 shared3: module {
+// Whether `stride` may be a constant and `index` a slot a Loop steps.
+strength_scales: fn(f: Function, facts: Facts, index: Int, stride: Int) -> Bool {
+    if index < 0 || stride < 0 { return false }
+    if stride >= f.param_count && (facts.defs[stride] != 1 || f.op[facts.def_at[stride]] != .Const) { return false }
+    if index < f.param_count || facts.defs[index] != 1 { return true }
+    op: f.op[facts.def_at[index]]
+    op == .Add || op == .Sub
+}
+
 // Rewrites derived linear induction variables in `f`.
 // Returns the number of multiplications strength-reduced.
-opt_strength: fn(m: Module, f: ^Function) -> Int {
+opt_strength: fn(m: Module, f: ^Function, facts: Facts) -> Int {
     count: f.op.len()
     if count < 6 { return 0 }
-    // Only a wrapping Mul inside a Loop can be reduced: look for one before
-    // counting every slot's writes and reads.
+    // Only a wrapping Mul inside a Loop of something stepped by a constant
+    // can be reduced: look for one before counting every slot's writes.
     ^has_mul: false
     ^loop_end_at: -1
     loop at in 0..<count {
         op: f.op[at]
         if op == .Loop && f.a[at] > loop_end_at { loop_end_at = f.a[at] }
         if op == .Mul && at < loop_end_at && f.c[at] == OVERFLOW_WRAP {
-            has_mul = true
-            break
+            if strength_scales(f, facts, f.a[at], f.b[at]) || strength_scales(f, facts, f.b[at], f.a[at]) {
+                has_mul = true
+                break
+            }
         }
     }
     if !has_mul { return 0 }
@@ -105,8 +167,8 @@ opt_strength: fn(m: Module, f: ^Function) -> Int {
             write_at[w] = at
         }
         op: f.op[at]
-        if op == .Drop || op == .Close {
-            s: f.a[at]
+        loop k in 0..<ended_count(f, at) {
+            s: ended_slot(f, at, k)
             if s >= 0 && s < slots { dropped[s] = true }
         }
         x64_reads_into(f, at, ^reads)

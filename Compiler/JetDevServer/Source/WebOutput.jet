@@ -15,6 +15,12 @@ PRIVATE_MODE: 0o700
 // Backup directory names tried before publication gives up.
 CHILD_ATTEMPTS: 100
 
+// Keep the identity observed before each rename, even if a later sync fails.
+OutputMove: struct {
+    slot: Int,
+    id: files.FileID,
+}
+
 // A held output directory and the canonical path it was opened at.
 OutputAuthority: struct {
     path: String,
@@ -40,15 +46,21 @@ OutputAuthority: struct {
     }
 
     // Move the member `name` into `destination` under the same name,
-    // replacing a regular destination member, and check that the published
+    // refusing an occupied destination, and check that the published
     // file is the one that left this directory.
-    rename_file_to: fn(self, name: String, destination: OutputAuthority) -[FS]> IOError! {
+    rename_file_to: fn(self, name: String, destination: OutputAuthority, moved: ^[OutputMove], slot: Int, expected: files.FileID?{None}) -[FS]> IOError! {
         normal_name(name)!
-        source: output_member(self.directory, self.path, name)!
         if output_member(destination.directory, destination.path, name) == .Err(error) {
             if !(error == .NotFound(_)) { return Err(error) }
         }
-        self.directory.rename(name, name, into: Val(destination.directory), if_exists: .Replace)!
+        source: output_member(self.directory, self.path, name)!
+        if expected == .Val(id) && source.id != id {
+            return Err(output_denied(files.join(self.path, name), "web output changed before rollback"))
+        }
+        self.directory.rename(name, name, into: Val(destination.directory), if_exists: .Refuse)!
+        moved.push(OutputMove{slot: slot, id: source.id.copy()})
+        destination.directory.fsync()!
+        self.directory.fsync()!
         published: output_member(destination.directory, destination.path, name)!
         if published.id != source.id {
             return Err(output_denied(files.join(destination.path, name), "published web output identity changed"))
@@ -56,13 +68,16 @@ OutputAuthority: struct {
     }
 
     // Remove the member `name`; a missing member is success.
-    remove_file_if_exists: fn(self, name: String) -[FS]> IOError! {
+    remove_file_if_exists: fn(self, name: String, expected: files.FileID) -[FS]> IOError! {
         normal_name(name)!
-        output_member(self.directory, self.path, name) !! {
+        entry: output_member(self.directory, self.path, name) !! {
             if err == .NotFound(_) {
                 return
             }
             return Err(err)
+        }
+        if entry.id != expected {
+            return Err(output_denied(files.join(self.path, name), "web backup changed before cleanup"))
         }
         self.directory.remove(name)!
     }
@@ -188,8 +203,8 @@ output_publish: fn(staging: String, out_dir: String, root: String) -[FS, Env]> I
         if staged { staged_names.push(index) }
     }
     backup: output_root.create_unique_child(".jet-web-publication")!
-    ^backed_up: [Int]{}
-    ^published: [Int]{}
+    ^backed_up: [OutputMove]{}
+    ^published: [OutputMove]{}
     ^failure: IOError?{None}
     loop index in names {
         if failure != None { break }
@@ -197,8 +212,7 @@ output_publish: fn(staging: String, out_dir: String, root: String) -[FS, Env]> I
         if output_root.has_file(name) == {
             .Ok(present) -> {
                 if present {
-                    backed_up.push(index)
-                    if output_root.rename_file_to(name, backup) == .Err(error) {
+                    if output_root.rename_file_to(name, backup, ^backed_up, index) == .Err(error) {
                         failure = Val(error)
                     }
                 }
@@ -208,25 +222,34 @@ output_publish: fn(staging: String, out_dir: String, root: String) -[FS, Env]> I
     }
     loop index in staged_names {
         if failure != None { break }
-        published.push(index)
-        if staging_root.rename_file_to(all_members[index], output_root) == .Err(error) { failure = Val(error) }
+        if staging_root.rename_file_to(all_members[index], output_root, ^published, index) == .Err(error) { failure = Val(error) }
     }
     if failure == .Val(error) {
+        // Move new outputs back to their empty staging slots. Never
+        // unlink a replacement or discard a backup that did not restore.
+        ^restored: [OutputMove]{}
+        ^unresolved: [String]{}
         published.reverse()
-        loop index in published {
-            output_root.remove_file_if_exists(all_members[index]).drop("rollback continues past a member it can't remove")
+        loop item in published {
+            index: item.slot
+            if output_root.rename_file_to(all_members[index], staging_root, ^restored, index, expected: Val(item.id)) == .Err(problem) {
+                unresolved.push("{all_members[index]}: {problem:Debug}")
+            }
         }
         backed_up.reverse()
-        loop index in backed_up {
-            backup.rename_file_to(all_members[index], output_root).drop("rollback continues past a member it can't restore")
+        loop item in backed_up {
+            index: item.slot
+            if backup.rename_file_to(all_members[index], output_root, ^restored, index, expected: Val(item.id)) == .Err(problem) {
+                unresolved.push("{all_members[index]}: {problem:Debug}")
+            }
         }
-        loop index in names {
-            backup.remove_file_if_exists(all_members[index]).drop("the backup directory is removed below when empty")
+        if unresolved.len() > 0 {
+            return Err(output_denied(backup.path, "publication failed ({error:Debug}), recovery incomplete in `{backup.path}`: {unresolved.join(", ")}"))
         }
-        output_root.remove_child_directory(files.basename(backup.path)).drop("a leftover backup directory holds no published bytes")
+        output_root.remove_child_directory(files.basename(backup.path)).drop("only an empty backup directory remains")
         return Err(error)
     }
-    loop index in names { backup.remove_file_if_exists(all_members[index])! }
+    loop item in backed_up { backup.remove_file_if_exists(all_members[item.slot], item.id)! }
     output_root.remove_child_directory(files.basename(backup.path))!
 }
 
@@ -289,6 +312,26 @@ test_stage: fn(staging: String) -[FS]> {
     loop entry in files.list_dir(output) !! panic("list output") {
         assert(!entry.name.starts_with(".jet-web-publication"), "publication removes its backup directory")
     }
+    files.remove_all(root) !! panic("cleanup")
+}
+
+#Test("web output rollback leaves a concurrent replacement in place") {
+    root: test_root("rollback")
+    output: output_open(root, root) !! panic("open root")
+    stage: output.create_unique_child("stage") !! panic("open stage")
+    name: "app.js"
+    staged: files.join(stage.path, name)
+    live: files.join(root, name)
+    files.write(staged, "ours") !! panic("stage file")
+    ^published: [OutputMove]{}
+    stage.rename_file_to(name, output, ^published, 0) !! panic("publish")
+    files.rename(live, files.join(root, "previous")) !! panic("move first output")
+    files.write(live, "theirs") !! panic("concurrent replacement")
+    ^restored: [OutputMove]{}
+    assert(output.rename_file_to(name, stage, ^restored, 0, expected: Val(published[0].id)) == .Err(_), "refuse to move another writer's file")
+    assert_eq(files.read(live) !! panic("live output"), "theirs")
+    assert(!files.exists(staged), "rollback left staging empty")
+    assert_eq(restored.len(), 0)
     files.remove_all(root) !! panic("cleanup")
 }
 

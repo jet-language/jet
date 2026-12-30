@@ -16,6 +16,7 @@ use {
     names: jet_foundation.names
     runtime_routes
     type_views: jet_foundation.type_views
+    types_mod: jet_foundation.types
 }
 
 // `tree[key]`: reads a native Dyn.Object entry in place through
@@ -179,7 +180,7 @@ dyn_object_layout: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         _: shared3.fail_slot(^b, span, "Dyn.Object entry stride does not match the native index layout")
         return None
     }
-    Val(DynObject{object: object, payload: payload, entry_row: entry_row, entry: entry})
+    Val(DynObject{object: object, payload: payload.copy(), entry_row: entry_row, entry: entry})
 }
 
 // The address of the first entry of the native Dyn `tree`'s Object whose key
@@ -420,10 +421,10 @@ dyn_write_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     tag: if key { layout.object } else {
         shared3.variant_index2(p, dyn_row, "Array") ?? return shared3.fail_slot(^b, span, "canonical Dyn has no Array variant")
     }
-    payload: if key { layout.payload } else {
+    payload: if key { layout.payload.copy() } else {
         members: shared3.variant_members(^m, p, dyn_row, [foundation.TypeID]{}, tag) ?? [shared3.Member]{}
         if members.len() != 1 || members[0].boxed { return shared3.fail_slot(^b, span, "Dyn.Array has no inline List") }
-        members[0]
+        members[0].copy()
     }
     selector: shared3.load_word(p, ^m, ^b, current, 0)
     expected: shared3.word_const(^m, ^b, tag)
@@ -1006,7 +1007,7 @@ codec_impl: fn(m: ^shared3.Module, p: shared3.Program, concrete: foundation.Type
         if shared3.function_row2(p, p.functions[row].key) != (Val(row)) { skip }
         found_args: if p.functions[row].kind == {
             .Method(_, owner_type) -> codec_impl_args(^m, p, p.functions[row], owner_type, identity, declaration, concrete)
-            .TraitMethod(_, _, owner_type, trait_name, _) -> if shared3.short_name(shared3.symbol_key2(p, trait_name)) == codec { codec_impl_args(^m, p, p.functions[row], owner_type, identity, declaration, concrete) } else { None }
+            .TraitMethod(_, _, owner_type, trait_name, _) -> if types_mod.symbol_owned_trait_name(trait_name) == codec { codec_impl_args(^m, p, p.functions[row], owner_type, identity, declaration, concrete) } else { None }
             .TopLevel -> None
         }
         if found_args == .Val(args) {

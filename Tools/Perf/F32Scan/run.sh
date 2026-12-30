@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Exhaustive binary32 scan: every one of the 2^32 binary32 inputs of a core.math
 # F32 function, checked against the correctly rounded result MPFR gives. The
-# receipt shows whether the function is correctly rounded to nearest.
+# receipt shows whether the function is correctly rounded to nearest. A
+# function of two operands (pow, hypot, atan2, ...) is scanned over every first
+# operand with one derived second operand each (check.c's `second`), and their receipt says so.
 #
 # usage: Tools/Perf/F32Scan/run.sh [--jet PATH] [--out DIR] [--jobs N]
 #                                  [--threads N] [--chunk-bits B]
@@ -18,7 +20,8 @@
 # finished chunk leaves $out/FUNCTION/cB-NNNN.txt (B the chunk bits): its first
 # 100 MISROUNDED lines, its summary line (function, lo, hi, inputs,
 # misrounded) and the seconds it took. A rerun skips finished chunks, so an
-# interrupted scan resumes where it stopped; delete $out/FUNCTION to rescan
+# interrupted scan resumes where it stopped, also inside a chunk: each sixteenth
+# of one is kept (cB-NNNN.txt.pP) until the chunk is whole. Delete $out/FUNCTION to rescan
 # after a change to Core. After each run the script rewrites
 # $out/FUNCTION.receipt from the chunk files of the same chunk bits: complete
 # (all 2^32 inputs) or partial, the inputs scanned, the misrounded count, the
@@ -87,25 +90,35 @@ mpfr_flags=${MPFR_FLAGS:-$(pkg-config --cflags --libs mpfr 2> /dev/null || echo 
 (cd "$here" && "$jet" build --quiet -O2 "${threads[@]}" --output-dir "$out/bin" scan.jet) || { echo "jet build failed" >&2; exit 2; }
 "$jet" --version 2>&1 | awk 'NR == 1' > "$out/bin/toolchain.txt"
 
-# chunk FUNCTION INDEX: scan and check one chunk; a finished chunk's file
-# appears only when both halves ran to the end.
+# chunk FUNCTION INDEX: scan and check one chunk in sixteen parts. A part's file
+# appears only when both halves ran to the end, the chunk's when it has all.
 chunk() {
-  local fn=$1 index=$2 lo hi file start status
-  lo=$((index << chunk_bits))
-  hi=$(((index + 1) << chunk_bits))
+  local fn=$1 index=$2 file part i lo size=$((1 << (chunk_bits - 4))) start status
   file=$(printf '%s/%s/c%d-%04d.txt' "$out" "$fn" "$chunk_bits" "$index")
   [ -f "$file" ] && return 0
-  start=$(date +%s)
   set -o pipefail
-  "$out/bin/scan" "$fn" "$lo" "$hi" | "$out/bin/check" "$fn" "$lo" "$hi" > "$file.tmp"
-  status=$?
-  if [ $status -gt 1 ]; then
-    echo "$fn chunk $index failed with exit $status" >&2
-    rm -f "$file.tmp"
-    return 1
-  fi
-  echo "seconds $(($(date +%s) - start))" >> "$file.tmp"
-  mv "$file.tmp" "$file"
+  for i in {0..15}; do
+    part=$file.p$i
+    [ -f "$part" ] && continue
+    lo=$(((index << chunk_bits) + i * size))
+    start=$(date +%s%N)
+    "$out/bin/scan" "$fn" "$lo" $((lo + size)) | "$out/bin/check" "$fn" "$lo" $((lo + size)) > "$part.tmp"
+    status=$?
+    if [ $status -gt 1 ]; then
+      echo "$fn chunk $index part $i failed with exit $status" >&2
+      rm -f "$part.tmp"
+      return 1
+    fi
+    echo "ms $((($(date +%s%N) - start) / 1000000))" >> "$part.tmp"
+    mv "$part.tmp" "$part"
+  done
+  awk -v fn="$fn" -v lo=$((index << chunk_bits)) -v hi=$(((index + 1) << chunk_bits)) '
+    /^MISROUNDED / { if (++n <= 100) print }
+    $1 == fn && NF == 5 { inputs += $4; wrong += $5 }
+    /^ms / { ms += $2 }
+    END { print fn, lo, hi, inputs + 0, wrong + 0; print "seconds " int(ms / 1000 + 0.5); exit inputs != hi - lo }
+  ' "$file".p{0..15} > "$file.tmp" || { echo "$fn chunk $index: its parts do not add up" >&2; return 1; }
+  mv "$file.tmp" "$file" && rm -f "$file".p*
 }
 export -f chunk
 export out chunk_bits
@@ -116,14 +129,16 @@ for fn in "${functions[@]}"; do
   mkdir -p "$out/$fn"
   seq "$first" "$last" | xargs -P "$jobs" -I{} bash -c 'chunk "$0" "$1"' "$fn" {} || chunk_failed=1
   receipt=$out/$fn.receipt
-  awk -v fn="$fn" -v reference="$(< "$out/bin/reference.txt")" -v toolchain="$(< "$out/bin/toolchain.txt")" '
+  covers="every binary32 input"
+  case "$fn" in pow | powr | pown | rootn | compoundn | hypot | atan2 | atan2pi) covers="every binary32 first operand, one second operand each" ;; esac
+  awk -v fn="$fn" -v covers="$covers" -v reference="$(< "$out/bin/reference.txt")" -v toolchain="$(< "$out/bin/toolchain.txt")" '
     $1 == fn && NF == 5 { done++; inputs += $4; wrong += $5 }
     /^seconds / { seconds += $2 }
     /^MISROUNDED / { lines[++n] = $0 }
     END {
       print "f32scan receipt"
       print "function: " fn
-      if (inputs == 4294967296) print "status: complete, every binary32 input"
+      if (inputs == 4294967296) print "status: complete, " covers
       else print "status: partial, " done + 0 " chunks"
       print "inputs: " inputs + 0
       print "misrounded: " wrong + 0

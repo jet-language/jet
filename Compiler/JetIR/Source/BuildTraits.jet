@@ -43,7 +43,7 @@ trait_first: fn(seen: ^names_mod.NameTable, text: String) -> Bool {
     names_mod.name_count(seen) > before
 }
 
-// The instances `boxed` holds of the trait of short name `short`.
+// The instances `boxed` holds of the trait of identity `short`.
 trait_boxed_of: fn(boxed: shared3.TraitBoxed, short: String) -> [foundation.TypeID] {
     id: names_mod.name_find(boxed.traits, short) ?? return [foundation.TypeID]{}
     boxed.instances[names_mod.name_index(id)].copy()
@@ -114,7 +114,7 @@ trait_boxed_candidate: fn(table: foundation.Interner, concrete: foundation.TypeI
     if bounds.len() != 1 {
         return
     }
-    trait_boxed_candidate_short(table, concrete, shared3.short_name(bounds[0]), ^out)
+    trait_boxed_candidate_short(table, concrete, bounds[0].copy(), ^out)
 }
 
 // `concrete` boxed as a value of `target`, into ir_trait_boxed's `boxed`
@@ -129,7 +129,7 @@ trait_boxed_put: fn(m: shared3.Module, p: shared3.Program, boxed: ^shared3.Trait
     if bounds.len() != 1 {
         return
     }
-    short: shared3.short_name(bounds[0])
+    short: bounds[0].copy()
     shared3.trait_boxed_put_short(p, ^boxed, ^seen, concrete, short)
 }
 
@@ -166,6 +166,7 @@ trait_last_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         if bounds.len() == 1 { owners = [loop each_type in shared3.trait_implementers(p, bounds[0]) { shared3.tid_syntax(m, p, each_type) }] }
     }
     key: shared3.load_word(p, ^m, ^a, at, 0)
+    ^open: 0
     loop concrete in owners {
         ^payload_row: -1
         concrete_id: shared3.intern_tid(^m, p, concrete)
@@ -181,8 +182,14 @@ trait_last_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
         box_bytes: shared3.trait_box_bytes(m, payload_row)
         bytes: shared3.word_const(^m, ^a, box_bytes)
         shared3.free2(p, ^m, ^a, at, bytes)
-        shared3.end2(^a.f, a.line)
+        shared3.else2(^a.f, a.line)
+        open += 1
     }
+    // A key of no implementer is no trait value's box: it was freed before.
+    // The free says so under the checked heap.
+    bytes: shared3.word_const(^m, ^a, 8)
+    shared3.free2(p, ^m, ^a, at, bytes)
+    loop _ in 0..<open { shared3.end2(^a.f, a.line) }
     shared3.last_helper_finish(^m, ^b, a, id, helper_key)
 }
 
@@ -261,7 +268,7 @@ TraitDispatchTargets: struct {
 }
 
 trait_collect_targets: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, owner: foundation.SymbolID, method_name: String, span: foundation.Span) -> TraitDispatchTargets {
-    short: shared3.short_name(shared3.symbol_key2(p, owner))
+    short: types.trait_dispatch_key(p.symbols, owner)
     candidates: p.trait_methods.rows[shared3.trait_method_slot(p.trait_methods, short, method_name)]
     trait_collect_targets_in(^m, p, ^b, candidates, short, Val(owner), "", span)
 }
@@ -453,7 +460,7 @@ trait_arm_instance: fn(m: shared3.Module, p: shared3.Program, ty: foundation.Typ
 
 #Test("pending route operands keep fresh trait receivers across a dispatch poll") {
     ^symbols: types.symbol_table()
-    owner: types.symbol_intern(^symbols, "main.Input")
+    owner: types.symbol_mint(^symbols, types.SymbolKind.Trait, "main", "", "Input")
     symbol: types.symbol_intern(^symbols, "main.Source.read")
     ^table: foundation.interner()
     ty: foundation.type_intern_syntax(^table, foundation.Type.TraitObject{bounds: [String]{"main.Input"}})
@@ -504,13 +511,15 @@ trait_arm_instance: fn(m: shared3.Module, p: shared3.Program, ty: foundation.Typ
 }
 
 // `impl <owner>.Bare {}`: an implementation that declares no method.
-test_empty_impl: fn(owner: foundation.TypeID) -> foundation.TImplDef {
-    foundation.TImplDef{module_identity: names_mod.module_none(), key: "", span: foundation.Span{start: 0, end: 0}, self_type: owner, trait_name: Val("main.Bare"), trait_ref: None, associated_types: [declarations_mod.TAssociatedTypeValue]{}, constants: [declarations_mod.TTraitConstantValue]{}, methods: [String]{}, delegation_field: None, compiler_generated: false, serde: None, operator_rhs: foundation.type_none(), operator_marker: None, target_os: None}
+test_empty_impl: fn(id: foundation.SymbolID, owner: foundation.TypeID) -> foundation.TImplDef {
+    foundation.TImplDef{module_identity: names_mod.module_none(), key: "", span: foundation.Span{start: 0, end: 0}, self_type: owner, trait_name: Val("main.Bare"), trait_ref: Val(id), associated_types: [declarations_mod.TAssociatedTypeValue]{}, constants: [declarations_mod.TTraitConstantValue]{}, methods: [String]{}, delegation_field: None, compiler_generated: false, serde: None, operator_rhs: foundation.type_none(), operator_marker: None, target_os: None}
 }
 
 #Test("an implementation that declares no method makes its owner an implementer of its trait, once") {
-    impls: [foundation.TImplDef]{test_empty_impl(foundation.TYPE_ID_INT), test_empty_impl(foundation.TYPE_ID_STRING), test_empty_impl(foundation.TYPE_ID_INT)}
-    p: shared3.program_declared([foundation.TTypeDef]{}, impls, [foundation.TConstantDef]{}, [foundation.FnBody]{}, types.symbol_table(), foundation.interner())
+    ^symbols: types.symbol_table()
+    id: types.symbol_mint(^symbols, types.SymbolKind.Trait, "main", "", "Bare")
+    impls: [foundation.TImplDef]{test_empty_impl(id, foundation.TYPE_ID_INT), test_empty_impl(id, foundation.TYPE_ID_STRING), test_empty_impl(id, foundation.TYPE_ID_INT)}
+    p: shared3.program_declared([foundation.TTypeDef]{}, impls, [foundation.TConstantDef]{}, [foundation.FnBody]{}, ^^symbols, foundation.interner())
     owners: shared3.trait_implementers(p, "main.Bare")
     assert(owners.len() == 2)
     assert(owners[0] == foundation.TYPE_ID_INT)
@@ -583,8 +592,8 @@ mark_trait: fn(m: ^Module, row: Int) -> Int {
 // Whether `row` is a trait value row (ir_mark_trait).
 trait_row: fn(m: Module, row: Int) -> Bool { name2(m, m.types[row].clone) == trait_share() }
 
-// The concrete implementers of every trait short name (ir_trait_implementers):
-// a table of the traits' short names, each trait's implementers in function,
+// The concrete implementers of every trait identity (ir_trait_implementers):
+// a table of the traits' identitys, each trait's implementers in function,
 // `empty_impls`, then `trait_boxed` order without repeats by
 // `trait_identity_in`, and the input counts the table was built from so a
 // program mutated outside `program_bind` never reads a stale table.
@@ -592,7 +601,6 @@ TraitImplementers: struct {
     traits: names_mod.NameTable{names_mod.name_table_sized(2)},
     owners: [[foundation.TypeID]]{[[foundation.TypeID]]{[foundation.TypeID]{}}},
     fn_count: Int{0},
-    impl_count: Int{0},
     empty_count: Int{0},
     boxed_count: Int{0},
     ready: Bool{false},
@@ -608,14 +616,13 @@ priv trait_implementers_put: fn(table: ^TraitImplementers, seen: ^[names_mod.Nam
     table.owners[row].push(owner)
 }
 
-// Builds `p.trait_implementers` once for every trait short name in the same
+// Builds `p.trait_implementers` once for every trait identity in the same
 // order as `trait_implementers_scan`: `p.functions`, then `p.empty_impls`,
 // then `p.trait_boxed`, deduplicated per trait by `trait_identity_in`.
 trait_implementers_table: fn(p: Program) -> TraitImplementers {
     if p.functions.len() == 0 && p.empty_impls.len() == 0 && p.trait_boxed.count == 0 {
         return TraitImplementers{
             fn_count: 0,
-            impl_count: p.impl_traits.len(),
             empty_count: 0,
             boxed_count: 0,
             ready: true,
@@ -625,7 +632,6 @@ trait_implementers_table: fn(p: Program) -> TraitImplementers {
         traits: names_mod.name_table_sized(32),
         owners: [[foundation.TypeID]]{[foundation.TypeID]{}},
         fn_count: p.functions.len(),
-        impl_count: p.impl_traits.len(),
         empty_count: p.empty_impls.len(),
         boxed_count: p.trait_boxed.count,
         ready: true,
@@ -636,21 +642,10 @@ trait_implementers_table: fn(p: Program) -> TraitImplementers {
         if function.kind == {
             .TraitMethod(_, _, owner_type, trait_name, _) -> {
                 if foundation.type_is_none(owner_type) || owner_generic(p, owner_type) { skip }
-                short: short_name(symbol_key2(p, trait_name))
+                short: types.trait_dispatch_key(p.symbols, trait_name)
                 trait_implementers_put(^table, ^seen, short, trait_identity_in(p, owner_type), owner_type)
             }
-            .Method(_, owner_type) -> {
-                if p.impl_traits.len() == 0 || foundation.type_is_none(owner_type) || owner_generic(p, owner_type) { skip }
-                owner_key: render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
-                slot: binding_get(p.impl_slots, owner_key, function.name, function.module_identity.id) ?? -1
-                if slot >= 0 && p.impl_traits[slot].len() > 0 {
-                    identity: trait_identity_in(p, owner_type)
-                    loop trait_short in p.impl_traits[slot] {
-                        trait_implementers_put(^table, ^seen, trait_short, identity, owner_type)
-                    }
-                }
-            }
-            .TopLevel -> {}
+            .Method(_, _) | .TopLevel -> {}
         }
     }
     loop declared in p.empty_impls {
@@ -677,20 +672,11 @@ priv trait_implementers_scan: fn(p: Program, short: String) -> [foundation.TypeI
         ^owner: foundation.type_none()
         if function.kind == {
             .TraitMethod(_, _, owner_type, trait_name, _) -> {
-                if short_name(symbol_key2(p, trait_name)) == short {
+                if types.trait_dispatch_key(p.symbols, trait_name) == short {
                     owner = owner_type
                 }
             }
-            .Method(_, owner_type) -> {
-                owner_key: render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
-                slot: binding_get(p.impl_slots, owner_key, function.name, function.module_identity.id) ?? -1
-                if slot >= 0 {
-                    loop trait_short in p.impl_traits[slot] {
-                        if trait_short == short { owner = owner_type }
-                    }
-                }
-            }
-            .TopLevel -> {}
+            .Method(_, _) | .TopLevel -> {}
         }
         if foundation.type_is_none(owner) { skip }
         concrete: owner
@@ -721,8 +707,8 @@ priv trait_implementers_scan: fn(p: Program, short: String) -> [foundation.TypeI
 // owner's implementation serves. A dynamic call selects among the same
 // owners.
 trait_implementers: fn(p: Program, bound: String) -> [foundation.TypeID] {
-    short: short_name(bound)
-    if p.trait_implementers.ready && p.trait_implementers.fn_count == p.functions.len() && p.trait_implementers.impl_count == p.impl_traits.len() && p.trait_implementers.empty_count == p.empty_impls.len() && p.trait_implementers.boxed_count == p.trait_boxed.count {
+    short: bound.copy()
+    if p.trait_implementers.ready && p.trait_implementers.fn_count == p.functions.len() && p.trait_implementers.empty_count == p.empty_impls.len() && p.trait_implementers.boxed_count == p.trait_boxed.count {
         id: names_mod.name_find(p.trait_implementers.traits, short) ?? return [foundation.TypeID]{}
         return [loop each_type in p.trait_implementers.owners[names_mod.name_index(id)] { foundation.TypeID{id: each_type.id} }]
     }
@@ -730,7 +716,7 @@ trait_implementers: fn(p: Program, bound: String) -> [foundation.TypeID] {
 }
 
 // The generic instances the bound functions box as values of each trait
-// (ir_trait_boxed): a table of the traits' short names, and each one's
+// (ir_trait_boxed): a table of the traits' identitys, and each one's
 // instances by its id there.
 TraitBoxed: struct {
     traits: names_mod.NameTable{names_mod.name_table_sized(2)},
@@ -789,7 +775,7 @@ scan_function_nodes: fn(fn_row: Int, function: foundation.FnBody, check_boxed: B
                     installs.push(EffectInstall{token: guard.effect_token.copy(), word: context_key_word(guard.key)})
                 }
                 if check_boxed && guard.effect_trait != "" && guard.borrowed && !foundation.type_is_none(guard.concrete_type) {
-                    trait_boxed_candidate_short(type_table, body.type(type_table, function.tree, guard.value), short_name(guard.effect_trait), ^boxed)
+                    trait_boxed_candidate_short(type_table, body.type(type_table, function.tree, guard.value), types.trait_source_identity(guard.effect_trait), ^boxed)
                 }
             }
         }
@@ -962,7 +948,7 @@ method_key2: fn(m: Module, p: Program, receiver: foundation.TypeID, method: foun
     if function_row2(p, method_key) != None { return method_key }
     owner: method.trait_owner ?? return method_key
     concrete: trait_identity(m, p, receiver)
-    candidates: p.trait_methods.rows[trait_method_slot(p.trait_methods, short_name(symbol_key2(p, owner)), method.name)]
+    candidates: p.trait_methods.rows[trait_method_slot(p.trait_methods, types.trait_dispatch_key(p.symbols, owner), method.name)]
     loop row in candidates {
         implementer: trait_implementer(p, row, owner)
         if foundation.type_is_none(implementer) { skip }
@@ -1004,7 +990,7 @@ trait_implementer_head: fn(m: Module, p: Program, implementer: foundation.TypeID
 }
 
 // The constant key of trait constant `name` of the implementation of trait
-// `trait_short` (its short name) for the type of identity `owner`.
+// `trait_short` (its identity) for the type of identity `owner`.
 trait_constant_key: fn(trait_short: String, owner: String, name: String) -> String {
     "trait-constant:{trait_short}|{owner}|{name}"
 }
@@ -1028,7 +1014,7 @@ trait_constant: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, o
     if trait_short == body.COMPTIME_SITE_TRAIT {
         return constant2(^m, p, ^b, ty, body.comptime_site_constant_key(p.interner, m.type_delta, name, untag2(m, p, concrete)), span)
     }
-    if trait_short == "Decode" && name == DECODE_ENV_NAMES {
+    if trait_short == body.DECODE_ENV_TRAIT && name == DECODE_ENV_NAMES {
         return decode_env_names(^m, p, ^b, ty, concrete, span)
     }
     exact: trait_constant_key(trait_short, trait_identity(m, p, concrete), name)

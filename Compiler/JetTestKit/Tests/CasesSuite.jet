@@ -212,26 +212,16 @@ use {
     assert_eq(common.kit_cases_known_verdict(grammar, "#3590 REFUSED: store-ingest Store is not a package").verdict.status, "REFUSED")
 }
 
-#Test("processes a case leaves running in its scratch are stopped before the scratch goes") {
+#Test("processes a case leaves running in its own group or session are reaped at the case's end") {
     root: shared3.cases_test_root("strays")
     scratch: files.join(root, "scratch")
-    // Job control gives the background sleep a process group of its own, so the
-    // step's own group sweep misses it, as it misses a core.process grandchild.
+    // Job control gives the background sleep a process group of its own; the
+    // per-case subreaper stops and reaps it before kit_cases_run returns.
     shared3.cases_test_source(root, "stray", "step: jet -c 'set -m; sleep 300 >/dev/null 2>&1 & echo $!'\n")
     outcome: common.kit_cases_run(shared3.cases_test_entry("stray"), shared3.cases_test_context(root, scratch))![0].copy()
     assert_eq(outcome.verdict.status, "PASS")
     pid: Int.parse(outcome.run.stdout.trim()) !! panic("stray pid: {outcome.run.stdout}")
-    assert(common.kit_steps_process_nonzombie(pid, "proc-readable-nonzombie"))
-    common.kit_exec_stop_strays(scratch)
-    ^stopped: false
-    loop _ in 0..<500 {
-        if !common.kit_steps_process_nonzombie(pid, "proc-readable-nonzombie") {
-            stopped = true
-            break
-        }
-        time.sleep(10ms)
-    }
-    assert(stopped)
+    assert(!common.kit_steps_process_nonzombie(pid, "proc-readable-nonzombie"))
     files.remove_all(root) !! panic("remove stray case scratch")
 }
 

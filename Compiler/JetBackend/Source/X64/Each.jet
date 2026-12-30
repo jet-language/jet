@@ -1,0 +1,411 @@
+// A loop that makes each element from the elements at the same place in its
+// lists, as an asm leaf's body (JetIR OptReduce.jet), written for that loop:
+// `spec` says what one turn does. The bytes run with
+//
+//   rdi  the run's first index, as a raw word
+//   rsi  the index it ends before, as a raw word
+//   rdx, rcx, r8, r9   the address of element 0 of each list
+//   xmm0...            the Floats that stay the same
+//
+// and leave in rax the index the loop goes on from: the first index plus a
+// multiple of four (bytes: eight). Those turns are done; the leaf leaves the
+// last ones, under four (eight), to the loop, and all of them when
+// - 0 <= first < end isn't so, or end is no inline Int;
+// - an element it writes lies within one step of an element of another
+//   list, so a later turn could read what an earlier one wrote;
+// - the processor has no AVX2.
+//
+// `spec` is "b<lists>s<Floats>" and then per operation a letter and two
+// letters `a`.. for its operands, 0 to 25 (an unused one is `a`):
+//   l list, -      the Float element
+//   s Float, -     one that stays the same
+//   p, m, t, d     left + right, left - right, left * right, left / right
+//   q value, -     the square root
+//   w list, value  writes the element
+//
+// For lists of U8 the spec starts with "u" and its numbers are Ints:
+//   l list, -      the element
+//   s number, -    one that stays the same, raw words in the registers after
+//                  the lists' (at most four of both), each from 0 to 255 or
+//                  the leaf does nothing
+//   c high, low    the literal 26 * high + low
+//   p, m, t        left + right, left - right, left * right
+//   a, o, x        left and, or, xor right
+//   r value, count shifted right by count
+//   w list, value  writes the element, in the loop a U8 made from the value
+// They are computed in 16-bit lanes. byte_ranges proves that each one fits
+// its lane whatever the elements are; where it doesn't, there is no leaf. A
+// written value it can't prove to be a U8 is tested: a step with one that
+// isn't stores nothing and ends the leaf there, so the loop makes that
+// element itself and stops as it always did.
+//
+// A value is named by its operation's place. Every element sees the same
+// operations on the same operands in the same order as in the loop, for
+// Floats one IEEE operation each, so the bits are the loop's.
+//
+// Only caller-saved registers are written, rsp is balanced, and the code
+// falls through its last byte.
+
+use encoder
+
+X64_EACH_PREFIX: "jet_rt_each_"
+
+X64_EACH_LISTS: 4
+
+X64_EACH_FLOATS: 6
+
+X64_EACH_VALUES: 26
+
+// An operation's letter, as the byte in the spec.
+OP_LOAD: 108
+
+OP_SAME: 115
+
+OP_ADD: 112
+
+OP_SUB: 109
+
+OP_MUL: 116
+
+OP_DIV: 100
+
+OP_ROOT: 113
+
+OP_WRITE: 119
+
+OP_LITERAL: 99
+
+OP_AND: 97
+
+OP_OR: 111
+
+OP_XOR: 120
+
+OP_SHIFT: 114
+
+// A spec for lists of U8 starts with this byte.
+OF_BYTES: 117
+
+Operation: struct { kind: Int, a: Int, b: Int }
+
+// The spec in an each leaf's key ("jet_rt_each_<spec>#asm"), or "".
+x64_each_spec: fn(key: String) -> String {
+    if !key.starts_with(X64_EACH_PREFIX) || !key.ends_with("#asm") { return "" }
+    key.slice(X64_EACH_PREFIX.len(), key.len() - 4)
+}
+
+// Empty bytes when its values need more registers than there are.
+x64_each_leaf: fn(spec: String) -> encoder.X64SimdLeaf {
+    text: spec.bytes()
+    of_bytes: Int{text[0]} == OF_BYTES
+    size: if of_bytes { 1 } else { 8 }
+    lists: Int{text[1]} - 48
+    floats: Int{text[3]} - 48
+    ^ops: [Operation]{}
+    ^at: 4
+    loop at + 2 < text.len() {
+        ops.push(Operation{kind: Int{text[at]}, a: Int{text[at + 1]} - 97, b: Int{text[at + 2]} - 97})
+        at += 3
+    }
+    none: encoder.X64SimdLeaf{bytes: [U8]{}, simd_sites: [Int]{}}
+    ranges: if of_bytes { byte_ranges(ops) } else { [Span]{} }
+    if of_bytes && (ranges.len() == 0 || lists + floats > X64_EACH_LISTS) { return none }
+    // Where each value is read last; a written byte's value stays to the end.
+    ^last: [loop _ in ops { -1 }]
+    loop (k, op) in ops {
+        if op.kind == OP_LOAD || op.kind == OP_SAME || op.kind == OP_LITERAL { skip }
+        if op.kind != OP_WRITE && last[op.a] < k { last[op.a] = k }
+        if op.kind != OP_ROOT && op.kind != OP_SHIFT && last[op.b] < k { last[op.b] = if of_bytes && op.kind == OP_WRITE { ops.len() } else { k } }
+    }
+    bases: [Int]{encoder.X64_RDX, encoder.X64_RCX, encoder.X64_R8, encoder.X64_R9}
+    ^code: encoder.x64_code()
+    ^leaves: [Int]{}
+    encoder.x64_test_rr(^code, encoder.X64_RDI, encoder.X64_RDI)
+    leaves.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.S))
+    encoder.x64_mov_rr(^code, encoder.X64_R11, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R11, encoder.X64_R11)
+    leaves.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.O))
+    // rsi the elements left, each base the address of its next element.
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_RSI, encoder.X64_RDI)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_RSI, if of_bytes { 8 } else { 4 })
+    leaves.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.L))
+    if of_bytes {
+        loop number in 0..<floats {
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, bases[lists + number], 255)
+            leaves.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.A))
+        }
+    }
+    loop list in 0..<lists { encoder.x64_lea_indexed(^code, bases[list], bases[list], encoder.X64_RDI, size, 0) }
+    // No written element within one step of 16 of another list's.
+    loop list in 0..<lists {
+        if !writes_list(ops, list) { skip }
+        loop other in 0..<lists {
+            if other == list || (other < list && writes_list(ops, other)) { skip }
+            encoder.x64_mov_rr(^code, encoder.X64_R11, bases[list])
+            encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R11, bases[other])
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_R11, 16 * size)
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R11, 32 * size)
+            leaves.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.B))
+        }
+    }
+    // The probe spoils rsi.
+    encoder.x64_push(^code, encoder.X64_RSI)
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    encoder.x64_pop(^code, encoder.X64_RSI)
+    leaves.push(encoder.x64_jmp_rel32(^code))
+    wide: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, wide)
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, wide)
+    encoder.x64_pop(^code, encoder.X64_RSI)
+    if of_bytes {
+        fits: byte_steps(^code, ops, last, ranges, bases, lists, floats)
+        if !fits { return none }
+    } else {
+        loop float in 0..<floats { encoder.x64_vpbroadcastq(^code, true, float, float) }
+        fits: steps(^code, ops, last, bases, lists, floats, 4) && steps(^code, ops, last, bases, lists, floats, 1)
+        if !fits { return none }
+    }
+    encoder.x64_vzeroupper(^code)
+    loop site in leaves { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    encoder.x64_mov_rr(^code, encoder.X64_RAX, encoder.X64_RDI)
+    to_end: encoder.x64_jmp_rel32(^code)
+    probe_simd_site: encoder.x64_simd_dispatch_probe(^code, dispatch)
+    end: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, to_end, end)
+    encoder.X64SimdLeaf{bytes: code.bytes.move(), simd_sites: [Int]{dispatch.simd_site, probe_simd_site}}
+}
+
+writes_list: fn(ops: [Operation], list: Int) -> Bool {
+    loop op in ops {
+        if op.kind == OP_WRITE && op.a == list { return true }
+    }
+    false
+}
+
+// Steps of `parts` times four elements while that many are left; false when
+// the registers don't suffice.
+steps: fn(code: ^encoder.X64Code, ops: [Operation], last: [Int], bases: [Int], lists: Int, floats: Int, parts: Int) -> Bool {
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_RSI, parts * 4)
+    to_done: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+    body: code.bytes.len()
+    loop part in 0..<parts {
+        ^free: [loop ymm in 0..<16 { ymm >= floats }]
+        ^regs: [loop _ in ops { -1 }]
+        loop (k, op) in ops {
+            if op.kind == OP_SAME {
+                regs[k] = op.a
+                skip
+            }
+            if op.kind == OP_WRITE {
+                source: regs[op.b]
+                encoder.x64_vmovdqu_store(^code, true, bases[op.a], part * 32, source)
+                if last[op.b] == k && source >= floats { free[source] = true }
+                skip
+            }
+            left: if op.kind == OP_LOAD { 0 } else { regs[op.a] }
+            right: if op.kind == OP_LOAD || op.kind == OP_ROOT { left } else { regs[op.b] }
+            if op.kind != OP_LOAD {
+                if last[op.a] == k && left >= floats { free[left] = true }
+                if op.kind != OP_ROOT && last[op.b] == k && right >= floats { free[right] = true }
+            }
+            to: first_free(free)
+            if to < 0 { return false }
+            free[to] = last[k] < 0
+            regs[k] = to
+            if op.kind == {
+                OP_LOAD -> encoder.x64_vmovdqu_load(^code, true, to, bases[op.a], part * 32)
+                OP_ADD -> encoder.x64_vex_rr(^code, 1, 1, true, 0x58, to, left, right)
+                OP_SUB -> encoder.x64_vex_rr(^code, 1, 1, true, 0x5c, to, left, right)
+                OP_MUL -> encoder.x64_vex_rr(^code, 1, 1, true, 0x59, to, left, right)
+                OP_DIV -> encoder.x64_vex_rr(^code, 1, 1, true, 0x5e, to, left, right)
+                else -> encoder.x64_vex_rr(^code, 1, 1, true, 0x51, to, 0, left)
+            }
+        }
+    }
+    loop list in 0..<lists { encoder.x64_alu_ri(^code, encoder.X64Alu.Add, bases[list], parts * 32) }
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, parts * 4)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_RSI, parts * 4)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE)
+    encoder.x64_patch_rel32(^code.bytes, again, body)
+    encoder.x64_patch_rel32(^code.bytes, to_done, code.bytes.len())
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RSI, parts * 4)
+    true
+}
+
+Span: struct { low: Int, high: Int }
+
+// The lowest and highest value of each operation on bytes, or [] when one may
+// not fit a 16-bit lane, signed or not.
+byte_ranges: fn(ops: [Operation]) -> [Span] {
+    ^ranges: [Span]{}
+    loop op in ops {
+        if op.kind == OP_LOAD || op.kind == OP_SAME {
+            ranges.push(Span{low: 0, high: 255})
+            skip
+        }
+        if op.kind == OP_LITERAL {
+            literal: op.a * 26 + op.b
+            ranges.push(Span{low: literal, high: literal})
+            skip
+        }
+        if op.kind == OP_WRITE {
+            ranges.push(ranges[op.b].copy())
+            skip
+        }
+        a: ranges[op.a].copy()
+        if op.kind == OP_SHIFT {
+            if op.b > 15 { return [Span]{} }
+            ranges.push(Span{low: a.low >> op.b, high: a.high >> op.b})
+            skip
+        }
+        b: ranges[op.b].copy()
+        ^low: 0
+        ^high: 0
+        if op.kind == {
+            OP_ADD -> {
+                low = a.low + b.low
+                high = a.high + b.high
+            }
+            OP_SUB -> {
+                low = a.low - b.high
+                high = a.high - b.low
+            }
+            OP_MUL -> {
+                corners: [Int]{a.low * b.low, a.low * b.high, a.high * b.low, a.high * b.high}
+                low = corners[0]
+                high = corners[0]
+                loop corner in corners {
+                    if corner < low { low = corner }
+                    if corner > high { high = corner }
+                }
+            }
+            OP_AND -> {
+                if a.low < 0 && b.low < 0 { return [Span]{} }
+                high = if a.low < 0 || (b.low >= 0 && b.high < a.high) { b.high } else { a.high }
+            }
+            OP_OR | OP_XOR -> {
+                if a.low < 0 || b.low < 0 { return [Span]{} }
+                high = 1
+                loop high <= a.high || high <= b.high { high *= 2 }
+                high -= 1
+            }
+            else -> return [Span]{}
+        }
+        if !(low >= 0 && high <= 65535) && !(low >= -32768 && high <= 32767) { return [Span]{} }
+        ranges.push(Span{low: low, high: high})
+    }
+    ranges
+}
+
+// The steps on bytes: sixteen elements while that many are left, then eight
+// once. False when the registers don't suffice.
+byte_steps: fn(code: ^encoder.X64Code, ops: [Operation], last: [Int], ranges: [Span], bases: [Int], lists: Int, numbers: Int) -> Bool {
+    // The registers that stay: the numbers, each literal once, and the high
+    // byte of each lane when a written value needs its test.
+    ^regs: [loop _ in ops { -1 }]
+    ^literals: [Int]{}
+    ^tested: false
+    loop (k, op) in ops {
+        if op.kind == OP_SAME { regs[k] = op.a }
+        if op.kind == OP_LITERAL && last[k] >= 0 {
+            literal: ranges[k].low
+            if !literals.contains(literal) { literals.push(literal) }
+            loop (at, known) in literals {
+                if known == literal { regs[k] = numbers + at }
+            }
+        }
+        if op.kind == OP_WRITE && (ranges[k].low < 0 || ranges[k].high > 255) { tested = true }
+    }
+    mask: numbers + literals.len()
+    if tested { literals.push(65280) }
+    stay: numbers + literals.len()
+    if stay > 13 { return false }
+    loop number in 0..<numbers {
+        encoder.x64_vmovq_to_xmm(^code, number, bases[lists + number])
+        encoder.x64_vex_rr(^code, 1, 2, true, 0x79, number, 0, number)
+    }
+    loop (at, literal) in literals {
+        encoder.x64_mov_ri(^code, encoder.X64_RAX, literal)
+        encoder.x64_vmovq_to_xmm(^code, numbers + at, encoder.X64_RAX)
+        encoder.x64_vex_rr(^code, 1, 2, true, 0x79, numbers + at, 0, numbers + at)
+    }
+    ^out: [Int]{}
+    loop wide in ([Bool]{true, false}) {
+        step: if wide { 16 } else { 8 }
+        encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_RSI, step)
+        to_done: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+        body: code.bytes.len()
+        ^free: [loop ymm in 0..<16 { ymm >= stay }]
+        loop (k, op) in ops {
+            if op.kind == OP_SAME || op.kind == OP_LITERAL || op.kind == OP_WRITE { skip }
+            two: op.kind != OP_LOAD && op.kind != OP_SHIFT
+            left: if op.kind == OP_LOAD { 0 } else { regs[op.a] }
+            right: if two { regs[op.b] } else { left }
+            if op.kind != OP_LOAD && last[op.a] == k && left >= stay { free[left] = true }
+            if two && last[op.b] == k && right >= stay { free[right] = true }
+            to: first_free(free)
+            if to < 0 { return false }
+            free[to] = last[k] < 0
+            regs[k] = to
+            if op.kind == {
+                OP_LOAD -> {
+                    // vpmovzxbw
+                    encoder.x64_vex3(^code, 1, 2, false, wide, to, 0, bases[op.a])
+                    encoder.x64_byte(^code.bytes, 0x30)
+                    encoder.x64_modrm_mem(^code, to, bases[op.a], 0)
+                }
+                OP_SHIFT -> {
+                    // vpsrlw, or vpsraw for a value that may be negative
+                    encoder.x64_vex3(^code, 1, 1, false, wide, 0, to, left)
+                    encoder.x64_byte(^code.bytes, 0x71)
+                    encoder.x64_modrm_reg(^code.bytes, if ranges[op.a].low < 0 { 4 } else { 2 }, left)
+                    encoder.x64_byte(^code.bytes, op.b)
+                }
+                OP_ADD -> encoder.x64_vex_rr(^code, 1, 1, wide, 0xfd, to, left, right)
+                OP_SUB -> encoder.x64_vex_rr(^code, 1, 1, wide, 0xf9, to, left, right)
+                OP_MUL -> encoder.x64_vex_rr(^code, 1, 1, wide, 0xd5, to, left, right)
+                OP_AND -> encoder.x64_vex_rr(^code, 1, 1, wide, 0xdb, to, left, right)
+                OP_OR -> encoder.x64_vex_rr(^code, 1, 1, wide, 0xeb, to, left, right)
+                else -> encoder.x64_vex_rr(^code, 1, 1, wide, 0xef, to, left, right)
+            }
+        }
+        // Every test comes before the first store.
+        loop (k, op) in ops {
+            if op.kind != OP_WRITE || (ranges[k].low >= 0 && ranges[k].high <= 255) { skip }
+            encoder.x64_vex_rr(^code, 1, 2, wide, 0x17, regs[op.b], 0, mask)
+            out.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+        }
+        packed: first_free(free)
+        if packed < 0 { return false }
+        loop op in ops {
+            if op.kind != OP_WRITE { skip }
+            source: regs[op.b]
+            if wide { encoder.x64_vextracti128(^code, packed, source, 1) }
+            encoder.x64_vex_rr(^code, 1, 1, false, 0x67, packed, source, if wide { packed } else { source })
+            if wide { encoder.x64_vmovdqu_store(^code, false, bases[op.a], 0, packed) } else {
+                // vmovq [base], xmm
+                encoder.x64_vex3(^code, 1, 1, false, false, packed, 0, bases[op.a])
+                encoder.x64_byte(^code.bytes, 0xd6)
+                encoder.x64_modrm_mem(^code, packed, bases[op.a], 0)
+            }
+        }
+        loop list in 0..<lists { encoder.x64_alu_ri(^code, encoder.X64Alu.Add, bases[list], step) }
+        encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, step)
+        if wide {
+            encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_RSI, step)
+            again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE)
+            encoder.x64_patch_rel32(^code.bytes, again, body)
+        }
+        encoder.x64_patch_rel32(^code.bytes, to_done, code.bytes.len())
+        if wide { encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RSI, step) }
+    }
+    loop site in out { encoder.x64_patch_rel32(^code.bytes, site, code.bytes.len()) }
+    true
+}
+
+first_free: fn(free: [Bool]) -> Int {
+    loop (ymm, is_free) in free {
+        if is_free { return ymm }
+    }
+    -1
+}

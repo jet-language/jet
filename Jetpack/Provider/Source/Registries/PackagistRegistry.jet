@@ -2,7 +2,6 @@
 // provisioned PHP ZipArchive, and the generated PSR-4 autoloader.
 use {
     files: core.files
-    process: core.process
 }
 
 // List every zip entry as `<hex file type>\t<name>`, refusing more entries,
@@ -202,30 +201,40 @@ provider_packagist_verified_git_source: fn(release: Dyn, dist_url: String, refer
     Val(repository)
 }
 
-// Inspect the zip with PHP ZipArchive under the archive budgets, refuse
-// unsafe names, links, and special entries, extract it, and copy the package
-// root into `vendor/<vendor>/<package>`.
-provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch: String) -[FS, Exec, Time.Wait]> RegistryError! {
+// Inspect the zip with PHP ZipArchive under the archive budgets inside the
+// shared native sandbox (with `-n` so host php.ini files are never read),
+// refuse unsafe names, links, and special entries, extract it in the sandbox,
+// and copy the package root into `vendor/<vendor>/<package>`.
+provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch: String, *, project_dir: String?{None}) -[FS, Env, Exec, Time.Wait]> RegistryError! {
     provider_registry_ensure_download_budget(artifact.path)!
-    listing_spec: process.cmd(
-        [String]{
-            "php",
-            "-d",
-            "auto_prepend_file=",
-            "-d",
-            "auto_append_file=",
-            "-r",
-            PACKAGIST_ZIP_LIST,
-            "--",
-            artifact.path.copy(),
-            "{PROVIDER_MAX_ARCHIVE_ENTRIES}",
-            "{PROVIDER_MAX_ARCHIVE_ENTRY_BYTES}",
-            "{PROVIDER_MAX_ARCHIVE_TOTAL_BYTES}",
-            "{PROVIDER_MAX_ARCHIVE_PATH_BYTES}",
-        },
-    )
-        .stdout(.Capture).stderr(.Capture)
-    listing: listing_spec.run() !! return Err(RegistryError.Reason("could not inspect zip archive: {err:Debug}"))
+    php_bin: provider_registry_which("php", project_dir: project_dir) ?? return Err(RegistryError.Reason("provisioned PHP was not found"))
+    safe_name: provider_script_safe_filename(artifact.package.name)
+    zip_stage: files.join(scratch, "php-zip-{safe_name}")
+    provider_registry_create_dir_all(zip_stage, "could not create zip stage")!
+    zip_name: files.basename(artifact.path)
+    if zip_name == "" { return Err(RegistryError.Reason("Packagist zip path `{artifact.path}` is invalid")) }
+    staged_zip: files.join(zip_stage, zip_name)
+    provider_registry_copy(artifact.path, staged_zip, "could not stage Packagist zip")!
+    list_out: files.join(scratch, "php-list-{safe_name}")
+    provider_registry_create_dir_all(list_out, "could not create zip list scratch")!
+    php_env: [String:String]{"HOME": "/tmp", "TMPDIR": "/tmp"}
+    list_args: [String]{
+        "-n",
+        "-d",
+        "auto_prepend_file=",
+        "-d",
+        "auto_append_file=",
+        "-r",
+        PACKAGIST_ZIP_LIST,
+        "--",
+        "/work/source/{zip_name}",
+        "{PROVIDER_MAX_ARCHIVE_ENTRIES}",
+        "{PROVIDER_MAX_ARCHIVE_ENTRY_BYTES}",
+        "{PROVIDER_MAX_ARCHIVE_TOTAL_BYTES}",
+        "{PROVIDER_MAX_ARCHIVE_PATH_BYTES}",
+    }
+    listing_out: foundation_run_native_sandboxed(php_bin, list_args, zip_stage, Val(list_out), php_env, false) !! return Err(RegistryError.Provider(ProviderError.SandboxUnavailable("Packagist zip inspection could not enter the native sandbox: {err.message()}")))
+    listing: listing_out.receipt
     if !listing.success {
         return Err(RegistryError.Reason("Packagist dist is not a readable zip archive"))
     }
@@ -242,13 +251,28 @@ provider_packagist_install: fn(artifact: RegistryArtifact, out: String, scratch:
             return Err(RegistryError.Reason("Packagist zip contains link or special entry `{entry}`"))
         }
     }
-    unpack: files.join(scratch, "php-{provider_script_safe_filename(artifact.package.name)}")
+    unpack: files.join(scratch, "php-{safe_name}")
     provider_registry_create_dir_all(unpack, "could not create zip scratch")!
-    extract: process.cmd([String]{"php", "-d", "auto_prepend_file=", "-d", "auto_append_file=", "-r", PACKAGIST_ZIP_EXTRACT, "--", artifact.path.copy(), unpack.copy()})
-        .stdout(.Inherit)
-        .stderr(.Inherit)
+    extract_args: [String]{
+        "-n",
+        "-d",
+        "auto_prepend_file=",
+        "-d",
+        "auto_append_file=",
+        "-r",
+        PACKAGIST_ZIP_EXTRACT,
+        "--",
+        "/work/source/{zip_name}",
+        "/work/output",
+    }
     action: "unpack Packagist dist with provisioned PHP ZipArchive"
-    provider_registry_run(extract, action, "could not {action}")!
+    extracted: foundation_run_native_sandboxed(php_bin, extract_args, zip_stage, Val(unpack), php_env, false) !! return Err(RegistryError.Provider(ProviderError.SandboxUnavailable("Packagist zip extraction could not enter the native sandbox: {err.message()}")))
+    if !extracted.receipt.success {
+        stderr: extracted.receipt.errors.trim()
+        detail: if stderr == "" { extracted.receipt.output.trim() } else { stderr.copy() }
+        separator: if detail == "" { "" } else { ": " }
+        return Err(RegistryError.Reason("could not {action} (exit {extracted.receipt.code}){separator}{detail}"))
+    }
     root: provider_registry_archive_root(unpack)!
     provider_script_reject_tree_features(provider_script_registry(ProviderFamily.Packagist), root, [String]{"composer-plugin"})!
     provider_script_copy_tree(root, files.join(files.join(out, "vendor"), artifact.package.name))!

@@ -2946,6 +2946,12 @@ trace_create: fn(target: String, text: String) -> String? {
 }
 
 shared5: module {
+is_core_library: fn(directory: String) -[FS, Env]> Bool {
+    root: named_toolchain(directory) ?? return false
+    core: cli_files.realpath(authority_path(root, "Core")) !! return false
+    (cli_files.realpath(directory) !! return false) == core
+}
+
 // Share the inherited offset with diagnostics and the launched program.
 report_stderr: fn(text: String) -[IO]> String? {
     ^stream: cli_term.stderr()
@@ -3137,12 +3143,16 @@ identity_missing: fn() -> {what: String, fix: String} {
     {what: "this compiler has no identity: `{COMPILER_IDENTITY_ENV}` is not set and `{file}` names none", fix: "set `{COMPILER_IDENTITY_ENV}` to the compiler's `name@version#build-id`, or write that one line to `{file}`"}
 }
 
-// Whether `directory` is the Core library of the toolchain whose sources a
-// compile there reads (jet_cli_named_toolchain): `jet check Core`.
-is_core_library: fn(directory: String) -[FS, Env]> Bool {
-    root: named_toolchain(directory) ?? return false
-    core: cli_files.realpath(authority_path(root, "Core")) !! return false
-    (cli_files.realpath(directory) !! return false) == core
+// The folder of the Core library `directory` is, as its rows spell it
+// (`Core`, `Core/DB`), in the toolchain whose sources a compile there reads
+// (jet_cli_named_toolchain): `jet check Core/DB`. None outside that library.
+core_library_folder: fn(directory: String) -[FS, Env]> String? {
+    root: named_toolchain(directory) ?? return None
+    core: cli_files.realpath(authority_path(root, "Core")) !! return None
+    path: cli_files.realpath(directory) !! return None
+    if path == core { return Val("Core") }
+    if !path.starts_with("{core}/") { return None }
+    Val("Core/{path.removeprefix("{core}/")}")
 }
 
 // The checkout a tool that reads a checkout's other files works in (`jet
@@ -3431,6 +3441,17 @@ resolve_source_root: fn(entry_path: String) -[FS]> SourceRootChoice {
         }
     }
     SourceRootChoice{path: start, loose: !manifest, problem: problem}
+}
+
+// Whether `directory` is a folder of the Core library of the toolchain
+// around it, or that library itself. No program starts there.
+in_toolchain_core: fn(directory: String) -[FS]> Bool {
+    ^current: directory.copy()
+    loop {
+        if is_toolchain_core(current) { return true }
+        if current == "/" { return false }
+        current = parent2(current) ?? return false
+    }
 }
 
 // Whether `directory` is the Core library of the toolchain around it.
@@ -4051,6 +4072,143 @@ compile_executable_file: fn(file: String, entry: String?, color: Bool, threads: 
     compile_executable(prepared, entry, options, trace_sink, color)!
 }
 
+// What the executable compile of a program asks the driver, and what its end
+// needs from the asking: the comptime inputs the compile reads, and, with
+// output hooks (`hooked`), the changes they make.
+// Its taker moves `request` out whole and then lends it this jet's Core
+// bodies (core_bodies_lend, when `built_in`): matched out of an enum, the
+// request would be copied, with the loaded program and the lent part in it.
+ExecutableRequest: struct {
+    request: shared4.CompileRequest,
+    logged: Receiver<shared4.ComptimeInputRecord>,
+    hooked: Bool,
+    change_log: Sender<build_options.OutputChange>,
+    changes: Receiver<build_options.OutputChange>,
+    built_in: Bool,
+    stock: Bool{false},
+    refusal: verbs.VerbOutput?{None},
+}
+
+// The request of the executable compile of `snapshot` (compile_executable).
+executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.AuthorizedSourceSnapshot, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?, release_aside: Bool) -> ExecutableRequest Err! {
+    ^selected: request.move()
+    selected.trace_sink = trace_boxed(trace_sink)
+    // The compile sends each comptime input it reads; the records
+    // are read back once it ends.
+    { sender: log, receiver: logged }: channel<shared4.ComptimeInputRecord>()
+    selected.comptime_input_log = Val(log)
+    if options.profile != "" { selected.profile = options.profile.copy() }
+    selected.artifact_build = options.command == "build"
+    // Hooks may change how this output's code is generated once it is
+    // checked, so its check prepares for any choice.
+    hooked: options.command == "build" && tool_stages.output_hooked(snapshot)
+    { sender: change_log, receiver: changes }: channel<build_options.OutputChange>()
+    if hooked {
+        named: build_options.options_value(options, "output_name")
+        selected.output_hooks = Val(if {
+            named != "" -> shared4.output_hooks(named, options, change_log)
+            options.output != "" -> shared4.output_hooks(options.output, options, change_log)
+            else -> shared4.output_hooks(stem2(snapshot.entry_path), options, change_log)
+        })
+    }
+    // A native `jet build` image with debug information places the
+    // code a marker made in its file's expanded companion
+    // (Companions.jet jet_cli_companions_place).
+    selected.expanded_companions = options.command == "build" && (hooked || build_options.options_value(options, "debug_info") != "false") && build_options.options_value(options, "os") != "web"
+    // An OS-less build (`os: web`) folds `#build.target.os` on its own OS,
+    // which no host triple names.
+    os_option: build_options.options_value(options, "os")
+    if declarations_mod_mod.target_os_parse(os_option) == .Val(os) && !declarations_mod_mod.target_os_native(os) {
+        selected.build_os = os_option
+    }
+    selected.target_machine = options.target_machine.copy()
+    selected.type_info = build_options.options_value(options, "type_info")
+    selected.polymorph_depth = build_options.build_option_int(build_options.options_value(options, "polymorph_depth")) ?? 64
+    selected.cpu_features = build_options.options_list(options, "cpu_features")
+    selected.eval_config.max_collection_len = build_options.build_option_int(build_options.options_value(options, "comptime_array_limit")) ?? 1000000
+    selected.setting_overrides = options.settings.copy()
+    selected.gate_set.allowed = options.gates.copy()
+    // A `build: fn` output's own settings, and the triple of its own
+    // toolchain, whose machine its target facts read.
+    selected.output = options.output.copy()
+    selected.output_settings = options.output_settings.copy()
+    if options.output_triple != "" {
+        selected.host_facts.target_triple = Val(options.output_triple.copy())
+    }
+    // The build probe may preload the entire program. Pin the verified
+    // Core and its registration image before that first load, with
+    // exactly the deep-check policy the final compile will use.
+    selected.deep_checks = options.deep_checks.copy()
+    built_in: bind_request_core(^selected, snapshot.entry_path, core_bound)
+    if built_in { core_jci_attach(^selected) }
+    // A `jet build` compile already carries what its build generated.
+    contributed: contributed_request(selected, options.command != "build", color)!
+    if contributed.refusal.move() == .Val(refusal) {
+        return ExecutableRequest{request: contributed.request.move(), logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, refusal: Val(refusal)}
+    }
+    stock: contributed.stock
+    ^compiled_request: contributed.request.move()
+    entry_option: build_options.options_value(options, "entry")
+    if {
+        entry != None -> {
+            compiled_request.selected_entry = entry.copy()
+            compiled_request.preloaded = [shared4.Preloaded]{}
+        }
+        entry_option != "" -> {
+            compiled_request.selected_entry = Val(entry_option)
+            compiled_request.preloaded = [shared4.Preloaded]{}
+        }
+    }
+    // A package with moment hooks records its moments for them
+    // (Host.jet jet_cli_build_result).
+    compiled_request.compiler_events = options.compiler_events || tool_stages.moment_hooks(snapshot).len() > 0
+    // `dead_code: remove` lowers only the entry package's reached
+    // bodies; `keep` lowers them all, so the image can carry them
+    // (Host.jet jet_cli_ir_checks).
+    compiled_request.lower_reached_only = build_options.options_value(options, "dead_code") == "remove"
+    // The native route builds IR right after the front end, so a
+    // one-shot compile's state drops on its own task meanwhile
+    // (JetDriverCompileRequest.release_state_aside).
+    compiled_request.release_state_aside = release_aside
+    // A single program compile without a named start function is a
+    // singular intent: sema selects its entry in the decided order
+    // (explicit address, legacy `run: fn`, sole compatible Output,
+    // checked `defaults: { run: … }`, then an ambiguity error;
+    // syntax-decisions.md:7421-7429) and reports E0101 when none is
+    // selected and the manifest binds no `outputs.*.entry`; the driver
+    // starts at the selected Output's function, else that binding.
+    if compiled_request.selected_entry == None {
+        compiled_request.output_intent = outputs.OutputIntent.Run
+        // copy: the request owns the address; `options` is the caller's read parameter.
+        if options.run_output != "" { compiled_request.output_address = Val(options.run_output.copy()) }
+    }
+    // A traced run with per-function spans whose Core is the built-in
+    // one counts its Core demand's checks against the Core facts this
+    // jet carries: the sealed keys, and each excluded key's reason
+    // (JetSema CoreDemand.jet sema_core_bound_counters).
+    if trace_sink == .Val(sink) {
+        if sink.functions && built_in {
+            facts: core_facts2(runtime_part(CORE_FACTS_FILE))
+            compiled_request.core_bound_keys = facts.sealed.move()
+            compiled_request.core_excluded_keys = facts.excluded.move()
+            compiled_request.core_excluded_reasons = facts.reasons.move()
+        }
+    }
+    // A `jet run` or native static `jet build` whose Core is the
+    // built-in one checks the sealed Core functions its demand reaches
+    // as stand-ins of this jet's Core seal rows (JetSema CoreSeal.jet),
+    // which the image the build links checked: a build that keeps
+    // `#Off(.Release)` code and no `--deep-checks` bodies, as that
+    // image does. Its demand reads the seal when it first names a
+    // deferred Core body (JetCLICoreSealRead).
+    build_stand_ins: options.command == "build" && !hooked && build_options.options_value(options, "optimize") == "O0" && compiled_request.build_os == "" && options.target_machine == "" && !options.library && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" && build_options.options_list(options, "link_parts").len() == 0
+    stand_ins: (options.command == "run" || build_stand_ins) && compiled_request.mode == shared4.CompileMode.Program && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0
+    if built_in && stand_ins {
+        compiled_request.host_hooks.core_seal = Val(CoreSealRead{})
+    }
+    ExecutableRequest{request: compiled_request.move(), logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, stock: stock}
+}
+
 // jet_cli_compile_prepared for the native executable route under the build
 // `options`: their selected profile is the front end's (`#build.profile`, its
 // package.jet settings); `entry` selects the function the program starts at
@@ -4069,139 +4227,25 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
     if prepared.move() == {
         .Refused(output) -> ExecutableCompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
-            ^selected: request
-            selected.trace_sink = trace_boxed(trace_sink)
-            // The compile sends each comptime input it reads; the records
-            // are read back once it ends.
-            { sender: log, receiver: logged }: channel<shared4.ComptimeInputRecord>()
-            selected.comptime_input_log = Val(log)
-            if options.profile != "" { selected.profile = options.profile.copy() }
-            selected.artifact_build = options.command == "build"
-            // Hooks may change how this output's code is generated once it is
-            // checked, so its check prepares for any choice.
-            hooked: options.command == "build" && tool_stages.output_hooked(snapshot)
-            { sender: change_log, receiver: changes }: channel<build_options.OutputChange>()
-            if hooked {
-                named: build_options.options_value(options, "output_name")
-                selected.output_hooks = Val(if {
-                    named != "" -> shared4.output_hooks(named, options, change_log)
-                    options.output != "" -> shared4.output_hooks(options.output, options, change_log)
-                    else -> shared4.output_hooks(stem2(snapshot.entry_path), options, change_log)
-                })
-            }
-            // A native `jet build` image with debug information places the
-            // code a marker made in its file's expanded companion
-            // (Companions.jet jet_cli_companions_place).
-            selected.expanded_companions = options.command == "build" && (hooked || build_options.options_value(options, "debug_info") != "false") && build_options.options_value(options, "os") != "web"
-            // An OS-less build (`os: web`) folds `#build.target.os` on its own OS,
-            // which no host triple names.
-            os_option: build_options.options_value(options, "os")
-            if declarations_mod_mod.target_os_parse(os_option) == .Val(os) && !declarations_mod_mod.target_os_native(os) {
-                selected.build_os = os_option
-            }
-            selected.target_machine = options.target_machine.copy()
-            selected.type_info = build_options.options_value(options, "type_info")
-            selected.polymorph_depth = build_options.build_option_int(build_options.options_value(options, "polymorph_depth")) ?? 64
-            selected.cpu_features = build_options.options_list(options, "cpu_features")
-            selected.eval_config.max_collection_len = build_options.build_option_int(build_options.options_value(options, "comptime_array_limit")) ?? 1000000
-            selected.setting_overrides = options.settings.copy()
-            selected.gate_set.allowed = options.gates.copy()
-            // A `build: fn` output's own settings, and the triple of its own
-            // toolchain, whose machine its target facts read.
-            selected.output = options.output.copy()
-            selected.output_settings = options.output_settings.copy()
-            if options.output_triple != "" {
-                selected.host_facts.target_triple = Val(options.output_triple.copy())
-            }
-            // The build probe may preload the entire program. Pin the verified
-            // Core and its registration image before that first load, with
-            // exactly the deep-check policy the final compile will use.
-            selected.deep_checks = options.deep_checks.copy()
-            built_in: bind_request_core(^selected, snapshot.entry_path, core_bound)
-            if built_in { core_jci_attach(^selected) }
-            // A `jet build` compile already carries what its build generated.
-            contributed: contributed_request(selected, options.command != "build", color)!
-            if contributed.refusal.move() == .Val(refusal) {
-                return ExecutableCompiled.Refused{output: refusal}
-            }
-            stock: contributed.stock
-            ^compiled_request: contributed.request.move()
-            entry_option: build_options.options_value(options, "entry")
-            if {
-                entry != None -> {
-                    compiled_request.selected_entry = entry.copy()
-                    compiled_request.preloaded = [shared4.Preloaded]{}
-                }
-                entry_option != "" -> {
-                    compiled_request.selected_entry = Val(entry_option)
-                    compiled_request.preloaded = [shared4.Preloaded]{}
-                }
-            }
-            // A package with moment hooks records its moments for them
-            // (Host.jet jet_cli_build_result).
-            compiled_request.compiler_events = options.compiler_events || tool_stages.moment_hooks(snapshot).len() > 0
-            // `dead_code: remove` lowers only the entry package's reached
-            // bodies; `keep` lowers them all, so the image can carry them
-            // (Host.jet jet_cli_ir_checks).
-            compiled_request.lower_reached_only = build_options.options_value(options, "dead_code") == "remove"
-            // The native route builds IR right after the front end, so a
-            // one-shot compile's state drops on its own task meanwhile
-            // (JetDriverCompileRequest.release_state_aside).
-            compiled_request.release_state_aside = release_aside
-            // A single program compile without a named start function is a
-            // singular intent: sema selects its entry in the decided order
-            // (explicit address, legacy `run: fn`, sole compatible Output,
-            // checked `defaults: { run: … }`, then an ambiguity error;
-            // syntax-decisions.md:7421-7429) and reports E0101 when none is
-            // selected and the manifest binds no `outputs.*.entry`; the driver
-            // starts at the selected Output's function, else that binding.
-            if compiled_request.selected_entry == None {
-                compiled_request.output_intent = outputs.OutputIntent.Run
-                // copy: the request owns the address; `options` is the caller's read parameter.
-                if options.run_output != "" { compiled_request.output_address = Val(options.run_output.copy()) }
+            asked: executable_request(^^request, snapshot, entry, options, trace_sink, color, core_bound, release_aside)!
+            if asked.refusal.move() == .Val(output) { return ExecutableCompiled.Refused{output: output} }
+            ^compiled_request: asked.request.move()
+            if asked.built_in {
+                if core_bodies_lend(^compiled_request) == .Val(problem) { return ExecutableCompiled.Refused{output: ice2(problem)} }
             }
             compiler_threads: compiled_request.compiler_threads
-            // A traced run with per-function spans whose Core is the built-in
-            // one counts its Core demand's checks against the Core facts this
-            // jet carries: the sealed keys, and each excluded key's reason
-            // (JetSema CoreDemand.jet sema_core_bound_counters).
-            if trace_sink == .Val(sink) {
-                if sink.functions && built_in {
-                    facts: core_facts2(runtime_part(CORE_FACTS_FILE))
-                    compiled_request.core_bound_keys = facts.sealed.move()
-                    compiled_request.core_excluded_keys = facts.excluded.move()
-                    compiled_request.core_excluded_reasons = facts.reasons.move()
-                }
-            }
-            // A `jet run` or native static `jet build` whose Core is the
-            // built-in one checks the sealed Core functions its demand reaches
-            // as stand-ins of this jet's Core seal rows (JetSema CoreSeal.jet),
-            // which the image the build links checked: a build that keeps
-            // `#Off(.Release)` code and no `--deep-checks` bodies, as that
-            // image does. Its demand reads the seal when it first names a
-            // deferred Core body (JetCLICoreSealRead).
-            build_stand_ins: options.command == "build" && !hooked && build_options.options_value(options, "optimize") == "O0" && compiled_request.build_os == "" && options.target_machine == "" && !options.library && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" && build_options.options_list(options, "link_parts").len() == 0
-            stand_ins: (options.command == "run" || build_stand_ins) && compiled_request.mode == shared4.CompileMode.Program && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0
-            if built_in {
-                if stand_ins {
-                    compiled_request.host_hooks.core_seal = Val(CoreSealRead{})
-                }
-                if core_bodies_lend(^compiled_request) == .Val(problem) {
-                    return ExecutableCompiled.Refused{output: ice2(problem)}
-                }
-            }
             ^front: lowering_inputs2(compiled_request, trace_sink)!
-            if hooked {
-                front.compile.output_log = Val(change_log)
-                front.compile.output_changes = Val(changes)
+            if asked.hooked {
+                front.compile.output_log = Val(asked.change_log.move())
+                front.compile.output_changes = Val(asked.changes.move())
             }
             if front.compile.internal_problem == .Val(problem) {
                 return ExecutableCompiled.Refused{output: compile_fault(problem, front.compile, ^^snapshot)}
             }
-            front.compile.core_built_in = built_in
+            front.compile.core_built_in = asked.built_in
             // What a `build: fn` reads is its own; no store covers it.
-            ^read: comptime_inputs_read(logged)
-            front.compile.repeatable = front.compile.repeatable && stock && read.all(fn(record: shared4.ComptimeInputRecord) { record.file != "" })
+            ^read: comptime_inputs_read(asked.logged)
+            front.compile.repeatable = front.compile.repeatable && asked.stock && read.all(fn(record: shared4.ComptimeInputRecord) { record.file != "" })
             front.compile.build_log = build_log.move()
             // The native route traces through the same sink and builds on the
             // request's threads (Host.jet jet_cli_native_executable).
@@ -4347,15 +4391,65 @@ prepare_request: fn(snapshot: shared4.AuthorizedSourceSnapshot, color: Bool, thr
 // alias no code names (its `_` keeps the import from L0103). A
 // `priv(toolchain)` module is the toolchain's own and is not imported here.
 core_check_source: fn() -> String {
-    ^seen: [String:Bool]{}
-    ^lines: [String]{}
+    ^modules: [String]{}
     loop row in foundation.ROWS {
-        if row.owner != "" || row.runtime || core_modules.core_module_toolchain_only(row.module_name) || seen.get(row.module_name) != None { skip }
-        seen[row.module_name] = true
-        lines.push("use _core_{lines.len()}: {row.module_name}\n")
+        if row.owner != "" || row.runtime || core_modules.core_module_toolchain_only(row.module_name) || modules.contains(row.module_name) {
+            skip
+        }
+        modules.push(row.module_name.copy())
     }
+    core_import_source(modules)
+}
+
+core_import_source: fn(modules: [String]) -> String {
+    ^lines: [loop (index, name) in modules { "use _core_{index}: {name}\n" }]
     lines.push("\nmain: fn() {{}}\n")
     lines.join("")
+}
+
+// The module whose import loads the Core source of `row`: its owner for a
+// compiler-private part, its area module for a runtime unit (`core.text`
+// loads `core.text.runtime.kernel_text_width` through its `priv(package)
+// runtime` module, which no entry outside Core may name), else its own.
+core_row_loader: fn(row: foundation.OwnedRow) -> String {
+    if {
+        row.owner != "" -> row.owner.copy()
+        row.runtime -> row.module_name.split(".").to_list()[0..<2].join(".")
+        else -> row.module_name.copy()
+    }
+}
+
+// `jet check Core/DB`: the entry that loads every module of the Core folder
+// `folder` (jet_cli_core_library_folder), and the folder's `.jet` files that
+// entry can't load, a test program or a `priv(toolchain)` module, so the
+// report names them instead of passing them in silence.
+CoreFolderCheck: struct {
+    source: String,
+    modules: Int,
+    unchecked: [String],
+}
+
+core_folder_check: fn(directory: String, folder: String) -[FS, Env]> CoreFolderCheck foundation.CoreDeclarationError! {
+    root: named_toolchain(directory) ?? return Err(foundation.core_decl_fail("can't find the Jet toolchain sources of `{directory}`"))
+    ^modules: [String]{}
+    ^loaded: [String]{}
+    loop row in toolchain_core_rows2(root)! {
+        if !row.path.starts_with("{folder}/") { skip }
+        loader: core_row_loader(row)
+        if core_modules.core_module_toolchain_only(loader) { skip }
+        loaded.push(row.path.copy())
+        if !modules.contains(loader) { modules.push(loader) }
+    }
+    ^unchecked: [String]{}
+    ^files: [shared4.AuthorizedSourceFile]{}
+    if discover_sources(directory, ^files) == .Val(problem) {
+        return Err(foundation.core_decl_fail(problem))
+    }
+    loop file in files {
+        path: "{folder}/{file.relative_path}"
+        if !loaded.contains(path) { unchecked.push(path) }
+    }
+    Ok(CoreFolderCheck{source: core_import_source(modules), modules: modules.len(), unchecked: unchecked})
 }
 
 // The Core row path of `file` when it is a source of the Core library of the
@@ -4378,23 +4472,13 @@ core_test_path: fn(file: String) -[FS, Env]> String? {
 }
 
 // The entry of a `jet test` of the Core source `file` at the row path `path`
-// (jet_cli_core_test_path): one import of the module that loads it, under an
-// alias no code names. That is its owner for a compiler-private part, its
-// area module for a runtime unit (`core.text` loads
-// `core.text.runtime.kernel_text_width` through its `priv(package) runtime`
-// module, which no entry outside Core may name), else the module itself.
+// (jet_cli_core_test_path): one import of the module that loads it
+// (jet_cli_core_row_loader), under an alias no code names.
 core_test_source: fn(file: String, path: String) -[FS, Env]> String {
     toolchain: raw_toolchain(file) ?? return ""
     rows: toolchain_core_rows2(toolchain) !! return ""
     loop row in rows {
-        if row.path == path {
-            loader: if {
-                row.owner != "" -> row.owner.copy()
-                row.runtime -> row.module_name.split(".").to_list()[0..<2].join(".")
-                else -> row.module_name.copy()
-            }
-            return "use _core_test: {loader}\n"
-        }
+        if row.path == path { return "use _core_test: {core_row_loader(row)}\n" }
     }
     ""
 }

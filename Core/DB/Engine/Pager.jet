@@ -1791,6 +1791,33 @@ pager_exclusive_lock: fn(p: ^Pager) -[DB]> Int {
     rc
 }
 
+// A WAL frame with a nonzero database size commits even before the
+// shared header changes. Spill only uncommitted frames here. The final
+// COMMIT appends the commit marker, or ROLLBACK discards the spill.
+pager_prepare_wal: fn(p: ^Pager) -[DB]> Int {
+    if p.state < PAGER_WRITER_CACHEMOD { return base.OK }
+    dirty: cache.pcache_dirty_list(p.pcache)
+    ^list: [Int]{}
+    loop s in dirty {
+        if p.pcache.pages[s].pgno <= p.db_size { list.push(s) }
+    }
+    if list.len() > 0 {
+        written: pager_wal_frames(^p, list, 0, false)
+        if written != base.OK { return written }
+    }
+    // Keep the changed index ranges private. The commit header flushes
+    // them before publication. Rollback simply drops those local changes.
+    flags: p.sync_flags
+    synced: if p.no_sync { base.OK } else { file.file_sync(^p.wal.fd, flags) }
+    // WAL undo knows only the frames we wrote. A pending auto-vacuum
+    // truncation can leave dirty pages above db_size. Keep those on the
+    // dirty list for pager_rollback_wal to discard or reload.
+    if synced == base.OK {
+        loop slot in list { cache.pcache_make_clean(^p.pcache, slot) }
+    }
+    synced
+}
+
 // sqlite3PagerCommitPhaseOne: journal, write and sync everything so that
 // deleting the journal commits.
 pager_commit_phase_one: fn(p: ^Pager, super: String?, no_sync: Bool) -[DB]> Int {

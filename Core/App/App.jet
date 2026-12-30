@@ -561,7 +561,9 @@ priv remote_direct: fn<S, R, E>(service: S, direct: fn(S) -> R E!, fail: fn(Call
         call: transactions.begin() ?? return direct(service)!
         if direct(service) == {
             .Ok(value) -> {
-                if transactions.end(call, true) { return Ok(value) }
+                result: transactions.finish(call, true)
+                if result.partial == .Val(message) { return fail(.Unreachable(message))! }
+                if result.accepted { return Ok(value) }
             }
             .Err(error) -> {
                 if transactions.end(call, false) { return Err(error) }
@@ -576,7 +578,9 @@ priv remote_direct_value: fn<S, R>(service: S, direct: fn(S) -> R) -> R CallErro
     loop _ in 0..<transactions.attempts() {
         call: transactions.begin() ?? return Ok(direct(service))
         value: direct(service)
-        if transactions.end(call, true) { return Ok(value) }
+        result: transactions.finish(call, true)
+        if result.partial == .Val(message) { return Err(.Unreachable(message)) }
+        if result.accepted { return Ok(value) }
     }
     Err(.Unreachable("the database stayed busy"))
 }
@@ -2530,6 +2534,7 @@ priv(package) callers: module {
 // carries its key as its delivery, so a store that has run the job drops a
 // second run of it.
 priv CallJoin: struct {
+    ready: fn() -[State]> Bool,
     // Commits (true) or rolls back (false) one store's transaction; false
     // when it couldn't do as asked.
     end: fn(Bool) -[State]> Bool,
@@ -2677,13 +2682,23 @@ priv(package) transactions: module {
         None
     }
 
+    // A call that already holds a store must not wait in a cycle for another.
+    joined: fn(call: Int) -> Bool {
+        if call == 0 { return false }
+        runs: CALLS.guard_read()
+        loop run in runs.value.runs {
+            if run.id == call { return run.joins.len() > 0 }
+        }
+        false
+    }
+
     // Joins one store's transaction, which `end` finishes, and that store's
     // outbox to call `call`.
-    join: fn(call: Int, end: ^^fn(Bool) -[State]> Bool, outbox: ^^CallOutbox) {
+    join: fn(call: Int, ready: ^^fn() -[State]> Bool, end: ^^fn(Bool) -[State]> Bool, outbox: ^^CallOutbox) {
         ^runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
             if runs.value.runs[index].id == call {
-                runs.value.runs[index].joins.push(CallJoin{end: end.move(), outbox: outbox.move()})
+                runs.value.runs[index].joins.push(CallJoin{ready: ready.move(), end: end.move(), outbox: outbox.move()})
                 return
             }
         }
@@ -2813,23 +2828,18 @@ priv(package) transactions: module {
         false
     }
 
-    // Ends call `call`: commits each joined transaction, in the order the
-    // call joined them, when `commit` holds and no store refused the call or
-    // had run its delivery, and otherwise rolls each back. A call that
-    // carries a request key keeps its reply (`calls_answered`) in the first
-    // store's transaction before the commits, or on its own once a run that
-    // failed has rolled back. False when the call has to run again: a store
-    // refused it, the first store couldn't keep its jobs or its reply, or the
-    // first commit failed (and was rolled back). A call that writes two
-    // stores commits each on its own; once one has committed, a later failed
-    // commit can't undo it, so the call stands, and its jobs run. A call
-    // that joined no store runs its jobs as it ends, and keeps no reply.
+    // Simple callers only need a yes or no. Code which can retry uses
+    // finish to distinguish a refusal from an uncertain final commit.
     end: fn(call: Int, commit: Bool) -> Bool {
-        ^ended: calls_take(call) ?? return true
+        finish(call, commit).accepted
+    }
+
+    finish: fn(call: Int, commit: Bool, last_store: String{""}) -> {accepted: Bool, partial: String?} {
+        ^ended: calls_take(call) ?? return {accepted: true, partial: None}
         if ended.refused || ended.repeated || !commit {
             loop joined in ended.joins { _: joined.end(false) }
             if !ended.refused && !ended.repeated { _: calls_answered(ended, 0) }
-            return !ended.refused
+            return {accepted: !ended.refused, partial: None}
         }
         ^keys: [String]{}
         if ended.joins.len() > 0 {
@@ -2837,35 +2847,65 @@ priv(package) transactions: module {
                 key: ended.joins[0].outbox.keep(job.name, job.args, ended.joins[0].outbox.now() + JOB_HOLD_MS)
                 if key == "" {
                     loop joined in ended.joins { _: joined.end(false) }
-                    return false
+                    return {accepted: false, partial: None}
                 }
                 keys.push(key)
             }
         }
         if !calls_answered(ended, call) {
             loop joined in ended.joins { _: joined.end(false) }
-            return false
+            return {accepted: false, partial: None}
         }
-        loop (index, joined) in ended.joins {
-            if joined.end(true) || index > 0 { skip }
-            loop rest in 1..<ended.joins.len() { _: ended.joins[rest].end(false) }
-            return false
+        // Prepare after the last outbox and reply writes. Acquire locks in
+        // store order, but keep the reply and jobs with the first joined store.
+        if ended.joins.len() > 0 {
+            ^order: [loop (index, joined) in ended.joins { {store: joined.outbox.store.copy(), slot: index} }]
+            order.sort_by(fn(left: {store: String, slot: Int}, right: {store: String, slot: Int}) { left.store <=> right.store })
+            loop ordered_store in order {
+                if !ended.joins[ordered_store.slot].ready() {
+                    loop joined in ended.joins { _: joined.end(false) }
+                    return {accepted: false, partial: None}
+                }
+            }
+        }
+        // Publish the successful reply and queued jobs only after every
+        // other store confirms its commit. A job also retires its row last.
+        ^last: -1
+        if ended.jobs.len() > 0 || ended.request != None { last = 0 }
+        if last_store != "" {
+            loop (index, joined) in ended.joins {
+                if joined.outbox.store == last_store { last = index }
+            }
+        }
+        ^slots: [Int]{}
+        loop index in 0..<ended.joins.len() {
+            if index != last { slots.push(index) }
+        }
+        if last >= 0 && ended.joins.len() > 0 { slots.push(last) }
+        loop (at, slot) in slots {
+            if ended.joins[slot].end(true) { skip }
+            loop rest in (at + 1)..<slots.len() { _: ended.joins[slots[rest]].end(false) }
+            // Even the first failure may follow an irreversible journal
+            // unlink or WAL commit marker. Never replay an uncertain call.
+            message: "Could not confirm the database commit. Check the stored data before retrying."
+            __keep_notice(Notice{text: message.copy(), retry: false})
+            return {accepted: false, partial: Val(message)}
         }
         // The blobs the call kept stay once it ends (`uploads_finish`).
         uploads_committed(call)
         if ended.joins.len() == 0 {
             loop job in ended.jobs.move() { job_start(job, "", None, 0) }
-            return true
+            return {accepted: true, partial: None}
         }
         // The jobs' runs share the first store's outbox.
-        first: ended.joins.remove(0, .Slot) ?? return true
+        first: ended.joins.remove(0, .Slot) ?? return {accepted: true, partial: None}
         outbox: jobs_store(first.outbox.move(), false)
         ^at: 0
         loop job in ended.jobs.move() {
             job_start(job, keys[at].copy(), Val(outbox.copy()), 0)
             at += 1
         }
-        true
+        {accepted: true, partial: None}
     }
 }
 
@@ -8654,7 +8694,9 @@ priv graph_post: fn(path: String, key: String, body: String) -[Time, State]> Str
             _: transactions.end(call, false)
             return Ok(kept ?? return Err(.Unreachable("the reply kept for `{path}` is lost")))
         }
-        if transactions.end(call, failed == None && !given.starts_with("{{\"err\":")) {
+        result: transactions.finish(call, failed == None && !given.starts_with("{{\"err\":"))
+        if result.partial == .Val(message) { return Err(.Unreachable(message)) }
+        if result.accepted {
             if failed == .Val(failure) { return Err(failure) }
             return Ok(given)
         }
@@ -10187,9 +10229,10 @@ priv job_run: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?, runs: I
     ^failures: runs
     loop !jobs_left(outbox, key) {
         failures += 1
-        failure: job_attempt(job, key, outbox)
+        ^uncertain: false
+        failure: job_attempt(job, key, outbox, ^uncertain)
         if failure == "" || jobs_left(outbox, key) { break }
-        last: failures > job.retries
+        last: uncertain || failures > job.retries
         if outbox == .Val(store) {
             kept: store.guard_read()
             until: if last { JOB_NEVER } else { kept.value.now() + job_backoff_ms(failures) + JOB_HOLD_MS }
@@ -10206,7 +10249,7 @@ priv job_run: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?, runs: I
 // row is gone, or a store it uses has run it); otherwise why it failed. A
 // run a store has run already rolls back, and its row is deleted then. A
 // run that a stop left before it ended rolls back, and its row stays.
-priv job_attempt: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?) -> String {
+priv job_attempt: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?, uncertain: ^Bool) -> String {
     call: transactions.begin() ?? panic("a job's task runs no other call")
     if outbox == .Val(store) {
         kept: store.guard_read()
@@ -10226,25 +10269,35 @@ priv job_attempt: fn(job: CallJob, key: String, outbox: Shared<CallOutbox>?) -> 
         }
     }
     repeated: transactions.repeated(call)
-    committed: transactions.end(call, !failed && !left && removed == 1)
+    last_store: if outbox == .Val(store) { jobs_store_name(store) } else { "" }
+    result: transactions.finish(call, !failed && !left && removed == 1, last_store)
+    if result.partial == .Val(message) {
+        uncertain = true
+        return message
+    }
     if repeated {
-        if outbox == .Val(store) { return job_done(store, key) }
+        if outbox == .Val(store) { return job_done(store, key, ^uncertain) }
         return ""
     }
     if failed { return reply }
     if removed < 0 { return "the store couldn't delete the job's row" }
-    if !committed { return "the job's call couldn't commit" }
+    if !result.accepted { return "the job's call couldn't commit" }
     ""
 }
 
 // Deletes the row of key `key` from `outbox`, in a call of its own, as a
 // store the job uses has run it already: "" once it is gone, otherwise why
 // not.
-priv job_done: fn(outbox: Shared<CallOutbox>, key: String) -> String {
+priv job_done: fn(outbox: Shared<CallOutbox>, key: String, uncertain: ^Bool) -> String {
     call: transactions.begin() ?? panic("a job's task runs no other call")
     kept: outbox.guard_read()
     removed: kept.value.done(key)
-    if !transactions.end(call, removed >= 0) || removed < 0 {
+    result: transactions.finish(call, removed >= 0)
+    if result.partial == .Val(message) {
+        uncertain = true
+        return message
+    }
+    if !result.accepted || removed < 0 {
         return "the store couldn't delete the job's row"
     }
     ""
@@ -10387,7 +10440,8 @@ priv schedule_tick: fn(name: String, due: Int, run: fn(RemoteArgs) -> String [Fi
         call: transactions.begin() ?? panic("a schedule's task runs no other call")
         transactions.schedule(call, CallTick{schedule: name.copy(), due: due * 60})
         reply: as_system<String, Never>(fn() { job_reply(run, "[]") })
-        if transactions.end(call, !reply.starts_with("{{\"err\":")) {
+        result: transactions.finish(call, !reply.starts_with("{{\"err\":"))
+        if result.partial != None || result.accepted {
             return
         }
     }
@@ -10598,27 +10652,27 @@ priv outbox_unused: fn() -> CallOutbox {
     call: transactions.begin() ?? panic("no call is open")
     assert_eq(transactions.begin(), Int?{None})
     assert_eq(transactions.current(), Val(call))
-    transactions.join(call, note("a", true), outbox_unused())
-    transactions.join(call, note("b", true), outbox_unused())
+    transactions.join(call, fn() { true }, note("a", true), outbox_unused())
+    transactions.join(call, fn() { true }, note("b", true), outbox_unused())
     assert(transactions.end(call, true))
     assert_eq(transactions.current(), Int?{None})
     failed: transactions.begin() ?? panic("no call is open")
-    transactions.join(failed, note("c", true), outbox_unused())
+    transactions.join(failed, fn() { true }, note("c", true), outbox_unused())
     assert(transactions.end(failed, false))
     refused: transactions.begin() ?? panic("no call is open")
-    transactions.join(refused, note("d", true), outbox_unused())
+    transactions.join(refused, fn() { true }, note("d", true), outbox_unused())
     transactions.refuse(refused)
     assert(transactions.refused(refused))
     assert(!transactions.end(refused, true))
     lost: transactions.begin() ?? panic("no call is open")
-    transactions.join(lost, note("e", false), outbox_unused())
-    transactions.join(lost, note("f", true), outbox_unused())
+    transactions.join(lost, fn() { true }, note("e", false), outbox_unused())
+    transactions.join(lost, fn() { true }, note("f", true), outbox_unused())
     assert(!transactions.end(lost, true))
     delivered: transactions.begin() ?? panic("no call is open")
     assert_eq(transactions.delivery(delivered), CallDelivery?{None})
     transactions.deliver(delivered, CallDelivery{id: "d-1", at: 1})
     assert_eq(transactions.delivery(delivered), Val(CallDelivery{id: "d-1", at: 1}))
-    transactions.join(delivered, note("g", true), outbox_unused())
+    transactions.join(delivered, fn() { true }, note("g", true), outbox_unused())
     assert(!transactions.repeated(delivered))
     transactions.repeat(delivered)
     assert(transactions.repeated(delivered))
@@ -10658,8 +10712,8 @@ priv outbox_unused: fn() -> CallOutbox {
     assert_eq(transactions.request(committed), CallRequest?{None})
     transactions.ask(committed, asked("k1"))
     assert_eq(transactions.request(committed), Val(asked("k1")))
-    transactions.join(committed, ends("a"), outbox("a"))
-    transactions.join(committed, ends("b"), outbox("b"))
+    transactions.join(committed, fn() { true }, ends("a"), outbox("a"))
+    transactions.join(committed, fn() { true }, ends("b"), outbox("b"))
     assert_eq(transactions.reply(committed), String?{None})
     transactions.answer(committed, "ok 1")
     // The first reply stands: a store's kept reply comes before the run's.
@@ -10668,28 +10722,28 @@ priv outbox_unused: fn() -> CallOutbox {
     assert(transactions.end(committed, true))
     failed: transactions.begin() ?? panic("no call is open")
     transactions.ask(failed, asked("k2"))
-    transactions.join(failed, ends("c"), outbox("c"))
+    transactions.join(failed, fn() { true }, ends("c"), outbox("c"))
     transactions.answer(failed, "err no")
     assert(transactions.end(failed, false))
     repeated: transactions.begin() ?? panic("no call is open")
     transactions.ask(repeated, asked("k3"))
-    transactions.join(repeated, ends("d"), outbox("d"))
+    transactions.join(repeated, fn() { true }, ends("d"), outbox("d"))
     transactions.answer(repeated, "kept")
     transactions.repeat(repeated)
     assert(transactions.end(repeated, true))
     refused: transactions.begin() ?? panic("no call is open")
     transactions.ask(refused, asked("k4"))
-    transactions.join(refused, ends("e"), outbox("e"))
+    transactions.join(refused, fn() { true }, ends("e"), outbox("e"))
     transactions.answer(refused, "ok 4")
     transactions.refuse(refused)
     assert(!transactions.end(refused, true))
     // A call whose arguments didn't decode ran nothing, so it has no reply.
     undecoded: transactions.begin() ?? panic("no call is open")
     transactions.ask(undecoded, asked("k5"))
-    transactions.join(undecoded, ends("f"), outbox("f"))
+    transactions.join(undecoded, fn() { true }, ends("f"), outbox("f"))
     assert(transactions.end(undecoded, false))
     log: seen.guard_read()
-    assert_eq(log.value.join(", "), "a keeps ann/k1 ok 1 in its call, commit a, commit b, roll back c, c keeps ann/k2 err no on its own, roll back d, roll back e, roll back f")
+    assert_eq(log.value.join(", "), "a keeps ann/k1 ok 1 in its call, commit b, commit a, roll back c, c keeps ann/k2 err no on its own, roll back d, roll back e, roll back f")
 }
 
 // The entries `seen` holds so far.
@@ -10740,11 +10794,11 @@ priv jobs_seen: fn(seen: Shared<[String]>) -> [String] {
         Ok(args.__reply_value<Int>(0))
     }
     rolled: transactions.begin() ?? panic("no call is open")
-    transactions.join(rolled, fn(_: Bool) { true }, outbox())
+    transactions.join(rolled, fn() { true }, fn(_: Bool) { true }, outbox())
     __enqueue("app.Test.never", [String]{}, 0, never)
     assert(transactions.end(rolled, false))
     committed: transactions.begin() ?? panic("no call is open")
-    transactions.join(committed, fn(_: Bool) { true }, outbox())
+    transactions.join(committed, fn() { true }, fn(_: Bool) { true }, outbox())
     __enqueue("app.Test.flaky", [String]{reactive.live_encode_arg_strict<Int>("app.Test.flaky", 0, 2) !! ""}, 1, flaky)
     __enqueue("app.Test.failing", [String]{}, 1, failing)
     assert(transactions.end(committed, true))
@@ -11312,9 +11366,9 @@ priv app_settled_server_marker: fn(markers: [AppSettledMarker]) -> String {
     ""
 }
 
-priv app_settled_has_effect_root: fn(effects: [String], root: String) -> Bool {
+priv app_settled_has_effect_root: fn(effects_value: [String], root: String) -> Bool {
     prefix: "{root}."
-    loop row in effects {
+    loop row in effects_value {
         if row == root || row.starts_with(prefix) { return true }
     }
     false
@@ -11323,8 +11377,8 @@ priv app_settled_has_effect_root: fn(effects: [String], root: String) -> Bool {
 // An open-world call (closure parameter or opaque extern) expands a solved row
 // to every grantable root at once; ignore that maximal sentinel so open-world
 // calls do not fabricate `Browser`, `DB`, or `Secret` usage.
-priv app_settled_effect_row_maximal: fn(effects: [String]) -> Bool {
-    app_settled_has_effect_root(effects, "Browser") && app_settled_has_effect_root(effects, "DB") && app_settled_has_effect_root(effects, "Secret") && app_settled_has_effect_root(effects, "Exec") && app_settled_has_effect_root(effects, "FFI") && app_settled_has_effect_root(effects, "GPU")
+priv app_settled_effect_row_maximal: fn(effects_value: [String]) -> Bool {
+    app_settled_has_effect_root(effects_value, "Browser") && app_settled_has_effect_root(effects_value, "DB") && app_settled_has_effect_root(effects_value, "Secret") && app_settled_has_effect_root(effects_value, "Exec") && app_settled_has_effect_root(effects_value, "FFI") && app_settled_has_effect_root(effects_value, "GPU")
 }
 
 priv app_settled_owns_root: fn(node: AppSettledFunction, root: String) -> Bool {
@@ -13653,4 +13707,42 @@ priv AppNativeFeatureError: struct {
             "Run the work on the server: a service method marked `#App.Every(cron: …)` is a server job that runs on its schedule whether or not a page is open, and `#App.Job` is one a call queues; keep `.{self.feature}` for a native build."
         }
     }
+}
+
+#Test("an uncertain commit in either joined store fails a direct call without replay") {
+    loop fail_at in 0..<2 {
+        seen: Shared{[Int]{}}
+        if remote_direct_value(0, fn(_: Int) {
+            call: transactions.current() ?? panic("no call")
+            loop index in 0..<2 {
+                transactions.join(call, fn() { true }, fn(commit: Bool) {
+                    ^log: seen.guard_edit()
+                    log.value.push(if commit { index } else { -1 })
+                    !commit || index != fail_at
+                }, outbox_unused())
+            }
+            42
+        }) == {
+            .Err(error) -> assert(error == .Unreachable(_))
+            .Ok(_) -> panic("an uncertain call returned success")
+        }
+        log: seen.guard_read()
+        assert_eq(log.value, if fail_at == 0 { [Int]{0, -1} } else { [Int]{0, 1} })
+    }
+}
+
+#Test("one busy store retries preparation before its only commit") {
+    attempts: Shared{0}
+    value: remote_direct_value(0, fn(_: Int) {
+        call: transactions.current() ?? panic("no call")
+        transactions.join(call, fn() {
+            ^count: attempts.guard_edit()
+            count.value += 1
+            count.value > 1
+        }, fn(_: Bool) { true }, outbox_unused())
+        42
+    }) !! panic("a transient busy must retry")
+    assert_eq(value, 42)
+    total: attempts.guard_read()
+    assert_eq(total.value, 2)
 }

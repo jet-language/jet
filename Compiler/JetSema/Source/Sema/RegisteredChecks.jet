@@ -8,7 +8,7 @@ use {
     types: jet_foundation.types
 }
 
-check_method_input_row: fn(type_delta: ^[foundation.InternerDelta], module_identity: names.ModuleID, job: shared3.BodyJob, memory_plan: shared3.Plan, memory_position: Int?, registered: shared3.RegistrationFunction, owner_type: foundation.TypeID, trait_symbol: types.Symbol?, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> shared3.MethodInput {
+check_method_input_row: fn(type_delta: ^[foundation.InternerDelta], module_identity: names.ModuleID, job: shared3.BodyJob, memory_plan: shared3.Plan, memory_position: Int?, registered: shared3.RegistrationFunction, owner_type: foundation.TypeID, trait_symbol: foundation.SymbolID?, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> shared3.MethodInput {
     ^diagnostics: [foundation.Diagnostic]{}
     ^memory_complete: false
     if memory_position == .Val(position) {
@@ -50,7 +50,7 @@ check_method_impl_conditions: fn(type_delta: ^[foundation.InternerDelta], graph:
 
 // Select before computing the kind: a rewritten function does not also pay
 // for a discarded kind computation on the original declaration.
-check_method_input_kind: fn(memory_plan: shared3.Plan, memory_position: Int?, declaration: foundation.Func, owner_type: foundation.TypeID, trait_symbol: types.Symbol?) -> foundation.TFuncKind {
+check_method_input_kind: fn(memory_plan: shared3.Plan, memory_position: Int?, declaration: foundation.Func, owner_type: foundation.TypeID, trait_symbol: foundation.SymbolID?) -> foundation.TFuncKind {
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
             return shared3.comptime_method_kind(planned, owner_type, trait_symbol)
@@ -233,39 +233,9 @@ function_registered_declares_generics: fn(declaration: foundation.Func, memory_p
 // A `Close` impl method is a raw protocol ABI (`close: fn(self)`), so its
 // lowered return is the declared one (Unit when omitted) even though sema checks its body on
 // the failure rail.
-check_protocol_unit_trait: fn(trait_name: String?) -> Bool {
-    name: trait_name.copy() ?? return false
-    parts: name.split(".").to_list()
-    leaf: parts[parts.len() - 1]
-    leaf == "Close"
-}
-
-// Read through the graph as a read parameter: binding the nominal row copied
-// the whole declaration, every method included, once per checked method.
-check_registered_nominal_protocol_unit: fn(graph: shared3.RegistrationGraph, module_index_value: Int, owner: Int, row: Int) -> Bool {
-    if graph.modules[module_index_value].nominals[owner].methods[row].declaration.return_type != None {
-        return false
-    }
-    method_span: graph.modules[module_index_value].nominals[owner].methods[row].declaration.span
-    if graph.modules[module_index_value].nominals[owner].source == .SourceAST(item) {
-        if item == {
-            .Struct(definition) -> return check_protocol_unit_block(graph.interner.names, definition.trait_impls, method_span)
-            .Enum(definition) -> return check_protocol_unit_block(graph.interner.names, definition.trait_impls, method_span)
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
-        }
-    }
-    false
-}
-
-// Whether the trait block declaring the method at `span` is a raw Close
-// protocol.
-check_protocol_unit_block: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock], span: foundation.Span) -> Bool {
-    loop block in blocks {
-        loop method in block.methods {
-            if method.span == span { return check_protocol_unit_trait(Val(names.ast_name_text(ast_names, block.trait_name))) }
-        }
-    }
-    false
+check_protocol_unit_trait: fn(trait_id: foundation.SymbolID?) -> Bool {
+    id: trait_id ?? return false
+    types.symbol_owned_trait_name(id) == "Close"
 }
 
 shared3: module {
@@ -316,10 +286,10 @@ check_method_input: fn(type_delta: ^[foundation.InternerDelta], method: MethodJo
     row: method.method_index
     if method.kind == {
         .Nominal -> {
-            check_method_input_row(^type_delta, graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].nominals[owner].methods[row], graph.modules[module_index_value].nominals[owner].ty, None, environment, program)
+            check_method_input_row(^type_delta, graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].nominals[owner].methods[row], graph.modules[module_index_value].nominals[owner].ty, shared3.registration_inline_id(graph, graph.modules[module_index_value].nominals[owner], row), environment, program)
         }
         .Impl -> {
-            check_method_input_row(^type_delta, graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].impls[owner].methods[row], graph.modules[module_index_value].impls[owner].target_type, graph.modules[module_index_value].impls[owner].trait_symbol, environment, program)
+            check_method_input_row(^type_delta, graph.modules[module_index_value].module_identity, job, memory_plan, memory_position, graph.modules[module_index_value].impls[owner].methods[row], graph.modules[module_index_value].impls[owner].target_type, shared3.registration_impl_id(graph, graph.modules[module_index_value].impls[owner]), environment, program)
         }
     }
 }
@@ -453,9 +423,9 @@ check_registered_protocol_unit_return: fn(method: MethodJob, module_index_value:
             if graph.modules[module_index_value].impls[owner].methods[row].declaration.return_type != None {
                 return false
             }
-            check_protocol_unit_trait((if graph.modules[module_index_value].impls[owner].declaration.trait_name != names.name_empty() { Val(program_name_text(program, graph.modules[module_index_value].impls[owner].declaration.trait_name)) } else { None }))
+            check_protocol_unit_trait(registration_impl_id(graph, graph.modules[module_index_value].impls[owner]))
         }
-        .Nominal -> check_registered_nominal_protocol_unit(graph, module_index_value, owner, row)
+        .Nominal -> graph.modules[module_index_value].nominals[owner].methods[row].declaration.return_type == None && check_protocol_unit_trait(registration_inline_id(graph, graph.modules[module_index_value].nominals[owner], row))
     }
 }
 
@@ -464,8 +434,8 @@ check_registered_original_method_kind: fn(method: MethodJob, module_index_value:
     owner: method.owner
     row: method.method_index
     if method.kind == {
-        .Nominal -> comptime_method_kind(graph.modules[module_index_value].nominals[owner].methods[row].declaration, graph.modules[module_index_value].nominals[owner].ty, None)
-        .Impl -> comptime_method_kind(graph.modules[module_index_value].impls[owner].methods[row].declaration, graph.modules[module_index_value].impls[owner].target_type, graph.modules[module_index_value].impls[owner].trait_symbol)
+        .Nominal -> comptime_method_kind(graph.modules[module_index_value].nominals[owner].methods[row].declaration, graph.modules[module_index_value].nominals[owner].ty, shared3.registration_inline_id(graph, graph.modules[module_index_value].nominals[owner], row))
+        .Impl -> comptime_method_kind(graph.modules[module_index_value].impls[owner].methods[row].declaration, graph.modules[module_index_value].impls[owner].target_type, shared3.registration_impl_id(graph, graph.modules[module_index_value].impls[owner]))
     }
 }
 }

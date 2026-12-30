@@ -24,7 +24,7 @@ kit_steps_invoke_step: fn(step: common.Step, env: common.Env2, work: String, scr
         .None -> common.kit_exec_invoke_with_env(prepared.env, prepared.argv, prepared.cwd, scratch, prepared.stdin, prepared.overlay)
     }
     result.built_checked = prepared.built_checked
-    common.kit_steps_record_witness(^allocations, ^expected, ^^result, prepared.witness, prepared.direct)
+    common.kit_steps_record_witness(^allocations, ^expected, ^^result, prepared.witness, prepared.direct, common.kit_steps_expects_raw_blocks(step))
 }
 
 // `built` names the latest output, not every image a case can still run.
@@ -520,13 +520,13 @@ kit_steps_verify_build: fn(step: common.Step) -> Bool {
     env: common.Env2{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 5s, memory_limit: 0}
     bless: common.Bless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}
     common.kit_exec_write(files.join(root, "pkg/build"), "mkdir -p .jet/build && cp tool .jet/build/main\n")
-    common.kit_exec_write(files.join(root, "pkg/tool"), "#!/bin/sh\nif [ \"$1\" != silent ] && [ -n \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\" ]; then printf 'checked-alloc 1 complete 0 %s 0 0\\n' \"$1\" > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"; fi\n")
+    common.kit_exec_write(files.join(root, "pkg/tool"), "#!/bin/sh\nif [ \"$1\" != silent ] && [ -n \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\" ]; then printf 'checked-alloc 1 complete 0 %s 0 0\\n' \"$1\" > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"; echo 'jet checked allocator: live at exit' >&2; fi\n")
     build: "step: jet build main.jet --checked-alloc\ncwd: pkg\n"
     setup: "{build}rename: pkg/.jet/build/main pkg/first\n{build}rename: pkg/.jet/build/main pkg/second\nstep: jet build main.jet --no-checked-alloc\ncwd: pkg\n"
     // Reusing the last pathname for an unrelated program must not add a run.
     replacement: "rename: pkg/.jet/build/main pkg/third\nrename: pkg/tool pkg/.jet/build/main\nstep: pkg/.jet/build/main\n"
     files.chmod(files.join(root, "pkg/tool"), 0o755) !! panic("{err:Debug}")
-    plan: common.kit_steps_parse("{setup}step: {{work}}/pkg/first 1\nspawn child: pkg/second 2\nsession peer raw: ./first 3\ncwd: pkg\nwait: child\nclose peer\nstep: built\n{replacement}")
+    plan: common.kit_steps_parse("{setup}step: {{work}}/pkg/first 1\nstderr: ~ \"live at exit\" # the report is expected\nspawn child: pkg/second 2\nsession peer raw: ./first 3\ncwd: pkg\nwait: child\nstderr: ~ \"live at exit\" # the report is expected\nclose peer\nstderr: ~ \"live at exit\" # the report is expected\nstep: built\n{replacement}")
     outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, bless), common.steps_hooks())!
     assert_eq(outcome.verdict.status, "PASS")
     assert_eq(outcome.allocations.len(), 4)

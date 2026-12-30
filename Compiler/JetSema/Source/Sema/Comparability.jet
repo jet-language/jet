@@ -262,7 +262,7 @@ core_handle_unrendered: fn(type_delta: ^[foundation.InternerDelta], graph: share
     handle: foundation.IR_RUNTIME_HANDLES[row].copy()
     if !runtime_layouts.ir_handle_laid_opaque(handle, handle.jet_name, handle.jet_name, true) { return false }
     name: handle.jet_name
-    leaf: foundation.symbol_key_leaf(name)
+    leaf: foundation.builtin_type_name(name)
     if trait_name == "Debug" {
         if handle.debug { return false }
     } else {
@@ -281,7 +281,7 @@ core_handle_unrendered: fn(type_delta: ^[foundation.InternerDelta], graph: share
 // (`<corelib>/core.files.FileReader` for `FileReader`).
 core_handle_row: fn(name: String) -> Int? {
     loop row in 0..<foundation.IR_RUNTIME_HANDLES.len() {
-        if foundation.IR_RUNTIME_HANDLES[row].jet_name.starts_with("<corelib>/") && foundation.symbol_key_leaf(foundation.IR_RUNTIME_HANDLES[row].jet_name) == name {
+        if foundation.IR_RUNTIME_HANDLES[row].jet_name.starts_with("<corelib>/") && foundation.builtin_type_is(foundation.IR_RUNTIME_HANDLES[row].jet_name, name) {
             return Val(row)
         }
     }
@@ -331,7 +331,7 @@ native_ordering: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         }
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            leaf: foundation.symbol_key_leaf(name)
+            leaf: foundation.builtin_type_name(name)
             if leaf == "U8" || leaf == "Ordering" { return true }
             definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() > 0 { return false }
@@ -382,7 +382,7 @@ structural2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
         }
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            leaf: foundation.symbol_key_leaf(name)
+            leaf: foundation.builtin_type_name(name)
             if leaf == "U8" || leaf == "Ordering" || encoding_value(leaf) {
                 return true
             }
@@ -390,8 +390,8 @@ structural2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
         }
         .Apply -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            leaf: foundation.symbol_key_leaf(name)
-            if comparability_vault_key_ref(name) { return true }
+            leaf: foundation.builtin_type_name(name)
+            if foundation.builtin_type_is(name, "KeyRef", "core.crypto.vault") { return true }
             if sealed_crypto_plan(leaf) { return false }
             loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) {
                 arg: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index)
@@ -433,8 +433,8 @@ ordering_selected: fn(type_delta: ^[foundation.InternerDelta], program: shared3.
         declared: graph.modules[row.module_index].declared_trait_impls
         mod_tables: graph.modules[row.module_index].program.tables
         if item == {
-            .Struct(value) -> return (owned_traits.owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || type_metadata.has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || type_metadata.has_explicit_impl(declared, shared3.program_name_text(program, value.name), "Comparable")
-            .Enum(value) -> return (owned_traits.owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || type_metadata.has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || type_metadata.has_explicit_impl(declared, shared3.program_name_text(program, value.name), "Comparable")
+            .Struct(value) -> return (owned_traits.owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || type_metadata.has_explicit_impl(declared, shared3.program_name_text(program, value.name), "Comparable")
+            .Enum(value) -> return (owned_traits.owned_trait_requested(program.registration_graph.interner.names, mod_tables, mod_tables, value.type_markers, "Comparable") ?? value.auto_derive_default) || type_metadata.has_explicit_impl(declared, shared3.program_name_text(program, value.name), "Comparable")
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return true
         }
     }
@@ -568,7 +568,7 @@ equatable_arguments: fn(type_delta: ^[foundation.InternerDelta], environment: sh
 // payload, so it is equatable when every payload type is. None when the name
 // is no Core enum, or names a declaration in scope.
 bare_core_enum: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String) -> Bool? {
-    leaf: foundation.symbol_key_leaf(name)
+    leaf: foundation.builtin_type_name(name)
     cases: core_modules.core_enum_cases(leaf) ?? core_modules.core_enum_payload_variants(leaf) ?? return None
     graph: program.registration_graph
     named_id: type_views.types_named(program.registration_graph.interner, ^type_delta, name)
@@ -578,7 +578,7 @@ bare_core_enum: fn(type_delta: ^[foundation.InternerDelta], environment: shared3
     loop case_name in cases {
         payload: core_modules.core_enum_variant_payload(leaf, case_name) ?? return Val(false)
         loop ty in payload {
-            if ty == .Named(inner) && foundation.symbol_key_leaf(inner) == leaf { skip }
+            if ty == .Named(inner) && foundation.builtin_type_is(inner, leaf) { skip }
             ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
             if !shared3.type_equatable(^type_delta, environment, program, ty_id) { return Val(false) }
         }
@@ -617,7 +617,7 @@ map_key: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
         }
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            if foundation.symbol_key_leaf(name) == "U8" { return true }
+            if foundation.builtin_type_is(name, "U8") { return true }
             if shared3.type_name_is_generic(environment.generic_params, name) { return true }
             // The compiler's `Type` is one ordered word (Expressions/TypeValues.jet).
             if shared3.type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
@@ -763,7 +763,7 @@ hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTabl
         }
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            if foundation.symbol_key_leaf(name) == "U8" { return true }
+            if foundation.builtin_type_is(name, "U8") { return true }
             // The compiler's `Type` is one ordered word (Expressions/TypeValues.jet).
             if shared3.type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
             definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
@@ -776,8 +776,9 @@ hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTabl
         .Apply -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
             if collections.sema_collection_kind(program.registration_graph.interner, type_delta, ty) == .Val(.Set(_)) { return false }
-            leaf: foundation.symbol_key_leaf(name)
-            if leaf == {
+            // Only the handle itself lacks a structural key. A program's
+            // qualified declaration gets the usual field checks below.
+            if foundation.builtin_type_name(name) == {
                 "Task" | "Sender" | "Receiver" | "SharedGuard" | "Slots" | "Lineage" -> return false
                 else -> {}
             }
@@ -881,7 +882,7 @@ implements: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnviro
     // name.
     if foundation.types_kind(program.registration_graph.interner, type_delta, ty) == foundation.TypeKind.Named {
         carrier: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-        if derive_builtin_supports(foundation.symbol_key_leaf(carrier), trait_name) { return true }
+        if derive_builtin_supports(foundation.builtin_type_name(carrier), trait_name) { return true }
     }
     graph: program.registration_graph
     bound: type_bound_satisfied_at(^type_delta, graph, ty, trait_name, scope_caller_row(environment, graph), environment.generic_params) ?? false
@@ -990,7 +991,7 @@ type_equatable: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEn
         }
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            leaf: foundation.symbol_key_leaf(name)
+            leaf: foundation.builtin_type_name(name)
             if leaf == "U8" || leaf == "Ordering" || encoding_value(leaf) || data_equatable_value(leaf) {
                 return true
             }
@@ -1005,10 +1006,10 @@ type_equatable: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEn
         }
         .Apply -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
-            leaf: foundation.symbol_key_leaf(name)
+            leaf: foundation.builtin_type_name(name)
             // A `KeyRef` is a plain handle that never touches `T`, so it compares
             // whatever `T` is.
-            if comparability_vault_key_ref(name) { return true }
+            if foundation.builtin_type_is(name, "KeyRef", "core.crypto.vault") { return true }
             if sealed_crypto_plan(leaf) { return false }
             if !implements(^type_delta, environment, program, ty, "Equatable") { return false }
             args: [loop index in 0..<foundation.types_child_count(program.registration_graph.interner, type_delta, ty) { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index) }]

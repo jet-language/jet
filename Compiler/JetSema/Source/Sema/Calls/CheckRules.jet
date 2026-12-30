@@ -1563,14 +1563,13 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     ^effective_name_span: name_span
     ^effective_receiver_span: receiver_span
     ^in_lowering: false
-    if check.scopes.lowering_rules.len() > 0 {
-        top_rule: check.scopes.lowering_rules[check.scopes.lowering_rules.len() - 1]
-        if top_rule.in_splice == 0 {
-            in_lowering = true
-            effective_site = if site == "" { "lower.{top_rule.call_span.start}.{name_span.start}" } else { "{site}.lower.{top_rule.call_span.start}.{name_span.start}" }
-            effective_name_span = top_rule.call_span
-            if top_rule.receiver_span == .Val(rspan) { effective_receiver_span = rspan }
-        }
+    if scope_lowering_owner_for_span(check.scopes, name_span) == .Val(owner_idx) {
+        top_rule: check.scopes.lowering_rules[owner_idx]
+        in_lowering = true
+        rel_offset: name_span.start - top_rule.template_base
+        effective_site = if site == "" { "{top_rule.site_prefix}.{rel_offset}" } else { "{site}.{top_rule.site_prefix}.{rel_offset}" }
+        effective_name_span = top_rule.call_span
+        if top_rule.receiver_span == .Val(rspan) { effective_receiver_span = rspan }
     }
     site_owner: if effective_site == "" { "{owner}" } else { "{owner}.{effective_site}" }
     ^table: if receiver == .Val(written) { rule_table(program.registration_graph.interner.names, program.registration_graph.symbols, tables, written, owner, ^check) } else { "{owner}" }
@@ -1615,25 +1614,36 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     // program) hears no rule; the compile's own check of the same call does.
     graph: program.registration_graph
     keys: rule_table_keys(table, frame, check.scopes)
+    ^to_pass: [Int]{}
     loop index in passed {
         // A chain is checked again when the call after it is lowered; the
         // same call is no pair of itself.
         again: loop row in check.context.rule_tables.passed {
             if row.owner == owner && row.name_span == effective_name_span && row.module_identity == rules[index].module_identity && row.rule == rules[index].span { break true }
         } ?? false
-        if again { skip }
-        ^call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
+        if !again { to_pass.push(index) }
+    }
+    ^to_stage: [Int]{}
+    loop index in waiting {
+        if comptime_body_source_row(check.context, environment.module_identity, site_owner, rules[index].span, effective_name_span) == None {
+            to_stage.push(index)
+        }
+    }
+    if to_pass.len() == 0 && to_stage.len() == 0 {
+        if waiting.len() > 0 { hearing.staged = true }
+        return hearing
+    }
+    // Build the heard call description once for all passed and waiting rules
+    // on this call instead of rebuilding ExprInfo and argument trees per rule.
+    base_call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
+    loop index in to_pass {
+        ^call: base_call.copy()
         call.words[CALL_RULE_PAIRED_WORD] = 1
         check.context.rule_tables.passed.push(PassedRuleCall{owner: "{owner}", module_identity: rules[index].module_identity, rule: rules[index].span, call: Shared<CallRuleHeard?>{Val(call.move())}, name_span: effective_name_span})
     }
     if waiting.len() == 0 { return hearing }
-    // Each waiting rule takes its own row, made for it, so none is copied:
-    // a call most often has one rule.
-    loop index in waiting {
-        if comptime_body_source_row(check.context, environment.module_identity, site_owner, rules[index].span, effective_name_span) != None {
-            skip
-        }
-        ^call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
+    loop index in to_stage {
+        ^call: base_call.copy()
         call.words[CALL_RULE_PAIRED_WORD] = if rules[index].paired { 1 } else { 0 }
         if rules[index].paired { call_rules_pass_again(^type_delta, program, environment, ^check, owner, rules[index], effective_name_span) }
         call_rule_stage(^type_delta, program, environment, ^check, owner, site_owner, rules[index], call, effective_name_span)

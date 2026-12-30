@@ -5,6 +5,7 @@ use {
     checked_mod: jet_foundation.checked_mod
     collections: jet_foundation.collections
     declarations_mod: jet_foundation.declarations_mod
+    types_mod: jet_foundation.types
     names: jet_foundation.names
     owned_traits: jet_foundation.owned_traits
 }
@@ -25,28 +26,28 @@ priv codec_registered_implementation: fn(type_delta: ^[foundation.InternerDelta]
     if graph.mode == .Snapshot { return false }
     wanted: checked_mod.builtin_codec_trait_name(direction)
     if shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
-        return codec_trait_impl_rows(graph, resolved.target_module_identity, shared3.resolved_name2(graph, resolved), wanted)
+        return codec_trait_impl_rows(^type_delta, graph, resolved.target_module_identity, shared3.resolved_name2(graph, resolved), wanted)
     }
     leaf: foundation.symbol_key_leaf(name)
     owners: shared3.registration_source_impl_owners(graph, leaf) ?? return false
     loop owner_index in owners {
-        if codec_trait_impl_rows(graph, graph.modules[owner_index].module_identity, leaf, wanted) {
+        if codec_trait_impl_rows(^type_delta, graph, graph.modules[owner_index].module_identity, leaf, wanted) {
             return true
         }
     }
     false
 }
 
-priv codec_trait_impl_rows: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, name: String, wanted: String) -> Bool {
+priv codec_trait_impl_rows: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, name: String, wanted: String) -> Bool {
     loop module_row_index in 0..<graph.modules.len() {
         loop implementation_index in 0..<graph.modules[module_row_index].impls.len() {
             trait_name: graph.modules[module_row_index].impls[implementation_index].trait_name ?? skip
-            if foundation.symbol_key_leaf(trait_name) != wanted { skip }
             ^target_module: graph.modules[module_row_index].impls[implementation_index].target_module_identity
             if names.module_is_none(target_module) {
                 target_module = graph.modules[module_row_index].impls[implementation_index].source_module_identity
             }
             if target_module == module_identity && graph.modules[module_row_index].impls[implementation_index].target_type_name == name {
+                if !shared3.type_builtin_trait_is(^type_delta, graph, graph.modules[module_row_index].module_identity, trait_name, wanted) { skip }
                 return true
             }
         }
@@ -56,7 +57,7 @@ priv codec_trait_impl_rows: fn(graph: shared3.RegistrationGraph, module_identity
         if graph.modules[module_index].nominals[nominal_index].symbol.name != name { skip }
         if graph.modules[module_index].nominals[nominal_index].source == .SourceAST(item) {
             loop block in shared3.registration_item_trait_blocks(item) {
-                if foundation.symbol_key_leaf(shared3.graph_name_text(graph, block.trait_name)) == wanted { return true }
+                if shared3.type_builtin_trait_is(^type_delta, graph, module_identity, shared3.graph_name_text(graph, block.trait_name), wanted) { return true }
             }
         }
     }
@@ -69,7 +70,7 @@ priv codec_generic_bound: fn(environment: shared3.ScopeEnvironment, program: sha
         codec: checked_mod.builtin_codec_trait_name(direction)
         if parameter.bounds.len() > 0 {
             loop bound in parameter.bounds {
-                if foundation.symbol_key_names(shared3.program_symbol_key(program, bound), codec) { return true }
+                if types_mod.symbol_owned_trait_name(bound) == codec { return true }
             }
         }
     }
@@ -110,7 +111,7 @@ priv codec_definition_reaches_parameter: fn(type_table: foundation.Interner, typ
 
 priv codec_apply_head: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, args: [foundation.TypeID], direction: foundation.TSerdeCodec) -> Bool {
     row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return false
-    if !shared3.codec_trait_implementation(environment, program, program.checked_types[row], direction) { return false }
+    if !shared3.codec_trait_implementation(^type_delta, program, program.checked_types[row], direction) { return false }
     if program.checked_types[row].generic_params.len() == 0 { return args.len() == 0 }
     if args.len() != program.checked_types[row].generic_params.len() { return false }
     loop (index, parameter) in program.checked_types[row].generic_params {
@@ -162,7 +163,7 @@ codec_trait_satisfied_in: fn(type_delta: ^[foundation.InternerDelta], environmen
             if codec_data_tree(^type_delta, program, module_identity, resolved, name, direction) == .Val(found) { return found }
             if codec_generic_bound(environment, program, name, direction) { return true }
             row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return codec_registered_implementation(^type_delta, program, module_identity, name, direction)
-            shared3.codec_trait_implementation(environment, program, program.checked_types[row], direction)
+            shared3.codec_trait_implementation(^type_delta, program, program.checked_types[row], direction)
         }
         .Apply(name, args) -> codec_apply_head(^type_delta, environment, program, module_identity, name, args, direction)
         .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Quantity(_, _) | .Measure(_) -> false
@@ -237,13 +238,13 @@ type_mentions_parameter: fn(type_table: foundation.Interner, type_delta: [founda
     }
 }
 
-codec_trait_implementation: fn(environment: ScopeEnvironment, program: ProgramTables, definition: foundation.TTypeDef, direction: foundation.TSerdeCodec) -> Bool {
+codec_trait_implementation: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, definition: foundation.TTypeDef, direction: foundation.TSerdeCodec) -> Bool {
     name: checked_mod.builtin_codec_trait_name(direction)
     if definition.derives.contains(name) { return true }
     if !definition.derives.is_empty() && foundation.owned_trait(name) == .Val(trait_row) {
         if trait_row.auto_derive_family == .Val(family) && definition.derives.contains(family) { return true }
     }
-    codec_trait_impl_rows(program.registration_graph, definition.module_identity, definition.name, name)
+    codec_trait_impl_rows(^type_delta, program.registration_graph, definition.module_identity, definition.name, name)
 }
 
 codec_trait_satisfied: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID, direction: foundation.TSerdeCodec) -> Bool {

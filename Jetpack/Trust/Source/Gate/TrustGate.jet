@@ -6,6 +6,7 @@
 // `--trust` never persists anything.
 use {
     syntax_registry: jetpack_foundation.syntax_registry
+    shared3: jet_pkg_model.shared3
     shared4: jet_pkg_model.shared4
     plans: jet_env_model.plans
     statements: jet_foundation.statements
@@ -25,9 +26,17 @@ use {
 
 REFUSED: 2
 
-// A declared env keyed by `trust_env_definition_hash`.
-trust_gate: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref_spec.RefSpec], table: ref_spec.SourceTable, secrets: [env_model.SecretSpec], bypass: Bool) -[IO, FS, Env, Time.Wait, Context.Read, State]> Int? {
-    hashed(theme, store, project_dir, refs, secrets, bypass, environment_hash.trust_env_definition_hash(refs, table, secrets), false, false)
+TRUST_REPLACES_REGISTRIES_HEADING: "This project replaces package registries:"
+
+TRUST_INSTALL_BUILD_NOTE: "runs its own build in the sandbox"
+
+// A declared env keyed by `trust_env_definition_hash`, bound to project
+// provider registry overrides unless the caller opts out (`jetpack use`).
+trust_gate: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref_spec.RefSpec], table: ref_spec.SourceTable, secrets: [env_model.SecretSpec], bypass: Bool, *, project_registries: Bool{true}) -[IO, FS, Env, Time.Wait, Context.Read, State]> Int? {
+    base_hash: environment_hash.trust_env_definition_hash(refs, table, secrets)
+    overrides: if project_registries { environment_hash.trust_all_registry_overrides(project_dir, table) } else { [environment_hash.ProviderRegistryOverride]{} }
+    hash: if project_registries { environment_hash.trust_project_provider_hash(project_dir, base_hash) } else { base_hash }
+    hashed_with_context(theme, store, project_dir, refs, table, secrets, bypass, hash, false, false, overrides)
 }
 
 // A plan whose typed lifecycle facts are part of its executable identity,
@@ -37,10 +46,12 @@ environment: fn(theme: terminal.Theme, store: String, project_dir: String, refs:
         theme.error_coded("E1335", "environment integration authority is not granted", "the environment requests integration authority `{subject}`, but no persisted grant authorizes it", "review the integration, then run `jet trust grant integration:{subject} --scope user`")
         return Val(REFUSED)
     }
-    hash: environment_hash.trust_environment_definition_hash(refs, table, secrets, facts, source_snapshot: source_snapshot)
+    base_hash: environment_hash.trust_environment_definition_hash(refs, table, secrets, facts, source_snapshot: source_snapshot)
+    overrides: environment_hash.trust_all_registry_overrides(project_dir, table)
+    hash: environment_hash.trust_project_provider_hash(project_dir, base_hash)
     lifecycle: facts.lifecycle
     lifecycle_hooks: lifecycle.on_enter.len() > 0 || lifecycle.checks.len() > 0 || lifecycle.git_hooks_path != None
-    hashed(theme, store, project_dir, refs, secrets, bypass, hash, environment_hash.trust_is_typed_environment(facts), lifecycle_hooks)
+    hashed_with_context(theme, store, project_dir, refs, table, secrets, bypass, hash, environment_hash.trust_is_typed_environment(facts), lifecycle_hooks, overrides)
 }
 
 // Gate a finite build hook on its exact resolved identity (staged source,
@@ -85,6 +96,69 @@ build_identity: fn(theme: terminal.Theme, store: String, project_dir: String, id
 }
 
 hashed: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref_spec.RefSpec], secrets: [env_model.SecretSpec], bypass: Bool, hash: String, typed: Bool, lifecycle_hooks: Bool) -[IO, FS, Env, Time.Wait, Context.Read, State]> Int? {
+    overrides: environment_hash.trust_project_provider_overrides(project_dir)
+    effective_hash: environment_hash.trust_project_provider_hash(project_dir, hash)
+    hashed_with_context(theme, store, project_dir, refs, ref_spec.SourceTable.empty(), secrets, bypass, effective_hash, typed, lifecycle_hooks, overrides)
+}
+
+priv trust_resolve_local_dir: fn(project_dir: String, raw: String) -> String {
+    if raw.starts_with("/") { raw.copy() } else { files.join(project_dir, raw) }
+}
+
+// True when realizing `spec` runs package-supplied build code in the sandbox.
+trust_ref_runs_install_build: fn(project_dir: String, table: ref_spec.SourceTable, spec: ref_spec.RefSpec) -[FS]> Bool {
+    if spec.source == {
+        .Cran -> true
+        .Path -> files.is_file(files.join(trust_resolve_local_dir(project_dir, spec.package), "Cargo.toml"))
+        .Named(name) -> {
+            upstream: table.upstream(name) ?? return false
+            if !upstream.starts_with("path:") { return false }
+            base: trust_resolve_local_dir(project_dir, upstream.removeprefix("path:"))
+            files.is_file(files.join(base, "Cargo.toml")) || files.is_file(files.join(files.join(base, spec.package), "Cargo.toml"))
+        }
+        .Jetpack | .Nixpkgs | .Github | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases -> false
+    }
+}
+
+// One line describing a project registry replacement.
+trust_format_registry_override: fn(item: environment_hash.ProviderRegistryOverride) -> String {
+    if item.default_registry != "" {
+        "{item.provider}  {item.registry}  (instead of {item.default_registry})"
+    } else {
+        "{item.provider}  {item.registry}"
+    }
+}
+
+// One package row in the trust summary.
+trust_format_package_detail: fn(theme: terminal.Theme, spec: ref_spec.RefSpec, name_width: Int, runs_build: Bool) -> String {
+    source: if spec.raw.ends_with(spec.package) { trust_trim_trailing_colons(spec.raw.removesuffix(spec.package)) } else { spec.raw.copy() }
+    row: "{theme.bold(trust_pad_right(spec.package, name_width))}  {theme.gray(source)}"
+    if runs_build { "{row}  {TRUST_INSTALL_BUILD_NOTE}" } else { row }
+}
+
+// Non-terminal E1255 explanation carrying the same registry and install-build
+// facts shown on an interactive terminal.
+trust_non_terminal_why: fn(project_dir: String, refs: [ref_spec.RefSpec], table: ref_spec.SourceTable, overrides: [environment_hash.ProviderRegistryOverride]) -[FS]> String {
+    ^parts: [String]{"entering this project realizes {refs.len()} package(s) it declares"}
+    ^build_refs: [String]{}
+    loop spec in refs {
+        if trust_ref_runs_install_build(project_dir, table, spec) {
+            build_refs.push(spec.raw.copy())
+        }
+    }
+    if build_refs.len() > 0 {
+        parts.push("{build_refs.join(", ")} ({TRUST_INSTALL_BUILD_NOTE})")
+    }
+    if overrides.len() > 0 {
+        ^lines: [String]{}
+        loop item in overrides { lines.push(trust_format_registry_override(item)) }
+        parts.push("{TRUST_REPLACES_REGISTRIES_HEADING} {lines.join("; ")}")
+    }
+    parts.push("a first entry needs a trust decision, and stdin isn't a terminal to ask interactively")
+    parts.join("; ")
+}
+
+priv hashed_with_context: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref_spec.RefSpec], table: ref_spec.SourceTable, secrets: [env_model.SecretSpec], bypass: Bool, hash: String, typed: Bool, lifecycle_hooks: Bool, overrides: [environment_hash.ProviderRegistryOverride]) -[IO, FS, Env, Time.Wait, Context.Read, State]> Int? {
     // The session gate precedes the non-sensitive fast path.
     if bypass {
         gate_policy.pkg_check_project_gate(project_dir, statements.PolicyKey.SessionFlag, "--trust") !! return Val(trust_report_gate_failure(theme, err))
@@ -92,7 +166,7 @@ hashed: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref
     if !typed && !environment_hash.trust_is_trust_sensitive_ext(refs, secrets.len() > 0) && !lifecycle_hooks {
         return None
     }
-    trusted: if typed { environment_hash.trust_is_typed_environment_trusted(store, project_dir, hash) } else { environment_hash.trust_is_env_trusted(store, project_dir, hash, refs, secrets) }
+    trusted: if typed { environment_hash.trust_is_typed_environment_trusted(store, project_dir, hash) } else { environment_hash.trust_is_env_trusted(store, project_dir, hash, refs, secrets, has_provider_overrides: overrides.len() > 0) }
     if bypass || trusted { return None }
     // The project supplies this policy, so its allow decision cannot be the
     // external approval that authorizes the same project.
@@ -103,7 +177,7 @@ hashed: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref
         }
     }
     if !term.stdin().is_terminal() {
-        theme.error_coded("E1255", "this project's environment isn't trusted yet", "entering this project realizes {refs.len()} package(s) it declares; a first entry needs a trust decision, and stdin isn't a terminal to ask interactively", "pass `--trust` for this one run, or pre-authorize with `jetpack config trust add <pattern>`.")
+        theme.error_coded("E1255", "this project's environment isn't trusted yet", trust_non_terminal_why(project_dir, refs, table, overrides), "pass `--trust` for this one run, or pre-authorize with `jetpack config trust add <pattern>`.")
         return Val(REFUSED)
     }
     theme.note("first entry to this project — it declares {refs.len()} package(s) and {secrets.len()} secret(s):")
@@ -115,10 +189,14 @@ hashed: fn(theme: terminal.Theme, store: String, project_dir: String, refs: [ref
         if width > name_width { name_width = width }
     }
     loop spec in refs {
-        source: if spec.raw.ends_with(spec.package) { trust_trim_trailing_colons(spec.raw.removesuffix(spec.package)) } else { spec.raw.copy() }
-        theme.detail("{theme.bold(trust_pad_right(spec.package, name_width))}  {theme.gray(source)}")
+        runs_build: trust_ref_runs_install_build(project_dir, table, spec)
+        theme.detail(trust_format_package_detail(theme, spec, name_width, runs_build))
     }
     loop secret in secrets { theme.detail("secret:{secret.name}") }
+    if overrides.len() > 0 {
+        theme.note(TRUST_REPLACES_REGISTRIES_HEADING)
+        loop item in overrides { theme.detail(trust_format_registry_override(item)) }
+    }
     prompt("\n  {theme.gray("a yes is remembered for this exact env; any change asks again.")}\n")
     prompt("  Trust this environment? [y/N] ")
     answer: term.readline() !! return Val(REFUSED)

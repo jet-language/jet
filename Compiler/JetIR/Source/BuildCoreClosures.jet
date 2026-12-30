@@ -246,8 +246,8 @@ closure_release: fn(m: ^shared3.Module, p: shared3.Program, bytes: Int, captures
 // `#Task body` / `#Task(group: g) body`: the body becomes a zero-parameter
 // closure whose result is the checked Task element (3698-3727); the runtime
 // takes the box over with its task.body (lazy.callback) and task.release
-// helpers and the result's descriptor. A grouped spawn joins its group; one
-// the next statement joins first (ir_spawn_joined_next) leaves the task to
+// helpers and the result's descriptor. A grouped spawn joins its group; a
+// spawn the next statement joins first (ir_spawn_joined_next) leaves the task to
 // that join, which runs it on the joining thread. A stop pending once the
 // child started settles it (ir_task_settle_glue) before the edge drops the
 // handle, so the child never outlives the spawn's frame.
@@ -306,6 +306,7 @@ task_spawn: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, task
     args.push(release)
     args.push(meta)
     symbol: if {
+        group_slot < 0 && joined -> "jet_rt_native_task_spawn_joined"
         group_slot < 0 -> "jet_rt_native_task_spawn"
         joined -> "jet_rt_native_group_spawn_joined"
         else -> "jet_rt_native_group_spawn"
@@ -700,24 +701,36 @@ priv(package) ir_task_spawn_call: fn(m: ^Module, b: ^Builder, symbol: String, ar
     ir_runtime_handle(^m, ^b, symbol, args, task_row, true)
 }
 
-// Whether statement `at` of `body` binds a grouped task (`t: task f()`) whose
+// Whether statement `at` of `body` binds a task (`t: #Task f()`) whose
 // handle the next statement joins before it runs anything else (`t.join()`,
 // `t.join()?`, `t.join() ?? x`, `list.push(t.join() ?? x)`, or one bound by
-// a `Let`). Nothing between the spawn and the join can wait for the task, so
-// deferring its start to the join changes no outcome.
+// a `Let`). Bindings of a written constant may stand between the two
+// (binds_constant). Nothing between the spawn and the join can wait for the
+// task, so deferring its start to the join changes no outcome.
 spawn_joined_next: fn(p: Program, b: Builder, body: [Int], at: Int) -> Bool {
     if at + 1 >= body.len() { return false }
     if body_stmt2(p, b, body[at]) == .Let(local, _, init, _) {
         if body_node2(p, b, init).kind == .CoreClosureCall(kind) {
-            if kind == .Spawn(group, _, _, _) {
-                if group == None { return false }
-                next: body_stmt2(p, b, body[at + 1])
+            if kind == .Spawn(_, _, _, _) {
+                ^joins: at + 1
+                loop joins + 1 < body.len() && binds_constant(p, b, body[joins]) { joins += 1 }
+                next: body_stmt2(p, b, body[joins])
                 if next == .ExprStmt(value, _) { return spawn_joined_first(p, b, value, local) }
                 if next == .Let(_, _, value, _) {
                     return spawn_joined_first(p, b, value, local)
                 }
             }
         }
+    }
+    false
+}
+
+// Whether statement `id` only binds a constant the source writes out: it
+// can't stop, wait or be seen by another task.
+priv binds_constant: fn(p: Program, b: Builder, id: Int) -> Bool {
+    if body_stmt2(p, b, id) == .Let(_, _, init, _) {
+        kind: body_node2(p, b, init).kind
+        return kind == .BoolLit(_) || kind == .IntLit(_, _) || kind == .FloatLit(_) || kind == .CharLit(_) || kind == .StrLit(_) || kind == .Unit
     }
     false
 }

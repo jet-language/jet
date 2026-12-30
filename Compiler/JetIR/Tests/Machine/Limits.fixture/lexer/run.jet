@@ -1,0 +1,2577 @@
+use unicode: core.text
+use files: core.files
+COMMENT_PREFIX: "//"
+BLOCK_COMMENT_OPEN: "/*"
+BLOCK_COMMENT_CLOSE: "*/"
+Span: struct {
+    start: Int,
+    end: Int,
+}
+// Raw source scanning for the Jet lexer.
+//
+// The scanner emits private four-field raw-token facts consumed by both
+// payload construction and the terminator pass:
+// [kind, byte_start, byte_end, case_name_start]: the last is 1 for an
+// identifier that can name a case (case_name_start).
+
+is_continuation: fn(value: Int) -> Bool { value >= 128 && value <= 191 }
+
+scalar_at: fn(source: [U8], index: Int) -> String {
+    width: shared.utf8_width(source, index)
+    if width <= 0 { return "" }
+    ^out: [U8]{}
+    loop offset in 0..<width {
+        if index + offset >= source.len() { break }
+        out.push(source[index + offset])
+    }
+    // An index inside a character, or a sequence cut short, names no scalar: "" is no whitespace and no uppercase letter.
+    String.from_bytes(out) !! ""
+}
+
+ascii_digit: fn(value: Int) -> Bool { value >= 48 && value <= 57 }
+
+// Identifier start and continue classes come from the single generated UCD
+// table (`jet_IdentifierChars`), covering UAX #31 plus the
+// Mathematical Compatibility Notation profile minus Default_Ignorable_Code_Point.
+is_identifier_start: fn(source: [U8], index: Int) -> Bool {
+    ident_scalar_start(ident_utf8_scalar(source, index))
+}
+
+is_identifier_continue: fn(source: [U8], index: Int) -> Bool {
+    ident_scalar_continue(ident_utf8_scalar(source, index))
+}
+
+first_char_is_upper: fn(source: [U8], start: Int) -> Bool {
+    value: shared.byte_at(source, start)
+    if value >= 0 && value < 128 { return value >= 65 && value <= 90 }
+    scalar: scalar_at(source, start)
+    scalar.to_upper() == scalar && scalar.to_lower() != scalar
+}
+
+// An identifier at `start` (ending at `end`) that can name a case: an
+// uppercase first character, or one `_` before one (a case kept on purpose
+// that nothing builds, L0107).
+case_name_start: fn(source: [U8], start: Int, end: Int) -> Bool {
+    if first_char_is_upper(source, start) { return true }
+    end > start + 1 && shared.byte_at(source, start) == 95 && first_char_is_upper(source, start + 1)
+}
+
+emit: fn(facts: ^[Int], kind: Int, start: Int, end: Int, uppercase: Bool) {
+    flag: if uppercase { 1 } else { 0 }
+    facts.push(kind)
+    facts.push(start)
+    facts.push(end)
+    facts.push(flag)
+}
+
+push_code: fn(facts: ^[Int], kind: Int, start: Int, end: Int, uppercase: Bool) -> Int {
+    emit(^facts, kind, start, end, uppercase)
+    kind
+}
+
+previous_scalar_start: fn(source: [U8], index: Int) -> Int {
+    if index <= 0 { return -1 }
+    ^cursor: index - 1
+    loop cursor > 0 && is_continuation(shared.byte_at(source, cursor)) { cursor -= 1 }
+    cursor
+}
+
+previous_is_identifier: fn(source: [U8], index: Int) -> Bool {
+    previous: previous_scalar_start(source, index)
+    previous >= 0 && is_identifier_continue(source, previous)
+}
+
+ident_cont_table: fn() -> [U8] {
+    ^table: [U8]{}
+    loop i in 0..<256 {
+        ok: i < 128 && ident_scalar_continue(i)
+        table.push(if ok { U8{1} } else { U8{0} })
+    }
+    table
+}
+
+IDENT_CONT: #run ident_cont_table()
+
+// ASCII identifier bytes are tested via one table load; only a non-ASCII byte
+// takes the scalar path (`is_identifier_continue`, `utf8_width`).
+identifier_end: fn(source: [U8], start: Int) -> Int {
+    if start < 0 { return start }
+    ^i: start
+    count: source.len()
+    loop i < count {
+        value: Int{source[i]}
+        if value < 128 {
+            if IDENT_CONT[value] != (U8{0}) {
+                i += 1
+                skip
+            }
+            return i
+        }
+        if !is_identifier_continue(source, i) { return i }
+        i += shared.utf8_width(source, i)
+    }
+    i
+}
+
+// A paste `#{name}` written against letters (`get_#{field}`,
+// `#{field}_value`) is read with them as one word, which the parser refuses:
+// a paste is never glued to letters. `end` is where the word or paste just
+// scanned stops; the result is where the glued word stops.
+glued_paste_end: fn(source: [U8], end: Int) -> Int {
+    ^i: end
+    loop i < source.len() {
+        if shared.byte_at(source, i) == 35 && shared.byte_at(source, i + 1) == 123 && is_identifier_start(source, i + 2) {
+            paste_end: identifier_end(source, i + 2)
+            if shared.byte_at(source, paste_end) != 125 { return i }
+            i = paste_end + 1
+            skip
+        }
+        if !is_identifier_continue(source, i) { return i }
+        i = identifier_end(source, i)
+    }
+    i
+}
+
+unit_suffix_end: fn(source: [U8], start: Int) -> Int { identifier_end(source, start) }
+
+digits2: fn(source: [U8], start: Int) -> Int {
+    ^i: start
+    loop i < source.len() {
+        value: shared.byte_at(source, i)
+        if {
+            ascii_digit(value) || value == 95 -> { i += 1 }
+            else -> { return i }
+        }
+    }
+    i
+}
+
+base_number_end: fn(source: [U8], start: Int) -> Int {
+    marker: shared.byte_at(source, start + 1)
+    radix: if marker == {
+        120 | 88 -> 16
+        111 | 79 -> 8
+        98 | 66 -> 2
+        else -> 0
+    }
+    if radix == 0 { return -1 }
+    ^i: start + 2
+    loop i < source.len() {
+        value: shared.byte_at(source, i)
+        if {
+            value == 95 || shared.base_digit(value, radix) -> { i += 1 }
+            else -> { return i }
+        }
+    }
+    i
+}
+
+number_end: fn(source: [U8], start: Int) -> Int {
+    numeric_end: shared.numeric_end2(source, start)
+    if numeric_end < 0 { return start + 1 }
+    if base_number_end(source, start) >= 0 { return numeric_end }
+    if !is_identifier_start(source, numeric_end) { return numeric_end }
+    unit_suffix_end(source, numeric_end)
+}
+
+// Whether the decimal digits in `start..end` (separators skipped) fit the
+// i64 token fast path.
+decimal_digits_fit_int: fn(source: [U8], start: Int, end: Int) -> Bool {
+    ^value: 0
+    ^i: start
+    loop i < end {
+        code: shared.byte_at(source, i)
+        i += 1
+        if code == 95 { skip }
+        if !ascii_digit(code) { return false }
+        digit: code - 48
+        // value * 10 + digit <= I64 max exactly when value is below max /% 10,
+        // or equal and digit <= the remainder 7 (parse_integer_literal).
+        if value > 922337203685477580 || (value == 922337203685477580 && digit > 7) { return false }
+        value = value * 10 + digit
+    }
+    true
+}
+
+// The index after one `{…}` inside a plain string: an interpolation skips
+// nested quoted text, raw backtick fences and nested braces; a `\$` `{…}`
+// template payload only balances braces. An interpolation left open at the line
+// end returns that line end, so the string scan reports it unclosed there.
+plain_interpolation_end: fn(source: [U8], open: Int) -> Int {
+    ^j: open + 1
+    ^depth: 1
+    template: shared.byte_at(source, open - 1) == 36 && shared.byte_at(source, open - 2) == 92
+    ^in_quote: false
+    loop j < source.len() {
+        value: shared.byte_at(source, j)
+        if {
+            template -> {
+                if value == {
+                    123 -> depth += 1
+                    125 -> depth -= 1
+                    else -> {}
+                }
+                if depth == 0 { return j + 1 }
+            }
+            in_quote -> {
+                if value == {
+                    92 -> j += 1
+                    34 -> in_quote = false
+                    10 -> return j
+                    else -> {}
+                }
+            }
+            value == 34 -> in_quote = true
+            value == 96 -> {
+                fence_end: raw_fence_end(source, j)
+                if fence_end < 0 { return source.len() }
+                j = fence_end
+                skip
+            }
+            value == 123 -> depth += 1
+            value == 125 -> {
+                depth -= 1
+                if depth == 0 { return j + 1 }
+            }
+            value == 10 -> return j
+            else -> {}
+        }
+        j += 1
+    }
+    source.len()
+}
+
+raw_fence_end: fn(source: [U8], start: Int) -> Int {
+    ^fence_len: 0
+    loop shared.byte_at(source, start + fence_len) == 96 { fence_len += 1 }
+    ^cursor: start + fence_len
+    loop cursor < source.len() {
+        if shared.byte_at(source, cursor) != 96 {
+            cursor += 1
+            skip
+        }
+        run_start: cursor
+        loop shared.byte_at(source, cursor) == 96 { cursor += 1 }
+        if cursor - run_start == fence_len { return cursor }
+    }
+    -(source.len() + 1)
+}
+
+raw_foreign_string_end: fn(source: [U8], start: Int) -> Int {
+    ^i: start + 3
+    loop i + 2 < source.len() {
+        if shared.byte_at(source, i) == 34 && shared.byte_at(source, i + 1) == 34 && shared.byte_at(source, i + 2) == 34 {
+            return i + 3
+        }
+        i += 1
+    }
+    -(source.len() + 1)
+}
+
+// The index after a `\u{H}` escape whose backslash is at `at`: its digits
+// and closing brace, so that brace opens no hole. Malformed escapes end where
+// they stop, and the payload pass reports them.
+scalar_escape_end: fn(source: [U8], at: Int) -> Int {
+    ^i: at + 2
+    if shared.byte_at(source, i) != 123 { return i }
+    i += 1
+    loop shared.hex_value(shared.byte_at(source, i)) >= 0 { i += 1 }
+    if shared.byte_at(source, i) == 125 { i += 1 }
+    i
+}
+
+// Whether `source[start..]` begins a single valid Jet character literal
+// (`'x'`, `'\n'`, `'\xNN'`, `'\u{...}'`, or one UTF-8 scalar). Returns the byte
+// offset right after the closing `'`, or -1 when it is multi-char or unclosed.
+dsl_single_char_end: fn(source: [U8], start: Int, count: Int) -> Int {
+    if start + 2 >= count || shared.byte_at(source, start) != 39 { return -1 }
+    next1: shared.byte_at(source, start + 1)
+    if next1 == 39 || next1 == 10 || next1 < 0 { return -1 }
+    if next1 == 92 {
+        esc: shared.byte_at(source, start + 2)
+        if esc == {
+            110 | 114 | 116 | 48 | 39 | 34 | 92 -> {
+                if shared.byte_at(source, start + 3) == 39 { return start + 4 }
+                return -1
+            }
+            120 -> {
+                if shared.base_digit(shared.byte_at(source, start + 3), 16) && shared.base_digit(shared.byte_at(source, start + 4), 16) && shared.byte_at(source, start + 5) == 39 {
+                    return start + 6
+                }
+                return -1
+            }
+            else -> {}
+        }
+        if esc == 117 && shared.byte_at(source, start + 3) == 123 {
+            ^k: start + 4
+            loop k < count && shared.base_digit(shared.byte_at(source, k), 16) { k += 1 }
+            if k > start + 4 && shared.byte_at(source, k) == 125 && shared.byte_at(source, k + 1) == 39 {
+                return k + 2
+            }
+            return -1
+        }
+        return -1
+    }
+    w: shared.utf8_width(source, start + 1)
+    if start + 1 + w < count && shared.byte_at(source, start + 1 + w) == 39 {
+        return start + 2 + w
+    }
+    -1
+}
+
+// Fast linear scan of `UpperIdent{ ... }` to decide whether the body contains
+// lexemes that normal Jet lexing would misread or reject (`\`, `://`,
+// multi-char `'...'`, prose apostrophe, lone `}` inside `"..."`, `[}]`, or
+// unclosed `/*`). Returns the byte offset of the matching `}` when hostile
+// (emitting `TOKEN_DSL_BODY`), or -1 when normal Jet lexing handles the body
+// cleanly (0% behavioral change for struct literals like `Point{x: 1}` and
+// Stage-3 backtick fences `Type{ `...` }`).
+dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
+    ^first: open_brace + 1
+    loop first < count {
+        b: shared.byte_at(source, first)
+        if b == 32 || b == 9 || b == 10 || b == 13 { first += 1 } else { break }
+    }
+    if first >= count { return -1 }
+    first_byte: shared.byte_at(source, first)
+    if first_byte == {
+        125 -> return -1
+        // Stage 3 backtick fence (`Type{ `...` }`) lexes cleanly as TOKEN_RAW_STRING.
+        96 -> {
+            fence_end: raw_fence_end(source, first)
+            if fence_end > 0 {
+                ^after: fence_end
+                loop after < count {
+                    wb: shared.byte_at(source, after)
+                    if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+                }
+                if shared.byte_at(source, after) == 125 { return -1 }
+            }
+        }
+        // A body that is one quoted string (`Type{"..."}` or `Type{"""..."""}`)
+        // is an ordinary value and stays a normal TOKEN_STRING.
+        34 -> {
+            str_end: if shared.byte_at(source, first + 1) == 34 && shared.byte_at(source, first + 2) == 34 {
+                shared.triple_string_end(source, first, true)
+            } else {
+                shared.plain_string_end(source, first, true)
+            }
+            if str_end > 0 {
+                ^after: str_end
+                loop after < count {
+                    wb: shared.byte_at(source, after)
+                    if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+                }
+                if shared.byte_at(source, after) == 125 { return -1 }
+            }
+        }
+        else -> {}
+    }
+    ^j: open_brace + 1
+    ^depth: 1
+    ^hostile: false
+    ^seen_newline: false
+    loop j < count {
+        b: Int{source[j]}
+        if b == {
+            10 -> {
+                seen_newline = true
+                j += 1
+                skip
+            }
+            123 -> {
+                depth += 1
+                j += 1
+                skip
+            }
+            125 -> {
+                depth -= 1
+                if depth == 0 {
+                    return if hostile { j } else { -1 }
+                }
+                j += 1
+                skip
+            }
+            92 -> {
+                hostile = true
+                nb: shared.byte_at(source, j + 1)
+                if nb == 125 || nb == 123 || nb == 92 { j += 2 } else { j += 1 }
+                skip
+            }
+            else -> {}
+        }
+        if b == 58 && shared.byte_at(source, j + 1) == 47 && shared.byte_at(source, j + 2) == 47 {
+            hostile = true
+            j += 3
+            skip
+        }
+        if b == shared.LINE_COMMENT_FIRST && shared.byte_at(source, j + 1) == shared.LINE_COMMENT_SECOND {
+            ^eol: j + 2
+            ^rbrace_before_eol: false
+            loop eol < count && shared.byte_at(source, eol) != 10 {
+                if shared.byte_at(source, eol) == 125 { rbrace_before_eol = true }
+                eol += 1
+            }
+            if !seen_newline && rbrace_before_eol {
+                hostile = true
+                j += 2
+            } else {
+                j = eol
+            }
+            skip
+        }
+        if b == shared.BLOCK_OPEN_FIRST && shared.byte_at(source, j + 1) == shared.BLOCK_OPEN_SECOND {
+            bc_end: shared.scan_block_comment_end(source, j)
+            if bc_end < 0 {
+                hostile = true
+                j += 2
+            } else {
+                j = bc_end
+            }
+            skip
+        }
+        if b == 59 && depth == 1 {
+            hostile = true
+            j += 1
+            skip
+        }
+        if b == {
+            34 -> {
+                if shared.byte_at(source, j + 1) == 34 && shared.byte_at(source, j + 2) == 34 {
+                    te: shared.triple_string_end(source, j, false)
+                    if te > 0 {
+                        j = te
+                    } else {
+                        hostile = true
+                        j += 1
+                    }
+                    skip
+                }
+                ^k: j + 1
+                ^s_depth: 0
+                ^s_hostile: false
+                ^closed: false
+                loop k < count {
+                    c: Int{source[k]}
+                    if c == {
+                        10 -> break
+                        92 -> {
+                            c2: shared.byte_at(source, k + 1)
+                            if !(c2 == 110 || c2 == 114 || c2 == 116 || c2 == 48 || c2 == 34 || c2 == 92 || c2 == 39 || c2 == 117 || c2 == 120 || c2 == 36 || c2 == 123 || c2 == 125) {
+                                s_hostile = true
+                            }
+                            k = if k + 2 <= count { k + 2 } else { count }
+                            skip
+                        }
+                        34 -> {
+                            if s_depth > 0 {
+                                // Inner string literal inside a `{...}` interpolation (e.g. `"{x ?? ""}"`).
+                                k += 1
+                                loop k < count && shared.byte_at(source, k) != 10 {
+                                    if shared.byte_at(source, k) == 92 && k + 1 < count {
+                                        k += 2
+                                        skip
+                                    }
+                                    if shared.byte_at(source, k) == 34 {
+                                        k += 1
+                                        break
+                                    }
+                                    k += 1
+                                }
+                                skip
+                            }
+                            closed = true
+                            k += 1
+                            break
+                        }
+                        // `{{` and `}}` escape a brace only in the literal text; inside a
+                        // `{…}` interpolation every brace nests (`"{Int{byte}}"`).
+                        123 -> {
+                            if s_depth == 0 && shared.byte_at(source, k + 1) == 123 {
+                                k += 2
+                                skip
+                            }
+                            s_depth += 1
+                            k += 1
+                            skip
+                        }
+                        125 -> {
+                            if s_depth == 0 && shared.byte_at(source, k + 1) == 125 {
+                                k += 2
+                                skip
+                            }
+                            if s_depth == 0 { s_hostile = true } else { s_depth -= 1 }
+                            k += 1
+                            skip
+                        }
+                        else -> {}
+                    }
+                    k += 1
+                }
+                if closed {
+                    if s_depth != 0 || s_hostile { hostile = true }
+                    j = k
+                } else {
+                    hostile = true
+                    j += 1
+                }
+                skip
+            }
+            39 -> {
+                ce: dsl_single_char_end(source, j, count)
+                if ce > 0 {
+                    j = ce
+                    skip
+                }
+                hostile = true
+                if shared.byte_at(source, j + 1) == 39 {
+                    j += 2
+                    skip
+                }
+                ^q: j + 1
+                ^q_close: -1
+                loop q < count && shared.byte_at(source, q) != 10 {
+                    qb: Int{source[q]}
+                    if qb == 92 && q + 1 < count {
+                        q += 2
+                        skip
+                    }
+                    if qb == 39 {
+                        if shared.byte_at(source, q + 1) == 39 {
+                            q += 2
+                            skip
+                        }
+                        q_close = q
+                        break
+                    }
+                    q += 1
+                }
+                if q_close > 0 { j = q_close + 1 } else { j += 1 }
+                skip
+            }
+            91 -> {
+                first_in: shared.byte_at(source, j + 1)
+                // `[]` is an empty list, never a class whose first member is `]`:
+                // `Node{kids: []}` must stay a record body (a regex needs a fence).
+                if first_in != 34 && first_in != 39 && first_in != 91 && first_in != 93 {
+                    ^k: j + 1
+                    ^b_depth: 0
+                    ^br_depth: 1
+                    ^saw_rbrace: false
+                    ^saw_raw_esc: false
+                    ^dquote_cnt: 0
+                    ^squote_cnt: 0
+                    ^close_bracket: -1
+                    if first_in == 94 { k += 1 }
+                    if shared.byte_at(source, k) == 93 { k += 1 }
+                    loop k < count && shared.byte_at(source, k) != 10 {
+                        kb: Int{source[k]}
+                        if kb == 92 && k + 1 < count {
+                            saw_raw_esc = true
+                            k += 2
+                            skip
+                        }
+                        if kb == {
+                            34 -> dquote_cnt += 1
+                            39 -> squote_cnt += 1
+                            123 -> b_depth += 1
+                            125 -> if b_depth == 0 { saw_rbrace = true } else { b_depth -= 1 }
+                            91 -> br_depth += 1
+                            else -> {}
+                        }
+                        if kb == 93 && k > j + 1 {
+                            br_depth -= 1
+                            if br_depth == 0 {
+                                close_bracket = k
+                                break
+                            }
+                        }
+                        k += 1
+                    }
+                    is_char_class: close_bracket > 0 && (saw_rbrace || b_depth > 0 || saw_raw_esc || (dquote_cnt % 2 == 1) || (squote_cnt % 2 == 1))
+                    if is_char_class {
+                        ^ok_skip: true
+                        if saw_rbrace {
+                            ^after_b: close_bracket + 1
+                            ^has_later_rbrace: false
+                            loop after_b < count && shared.byte_at(source, after_b) != 10 {
+                                if shared.byte_at(source, after_b) == 125 {
+                                    has_later_rbrace = true
+                                    break
+                                }
+                                after_b += 1
+                            }
+                            if !has_later_rbrace && depth == 1 { ok_skip = false }
+                        }
+                        if ok_skip {
+                            hostile = true
+                            j = close_bracket + 1
+                            skip
+                        }
+                    }
+                }
+                j += 1
+                skip
+            }
+            96 -> {
+                fe: raw_fence_end(source, j)
+                if fe > 0 {
+                    j = fe
+                } else {
+                    hostile = true
+                    j += 1
+                }
+                skip
+            }
+            else -> {}
+        }
+        j += 1
+    }
+    -1
+}
+
+// Finds an explicit Stage-2 DSL override ending at `open_brace + 1`, or -1.
+dsl_override_end: fn(overrides: [Span], open_brace: Int) -> Int {
+    body_start: open_brace + 1
+    loop span in overrides {
+        if span.start == body_start { return span.end }
+    }
+    -1
+}
+
+// Where a range scan stopped: `stop` is the first byte the scan did not
+// read (`to` when the range ends between tokens, past it when a token
+// straddles the range end); `bodies_local` is false when a `"""` head was
+// scanned with no `fn` fact in the range before it, so `raw_foreign_body_at`
+// would have read facts before the range.
+RawScanStop: struct {
+    stop: Int,
+    bodies_local: Bool,
+    has_paste: Bool{false},
+    unclosed_block_comment: Bool{false},
+}
+
+terminator_events_scanned: fn(source: [U8], config_surface: Bool) -> [Int] {
+    facts: shared.raw_token_facts(source, config_surface)
+    shared.terminator_events(source, facts)
+}
+
+
+// Every word `word_kind` reads as a keyword, so no identifier may be one.
+KEYWORD_SPELLINGS: [String]{
+    "true",
+    "false",
+    "None",
+    "self",
+    "break",
+    "return",
+    "fn",
+    "priv",
+    "if",
+    "else",
+    "in",
+    "struct",
+    "enum",
+    "impl",
+    "trait",
+    "loop",
+    "use",
+    "module",
+}
+
+
+// Statement-termination scanner over the single canonical TOKEN_* kinds in Tokens.jet.
+// Each input row is [kind, byte_start, byte_end, case_name_start].
+// Each output row is [event, raw_token_index, byte_position].
+
+ends_statement: fn(kind: Int) -> Bool {
+    if kind == {
+        shared.TOKEN_IDENT -> true
+        shared.TOKEN_RAW_STRING -> true
+        shared.TOKEN_STRING -> true
+        shared.TOKEN_INT -> true
+        shared.TOKEN_FLOAT -> true
+        shared.TOKEN_UNIT_NUMBER -> true
+        shared.TOKEN_CHAR -> true
+        shared.TOKEN_TRUE -> true
+        shared.TOKEN_FALSE -> true
+        shared.TOKEN_SELF -> true
+        shared.TOKEN_NULL -> true
+        shared.TOKEN_BREAK -> true
+        shared.TOKEN_RETURN -> true
+        shared.TOKEN_RPAREN -> true
+        shared.TOKEN_RBRACKET -> true
+        shared.TOKEN_RBRACE -> true
+        shared.TOKEN_QUESTION -> true
+        shared.TOKEN_BANG -> true
+        shared.TOKEN_GT -> true
+        shared.TOKEN_SHR -> true
+        shared.TOKEN_LT_GT -> true
+        shared.TOKEN_FENCE_CLOSE -> true
+        // A bodiless declaration ends its line on its kind word
+        // (`pricing: module`).
+        shared.TOKEN_KW_MODULE -> true
+        else -> false
+    }
+}
+
+suppresses_terminator: fn(kind: Int) -> Bool {
+    if kind == {
+        shared.TOKEN_FENCE_CLOSE -> true
+        shared.TOKEN_DOT -> true
+        shared.TOKEN_QUESTION_DOT -> true
+        shared.TOKEN_AND_AND -> true
+        shared.TOKEN_OR_OR -> true
+        shared.TOKEN_PLUS -> true
+        shared.TOKEN_MINUS -> true
+        shared.TOKEN_STAR -> true
+        shared.TOKEN_SLASH -> true
+        shared.TOKEN_SLASH_PERCENT -> true
+        shared.TOKEN_PERCENT -> true
+        shared.TOKEN_PERCENT_PERCENT -> true
+        shared.TOKEN_EQ_EQ -> true
+        shared.TOKEN_NOT_EQ -> true
+        shared.TOKEN_LT -> true
+        shared.TOKEN_GT -> true
+        shared.TOKEN_LE -> true
+        shared.TOKEN_GE -> true
+        shared.TOKEN_COMPARE -> true
+        shared.TOKEN_AMP -> true
+        shared.TOKEN_PIPE -> true
+        shared.TOKEN_CARET -> true
+        shared.TOKEN_TILDE -> true
+        shared.TOKEN_AMP_TILDE -> true
+        shared.TOKEN_TILDE_PIPE -> true
+        shared.TOKEN_SHL -> true
+        shared.TOKEN_SHR -> true
+        shared.TOKEN_PIPE_GT -> true
+        shared.TOKEN_QUESTION_QUESTION -> true
+        else -> false
+    }
+}
+
+arrow: fn(kind: Int) -> Bool {
+    if kind == {
+        shared.TOKEN_UNIFIED_ARROW -> true
+        else -> false
+    }
+}
+
+newline_between: fn(source: [U8], start: Int, end: Int) -> Bool {
+    if start < 0 || start >= end || end > source.len() { return false }
+    if end - start == 1 { return source[start] == (U8{10}) }
+    ^cursor: start
+    loop cursor + 4 <= end {
+        if source[cursor] == (U8{10}) || source[cursor + 1] == (U8{10}) || source[cursor + 2] == (U8{10}) || source[cursor + 3] == (U8{10}) {
+            return true
+        }
+        cursor += 4
+    }
+    loop cursor < end {
+        if source[cursor] == (U8{10}) { return true }
+        cursor += 1
+    }
+    false
+}
+
+scope_member_starts_at: fn(facts: [Int], index: Int) -> Bool {
+    if shared.kind_at(facts, index) != shared.TOKEN_DOT || shared.kind_at(facts, index + 1) != shared.TOKEN_IDENT {
+        return false
+    }
+    ^cursor: index + 2
+    if shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE { return true }
+    if shared.kind_at(facts, cursor) != shared.TOKEN_LPAREN { return false }
+    ^depth: 0
+    loop cursor * 4 < facts.len() {
+        kind: shared.kind_at(facts, cursor)
+        if kind == shared.TOKEN_LPAREN { depth += 1 }
+        if kind == shared.TOKEN_RPAREN {
+            depth -= 1
+            if depth == 0 {
+                cursor += 1
+                break
+            }
+        }
+        if kind == shared.TOKEN_EOF { return false }
+        cursor += 1
+    }
+    shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE
+}
+
+leading_dot_variant: fn(facts: [Int], index: Int) -> Bool {
+    kind: shared.kind_at(facts, index)
+    if kind == shared.TOKEN_NULL { return true }
+    kind == shared.TOKEN_IDENT && facts[index * 4 + 3] == 1
+}
+
+// A leading-dot variant (`.Continue`, `.Stop`, `.Ok(v)`) at line start begins
+// a new statement rather than chaining onto the previous line, unless the
+// previous token is a type name (`TypeName\n.Variant`).
+leading_dot_variant_starts_at: fn(facts: [Int], previous: Int, index: Int) -> Bool {
+    if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
+    if shared.kind_at(facts, previous) == shared.TOKEN_IDENT && facts[previous * 4 + 3] == 1 {
+        return false
+    }
+    leading_dot_variant(facts, skip_comment_tokens(facts, index + 1))
+}
+
+skip_comment_tokens: fn(facts: [Int], index: Int) -> Int {
+    ^cursor: index
+    loop {
+        kind: shared.kind_at(facts, cursor)
+        if kind == shared.TOKEN_LINE_COMMENT || kind == shared.TOKEN_BLOCK_COMMENT { cursor += 1 } else { break }
+    }
+    cursor
+}
+
+// Whether `source` may pin an inline dependency version, `use name#1.4`:
+// some `#` code token is followed, past comments, by a number. A source with
+// none pins nothing, so finding its pins needs no parse (JetCLI ScriptDeps).
+// A `#` in a comment or a string, an attribute (`#Error`) and the `#!`
+// launch line are not code `#` tokens followed by a number.
+lex_may_pin_inline_version: fn(source: [U8]) -> Bool {
+    facts: shared.raw_token_facts(source, false)
+    ^index: 0
+    loop index * 4 < facts.len() {
+        if shared.kind_at(facts, index) == shared.TOKEN_HASH {
+            after: shared.kind_at(facts, skip_comment_tokens(facts, index + 1))
+            if after == shared.TOKEN_INT || after == shared.TOKEN_FLOAT || after == shared.TOKEN_UNIT_NUMBER {
+                return true
+            }
+        }
+        index += 1
+    }
+    false
+}
+
+dispatch_arm_starts_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
+    if shared.kind_at(facts, index) != shared.TOKEN_DOT { return false }
+    ^cursor: skip_comment_tokens(facts, index + 1)
+    if shared.kind_at(facts, cursor) == shared.TOKEN_LBRACE {
+        ^depth: 0
+        loop cursor * 4 < facts.len() {
+            kind: shared.kind_at(facts, cursor)
+            if kind == shared.TOKEN_LBRACE { depth += 1 }
+            if kind == shared.TOKEN_RBRACE {
+                depth -= 1
+                if depth == 0 {
+                    cursor += 1
+                    break
+                }
+            }
+            if kind == shared.TOKEN_EOF { return false }
+            cursor += 1
+        }
+        cursor = skip_comment_tokens(facts, cursor)
+        return arrow(shared.kind_at(facts, cursor))
+    }
+    cursor = arm_name_end(facts, cursor)
+    if cursor < 0 { return false }
+    // Each structural or-pattern alternative has the same
+    // leading-dot variant/path/payload shape. Keep consuming alternatives
+    // before looking for a guard or arrow; otherwise a following arm's
+    // leading `.` is mistaken for a fluent chain continuation.
+    loop {
+        cursor = skip_comment_tokens(facts, cursor)
+        loop {
+            if shared.kind_at(facts, cursor) != shared.TOKEN_DOT { break }
+            variant: skip_comment_tokens(facts, cursor + 1)
+            if !leading_dot_variant(facts, variant) { break }
+            cursor = variant + 1
+            cursor = skip_comment_tokens(facts, cursor)
+        }
+        cursor = skip_comment_tokens(facts, cursor)
+        if shared.kind_at(facts, cursor) == shared.TOKEN_LPAREN {
+            ^depth: 0
+            loop cursor * 4 < facts.len() {
+                kind: shared.kind_at(facts, cursor)
+                if kind == shared.TOKEN_LPAREN { depth += 1 }
+                if kind == shared.TOKEN_RPAREN {
+                    depth -= 1
+                    if depth == 0 {
+                        cursor += 1
+                        break
+                    }
+                }
+                if kind == shared.TOKEN_EOF { return false }
+                cursor += 1
+            }
+        }
+        cursor = skip_comment_tokens(facts, cursor)
+        if shared.kind_at(facts, cursor) != shared.TOKEN_PIPE { break }
+        cursor += 1
+        cursor = skip_comment_tokens(facts, cursor)
+        if shared.kind_at(facts, cursor) != shared.TOKEN_DOT { return false }
+        cursor = arm_name_end(facts, skip_comment_tokens(facts, cursor + 1))
+        if cursor < 0 { return false }
+    }
+    cursor = skip_comment_tokens(facts, cursor)
+    // A braceless arm may add a Boolean guard after its complete
+    // structural head (`.Key(key) | .Other(key) && key == "b" -> ...`).
+    // Scan that guard only on its source line; an unrelated arrow on a later
+    // line must not turn a fluent chain into a new arm.
+    connector: shared.kind_at(facts, cursor)
+    is_boolean_connector: if connector == {
+        shared.TOKEN_AND_AND -> true
+        shared.TOKEN_OR_OR -> true
+        else -> false
+    }
+    if is_boolean_connector {
+        guard_start: facts[cursor * 4 + 1]
+        ^depth: 0
+        loop cursor * 4 < facts.len() {
+            kind: shared.kind_at(facts, cursor)
+            is_open_delimiter: if kind == {
+                shared.TOKEN_LPAREN -> true
+                shared.TOKEN_LBRACKET -> true
+                shared.TOKEN_LBRACE -> true
+                else -> false
+            }
+            if is_open_delimiter { depth += 1 } else {
+                is_close_delimiter: if kind == {
+                    shared.TOKEN_RPAREN -> true
+                    shared.TOKEN_RBRACKET -> true
+                    shared.TOKEN_RBRACE -> true
+                    else -> false
+                }
+                if {
+                    is_close_delimiter -> {
+                        if depth > 0 { depth -= 1 }
+                    }
+                    arrow(kind) && depth == 0 -> {
+                        return !newline_between(source, guard_start, facts[cursor * 4 + 1])
+                    }
+                    else -> {}
+                }
+            }
+            cursor += 1
+        }
+        return false
+    }
+    arrow(shared.kind_at(facts, cursor))
+}
+
+// The end of an arm's name after its leading `.`: the modules that lead to a
+// type (`geo.`), the variant or type name, and the type arguments that name
+// one instance (`Box<Int, String>`); -1 when no arm name starts at `index`.
+arm_name_end: fn(facts: [Int], index: Int) -> Int {
+    ^cursor: index
+    loop shared.kind_at(facts, cursor) == shared.TOKEN_IDENT && facts[cursor * 4 + 3] != 1 && shared.kind_at(facts, cursor + 1) == shared.TOKEN_DOT {
+        cursor += 2
+    }
+    if !leading_dot_variant(facts, cursor) { return -1 }
+    cursor += 1
+    if shared.kind_at(facts, cursor) != shared.TOKEN_LT { return cursor }
+    ^depth: 0
+    loop cursor * 4 < facts.len() {
+        kind: shared.kind_at(facts, cursor)
+        if kind == shared.TOKEN_EOF || kind == shared.TOKEN_LBRACE || kind == shared.TOKEN_RBRACE || arrow(kind) {
+            return -1
+        }
+        if kind == shared.TOKEN_LT { depth += 1 }
+        if kind == shared.TOKEN_GT { depth -= 1 }
+        if kind == shared.TOKEN_SHR { depth -= 2 }
+        if depth <= 0 { return cursor + 1 }
+        cursor += 1
+    }
+    -1
+}
+
+// `^name` / `^^name` / `name.move()` written together at line start declares
+// a changeable name (`^count: 0`) or marks the place a call writes or takes,
+// so it begins a statement, and so does a changeable fence `^<: … :>: v` or a
+// complement `~name` written together. A continued exclusive-or or power line
+// keeps a space after its operator; a line that starts with `&` or `&&`
+// always continues the one above.
+place_mark_starts_at: fn(facts: [Int], index: Int) -> Bool {
+    mark: shared.kind_at(facts, index)
+    if mark != shared.TOKEN_CARET && mark != shared.TOKEN_TILDE { return false }
+    name: shared.kind_at(facts, index + 1)
+    if name != shared.TOKEN_IDENT && name != shared.TOKEN_SELF && !(mark == shared.TOKEN_CARET && name == shared.TOKEN_FENCE_OPEN) {
+        return false
+    }
+    facts[index * 4 + 2] == facts[(index + 1) * 4 + 1]
+}
+
+// `{ member: local, … }: tuple` or `{^lo, hi}: bounds` at line start
+// destructures a record, so it begins a statement rather than continuing the
+// line above.
+tuple_rename_starts_at: fn(facts: [Int], index: Int) -> Bool {
+    first: shared.kind_at(facts, index + 1)
+    if first != shared.TOKEN_IDENT && !(first == shared.TOKEN_CARET && shared.kind_at(facts, index + 2) == shared.TOKEN_IDENT) {
+        return false
+    }
+    ^depth: 0
+    ^at: index
+    loop at * 4 < facts.len() {
+        kind: shared.kind_at(facts, at)
+        if kind == shared.TOKEN_EOF { return false }
+        if kind == shared.TOKEN_LBRACE { depth += 1 }
+        if kind == shared.TOKEN_RBRACE {
+            depth -= 1
+            if depth == 0 {
+                after: shared.kind_at(facts, at + 1)
+                return after == shared.TOKEN_COLON || after == shared.TOKEN_COLON_COLON
+            }
+        }
+        at += 1
+    }
+    false
+}
+
+// `{x: 1, y: 2}` or `{min, max}` at line start is a record value, so it
+// begins a statement, such as a body's final value, rather than continuing
+// the line above: a `,` at its own level separates its members and its
+// first member is `name:` or a bare name.
+record_value_starts_at: fn(facts: [Int], index: Int) -> Bool {
+    if shared.kind_at(facts, index + 1) != shared.TOKEN_IDENT { return false }
+    first: shared.kind_at(facts, index + 2)
+    if first != shared.TOKEN_COLON && first != shared.TOKEN_COMMA { return false }
+    ^depth: 0
+    ^at: index
+    loop at * 4 < facts.len() {
+        kind: shared.kind_at(facts, at)
+        if kind == shared.TOKEN_EOF { return false }
+        if kind == shared.TOKEN_LBRACE || kind == shared.TOKEN_LPAREN || kind == shared.TOKEN_LBRACKET { depth += 1 }
+        if kind == shared.TOKEN_RBRACE || kind == shared.TOKEN_RPAREN || kind == shared.TOKEN_RBRACKET {
+            depth -= 1
+            if depth == 0 { return false }
+        }
+        if kind == shared.TOKEN_COMMA && depth == 1 { return true }
+        at += 1
+    }
+    false
+}
+
+// The token at `index` ends a statement at a line break. A postfix deref
+// `p.*` ends its line like the name it dereferences; any other trailing `*`
+// is a multiplication continued on the next line.
+ends_statement_at: fn(facts: [Int], index: Int) -> Bool {
+    kind: shared.kind_at(facts, index)
+    if kind == shared.TOKEN_STAR { return index > 0 && shared.kind_at(facts, index - 1) == shared.TOKEN_DOT }
+    ends_statement(kind)
+}
+
+// What a line break between the code tokens at `previous` and `index` does:
+// 0 nothing (the next line continues the statement), 1 ends the statement
+// (a `;` lands at the end of `previous`), 2 splits a header from its `->` or
+// `{` (E0986). An authored `;` takes the same decision, so it stands exactly
+// where a line break would end the statement.
+line_break_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
+    if !ends_statement_at(facts, previous) { return 0 }
+    kind: shared.kind_at(facts, index)
+    previous_kind: shared.kind_at(facts, previous)
+    split: kind == shared.TOKEN_UNIFIED_ARROW || kind == shared.TOKEN_LBRACE
+    if kind == shared.TOKEN_LBRACE && (tuple_rename_starts_at(facts, index) || (previous_kind != shared.TOKEN_RBRACE && record_value_starts_at(facts, index))) {
+        return 1
+    }
+    if split && previous_kind == shared.TOKEN_RPAREN { return 2 }
+    if (!suppresses_terminator(kind) || scope_member_starts_at(facts, index) || dispatch_arm_starts_at(source, facts, index) || leading_dot_variant_starts_at(facts, previous, index) || place_mark_starts_at(facts, index)) && kind != shared.TOKEN_RPAREN && kind != shared.TOKEN_RBRACKET {
+        return 1
+    }
+    0
+}
+
+// The event of the authored `;` at `index` after the code token at
+// `previous`: a `;` means a line break, so it stands where a
+// line break would end the statement (3, a terminator at the `;`), and a
+// second `;` in a row adds nothing (5). Anywhere else (4) the line break would
+// leave the statement going on, or there is no statement to end, so the `;`
+// is refused (E0447). The next code token is the first after `index` past
+// comments and further `;`; at the end of the source the `;` ends the
+// statement when a line break would.
+authored_semicolon_event: fn(source: [U8], facts: [Int], previous: Int, index: Int) -> Int {
+    if previous < 0 { return 4 }
+    if shared.kind_at(facts, previous) == shared.TOKEN_SEMI { return 5 }
+    ^following: skip_comment_tokens(facts, index + 1)
+    loop shared.kind_at(facts, following) == shared.TOKEN_SEMI {
+        following = skip_comment_tokens(facts, following + 1)
+    }
+    kind: shared.kind_at(facts, following)
+    accepted: if kind == shared.TOKEN_EOF || following * 4 >= facts.len() { ends_statement_at(facts, previous) } else { line_break_event(source, facts, previous, following) == 1 }
+    if accepted { 3 } else { 4 }
+}
+
+split_spelling: fn(kind: Int) -> String {
+    if kind == {
+        shared.TOKEN_UNIFIED_ARROW -> "->"
+        shared.TOKEN_LBRACE -> "{{"
+        else -> ""
+    }
+}
+
+
+previous_code_index: fn(facts: [Int], index: Int) -> Int {
+    ^cursor: index - 1
+    loop cursor >= 0 {
+        kind: shared.kind_at(facts, cursor)
+        if kind != shared.TOKEN_LINE_COMMENT && kind != shared.TOKEN_BLOCK_COMMENT { return cursor }
+        cursor -= 1
+    }
+    -1
+}
+has_ffi_marker: fn(source: [U8], facts: [Int], function_index: Int) -> Bool {
+    ^cursor: previous_code_index(facts, function_index)
+    // `add: fn(…)`: the name path and its `:` sit between the markers and `fn`.
+    if shared.kind_at(facts, cursor) == shared.TOKEN_COLON {
+        cursor = previous_code_index(facts, cursor)
+        loop cursor >= 0 && shared.kind_at(facts, cursor) == shared.TOKEN_IDENT {
+            before: previous_code_index(facts, cursor)
+            if before < 0 || shared.kind_at(facts, before) != shared.TOKEN_DOT {
+                cursor = before
+                break
+            }
+            cursor = previous_code_index(facts, before)
+        }
+    }
+    loop cursor >= 0 {
+        kind: shared.kind_at(facts, cursor)
+        // Comments and `;` between markers and `fn` are skipped.
+        is_skipped: if kind == {
+            shared.TOKEN_SEMI -> true
+            shared.TOKEN_LINE_COMMENT -> true
+            shared.TOKEN_BLOCK_COMMENT -> true
+            else -> false
+        }
+        if is_skipped {
+            cursor -= 1
+            skip
+        }
+        if kind == shared.TOKEN_IDENT {
+            marker: previous_code_index(facts, cursor)
+            if marker >= 0 && shared.kind_at(facts, marker) == shared.TOKEN_HASH {
+                if fact_text(source, facts, cursor) == "FFI" { return true }
+                cursor = marker - 1
+                skip
+            }
+        }
+        if kind == shared.TOKEN_RPAREN {
+            open: matching_open(facts, cursor, shared.TOKEN_LPAREN, shared.TOKEN_RPAREN)
+            marker: if open >= 0 { previous_code_index(facts, open) } else { -1 }
+            hash: if marker >= 0 { previous_code_index(facts, marker) } else { -1 }
+            if marker >= 0 && hash >= 0 && shared.kind_at(facts, marker) == shared.TOKEN_IDENT && shared.kind_at(facts, hash) == shared.TOKEN_HASH {
+                if fact_text(source, facts, marker) == "FFI" { return true }
+                cursor = hash - 1
+                skip
+            }
+        }
+        if kind == shared.TOKEN_RBRACKET {
+            open: matching_open(facts, cursor, shared.TOKEN_LBRACKET, shared.TOKEN_RBRACKET)
+            hash: if open >= 0 { previous_code_index(facts, open) } else { -1 }
+            if hash >= 0 && shared.kind_at(facts, hash) == shared.TOKEN_HASH {
+                if group_has_ffi_marker(source, facts, hash, function_index) { return true }
+                cursor = hash - 1
+                skip
+            }
+        }
+        break
+    }
+    false
+}
+fact_text: fn(source: [U8], facts: [Int], index: Int) -> String {
+    if index < 0 || index >= facts.len() /% 4 { return "" }
+    byte_text(source, facts[index * 4 + 1], facts[index * 4 + 2])
+}
+matching_open: fn(facts: [Int], index: Int, open_kind: Int, close_kind: Int) -> Int {
+    ^cursor: index
+    ^depth: 0
+    loop cursor >= 0 {
+        kind: shared.kind_at(facts, cursor)
+        if kind == close_kind { depth += 1 }
+        if kind == open_kind {
+            depth -= 1
+            if depth == 0 { return cursor }
+        }
+        cursor -= 1
+    }
+    -1
+}
+group_has_ffi_marker: fn(source: [U8], facts: [Int], hash_index: Int, limit: Int) -> Bool {
+    open: previous_code_index(facts, hash_index + 2)
+    if open < 0 || shared.kind_at(facts, open) != shared.TOKEN_LBRACKET { return false }
+    ^cursor: open + 1
+    ^depth: 0
+    ^segment_head: true
+    loop cursor < limit {
+        kind: shared.kind_at(facts, cursor)
+        // The prelude scan drops comments before reading marker names.
+        if kind == shared.TOKEN_LINE_COMMENT || kind == shared.TOKEN_BLOCK_COMMENT {
+            cursor += 1
+            skip
+        }
+        if depth == 0 && segment_head && kind == shared.TOKEN_IDENT && fact_text(source, facts, cursor) == "FFI" {
+            return true
+        }
+        is_open_delimiter: if kind == {
+            shared.TOKEN_LPAREN -> true
+            shared.TOKEN_LBRACKET -> true
+            shared.TOKEN_LBRACE -> true
+            else -> false
+        }
+        if is_open_delimiter { depth += 1 } else {
+            is_close_delimiter: if kind == {
+                shared.TOKEN_RPAREN -> true
+                shared.TOKEN_RBRACKET -> true
+                shared.TOKEN_RBRACE -> true
+                else -> false
+            }
+            if {
+                is_close_delimiter -> {
+                    if depth == 0 { return false }
+                    depth -= 1
+                }
+                kind == shared.TOKEN_COMMA && depth == 0 -> { segment_head = true }
+                depth == 0 -> { segment_head = false }
+                else -> {}
+            }
+        }
+        cursor += 1
+    }
+    false
+}
+byte_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    low: if start < 0 { 0 } else { start }
+    high: if end > bytes.len() { bytes.len() } else { end }
+    if low >= high { return "" }
+    // A cut inside a character, or bytes that are not UTF-8, give "" as the doc above says; callers cut external bytes too.
+    String.from_bytes(bytes[low..<high]) !! ""
+}// GENERATED FILE — do not hand-edit.
+// It stays committed: the compiler and every program build read it from the
+// checkout, and no build step runs this generator.
+// Source: Tools/Agent/UnicodeTables.jet against pinned Unicode 17.0.0 UCD.
+// Regenerate: jet Tools/Agent/UnicodeTables.jet
+// Every runtime lookup and Core text asset is emitted from this one run.
+
+// Jet identifier character classes: UAX #31 (XID_Start / XID_Continue) plus
+// UAX #31 Mathematical Compatibility Notation Profile (ID_Compat_Math_Start /
+// ID_Compat_Math_Continue) and `_`, minus Default_Ignorable_Code_Point.
+// Read by JetLexer (Scan.jet) and JetFoundation/JetSema (Names/Casing.jet).
+
+IDENT_START_ASCII: "00000000000000000000000000000000000000000000000000000000000000000111111111111111111111111110000101111111111111111111111111100000"
+
+IDENT_CONTINUE_ASCII: "00000000000000000000000000000000000000000000000011111111110000000111111111111111111111111110000101111111111111111111111111100000"
+
+IDENT_START_RANGES: "M%##M%##X%##X%##^%##^%###&##9&##;&##Y&##[&##$.##).##4.##C.##G.##O.##O.##Q.##Q.##S0##W0##Y0##Z0##_0##a0##c0##c0##)1##)1##+1##-1##/1##/1##11##D1##F1##X2##Z2##$5##-5##R7##T7##98##<8##<8##C8##+9##3:##M:##R:##U:##C;##-<##Q<##R<##T<##6>##8>##8>##H>##I>##Q>##R>##^>##`>##c>##c>##3?##3?##5?##R?##0@##HA##TA##TA##-B##MB##WB##XB##^B##^B###C##8C##=C##=C##GC##GC##KC##KC###D##;D##CD##MD##SD##*E##,E##2E##CE##,F##'G##]G##aG##aG##3H##3H##;H##DH##TH###I##(I##/I##2I##3I##6I##KI##MI##SI##UI##UI##YI##]I##aI##aI##1J##1J##?J##@J##BJ##DJ##SJ##TJ##`J##`J##(K##-K##2K##3K##6K##KK##MK##SK##UK##VK##XK##YK##[K##]K##<L##?L##AL##AL##UL##WL##(M##0M##2M##4M##6M##KM##MM##SM##UM##VM##XM##]M##aM##aM##3N##3N##CN##DN##]N##]N##(O##/O##2O##3O##6O##KO##MO##SO##UO##VO##XO##]O##aO##aO##?P##@P##BP##DP##TP##TP##&Q##&Q##(Q##-Q##1Q##3Q##5Q##8Q##<Q##=Q##?Q##?Q##AQ##BQ##FQ##GQ##KQ##MQ##QQ##]Q##3R##3R##(S##/S##1S##3S##5S##KS##MS##]S##aS##aS##;T##=T##?T##@T##CT##DT###U###U##(U##/U##1U##3U##5U##KU##MU##VU##XU##]U##aU##aU##?V##AV##CV##DV##TV##UV##'W##/W##1W##3W##5W##^W##aW##aW##1X##1X##7X##9X##BX##DX##^X##cX##(Y##9Y##=Y##TY##VY##_Y##aY##aY###Z##)Z##$[##S[##U[##U[###]##)]##$^##%^##'^##'^##)^##-^##/^##F^##H^##H^##J^##S^##U^##U^##a^##a^###_##'_##)_##)_##?_##B_###`###`###a##*a##,a##Oa##+b##/b####$#M#$#c#$#c#$#3$$#8$$#=$$#@$$#D$$#D$$#H$$#I$$#Q$$#S$$#X$$#$%$#1%$#1%$#C%$#(&$#*&$#*&$#0&$#0&$#3&$#^&$#`&$#A($#D($#+,$#-,$#0,$#3,$#9,$#;,$#;,$#=,$#@,$#C,$#+-$#--$#0-$#3-$#S-$#U-$#X-$#[-$#b-$##.$##.$#%.$#(.$#+.$#9.$#;.$#3/$#5/$#8/$#;/$#=0$##1$#21$#C1$#X2$#[2$#a2$#$3$#O<$#R<$#c<$#$=$#==$#C=$#M>$#Q>$#[>$##?$#4?$#B?$#T?$##@$#4@$#C@$#O@$#Q@$#S@$##A$#VA$#:B$#:B$#?B$#?B$#CC$#[D$##E$#KE$#ME$#ME$#SE$#XF$##G$#AG$#3H$#PH$#SH$#WH$##I$#NI$#SI$#,J$##K$#9K$#CK$#7L$#JM$#JM$#(O$#VO$#(P$#/P$#&Q$#CQ$#QQ$#RQ$#^Q$#HR$##S$#FS$#0T$#2T$#=T$#aT$##U$#-U$#3U$#^U$#aU$#cU$#LV$#OV$#QV$#VV$#XV$#YV$#^V$#^V$##W$#cY$##[$#8`$#;`$#@`$#C`$#(a$#+a$#0a$#3a$#:a$#<a$#<a$#>a$#>a$#@a$#@a$#Ba$#aa$##b$#Wb$#Yb$#`b$#bb$#bb$#%c$#'c$#)c$#/c$#3c$#6c$#9c$#>c$#Cc$#Oc$#Uc$#Wc$#Yc$#`c$#T$%#T$%#c$%#c$%#3%%#?%%#%'%#%'%#*'%#*'%#-'%#6'%#8'%#8'%#;'%#@'%#G'%#G'%#I'%#I'%#K'%#K'%#M'%#]'%#`'%#c'%#((%#,(%#1(%#1(%#C(%#+)%#%+%#%+%#*+%#*+%#A+%#A+%##S%#GV%#NV%#QV%#UV%#VV%##W%#HW%#JW%#JW%#PW%#PW%#SW%#JX%#RX%#RX%##Y%#9Y%#CY%#IY%#KY%#QY%#SY%#YY%#[Y%#bY%##Z%#)Z%#+Z%#1Z%#3Z%#9Z%#;Z%#AZ%#(#&#*#&#D#&#L#&#T#&#X#&#[#&#`#&#$$&#9%&#@%&#B%&#D%&#^&&#`&&#c&&#('&#R'&#T'&#F(&#H(&#1)&#C)&#c)&#S*&#c*&##3&#cY'##['#/5-#36-#a6-##7-#/;-#3;-#B;-#M;-#N;-##<-#Q<-#c<-#@=-#C=-#R>-#:?-#B?-#E?-#+A-#.A-#?B-#TB-#$C-#&C-#(C-#*C-#-C-#/C-#EC-##D-#VD-#%E-#VE-#UF-#ZF-#_F-#_F-#aF-#bF-#-G-#HG-#SG-#)H-#CH-#`H-#'I-#UI-#2J-#2J-#CJ-#GJ-#IJ-#RJ-#^J-#bJ-##K-#KK-##L-#%L-#'L-#.L-#CL-#YL-#^L-#^L-#bL-#RM-#TM-#TM-#XM-#YM-#]M-#aM-##N-##N-#%N-#%N-#>N-#@N-#CN-#MN-#UN-#WN-#$O-#)O-#,O-#1O-#4O-#9O-#CO-#IO-#KO-#QO-#SO-#=P-#?P-#LP-#SP-#ER-##S-#FA0#SA0#)B0#.B0#_B0##G2#PL2#SL2#<N2##O2#)O2#6O2#:O2#@O2#@O2#BO2#KO2#MO2#YO2#[O2#`O2#bO2#bO2##P2#$P2#&P2#'P2#)P2#TQ2#6R2#@T2#GT2#aW2#3X2#2Y2#5Y2#*Z2#SZ2#]Z2#T]2#T]2#V]2#V]2#Z]2#Z]2#]]2#]]2#_]2#_]2#a]2#a]2#c]2#`_2#D`2#^`2#$a2#=a2#Ia2#@b2#Db2#bb2#%c2#*c2#-c2#2c2#5c2#:c2#=c2#?c2###3#.#3#0#3#I#3#K#3#^#3#`#3#a#3#c#3#0$3#3$3#@$3##%3#^&3##(3#W(3##-3#?-3#C-3#3.3##/3#B/3#P/3#-03#303#X03##13#@13#C13#&23#+23#223#423#823##33#@53#S53#663#;63#_63##73#J73#S73#F83#S83#^83#`83#-93#/93#593#793#893#:93#D93#F93#T93#V93#]93#_93#`93##:3#V:3##;3#Y?3##@3#8@3#C@3#J@3##A3#(A3#*A3#SA3#UA3#^A3##C3#(C3#+C3#+C3#-C3#XC3#ZC3#[C3#`C3#`C3#cC3#8D3#CD3#YD3##E3#AE3#CF3#UF3#WF3#XF3##G3#8G3#CG3#]G3##H3#<H3##I3#ZI3#bI3#cI3##K3##K3#3K3#6K3#8K3#:K3#<K3#XK3#CL3#`L3##M3#?M3##N3#*N3#,N3#GN3##O3#XO3##P3#8P3#CP3#UP3##Q3#4Q3##S3#+T3##U3#UU3##V3#UV3##W3#FW3#-X3#HX3#RX3#(Y3##^3#L^3#S^3#T^3#%_3#*_3##`3#?`3#J`3#J`3#S`3#(a3#Sa3#$b3#Sb3#'c3#Cc3#Yc3#&#4#Z#4#T$4#U$4#X$4#X$4#&%4#R%4#3&4#K&4#&'4#I'4#'(4#'(4#*(4#*(4#3(4#U(4#Y(4#Y(4#&)4#U)4#$*4#'*4#=*4#=*4#?*4#?*4##+4#4+4#6+4#N+4#c+4##,4##-4#)-4#+-4#+-4#--4#0-4#2-4#@-4#B-4#K-4#S-4#A.4#(/4#//4#2/4#3/4#6/4#K/4#M/4#S/4#U/4#V/4#X/4#]/4#a/4#a/4#304#304#@04#D04##14#,14#.14#.14#114#114#314#X14#Z14#Z14#424#424#624#624##34#W34#*44#-44#B44#D44##54#R54#'64#(64#*64#*64##94#Q94#;:4#>:4##;4#R;4#'<4#'<4##=4#M=4#[=4#[=4##?4#=?4##@4#)@4##C4#NC4#CE4#BF4#cF4#)G4#,G4#,G4#/G4#6G4#8G4#9G4#;G4#RG4#cG4#cG4#$H4#$H4#CI4#JI4#MI4#3J4#DJ4#DJ4#FJ4#FJ4##K4##K4#.K4#UK4#^K4#^K4#3L4#3L4#?L4#,M4#@M4#@M4#SM4#[N4##R4#CR4##S4#+S4#-S4#QS4##T4##T4#UT4#2U4##W4#)W4#+W4#,W4#.W4#SW4#)X4#)X4#CX4#HX4#JX4#KX4#MX4#,Y4#;Y4#;Y4#SY4#>Z4#C_4#U_4#%`4#%`4#'`4#3`4#5`4#V`4#Sb4#Sb4###5#<15##35#Q45##55#&85#3b5#Sc5###6#R36#$46#)46#C46#^27##37#)<7##'9#@'9##C9#[K9##L9#AL9#SL9#bM9#3N9#PN9##O9#RO9##P9#&P9#FP9#ZP9#aP9#2Q9##X9#OX9##]9#c]9#C^9#[^9#_^9#6_9##`9#-a9#3a9#3a9#6b9#Bb9#Cc9#Dc9#Fc9#Fc9#Uc9#Yc9###:#8V;#cV;#AW;##Y;#UZ;#Sc=#Vc=#Xc=#_c=#ac=#bc=###>#E'>#U'>#U'>#3(>#5(>#8(>#8(>#G(>#J(>#S(>#_.>##S>#MT>#ST>#`T>##U>#+U>#3U>#<U>##3@#74@#94@#?5@#A5@#B5@#E5@#E5@#H5@#I5@#L5@#O5@#Q5@#]5@#_5@#_5@#a5@#&6@#(6@#(7@#*7@#-7@#07@#77@#97@#?7@#A7@#]7@#_7@#b7@##8@#'8@#)8@#)8@#-8@#38@#58@#H=@#K=@#.B@##`@#A`@#H`@#M`@#S#A#P$A##'A#O'A#Z'A#a'A#1(A#1(A#3-A#P-A##.A#N.A#36A#N6A#3:A#P:A#S:A#S:A##>A#A>A#C>A#E>A#G>A#H>A#J>A#P>A#S>A#W>A#b>A#c>A#CBA#IBA#KBA#NBA#PBA#QBA#SBA#bBA##CA#'FA##GA#&HA#.HA#.HA##[A#&[A#([A#B[A#D[A#E[A#G[A#G[A#J[A#J[A#L[A#U[A#W[A#Z[A#][A#][A#_[A#_[A#%]A#%]A#*]A#*]A#,]A#,]A#.]A#.]A#0]A#2]A#4]A#5]A#7]A#7]A#:]A#:]A#<]A#<]A#>]A#>]A#@]A#@]A#B]A#B]A#D]A#E]A#G]A#G]A#J]A#M]A#O]A#U]A#W]A#Z]A#]]A#`]A#b]A#b]A##^A#,^A#.^A#>^A#D^A#F^A#H^A#L^A#N^A#_^A###C#B>M##?M#@CN#CCN#P^O#S^O#CRQ#SRQ#@]Q##CR#@KR###S#-0T#30T#]4V#"
+
+IDENT_START_COUNT: 684
+
+IDENT_CONTINUE_RANGES: "M%##M%##U%##V%##X%##X%##Z%##Z%##]%##^%###&##9&##;&##Y&##[&##$.##).##4.##C.##G.##O.##O.##Q.##Q.###/##10##30##W0##Y0##Z0##_0##a0##c0##c0##)1##-1##/1##/1##11##D1##F1##X2##Z2##$5##&5##*5##-5##R7##T7##98##<8##<8##C8##+9##49##a9##c9##c9##$:##%:##':##(:##*:##*:##3:##M:##R:##U:##3;##=;##C;##L<##Q<##6>##8>##?>##B>##K>##M>##`>##c>##c>##3?##-@##0@##TA###B##XB##^B##^B##aB##aB###C##PC###D##>D##CD##MD##SD##*E##,E##2E##:E##DF##FF##FH##IH##RH##TH##&I##(I##/I##2I##3I##6I##KI##MI##SI##UI##UI##YI##]I##`I##'J##*J##+J##.J##1J##:J##:J##?J##@J##BJ##FJ##IJ##TJ##`J##`J##bJ##bJ##$K##&K##(K##-K##2K##3K##6K##KK##MK##SK##UK##VK##XK##YK##[K##]K##`K##`K##bK##%L##*L##+L##.L##0L##4L##4L##<L##?L##AL##AL##IL##XL##$M##&M##(M##0M##2M##4M##6M##KM##MM##SM##UM##VM##XM##]M##`M##(N##*N##,N##.N##0N##3N##3N##CN##FN##IN##RN##]N##cN##$O##&O##(O##/O##2O##3O##6O##KO##MO##SO##UO##VO##XO##]O##`O##'P##*P##+P##.P##0P##8P##:P##?P##@P##BP##FP##IP##RP##TP##TP##%Q##&Q##(Q##-Q##1Q##3Q##5Q##8Q##<Q##=Q##?Q##?Q##AQ##BQ##FQ##GQ##KQ##MQ##QQ##]Q##bQ##%R##)R##+R##-R##0R##3R##3R##:R##:R##IR##RR###S##/S##1S##3S##5S##KS##MS##]S##`S##'T##)T##+T##-T##0T##8T##9T##;T##=T##?T##@T##CT##FT##IT##RT###U##&U##(U##/U##1U##3U##5U##KU##MU##VU##XU##]U##`U##'V##)V##+V##-V##0V##8V##9V##?V##AV##CV##FV##IV##RV##TV##VV###W##/W##1W##3W##5W##'X##)X##+X##-X##1X##7X##:X##BX##FX##IX##RX##^X##cX##$Y##&Y##(Y##9Y##=Y##TY##VY##_Y##aY##aY###Z##)Z##-Z##-Z##2Z##7Z##9Z##9Z##;Z##BZ##IZ##RZ##UZ##VZ##$[##^[###]##1]##3]##<]##$^##%^##'^##'^##)^##-^##/^##F^##H^##H^##J^##a^###_##'_##)_##)_##+_##1_##3_##<_##?_##B_###`###`##;`##<`##C`##L`##X`##X`##Z`##Z`##]`##]`##b`##*a##,a##Oa##Ta##'b##)b##:b##<b##`b##)c##)c####$#,$$#3$$#@%$#C%$#(&$#*&$#*&$#0&$#0&$#3&$#^&$#`&$#A($#D($#+,$#-,$#0,$#3,$#9,$#;,$#;,$#=,$#@,$#C,$#+-$#--$#0-$#3-$#S-$#U-$#X-$#[-$#b-$##.$##.$#%.$#(.$#+.$#9.$#;.$#3/$#5/$#8/$#;/$#=0$#@0$#B0$#L0$#T0$##1$#21$#C1$#X2$#[2$#a2$#$3$#O<$#R<$#c<$#$=$#==$#C=$#M>$#Q>$#[>$##?$#8?$#B?$#W?$##@$#6@$#C@$#O@$#Q@$#S@$#U@$#V@$##A$#VA$#YA$#6B$#:B$#:B$#?B$#@B$#CB$#LB$#3C$#<C$#CC$#[D$##E$#ME$#SE$#XF$##G$#AG$#CG$#NG$#SG$#_G$#)H$#PH$#SH$#WH$##I$#NI$#SI$#,J$#3J$#=J$##K$#>K$#CK$#AL$#CL$#`L$#cL$#,M$#3M$#<M$#JM$#JM$#SM$#aM$#cM$#@N$#CN$#NN$##O$#/P$#3P$#<P$#NP$#VP$##Q$#VR$##S$#ZS$##T$#,T$#0T$#aT$##U$#-U$#3U$#^U$#aU$#cU$#3V$#5V$#7V$#^V$##W$#8`$#;`$#@`$#C`$#(a$#+a$#0a$#3a$#:a$#<a$#<a$#>a$#>a$#@a$#@a$#Ba$#aa$##b$#Wb$#Yb$#`b$#bb$#bb$#%c$#'c$#)c$#/c$#3c$#6c$#9c$#>c$#Cc$#Oc$#Uc$#Wc$#Yc$#`c$#c#%##$%#7$%#7$%#S$%#T$%#W$%#1%%#3%%#?%%#3&%#?&%#D&%#D&%#H&%#S&%#%'%#%'%#*'%#*'%#-'%#6'%#8'%#8'%#;'%#@'%#G'%#G'%#I'%#I'%#K'%#K'%#M'%#]'%#`'%#c'%#((%#,(%#1(%#1(%#C(%#+)%#%+%#%+%#%+%#%+%#*+%#*+%#*+%#*+%#A+%#A+%#A+%#A+%##S%#GV%#NV%#VV%##W%#HW%#JW%#JW%#PW%#PW%#SW%#JX%#RX%#RX%#cX%#9Y%#CY%#IY%#KY%#QY%#SY%#YY%#[Y%#bY%##Z%#)Z%#+Z%#1Z%#3Z%#9Z%#;Z%#AZ%#CZ%#cZ%#(#&#*#&#D#&#R#&#T#&#X#&#[#&#`#&#$$&#9%&#<%&#=%&#@%&#B%&#D%&#c&&#('&#R'&#T'&#F(&#H(&#1)&#C)&#c)&#S*&#c*&##3&#cY'##['#/5-#36-#a6-##7-#/;-#3;-#N;-##<-#R<-#W<-#a<-#c<-#T>-#:?-#B?-#E?-#+A-#.A-#?B-#TB-#JC-#OC-#OC-##D-#VD-##E-#(F-#3F-#<F-#CF-#ZF-#_F-#_F-#aF-#PG-#SG-#6H-#CH-#`H-##I-##J-#2J-#<J-#CJ-#bJ-##K-#YK-##L-#0L-#3L-#<L-#CL-#YL-#^L-#%N-#>N-#@N-#CN-#RN-#UN-#YN-#$O-#)O-#,O-#1O-#4O-#9O-#CO-#IO-#KO-#QO-#SO-#=P-#?P-#LP-#SP-#MR-#OR-#PR-#SR-#]R-##S-#FA0#SA0#)B0#.B0#_B0##G2#PL2#SL2#<N2##O2#)O2#6O2#:O2#@O2#KO2#MO2#YO2#[O2#`O2#bO2#bO2##P2#$P2#&P2#'P2#)P2#TQ2#6R2#@T2#GT2#aW2#3X2#2Y2#5Y2#*Z2#SZ2#]Z2#C[2#R[2#V[2#W[2#0]2#2]2#T]2#T]2#V]2#V]2#Z]2#Z]2#]]2#]]2#_]2#_]2#a]2#a]2#c]2#`_2#3`2#<`2#D`2#^`2#c`2#c`2#$a2#=a2#Ha2#Bb2#Db2#bb2#%c2#*c2#-c2#2c2#5c2#:c2#=c2#?c2###3#.#3#0#3#I#3#K#3#^#3#`#3#a#3#c#3#0$3#3$3#@$3##%3#^&3##(3#W(3#a*3#a*3##-3#?-3#C-3#3.3#C.3#C.3##/3#B/3#P/3#-03#303#^03##13#@13#C13#&23#+23#223#423#823##33#@53#C53#L53#S53#663#;63#_63##73#J73#S73#F83#S83#^83#`83#-93#/93#593#793#893#:93#D93#F93#T93#V93#]93#_93#`93##:3#V:3##;3#Y?3##@3#8@3#C@3#J@3##A3#(A3#*A3#SA3#UA3#^A3##C3#(C3#+C3#+C3#-C3#XC3#ZC3#[C3#`C3#`C3#cC3#8D3#CD3#YD3##E3#AE3#CF3#UF3#WF3#XF3##G3#8G3#CG3#]G3##H3#<H3##I3#ZI3#bI3#cI3##K3#&K3#(K3#)K3#/K3#6K3#8K3#:K3#<K3#XK3#[K3#^K3#cK3#cK3#CL3#`L3##M3#?M3##N3#*N3#,N3#IN3##O3#XO3##P3#8P3#CP3#UP3##Q3#4Q3##S3#+T3##U3#UU3##V3#UV3##W3#JW3#SW3#]W3##X3#HX3#LX3#PX3#RX3#(Y3##^3#L^3#N^3#O^3#S^3#T^3#%_3#*_3#^_3#?`3#J`3#J`3#S`3#3a3#Sa3#(b3#Sb3#'c3#Cc3#Yc3###4#)$4#I$4#X$4#c$4#^%4#%&4#%&4#3&4#K&4#S&4#]&4##'4#W'4#Y'4#c'4#'(4#*(4#3(4#V(4#Y(4#Y(4##)4#'*4#,*4#/*4#1*4#=*4#?*4#?*4##+4#4+4#6+4#Z+4#b+4#$,4##-4#)-4#+-4#+-4#--4#0-4#2-4#@-4#B-4#K-4#S-4#M.4#S.4#].4##/4#&/4#(/4#//4#2/4#3/4#6/4#K/4#M/4#S/4#U/4#V/4#X/4#]/4#_/4#'04#*04#+04#.04#004#304#304#:04#:04#@04#F04#I04#O04#S04#W04##14#,14#.14#.14#114#114#314#X14#Z14##24#%24#%24#(24#(24#*24#-24#/24#624#D24#E24##34#-44#344#<44#A44#D44##54#(64#*64#*64#364#<64##94#X94#[94##:4#;:4#@:4##;4##<4#'<4#'<4#3<4#<<4##=4#[=4##>4#,>4#3>4#F>4##?4#=?4#@?4#N?4#S?4#]?4##@4#)@4##C4#^C4#CE4#LF4#cF4#)G4#,G4#,G4#/G4#6G4#8G4#9G4#;G4#XG4#ZG4#[G4#_G4#&H4#3H4#<H4#CI4#JI4#MI4#:J4#=J4#DJ4#FJ4#GJ4##K4#bK4#*L4#*L4#3L4#<M4#@M4#@M4#SM4#[N4#CP4#JP4##R4#CR4#SR4#]R4##S4#+S4#-S4#YS4#[S4##T4#3T4#<T4#UT4#2U4#5U4#JU4#LU4#YU4##W4#)W4#+W4#,W4#.W4#YW4#^W4#^W4#`W4#aW4#cW4#*X4#3X4#<X4#CX4#HX4#JX4#KX4#MX4#1Y4#3Y4#4Y4#6Y4#;Y4#CY4#LY4#SY4#>Z4#CZ4#LZ4#C_4#Y_4##`4#3`4#5`4#^`4#b`4#%a4#3a4#=a4#Sb4#Sb4###5#<15##35#Q45##55#&85#3b5#Sc5###6#R36##46#846#C46#^27##37#)<7##'9#]'9##C9#[K9##L9#AL9#CL9#LL9#SL9#bM9##N9#,N9#3N9#PN9#SN9#WN9##O9#YO9##P9#&P9#3P9#<P9#FP9#ZP9#aP9#2Q9##X9#OX9#SX9#]X9##]9#c]9#C^9#[^9#_^9#6_9##`9#-a9#2a9#*b9#2b9#Bb9#Cc9#Dc9#Fc9#Gc9#Sc9#Yc9###:#8V;#cV;#AW;##Y;#UZ;#Sc=#Vc=#Xc=#_c=#ac=#bc=###>#E'>#U'>#U'>#3(>#5(>#8(>#8(>#G(>#J(>#S(>#_.>##S>#MT>#ST>#`T>##U>#+U>#3U>#<U>#@U>#AU>#SV?#]V?##`?#P`?#S`?#)a?#H(@#L(@#P(@#U(@#_(@#%)@#()@#.)@#M)@#P)@#%,@#',@##3@#74@#94@#?5@#A5@#B5@#E5@#E5@#H5@#I5@#L5@#O5@#Q5@#]5@#_5@#_5@#a5@#&6@#(6@#(7@#*7@#-7@#07@#77@#97@#?7@#A7@#]7@#_7@#b7@##8@#'8@#)8@#)8@#-8@#38@#58@#H=@#K=@#$>@#$>@#>>@#>>@#_>@#_>@#8?@#8?@#X?@#X?@#2@@#2@@#R@@#R@@#,A@#,A@#LA@#LA@#&B@#&B@#.B@#1B@#cB@##K@#YK@#_K@#OL@#XL@#XL@#'M@#'M@#>M@#BM@#DM@#RM@##`@#A`@#H`@#M`@###A#)#A#+#A#;#A#>#A#D#A#F#A#G#A#I#A#M#A#S#A#P$A#2%A#2%A##'A#O'A#S'A#a'A##(A#,(A#1(A#1(A#3-A#Q-A##.A#].A#36A#]6A#3:A#^:A##>A#A>A#C>A#X>A#b>A#c>A#CBA#IBA#KBA#NBA#PBA#QBA#SBA#bBA##CA#'FA#3FA#9FA##GA#.HA#3HA#<HA##[A#&[A#([A#B[A#D[A#E[A#G[A#G[A#J[A#J[A#L[A#U[A#W[A#Z[A#][A#][A#_[A#_[A#%]A#%]A#*]A#*]A#,]A#,]A#.]A#.]A#0]A#2]A#4]A#5]A#7]A#7]A#:]A#:]A#<]A#<]A#>]A#>]A#@]A#@]A#B]A#B]A#D]A#E]A#G]A#G]A#J]A#M]A#O]A#U]A#W]A#Z]A#]]A#`]A#b]A#b]A##^A#,^A#.^A#>^A#D^A#F^A#H^A#L^A#N^A#_^A#SRB#]RB###C#B>M##?M#@CN#CCN#P^O#S^O#CRQ#SRQ#@]Q##CR#@KR###S#-0T#30T#]4V#"
+
+IDENT_CONTINUE_COUNT: 810
+
+// What a name is, written from these classes. The lexical ledger's row for
+// names (Data/Syntax/Spellings.jet) reads this text, and the same run
+// writes it into the spec's identifier rule.
+IDENT_RULE_TEXT: "a name in any script: `_` or a letter, then letters, combining marks and digits (Unicode 17.0.0's `XID_Start` and `XID_Continue` by UAX #31); invisible characters (`Default_Ignorable_Code_Point`) are never part of a name, while the math starts `∂` `∇` `∞` `𝛁` `𝛛` `𝛻` `𝜕` `𝜵` `𝝏` `𝝯` `𝞉` `𝞩` `𝟃` and the math continues `²` `³` `¹` `⁰` `⁴`–`⁾` `₀`–`₎` are; a name is stored in one normal form (NFC), so both typings of `é` are one name, and two names in one package that only look alike are the tidy error `Jet.LookAlikeName`"
+
+ident_table_scalar: fn(bytes: [U8], offset: Int) -> Int {
+    d0: Int{bytes[offset]}
+    d1: Int{bytes[offset + 1]}
+    d2: Int{bytes[offset + 2]}
+    d3: Int{bytes[offset + 3]}
+    v0: if d0 < 92 { d0 - 35 } else { d0 - 36 }
+    v1: if d1 < 92 { d1 - 35 } else { d1 - 36 }
+    v2: if d2 < 92 { d2 - 35 } else { d2 - 36 }
+    v3: if d3 < 92 { d3 - 35 } else { d3 - 36 }
+    v0 | (v1 << 6) | (v2 << 12) | (v3 << 18)
+}
+
+ident_table_contains: fn(table: String, count: Int, cp: Int) -> Bool {
+    bytes: table.bytes()
+    ^lo: 0
+    ^hi: count
+    loop lo < hi {
+        mid: lo + ((hi - lo) >> 1)
+        at: mid * 8
+        range_lo: ident_table_scalar(bytes, at)
+        range_hi: ident_table_scalar(bytes, at + 4)
+        if {
+            cp < range_lo -> hi = mid
+            cp > range_hi -> lo = mid + 1
+            else -> return true
+        }
+    }
+    false
+}
+
+ident_scalar_start: fn(cp: Int) -> Bool {
+    if cp < 0 { return false }
+    if cp < 128 { return IDENT_START_ASCII.bytes()[cp] == (U8{49}) }
+    ident_table_contains(IDENT_START_RANGES, IDENT_START_COUNT, cp)
+}
+
+ident_scalar_continue: fn(cp: Int) -> Bool {
+    if cp < 0 { return false }
+    if cp < 128 { return IDENT_CONTINUE_ASCII.bytes()[cp] == (U8{49}) }
+    ident_table_contains(IDENT_CONTINUE_RANGES, IDENT_CONTINUE_COUNT, cp)
+}
+
+// Decode one UTF-8 scalar at `index` in `source`, or -1 at EOF / invalid bytes.
+ident_utf8_scalar: fn(source: [U8], index: Int) -> Int {
+    n: source.len()
+    if index < 0 || index >= n { return -1 }
+    b0: Int{source[index]}
+    if b0 < 128 { return b0 }
+    if b0 >= 194 && b0 <= 223 && index + 1 < n {
+        b1: Int{source[index + 1]}
+        if (b1 & 192) == 128 { return ((b0 & 31) << 6) | (b1 & 63) }
+    }
+    if b0 >= 224 && b0 <= 239 && index + 2 < n {
+        b1: Int{source[index + 1]}
+        b2: Int{source[index + 2]}
+        if (b1 & 192) == 128 && (b2 & 192) == 128 {
+            return ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+        }
+    }
+    if b0 >= 240 && b0 <= 244 && index + 3 < n {
+        b1: Int{source[index + 1]}
+        b2: Int{source[index + 2]}
+        b3: Int{source[index + 3]}
+        if (b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128 {
+            return ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+        }
+    }
+    -1
+}
+
+ident_text_first_scalar: fn(text: String) -> Int {
+    ident_utf8_scalar(text.bytes(), 0)
+}
+
+shared: module {
+// The comment spellings of the syntax registry, as the two bytes each one is,
+// fixed when the lexer is built.
+LINE_COMMENT_FIRST: #run { Int{COMMENT_PREFIX.bytes()[0]} }
+
+LINE_COMMENT_SECOND: #run { Int{COMMENT_PREFIX.bytes()[1]} }
+
+BLOCK_OPEN_FIRST: #run { Int{BLOCK_COMMENT_OPEN.bytes()[0]} }
+
+BLOCK_OPEN_SECOND: #run { Int{BLOCK_COMMENT_OPEN.bytes()[1]} }
+
+BLOCK_CLOSE_FIRST: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[0]} }
+
+BLOCK_CLOSE_SECOND: #run { Int{BLOCK_COMMENT_CLOSE.bytes()[1]} }
+
+priv(package) byte_at: fn(source: [U8], index: Int) -> Int {
+    if index < 0 || index >= source.len() { return -1 }
+    Int{source[index]}
+}
+
+utf8_width: fn(source: [U8], index: Int) -> Int {
+    first: byte_at(source, index)
+    if first < 0 { return 0 }
+    if first < 128 { return 1 }
+    if first >= 194 && first <= 223 && is_continuation(byte_at(source, index + 1)) { return 2 }
+    if first >= 224 && first <= 239 && is_continuation(byte_at(source, index + 1)) && is_continuation(byte_at(source, index + 2)) {
+        return 3
+    }
+    if first >= 240 && first <= 244 && is_continuation(byte_at(source, index + 1)) && is_continuation(byte_at(source, index + 2)) && is_continuation(byte_at(source, index + 3)) {
+        return 4
+    }
+    1
+}
+
+is_whitespace_at: fn(source: [U8], index: Int) -> Bool {
+    value: byte_at(source, index)
+    if value < 0 { return false }
+    if value < 128 {
+        return value == 9 || value == 10 || value == 11 || value == 12 || value == 13 || value == 32
+    }
+    unicode.is_whitespace(scalar_at(source, index))
+}
+
+priv(package) base_digit: fn(value: Int, radix: Int) -> Bool {
+    if value >= 48 && value <= 57 { return value - 48 < radix }
+    if value >= 65 && value <= 70 { return value - 55 < radix }
+    if value >= 97 && value <= 102 { return value - 87 < radix }
+    false
+}
+
+numeric_end2: fn(source: [U8], start: Int) -> Int {
+    if byte_at(source, start) == 48 {
+        prefixed: base_number_end(source, start)
+        if prefixed >= 0 { return prefixed }
+    }
+    ^i: digits2(source, start)
+    if byte_at(source, i) == 46 && ascii_digit(byte_at(source, i + 1)) {
+        i += 1
+        i = digits2(source, i)
+    }
+    exponent: byte_at(source, i)
+    if exponent == 101 || exponent == 69 {
+        after: byte_at(source, i + 1)
+        ^valid: ascii_digit(after)
+        if (after == 43 || after == 45) && ascii_digit(byte_at(source, i + 2)) { valid = true }
+        if valid {
+            i += 1
+            sign: byte_at(source, i)
+            if sign == 43 || sign == 45 { i += 1 }
+            i = digits2(source, i)
+        }
+    }
+    i
+}
+
+numeric_is_float: fn(source: [U8], start: Int) -> Bool {
+    if base_number_end(source, start) >= 0 { return false }
+    i: digits2(source, start)
+    if byte_at(source, i) == 46 && ascii_digit(byte_at(source, i + 1)) { return true }
+    exponent: byte_at(source, i)
+    if !(exponent == 101 || exponent == 69) { return false }
+    after: byte_at(source, i + 1)
+    ascii_digit(after) || ((after == 43 || after == 45) && ascii_digit(byte_at(source, i + 2)))
+}
+
+plain_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
+    ^i: start + 1
+    count: source.len()
+    loop i < count {
+        value: Int{source[i]}
+        // Plain ASCII text bytes advance inline.
+        if value < 128 && value != 10 && value != 34 && value != 123 && value != 125 && value != 92 {
+            i += 1
+            skip
+        }
+        if value == {
+            10 -> return -(i + 1)
+            34 -> return i + 1
+            else -> {}
+        }
+        if (value == 123 || value == 125) && byte_at(source, i + 1) == value {
+            i += 2
+            skip
+        }
+        // Text a typed head may take scans as that head's body: a backslash
+        // pairs only with `"` or `\`, so `\{` still opens a hole. Plain text
+        // ends at the same quote unless it writes `\{` or `\}`, which are no
+        // escapes.
+        if value == {
+            123 -> {
+                i = plain_interpolation_end(source, i)
+                skip
+            }
+            92 -> {
+                if {
+                    !raw_head && byte_at(source, i + 1) == 117 -> {
+                        i = scalar_escape_end(source, i)
+                    }
+                    !raw_head || byte_at(source, i + 1) == 34 || byte_at(source, i + 1) == 92 -> {
+                        if i + 1 < source.len() { i += 2 } else { i += 1 }
+                    }
+                    else -> { i += 1 }
+                }
+            }
+            else -> { i += utf8_width(source, i) }
+        }
+    }
+    -(source.len() + 1)
+}
+
+triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
+    ^i: start + 3
+    ^depth: 0
+    loop i < source.len() {
+        value: byte_at(source, i)
+        if depth == 0 {
+            if value == 92 {
+                if {
+                    !raw_head && byte_at(source, i + 1) == 117 -> {
+                        i = scalar_escape_end(source, i)
+                    }
+                    !raw_head || byte_at(source, i + 1) == 34 || byte_at(source, i + 1) == 92 -> {
+                        if i + 1 < source.len() { i += 2 } else { i += 1 }
+                    }
+                    else -> { i += 1 }
+                }
+                skip
+            }
+            if value == 123 && byte_at(source, i + 1) == 123 {
+                i += 2
+                skip
+            }
+            if value == 123 {
+                depth = 1
+                i += 1
+                skip
+            }
+            if value == 34 && byte_at(source, i + 1) == 34 && byte_at(source, i + 2) == 34 {
+                return i + 3
+            }
+            i += utf8_width(source, i)
+            skip
+        }
+        if value == LINE_COMMENT_FIRST && byte_at(source, i + 1) == LINE_COMMENT_SECOND {
+            i += 2
+            loop i < source.len() && byte_at(source, i) != 10 { i += utf8_width(source, i) }
+            skip
+        }
+        if value == BLOCK_OPEN_FIRST && byte_at(source, i + 1) == BLOCK_OPEN_SECOND {
+            i += 2
+            ^comment_depth: 1
+            loop i < source.len() && comment_depth > 0 {
+                if {
+                    byte_at(source, i) == BLOCK_OPEN_FIRST && byte_at(source, i + 1) == BLOCK_OPEN_SECOND -> {
+                        comment_depth += 1
+                        i += 2
+                    }
+                    byte_at(source, i) == BLOCK_CLOSE_FIRST && byte_at(source, i + 1) == BLOCK_CLOSE_SECOND -> {
+                        comment_depth -= 1
+                        i += 2
+                    }
+                    else -> { i += utf8_width(source, i) }
+                }
+            }
+            skip
+        }
+        if value == {
+            34 -> {
+                triple: byte_at(source, i + 1) == 34 && byte_at(source, i + 2) == 34
+                nested: if triple { triple_string_end(source, i, false) } else { plain_string_end(source, i, false) }
+                if {
+                    nested >= 0 -> { i = nested }
+                    else -> { i = -nested - 1 }
+                }
+                skip
+            }
+            39 -> {
+                nested: scan_char_end(source, i)
+                if {
+                    nested >= 0 -> { i = nested }
+                    else -> { i = source.len() }
+                }
+                skip
+            }
+            96 -> {
+                nested: raw_fence_end(source, i)
+                if {
+                    nested >= 0 -> { i = nested }
+                    else -> { i = source.len() }
+                }
+                skip
+            }
+            123 -> {
+                depth += 1
+                i += 1
+                skip
+            }
+            125 -> {
+                depth -= 1
+                i += 1
+                skip
+            }
+            else -> {}
+        }
+        i += utf8_width(source, i)
+    }
+    -(source.len() + 1)
+}
+
+priv(package) scan_char_end: fn(source: [U8], start: Int) -> Int {
+    ^i: start + 1
+    if i >= source.len() { return -1 }
+    if {
+        byte_at(source, i) == 92 -> {
+            if {
+                byte_at(source, i + 1) == 117 -> i = scalar_escape_end(source, i)
+                byte_at(source, i + 1) == 120 -> {
+                    i += 2
+                    if hex_value(byte_at(source, i)) >= 0 { i += 1 }
+                    if hex_value(byte_at(source, i)) >= 0 { i += 1 }
+                }
+                else -> {
+                    i += 2
+                    if i > source.len() { i = source.len() }
+                }
+            }
+        }
+        else -> { i += utf8_width(source, i) }
+    }
+    if byte_at(source, i) == 39 { return i + 1 }
+    loop i < source.len() && byte_at(source, i) != 39 { i += utf8_width(source, i) }
+    if byte_at(source, i) == 39 { i + 1 } else { source.len() }
+}
+
+// The index after the nested `/* … */` comment opened at `start`. A comment
+// whose openers are not all closed runs to the source end and returns
+// `-(end + 1)`, so the payload pass can report it unclosed.
+priv(package) scan_block_comment_end: fn(source: [U8], start: Int) -> Int {
+    ^i: start + 2
+    ^depth: 1
+    loop i < source.len() && depth > 0 {
+        if {
+            byte_at(source, i) == BLOCK_OPEN_FIRST && byte_at(source, i + 1) == BLOCK_OPEN_SECOND -> {
+                depth += 1
+                i += 2
+            }
+            byte_at(source, i) == BLOCK_CLOSE_FIRST && byte_at(source, i + 1) == BLOCK_CLOSE_SECOND -> {
+                depth -= 1
+                i += 2
+            }
+            else -> { i += utf8_width(source, i) }
+        }
+    }
+    if depth > 0 { return -(i + 1) }
+    i
+}
+
+raw_token_facts: fn(source: [U8], config_surface: Bool) -> [Int] {
+    ^facts: [Int]{}
+    if source.len() > 16 { facts.try_reserve(source.len() * 3 /% 4 + 8) !! () }
+    ^_: raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
+    facts
+}
+
+// Scans `source[from..<to]` appending its facts to `facts`. A token that
+// starts before `to` is scanned whole, so the scan can end past `to`. The
+// range starts between tokens: `previous_code` is the kind of the code token
+// before `from` (-1 at the start of the source); the `#!` launch line is
+// read at byte 0 only, and the EOF fact is emitted when the range reaches
+// the end of the source.
+raw_token_facts_range: fn(source: [U8], config_surface: Bool, from: Int, to: Int, previous_code: Int, facts: ^[Int]) -> RawScanStop {
+    raw_token_facts_range_with_overrides(source, config_surface, from, to, previous_code, [Span]{}, ^facts)
+}
+
+raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, from: Int, to: Int, previous_code: Int, dsl_overrides: [Span], facts: ^[Int]) -> RawScanStop {
+    if facts.len() <= 4 && to - from > 16 { facts.try_reserve((to - from) * 3 /% 4 + 8) !! () }
+    ^last_code: previous_code
+    ^fn_in_range: false
+    ^bodies_local: true
+    ^has_paste: false
+    ^unclosed_block_comment: false
+    ^i: from
+    count: source.len()
+    if i == 0 && count >= 3 && source[0] == (U8{35}) && source[1] == (U8{33}) && source[2] == (U8{47}) {
+        loop i < count && source[i] != (U8{10}) { i += 1 }
+        if i < count { i += 1 }
+    }
+    loop i < to {
+        // Fast-skip ASCII whitespace runs (including 4-space indentation blocks).
+        ^b0: source[i]
+        if b0 == (U8{32}) || (b0 >= (U8{9}) && b0 <= (U8{13})) {
+            i += 1
+            loop i + 4 <= to && source[i] == (U8{32}) && source[i + 1] == (U8{32}) && source[i + 2] == (U8{32}) && source[i + 3] == (U8{32}) {
+                i += 4
+            }
+            loop i < to {
+                bw: source[i]
+                if bw == (U8{32}) || (bw >= (U8{9}) && bw <= (U8{13})) {
+                    i += 1
+                    skip
+                }
+                break
+            }
+            if i >= to { break }
+            b0 = source[i]
+        }
+        value: Int{b0}
+        if value == 95 || (value >= 97 && value <= 122) || (value >= 65 && value <= 90) {
+            word_end: identifier_end(source, i)
+            end: if word_end < count && source[word_end] == (U8{35}) { glued_paste_end(source, word_end) } else { word_end }
+            if end != word_end { has_paste = true }
+            kind: word_kind(source, i, end, last_code)
+            if kind == TOKEN_KW_FN { fn_in_range = true }
+            case_name: kind == TOKEN_IDENT && ((value <= 90 && value >= 65) || (value == 95 && case_name_start(source, i, end)))
+            last_code = push_code(^facts, kind, i, end, case_name)
+            i = end
+            skip
+        }
+        if value >= 48 && value <= 57 {
+            start: i
+            numeric_end: numeric_end2(source, start)
+            is_base: value == 48 && base_number_end(source, start) >= 0
+            end: if !is_base && is_identifier_start(source, numeric_end) { unit_suffix_end(source, numeric_end) } else { numeric_end }
+            kind: if {
+                end != numeric_end -> if numeric_is_float(source, start) || decimal_digits_fit_int(source, start, numeric_end) { TOKEN_UNIT_NUMBER } else { TOKEN_INT }
+                !is_base && numeric_is_float(source, start) -> TOKEN_FLOAT
+                else -> TOKEN_INT
+            }
+            last_code = push_code(^facts, kind, start, end, false)
+            i = end
+            skip
+        }
+        if value >= 128 {
+            if is_whitespace_at(source, i) {
+                i += utf8_width(source, i)
+                skip
+            }
+            if is_identifier_start(source, i) {
+                word_end: identifier_end(source, i)
+                end: if word_end < count && source[word_end] == (U8{35}) { glued_paste_end(source, word_end) } else { word_end }
+                if end != word_end { has_paste = true }
+                kind: word_kind(source, i, end, last_code)
+                if kind == TOKEN_KW_FN { fn_in_range = true }
+                ^case_name: false
+                if kind == TOKEN_IDENT { case_name = case_name_start(source, i, end) }
+                last_code = push_code(^facts, kind, i, end, case_name)
+                i = end
+                skip
+            }
+            i += utf8_width(source, i)
+            skip
+        }
+        start: i
+        if value == {
+            40 -> {
+                last_code = push_code(^facts, TOKEN_LPAREN, start, start + 1, false)
+                i += 1
+            }
+            41 -> {
+                last_code = push_code(^facts, TOKEN_RPAREN, start, start + 1, false)
+                i += 1
+            }
+            123 -> {
+                ^dsl_close: if dsl_overrides.len() > 0 { dsl_override_end(dsl_overrides, start) } else { -1 }
+                if dsl_close < 0 && last_code == TOKEN_IDENT && facts.len() >= 4 {
+                    prev_start: facts[facts.len() - 3]
+                    prev_end: facts[facts.len() - 2]
+                    after_impl: facts.len() >= 8 && facts[facts.len() - 8] == TOKEN_KW_IMPL
+                    if !after_impl && prev_end == start && byte_at(source, prev_start) >= 65 && byte_at(source, prev_start) <= 90 {
+                        dsl_close = dsl_body_if_hostile(source, start, count)
+                    }
+                }
+                if dsl_close >= 0 && dsl_close < count && byte_at(source, dsl_close) == 125 {
+                    ^_: push_code(^facts, TOKEN_LBRACE, start, start + 1, false)
+                    ^_: push_code(^facts, TOKEN_DSL_BODY, start + 1, dsl_close, false)
+                    last_code = push_code(^facts, TOKEN_RBRACE, dsl_close, dsl_close + 1, false)
+                    i = dsl_close + 1
+                } else {
+                    last_code = push_code(^facts, TOKEN_LBRACE, start, start + 1, false)
+                    i += 1
+                }
+            }
+            125 -> {
+                last_code = push_code(^facts, TOKEN_RBRACE, start, start + 1, false)
+                i += 1
+            }
+            91 -> {
+                last_code = push_code(^facts, TOKEN_LBRACKET, start, start + 1, false)
+                i += 1
+            }
+            93 -> {
+                last_code = push_code(^facts, TOKEN_RBRACKET, start, start + 1, false)
+                i += 1
+            }
+            44 -> {
+                last_code = push_code(^facts, TOKEN_COMMA, start, start + 1, false)
+                i += 1
+            }
+            59 -> {
+                last_code = push_code(^facts, TOKEN_SEMI, start, start + 1, false)
+                i += 1
+            }
+            58 -> {
+                next1: byte_at(source, i + 1)
+                if next1 == {
+                    62 -> {
+                        last_code = push_code(^facts, TOKEN_FENCE_CLOSE, start, start + 2, false)
+                        i += 2
+                    }
+                    58 -> {
+                        last_code = push_code(^facts, TOKEN_COLON_COLON, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_COLON, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            46 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    next1 == 46 -> {
+                        next2: byte_at(source, i + 2)
+                        if next2 == {
+                            46 -> {
+                                last_code = push_code(^facts, TOKEN_DOT_DOT_DOT, start, start + 3, false)
+                                i += 3
+                            }
+                            60 -> {
+                                last_code = push_code(^facts, TOKEN_DOT_DOT_LT, start, start + 3, false)
+                                i += 3
+                            }
+                            else -> {
+                                last_code = push_code(^facts, TOKEN_DOT_DOT, start, start + 2, false)
+                                i += 2
+                            }
+                        }
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_DOT, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            34 -> {
+                next1: byte_at(source, i + 1)
+                next2: byte_at(source, i + 2)
+                if {
+                    next1 == 34 && next2 == 34 -> {
+                        if !fn_in_range { bodies_local = false }
+                        end: if {
+                            raw_foreign_body_at(source, facts, facts.len() /% 4) -> raw_foreign_string_end(source, start)
+                            else -> {
+                                modes: string_head_modes(source, facts, facts.len() /% 4)
+                                triple_string_end(source, start, modes.raw_head)
+                            }
+                        }
+                        if {
+                            end < 0 -> { i = -end - 1 }
+                            else -> {
+                                last_code = push_code(^facts, TOKEN_STRING, start, end, false)
+                                i = end
+                            }
+                        }
+                    }
+                    else -> {
+                        modes: string_head_modes(source, facts, facts.len() /% 4)
+                        end: plain_string_end(source, start, modes.raw_head)
+                        if {
+                            end < 0 -> { i = -end - 1 }
+                            else -> {
+                                last_code = push_code(^facts, TOKEN_STRING, start, end, false)
+                                i = end
+                            }
+                        }
+                    }
+                }
+            }
+            47 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    value == LINE_COMMENT_FIRST && next1 == LINE_COMMENT_SECOND -> {
+                        if {
+                            config_surface && byte_at(source, i - 1) == 58 -> {
+                                last_code = push_code(^facts, TOKEN_SLASH, i, i + 1, false)
+                                last_code = push_code(^facts, TOKEN_SLASH, i + 1, i + 2, false)
+                                i += 2
+                            }
+                            else -> {
+                                i += 2
+                                loop i < count && source[i] != (U8{10}) { i += 1 }
+                                emit(^facts, TOKEN_LINE_COMMENT, start, i, false)
+                            }
+                        }
+                    }
+                    value == BLOCK_OPEN_FIRST && next1 == BLOCK_OPEN_SECOND -> {
+                        end: scan_block_comment_end(source, start)
+                        if end < 0 { unclosed_block_comment = true }
+                        i = if end < 0 { -end - 1 } else { end }
+                        emit(^facts, TOKEN_BLOCK_COMMENT, start, i, false)
+                    }
+                    next1 == 37 && byte_at(source, i + 2) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_SLASH_PERCENT_EQ, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 37 -> {
+                        last_code = push_code(^facts, TOKEN_SLASH_PERCENT, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 61 -> {
+                        last_code = push_code(^facts, TOKEN_SLASH_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_SLASH, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            61 -> {
+                if {
+                    byte_at(source, i + 1) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_EQ_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_EQ, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            45 -> {
+                next1: byte_at(source, i + 1)
+                if next1 == {
+                    62 -> {
+                        last_code = push_code(^facts, TOKEN_UNIFIED_ARROW, start, start + 2, false)
+                        i += 2
+                    }
+                    45 -> {
+                        last_code = push_code(^facts, TOKEN_MINUS_MINUS, start, start + 2, false)
+                        i += 2
+                    }
+                    61 -> {
+                        last_code = push_code(^facts, TOKEN_MINUS_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_MINUS, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            43 -> {
+                next1: byte_at(source, i + 1)
+                if next1 == {
+                    43 -> {
+                        last_code = push_code(^facts, TOKEN_PLUS_PLUS, start, start + 2, false)
+                        i += 2
+                    }
+                    61 -> {
+                        last_code = push_code(^facts, TOKEN_PLUS_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_PLUS, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            33 -> {
+                if {
+                    byte_at(source, i + 1) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_NOT_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_BANG, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            63 -> {
+                next1: byte_at(source, i + 1)
+                if next1 == {
+                    63 -> {
+                        last_code = push_code(^facts, TOKEN_QUESTION_QUESTION, start, start + 2, false)
+                        i += 2
+                    }
+                    46 -> {
+                        last_code = push_code(^facts, TOKEN_QUESTION_DOT, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_QUESTION, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            38 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    next1 == 38 -> {
+                        last_code = push_code(^facts, TOKEN_AND_AND, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 61 -> {
+                        last_code = push_code(^facts, TOKEN_AMP_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 126 && byte_at(source, i + 2) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_AMP_TILDE_EQ, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 126 -> {
+                        last_code = push_code(^facts, TOKEN_AMP_TILDE, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_AMP, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            124 -> {
+                next1: byte_at(source, i + 1)
+                if next1 == {
+                    124 -> {
+                        last_code = push_code(^facts, TOKEN_OR_OR, start, start + 2, false)
+                        i += 2
+                    }
+                    62 -> {
+                        last_code = push_code(^facts, TOKEN_PIPE_GT, start, start + 2, false)
+                        i += 2
+                    }
+                    61 -> {
+                        last_code = push_code(^facts, TOKEN_PIPE_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_PIPE, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            60 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    next1 == 60 && byte_at(source, i + 2) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_SHL_EQ, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 60 -> {
+                        last_code = push_code(^facts, TOKEN_SHL, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 61 && byte_at(source, i + 2) == 62 -> {
+                        last_code = push_code(^facts, TOKEN_COMPARE, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 61 -> {
+                        last_code = push_code(^facts, TOKEN_LE, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 62 -> {
+                        last_code = push_code(^facts, TOKEN_LT_GT, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 58 -> {
+                        last_code = push_code(^facts, TOKEN_FENCE_OPEN, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_LT, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            62 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    next1 == 62 && byte_at(source, i + 2) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_SHR_EQ, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 62 -> {
+                        last_code = push_code(^facts, TOKEN_SHR, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 61 -> {
+                        last_code = push_code(^facts, TOKEN_GE, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_GT, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            42 -> {
+                if {
+                    byte_at(source, i + 1) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_STAR_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_STAR, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            37 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    next1 == 37 && byte_at(source, i + 2) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_PERCENT_PERCENT_EQ, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 37 -> {
+                        last_code = push_code(^facts, TOKEN_PERCENT_PERCENT, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 61 -> {
+                        last_code = push_code(^facts, TOKEN_PERCENT_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_PERCENT, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            35 -> {
+                next1: byte_at(source, i + 1)
+                next2: byte_at(source, i + 2)
+                if {
+                    next1 == 33 && next2 == 47 -> {
+                        loop i < count && source[i] != (U8{10}) { i += 1 }
+                        if i < count { i += 1 }
+                    }
+                    next1 == 123 && is_identifier_start(source, i + 2) -> {
+                        ^paste_end: identifier_end(source, i + 2)
+                        if byte_at(source, paste_end) == 46 && byte_at(source, paste_end + 1) == 98 && byte_at(source, paste_end + 2) == 111 && byte_at(source, paste_end + 3) == 100 && byte_at(source, paste_end + 4) == 121 && byte_at(source, paste_end + 5) == 125 {
+                            paste_end += 5
+                        }
+                        if {
+                            byte_at(source, paste_end) == 125 -> {
+                                glued: glued_paste_end(source, paste_end + 1)
+                                has_paste = true
+                                last_code = push_code(^facts, TOKEN_IDENT, start, glued, false)
+                                i = glued
+                            }
+                            else -> {
+                                last_code = push_code(^facts, TOKEN_HASH, start, start + 1, false)
+                                i += 1
+                            }
+                        }
+                    }
+                    is_identifier_start(source, i + 1) && !previous_is_identifier(source, i) -> {
+                        word_end: identifier_end(source, i + 1)
+                        if {
+                            word_end - i == 4 && next1 == 114 && next2 == 117 && byte_at(source, i + 3) == 110 -> {
+                                last_code = push_code(^facts, TOKEN_PREP, start, word_end, false)
+                                i = word_end
+                            }
+                            else -> {
+                                word: word_kind(source, i + 1, word_end, 0)
+                                if {
+                                    word == TOKEN_KW_IF || word == TOKEN_KW_LOOP -> {
+                                        last_code = push_code(^facts, TOKEN_PREP, start, start + 1, false)
+                                        i += 1
+                                    }
+                                    else -> {
+                                        last_code = push_code(^facts, TOKEN_HASH, start, start + 1, false)
+                                        i += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_HASH, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            64 -> {
+                if {
+                    is_identifier_start(source, i + 1) && !previous_is_identifier(source, i) -> {
+                        end: identifier_end(source, i + 1)
+                        marker_kind: word_kind(source, i + 1, end, 0)
+                        if {
+                            marker_kind == TOKEN_IDENT -> {
+                                last_code = push_code(^facts, TOKEN_IDENT, start, end, false)
+                                i = end
+                            }
+                            else -> {
+                                last_code = push_code(^facts, TOKEN_AT, start, start + 1, false)
+                                i += 1
+                            }
+                        }
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_AT, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            36 -> {
+                if {
+                    is_identifier_start(source, i + 1) && !previous_is_identifier(source, i) -> {
+                        end: identifier_end(source, i + 1)
+                        last_code = push_code(^facts, TOKEN_IDENT, start, end, false)
+                        i = end
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_DOLLAR, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            94 -> {
+                if {
+                    byte_at(source, i + 1) == 94 -> {
+                        last_code = push_code(^facts, TOKEN_CARET_CARET, start, start + 2, false)
+                        i += 2
+                    }
+                    byte_at(source, i + 1) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_CARET_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_CARET, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            126 -> {
+                next1: byte_at(source, i + 1)
+                if {
+                    next1 == 126 -> {
+                        last_code = push_code(^facts, TOKEN_TILDE_TILDE, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 124 && byte_at(source, i + 2) == 61 -> {
+                        last_code = push_code(^facts, TOKEN_TILDE_PIPE_EQ, start, start + 3, false)
+                        i += 3
+                    }
+                    next1 == 124 -> {
+                        last_code = push_code(^facts, TOKEN_TILDE_PIPE, start, start + 2, false)
+                        i += 2
+                    }
+                    next1 == 61 -> {
+                        last_code = push_code(^facts, TOKEN_TILDE_EQ, start, start + 2, false)
+                        i += 2
+                    }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_TILDE, start, start + 1, false)
+                        i += 1
+                    }
+                }
+            }
+            96 -> {
+                end: raw_fence_end(source, start)
+                if {
+                    end < 0 -> { i = -end - 1 }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_RAW_STRING, start, end, false)
+                        i = end
+                    }
+                }
+            }
+            39 -> {
+                end: scan_char_end(source, start)
+                if {
+                    end < 0 -> { i = count }
+                    else -> {
+                        last_code = push_code(^facts, TOKEN_CHAR, start, end, false)
+                        i = end
+                    }
+                }
+            }
+            else -> { i += 1 }
+        }
+    }
+    if to >= count { emit(^facts, TOKEN_EOF, count, count, false) }
+    RawScanStop{stop: i, bodies_local: bodies_local, has_paste: has_paste, unclosed_block_comment: unclosed_block_comment}
+}
+// This file is generated by Compiler/Toolchain/LexerKeywordRows.jet, which `jet build Compiler`
+// runs, from Compiler/JetLexer/Data/Lexer/Keywords.jet and the Syntax literals of
+// Compiler/JetFoundation/Data/Syntax; do not edit.
+// It stays committed: the seed builds the compiler from the checkout, and
+// `jet check` reads it before any build step runs.
+// No spelling ownership here: Payload still builds the exact token text.
+word_kind: fn(source: [U8], start: Int, end: Int, previous_kind: Int) -> Int {
+    kind: if end - start == {
+        2 -> if byte_at(source, start + 0) == {
+            // Syntax.KW_FN
+            102 -> if byte_at(source, start + 1) == 110 { TOKEN_KW_FN } else { TOKEN_IDENT }
+            105 -> if byte_at(source, start + 1) == {
+                // Syntax.KW_IF
+                102 -> TOKEN_KW_IF
+                // Syntax.KW_IN
+                110 -> TOKEN_KW_IN
+                else -> TOKEN_IDENT
+            }
+            else -> TOKEN_IDENT
+        }
+        // Syntax.KW_USE
+        3 -> if byte_at(source, start + 0) == 117 && byte_at(source, start + 1) == 115 && byte_at(source, start + 2) == 101 { TOKEN_KW_USE } else { TOKEN_IDENT }
+        4 -> if byte_at(source, start + 0) == {
+            // Syntax.LIT_NULL
+            78 -> if byte_at(source, start + 1) == 111 && byte_at(source, start + 2) == 110 && byte_at(source, start + 3) == 101 { TOKEN_NULL } else { TOKEN_IDENT }
+            101 -> if byte_at(source, start + 1) == {
+                // Syntax.KW_ELSE
+                108 -> if byte_at(source, start + 2) == 115 && byte_at(source, start + 3) == 101 { TOKEN_KW_ELSE } else { TOKEN_IDENT }
+                // Syntax.KW_ENUM
+                110 -> if byte_at(source, start + 2) == 117 && byte_at(source, start + 3) == 109 { TOKEN_KW_ENUM } else { TOKEN_IDENT }
+                else -> TOKEN_IDENT
+            }
+            // Syntax.KW_IMPL
+            105 -> if byte_at(source, start + 1) == 109 && byte_at(source, start + 2) == 112 && byte_at(source, start + 3) == 108 { TOKEN_KW_IMPL } else { TOKEN_IDENT }
+            // Syntax.KW_LOOP
+            108 -> if byte_at(source, start + 1) == 111 && byte_at(source, start + 2) == 111 && byte_at(source, start + 3) == 112 { TOKEN_KW_LOOP } else { TOKEN_IDENT }
+            // Syntax.KW_PRIV
+            112 -> if byte_at(source, start + 1) == 114 && byte_at(source, start + 2) == 105 && byte_at(source, start + 3) == 118 { TOKEN_KW_PRIV } else { TOKEN_IDENT }
+            // Syntax.KW_SELF
+            115 -> if byte_at(source, start + 1) == 101 && byte_at(source, start + 2) == 108 && byte_at(source, start + 3) == 102 { TOKEN_SELF } else { TOKEN_IDENT }
+            // Syntax.LIT_TRUE
+            116 -> if byte_at(source, start + 1) == 114 && byte_at(source, start + 2) == 117 && byte_at(source, start + 3) == 101 { TOKEN_TRUE } else { TOKEN_IDENT }
+            else -> TOKEN_IDENT
+        }
+        5 -> if byte_at(source, start + 0) == {
+            // Syntax.KW_BREAK
+            98 -> if byte_at(source, start + 1) == 114 && byte_at(source, start + 2) == 101 && byte_at(source, start + 3) == 97 && byte_at(source, start + 4) == 107 { TOKEN_BREAK } else { TOKEN_IDENT }
+            // Syntax.LIT_FALSE
+            102 -> if byte_at(source, start + 1) == 97 && byte_at(source, start + 2) == 108 && byte_at(source, start + 3) == 115 && byte_at(source, start + 4) == 101 { TOKEN_FALSE } else { TOKEN_IDENT }
+            // Syntax.KW_TRAIT
+            116 -> if byte_at(source, start + 1) == 114 && byte_at(source, start + 2) == 97 && byte_at(source, start + 3) == 105 && byte_at(source, start + 4) == 116 { TOKEN_KW_TRAIT } else { TOKEN_IDENT }
+            else -> TOKEN_IDENT
+        }
+        6 -> if byte_at(source, start + 0) == {
+            // Syntax.KW_MODULE
+            109 -> if byte_at(source, start + 1) == 111 && byte_at(source, start + 2) == 100 && byte_at(source, start + 3) == 117 && byte_at(source, start + 4) == 108 && byte_at(source, start + 5) == 101 { TOKEN_KW_MODULE } else { TOKEN_IDENT }
+            // Syntax.KW_RETURN
+            114 -> if byte_at(source, start + 1) == 101 && byte_at(source, start + 2) == 116 && byte_at(source, start + 3) == 117 && byte_at(source, start + 4) == 114 && byte_at(source, start + 5) == 110 { TOKEN_RETURN } else { TOKEN_IDENT }
+            // Syntax.KW_STRUCT
+            115 -> if byte_at(source, start + 1) == 116 && byte_at(source, start + 2) == 114 && byte_at(source, start + 3) == 117 && byte_at(source, start + 4) == 99 && byte_at(source, start + 5) == 116 { TOKEN_KW_STRUCT } else { TOKEN_IDENT }
+            else -> TOKEN_IDENT
+        }
+        else -> TOKEN_IDENT
+    }
+    // Only exact in becomes a member after a postfix dot.
+    if kind == TOKEN_KW_IN && (previous_kind == TOKEN_DOT || previous_kind == TOKEN_QUESTION_DOT) { return TOKEN_IDENT }
+    kind
+}
+// Facts hold four ints per token, so `index * 4 < facts.len()` is the bound
+// check without a division on every call.
+kind_at: fn(facts: [Int], index: Int) -> Int {
+    if index < 0 || index * 4 >= facts.len() { return 0 }
+    facts[index * 4]
+}
+
+terminator_events: fn(source: [U8], facts: [Int]) -> [Int] {
+    facts_len: facts.len()
+    ^events: [Int]{}
+    if facts_len > 64 { events.try_reserve(facts_len /% 8) !! () }
+    ^last_code: -1
+    ^index: 0
+    loop index * 4 < facts_len {
+        kind: facts[index * 4]
+        if kind == TOKEN_LINE_COMMENT || kind == TOKEN_BLOCK_COMMENT {
+            index += 1
+            skip
+        }
+        if kind == TOKEN_EOF {
+            if last_code >= 0 {
+                previous: facts[last_code * 4]
+                if previous != TOKEN_RBRACE && ends_statement_at(facts, last_code) {
+                    events.push(1)
+                    events.push(index)
+                    events.push(facts[last_code * 4 + 2])
+                }
+            }
+            index += 1
+            skip
+        }
+        // Every authored `;` is an event and never lands as itself: an
+        // accepted one becomes the terminator a line break would be.
+        if kind == TOKEN_SEMI {
+            event: authored_semicolon_event(source, facts, last_code, index)
+            events.push(event)
+            events.push(index)
+            events.push(facts[index * 4 + 1])
+            if event == 3 { last_code = index }
+            index += 1
+            skip
+        }
+        if last_code >= 0 {
+            end: facts[last_code * 4 + 2]
+            start: facts[index * 4 + 1]
+            if start > end && ends_statement_at(facts, last_code) && newline_between(source, start: end, end: start) {
+                event: line_break_event(source, facts, last_code, index)
+                if event == {
+                    1 -> {
+                        events.push(1)
+                        events.push(index)
+                        events.push(end)
+                    }
+                    2 -> {
+                        events.push(2)
+                        events.push(index)
+                        events.push(start)
+                    }
+                    else -> {}
+                }
+            }
+        }
+        last_code = index
+        index += 1
+    }
+    events
+}
+
+// Whether an event at fact `raw_index` stands for that fact itself: an
+// authored `;` (events 3 to 5) lands as its event, never as a token.
+terminator_events_take_fact: fn(events: [Int], event_index: Int, raw_index: Int) -> Bool {
+    ^at_event: event_index
+    event_count: events.len() /% 3
+    loop at_event < event_count && events[at_event * 3 + 1] == raw_index {
+        if events[at_event * 3] >= 3 { return true }
+        at_event += 1
+    }
+    false
+}
+
+// Applies the events of `events[event_index..]` at fact `raw_index` before
+// that fact's token lands: a `;` token (a line break's, or an accepted
+// authored `;` as the same zero-width terminator at its own position), the
+// E0986 diagnostic of a split header, or the E0447 diagnostic of a refused
+// `;`. Returns the index of the first later event.
+
+raw_foreign_body_at: fn(source: [U8], facts: [Int], index: Int) -> Bool {
+    open: previous_code_index(facts, index)
+    if open < 0 || kind_at(facts, open) != TOKEN_LBRACE { return false }
+    ^cursor: open - 1
+    loop cursor >= 0 {
+        if kind_at(facts, cursor) == TOKEN_KW_FN { return has_ffi_marker(source, facts, cursor) }
+        cursor -= 1
+    }
+    false
+}
+string_head_modes: fn(source: [U8], facts: [Int], index: Int) -> {raw_head: Bool, byte_head: Bool} {
+    open: previous_code_index(facts, index)
+    if open < 0 || kind_at(facts, open) != TOKEN_LBRACE {
+        return {byte_head: false, raw_head: false}
+    }
+    before_open: previous_code_index(facts, open)
+    ^raw: before_open >= 0 && kind_at(facts, before_open) == TOKEN_DOT
+    if before_open >= 0 && kind_at(facts, before_open) == TOKEN_IDENT {
+        first: byte_at(source, facts[before_open * 4 + 1])
+        if first >= 65 && first <= 90 { raw = true }
+    }
+    ^byte: false
+    if before_open >= 0 && kind_at(facts, before_open) == TOKEN_RBRACKET {
+        before_close: previous_code_index(facts, before_open)
+        if {
+            before_close >= 0 && kind_at(facts, before_close) == TOKEN_IDENT && fact_text(source, facts, before_close) == "U8" -> {
+                before_type: previous_code_index(facts, before_close)
+                byte = before_type >= 0 && kind_at(facts, before_type) == TOKEN_LBRACKET
+            }
+            else -> {
+                if before_close >= 0 {
+                    hash: previous_code_index(facts, before_close)
+                    if hash >= 0 && kind_at(facts, hash) == TOKEN_HASH {
+                        u8: previous_code_index(facts, hash)
+                        if u8 >= 0 && kind_at(facts, u8) == TOKEN_IDENT && fact_text(source, facts, u8) == "U8" {
+                            bracket: previous_code_index(facts, u8)
+                            byte = bracket >= 0 && kind_at(facts, bracket) == TOKEN_LBRACKET
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {byte_head: byte, raw_head: raw}
+}
+priv(package) hex_value: fn(value: Int) -> Int {
+    digit: digit_value(value)
+    if digit >= 0 && digit < 16 { digit } else { -1 }
+}
+digit_value: fn(value: Int) -> Int {
+    if value >= 48 && value <= 57 { return value - 48 }
+    if value >= 65 && value <= 90 { return value - 55 }
+    if value >= 97 && value <= 122 { return value - 87 }
+    return -1
+}
+TOKEN_LATE_NAME_BASE: 536870912
+TOKEN_KIND_SLOTS: 115
+TOKEN_IDENT: 1
+TOKEN_RAW_STRING: 2
+TOKEN_STRING: 3
+TOKEN_INT: 4
+TOKEN_FLOAT: 5
+TOKEN_UNIT_NUMBER: 6
+TOKEN_CHAR: 7
+TOKEN_TRUE: 8
+TOKEN_FALSE: 9
+TOKEN_SELF: 10
+TOKEN_NULL: 11
+TOKEN_BREAK: 12
+TOKEN_RETURN: 13
+TOKEN_RPAREN: 14
+TOKEN_RBRACKET: 15
+TOKEN_RBRACE: 16
+TOKEN_QUESTION: 17
+TOKEN_PLUS_PLUS: 18
+TOKEN_MINUS_MINUS: 19
+TOKEN_GT: 20
+TOKEN_SHR: 21
+TOKEN_FENCE_CLOSE: 22
+TOKEN_DOT: 23
+TOKEN_QUESTION_DOT: 24
+TOKEN_AND_AND: 25
+TOKEN_OR_OR: 26
+TOKEN_PLUS: 27
+TOKEN_MINUS: 28
+TOKEN_STAR: 29
+TOKEN_SLASH: 30
+TOKEN_SLASH_PERCENT: 31
+TOKEN_PERCENT: 32
+TOKEN_PERCENT_PERCENT: 33
+TOKEN_EQ_EQ: 34
+TOKEN_NOT_EQ: 35
+TOKEN_LT: 36
+TOKEN_LE: 37
+TOKEN_GE: 38
+TOKEN_COMPARE: 39
+TOKEN_AMP: 40
+TOKEN_PIPE: 41
+TOKEN_CARET: 42
+TOKEN_TILDE_PIPE: 43
+TOKEN_SHL: 44
+TOKEN_QUESTION_QUESTION: 45
+TOKEN_LBRACE: 46
+TOKEN_LPAREN: 47
+TOKEN_LBRACKET: 48
+TOKEN_EOF: 49
+TOKEN_BANG: 50
+TOKEN_UNIFIED_ARROW: 51
+TOKEN_EQ: 54
+TOKEN_LINE_COMMENT: 55
+TOKEN_BLOCK_COMMENT: 56
+TOKEN_KW_FN: 57
+TOKEN_KW_PRIV: 59
+TOKEN_KW_IF: 60
+TOKEN_KW_ELSE: 61
+TOKEN_KW_IN: 62
+TOKEN_KW_STRUCT: 66
+TOKEN_KW_ENUM: 67
+TOKEN_KW_IMPL: 68
+TOKEN_KW_TRAIT: 69
+TOKEN_PREP: 75
+TOKEN_KW_LOOP: 76
+TOKEN_KW_USE: 78
+TOKEN_KW_MODULE: 80
+TOKEN_FENCE_OPEN: 81
+TOKEN_COLON: 82
+TOKEN_COLON_COLON: 83
+TOKEN_COMMA: 85
+TOKEN_SEMI: 86
+TOKEN_DOT_DOT: 87
+TOKEN_DOT_DOT_LT: 88
+TOKEN_DOT_DOT_DOT: 89
+TOKEN_AT: 90
+TOKEN_TILDE: 91
+TOKEN_TILDE_PIPE_EQ: 92
+TOKEN_TILDE_TILDE: 93
+TOKEN_PLUS_EQ: 94
+TOKEN_MINUS_EQ: 95
+TOKEN_STAR_EQ: 96
+TOKEN_SLASH_EQ: 97
+TOKEN_SLASH_PERCENT_EQ: 98
+TOKEN_PERCENT_EQ: 99
+TOKEN_PERCENT_PERCENT_EQ: 100
+TOKEN_AMP_EQ: 101
+TOKEN_PIPE_EQ: 102
+TOKEN_CARET_EQ: 103
+TOKEN_SHL_EQ: 104
+TOKEN_SHR_EQ: 105
+TOKEN_HASH: 106
+TOKEN_DOLLAR: 107
+TOKEN_PIPE_GT: 108
+TOKEN_LT_GT: 109
+TOKEN_TILDE_EQ: 110
+TOKEN_AMP_TILDE: 111
+TOKEN_AMP_TILDE_EQ: 112
+TOKEN_CARET_CARET: 113
+TOKEN_DSL_BODY: 114
+}
+
+run: fn() {
+    text: files.read("input.txt")!
+    bytes: text.bytes()
+    ^h: 0
+    loop round in 0..<10 {
+        ^facts: [Int]{}
+        stop: shared.raw_token_facts_range_with_overrides(bytes, false, 0, bytes.len(), 0, [Span]{}, ^facts)
+        events: shared.terminator_events(bytes, facts)
+        if round == 0 {
+            h = stop.stop
+            loop e in events { h = (h * 33 + e) % 1000000007 }
+            loop f in facts { h = (h * 31 + f) % 1000000007 }
+        }
+    }
+    print("{h}")
+}

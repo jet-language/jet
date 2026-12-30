@@ -492,6 +492,12 @@ window: fn<T, O>(owner: O, pointer: *T, count: Int) -[Raw]> View<T> from owner {
     __list_reserve_exact<T>(^values, additional)
 }
 
+// Closes and drops the items of `values` from `from` on, in order, then sets
+// its length to zero, so its own drop only frees the buffer. No stop point
+// stands inside: a stop one item's Close raises waits until every item ended.
+/// Caller guarantees: `values` is in a place of its own, `from` is 0 up to its length, the items before `from` were moved out, and nothing reads an item again
+#Builtin.Role(.InlineListEnd) priv __list_end: fn<T>(values: [T], from: I64) -[Raw]> { __list_end<T>(values, from) }
+
 // `p.offset(n)` and `p.byte_offset(n)` on a raw pointer `*T`: the pointer
 // `n` elements (at T's List stride) or `n` bytes past `p`. Pointer math is
 // audit-gated: the compiler checks the method as a call of these, inside
@@ -526,6 +532,12 @@ window: fn<T, O>(owner: O, pointer: *T, count: Int) -[Raw]> View<T> from owner {
 /// Caller guarantees: `pointer` names a live, aligned `T` that holds a value, another owner closes the resources in it, and nothing reads that value again until a write fills the storage
 #Builtin.Role(.InlinePtrDropStorage) priv __ptr_drop_storage: fn<T>(pointer: *T) -[Raw]> { __ptr_drop_storage<T>(pointer) }
 
+// Calls the code at `code`, a function the compiler built for the value at
+// `place`, on that place and one argument, and answers its result word. The
+// callee can stop. Reserved `__` name, never public.
+/// Caller guarantees: `code` is such a function for the live value at `place`, and takes an `A`
+#Builtin.Role(.InlineCallCode) priv __call_code: fn<A>(code: I64, place: *U8, argument: A) -[Raw]> I64 { __call_code<A>(code, place, argument) }
+
 // A region's fresh pages: `__region_reserve` maps `bytes` of private pages,
 // which the system commits on first touch, and answers their address, or 0
 // when the size is not positive or the system refuses; `__region_release`
@@ -537,6 +549,9 @@ window: fn<T, O>(owner: O, pointer: *T, count: Int) -[Raw]> View<T> from owner {
 /// Caller guarantees: `address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again
 #Builtin.Role(.InlineRegionRelease) priv __region_release: fn(address: Int, bytes: Int) -[Raw]> { __region_release(address, bytes) }
 
+/// Caller guarantees: `address` is a memory address; answers the active region generation ID covering it, or 0 if closed or unmapped
+#Builtin.Role(.InlineRegionID) priv __region_id: fn(address: Int) -[Raw]> Int { __region_id(address) }
+
 /// A span of address space that allocators take their blocks from.
 /// `reserve` maps fresh pages, which the system commits on first touch, and
 /// `close` unmaps them. `adopt` wraps memory the caller already owns and never
@@ -547,6 +562,7 @@ Region: struct {
     priv size: Int,
     priv cursor: Int,
     priv mapped: Bool,
+    priv id: Int,
 
     /// A region of `bytes` of fresh private memory. A size of zero or less,
     /// or a system refusal, is an AllocError.
@@ -559,12 +575,16 @@ Region: struct {
     reserve: fn(bytes: Int) -> Region AllocError! {
         if bytes <= 0 { return Err(AllocError{requested_bytes: bytes, allocator: "Region"}) }
         ^address: 0
+        ^region_id: 0
         #Raw("the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close") {
             address = __region_reserve(bytes)
-            if address != 0 { mapped(address, bytes) }
+            if address != 0 {
+                mapped(address, bytes)
+                region_id = __region_id(address)
+            }
         }
         if address == 0 { return Err(AllocError{requested_bytes: bytes, allocator: "Region"}) }
-        Ok(Region{base: address, size: bytes, cursor: 0, mapped: true})
+        Ok(Region{base: address, size: bytes, cursor: 0, mapped: true, id: region_id})
     }
 
     /// A region over `bytes` of memory at `address` that the caller owns.
@@ -579,7 +599,7 @@ Region: struct {
     /// ```
     /// Caller guarantees: `address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live
     adopt: fn(address: Int, bytes: Int) -[Raw]> Region {
-        Region{base: address, size: if bytes < 0 { 0 } else { bytes }, cursor: 0, mapped: false}
+        Region{base: address, size: if bytes < 0 { 0 } else { bytes }, cursor: 0, mapped: false, id: 0}
     }
 
     /// The first address of the region.
@@ -626,7 +646,7 @@ Region: struct {
         start: (next + mask) &~ mask
         if size > limit - start { return None }
         self.cursor = start + size - self.base
-        Val(Block{address: start, size: size})
+        Val(Block{address: start, size: size, context_base: 0, context_end: 0, region_id: self.id})
     }
 
     impl Close {
@@ -642,8 +662,7 @@ Region: struct {
             if !self.mapped {
                 return
             }
-            #Raw("the region mapped these pages at reserve, and no block of it is used after close") {
-                unmapping(self.base, self.size)
+            #Raw("the region mapped these pages at reserve; __region_release unmaps and tells the sentry once no allocations remain live") {
                 __region_release(self.base, self.size)
             }
         }
@@ -656,6 +675,9 @@ Region: struct {
 #Linear Block: struct {
     priv address: Int,
     priv size: Int,
+    priv context_base: Int,
+    priv context_end: Int,
+    priv region_id: Int,
 
     /// The first address of the block.
     ///
@@ -694,7 +716,7 @@ Region: struct {
         if at <= 0 || at >= self.size {
             panic("mem.Block.split: the split point {at} is outside a block of {self.size} bytes")
         }
-        tail: Block{address: self.address + at, size: self.size - at}
+        tail: Block{address: self.address + at, size: self.size - at, context_base: self.context_base, context_end: self.context_end, region_id: self.region_id}
         self.size = at
         tail
     }
@@ -713,6 +735,9 @@ Region: struct {
     join: fn(^self, next: ^^Block) {
         if self.address + self.size != next.address {
             panic("mem.Block.join: the blocks at {self.address} and {next.address} are not neighbors")
+        }
+        if self.context_base != next.context_base || self.context_end != next.context_end || self.region_id != next.region_id {
+            panic("mem.Block.join: cannot join blocks from different allocations")
         }
         self.size += next.size
         #Raw("`next`'s bytes now belong to this block, so its release duty is this block's") {
@@ -886,6 +911,96 @@ priv FrameSlot: struct<T> {
     }
 }
 
+// Moves the value out of `storage` when the word at `held` says it holds one,
+// and clears the word: FrameSlot's take over storage another owner keeps.
+/// Caller guarantees: both pointers are live and aligned, `storage` holds a T exactly while `held` is not zero, and no other code reaches either during the call
+priv __held_take: fn<T>(held: *I64, storage: *T) -[Raw]> T? {
+    if held.* == I64{0} { return None }
+    __ptr_write_uninit<I64>(held, I64{0})
+    Val(__ptr_read_move<T>(storage))
+}
+
+// `__held_take` into `slot`; false, and nothing moved, when it holds none.
+/// Caller guarantees: as `__held_take`, and `slot` is live, aligned storage for one T that holds no value
+priv __held_move: fn<T>(held: *I64, storage: *T, slot: *T) -[Raw]> Bool {
+    if held.* == I64{0} { return false }
+    __ptr_write_uninit<I64>(held, I64{0})
+    __slot_move<T>(storage, I64{0}, slot)
+    true
+}
+
+// The items a cursor keeps in storage it took over, and the slot a pull
+// lends it: each step below reads or writes the one item it names.
+
+/// Caller guarantees: `slot` is live, aligned storage for one T that holds no value
+priv __slot_put: fn<T>(slot: *T, value: ^^T) -[Raw]> { __ptr_write_uninit<T>(slot, ^^value) }
+
+/// Caller guarantees: item `at` of `items` holds a value, which nothing reads again
+priv __slot_take: fn<T>(items: *T, at: I64) -[Raw]> T { __ptr_read_move<T>(__ptr_offset<T>(items, Int{at})) }
+
+/// Caller guarantees: as `__slot_take` for item `at`, and as `__slot_put` for `slot`
+priv __slot_move: fn<T>(items: *T, at: I64, slot: *T) -[Raw]> { __ptr_write_uninit<T>(slot, __slot_take<T>(items, at)) }
+
+/// Caller guarantees: item `at` of `items` holds a value
+priv __slot_copy: fn<T>(items: *T, at: I64) -[Raw]> T { __ptr_offset<T>(items, Int{at}).*.copy() }
+
+/// Caller guarantees: as `__ptr_drop_in_place`
+priv __slot_drop: fn<T>(slot: *T) -[Raw]> { __ptr_drop_in_place<T>(slot) }
+
+// The head of the block an `Iter<T>` is (core.collections.iter `__iter_erase`
+// says what its code does). The cursor follows at ITER_CURSOR; JetIR
+// BuildLazy.jet reads `manage` and the cursor there to drop a handle, then
+// frees the block as `free_raw` does.
+priv IterHead: struct {
+    next: I64,
+    manage: I64,
+    // 1 once the cursor ended or stopped: it is never pulled again.
+    done: I64,
+}
+
+priv ITER_CURSOR: 24
+
+/// Caller guarantees: `block` is a live Iter's
+priv iter_cursor: fn(block: *U8) -[Raw]> *U8 { __ptr_byte_offset<U8>(block, ITER_CURSOR) }
+
+// The block of `source`, whose address is the handle.
+/// Caller guarantees: the block is used only while `source` is live
+priv __iter_block: fn<T>(source: Iter<T>) -[Raw]> *U8 { __handle_from_raw<*U8>(__handle_raw<Iter<T>>(source)) }
+
+// The Iter whose block holds `cursor` under its two code addresses. Every step
+// after the allocation is an intrinsic, so no stop leaves a block unowned.
+/// Caller guarantees: `next` and `manage` are the code the compiler built for a C
+priv __iter_make: fn<T, C>(cursor: ^^C, next: I64, manage: I64) -[Raw]> Iter<T> {
+    block: alloc_raw(ITER_CURSOR + __type_size<C>(), 8) ?? panic("out of memory for an Iter")
+    __ptr_write_uninit<IterHead>(block.cast<IterHead>(), IterHead{next: next, manage: manage, done: I64{0}})
+    __ptr_write_uninit<C>(__ptr_byte_offset<U8>(block, ITER_CURSOR).cast<C>(), ^^cursor)
+    __handle_from_raw<Iter<T>>(__handle_raw<*U8>(block))
+}
+
+// What the block's `manage` code answers to `what`.
+/// Caller guarantees: `what` asks a question, never for the block's end
+priv __iter_ask: fn<T>(source: Iter<T>, what: I64) -[Raw]> I64 {
+    block: __iter_block<T>(source)
+    __call_code<I64>(block.cast<IterHead>().*.manage, iter_cursor(block), what)
+}
+
+// Lets an ended `source` be pulled again.
+priv __iter_restart: fn<T>(source: ^Iter<T>) {
+    #Raw("`source` is live for the call") { __iter_block<T>(source).cast<IterHead>().*.done = I64{0} }
+}
+
+// Runs the block's `next` code for one item; false at the end. The block is
+// marked done while its cursor runs, so a pull that stops leaves it ended.
+/// Caller guarantees: `block` is a live Iter's, which nothing else pulls, and `slot` is live, aligned storage for one T that holds no value
+priv __iter_advance: fn<T>(block: *U8, slot: *T) -[Raw]> Bool {
+    head: block.cast<IterHead>()
+    if head.*.done != I64{0} { return false }
+    head.*.done = I64{1}
+    if __call_code<*T>(head.*.next, iter_cursor(block), slot) != I64{1} { return false }
+    head.*.done = I64{0}
+    true
+}
+
 // Borrows a live, aligned `T` at `addr` and invokes `callback` with it,
 // keeping the raw pointer dereference inside the memory kernel.
 /// Caller guarantees: `addr` points to a live, aligned `T` that stays valid for the duration of `callback`
@@ -1022,8 +1137,9 @@ priv TableSlots: struct<E> {
         }
         if self.buf == .Val(buf) {
             #Raw("slot `index` holds a live value and is immediately refilled after take") {
-                held: buf.slot(index)
-                return mem.replace<E>(held.*, ^^value)
+                old: __ptr_read_move<E>(buf.slot(index))
+                __ptr_write_uninit<E>(buf.slot(index), ^^value)
+                return old
             }
         }
         panic("mem.TableSlots.replace_at: missing backing buffer")
@@ -1095,76 +1211,105 @@ priv TableSlots: struct<E> {
     }
 
     // The first bucket from `start` on, round the end, that is empty (`entry`
-    // -1) or whose upper 32-bit hash equals `h` (`entry` its position). The
-    // words are read through a view, so the memory sentry checks their range
-    // once a call and not each word.
+    // -1) or whose upper 32-bit hash equals `h` (`entry` its position).
     scan_hash: fn(self, h: Int, start: Int) -> HashProbe {
-        ^idx: start
         if self.buf == .Val(buf) {
             #Raw("the trailer's `index_words` words are live and initialized, and `start` is one of them") {
-                base: buf.trailer().cast<U64>()
-                loop w in window<U64, TableSlots<E>>(self, __ptr_offset<U64>(base, start), self.index_words - start) {
-                    if w == U64{0} { return HashProbe{bucket: -1, entry: -1, insert_bucket: idx} }
-                    if table_word_hash(w) == h { return HashProbe{bucket: idx, entry: table_word_pos(w), insert_bucket: idx} }
-                    idx += 1
-                }
-                idx = 0
-                loop w in window<U64, TableSlots<E>>(self, base, start) {
-                    if w == U64{0} { return HashProbe{bucket: -1, entry: -1, insert_bucket: idx} }
-                    if table_word_hash(w) == h { return HashProbe{bucket: idx, entry: table_word_pos(w), insert_bucket: idx} }
-                    idx += 1
-                }
+                return table_scan(buf.trailer().cast<U64>(), self.index_words, h, start)
             }
         }
         HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
     }
 
-    // Scans the open-addressing trailer from `start` (mod `mask + 1`) for the
-    // first empty bucket.
-    find_empty_bucket: fn(self, start: Int, mask: Int) -> Int {
+    // The first empty bucket from `start` on, round the end; 0 when none is.
+    find_empty_bucket: fn(self, start: Int) -> Int {
         if self.buf == .Val(buf) {
-            #Raw("`start` and every masked index lie in `0..<index_words` inside the trailer") {
-                base: buf.trailer().cast<U64>()
-                ^idx: start
-                loop {
-                    if __ptr_offset<U64>(base, idx).* == U64{0} { return idx }
-                    idx = (idx + 1) & mask
-                }
+            #Raw("the trailer's `index_words` words are live and initialized, and `start` is one of them") {
+                return table_first_empty(buf.trailer().cast<U64>(), self.index_words, start)
             }
         }
         0
     }
 
     clear: fn(^self) {
-        n: self.count
         iw: self.index_words
         if self.buf == .Val(buf) {
-            #Raw("every slot in `0..<n` holds a live value and every trailer word lies in `0..<iw`") {
-                ^i: n
-                loop i > 0 {
-                    i -= 1
-                    __ptr_drop_in_place<E>(buf.slot(i))
-                }
-                base: buf.trailer().cast<U64>()
-                loop j in 0..<iw {
-                    __ptr_write_uninit<U64>(__ptr_offset<U64>(base, j), U64{0})
+            ^cleared: false
+            #Defer {
+                if !cleared {
+                    #Raw("slots `0..<self.count` still hold live entries and every trailer word lies in `0..<iw`") {
+                        base: buf.trailer().cast<U64>()
+                        live: self.count
+                        if live == 0 {
+                            if iw > 0 { fill<U64>(base, U64{0}, iw) }
+                        } else if iw > 0 {
+                            mask: iw - 1
+                            ^idx: 0
+                            loop idx < iw {
+                                w: __ptr_offset<U64>(base, idx).*
+                                if w != U64{0} && table_word_pos(w) >= live {
+                                    ^empty: idx
+                                    ^scan: (empty + 1) & mask
+                                    loop {
+                                        sw: __ptr_offset<U64>(base, scan).*
+                                        if sw == U64{0} { break }
+                                        home: table_word_hash(sw) & mask
+                                        if ((empty - home + iw) & mask) < ((scan - home + iw) & mask) {
+                                            __ptr_write_uninit<U64>(__ptr_offset<U64>(base, empty), ^^sw)
+                                            empty = scan
+                                        }
+                                        scan = (scan + 1) & mask
+                                    }
+                                    __ptr_write_uninit<U64>(__ptr_offset<U64>(base, empty), U64{0})
+                                } else {
+                                    idx += 1
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            #Raw("every slot in `0..<count` holds a live value and every trailer word lies in `0..<iw`") {
+                loop self.count > 0 {
+                    i: self.count - 1
+                    slot: buf.slot(i)
+                    held: __ptr_read_move<E>(slot)
+                    self.count = i
+                    _: held
+                }
+                base: buf.trailer().cast<U64>()
+                if iw > 0 { fill<U64>(base, U64{0}, iw) }
+            }
+            cleared = true
+        } else {
+            self.count = 0
         }
-        self.count = 0
     }
 
     impl Close {
         close: fn(^^self) {
             if self.buf == .Val(buf) {
-                #Raw("every slot in `0..<count` holds a live value and is ended before `self.buf` closes") {
-                    ^i: self.count
-                    loop i > 0 {
-                        i -= 1
-                        __ptr_drop_in_place<E>(buf.slot(i))
-                    }
+                ^left: self.count
+                #Shield {
+                    table_slots_drop_rest<E>(buf, ^left)
                 }
             }
+        }
+    }
+}
+
+priv table_slots_drop_rest: fn<E>(buf: RawTableBuf<Int, E>, left: ^Int) {
+    #Defer {
+        if left > 0 {
+            table_slots_drop_rest<E>(buf, ^left)
+        }
+    }
+    #Raw("every slot in `0..<left` holds a live value and is ended before `self.buf` closes") {
+        loop left > 0 {
+            slot: buf.slot(left - 1)
+            held: __ptr_read_move<E>(slot)
+            left -= 1
+            _: held
         }
     }
 }
@@ -1191,8 +1336,10 @@ priv TableSlots: struct<E> {
 // `JetIR/BuildOwn.jet`, which then empties the table and closes it.
 #Builtin.Role(.TableSlotsLetGo) priv __table_slots_let_go: fn<E>(slots: TableSlots<E>) {
     if slots.buf == .Val(buf) {
-        #Raw("every slot in `0..<count` holds a live copy, whose resources the cell closes, and the caller empties the table before anything reads it") {
-            loop i in 0..<slots.count { __ptr_drop_storage<E>(buf.slot(i)) }
+        #Shield {
+            #Raw("every slot in `0..<count` holds a live copy, whose resources the cell closes, and the caller empties the table before anything reads it") {
+                loop i in 0..<slots.count { __ptr_drop_storage<E>(buf.slot(i)) }
+            }
         }
     }
 }
@@ -1260,6 +1407,36 @@ priv table_word_pos: fn(word: U64) -> Int {
     Int{word & HASH_POS_MASK} - 1
 }
 
+// The two walks over a table's index words. They need no element type, so one
+// optimized copy in the Core library serves every table of every program,
+// whatever that program's own level. The words are read through one view: the
+// memory sentry checks the whole trailer once a call and not each word.
+/// Caller guarantees: `base` names `words` live, initialized index words, and `start` is one of them
+priv table_scan: fn(base: *U64, words: Int, h: Int, start: Int) -[Raw]> HashProbe {
+    index: window<U64, *U64>(base, base, words)
+    ^at: start
+    loop _ in 0..<words {
+        w: index[at]
+        if w == U64{0} { return HashProbe{bucket: -1, entry: -1, insert_bucket: at} }
+        if table_word_hash(w) == h { return HashProbe{bucket: at, entry: table_word_pos(w), insert_bucket: at} }
+        at += 1
+        if at == words { at = 0 }
+    }
+    HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
+}
+
+/// Caller guarantees: `base` names `words` live, initialized index words, and `start` is one of them
+priv table_first_empty: fn(base: *U64, words: Int, start: Int) -[Raw]> Int {
+    index: window<U64, *U64>(base, base, words)
+    ^at: start
+    loop _ in 0..<words {
+        if index[at] == U64{0} { return at }
+        at += 1
+        if at == words { at = 0 }
+    }
+    0
+}
+
 priv table_next_pow2: fn(min_cap: Int) -> Int {
     ^cap: 8
     loop cap < min_cap {
@@ -1320,19 +1497,40 @@ priv __ContextAllocator: struct {
             if size <= 0 { return Err(AllocError{requested_bytes: size, allocator: "context"}) }
             address: __context_take(size, align)
             if address == 0 { return Err(AllocError{requested_bytes: size, allocator: "context"}) }
-            Ok(Block{address: address, size: size})
+            ^region_id: 0
+            #Raw("reads the active region generation covering a context-served address, or 0 for the program heap") {
+                region_id = __region_id(address)
+            }
+            Ok(Block{address: address, size: size, context_base: address, context_end: address + size, region_id: region_id})
         }
 
         release: fn(^self, block: ^^Block) {
-            __context_give(block.address, block.size)
+            addr: block.address
+            sz: block.size
+            cbase: block.context_base
+            cend: block.context_end
+            if cbase == 0 {
+                panic("mem.Allocator.release: block at {addr} was not allocated by context.allocator")
+            }
+            if addr != cbase || addr + sz != cend {
+                panic("mem.Allocator.release: cannot release a split block ({addr}..<{addr + sz}); rejoin it to {cbase}..<{cend} first")
+            }
+            __context_give(addr, sz)
             #Raw("the block's bytes went back to the allocator that served them") {
                 consume(block)
             }
         }
 
         resize: fn(^self, block: ^Block, new_size: Int) -> Bool {
+            if block.context_base == 0 {
+                panic("mem.Allocator.resize: block at {block.address} was not allocated by context.allocator")
+            }
+            if block.address != block.context_base || block.address + block.size != block.context_end {
+                panic("mem.Allocator.resize: cannot resize a split block ({block.address}..<{block.address + block.size})")
+            }
             if new_size <= 0 || new_size > __context_room(block.address) { return false }
             block.size = new_size
+            block.context_end = block.address + new_size
             true
         }
     }
@@ -1632,7 +1830,7 @@ priv MemTestOwnedCloser: struct {
     loop i in 0..<7 {
         h: 5 + 8 * i
         at: slots.push("a value too long to be held inline, number {i}")
-        slots.trailer_set(slots.find_empty_bucket(h & 7, 7), table_word(h, at))
+        slots.trailer_set(slots.find_empty_bucket(h & 7), table_word(h, at))
     }
     assert(slots.grow(14, 16))
     assert(slots.len() == 7 && slots.capacity() == 14 && slots.index_len() == 16)
@@ -1704,3 +1902,4 @@ priv MemTestOwnedCloser: struct {
     assert_eq(slots.with_at(1)[0], 23)
     assert_eq(slots.with_at(2)[0], 22)
 }
+

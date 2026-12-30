@@ -802,14 +802,14 @@ sync_expected: fn(name: String) -> String {
 // every focused review edge restores the allocator's live payload total.
 collections_stop_expected: fn() -> String {
     ^out: ""
-    loop family in 0..<13 { out = "{out}family {family}: live payloads restored\n" }
-    loop edge in 0..<11 { out = "{out}review {edge}: live payloads restored\n" }
+    loop family in 0..<8 { out = "{out}family {family}: live payloads restored\n" }
+    loop edge in 0..<7 { out = "{out}review {edge}: live payloads restored\n" }
     out
 }
 
-// The collections stop unit instruments only the iterator source: its frees
-// and its progress advances go through the fragment's wrappers, which
-// delegate the real call once and then stop via the real budget rail.
+// The collections stop unit instruments only the iterator source: its
+// progress advances go through the fragment's wrapper, which delegates the
+// real call once and then stops via the real budget rail.
 collections_stop_unit: fn(unit: String) -> String Problem! {
     marker: "// [unit source: "
     ^segments: [String]{}
@@ -819,12 +819,10 @@ collections_stop_unit: fn(unit: String) -> String Problem! {
             segments.push(segment.copy())
             skip
         }
-        loop call in ([String]{"jet_rt_free(", "jet_rt_progress_state_advance("}) {
-            if !segment.contains(call) {
-                return Err(problem("the iterator source never calls `{call}`"))
-            }
+        if !segment.contains("jet_rt_progress_state_advance(") {
+            return Err(problem("the iterator source never calls `jet_rt_progress_state_advance(`"))
         }
-        segments.push(segment.replace("jet_rt_free(", "coll_stop_free(").replace("jet_rt_progress_state_advance(", "coll_stop_progress_advance("))
+        segments.push(segment.replace("jet_rt_progress_state_advance(", "coll_stop_progress_advance("))
         instrumented = true
     }
     if !instrumented { return Err(problem("the unit has no canonical iterator source boundary")) }
@@ -2880,21 +2878,21 @@ fragment_registry: fn(name: String) -> Registry {
     iter: "// [unit source: Compiler/JetRuntime/Source/Iter.jet]\nx: jet_rt_free(a)\njet_rt_progress_state_advance(state)\n"
     unit: "head jet_rt_free(h)\n{iter}// [unit source: Compiler/JetRuntime/Source/Text.jet]\njet_rt_free(t)\njet_rt_progress_state_advance(t)\n"
     instrumented: collections_stop_unit(unit) !! panic(err.message)
-    assert_eq(instrumented, "head jet_rt_free(h)\n// [unit source: Compiler/JetRuntime/Source/Iter.jet]\nx: coll_stop_free(a)\ncoll_stop_progress_advance(state)\n// [unit source: Compiler/JetRuntime/Source/Text.jet]\njet_rt_free(t)\njet_rt_progress_state_advance(t)\n")
+    assert_eq(instrumented, "head jet_rt_free(h)\n// [unit source: Compiler/JetRuntime/Source/Iter.jet]\nx: jet_rt_free(a)\ncoll_stop_progress_advance(state)\n// [unit source: Compiler/JetRuntime/Source/Text.jet]\njet_rt_free(t)\njet_rt_progress_state_advance(t)\n")
     loop refused in
         ([String]{"// [unit source: Compiler/JetRuntime/Source/Text.jet]\njet_rt_free(t)\n", "// [unit source: Compiler/JetRuntime/Source/Iter.jet]\njet_rt_free(a)\n"}) {
         if collections_stop_unit(refused) == {
-            .Ok(_) -> { panic("a unit without both iterator calls was instrumented") }
+            .Ok(_) -> { panic("a unit without the iterator progress call was instrumented") }
             .Err(_) -> {}
         }
     }
     lines: collections_stop_expected().split("\n").to_list()
-    assert_eq(lines.len(), 25)
+    assert_eq(lines.len(), 16)
     assert_eq(lines[0], "family 0: live payloads restored")
-    assert_eq(lines[12], "family 12: live payloads restored")
-    assert_eq(lines[13], "review 0: live payloads restored")
-    assert_eq(lines[23], "review 10: live payloads restored")
-    assert_eq(lines[24], "")
+    assert_eq(lines[7], "family 7: live payloads restored")
+    assert_eq(lines[8], "review 0: live payloads restored")
+    assert_eq(lines[14], "review 6: live payloads restored")
+    assert_eq(lines[15], "")
 }
 
 #Test("a transport entry keeps its registry id and a runner row runs its calls") {

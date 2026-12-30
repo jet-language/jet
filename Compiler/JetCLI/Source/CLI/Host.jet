@@ -58,6 +58,7 @@ use {
     expand_source: jet_driver.expand_source
     foreign_deps: jet_driver.foreign_deps
     foundation: jet_foundation.common
+    function_store: jet_ir.function_store
     gate_ledger_mod: jet_foundation.gate_ledger
     gate_policy: jet_pkg_model.gate_policy
     ice_mod: jet_driver.ice
@@ -200,16 +201,34 @@ compile_prelude_check: fn(file: String, source: String, color: Bool, quiet: Bool
 // body checked whether a program calls it or not, and each name of a higher
 // layer's module under `core`'s `layers:` table (E1012); reported as `jet
 // check` reports `core`, `severity` as jet_driver_check_outcome takes it.
-compile_core_check: fn(core: String, color: Bool, quiet: Bool, threads: Int?, json: Bool, trace_sink: shared5.TraceSink?, severity: String) -> verbs.VerbOutput Err! {
+// `jet check Core/DB` (`folder`, jet_cli_core_library_folder) imports that
+// folder's modules alone, under the library's one manifest, and names every
+// file of the folder that no module of it loads.
+compile_core_check: fn(core: String, folder: String, color: Bool, quiet: Bool, threads: Int?, json: Bool, trace_sink: shared5.TraceSink?, severity: String) -> verbs.VerbOutput Err! {
     watch: cli_time.start()
-    manifest: "{core}/package.jet"
+    ^source: ""
+    ^unchecked: ""
+    ^library: core.copy()
+    if folder == "Core" {
+        source = shared5.core_check_source()
+    } else {
+        found: shared5.core_folder_check(core, folder) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: {err.message}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        if found.modules == 0 {
+            return verbs.VerbOutput{stdout: "", stderr: "jet check: no module of the Core library is in `{core}`, so nothing was checked; name one of its files, or run `jet check Core`\n", exit_code: verbs.EXIT_USER_ERROR2}
+        }
+        source = found.source.copy()
+        if found.unchecked.len() > 0 {
+            unchecked = "Not checked with `{core}`, since no module loads {if found.unchecked.len() == 1 { "it" } else { "them" }} (check each file alone): {found.unchecked.join(", ")}\n"
+        }
+        loop _ in 1..<folder.split("/").to_list().len() { library = "{library}/.." }
+    }
+    manifest: "{library}/package.jet"
     manifest_text: cli_files.read(manifest) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't read the Core manifest `{manifest}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     if shared4_mod.PackageFacts.parse(manifest_text, manifest) == .Err(error) {
         return verbs.check_outcome(manifest, manifest_text, [foundation.Diagnostic]{manifest_mod.pkg_manifest_parse_diagnostic(manifest, error)}, color, quiet)
     }
     scratch: cli_files.temp_dir("jet-check-core") !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't create a scratch directory for the Core entry: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     entry: "{scratch.path}/core.jet"
-    source: shared5.core_check_source()
     cli_files.write(entry, source) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't write the Core entry `{entry}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     prepared: if shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true) == {
         .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
@@ -228,6 +247,7 @@ compile_core_check: fn(core: String, color: Bool, quiet: Bool, threads: Int?, js
         .Compiled(result, snapshot) -> {
             diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
             output = if json { shared5.check_json_outcome(core, source, diagnostics, watch.elapsed_millis(), build_options.JET_BUILD_DEFAULT_PROFILE) } else { verbs.check_outcome(core, source, diagnostics, color, quiet, severity: severity) }
+            output.stderr += unchecked
             if shared5.errors2(diagnostics).len() == 0 {
                 if result.internal_problem == .Val(problem) { output = shared5.ice2(problem) }
             }
@@ -418,6 +438,29 @@ workspace_member_width: fn(envs: [[String]], cores: Int, available: Int?) -> Int
     shared5.native_test_width(cores, available, shared5.JET_TEST_MEMBER_MEMORY)
 }
 
+// Whether a workspace or sibling-package test fan-out explicitly permits an
+// empty run (`--allow-empty`, `--list`, or `--shard`), via inherited test
+// settings or arguments before `--`.
+workspace_allows_empty_run: fn(member_args: [[String]]) -> Bool {
+    if evidence_io.handoff_get(test_settings.KEY) == .Val(lines) {
+        if test_settings.parse_lines(lines, shared5.TEST_FLAG_LAYER) == .Ok(decided) {
+            if test_settings.settings_on(decided, "allow_empty") || test_settings.settings_on(decided, "list") || test_settings.shard_count(decided) > 1 {
+                return true
+            }
+        }
+    }
+    if member_args.len() == 0 { return false }
+    args: member_args[0]
+    ^index: 0
+    loop index < args.len() {
+        argument: args[index]
+        if argument == "--" { break }
+        if argument == "--allow-empty" || argument == "--list" || argument == "--shard" || argument.starts_with("--shard=") { return true }
+        index += shared5.argument_width(args, index)
+    }
+    false
+}
+
 // jet_cli_test_workspace with `scratch` ("" without `results` or a
 // `handoff` report) holding each child's evidence report.
 test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]], executable: String, heading: String, results: String, tiers: [String], scratch: String, handoff: String, quiet: Bool) -> verbs.VerbOutput Err! {
@@ -486,6 +529,11 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
         exit_code = last.code
         problems = last.errors.move()
     }
+    if workspace_command(member_args) == "test" && runs.len() > 0 && exit_code == verbs.EXIT_OK2 && shared5.test_answers_empty() && !workspace_allows_empty_run(member_args) && !runs.any(fn(run) { shared5.test_run_executed_any(run.output) }) {
+        refused: shared5.test_all_members_empty_refusal()
+        exit_code = refused.exit_code
+        problems = refused.stderr.copy()
+    }
     unrun: if workspace_command(member_args) == "test" { shared5.test_none_ran_lines(names, runs) } else { "" }
     if scratch == "" { return verbs.VerbOutput{stdout: unrun, stderr: problems, exit_code: exit_code} }
     if results != "" {
@@ -515,7 +563,15 @@ test_member_send: fn(done: Sender<shared5.TestMemberRun>, run: ^^shared5.TestMem
 
 test_member: fn(index: Int, argv: [String], env: [String]) -> shared5.TestMemberRun {
     ^spec: cli_process.cmd(argv)
-    loop pair in 0..<(env.len() /% 2) { spec = spec.env(env[2 * pair], env[2 * pair + 1]) }
+    ^handoff: ""
+    loop pair in 0..<(env.len() /% 2) {
+        if env[2 * pair] == environment_names.ENV_JET_LAUNCH_HANDOFF {
+            handoff = env[2 * pair + 1].copy()
+            skip
+        }
+        spec = spec.env(env[2 * pair], env[2 * pair + 1])
+    }
+    spec = spec.env(environment_names.ENV_JET_LAUNCH_HANDOFF, evidence_io.handoff_push(handoff, "reap", "1"))
     receipt: spec.run() !! return shared5.TestMemberRun{index: index, done: true, code: verbs.EXIT_USER_ERROR2, output: "", errors: "jet test: couldn't run `{argv.join(" ")}`: {err:Debug}\n"}
     ^code: receipt.code
     if !receipt.success && code <= 0 { code = verbs.EXIT_USER_ERROR2 }
@@ -1367,10 +1423,12 @@ plugin_needs2: fn(result: shared4.CompileResult) -> [String] {
 // `ir_x64_compile_module_logged` run early Drops fused before selection so
 // O0 avoids an extra stop-the-world pass. Under verify/stress/dump it runs
 // the full ir_opt_o0_bodies pass.
-native_o0: fn(program: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?) -[IO, FS, Time, State]> {
+native_o0: fn(program: ^shared3.Module, options: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, State]> {
     count: program.functions.len()
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O0", -1, -1) }
-    ^report: opt_mod.module_start(^program, options, threads)
+    ^kept: function_store.kept_open(incremental, "O0 {options.small} {options.inline:Debug} {options.disabled.join(",")}")
+    ^report: opt_mod.module_start_kept(^program, options, threads, trace_sink, ^kept)
+    function_store.kept_close(^kept, cli_process.current_pid())
     if trace_sink == .Val(sink) { sink.end("ir.opt", count) }
     if shared5.lowering_faults(report.lint, ^census) {
         shared5.emit_opt_dumps(report.dumps)
@@ -1439,7 +1497,7 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     if shared3.retained_selection_enabled() && closed && config.cache_dir == "" && log_names.len() == 0 {
         core_kept = foundation.compiler_take_rows<shared3_mod.CoreKept>(^lowering.core_kept)
     }
-    ^built: shared5.native_program(result, lowering, harness, options, runtime, ^census, file, root, fenced: fenced, program_only: closed && log_names.len() == 0)
+    ^built: shared5.native_program(result, lowering, harness, options, runtime, ^census, file, root, fenced: fenced, program_only: closed && log_names.len() == 0, incremental: config)
     if built.failure == .Val(failure) { return native_object_failure(failure) }
     ^program: built.program.move()
     built.program = shared3.module_new()
@@ -1859,7 +1917,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, build_log: if build_cache_key != "" { Val(build_log) } else { None })!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
-    checked: shared5.take_lowering_inputs(^compiled)
+    ^checked: shared5.take_lowering_inputs(^compiled)
     if trace_sink == .Val(sink) { sink.end("cli.build.inputs", -1) }
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
@@ -1871,7 +1929,14 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             } else {
                 [shared4.ComptimeInputRecord]{}
             }
-            built: shared5.build_result(file, shared5.stem2(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, ^^checked, snap)
+            budgets: shared5.take_declared_budgets(^checked)
+            ^built: shared5.build_result(file, shared5.stem2(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, ^^checked, snap)
+            if built.exit_code == verbs.EXIT_OK2 {
+                gated: shared5.budget_gate(snap, options, target_binary, color, json || build_options.options_value(options, "diagnostic_format") == "json", ^^budgets, trace_sink)
+                if gated.exit_code != verbs.EXIT_OK2 {
+                    built = gated
+                } else if !json && !quiet { built.stderr = "{built.stderr}{gated.stderr}" }
+            }
             if save_eligible && built.exit_code == verbs.EXIT_OK2 {
                 shared5.inc_build_try_save(inc_dir, build_cache_key, build_compiler_id, built, saved_inputs, shared5.inc_build_outputs(shared5.root3(snap), shared5.comptime_inputs_read(built_files)), target_binary)
             }
@@ -1988,7 +2053,7 @@ run_step: fn(step: ^^RunStep, discovery: ^shared5_mod.WorkspaceDeclarationCache,
 // A plain process spawn cannot install the image launcher's filesystem
 // restrictions or relay its network scope. Never retry it unconfined.
 confined_launch: fn(scope: effect_scope.Paths) -> Bool {
-    scope.read.len() > 0 || scope.write.len() > 0 || scope.net != ""
+    scope.read.len() > 0 || scope.write.len() > 0 || scope.net != "" || scope.denied_files.len() > 0
 }
 
 // Run a linked executable in a child process and wait for its exit so post-run
@@ -2477,10 +2542,10 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
         options.docs -> shared5.doctest_claims(selected, doctests)
         else -> selected.copy()
     }
-    measured_tests: if measure != None { shared5.claims2(documented) } else { documented }
+    measured_tests: if measure != None { shared5.claims2(documented) } else { documented.copy() }
     // `cases` keeps the tests its file names, then `shard` I/N runs its
     // slice of them (jet_cli_test_shard).
-    ^listed_tests: measured_tests
+    ^listed_tests: measured_tests.copy()
     if test_settings.settings_get(options.settings, "cases") != None {
         if !code_suite && shared5.test_answers_empty() {
             if shared5.test_case_problem(requested, [loop test in listed_tests { test.name.copy() }]) == .Val(problem) {
@@ -2493,21 +2558,55 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
         }
         listed_tests = matched
     }
-    ^native_tests: if test_settings.shard_count(options.settings) > 1 { test_shard(listed_tests, options.settings) } else { listed_tests }
+    ^native_tests: if test_settings.shard_count(options.settings) > 1 { test_shard(listed_tests, options.settings) } else { listed_tests.copy() }
     // `list` names the tests the run selects, and runs none.
     if test_settings.settings_on(options.settings, "list") {
         listed: ([loop test in native_tests { "{test.name}\n" }]).join("")
         return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: listed, stderr: "", exit_code: verbs.EXIT_OK2}}
     }
-    // A filter that selects no test or output check fails the run, since a
-    // pass would prove nothing; `--allow-empty` passes it.
-    if options.filter == .Val(needle) && selected.len() == 0 && !code_suite && shared5.test_answers_empty() && !test_settings.settings_on(options.settings, "allow_empty") {
-        ^checked: false
-        loop check in plan.output_checks {
-            if check.name.contains(needle) { checked = true }
+    // A filter or selector (`--cases`, `--docs`, `--measure`) that selects no
+    // test or output check fails the run, since a pass would prove nothing;
+    // `--allow-empty` passes it.
+    allow_empty: test_settings.settings_on(options.settings, "allow_empty")
+    if !code_suite && shared5.test_answers_empty() && !allow_empty {
+        if {
+            options.filter == .Val(needle) && selected.len() == 0 -> {
+                ^checked: false
+                loop check in plan.output_checks {
+                    if check.name.contains(needle) { checked = true }
+                }
+                if !checked {
+                    return TestBuilt.Stopped{output: shared5.test_empty_refusal(needle)}
+                }
+            }
+            test_settings.settings_get(options.settings, "cases") == .Val(list) && listed_tests.len() == 0 && plan.output_checks.len() == 0 -> {
+                return TestBuilt.Stopped{output: shared5.test_empty_selection_refusal("the case list `{list}`")}
+            }
+            options.docs && documented.len() == 0 -> {
+                return TestBuilt.Stopped{output: shared5.test_empty_selection_refusal("`--docs`")}
+            }
+            measure != None && measured_tests.len() == 0 -> {
+                return TestBuilt.Stopped{output: shared5.test_empty_selection_refusal("`--measure`")}
+            }
+            else -> {}
         }
-        if !checked {
-            return TestBuilt.Stopped{output: shared5.test_empty_refusal(needle)}
+    }
+    // A package whose parsed AST declares active `#Test` blocks yet compiled
+    // none fails even under a workspace or sibling fan-out; tests switched off
+    // for the active platform/target count as skipped, never missing.
+    if plan.tests.len() == 0 && plan.output_checks.len() == 0 && !code_suite && !allow_empty && options.filter == None && !options.docs && measure == None && test_settings.settings_get(options.settings, "cases") == None {
+        raw_os: build_options.options_value(options.build, "os")
+        active_os: if raw_os != "" { raw_os } else { cli_sys.name() }
+        active_web: active_os.to_lower() == "web" || options.build.target_machine == "wasm.browser"
+        declared: shared5.snapshot_declared_tests(snapshot, options.only_file, active_os, active_web)
+        if {
+            declared.active > 0 -> {
+                return TestBuilt.Stopped{output: shared5.test_declared_none_ran_refusal(declared.active)}
+            }
+            declared.switched_off > 0 -> {
+                return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: "0 passed, 0 failed, {declared.switched_off} skipped\n", stderr: "", exit_code: verbs.EXIT_OK2}}
+            }
+            else -> {}
         }
     }
     // `record` binds its replay before the harness builds, so a refused
@@ -2612,6 +2711,15 @@ test_program_gone: fn(binary: String, color: Bool) -[FS.Read]> verbs.VerbOutput?
     Val(shared5.build_failed("the test program `{binary}` was removed while its tests ran", shared5.why3("E2105"), "run `jet test` again, and leave `.jet/build` in place until it ends", color))
 }
 
+#Test("a file denial keeps the run's read paths") {
+    row: shared5.launch_file_descriptor(effect_scope.Paths{read: [String]{"."}, denied_files: [String]{"!FS.Replace"}})
+    assert(row.contains("\nFS.Read("))
+    assert(row.contains("\n!FS.Replace"))
+    assert(row.contains("\nFS.Add"))
+    assert(row.contains("\nFS.Replace"))
+    assert(!row.split("\n").to_list().contains("FS"))
+}
+
 #Test("a test program removed while its tests run is no fault of the compiler") {
     if cli_files.temp_dir("jet-test-gone") == .Ok(tmp) {
         binary: "{tmp.path}/.test_main.1"
@@ -2692,8 +2800,12 @@ test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], meas
     if project_root_value != "" {
         spec = spec.env(environment_names.ENV_JET_PROJECT_ROOT, project_root_value)
     }
-    // Forward prove capture/replay fields onto the test binary's private launch handoff.
-    ^harness_handoff: ""
+    // Keep the runner's own directory alive until its test process exits.
+    test_root: cli_files.temp_dir("jet-test") !! {
+        cli_files.remove(binary).drop("the test program cannot start")
+        return shared5.build_failed("couldn't create the test directory: {err:Debug}", shared5.why3("E2105"), "check that the temporary directory is writable", color)
+    }
+    ^harness_handoff: evidence_io.handoff_push("", "test_root", test_root.path)
     loop key in [String]{shared5.REPLAY_CAPTURE_KEY, shared5.REPLAY_RECORDS_KEY, shared5.REPLAY_TIME_KEY, shared5.REPLAY_TRACE_KEY} {
         if evidence_io.handoff_get(key) == .Val(value) {
             harness_handoff = evidence_io.handoff_push(harness_handoff, key, value)
@@ -2765,9 +2877,10 @@ test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], meas
     if replay_record == .Val(recording) {
         harness_handoff = evidence_io.handoff_push(harness_handoff, shared5.REPLAY_TIME_KEY, "{recording.run.time_ms}")
     }
-    if harness_handoff != "" {
-        spec = spec.env(environment_names.ENV_JET_LAUNCH_HANDOFF, harness_handoff)
-    }
+    // Supervise every native test process under a per-case subreaper so
+    // nothing a test starts outlives its time limit, normal end, or runner stop.
+    harness_handoff = evidence_io.handoff_push(harness_handoff, "reap", "1")
+    spec = spec.env(environment_names.ENV_JET_LAUNCH_HANDOFF, harness_handoff)
     ^time_limit: Duration?{None}
     limit_setting: test_settings.time_limit_ms(options.settings)
     if limit_setting == .Val(limit_ms) {
@@ -2839,6 +2952,9 @@ test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], meas
         return shared5.ice2(err.message)
     }
     cli_files.remove(binary).drop("the harness is one-shot; a leftover binary is harmless")
+    if !code_suite && !test_settings.settings_on(options.settings, "allow_empty") && native_tests.len() > 0 && wires.len() == 0 && ran.receipt.success {
+        return shared5.test_declared_none_ran_refusal(native_tests.len())
+    }
     passed: ran.receipt.success
     exit_code: if passed { verbs.EXIT_OK2 } else { verbs.EXIT_USER_ERROR2 }
     ^recorded: ""
@@ -4278,7 +4394,7 @@ plan_allows_attach: fn(plan: shared5.Plan4) -> Bool {
     if plan == {
         .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Output(_, _, _, _) -> false
         .NativeSource(_, _, run, _, _) -> !run
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> true
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> true
     }
 }
 
@@ -4914,7 +5030,7 @@ main2: fn(args: [String]) Err! {
 // parts, as `--checked-alloc` builds one, returns, so its leak check runs.
 plan_settles: fn(plan: shared5.Plan4) -[Env]> Bool {
     if plan == {
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) -> shared5.runtime_embedded()
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) -> shared5.runtime_embedded()
         .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> false
     }
 }
@@ -6222,7 +6338,7 @@ runtime_exports_mark: fn(bytes: [U8], wanted: ^[String:Bool]) {
 // `jet debug`'s evaluated expression (DebugCompile.jet). Without `own` the
 // program keeps its process root even where its stops need none, as the
 // image an evaluation is placed in does when its `main` doesn't own it.
-native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
+native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
     level: native_level(options)
     ^checked: inputs.move()
@@ -6371,7 +6487,7 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
     threads: threads_mod.CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: memory_available2()}
     opt_options: opt_options2(level, options)
     before_opt: census.len()
-    native_optimize(^built.program, opt_options, threads, ^census, trace_sink, program_only)
+    native_optimize(^built.program, opt_options, threads, ^census, trace_sink, program_only, incremental)
     if census.len() > before_opt {
         return NativeProgram{program: shared3.module_new(), failure: Val(NativeFailure.Faulted)}
     }
@@ -6432,16 +6548,18 @@ emit_opt_dumps: fn(dumps: [String]) -[IO]> {
 // (jet_cli_opt_options) at its level (O0's jet_cli_native_o0, else the
 // optimizer and one IR Lint over its result), each finding an ICE row of
 // `census` that traps its function.
-native_optimize: fn(program: ^shared3.Module, opt: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?, program_only: Bool{false}) -[IO, FS, Env, Time, Exec.Args, State]> {
+native_optimize: fn(program: ^shared3.Module, opt: shared3.Options, threads: threads_mod.CompilerThreads, census: ^[shared4.Row], trace_sink: trace.CompilerTraceSink?, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> {
     function_count: program.functions.len()
     level: opt.level
     if level <= 0 {
-        native_o0(^program, opt, threads, ^census, trace_sink)
+        native_o0(^program, opt, threads, ^census, trace_sink, incremental)
         return
     }
     // The span is named by the level it optimizes at (`O2`).
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O{level}", -1, -1) }
-    report: shared3.optimize_module(^program, opt, threads, trace_sink: trace_sink, program_only: program_only)
+    ^kept: function_store.kept_open(incremental, "O{level} {opt.small} {opt.inline:Debug} {opt.disabled.join(",")}")
+    report: shared3.optimize_module_kept(^program, opt, threads, trace_sink, program_only, ^kept)
+    function_store.kept_close(^kept, cli_process.current_pid())
     if trace_sink == .Val(sink) { sink.end("ir.opt", function_count) }
     emit_opt_dumps(report.dumps)
     if lowering_faults(report.lint, ^census) { return }
@@ -6976,11 +7094,17 @@ compile_target: fn(file: String, name: String, source: String, sources: [String]
             compile_executable(Prepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, trace_sink, color)!
         }
     }
-    checked: take_lowering_inputs(^compiled)
+    ^checked: take_lowering_inputs(^compiled)
     if compiled.move() == {
         .Refused(refusal) -> refusal
         .Checked(result, _, snapshot) -> {
-            built: build_result(file, name, source, color, options, invocation, false, false, false, false, false, result, ^^checked, snapshot)
+            budgets: take_declared_budgets(^checked)
+            ^built: build_result(file, name, source, color, options, invocation, false, false, false, false, false, result, ^^checked, snapshot)
+            if built.exit_code == verbs.EXIT_OK2 {
+                out_dir_b: output_dir_path(snapshot, options) !! "."
+                gated: budget_gate(snapshot, options, "{out_dir_b}/{name}", color, false, ^^budgets, trace_sink)
+                if gated.exit_code != verbs.EXIT_OK2 { built = gated } else { built.stderr = "{built.stderr}{gated.stderr}" }
+            }
             if trace_sink == .Val(sink) { sink.begin("cli.release", "", -1, -1) }
             compile_release(CheckedTarget{result: result.move(), snapshot: snapshot.move()})
             if trace_sink == .Val(sink) { sink.end("cli.release", -1) }
@@ -6996,6 +7120,14 @@ take_lowering_inputs: fn(compiled: ^ExecutableCompiled) -> shared4.LoweringInput
         return replace(^inputs, shared4.LoweringInputs?{None})
     }
     None
+}
+
+// The budgets of a build's lowering inputs, which lowering doesn't read.
+take_declared_budgets: fn(checked: ^shared4.LoweringInputs?) -> pipeline.CheckedBudgets {
+    if checked.in_place() == .Val(inputs) {
+        return replace(^inputs.budgets, pipeline.checked_budgets_empty())
+    }
+    pipeline.checked_budgets_empty()
 }
 
 // Explicit status exit for refusals, errors, and verbs that still terminate
@@ -7070,7 +7202,67 @@ launch_plan: fn(file: String, program_args: [String], options: build_options.Bui
     if scope.read.len() > 0 {
         env_vars.push(EnvVar{name: environment_names.ENV_JET_LAUNCH_HANDOFF, value: evidence_io.handoff_push("", "read_scope", scope.read.join(", "))})
     }
+    if scope.read.len() > 0 || scope.denied_files.len() > 0 {
+        env_vars.push(EnvVar{name: environment_names.ENV_JET_LAUNCH_HANDOFF, value: evidence_io.handoff_push("", "fs_walk", launch_walk_descriptor(scope))})
+    }
+    fs_desc: launch_file_descriptor(scope)
+    if fs_desc != "" {
+        env_vars.push(EnvVar{name: environment_names.ENV_JET_LAUNCH_HANDOFF, value: evidence_io.handoff_push("", "fs_scope", fs_desc)})
+    }
     loader.X64Launch{argv: argv, env: launch_env(env_vars), executable: executable, name: stem2(file), relaunch: relaunch, parent_death: true, scope: scope.copy()}
+}
+
+// The kernel's read limit alone does not stop a metadata lookup.
+// Keep the full spelling as well as the pinned target, so a walk can
+// reach a grant through a link without first looking up a candidate.
+launch_walk_descriptor: fn(scope: effect_scope.Paths) -> String {
+    ^entries: [String]{"application authority"}
+    ^rights: scope.denied_files.copy()
+    loop path in scope.read { rights.push("FS.Read(\"{path}\")") }
+    loop right in rights {
+        part: foundation.scope_split(right)
+        if part.base != "FS.Read" && part.base != "!FS.Read" && part.base != "!FS" { skip }
+        if part.scope == .Val(path) {
+            absolute: cli_files.absolute(path) !! return "application authority\n!FS.Read"
+            target: cli_files.realpath(path) !! absolute.copy()
+            loop byte in "{absolute}{target}".bytes() {
+                if byte < U8{32} { return "application authority\n!FS.Read" }
+            }
+            entries.push("{part.base}(\"{absolute}\")\t{target}")
+        } else { entries.push(right.copy()) }
+    }
+    entries.join("\n")
+}
+
+// A denial by itself leaves all other operations alone. Keep every read
+// path even when the only other entry is a denial.
+launch_file_descriptor: fn(scope: effect_scope.Paths) -> String {
+    scoped_writes: scope.write.len() > 0 && (scope.add.len() > 0 || scope.replace.len() > 0)
+    if !scoped_writes && scope.denied_files.len() == 0 { return "" }
+    ^fs_entries: scope.denied_files.copy()
+    if scope.read.len() > 0 {
+        loop path in scope.read {
+            resolved: cli_files.realpath(path) !! cli_files.absolute(path) !! path.copy()
+            fs_entries.push("FS.Read(\"{resolved}\")")
+        }
+        // A positive read row otherwise excludes both sibling rights.
+        // A matching denial still wins over these unscoped entries.
+        if !scoped_writes {
+            fs_entries.push("FS.Add")
+            fs_entries.push("FS.Replace")
+        }
+    } else if scoped_writes {
+        fs_entries.push("FS.Read")
+    }
+    loop path in scope.add {
+        resolved: cli_files.realpath(path) !! cli_files.absolute(path) !! path.copy()
+        fs_entries.push("FS.Add(\"{resolved}\")")
+    }
+    loop path in scope.replace {
+        resolved: cli_files.realpath(path) !! cli_files.absolute(path) !! path.copy()
+        fs_entries.push("FS.Replace(\"{resolved}\")")
+    }
+    effect_scope.scope_descriptor("application authority", "", false, Val(fs_entries))
 }
 
 // `argv` with a copy of each of `program_args` after it: a launch's argv
@@ -7463,7 +7655,7 @@ write_output: fn(output: verbs.VerbOutput) {
 // The plans whose compile the `--trace` control traces.
 plan_compiles: fn(plan: Plan4) -> Bool {
     if plan == {
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Test(_, _, _, _, _, _) | .Doc(_, _, _, _, _) | .Emit(_) | .InspectB(.Env(_, _, _, _, _, .Val(_))) -> true
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Test(_, _, _, _, _, _) | .Doc(_, _, _, _, _) | .Emit(_) | .InspectB(.Env(_, _, _, _, _, .Val(_))) -> true
         .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .LockedBuild(_, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .Jobs(_, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(.Engine(_, _, _)) | .InspectB(.Env(_, _, _, _, _, .None)) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> false
     }
 }
@@ -7478,7 +7670,7 @@ locked_plan: fn(plan: ^^Plan4) -> Plan4 {
             locked.locked = true
             return Plan4.Build{file: file.move(), source: source.move(), color: color, options: locked, threads: threads, invocation: invocation.move(), notice: notice.move(), json: json, sbom: sbom, quiet: quiet, verbose: verbose}
         }
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
     plan
 }
@@ -7510,8 +7702,8 @@ execute: fn(plan: ^^Plan4, trace_sink: TraceSink?{None}, finish: Bool{true}) -> 
         .CheckPrelude(file, source, color, quiet, threads, json) -> {
             output = compile_prelude_check(file, source, color, quiet, threads, json, trace_sink)!
         }
-        .CheckCore(core, color, quiet, threads, json, severity) -> {
-            output = compile_core_check(core, color, quiet, threads, json, trace_sink, severity)!
+        .CheckCore(core, folder, color, quiet, threads, json, severity) -> {
+            output = compile_core_check(core, folder, color, quiet, threads, json, trace_sink, severity)!
         }
         .Build(file, source, color, options, threads, invocation, notice, json, sbom, quiet, verbose) -> {
             if finish { write_notice(notice) }

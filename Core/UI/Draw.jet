@@ -604,7 +604,7 @@ draw_text: fn(target: ^Image, set: ^Typeset, text: String, x: Int, y: Int, size:
             loop glyph in run.glyphs {
                 at: Float{x} + glyph.x
                 whole: floor_px(at)
-                mask: set.cache.glyph(face, glyph.id, px, at - Float{whole})
+                mask: set.cache.placed(face, glyph, px, at - Float{whole})
                 origin_y: baseline + round_px(glyph.y)
                 paint_mask(^target, mask, whole, origin_y, ramp)
                 if mask.width > 0 && mask.height > 0 {
@@ -1382,26 +1382,24 @@ fill: fn(target: ^Image, x: Int, y: Int, width: Int, height: Int, rgba: Int, rep
         }
         return
     }
-    // over's sums, the source's bytes hoisted; x / 255 is
-    // (x + 1 + (x >> 8)) >> 8 for every sum src-over makes (at most
-    // 255 * 255 + 127).
-    rest: 255 - alpha
+    // The four source bytes repeat along the row, so every byte of the
+    // image meets its own at the same place in one loop.
+    source: solid_row((red << 24) | (green << 16) | (blue << 8) | alpha, right - left)
     ^pixels: mem.replace(^target.pixels, [U8]{})
     loop row in top..<bottom {
-        ^at: (row * target.width + left) * 4
-        loop _ in left..<right {
-            r: Int{pixels[at]} * rest + 127
-            g: Int{pixels[at + 1]} * rest + 127
-            b: Int{pixels[at + 2]} * rest + 127
-            a: Int{pixels[at + 3]} * rest + 127
-            pixels[at] = U8{red + ((r + 1 + (r >> 8)) >> 8)}
-            pixels[at + 1] = U8{green + ((g + 1 + (g >> 8)) >> 8)}
-            pixels[at + 2] = U8{blue + ((b + 1 + (b >> 8)) >> 8)}
-            pixels[at + 3] = U8{alpha + ((a + 1 + (a >> 8)) >> 8)}
-            at += 4
-        }
+        over_bytes(^pixels[(row * target.width + left) * 4..<(row * target.width + right) * 4], source, 255 - alpha)
     }
     target.pixels = pixels
+}
+
+// over's sums byte by byte, `source` as long as `target`; x / 255 is
+// (x + 1 + (x >> 8)) >> 8 for every sum src-over makes (at most
+// 255 * 255 + 127).
+over_bytes: fn(target: ^[U8], source: [U8], rest: Int) {
+    loop at in 0..<source.len() {
+        sum: Int{target[at]} * rest + 127
+        target[at] = U8{Int{source[at]} + ((sum + 1 + (sum >> 8)) >> 8)}
+    }
 }
 
 // `count` pixels of the packed color, built by doubling.

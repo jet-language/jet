@@ -223,27 +223,58 @@ priv projection_pick_canonical: fn(type_table: foundation.Interner, type_delta: 
     best
 }
 
-// Whether trait `trait_id` directly declares associated type `member`, returning
-// that trait's display name if so.
-priv projection_trait_declares: fn(graph: shared3.RegistrationGraph, trait_id: foundation.SymbolID, member: String) -> String? {
+// The associated types trait `trait_id` directly declares, with the trait's
+// display name.
+priv projection_trait_members: fn(graph: shared3.RegistrationGraph, trait_id: foundation.SymbolID) -> {trait_name: String, members: [String]} {
     if shared3.call_trait_row_for_symbol(graph, trait_id) == .Val(row_ref) {
-        if shared3.call_trait_associated_names(graph, graph.modules[row_ref.module_index].nominals[row_ref.row]).contains(member) {
-            return Val("{graph.modules[row_ref.module_index].nominals[row_ref.row].symbol.name}")
-        }
-        return None
+        return {trait_name: "{graph.modules[row_ref.module_index].nominals[row_ref.row].symbol.name}", members: shared3.call_trait_associated_names(graph, graph.modules[row_ref.module_index].nominals[row_ref.row])}
     }
     leaf: foundation.symbol_key_leaf(types.symbol_table_key(graph.symbols, trait_id))
     if foundation.owned_trait(leaf) == .Val(owned) {
-        if owned.contract == .Methods(_, associated, _) && associated.contains(member) {
-            return Val("{owned.name}")
-        }
+        if owned.contract == .Methods(_, associated, _) { return {trait_name: "{owned.name}", members: associated.copy()} }
         if owned.contract == .Operator(_, result) {
-            if member == "Rhs" || (member == "Output" && result == None) {
-                return Val("{owned.name}")
+            return {trait_name: "{owned.name}", members: if result == None { ["Rhs", "Output"] } else { ["Rhs"] }}
+        }
+    }
+    {trait_name: "", members: [String]{}}
+}
+
+// Whether trait `trait_id` directly declares associated type `member`, returning
+// that trait's display name if so.
+priv projection_trait_declares: fn(graph: shared3.RegistrationGraph, trait_id: foundation.SymbolID, member: String) -> String? {
+    declared: projection_trait_members(graph, trait_id)
+    if declared.members.contains(member) { Val(declared.trait_name.move()) } else { None }
+}
+
+// The associated type names the traits nominal `nominal` implements declare.
+priv projection_nominal_members: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal) -> [String] {
+    ^found: [String]{}
+    ^cursor: shared3.registration_nominal_impls(graph, nominal)
+    loop {
+        reference: shared3.registration_next_impl(graph, ^cursor) ?? break
+        if shared3.type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[reference.module_index].impls[reference.row], nominal) != (Val(true)) { skip }
+        name: graph.modules[reference.module_index].impls[reference.row].trait_name.copy() ?? skip
+        trait_id: if graph.modules[reference.module_index].impls[reference.row].trait_symbol == .Val(known) { known.id } else {
+            (shared3.type_builtin_trait_symbol(name) ?? shared3.type_graph_trait_symbol_at(^type_delta, graph, reference.module_index, name) ?? skip).id
+        }
+        loop member in projection_trait_members(graph, trait_id).members {
+            if !found.contains(member) { found.push(member.copy()) }
+        }
+    }
+    if nominal.source == .SourceAST(item) {
+        loop block in shared3.registration_item_trait_blocks(item) {
+            name: shared3.graph_name_text(graph, block.trait_name)
+            trait_id: if shared3.trait_nominal_row(^type_delta, graph, nominal.symbol.module_identity, name) == .Val(row) {
+                graph.modules[row.module_index].nominals[row.row].symbol.id
+            } else {
+                (shared3.type_builtin_trait_symbol(name) ?? skip).id
+            }
+            loop member in projection_trait_members(graph, trait_id).members {
+                if !found.contains(member) { found.push(member.copy()) }
             }
         }
     }
-    None
+    found
 }
 
 // Resolves `owner_ty.member` for an abstract owner (type parameter or
@@ -587,6 +618,36 @@ priv type_name_site_shown: fn(graph: RegistrationGraph, site: TypeNameSite) -> S
     line: source_line_at(graph.modules[site.module_index].source_segments, site.span) ?? return ""
     if file == "" { return "" }
     " ({file.split("/").to_list().last() ?? file}:{line})"
+}
+
+// How many associated types deep a call answers for its type arguments
+// (`I.Item.Output`). ponytail: a generic body can't copy a longer path; a
+// deeper answer per call needs one row per type instead of one per path.
+PROJECTION_CALL_DEPTH: 2
+
+// The associated types of `owner_ty` with the type each names: those of its
+// bounds for a type parameter or a path, those of its impls for any other
+// type. A built-in number's are the number itself, so it lists none.
+projection_members: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, owner_ty: foundation.TypeID, generic_params: [foundation.TGenericParam]) -> [{name: String, ty: foundation.TypeID}] {
+    ^members: [{name: String, ty: foundation.TypeID}]{}
+    if generic_params.len() > 0 && foundation.types_view(graph.interner, type_delta, owner_ty) == .Named(owner) && (type_name_is_generic(generic_params, owner) || projection_is_generic_path(owner, generic_params)) {
+        owner_name: "{owner}"
+        loop trait_id in projection_trait_bounds_of(^type_delta, graph, caller, owner_ty, generic_params) {
+            loop member in projection_trait_members(graph, trait_id).members {
+                path: "{owner_name}.{member}"
+                raw: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: path.copy()})
+                members.push({name: member.copy(), ty: projection_normalize_named(^type_delta, graph, caller, path, raw, generic_params)})
+            }
+        }
+        return members
+    }
+    row: type_resolve_nominal_row_at(^type_delta, graph, owner_ty, caller) ?? return members
+    loop member in projection_nominal_members(^type_delta, graph, graph.modules[row.module_index].nominals[row.row]) {
+        if projection_lookup_concrete(^type_delta, graph, caller, owner_ty, member, 1, generic_params) == .Resolved(ty, _, _) {
+            members.push({name: member.copy(), ty: ty})
+        }
+    }
+    members
 }
 
 // Fast check so declarations with no projection constraints pay O(P) and zero

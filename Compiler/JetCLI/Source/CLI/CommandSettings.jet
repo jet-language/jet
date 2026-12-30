@@ -14,10 +14,13 @@
 // A layer is one place that holds settings. The resolver takes the layers
 // lowest first, so a later layer's key wins over an earlier one's, and a flag
 // typed on the command line wins over every layer: the setting adds no word
-// for it. The resolver reads no file: CommandLayers.jet reads the files that
+// for it. The resolver walks project paths only. CommandLayers.jet reads the files that
 // are the layers (the user settings file and the package's `commands:`).
 use {
     core.encoding.[Dyn]
+    setting_files: core.files
+    setting_model: jet_pkg_model.shared5
+    project_root.[find_workspace_root_checked]
     naming: core.text.naming
     verbs: jet_driver.verbs
     foundation: jet_foundation.common
@@ -49,6 +52,7 @@ SettingCheck: enum {
 // their words; `group` is the setting's flag (jet_cli_setting_group), `key`
 // the key that wrote it.
 SettingChosen: struct {
+    project: Bool,
     group: String,
     key: String,
     words: [String],
@@ -320,6 +324,7 @@ CommandSetting: struct {
 // One place that holds settings; `source` names it in diagnostics.
 CommandSettingLayer: struct {
     source: String,
+    project: Bool{false},
     settings: [CommandSetting],
 }
 
@@ -339,12 +344,115 @@ setting_command_path: fn(word: String) -> String {
     dispatch_form([String]{word.copy()}).replace(" ", ".")  // copy: the caller keeps its word.
 }
 
+// Validate every component before accepting a missing suffix. Walk from
+// the package directory without following links, including the .jet entry.
+project_path: fn(root: String, path: String, directory: Bool) -[FS]> Bool {
+    if path.contains("%p") { return false }
+    parts: path.split("/").to_list()
+    loop part in parts {
+        rooted_validate_name(part) !! return false
+        if part.starts_with(".") && part != ".jet" { return false }
+    }
+    ^held: setting_files.open_directory(root) !! return false
+    loop (index, part) in parts {
+        info: held.entry_stat(part) !! return rooted_missing(err)
+        if info.is_symlink { return false }
+        if index + 1 == parts.len() && !directory { return info.is_file && info.links == 1 }
+        if !info.is_dir { return false }
+        held = held.open_directory(part) !! return false
+    }
+    true
+}
+
+// Only a declared workspace may widen the package boundary. Resolve
+// leading parents before descending, never across a link in the suffix.
+project_output: fn(directory: String, path: String) -[FS, Env]> String? {
+    root: setting_files.realpath(directory) !! return None
+    ^cache: setting_model.WorkspaceDeclarationCache.new()
+    workspace: find_workspace_root_checked(^cache, root) !! return None
+    boundary: workspace ?? root
+    ^base: root.copy()
+    ^tail: path.removesuffix("/")
+    if setting_files.is_absolute(tail) {
+        prefix: rooted_join(boundary, "")
+        if !tail.starts_with(prefix) { return None }
+        base = boundary.copy()
+        tail = tail.removeprefix(prefix)
+    }
+    loop tail.starts_with("../") {
+        if base == boundary { return None }
+        base = setting_files.dirname(base)
+        tail = tail.removeprefix("../")
+    }
+    if tail.starts_with("./") { tail = tail.removeprefix("./") }
+    if !project_path(base, tail, true) { return None }
+    Val(rooted_join(base, tail))
+}
+
+// Decisions shared by test profiles, test code and build profiles.
+// File policies have separate walks. An absent permission always refuses.
+project_scalar: fn(policy: shared4.ProjectSetting, value: String) -> Bool {
+    if policy == {
+        .Allowed | .Profile -> true
+        .On -> value == "true"
+        .Off -> value == "false"
+        .Name -> shared4.project_setting_name(value)
+        .File | .Directory | .OutputDirectory | .Never | .Member -> false
+    }
+}
+
+// A flag's registry row is the only way to opt into package settings.
+// Resolve a permitted path here so every consumer gets the same spelling.
+project_words: fn(source: String, key: String, policy: shared4.ProjectSetting, value: Dyn, words: [String]) -[FS, Env]> [String]? {
+    ^resolved: String?{None}
+    if value == .Text(path) {
+        parent: setting_files.dirname(source)
+        root: if parent == "" { "." } else { parent }
+        if {
+            policy == .OutputDirectory -> { resolved = project_output(root, path) }
+            policy == .File || policy == .Directory -> {
+                if {
+                    key.ends_with(".trace_file") && path == "-" -> { resolved = Val(path.copy()) }
+                    path.starts_with(".jet/") || (key == "test.corpus" && path == "testdata/fuzz") -> {
+                        if project_path(root, path, policy == .Directory) {
+                            resolved = Val(setting_files.join(root, path))
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            else -> {}
+        }
+    }
+    shared4.project_command_words(key, policy, value, words, resolved: resolved)
+}
+
 // The words the layers add to the command line of the command `word`
 // dispatches, given the words typed after it (`written`). Every setting of
 // every layer is checked, for any command, so each problem a layer has is
 // reported at once; a layer with any problem adds nothing. The caller places
 // the words after the command's own words.
-words2: fn(word: String, written: [String], layers: [CommandSettingLayer]) -> CommandSettingWords {
+words2: fn(word: String, written: [String], layers: [CommandSettingLayer]) -[FS, Env]> CommandSettingWords {
+    if setting_groups(word, written, layers) == {
+        .Refused(reports) -> CommandSettingWords.Refused{reports: reports}
+        .Groups(chosen) -> {
+            ^words: [String]{}
+            loop flag in chosen {
+                loop item in flag.words { words.push(item.copy()) }  // copy: the chosen list keeps its words.
+            }
+            CommandSettingWords.Words{words: words}
+        }
+    }
+}
+
+// Keep the winning layer with the flag group until a control has its
+// destination. Identical path text can have different authority.
+SettingGroups: enum {
+    Groups(chosen: [SettingChosen]),
+    Refused(reports: [foundation.Diagnostic]),
+}
+
+setting_groups: fn(word: String, written: [String], layers: [CommandSettingLayer]) -[FS, Env]> SettingGroups {
     commands: setting_commands()
     path: setting_command_path(word)
     ^reports: [foundation.Diagnostic]{}
@@ -357,15 +465,27 @@ words2: fn(word: String, written: [String], layers: [CommandSettingLayer]) -> Co
             place: setting_place(layer.source, setting.line)
             if setting_check(commands, setting.key, place, setting.value) == {
                 .Refused(report) -> { reports.push(report) }
-                .Flag(owner, spec, words) -> {
+                .Flag(owner, spec, parsed) -> {
                     if owner != path || setting_typed(spec, written) { skip }
+                    words: if {
+                        !layer.project -> parsed
+                        else -> project_words(layer.source, setting.key, spec.project, setting.value, parsed) ?? {
+                            detail: if spec.project == {
+                                .File | .Directory -> "needs a path below the package's `.jet/` without links or `..`"
+                                .OutputDirectory -> "needs a directory within the package or workspace"
+                                .Member | .Name | .Never | .Profile | .Allowed | .On | .Off -> "is not permitted in a package"
+                            }
+                            reports.push(diagnostics.diagnostic_from_registry("E2104", None, "`{setting.key}` in {place} {detail}.", why3("E2104"), "Remove `{setting.key}` from `{layer.source}` and set it on the command line or in your user settings."))
+                            skip
+                        }
+                    }
                     group: setting_group(spec)
                     ^found: -1
                     loop (index, earlier) in named {
                         if earlier.group == group { found = index }
                     }
                     if found < 0 {
-                        named.push(SettingChosen{group: group, key: setting.key.copy(), words: words})  // copy: the layer keeps its key.
+                        named.push(SettingChosen{project: layer.project, group: group, key: setting.key.copy(), words: words})  // copy: the layer keeps its key.
                         skip
                     }
                     both: named[found].words.concat(words)
@@ -377,22 +497,22 @@ words2: fn(word: String, written: [String], layers: [CommandSettingLayer]) -> Co
                 }
             }
         }
-        // A later layer's setting replaces an earlier one's; a list is never
-        // merged.
+        // A project can add denials but cannot remove the user's denials.
+        // Other settings replace the earlier layer.
         loop setting in named {
             ^found: -1
             loop (index, earlier) in chosen {
                 if earlier.group == setting.group { found = index }
             }
+            if layer.project && found >= 0 && setting.group == "--deny" {
+                chosen[found].words = chosen[found].words.concat(setting.words)
+                skip
+            }
             if found >= 0 { chosen[found] = setting.copy() } else { chosen.push(setting.copy()) }  // copy: the layer's list keeps its setting.
         }
     }
-    if reports.len() > 0 { return CommandSettingWords.Refused{reports: reports} }
-    ^words: [String]{}
-    loop flag in chosen {
-        loop item in flag.words { words.push(item.copy()) }  // copy: the chosen list keeps its words.
-    }
-    CommandSettingWords.Words{words: words}
+    if reports.len() > 0 { return SettingGroups.Refused{reports: reports} }
+    SettingGroups.Groups{chosen: chosen}
 }
 
 // A refused layer as the command's failure: every report on stderr, and the
@@ -400,4 +520,21 @@ words2: fn(word: String, written: [String], layers: [CommandSettingLayer]) -> Co
 output3: fn(reports: [foundation.Diagnostic], color: Bool) -> verbs.VerbOutput {
     verbs.VerbOutput{stdout: "", stderr: render.diagnostic_render_all("", "", reports, color), exit_code: verbs.EXIT_USAGE2, failure: Val(verbs.Failure{reports: reports.copy(), notice: ""})}  // copy: the caller keeps its reports.
 }
+}
+
+
+#Test("project permission is explicit for every remembered flag and profile row") {
+    assert_eq(shared4.JetCLIFlagSpec{long: "--future", help: ""}.project, shared4.ProjectSetting.Never)
+    loop command in setting_commands() {
+        loop row in setting_command_flags(command) {
+            if row.project != .Never && row.project != .Profile { skip }
+            assert_eq(shared5.project_words("package.jet", "{command.path}.{shared5.setting_flag_name(row.long)}", row.project, Dyn.Bool(true), [String]{row.long.copy()}), [String]?{None})
+        }
+    }
+    loop row in shared4.JET_TEST_SETTINGS {
+        if row.project == .Never { assert(!shared5.project_scalar(row.project, "true")) }
+    }
+    loop row in shared4.JET_BUILD_OPTIONS {
+        if row.project == .Never { assert(!shared5.project_scalar(row.project, "true")) }
+    }
 }

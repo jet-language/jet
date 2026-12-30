@@ -30,7 +30,7 @@ call_reflection_names: fn(type_delta: ^[foundation.InternerDelta], ty: foundatio
     count_at: args.len()
     args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
     if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .TraitObject(bounds) {
-        count: call_reflection_declared_impls(^type_delta, bounds, span, program, ^args)
+        count: call_reflection_declared_impls(^type_delta, bounds, span, program, environment, ^args)
         args[count_at] = shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: count, width: None}, span)
     }
 }
@@ -41,9 +41,9 @@ call_reflection_names: fn(type_delta: ^[foundation.InternerDelta], ty: foundatio
 // A declared type's identity is its checked key. A builtin scalar's
 // (`impl Int.Shown`) is its carrier identity, and it reflects under its own
 // spelling (`Int`) for both names, as any value of it does.
-call_reflection_declared_impls: fn(type_delta: ^[foundation.InternerDelta], bounds: [String], span: foundation.Span, program: shared3.ProgramTables, args: ^[shared3.TExpr]) -> Int {
+call_reflection_declared_impls: fn(type_delta: ^[foundation.InternerDelta], bounds: [String], span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, args: ^[shared3.TExpr]) -> Int {
     graph: program.registration_graph
-    holders: shared3.call_reflection_trait_holders(graph, bounds) ?? return 0
+    holders: shared3.call_reflection_trait_holders(^type_delta, graph, environment.module_identity, bounds) ?? return 0
     ^rows: [shared3.RegistrationRowRef]{}
     ^builtins: 0
     loop reference in holders.impls {
@@ -75,7 +75,7 @@ call_reflection_declared_impls: fn(type_delta: ^[foundation.InternerDelta], boun
 // False after reporting the first part that can't be captured.
 call_reflection_level_args: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, value_span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, open: ^[String], args: ^[shared3.TExpr]) -> Bool {
     path: call_reflection_type_names(^type_delta, ty, environment, program).path
-    if shared3.call_reflection_has_name(open, path) {
+    if open.contains(path) {
         args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
         args.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: 0, width: None}, span))
         return true
@@ -237,7 +237,7 @@ call_reflection_outcome_payload: fn(type_table: foundation.Interner, type_delta:
 // like `"{x}"` interpolation, or is a Unit.
 call_reflection_field_capturable: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     if shared3.expression_displayable(^type_delta, ty, environment, program) { return true }
-    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) { return shared3.call_reflection_leaf_name(name) == "Unit" }
+    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) { return foundation.builtin_type_is(name, "Unit") }
     false
 }
 
@@ -338,7 +338,8 @@ crypto_declared_secret_types: fn(source: String, require_from_bytes: Bool) -> [S
 CRYPTO_SECRET_TYPES: #run crypto_declared_secret_types(embed_file("toolchain:Core/Crypto/Crypto.jet"), false)
 
 call_reflection_secret_leaf: fn(name: String) -> Bool {
-    CRYPTO_SECRET_TYPES.contains(shared3.call_reflection_leaf_name(name))
+    leaf: foundation.symbol_key_leaf(name)
+    foundation.builtin_type_is(name, leaf, "core.crypto") && CRYPTO_SECRET_TYPES.contains(leaf)
 }
 
 call_reflection_bound: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, bound: String, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
@@ -380,24 +381,11 @@ call_reflection_err_record: fn(type_table: foundation.Interner, type_delta: [fou
 // value its box holds, so it shows one way (print, `{value}` or Debug)
 // exactly when the type of every one of these rows does.
 CallTraitHolders: struct {
-    // Each `impl Owner.Trait`, from the graph's by-name impl index
-    // (`impl_trait_name_buckets`).
+    // Each `impl Owner.Trait`, indexed by the trait's symbol.
     impls: [shared3.RegistrationRowRef],
     // Each struct or enum nominal whose own body implements the trait,
     // which that index does not hold.
     nominals: [shared3.RegistrationRowRef],
-}
-
-// Whether the struct or enum `item` implements the trait named `leaf` in an
-// `impl` block of its own body or by a derive.
-call_reflection_body_implements: fn(ast_names: names_mod.NameTable, item: foundation.Item, leaf: String) -> Bool {
-    if item == .Struct(definition) {
-        return shared3.type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
-    }
-    if item == .Enum(definition) {
-        return shared3.type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
-    }
-    false
 }
 
 // One type within a case catalog's reach, named from module row `caller`;
@@ -932,14 +920,14 @@ call_reflection_one_pass: fn(type_table: foundation.Interner, type_delta: [found
 // identity (`module:…`) names no Core type, whatever its leaf.
 call_reflection_core_shown: fn(name: String) -> Bool {
     if core_error_family_member(name) { return true }
-    if name.contains(":") { return false }
-    leaf: call_reflection_leaf_name(name)
+    leaf: foundation.builtin_type_name(name)
+    if leaf == "" { return false }
     core_modules.core_type_shown(core_modules.core_bare_source_declared(leaf) ?? leaf)
 }
 
 call_reflection_named_displayable: fn(type_delta: ^[foundation.InternerDelta], name: String, ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> Bool {
     // S80 the Prelude-owned default error shows its message.
-    if call_reflection_core_shown(name) || call_reflection_leaf_name(name) == "Err" {
+    if call_reflection_core_shown(name) || foundation.builtin_type_is(name, "Err") {
         return true
     }
     if call_reflection_err_record(program.registration_graph.interner, type_delta, ty) || call_reflection_runtime_shown(^type_delta, name, ty, environment, program) {
@@ -961,17 +949,16 @@ call_reflection_is_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: 
         .Result(ok, err) -> return call_reflection_is_displayable(^type_delta, ok, environment, program) && call_reflection_is_displayable(^type_delta, err, environment, program)
         .List(inner) -> return call_reflection_is_displayable(^type_delta, inner, environment, program)
         .Map(key, _, value) -> return call_reflection_is_displayable(^type_delta, key, environment, program) && call_reflection_is_displayable(^type_delta, value, environment, program)
-        .Never -> return call_reflection_leaf_name("Never") == "Unit" || call_reflection_named_displayable(^type_delta, "Never", ty, environment, program)
-        .Named(name) -> return call_reflection_leaf_name(name) == "Unit" || call_reflection_named_displayable(^type_delta, name, ty, environment, program)
+        .Never -> return call_reflection_named_displayable(^type_delta, "Never", ty, environment, program)
+        .Named(name) -> return foundation.builtin_type_is(name, "Unit") || call_reflection_named_displayable(^type_delta, name, ty, environment, program)
         .Quantity(_, _) -> return true
         .Apply(name, args) -> {
             // A string view shows its text, as the String it borrows from.
             if stmt_string_view_type(program.registration_graph.interner, type_delta, ty) { return true }
-            leaf: call_reflection_leaf_name(name)
             if call_reflection_bound(^type_delta, ty, "Display", environment, program) {
                 return true
             }
-            native_composite: leaf == "List" || collections.sema_collection_kind(program.registration_graph.interner, type_delta, ty) == .Val(.Set(_)) || leaf == "Rank" || leaf == "ExpiringValue" || leaf == "Loadable" || leaf == "View"
+            native_composite: name == "List" || collections.sema_collection_kind(program.registration_graph.interner, type_delta, ty) == .Val(.Set(_)) || foundation.type_nominal_heads_equal(name, "Rank") || foundation.type_nominal_heads_equal(name, "ExpiringValue") || foundation.type_nominal_heads_equal(name, "Loadable") || name == "View"
             if !native_composite && !call_reflection_named_displayable(^type_delta, name, ty, environment, program) {
                 return false
             }
@@ -991,9 +978,9 @@ call_reflection_is_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: 
             return true
         }
         .TraitObject(bounds) -> {
-            if call_reflection_has_name(bounds, "Display") { return true }
+            if call_reflection_has_display(^type_delta, program, environment, bounds) { return true }
             graph: program.registration_graph
-            holders: call_reflection_trait_holders(graph, bounds) ?? return false
+            holders: call_reflection_trait_holders(^type_delta, graph, environment.module_identity, bounds) ?? return false
             loop reference in holders.impls {
                 if !call_reflection_is_displayable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, environment, program) {
                     return false
@@ -1019,32 +1006,28 @@ call_reflection_is_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: 
     }
 }
 
-call_reflection_has_name: fn(names: [String], wanted: String) -> Bool {
-    loop name in names {
-        if name == wanted || call_reflection_leaf_name(name) == wanted { return true }
+call_reflection_has_display: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, bounds: [String]) -> Bool {
+    loop bound in bounds {
+        if type_builtin_trait_is(^type_delta, program.registration_graph, environment.module_identity, bound, "Display") { return true }
     }
     false
 }
 
-call_reflection_trait_holders: fn(graph: RegistrationGraph, bounds: [String]) -> CallTraitHolders? {
+call_reflection_trait_holders: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: names_mod.ModuleID, bounds: [String]) -> CallTraitHolders? {
     if bounds.len() != 1 { return None }
     // Snapshot: a lone program registers no impl or nominal to hold the trait.
     if graph.mode == .Snapshot { return None }
-    leaf: call_reflection_leaf_name(bounds[0])
+    symbol: type_graph_trait_symbol(^type_delta, graph, caller, bounds[0]) ?? type_builtin_trait_symbol(bounds[0]) ?? return None
     ^holders: CallTraitHolders{impls: [RegistrationRowRef]{}, nominals: [RegistrationRowRef]{}}
-    if registration_impl_trait_name_slot(graph, leaf) == .Val(slot) {
-        loop reference in graph.impl_trait_name_buckets[slot] {
+    if graph.impl_trait_slots.get(symbol.id.id) == .Val(slot) {
+        loop reference in graph.impl_trait_buckets[slot] {
             holders.impls.push(RegistrationRowRef{module_index: reference.module_index, row: reference.row})
         }
     }
     loop module_index in 0..<graph.modules.len() {
         loop row in 0..<graph.modules[module_index].nominals.len() {
-            // Matched in place: a pattern on the indexed path copies the whole item.
-            nominal: graph.modules[module_index].nominals[row]
-            if nominal.source == .SourceAST(item) {
-                if call_reflection_body_implements(graph.interner.names, item, leaf) {
-                    holders.nominals.push(RegistrationRowRef{module_index: module_index, row: row})
-                }
+            if type_nominal_declares_trait(^type_delta, graph, graph.modules[module_index].nominals[row], symbol) {
+                holders.nominals.push(RegistrationRowRef{module_index: module_index, row: row})
             }
         }
     }
@@ -1083,7 +1066,7 @@ call_reflection_cases_refusal: fn(type_delta: ^[foundation.InternerDelta], owner
 // reflects exactly where bare `"{x}"` interpolation shows it.
 call_reflection_validate_value: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     if expression_displayable(^type_delta, value.ty, environment, program) { return true }
-    if foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .Named(name) && call_reflection_leaf_name(name) == "Unit" { return true }
+    if foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .Named(name) && foundation.builtin_type_is(name, "Unit") { return true }
     if {
         call_reflection_secret_bearing(program.registration_graph.interner, type_delta, value.ty) -> {
             check.diagnostics.push(error2("E0112", span, "secret-bearing `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}` cannot be reflected", "reflection would expose a cryptographic secret through generic inspection or display", "keep the value opaque; inspect only public keys, signatures, digests, or envelope metadata"))

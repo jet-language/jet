@@ -143,9 +143,7 @@ expr_operator_nominal_candidates: fn(type_delta: ^[foundation.InternerDelta], gr
     if receiver_canonical {
         inference_ty = shared3.type_resolve_member_type(^type_delta, graph, nominal, nominal.ty)
     }
-    // Every registered nominal of the receiver's name is a candidate owner
-    // (a user `Transform` beside `core.math`'s `Transform<From, To>`); one
-    // whose declaration cannot own the receiver is skipped, not reported.
+    // The selected declaration still has to accept the type arguments.
     ^probe_diagnostics: [foundation.Diagnostic]{}
     owner_inference: shared3.infer_registered_nominal(^type_delta, nominal, inference_ty, program.registration_graph, caller_module, caller_package, environment.generic_params, receiver_type, [foundation.TypeID]{}, foundation.type_none(), span, ^probe_diagnostics) ?? return
     if !owner_inference.complete || !owner_inference.compatible {
@@ -165,8 +163,8 @@ expr_operator_nominal_candidates: fn(type_delta: ^[foundation.InternerDelta], gr
     // index built they are read from the trait-name rows (module/row order,
     // so the candidates land in the order the module scan produced them).
     if graph.impl_traits_indexed {
-        if shared3.registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
-            loop impl_row in graph.impl_trait_name_buckets[found] {
+        if shared3.registration_owned_trait_slot(graph, trait_name) == .Val(found) {
+            loop impl_row in graph.impl_trait_buckets[found] {
                 if impl_row.module_index != module_index { skip }
                 expr_operator_nominal_impl_candidates(^type_delta, graph, graph.modules[module_index].impls[impl_row.row], nominal, module_index, owner_inference.substitutions, owner_type, self_rhs, receiver_owner, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
             }
@@ -185,7 +183,7 @@ expr_operator_nominal_impl_candidates: fn(type_delta: ^[foundation.InternerDelta
     if !expr_operator_target_matches(implementation, nominal, graph.modules[module_index].module_identity) {
         return
     }
-    if implementation.trait_name != (Val(trait_name)) {
+    if shared3.type_graph_impl_trait(^type_delta, graph, implementation) != types.symbol_builtin(types.SymbolKind.Trait, trait_name) {
         return
     }
     if require_commutative && implementation.operator_marker != (Val(items.OperatorMarker.Commutative)) {
@@ -231,7 +229,7 @@ expr_operator_block_candidates: fn(type_delta: ^[foundation.InternerDelta], grap
 }
 
 expr_operator_block_methods: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, block: foundation.TraitImplBlock, module_index: Int, owner_module: names.ModuleID, substitutions: [shared3.InferenceBinding], owner_type: foundation.TypeID, receiver_owner: foundation.TypeID, rhs_type: foundation.TypeID, trait_name: String, method: String, require_commutative: Bool, span: foundation.Span, caller_module: names.ModuleID, caller_package: String, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, diagnostics: ^[foundation.Diagnostic], candidates: ^[ExprOperatorResolution]) {
-    if shared3.program_name_text(program, block.trait_name) != trait_name {
+    if !shared3.type_builtin_trait_is(^type_delta, graph, owner_module, shared3.program_name_text(program, block.trait_name), trait_name) {
         return
     }
     if require_commutative && block.operator_marker != (Val(items.OperatorMarker.Commutative)) {
@@ -262,7 +260,7 @@ expr_operator_block_methods: fn(type_delta: ^[foundation.InternerDelta], graph: 
 // The impls registered under the receiver's name (hooks such as
 // `impl Int.Mul(Price)`), whose target resolves to the receiver's own type.
 expr_operator_impl_row_candidates: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, implementation: shared3.RegistrationImpl, module_index: Int, receiver_type: foundation.TypeID, rhs_type: foundation.TypeID, trait_name: String, method: String, require_commutative: Bool, span: foundation.Span, caller_module: names.ModuleID, caller_package: String, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, diagnostics: ^[foundation.Diagnostic], candidates: ^[ExprOperatorResolution]) {
-    if implementation.trait_name != (Val(trait_name)) {
+    if shared3.type_graph_impl_trait(^type_delta, graph, implementation) != types.symbol_builtin(types.SymbolKind.Trait, trait_name) {
         return
     }
     if require_commutative && implementation.operator_marker != (Val(items.OperatorMarker.Commutative)) {
@@ -582,21 +580,16 @@ expr_registration_operator_candidates: fn(type_delta: ^[foundation.InternerDelta
         }
         if candidates.len() > 0 { return candidates }
     }
-    // Only the nominals and impls registered under the receiver's base name,
-    // in the module/row order of the whole-graph scans these rows replace.
-    // The rows are keyed by the declared spelling (`Vec2`); a resolved
-    // receiver carries its canonical identity (`module.Vec2`), so the row key
-    // is the canonical leaf. Owner inference below still checks the identity.
+    // Select the receiver's declaration before inferring its arguments.
+    // Inferring every same-named owner in the caller would resolve a bare
+    // Prelude Err in the scope of the program's Err.
     receiver_canonical: receiver_name.contains(".")
-    receiver_name = expr_operator_row_name(receiver_name)
-    nominal_rows: registration_nominal_rows_named(graph, receiver_name)
-    // Each registered row is passed as a place to a read parameter, which
-    // borrows it; binding the row (or looping over the row lists) copied
-    // whole nominals, impls and functions natively, once per operator.
-    loop nominal_row in nominal_rows {
+    if type_resolve_nominal_row(^type_delta, graph, receiver_type, caller_module) == .Val(nominal_row) {
         expr_operator_nominal_candidates(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], nominal_row.module_index, receiver_canonical, receiver_type, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
     }
-    impl_rows: registration_impl_rows_named(graph, receiver_name)
+    // External impls include scalar receivers without a nominal row.
+    // Each candidate checks the resolved target in its defining module.
+    impl_rows: registration_impl_rows_named(graph, expr_operator_row_name(receiver_name))
     loop impl_row in impl_rows {
         expr_operator_impl_row_candidates(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], impl_row.module_index, receiver_type, rhs_type, trait_name, method, require_commutative, span, caller_module, caller_package, environment, program, ^diagnostics, ^candidates)
     }

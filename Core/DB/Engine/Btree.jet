@@ -361,6 +361,7 @@ Btree: struct {
     auto_vacuum: Bool,
     incr_vacuum: Bool,
     do_truncate: Bool,
+    wal_prepared: Bool,
     in_transaction: Int,
     max1byte_payload: Int,
     n_reserve_wanted: Int,
@@ -383,7 +384,7 @@ Btree: struct {
 
 // A Btree before sqlite3BtreeOpen.
 btree_closed: fn() -> Btree {
-    Btree{db: bt_db_default(), in_trans: TRANS_NONE, has_incrblob_cur: false, n_backup: 0, b_data_version: 0, pager: pager.pager_closed(), cursors: [BtCursor]{}, cursor_list: [Int]{}, page1: cache.NO_PAGE, open_flags: 0, auto_vacuum: false, incr_vacuum: false, do_truncate: false, in_transaction: TRANS_NONE, max1byte_payload: 0, n_reserve_wanted: 0, bts_flags: 0, max_local: 0, min_local: 0, max_leaf: 0, min_leaf: 0, page_size: 0, usable_size: 0, n_transaction: 0, n_page: 0, has_content: cache.bitvec_none(), tmp_space: [U8]{}, n_preformat_size: 0, mem: [MemPage]{}}
+    Btree{db: bt_db_default(), in_trans: TRANS_NONE, has_incrblob_cur: false, n_backup: 0, b_data_version: 0, pager: pager.pager_closed(), cursors: [BtCursor]{}, cursor_list: [Int]{}, page1: cache.NO_PAGE, open_flags: 0, auto_vacuum: false, incr_vacuum: false, do_truncate: false, wal_prepared: false, in_transaction: TRANS_NONE, max1byte_payload: 0, n_reserve_wanted: 0, bts_flags: 0, max_local: 0, min_local: 0, max_leaf: 0, min_leaf: 0, page_size: 0, usable_size: 0, n_transaction: 0, n_page: 0, has_content: cache.bitvec_none(), tmp_space: [U8]{}, n_preformat_size: 0, mem: [MemPage]{}}
 }
 
 zero_ints: fn(n: Int) -> [Int] {
@@ -1949,7 +1950,14 @@ auto_vacuum_commit: fn(bt: ^Btree) -[DB]> Int {
 
 // sqlite3BtreeCommitPhaseOne.
 btree_commit_phase_one: fn(bt: ^Btree, super: String?) -[DB]> Int {
-    if bt.in_trans != TRANS_WRITE { return base.OK }
+    if bt.in_trans != TRANS_WRITE || bt.pager.state == pager.PAGER_WRITER_FINISHED { return base.OK }
+    rc: btree_finish_changes(^bt)
+    if rc != base.OK { return rc }
+    pager.pager_commit_phase_one(^bt.pager, super, false)
+}
+
+btree_finish_changes: fn(bt: ^Btree) -[DB]> Int {
+    if bt.wal_prepared { return base.OK }
     if bt.auto_vacuum {
         rc: auto_vacuum_commit(^bt)
         if rc != base.OK { return rc }
@@ -1958,11 +1966,12 @@ btree_commit_phase_one: fn(bt: ^Btree, super: String?) -[DB]> Int {
         n: bt.n_page
         pager.pager_truncate_image(^bt.pager, n)
     }
-    pager.pager_commit_phase_one(^bt.pager, super, false)
+    base.OK
 }
 
 // btreeEndTransaction.
 btree_end_transaction: fn(bt: ^Btree) -[DB]> {
+    bt.wal_prepared = false
     bt.do_truncate = false
     if bt.in_trans > TRANS_NONE && bt.db.n_vdbe_read > 1 { bt.in_trans = TRANS_READ } else {
         if bt.in_trans != TRANS_NONE {

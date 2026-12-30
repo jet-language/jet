@@ -330,7 +330,7 @@ opt_fields_fit: fn(m: shared3.Module, offsets: [Int], rows: [Int], size: Int) ->
         ^_: shared3.emit2(^f, shared3.Op2.Load, got, items, 0, -1, 3)
         if lent { ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, base, -1, -1, 4) }
         ^_: shared3.emit2(^f, shared3.Op2.Return, -1, got, -1, -1, 4)
-        assert_eq(shared3.replace2(m, ^f, true), 1)
+        assert_eq(shared3.replace2(m, ^f, shared3.facts3(f), true), 1)
         if lent {
             assert(f.scattered.contains(base), "the lent storage's address")
             assert(f.scattered.contains(items), "its alias, the named items")
@@ -360,7 +360,7 @@ opt_fields_fit: fn(m: shared3.Module, offsets: [Int], rows: [Int], size: Int) ->
     }
     _: shared3.emit2(^f, shared3.Op2.Return, -1, got, -1, -1, 4)
     slots: f.slot_type.len()
-    assert_eq(shared3.replace2(m, ^f, true), 1)
+    assert_eq(shared3.replace2(m, ^f, shared3.facts3(f), true), 1)
     // Two fields, numbered by first access; every access names its own.
     assert_eq(f.slot_type.len(), slots + 2)
     loop at in 0..<f.op.len() {
@@ -480,22 +480,56 @@ opt_fields_fit: fn(m: shared3.Module, offsets: [Int], rows: [Int], size: Int) ->
 }
 
 shared3: module {
-replace2: fn(m: Module, f: ^Function, promote: Bool) -> Int {
-    ^has_stack: false
-    loop op in f.op {
-        if op == .StackAddress {
-            has_stack = true
-            break
+// Whether a slot of `kept` (`left` of them) is read only as storage in the
+// frame can be: at its address by Load, Store and CopyBytes, or by an
+// Offset or a Move of it; lent to calls and Drops too with `lend`. A `box`
+// may also reach the runtime's own calls, a Drop and a test against null,
+// and what an Else arm reads of it doesn't count (it may be dead). The
+// passes that move storage ask this before they look closer.
+opt_frame_kept: fn(f: Function, kept: ^[Bool], left: Int, lend: Bool, box: Bool) -> Bool {
+    ^open: left
+    ^at: 0
+    loop open > 0 && at < f.op.len() {
+        op: f.op[at]
+        here: at
+        at += 1
+        form: x64_read_form(op)
+        if form == X64_READS_NONE {
+            if box && op == .Else { at = f.a[here] }
+            skip
+        }
+        if op == .Load || op == .Offset || op == .Move || op == .CopyBytes { skip }
+        if lend && (op == .Call || op == .CallRuntime || op == .CallIndirect || op == .Drop) { skip }
+        if box && (op == .CallRuntime || op == .Drop || op == .Eq || op == .Ne) { skip }
+        if form != X64_READS_ARGS && op != .Store { opt_frame_refuse(^kept, ^open, f.a[here]) }
+        if form == X64_READS_AB { opt_frame_refuse(^kept, ^open, f.b[here]) }
+        if form == X64_READS_AC { opt_frame_refuse(^kept, ^open, f.c[here]) }
+        if form == X64_READS_ARGS || form == X64_READS_A_ARGS {
+            loop index in f.b[here]..<(f.b[here] + f.c[here]) { opt_frame_refuse(^kept, ^open, f.args[index]) }
         }
     }
-    if !has_stack { return 0 }
-    facts: facts3(f)
+    open > 0
+}
+
+opt_frame_refuse: fn(kept: ^[Bool], open: ^Int, slot: Int) {
+    if slot < 0 || !kept[slot] { return }
+    kept[slot] = false
+    open -= 1
+}
+
+replace2: fn(m: Module, f: ^Function, facts: Facts, promote: Bool) -> Int {
     count: f.slot_type.len()
+    ^storages: 0
     ^candidate: [Bool]{}
     loop slot in 0..<count {
         def: if slot >= f.param_count && facts.defs[slot] == 1 { facts.def_at[slot] } else { -1 }
-        candidate.push(def >= 0 && f.op[def] == .StackAddress)
+        stored: def >= 0 && f.op[def] == .StackAddress
+        candidate.push(stored)
+        if stored { storages += 1 }
     }
+    if storages == 0 { return 0 }
+    ^kept: candidate.copy()
+    if !opt_frame_kept(f, ^kept, storages, promote, false) { return 0 }
     // Aliases: a slot written once, by a Move of a candidate's address or of
     // another alias (an inlined call's result, a variable bound to it). Its
     // Loads and Stores are the storage's own; any other use refuses it.

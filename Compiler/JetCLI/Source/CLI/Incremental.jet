@@ -534,24 +534,6 @@ inc_build_decode_meta: fn(raw: [U8]) -> IncBuildMeta? {
     Val(IncBuildMeta{key: key, compiler_id: compiler_id, stdout: stdout, stderr: stderr, files: inputs.move(), program: program, mode: mode, plan: bytes.slice(at, at + plan_len)})
 }
 
-priv inc_build_files_match: fn(inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
-    shared: identity.shared_build_inputs(shared5.BuildInputs{})
-    loop rec in inputs {
-        if rec.glob != "" {
-            current: shared4.comptime_glob_membership(shared, rec) ?? return false
-            if current != rec.sha256 { return false }
-        } else {
-            // An empty digest records a file that was not there.
-            raw: inc_cli_files.read_bytes(rec.file) !! {
-                if rec.sha256 != "" { return false }
-                skip
-            }
-            if sha256.hex_of_bytes(raw) != rec.sha256 { return false }
-        }
-    }
-    true
-}
-
 priv inc_get_list_str: fn(bytes: [U8], at: ^Int) -> [String]? {
     count: inc_get_u64(bytes, ^at) ?? return None
     if count < 0 || count > bytes.len() { return None }
@@ -885,6 +867,25 @@ inc_test_plan_read: fn(bytes: [U8]) -> shared5.TestPlan? {
 }
 
 shared5: module {
+// Whether every file of `inputs` holds the bytes it held when read.
+inc_build_files_match: fn(inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
+    shared: identity.shared_build_inputs(BuildInputs{})
+    loop rec in inputs {
+        if rec.glob != "" {
+            current: shared4.comptime_glob_membership(shared, rec) ?? return false
+            if current != rec.sha256 { return false }
+        } else {
+            // An empty digest records a file that was not there.
+            raw: inc_cli_files.read_bytes(rec.file) !! {
+                if rec.sha256 != "" { return false }
+                skip
+            }
+            if sha256.hex_of_bytes(raw) != rec.sha256 { return false }
+        }
+    }
+    true
+}
+
 // Entry package root directory from an authorized source snapshot.
 root3: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> String {
     loop root in snapshot.roots {
@@ -933,7 +934,11 @@ dir2: fn(workspace_root: String) -[FS, Env, Exec.Args, State.Read]> String {
 // Whether a compile also keeps its parts (parses, checked bodies, compile-time
 // values, machine code). Off: `--incremental` keeps finished builds only, each
 // from a compile that reused nothing.
-parts_kept: fn() -[Env]> Bool { inc_cli_sys.get(environment_names.ENV_JET_INCREMENTAL_PARTS) == Val("1") }
+parts_kept: fn() -[Env]> Bool { inc_cli_sys.get(environment_names.ENV_JET_INCREMENTAL_PARTS) == Val("1") || parts_compared() }
+
+// Whether what is kept of the optimizer and the own-IR check is worked out
+// again beside it, a difference failing the build with the function's name.
+parts_compared: fn() -[Env]> Bool { inc_cli_sys.get(environment_names.ENV_JET_INCREMENTAL_PARTS) == Val("compare") }
 
 // What decides a build beside its sources and options: the compiler's own
 // file, every compiler control, and every environment variable a build
@@ -1011,6 +1016,7 @@ x64_incremental: fn(workspace_root: String, options: build_options.BuildOptions)
         target: target,
         opt_level: native_level(options),
         debug_info: build_options.options_value(options, "debug_info") != "false",
+        compare: parts_compared(),
     }
 }
 

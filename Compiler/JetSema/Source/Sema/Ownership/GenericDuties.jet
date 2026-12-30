@@ -80,6 +80,52 @@ GenericDuty: struct {
     written: Bool,
 }
 
+// A duty a body recorded while it is checked. The copy a task captured of a
+// value its body still owns is a fault only when the value is used again:
+// `reused` is true once such a use was seen (OwnershipMoveOrigin.reuse), and
+// None for a duty that always holds.
+RecordedDuty: struct {
+    duty: GenericDuty,
+    reused: Shared<Bool>?,
+}
+
+// The duties of a checked body: `recorded` without those whose value was never
+// used again.
+generic_duties_held: fn(recorded: ^^[RecordedDuty]) -> [GenericDuty] {
+    ^held: [GenericDuty]{}
+    loop entry in recorded.move() {
+        if entry.reused == .Val(reused) {
+            if !reused.guard_read().value { skip }
+        }
+        ^_: generic_duty_add(^held, entry.duty.move())
+    }
+    held
+}
+
+// One duty for each type parameter in `reaches`; with `reused`, it holds only
+// once that is true.
+generic_duty_record: fn(reaches: ^^[CrossingGenericReach], place: String, moved: Bool, written: Bool, reused: Shared<Bool>?, context: ^CheckContext) {
+    loop reach in reaches.move() {
+        context.generic_duties.push(RecordedDuty{duty: GenericDuty{param: reach.param.copy(), place: place.copy(), owner: context.function_name.copy(), moved: moved, written: written}, reused: reused.copy()})
+    }
+}
+
+// The whole value `binding` names, given away or copied at `span` where a type
+// parameter's argument decides whether the name is still the body's.
+generic_given_place: fn(binding: ScopeBinding, span: foundation.Span) -> OwnershipMovedPlace {
+    place: OwnershipPlace{root: binding.symbol.name.copy(), root_id: binding.symbol.id, root_span: binding.symbol.span, projections: [String]{}, typed_projections: [OwnershipProjection]{}}
+    OwnershipMovedPlace{place: place, origin: ownership_given_origin(span)}
+}
+
+// Notes `given` as a duty that holds only once the body uses the name again
+// (OwnershipMoveOrigin.reuse): a copy a task or a lambda captured (`written`), or a move
+// without `.move()` through a form that hands the name on (`row ?? spare`).
+generic_reuse_note: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, given: ^^OwnershipMovedPlace, written: Bool, environment: ScopeEnvironment, program: ProgramTables, check: ^BodyCheck) {
+    reaches: if written { generic_reach(^type_delta, ty, environment, program, check.context.generic_params) } else { ownership_crossing_generic_reach(type_delta, ty, SendCrossing.TaskCapture, environment, program, check.context) }
+    generic_duty_record(reaches, given.place.root, !written, written, given.origin.reuse, ^check.context)
+    check.state.moved.push(given)
+}
+
 // Adds `duty` unless `duties` holds it; true when it was new.
 generic_duty_add: fn(duties: ^[GenericDuty], duty: ^^GenericDuty) -> Bool {
     loop existing in duties {
@@ -98,9 +144,7 @@ generic_duty_note: fn(type_delta: [foundation.InternerDelta], ty: foundation.Typ
         return
     }
     reaches: ownership_crossing_generic_reach(type_delta, ty, SendCrossing.TaskCapture, environment, program, context)
-    loop reach in reaches.move() {
-        ^_: generic_duty_add(^context.generic_duties, GenericDuty{param: reach.param.copy(), place: place.copy(), owner: context.function_name.copy(), moved: moved, written: false})
-    }
+    generic_duty_record(reaches, place, moved, false, None, ^context)
 }
 
 // A written copy in a generic body of a value of type `ty`, read from
@@ -114,9 +158,7 @@ generic_copy_note: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.Ty
         return
     }
     reaches: generic_reach(^type_delta, ty, environment, program, context.generic_params)
-    loop reach in reaches.move() {
-        ^_: generic_duty_add(^context.generic_duties, GenericDuty{param: reach.param.copy(), place: place.copy(), owner: context.function_name.copy(), moved: false, written: true})
-    }
+    generic_duty_record(reaches, place, false, true, None, ^context)
 }
 
 // The duties of every checked function, keyed by function, with each

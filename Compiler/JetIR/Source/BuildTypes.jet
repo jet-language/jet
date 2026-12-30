@@ -216,10 +216,10 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         // Atomic's (BuildLineage.jet ir_lineage_row); 0 bytes when T has one
         // lineage.
         if shared3.lineage_head(name) && count == 1 { return Val(shared3.lineage_row(^m, p, ty)) }
-        // `Slots<T[, N]>` and `SlotEntry<T>` as BuildLineage.jet lays them
-        // out: a 32-bit lineage stamp (64-bit when pinned/conservative), and
-        // no stamp when T has one lineage. An `ID<T>` is its declared struct
-        // with narrowed members (ir_lineage_field_type).
+        // `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>` as BuildLineage.jet
+        // lays them out: the ID's index as wide as T's stores need, a 32-bit
+        // lineage stamp (64-bit when pinned/conservative), and no stamp when T
+        // has one lineage.
         if name.ends_with("Slots") && types_mod.slots_parts(shared3.tid_syntax(m, p, ty)) != None {
             element_id: tid_child(m, p, ty, 0)
             fact: shared3.lineage_fact(m, p, element_id)
@@ -232,17 +232,16 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
             entry_carrier: shared3.lineage_entry_carrier(^m, p, element, fact.single, fact.pinned)
             return shared3.value_type_in(^m, p, entry_carrier, laying)
         }
+        if shared3.lineage_id_head(name) && count == 1 {
+            fact: shared3.lineage_fact(m, p, tid_child(m, p, ty, 0))
+            id_carrier: shared3.lineage_id_carrier(^m, p, fact.bits, fact.single, fact.pinned)
+            return shared3.value_type_in(^m, p, id_carrier, laying)
+        }
         if name == "SharedSnapshot" && count == 2 {
             first: tid_child(m, p, ty, 0)
             second: tid_child(m, p, ty, 1)
             snapshot_carrier: shared3.shared_snapshot_carrier(^m, p, first, second)
             return shared3.value_type_in(^m, p, snapshot_carrier, laying)
-        }
-        // Core's shape-typed `Vec<N>` and `Matrix<R, C>` name a Tensor whose
-        // extents the checker knows; the value stored is the Tensor.
-        if ((name == "Vec" && count == 1) || (name == "Matrix" && count == 2)) && shared3.type_def(p, name) == None {
-            tensor: shared3.type_make2(^m, p, foundation.TypeView.Named{name: core_heads.CORE_TENSOR})
-            return shared3.value_type_in(^m, p, tensor, laying)
         }
     }
     // A `SharedRevisionError` is never built: an exhausted revision stops in
@@ -402,7 +401,7 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
     if !foundation.type_is_none(element5) {
         // An owned native iterator handle that only moves.
         if !pointee_lays_out(^m, p, element5, laying) { return None }
-        return Val(shared3.owned_row2(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.TypeKind2.Pointer, tid, "jet_rt_native_iter_drop", ""))
+        return Val(shared3.iter_handle_row(^m, p, ty))
     }
     if shared3.bit_set_def(m, p, ty) != None {
         // A Set of a small fieldless enum: one word of case bits, owning
@@ -1629,7 +1628,7 @@ render_precise: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID)
     if !core_modules.intrinsic_precise_type_named(short) { return "" }
     key: shared3.nominal_key(p, name)
     if key == name && name == short { return short }
-    if key.ends_with("core.math.{short}") { return short }
+    if core_modules.core_identity_is(key, "core.math", short) { return short }
     ""
 }
 
@@ -1898,7 +1897,6 @@ operator_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, o
     at: shared3.read_call(m, ^b, dst, -1, start, 2)
     b.deferred.push(shared3.DeferredCall{at: at, key: function.key.copy()})
     shared3.stop_check(^m, ^b)
-    b.fresh[dst] = shared3.has_drop2(m, b, dst)
     dst
 }
 
@@ -2769,7 +2767,7 @@ try_widened: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pay
 // consumes `payload`, so a borrowing `transient(self)` never takes ownership.
 err_source_transient: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, payload: Int, source: foundation.TypeID, span: foundation.Span) -> Int {
     word_row: shared3.word_row2(^m)
-    transient_impls: shared3.trait_method_slot(p.trait_methods, "Transient", "transient")
+    transient_impls: shared3.trait_method_slot(p.trait_methods, types_mod.trait_source_identity(types_mod.core_trait_key("core.prelude", "Transient")), "transient")
     if transient_impls == 0 { return shared3.word_const(^m, ^b, 0) }
     key: shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, source)
     ^matched_row: -1
@@ -3064,13 +3062,13 @@ compiler_owned_def: fn(module_identity: names_mod.ModuleID, name: String, kind: 
 variant_members_bound: fn(m: ^shared3.Module, p: shared3.Program, row: Int, bound: [foundation.TypeID], identity: String, index: Int) -> shared3.VariantLayout? {
     memo: "{identity}#{index}"
     if names_mod.name_column_value(m.variant_members_keys, m.variant_members, memo) == .Val(known) {
-        return Val(m.variant_layouts[known])
+        return Val(m.variant_layouts[known].copy())
     }
     found: variant_members_laid(^m, p, row, bound, index) ?? return None
     list: shared3.member_list_add(^m, found.members)
     names_mod.name_column_set(^m.variant_members_keys, ^m.variant_members, memo, m.variant_layouts.len())
     layout: shared3.VariantLayout{list: list, size: found.size}
-    m.variant_layouts.push(layout)
+    m.variant_layouts.push(layout.copy())
     Val(layout)
 }
 
@@ -3556,7 +3554,7 @@ print_style_impl_of: fn(table: foundation.Interner, function: foundation.FnBody,
 // trait among the bound implementations, or -1 when none is lowered.
 print_style_impl: fn(m: shared3.Module, p: shared3.Program, selector: String, owner: foundation.TypeID) -> Int {
     style: expressions.str_selector_style(selector)
-    slot: shared3.trait_method_slot(p.trait_methods, style.trait_name, style.method)
+    slot: shared3.trait_method_slot(p.trait_methods, types_mod.trait_source_identity(types_mod.core_trait_key("core.text.fmt", style.trait_name)), style.method)
     if slot == 0 { return -1 }
     loop row in p.trait_methods.rows[slot] {
         if print_style_impl_of(p.interner, p.functions[row], selector, owner) && shared3.function_row2(p, p.functions[row].key) == (Val(row)) {
@@ -4093,6 +4091,11 @@ numeric_op_name: fn(operation: foundation.TNumericOp) -> String {
         text = parts[0].copy()
     }
     text
+}
+
+priv ir_tid_child: fn(m: shared3.Module, p: shared3.Program, tid: foundation.TypeID, index: Int) -> foundation.TypeID {
+    if shared3.interner_live(p.interner) { return type_i_ds.types_child_type(p.interner, m.type_delta, tid, index) }
+    foundation.type_child_type(m.interner[0], tid, index)
 }
 
 shared3: module {
@@ -5993,7 +5996,19 @@ binary2: fn(m: ^Module, p: Program, b: ^Builder, op: foundation.BinOp, overflow:
         if op == .Pow {
             owner: if kind == .Float { "Float" } else { "F32" }
             power_row: precise_helper_row(p, owner, "pow") ?? return fail_slot(^b, span, "{owner} power without its core.math power")
-            return call_row_values(^m, p, ^b, power_row, [Int]{left, right}, span)
+            if kind == .Float {
+                return call_row_values(^m, p, ^b, power_row, [Int]{left, right}, span)
+            }
+            // F32 `pow` widens both operands to Float exactly and narrows the
+            // Float that the PowF32 role's Core function returns, which rounds
+            // to the correctly rounded binary32 power.
+            narrow_row: b.f.slot_type[left]
+            wide_row: type_row2(^m, foundation.TYPE_ID_FLOAT) ?? return fail_slot(^b, span, "F32 power without a Float row")
+            wide_left: numeric_cast(^m, p, ^b, left, wide_row, span)
+            wide_right: numeric_cast(^m, p, ^b, right, wide_row, span)
+            if failed2(b) { return -1 }
+            power: call_row_values(^m, p, ^b, power_row, [Int]{wide_left, wide_right}, span)
+            return numeric_cast(^m, p, ^b, power, narrow_row, span)
         }
         if kind == .Float && (op == .Rem || op == .FloorDiv) {
             row: b.f.slot_type[left]
@@ -6862,7 +6877,7 @@ enum_shared_member: fn(m: ^Module, p: Program, row: Int, args: [foundation.TypeI
             members: variant_members(^m, p, row, args, 0) ?? return None
             limit: if shared_count < members.len() { shared_count } else { members.len() }
             loop index in 0..<limit {
-                if name2(m, members[index].name) == name { return Val(members[index]) }
+                if name2(m, members[index].name) == name { return Val(members[index].copy()) }
             }
         }
     }
@@ -6971,6 +6986,19 @@ list_stride: fn(m: Module, row: Int) -> Int {
     kind: m.types[row].kind
     if kind == .Word || kind == .Float32 || kind == .Bool { return m.types[row].size }
     align8(m.types[row].size)
+}
+
+// A List buffer in slot `buffer` for elements of row `element` (-1:
+// untyped), fresh from its allocator. A `--checked-alloc` build
+// (IRModule.alloc_types) notes the bytes per element in the checked heap's
+// header (JetRuntime Alloc.jet jet_rt_alloc_check_list), so its leak check
+// reads a List no further than its length; any other build's IR is unchanged.
+list_buffer_note: fn(m: ^Module, b: ^Builder, buffer: Int, element: Int) -> Int {
+    if m.alloc_types && element >= 0 {
+        stride: word_const(^m, ^b, list_stride(m, element))
+        _: runtime3(^m, ^b, "jet_rt_alloc_check_list", [Int]{buffer, stride}, -1)
+    }
+    buffer
 }
 
 // The element type row of a List slot. Borrowed maps walk address words;

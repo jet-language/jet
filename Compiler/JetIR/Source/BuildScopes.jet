@@ -5,6 +5,7 @@
 // restores each frame's state, latest first, before the exit's own drops.
 use foundation: jet_foundation.common
 use {
+    types: jet_foundation.types
     body_mod: jet_foundation.body
     checked_mod: jet_foundation.checked_mod
     stable_id_mod: jet_foundation.stable_id
@@ -46,7 +47,7 @@ priv allocator_method_matches_trait: fn(p: shared3.Program, row: Int, expected_p
 
 // Finds the `core.mem.Allocator` method `method_name` for concrete type `concrete`.
 priv allocator_find_method: fn(m: ^shared3.Module, p: shared3.Program, concrete: foundation.TypeID, method_name: String, expected_params: Int) -> AllocatorMethod? {
-    slot: shared3.trait_method_slot(p.trait_methods, "Allocator", method_name)
+    slot: shared3.trait_method_slot(p.trait_methods, types.trait_source_identity(types.core_trait_key("core.mem", "Allocator")), method_name)
     if slot <= 0 { return None }
     candidates: p.trait_methods.rows[slot]
     target_identity: shared3.trait_identity(m, p, concrete)
@@ -106,6 +107,19 @@ priv allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Program
         shared3.fail(^a, span, "missing core.mem.Block.size field")
         return false
     }
+    ctx_base_member: shared3.member_of_row(^m, p, block_row, "context_base") ?? {
+        shared3.fail(^a, span, "missing core.mem.Block.context_base field")
+        return false
+    }
+    ctx_end_member: shared3.member_of_row(^m, p, block_row, "context_end") ?? {
+        shared3.fail(^a, span, "missing core.mem.Block.context_end field")
+        return false
+    }
+    reg_id_member: shared3.member_of_row(^m, p, block_row, "region_id") ?? {
+        shared3.fail(^a, span, "missing core.mem.Block.region_id field")
+        return false
+    }
+    word_row: shared3.word_row2(^m)
     is_alloc: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, op_word, zero_word)
     shared3.open_if(^a.f, is_alloc, a.line)
     alloc_res: shared3.call_row_emit(^m, p, ^a, alloc_target.row, alloc_target.args, [Int]{self_slot, x, y}, [Bool]{false, false, false}, [shared3.WriteBack]{}, [shared3.WriteBack]{}, [shared3.BoxLend]{}, span)
@@ -114,23 +128,57 @@ priv allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Program
         shared3.end2(^a.f, a.line)
         return false
     }
-    if shared3.is_result2(m, p, shared3.row_ty2(m, p, a.f.slot_type[alloc_res])) {
+    is_res: shared3.is_result2(m, p, shared3.row_ty2(m, p, a.f.slot_type[alloc_res]))
+    block_off: if is_res { 8 } else { 0 }
+    if is_res {
         ok: shared3.result_is_ok(p, ^m, ^a, alloc_res)
         shared3.open_if(^a.f, ok, a.line)
-        addr_field: shared3.load_at2(m, ^a, alloc_res, 8 + addr_member.offset, int_row)
-        addr_owned: shared3.copy_value(^m, p, ^a, addr_field, span)
-        shared3.emit2(^a.f, shared3.Op2.Move, answer, addr_owned, -1, -1, a.line)
-        a.fresh[addr_owned] = false
+    }
+    addr_field: shared3.load_at2(m, ^a, alloc_res, block_off + addr_member.offset, int_row)
+    size_field: shared3.load_at2(m, ^a, alloc_res, block_off + size_member.offset, int_row)
+    reg_id_field: shared3.load_at2(m, ^a, alloc_res, block_off + reg_id_member.offset, int_row)
+    addr_word: shared3.runtime3(^m, ^a, "jet_int_owned_to_i64", [Int]{addr_field}, word_row)
+    size_word: shared3.runtime3(^m, ^a, "jet_int_owned_to_i64", [Int]{size_field}, word_row)
+    req_size_word: shared3.runtime3(^m, ^a, "jet_int_owned_to_i64", [Int]{x}, word_row)
+    req_align_word: shared3.runtime3(^m, ^a, "jet_int_owned_to_i64", [Int]{y}, word_row)
+    reg_id_word: shared3.runtime3(^m, ^a, "jet_int_owned_to_i64", [Int]{reg_id_field}, word_row)
+    acquired: shared3.runtime3(^m, ^a, "jet_rt_mem_region_acquire", [Int]{addr_word, size_word, req_size_word, req_align_word, reg_id_word}, word_row)
+    block_valid: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, acquired, zero_word)
+    shared3.open_if(^a.f, block_valid, a.line)
+    addr_owned: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{addr_word}, int_row)
+    shared3.emit2(^a.f, shared3.Op2.Move, answer, addr_owned, -1, -1, a.line)
+    a.fresh[addr_owned] = false
+    shared3.else2(^a.f, a.line)
+    bad_block: shared3.fresh_temp(m, ^a, block_row)
+    shared3.emit2(^a.f, shared3.Op2.StackAddress, bad_block, m.types[block_row].size, 8, -1, a.line)
+    bad_addr: shared3.copy_value(^m, p, ^a, addr_field, span)
+    bad_size: shared3.copy_value(^m, p, ^a, size_field, span)
+    ctx_base_field: shared3.load_at2(m, ^a, alloc_res, block_off + ctx_base_member.offset, int_row)
+    ctx_end_field: shared3.load_at2(m, ^a, alloc_res, block_off + ctx_end_member.offset, int_row)
+    bad_cbase: shared3.copy_value(^m, p, ^a, ctx_base_field, span)
+    bad_cend: shared3.copy_value(^m, p, ^a, ctx_end_field, span)
+    bad_reg_id: shared3.copy_value(^m, p, ^a, reg_id_field, span)
+    shared3.member_store(^m, p, ^a, bad_block, addr_member, bad_addr)
+    shared3.member_store(^m, p, ^a, bad_block, size_member, bad_size)
+    shared3.member_store(^m, p, ^a, bad_block, ctx_base_member, bad_cbase)
+    shared3.member_store(^m, p, ^a, bad_block, ctx_end_member, bad_cend)
+    shared3.member_store(^m, p, ^a, bad_block, reg_id_member, bad_reg_id)
+    a.fresh[bad_addr] = false
+    a.fresh[bad_size] = false
+    a.fresh[bad_cbase] = false
+    a.fresh[bad_cend] = false
+    a.fresh[bad_reg_id] = false
+    _: shared3.call_row_emit(^m, p, ^a, release_target.row, release_target.args, [Int]{self_slot, bad_block}, [Bool]{false, true}, [shared3.WriteBack]{}, [shared3.WriteBack]{}, [shared3.BoxLend]{}, span)
+    zero_bad: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
+    shared3.emit2(^a.f, shared3.Op2.Move, answer, zero_bad, -1, -1, a.line)
+    a.fresh[zero_bad] = false
+    shared3.end2(^a.f, a.line)
+    if is_res {
         shared3.else2(^a.f, a.line)
         zero_err: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
         shared3.emit2(^a.f, shared3.Op2.Move, answer, zero_err, -1, -1, a.line)
         a.fresh[zero_err] = false
         shared3.end2(^a.f, a.line)
-    } else {
-        addr_field: shared3.load_at2(m, ^a, alloc_res, addr_member.offset, int_row)
-        addr_owned: shared3.copy_value(^m, p, ^a, addr_field, span)
-        shared3.emit2(^a.f, shared3.Op2.Move, answer, addr_owned, -1, -1, a.line)
-        a.fresh[addr_owned] = false
     }
     shared3.release3(m, ^a, alloc_res)
     shared3.else2(^a.f, a.line)
@@ -138,10 +186,21 @@ priv allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Program
     shared3.emit2(^a.f, shared3.Op2.StackAddress, block_slot, m.types[block_row].size, 8, -1, a.line)
     y_owned: shared3.copy_value(^m, p, ^a, y, span)
     x_owned: shared3.copy_value(^m, p, ^a, x, span)
+    rel_cbase: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
+    rel_cend: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
+    y_word: shared3.runtime3(^m, ^a, "jet_int_owned_to_i64", [Int]{y}, word_row)
+    rel_reg_word: shared3.runtime3(^m, ^a, "jet_rt_mem_region_id", [Int]{y_word}, word_row)
+    rel_reg_id: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{rel_reg_word}, int_row)
     shared3.member_store(^m, p, ^a, block_slot, addr_member, y_owned)
     shared3.member_store(^m, p, ^a, block_slot, size_member, x_owned)
+    shared3.member_store(^m, p, ^a, block_slot, ctx_base_member, rel_cbase)
+    shared3.member_store(^m, p, ^a, block_slot, ctx_end_member, rel_cend)
+    shared3.member_store(^m, p, ^a, block_slot, reg_id_member, rel_reg_id)
     a.fresh[y_owned] = false
     a.fresh[x_owned] = false
+    a.fresh[rel_cbase] = false
+    a.fresh[rel_cend] = false
+    a.fresh[rel_reg_id] = false
     _: shared3.call_row_emit(^m, p, ^a, release_target.row, release_target.args, [Int]{self_slot, block_slot}, [Bool]{false, true}, [shared3.WriteBack]{}, [shared3.WriteBack]{}, [shared3.BoxLend]{}, span)
     zero_rel: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
     shared3.emit2(^a.f, shared3.Op2.Move, answer, zero_rel, -1, -1, a.line)
@@ -205,7 +264,7 @@ allocator_trampoline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         shared3.end2(^a.f, a.line)
         ^seen: [String]{}
         ^concretes: [foundation.TypeID]{}
-        alloc_slot: shared3.trait_method_slot(p.trait_methods, "Allocator", "allocate")
+        alloc_slot: shared3.trait_method_slot(p.trait_methods, types.trait_source_identity(types.core_trait_key("core.mem", "Allocator")), "allocate")
         if alloc_slot > 0 {
             loop row in p.trait_methods.rows[alloc_slot] {
                 if p.functions[row].generic_params.len() > 0 { skip }
@@ -540,6 +599,7 @@ TxFrame: struct {
     terminal: Bool{false},
     effect_scope: Int{-1},
     depth_site: Int{-1},
+    layout_save: Int{-1},
     id: Int{0},
     values: Int{0},
     allocator: Int{-1},
@@ -884,7 +944,7 @@ young_lend: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) {
 
 // Whether `trait_key` identifies `core.mem`'s `#Effect Allocator` trait.
 is_allocator_effect_trait: fn(trait_key: String) -> Bool {
-    trait_key == "core.mem.Allocator" || trait_key.ends_with("/core.mem.Allocator") || trait_key.ends_with(".core.mem.Allocator")
+    trait_key == types.core_trait_key("core.mem", "Allocator")
 }
 
 // The runtime word naming the key whose text is `key`: the stop handler's
@@ -1109,6 +1169,10 @@ tx_leave_scopes: fn(m: ^Module, b: ^Builder, frame: TxFrame, index: Int{-1}) {
         if index >= 0 { b.transactions[index].depth_site = -1 }
         _: runtime3(^m, ^b, "jet_rt_depth_leave", [Int]{frame.depth_site}, -1)
     }
+    if frame.layout_save >= 0 {
+        if index >= 0 { b.transactions[index].layout_save = -1 }
+        _: runtime3(^m, ^b, "jet_rt_layout_leave", [Int]{frame.layout_save}, -1)
+    }
 }
 
 // On entry to a function with an effect-scope descriptor: the runtime
@@ -1135,7 +1199,7 @@ effect_scope_region: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], span: 
         b.bounds = BoundsMode.Off
     }
     effect_scope_region_body(^m, p, ^b, body, span)
-    b.bounds = outer_bounds
+    b.bounds = outer_bounds.copy()
 }
 
 // A stop caught by a region or a cleanup leaves the frames opened at or
@@ -1150,6 +1214,17 @@ tx_leave_unscoped: fn(m: ^Module, b: ^Builder, base: Int, stop_scope: Int) {
         if !tx_scoped(b, index, stop_scope) { tx_leave_scopes(^m, ^b, frames[index]) }
         index -= 1
     }
+}
+
+// Whether leaving the open frames may read, restore or move a variable, so a
+// value that leaves with them open must be the caller's own first. A
+// function's effect scope and its `#MaxDepth` count touch no variable.
+tx_touches_values: fn(b: Builder) -> Bool {
+    loop frame in b.transactions {
+        plain: frame.stm < 0 && frame.snapshots.len() == 0 && !frame.shield && frame.deadline < 0 && frame.sentry < 0 && frame.sentry_frame < 0 && !frame.terminal && frame.values == 0 && frame.allocator < 0
+        if !plain || (frame.effect_scope < 0 && frame.depth_site < 0) { return true }
+    }
+    false
 }
 
 // A return of `slot` (-1: nothing): the open contract scope's `post` clauses
@@ -1167,7 +1242,7 @@ return_slot: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation
         if failed2(b) { return }
     }
     ^kept: slot
-    if b.transactions.len() > 0 && slot >= 0 && !b.fresh[slot] && kind_of(m, b, slot) != .Aggregate {
+    if tx_touches_values(b) && slot >= 0 && !b.fresh[slot] && kind_of(m, b, slot) != .Aggregate {
         if has_drop2(m, b, slot) {
             // A pointer Copy only aliases its owner. Acquire the return
             // value before rollback can replace or drop the original.
@@ -1265,6 +1340,7 @@ tx_name: fn(frame: TxFrame) -> String {
         frame.terminal -> "a `#Live` mode"
         frame.effect_scope >= 0 -> "an effect scope"
         frame.depth_site >= 0 -> "a depth count"
+        frame.layout_save >= 0 -> "a layout block"
         frame.stm >= 0 || frame.snapshots.len() > 0 -> "a `#Transact`"
         else -> "a `#Context`"
     }

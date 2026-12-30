@@ -96,6 +96,12 @@ test_rows_dir: fn(profile: String, policy: String) -> String {
     ".jet/test/{profile}/build-{key}"
 }
 
+// A read-only corpus or baseline can be shared by several packages.
+profile_input: fn(root: String, path: String) -> String {
+    if cli_files.is_absolute(path) { return path.copy() }
+    shared5.rooted_join(root, path)
+}
+
 // The rows the profile's `baseline` ledger accepts as failing
 // (kit_known_load), for its code-suite rows; none when it names no ledger.
 // The plan has already refused a `baseline` that isn't a file.
@@ -105,7 +111,7 @@ known2: fn(profile: String, root: String) -> [String:String] {
     facts: shared4_mod.PackageFacts.parse_uncomposed(source, manifest) !! return [String:String]{}
     chosen: facts.test_profile(profile) ?? return [String:String]{}
     ledger: chosen.baseline ?? return [String:String]{}
-    testkit.kit_known_load(shared5.rooted_join(root, ledger))
+    testkit.kit_known_load(profile_input(root, ledger))
 }
 
 // A profile's corpus suites through the testkit pool (jet_testkit
@@ -134,7 +140,10 @@ corpus2: fn(profile: String, root: String, settings: [test_settings.TestSetting]
     loop suite in chosen.suites {
         if suite == test_profiles.TEST_SUITE_TESTS { skip }
         stock: facts.test_suite(suite) ?? skip
-        dir: cli_files.realpath(shared5.rooted_join(package, stock.corpus)) !! return verbs.VerbOutput{stdout: "", stderr: "{site}: couldn't resolve the corpus `{stock.corpus}`: {shared5.io_error_text(err)}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        dir: cli_files.realpath(profile_input(package, stock.corpus)) !! return verbs.VerbOutput{stdout: "", stderr: "{site}: couldn't resolve the corpus `{stock.corpus}`: {shared5.io_error_text(err)}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        if update && shared5.project_output(package, stock.corpus) != Val(dir) {
+            return verbs.VerbOutput{stdout: "", stderr: "{site}: cannot update a corpus outside the project or workspace: `{stock.corpus}`\n", exit_code: verbs.EXIT_USER_ERROR2}
+        }
         dirs.push(dir)
         kinds.push(stock.kind.as_str())
     }
@@ -190,7 +199,7 @@ corpus2: fn(profile: String, root: String, settings: [test_settings.TestSetting]
         options.tiers = ([loop level in levels { golden.kit_golden_tier_of_level(level) ?? level }])
     }
     if chosen.baseline == .Val(ledger) {
-        options.ledger = cli_files.realpath(shared5.rooted_join(package, ledger)) !! return verbs.VerbOutput{stdout: "", stderr: "{site}: couldn't resolve the baseline `{ledger}`: {shared5.io_error_text(err)}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        options.ledger = cli_files.realpath(profile_input(package, ledger)) !! return verbs.VerbOutput{stdout: "", stderr: "{site}: couldn't resolve the baseline `{ledger}`: {shared5.io_error_text(err)}\n", exit_code: verbs.EXIT_USER_ERROR2}
     }
     if update {
         options.bless.all = true
@@ -1047,16 +1056,17 @@ plan10: fn(jet_argv: [String], positionals: [String], show_default: Bool, flags:
         stock: facts.test_suite(suite) ?? skip
         corpus = true
         if stock.kind.as_str() == "ui" { ui = true }
-        directory: rooted_join(root, stock.corpus)
+        directory: profile_input(root, stock.corpus)
         if !cli_files.is_dir(directory) {
             return Val(fail2("E2105", "test suite `{suite}` names the corpus `{stock.corpus}`, which isn't a directory", why3("E2105"), "create the corpus directory or correct `{stock.kind.as_str()}_corpus:` in package.jet", color, verbs.EXIT_USER_ERROR2))
         }
     }
-    if profile.baseline == .Val(ledger) && !cli_files.is_file(rooted_join(root, ledger)) {
+    if profile.baseline == .Val(ledger) && !cli_files.is_file(profile_input(root, ledger)) {
         return Val(fail2("E2105", "test profile `{chosen}` names the baseline `{ledger}`, which isn't a file", why3("E2105"), "create the ledger (one `ID<TAB>card<TAB>reason` row per accepted failure) or correct `baseline:` in package.jet", color, verbs.EXIT_USER_ERROR2))
     }
     code: test_code_layer(root, policy) !! return Val(test_code_refusal(err.message, color))
-    settings: test_settings.layered(test_settings.layered(profile.settings, code), flags)
+    ^settings: test_settings.layered(test_settings.layered(profile.settings, code), flags)
+    if test_project_refusal(^settings, root, color) == .Val(refusal) { return Val(refusal) }
     if test_settings_refusal(settings, corpus, color) == .Val(refusal) {
         return Val(refusal)
     }

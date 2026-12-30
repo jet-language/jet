@@ -1238,6 +1238,31 @@ progress_cursor: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     out
 }
 
+// A call of the code at the address `code`, which takes a place and one
+// argument and answers a word (Core/Mem/Mem.jet __call_code). The code is one
+// this builder made, so it can stop: the check after it takes the stop edge.
+core_call_code: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, args: [Int], type_args: [foundation.TypeID], span: foundation.Span) -> Int {
+    if type_args.len() != 1 || args.len() != 3 {
+        return shared3.fail_slot(^b, span, "core.mem.call_code without its checked argument type and arguments")
+    }
+    word_row: shared3.word_row2(^m)
+    code: shared3.value_as(^m, p, ^b, args[0], word_row, span)
+    if shared3.failed2(b) || code < 0 { return -1 }
+    ^slots: [Int]{}
+    loop arg in args.slice(1, 3) {
+        slot: shared3.expr2(^m, p, ^b, arg)
+        if shared3.failed2(b) || slot < 0 { return -1 }
+        slots.push(slot)
+    }
+    status: shared3.temp2(m, ^b, word_row)
+    ptr_row: shared3.pointer_row2(^m)
+    address: shared3.copy_word(m, ^b, code, ptr_row)
+    start: shared3.args2(^b.f, slots)
+    shared3.emit2(^b.f, shared3.Op2.CallIndirect, status, address, start, slots.len(), b.line)
+    shared3.stop_check(^m, ^b)
+    status
+}
+
 shared3: module {
 // One `#Export(c)` row of the entry module: its checked function's key and
 // its C symbol.
@@ -1294,6 +1319,7 @@ RuntimeIntrinsicKind: enum {
     KeyDebug,
     ListCapacity,
     ListReserveExact,
+    ListEnd,
     ListAppend,
     ListCopy,
     VolatileRead,
@@ -1305,6 +1331,7 @@ RuntimeIntrinsicKind: enum {
     PtrReadMove,
     PtrDropInPlace,
     PtrDropStorage,
+    CallCode,
     ViewFromRaw,
     MemCopy,
     MemFill,
@@ -1314,6 +1341,7 @@ RuntimeIntrinsicKind: enum {
     Unmapping,
     RegionReserve,
     RegionRelease,
+    RegionID,
     ContextTake,
     ContextGive,
     ContextRoom,
@@ -1581,13 +1609,12 @@ f32_bits_signature: fn(table: foundation.Interner, function: foundation.FnBody, 
 // runtime's fma call (ir_float_fma); an address intrinsic is the
 // FunctionAddress of its export; rt_fault_print is a call of the fault
 // report the linker writes; a core.mem operation is its inline lowering
-// (BuildRoutes.jet ir_core_list_leaf, ir_core_stream_store, ir_core_region,
+// (BuildRoutes.jet ir_core_list_leaf, core_list_end, ir_core_stream_store, ir_core_region,
 // BuildSentry.jet ir_core_volatile, ir_core_ptr_move, ir_core_mem_block,
 // ir_core_list_append, ir_core_list_copy, ir_core_alloc_raw and
 // ir_core_free_raw, BuildExpr.jet
 // ir_core_ptr_step and ir_core_view_from_raw); a core.events constructor is
 // its provider call at the call's result type (ir_intrinsic_result):
-// a core.term progress cursor takes its input and borrows the labels;
 // a core.plugin load is the load route over the call's
 // own literal artifact (BuildRoutes.jet ir_plugin_load), a vault's
 // current key the provider's route at the key type (ir_core_vault_current),
@@ -1612,6 +1639,7 @@ intrinsic_call: fn(m: ^Module, p: Program, b: ^Builder, intrinsic: RuntimeIntrin
         .KeyEqual -> core_key_equal(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .KeyCompare -> core_key_compare(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .KeyDebug -> core_key_debug(^m, p, ^b, intrinsic_nodes(args), type_args, span)
+        .ListEnd -> core_list_end(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .ListAppend -> core_list_append(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .ListCopy -> core_list_copy(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .VolatileRead -> core_volatile(^m, p, ^b, "volatile_read", intrinsic_nodes(args), type_args, span)
@@ -1620,13 +1648,14 @@ intrinsic_call: fn(m: ^Module, p: Program, b: ^Builder, intrinsic: RuntimeIntrin
         .PtrOffset -> core_ptr_step(^m, p, ^b, false, intrinsic_nodes(args), type_args, span)
         .PtrByteOffset -> core_ptr_step(^m, p, ^b, true, intrinsic_nodes(args), type_args, span)
         .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .PtrDropStorage -> core_ptr_move(^m, p, ^b, intrinsic.kind, intrinsic_nodes(args), type_args, span)
+        .CallCode -> core_call_code(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .ViewFromRaw -> core_view_from_raw(^m, p, ^b, intrinsic_nodes(args), type_args, span)
         .MemCopy -> core_mem_block(^m, p, ^b, "copy", intrinsic_nodes(args), type_args, span)
         .MemFill -> core_mem_block(^m, p, ^b, "fill", intrinsic_nodes(args), type_args, span)
         .AllocRaw -> core_alloc_raw(^m, p, ^b, intrinsic_nodes(args), span)
         .FreeRaw -> core_free_raw(^m, p, ^b, intrinsic_nodes(args), span)
         .Mapped | .Unmapping -> core_mapping(^m, p, ^b, intrinsic.kind == RuntimeIntrinsicKind.Mapped, intrinsic_nodes(args), span)
-        .RegionReserve | .RegionRelease -> core_region(^m, p, ^b, intrinsic.kind, intrinsic_nodes(args), span)
+        .RegionReserve | .RegionRelease | .RegionID -> core_region(^m, p, ^b, intrinsic.kind, intrinsic_nodes(args), span)
         .MachineProvider -> machine_provider(^m, p, ^b, type_args, intrinsic_nodes(args), span)
         .ContextTake | .ContextGive | .ContextRoom -> core_context_block(^m, p, ^b, intrinsic.kind, intrinsic_nodes(args), span)
         .IterProgress -> {

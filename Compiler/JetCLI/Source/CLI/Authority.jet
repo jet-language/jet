@@ -57,6 +57,12 @@ net_descriptor: fn(allowed: [String], denied: [String]) -> String {
     effect_scope.scope_descriptor("application authority", "", false, Val(entries))
 }
 
+// Positive file grants stay in the loader's paths. A file denial must
+// also reach conditional operations such as a log sink chosen at run time.
+denied_files: fn(denied: [String]) -> [String] {
+    [loop right in denied if effect_scope.scope_kind(foundation.scope_split(right).base) == "path" { "!{right}" }]
+}
+
 // The paths a run's reads and writes are confined to once this invocation's
 // `rows` join the package policy of `authority` (jet_cli_policy_authority):
 // for each access, the policy's paths and the invocation's together, as one
@@ -64,13 +70,16 @@ net_descriptor: fn(allowed: [String], denied: [String]) -> String {
 merged_scope: fn(authority: shared5.Authority2, rows: shared5.InvocationAuthority) -> effect_scope.Paths {
     ^denied: authority.denied.copy()
     denied.extend(parsed_rights(rows.deny))
-    if rows.all { return effect_scope.Paths{net: net_descriptor([String]{"Net"}, denied)} }
+    if rows.all { return effect_scope.Paths{net: net_descriptor([String]{"Net"}, denied), denied_files: denied_files(denied)} }
     allowed: parsed_rights(rows.allow)
     ^grants: authority.granted.copy()
     grants.extend(allowed.copy())
     effect_scope.Paths{
         read: merged_paths(authority.scope.read, authority.granted, allowed, [String]{"FS.Read"}, effect_scope.read_paths(allowed)),
         write: merged_paths(authority.scope.write, authority.granted, allowed, [String]{"FS.Add", "FS.Replace"}, effect_scope.write_paths(allowed)),
+        add: merged_paths(authority.scope.add, authority.granted, allowed, [String]{"FS.Add"}, effect_scope.add_paths(allowed)),
+        replace: merged_paths(authority.scope.replace, authority.granted, allowed, [String]{"FS.Replace"}, effect_scope.replace_paths(allowed)),
+        denied_files: denied_files(denied),
         net: net_descriptor(grants, denied),
     }
 }
@@ -316,10 +325,12 @@ policy_authority: fn(required: [String], authority_policy: shared4.AuthorityPoli
                     loop right in allowed { granted.push(right.copy()) }
                     authority.scope = policy.scope.copy()
                     if authority.scope.read.len() > 0 { granted.push("FS.Read") }
-                    if authority.scope.write.len() > 0 { push_write_leaves(^granted) }
+                    if authority.scope.add.len() > 0 { granted.push("FS.Add") }
+                    if authority.scope.replace.len() > 0 { granted.push("FS.Replace") }
                     authority.granted = sorted_set(granted)
                     authority.denied = if policy.deny == .Val(rows) { policy_effects(rows) } else { [String]{} }
                     authority.scope.net = net_descriptor(allowed, authority.denied)
+                    authority.scope.denied_files = denied_files(authority.denied)
                     authority.records = [authority_mod.Record3]{authority_mod.Record3{allow: allowed.move(), deny: authority.denied.copy()}}
                     authority.authority = if policy.inline_package { "inline Package authority" } else { "package.jet authority" }
                 }
@@ -350,7 +361,8 @@ with_invocation: fn(authority: ^Authority2, invocation: InvocationAuthority?) {
     loop right in rows.allow { granted.push(right) }
     invoked: invocation_scope(invocation)
     if invoked.read.len() > 0 { granted.push("FS.Read") }
-    if invoked.write.len() > 0 { push_write_leaves(^granted) }
+    if invoked.add.len() > 0 { granted.push("FS.Add") }
+    if invoked.replace.len() > 0 { granted.push("FS.Replace") }
     // copy: as `granted` above.
     ^denied: authority.denied.copy()
     loop right in rows.deny { denied.push(right) }
@@ -362,25 +374,26 @@ with_invocation: fn(authority: ^Authority2, invocation: InvocationAuthority?) {
     authority.authority = "{authority.authority} + CLI invocation"
 }
 
-// The write leaves a scoped write grant holds itself: a run whose writes are
-// confined to paths may add and change files only beneath them.
-push_write_leaves: fn(granted: ^[String]) {
-    granted.push("FS.Add")
-    granted.push("FS.Replace")
-}
-
 // The paths `--allow 'FS.Read("<path>")'` and scoped write rows
-// (`--allow 'FS.Replace("<path>")'`) confine a run's reads and writes to: its
-// launch lets the program read, or write, those files and directories and
-// nothing else (Loader.jet x64_confine). A list is empty when the invocation
-// names no such path, or also grants every such access (`-A`, `--allow FS`,
-// `--allow FS.Read`, `--allow FS.Add`, `--allow FS.Replace`).
+// (`--allow 'FS.Add("<path>")'`, `--allow 'FS.Replace("<path>")'`) confine a
+// run's reads and writes to: its launch lets the program read, add, or replace
+// only under those files and directories (Loader.jet x64_confine). A list is
+// empty when the invocation names no such path, or also grants every such
+// access (`-A`, `--allow FS`, `--allow FS.Read`, `--allow FS.Add`,
+// `--allow FS.Replace`).
 invocation_scope: fn(invocation: InvocationAuthority?) -> effect_scope.Paths {
     rows: invocation.copy() ?? return effect_scope.Paths{}
     denied: parsed_rights(rows.deny)
-    if rows.all { return effect_scope.Paths{net: net_descriptor([String]{"Net"}, denied)} }
+    if rows.all { return effect_scope.Paths{net: net_descriptor([String]{"Net"}, denied), denied_files: denied_files(denied)} }
     rights: parsed_rights(rows.allow)
-    effect_scope.Paths{read: effect_scope.read_paths(rights), write: effect_scope.write_paths(rights), net: net_descriptor(rights, denied)}
+    effect_scope.Paths{
+        read: effect_scope.read_paths(rights),
+        write: effect_scope.write_paths(rights),
+        add: effect_scope.add_paths(rights),
+        replace: effect_scope.replace_paths(rights),
+        denied_files: denied_files(denied),
+        net: net_descriptor(rights, denied),
+    }
 }
 
 // File paths and network hosts allowed by the package and invocation.

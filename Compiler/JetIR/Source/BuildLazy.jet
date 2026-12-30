@@ -1,8 +1,10 @@
 // Compiler loop-fusion fast paths (`ir_text_walk`, `ir_text_bytes_walk`,
 // `ir_lines_walk`, `ir_walk_stride*`), shared runtime-call ownership helpers,
-// and `Iter<T>` runtime-handle lowering.
+// and the calls an `Iter<T>` lowers to. Core lays an Iter out and runs it
+// (Core/Collections/Iter.jet); what is built here is the code its head names.
 use foundation: jet_foundation.common
 use body_mod: jet_foundation.body
+use types_mod: jet_foundation.types
 
 // Compiler fast-path loop walkers and shared runtime-call ownership helpers.
 
@@ -28,7 +30,7 @@ input_lines_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     if shared3.failed2(b) || handle < 0 {
         return
     }
-    line_next_walk(^m, p, ^b, label, variable, None, handle_ty, handle, true, body, span)
+    line_next_walk(^m, p, ^b, label, variable, None, handle_ty, handle, true, -1, body, span)
 }
 
 // The step loop over a line handle in this frame, `handle` (handle_ty): each
@@ -37,8 +39,10 @@ input_lines_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
 // line_next's 1 runs the body on the moved line; 0 (end of input) and -1 (a
 // read error, already reported) end the loop. An `owned` handle is dropped as
 // the loop's scope closes, on every exit; any other is borrowed and stays its
-// owner's. With `variable_two` the first binding counts the lines from 0.
-line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, handle_ty: foundation.TypeID, handle: Int, owned: Bool, body: [Int], span: foundation.Span) {
+// owner's. With `variable_two` the first binding counts the lines from 0, and
+// with a `stride` (-1: none) the body runs on every stride-th line from the
+// first; the others are read and dropped.
+line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, handle_ty: foundation.TypeID, handle: Int, owned: Bool, stride: Int, body: [Int], span: foundation.Span) {
     next_helper: shared3.lazy_helper(^m, p, ^b, "line_next", handle_ty, span)
     if next_helper < 0 {
         return
@@ -56,6 +60,7 @@ line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     string_row: shared3.string_row2(^m)
     line_slot: shared3.temp2(m, ^b, pointer_row)
     shared3.emit2(^b.f, shared3.Op2.StackAddress, line_slot, 24, 8, -1, b.line)
+    countdown: shared3.walk_countdown(p, ^m, ^b, stride)
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
     loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
@@ -89,11 +94,22 @@ line_next_walk: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         b.bindings.push(shared3.Binding{name: variable.name.copy(), slot: item, owned: true})
     }
     shared3.close_arm(^m, p, ^b, item, false, span)
+    if countdown >= 0 {
+        // A line between two strides leaves by the ordinary skip edge while
+        // the pass still owns it.
+        zero: shared3.word_const(^m, ^b, 0)
+        between: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, countdown, zero)
+        shared3.open_if(^b.f, between, b.line)
+        shared3.loop_jump(^m, p, ^b, None, false, span)
+        shared3.end2(^b.f, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, countdown, stride, -1, -1, b.line)
+    }
     shared3.stmts2(^m, p, ^b, body)
     closed_loop: shared3.loop_pop_frame(^b)
     shared3.scope_close(^m, ^b)
     if !shared3.stmts_leave(^m, p, b, body) { shared3.live_set_all(^b, closed_loop.lives) }
     shared3.end2(^b.f, b.line)
+    shared3.walk_stride_tick(p, ^m, ^b, countdown)
     shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
@@ -301,28 +317,6 @@ lazy_count: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
     native
 }
 
-// An Iter over `list` (jet_rt_native_iter_from_list), `meta` its element
-// descriptor: a fresh List's header moves in; any other's items are cloned.
-// Items without clone glue have no clone path: their List is uniquely owned
-// by construction (sema), so lowering one that is not fresh is an internal
-// error (I2), never a runtime call through a null clone.
-lazy_iter_from_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, element: foundation.TypeID, meta: Int, row: Int, span: foundation.Span) -> Int {
-    if !(list >= 0 && b.fresh[list]) && !shared3.lazy_type_can_clone(^m, p, element) {
-        return shared3.fail_slot(^b, span, "an Iter over a shared [{shared3.type_name2(m, p, element)}], whose items have no clone")
-    }
-    fresh: list >= 0 && b.fresh[list]
-    moved: shared3.word_const(^m, ^b, if fresh { 1 } else { 0 })
-    shared3.lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_from_list", [Int]{list, meta, moved}, row, if fresh { list } else { -1 })
-}
-
-lazy_plain: fn(symbol: String) -> Bool {
-    symbol == "jet_iter_to_list" || symbol == "jet_iter_collect" || symbol == "jet_iter_next" || symbol == "jet_iter_cycle_replay"
-}
-
-lazy_compared: fn(symbol: String) -> Bool {
-    symbol == "jet_iter_join"
-}
-
 // Whether values of `ty` are scalars: copies no drop can observe.
 lazy_scalar: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> Bool {
     row: shared3.value_type2(^m, p, ty) ?? return false
@@ -384,7 +378,8 @@ lazy_cycle_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     shared3.end2(^b.f, b.line)
     eight: shared3.word_const(^m, ^b, 8)
     buffer_row: shared3.list_alloc_row(^m, p, row)
-    storage: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, eight}, buffer_row)
+    plain: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, eight}, buffer_row)
+    storage: shared3.list_buffer_note(^m, ^b, plain, row)
     shared3.emit2(^b.f, shared3.Op2.Copy, data, storage, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.route_list_header(m, ^b, out, 0, data, total)
@@ -429,102 +424,20 @@ lazy_cycle_list: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     out
 }
 
-// The drain consumes the Iter even on stop. It clears a partial List, but
-// the caller owns the initialized header across the poll in either case.
-lazy_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, handle: Int, row: Int, span: foundation.Span) -> Int {
-    out: shared3.list_empty(^m, p, ^b, row)
-    guard: shared3.guard_until_release(^m, p, ^b, out, span)
-    _: shared3.lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_to_list", [Int]{handle, out}, -1, handle)
-    shared3.unguard_lent_handle_base(^b, guard)
-    out
-}
-
-#Test("a stopped Iter drain drops its header once; success returns it") {
-    loop route in [String]{"jet_iter_to_list", "jet_iter_collect"} {
-        ^m: shared3.module_new()
-        m.user_values = true
-        p: shared3.program_standalone()
-        span: foundation.Span{start: 0, end: 0}
-        iter: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{foundation.TYPE_ID_STRING}})
-        list: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
-        text: shared3.string_row2(^m)
-        ^b: shared3.builder_new(shared3.function_new(^m, "drain", "test:drain.jet.drain", "", "drain.jet", 1))
-        raw: shared3.new_slot(^b, text, shared3.SlotKind.Param, shared3.intern_name(^m, "raw"))
-        sep: shared3.new_slot(^b, text, shared3.SlotKind.Param, shared3.intern_name(^m, "sep"))
-        b.f.param_moved.push(false)
-        b.f.param_moved.push(false)
-        split: shared3.lazy_route(^m, p, ^b, "jet_iter_string_split", iter, [Int]{raw, sep}, span)
-        assert(split >= 0 && b.fresh[split])
-        m.stop_points = true
-        result: shared3.lazy_route(^m, p, ^b, route, list, [Int]{split}, span)
-        assert(result >= 0 && b.fresh[result])
-        assert_eq(b.statement_guards.len(), 0)
-        assert(!b.fresh[split])
-        ^header: -1
-        ^drops: [Int]{}
-        loop (at, op) in b.f.op {
-            if op == .CallRuntime && shared3.name_at(m, b.f.a[at]) == "jet_rt_native_iter_to_list" {
-                header = b.f.args[b.f.b[at] + 1]
-            }
-            if op == .Drop { drops.push(b.f.a[at]) }
-        }
-        assert(header >= 0)
-        assert_eq(header, result)
-        assert_eq(drops, [Int]{header})
-        // Without the caller's release the successful path must still leak.
-        ^missing: [shared3.Finding]{}
-        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^missing)
-        assert_eq(missing.len(), 1)
-        assert_eq(missing[0].rule, shared3.LEAK)
-        shared3.release3(m, ^b, result)
-        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
-        ^findings: [shared3.Finding]{}
-        shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
-        assert_eq(findings.len(), 0)
-    }
-}
-
-#Test("an Iter route that fails before its runtime call leaves no route guard behind") {
-    loop route in [String]{"jet_iter_join", "jet_iter_flatten"} {
-        ^m: shared3.module_new()
-        m.user_values = true
-        p: shared3.program_standalone()
-        span: foundation.Span{start: 0, end: 0}
-        iter: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{foundation.TYPE_ID_STRING}})
-        text: shared3.string_row2(^m)
-        ^b: shared3.builder_new(shared3.function_new(^m, "route", "test:route.jet.route", "", "route.jet", 1))
-        raw: shared3.new_slot(^b, text, shared3.SlotKind.Param, shared3.intern_name(^m, "raw"))
-        sep: shared3.new_slot(^b, text, shared3.SlotKind.Param, shared3.intern_name(^m, "sep"))
-        b.f.param_moved.push(false)
-        b.f.param_moved.push(false)
-        source: shared3.lazy_route(^m, p, ^b, "jet_iter_string_split", iter, [Int]{raw, sep}, span)
-        assert(source >= 0 && b.fresh[source])
-        separator: shared3.fresh_temp(m, ^b, text)
-        m.stop_points = true
-        // A join whose later operand has no value; a flatten whose output is
-        // no Iter. Both fail after the fresh separator was seen.
-        joining: route == "jet_iter_join"
-        operands: if joining { [Int]{source, separator, -1} } else { [Int]{source, separator} }
-        result: shared3.lazy_route(^m, p, ^b, route, if joining { foundation.TYPE_ID_STRING } else { foundation.TYPE_ID_INT }, operands, span)
-        assert_eq(result, -1)
-        assert(shared3.failed2(b))
-        // The enclosing statement still owns the fresh separator and clears
-        // its own guards; the route leaves none of its own.
-        assert(b.fresh[separator])
-        assert_eq(b.statement_guards.len(), 0)
-    }
+// Every item `handle` has left, as a List of row `row`: Core's collector
+// takes the Iter over, and ends it on a stop as on success.
+lazy_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, handle: Int, element: foundation.TypeID, row: Int, span: foundation.Span) -> Int {
+    drain: shared3.core_role_row(p, "IterToList") ?? return shared3.fail_slot(^b, span, "Core role IterToList absent from the program")
+    items: shared3.call_row_typed_values(^m, p, ^b, drain, [foundation.TypeID]{element}, [Int]{handle}, span)
+    if shared3.failed2(b) { return -1 }
+    shared3.adapt(^m, p, ^b, items, row, span)
 }
 
 // ---------------------------------------------------------------------------
-// Closure adapters.
+// Pulls.
 
-// The single-callback Iter adapters over an Iter source.
-lazy_callback_route: fn(symbol: String) -> Bool {
-    symbol == "jet_iter_map" || symbol == "jet_iter_try_map" || symbol == "jet_iter_try_filter" || symbol == "jet_iter_dedup_by" || symbol == "jet_iter_chunk_while"
-}
-
-// A pull initializes the slot only on success. A stopped transfer is
-// cleaned up by the runtime before the call returns.
+// A pull initializes the slot only on success. Core ends an item whose
+// transfer stops before the call returns.
 cursor_slot: fn(m: ^shared3.Module, b: ^shared3.Builder, row: Int) -> Int {
     pointer: shared3.pointer_row2(^m)
     slot: shared3.temp2(m, ^b, pointer)
@@ -533,11 +446,24 @@ cursor_slot: fn(m: ^shared3.Module, b: ^shared3.Builder, row: Int) -> Int {
     slot
 }
 
-cursor_pull: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, source: Int, slot: Int) -> Int {
-    word: shared3.word_row2(^m)
-    present: shared3.runtime3(^m, ^b, "jet_rt_native_iter_pull", [Int]{source, slot}, word)
-    zero: shared3.word_const(^m, ^b, 0)
-    shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, present, zero)
+// The address `bytes` into `base`, as the `*T` of element type `pointee`.
+priv ir_pointer_to: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, base: Int, bytes: Int, pointee: foundation.TypeID, span: foundation.Span) -> Int {
+    pointer_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Ptr", args: [foundation.TypeID]{pointee}})
+    row: shared3.value_type2(^m, p, pointer_ty) ?? return shared3.type_fail(m, p, ^b, span, pointer_ty)
+    address: shared3.temp2(m, ^b, row)
+    shared3.emit2(^b.f, shared3.Op2.Offset, address, base, bytes, -1, b.line)
+    address
+}
+
+// Core's pull of the live Iter in `source`, which it only borrows: true with
+// the next item, of row `row`, moved into `slot`; false at the end.
+cursor_pull: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, source: Int, slot: Int, row: Int, span: foundation.Span) -> Int {
+    pull: shared3.core_role_row(p, "IterPull") ?? return shared3.fail_slot(^b, span, "Core role IterPull absent from the program")
+    element: shared3.row_ty2(m, p, row)
+    head: shared3.address_at(^m, ^b, source, 0)
+    item: ir_pointer_to(^m, p, ^b, slot, 0, element, span)
+    if shared3.failed2(b) { return -1 }
+    shared3.call_row_typed_values(^m, p, ^b, pull, [foundation.TypeID]{element}, [Int]{head, item}, span)
 }
 
 // A successful pull transfers ownership. A word is taken, not projected
@@ -632,178 +558,7 @@ priv scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expressio
     loop child in children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
 }
 
-// File, stdin and process streams use the same callback pair and ownership
-// contract as an escaping Iterator. Borrowed handles do not transfer release.
-lines_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, handle_ty: foundation.TypeID, payload: Int, span: foundation.Span) -> Int {
-    iter_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{foundation.TYPE_ID_STRING}})
-    iter_row: shared3.value_type2(^m, p, iter_ty) ?? return shared3.fail_slot(^b, span, "type {shared3.type_name2(m, p, iter_ty)}")
-    next_helper: shared3.lazy_helper(^m, p, ^b, "line_next", handle_ty, span)
-    if next_helper < 0 { return -1 }
-    release_helper: shared3.lazy_helper(^m, p, ^b, "line_release", handle_ty, span)
-    if release_helper < 0 { return -1 }
-    meta: shared3.lazy_meta(^m, p, ^b, foundation.TYPE_ID_STRING, span)
-    if shared3.failed2(b) { return -1 }
-    row: b.f.slot_type[payload]
-    if m.types[row].kind == .Aggregate && b.fresh[payload] {
-        return iterator_source(^m, p, ^b, payload, row, meta, next_helper, release_helper, iter_row, -1, span)
-    }
-    moved: shared3.lazy_moved(p, ^m, ^b, payload)
-    adapter: cursor_adapter(^m, ^b, payload, next_helper, release_helper, 0, false)
-    shared3.runtime3(^m, ^b, "jet_rt_native_iter_iterator_source", [Int]{adapter, moved, meta}, iter_row)
-}
-
-// One frame descriptor for word handles and inline state. A projected
-// cursor additionally supplies its checked extent fields.
-cursor_adapter: fn(m: ^shared3.Module, b: ^shared3.Builder, payload: Int, next_helper: Int, release_helper: Int, width: Int, projected: Bool) -> Int {
-    pointer_row: shared3.pointer_row2(^m)
-    adapter: shared3.temp2(m, ^b, pointer_row)
-    shared3.emit2(^b.f, shared3.Op2.StackAddress, adapter, if projected { 72 } else { 32 }, 8, -1, b.line)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 0, payload, b.line)
-    next_address: shared3.lazy_address(^m, ^b, next_helper)
-    release_address: shared3.lazy_address(^m, ^b, release_helper)
-    bytes: shared3.word_const(^m, ^b, width)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 8, next_address, b.line)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 16, release_address, b.line)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 24, bytes, b.line)
-    adapter
-}
-
-// Hand the runtime a frame snapshot, not an independently allocated box.
-// The source takes the snapshot's contents even if extent validation stops.
-iterator_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: Int, cursor_row: Int, meta: Int, next_helper: Int, release_helper: Int, iter_row: Int, bounded: Int, span: foundation.Span) -> Int {
-    pointer_row: shared3.pointer_row2(^m)
-    size: shared3.align8(m.types[cursor_row].size)
-    width: if size < 8 { 8 } else { size }
-    storage: shared3.temp2(m, ^b, pointer_row)
-    shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, width, 8, -1, b.line)
-    shared3.store_at(^m, p, ^b, storage, 0, value)
-    // A cursor of Core that keeps its place in other fields lends none: it
-    // is pulled like any source, without an extent or a replay.
-    placed: if bounded < 0 { "" } else if bounded < 2 { "offset" } else if bounded < 5 { "state" } else { "source" }
-    lends: if placed != "" && shared3.member_of_row(^m, p, cursor_row, placed) == None { -1 } else { bounded }
-    positional: lends == 0 || lends == 1
-    replayable: lends >= 2 && lends <= 4
-    transparent: lends == 5
-    counted: if lends < 0 { counted_extent(^m, p, cursor_row) } else { None }
-    lends_count: counted != None
-    adapter: cursor_adapter(^m, ^b, storage, next_helper, release_helper, width, positional || replayable || transparent || lends_count)
-    // A positional cursor lends its upstream handle and position to replay and
-    // its immutable extent to progress. Project checked members, not a
-    // presumed struct layout. The ordinary next/release callbacks own it.
-    if positional {
-        loop (index, field) in [String]{"source", "offset", "stride", "limit", "emitted"} {
-            member: shared3.member_of_row(^m, p, cursor_row, field) ?? return shared3.fail_slot(^b, span, "missing positional cursor field {field}")
-            if member.boxed || m.types[member.ty].size != 8 { return shared3.fail_slot(^b, span, "non-word positional cursor field {field}") }
-            word: if field == "emitted" {
-                shared3.word_const(^m, ^b, member.offset)
-            } else { shared3.load_word(p, ^m, ^b, storage, member.offset) }
-            shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 32 + index * 8, word, b.line)
-        }
-    }
-    // A replayable non-positional cursor lends its upstream handle, resettable
-    // `state` offset, and length-preservation flag (1 for map, 0 for unknown).
-    if replayable {
-        source_member: shared3.member_of_row(^m, p, cursor_row, "source") ?? return shared3.fail_slot(^b, span, "missing replay cursor field source")
-        if source_member.boxed || m.types[source_member.ty].size != 8 { return shared3.fail_slot(^b, span, "non-word replay cursor field source") }
-        state_member: shared3.member_of_row(^m, p, cursor_row, "state") ?? return shared3.fail_slot(^b, span, "missing replay cursor field state")
-        if state_member.boxed || m.types[state_member.ty].size != 8 { return shared3.fail_slot(^b, span, "non-word replay cursor field state") }
-        upstream_word: shared3.load_word(p, ^m, ^b, storage, source_member.offset)
-        length_flag: shared3.word_const(^m, ^b, if lends == 4 { 1 } else { 0 })
-        state_offset: shared3.word_const(^m, ^b, state_member.offset)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 32, upstream_word, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 40, length_flag, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 64, state_offset, b.line)
-    }
-    // A transparent non-replayable cursor (`scan`) lends its upstream handle
-    // alone so progress reports its exact length while `cycle()` refuses it.
-    if transparent {
-        source_member: shared3.member_of_row(^m, p, cursor_row, "source") ?? return shared3.fail_slot(^b, span, "missing transparent cursor field source")
-        if source_member.boxed || m.types[source_member.ty].size != 8 { return shared3.fail_slot(^b, span, "non-word transparent cursor field source") }
-        upstream_word: shared3.load_word(p, ^m, ^b, storage, source_member.offset)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 32, upstream_word, b.line)
-    }
-    // A counted cursor lends where its payload keeps its source and extent
-    // words; progress reads them live, as its next leaves them.
-    if counted == .Val(offsets) {
-        loop (index, offset) in offsets {
-            word: shared3.word_const(^m, ^b, offset)
-            shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 32 + index * 8, word, b.line)
-        }
-    }
-    // Bit 4 marks inline storage; low bits select the positional extent
-    // contract; bit 8 marks a counted extent; bit 16 marks a replayable
-    // non-positional cursor; bit 32 marks a non-replayable transparent extent.
-    mode: if positional { 6 + lends } else if replayable { 21 } else if transparent { 37 } else if lends_count { 13 } else { 5 }
-    owned: shared3.word_const(^m, ^b, mode)
-    shared3.runtime3(^m, ^b, "jet_rt_native_iter_iterator_source", [Int]{adapter, owned, meta}, iter_row)
-}
-
-// The payload offsets of the source, `extent_ahead` and `extent_rest` words
-// a counted cursor keeps current (core.collections.iter RepeatSource and
-// DropLastSource; runtime iter_counted_remaining), in that order. None for
-// any other cursor: only a Core declaration lends them, so a user
-// Iterator's fields never become a runtime contract.
-counted_extent: fn(m: ^shared3.Module, p: shared3.Program, cursor_row: Int) -> [Int]? {
-    nominal: shared3.nominal_name(m, p, shared3.untag2(m, p, shared3.row_ty2(m, p, cursor_row))) ?? return None
-    if !shared3.nominal_key(p, nominal).starts_with("<corelib>/") { return None }
-    ^offsets: [Int]{}
-    loop field in [String]{"source", "extent_ahead", "extent_rest"} {
-        member: shared3.member_of_row(^m, p, cursor_row, field) ?? return None
-        if member.boxed || m.types[member.ty].size != 8 { return None }
-        offsets.push(member.offset)
-    }
-    Val(offsets)
-}
-
-// The id of lazy.iterator_child(input) -> Iter for the Iterator type
-// `cursor_ty` with items `item_ty`: the value in the slot `input` moves into
-// the owned source ir_iterator_source makes, and the call returns that Iter.
-// Built on first use, keyed by the type as ir_iterator_helper keys its roles.
-iterator_child_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cursor_ty: foundation.TypeID, item_ty: foundation.TypeID, next_symbol: String, span: foundation.Span) -> Int {
-    key: "lazy.iterator_child<{foundation.type_carrier_identity(shared3.tid_syntax(m, p, cursor_ty))}>"
-    if shared3.keyed_function(m, key) == .Val(known) {
-        if known < 0 { return shared3.fail_slot(^b, span, "lazy.iterator_child of {shared3.type_name2(m, p, cursor_ty)}") }
-        return known
-    }
-    cursor_row: shared3.value_type2(^m, p, cursor_ty) ?? return shared3.fail_slot(^b, span, "type {shared3.type_name2(m, p, cursor_ty)}")
-    if m.types[cursor_row].kind == .Unit {
-        return shared3.fail_slot(^b, span, "a flatten over {shared3.type_name2(m, p, cursor_ty)}, an Iterator with no state")
-    }
-    next_helper: iterator_helper(^m, p, ^b, "iterator_next", cursor_ty, next_symbol, span)
-    if next_helper < 0 { return -1 }
-    release_helper: iterator_helper(^m, p, ^b, "iterator_release", cursor_ty, next_symbol, span)
-    if release_helper < 0 { return -1 }
-    id: shared3.reserve_slot(^m, key)
-    ^a: shared3.builder_new(shared3.hashed_function(^m, "lazy.iterator_child", key, "jet_ir_lazy_iterator_child_", "", 0))
-    iterator_child_body(^m, p, ^a, cursor_row, item_ty, next_helper, release_helper, span)
-    failed: shared3.failed2(a)
-    message: a.error.copy()
-    shared3.resolve_deferred(^m, p, ^a)
-    m.functions[id] = a.f.move()
-    if failed {
-        shared3.function_bind(^m, key, -1)
-        return shared3.fail_slot(^b, span, message)
-    }
-    id
-}
-
-// lazy.iterator_child(input) -> Iter: the value the flatten adapter pulled
-// into the slot `input` moves into its own source; the adapter frees the slot
-// and never drops what it held.
-iterator_child_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, cursor_row: Int, item_ty: foundation.TypeID, next_helper: Int, release_helper: Int, span: foundation.Span) {
-    pointer_row: shared3.pointer_row2(^m)
-    a.f.result = pointer_row
-    input: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "input"))
-    meta: shared3.lazy_meta(^m, p, ^a, item_ty, span)
-    if shared3.failed2(a) { return }
-    value: shared3.load_at2(m, ^a, input, 0, cursor_row)
-    // The adapter retires the input cell without dropping its contents.
-    a.fresh[value] = true
-    source: iterator_source(^m, p, ^a, value, cursor_row, meta, next_helper, release_helper, pointer_row, -1, span)
-    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, source, -1, -1, a.line)
-}
-
-// The id of helper `role` (iterator_next, iterator_release) of the Iterator
+// The id of helper `role` (iterator_next, iterator_manage) of the Iterator
 // type `cursor_ty`, whose `next` is `next_symbol`, built on first use as
 // ir_lazy_helper builds its roles; -1 with `b` failed when its body cannot be
 // built. A type has one Iterator `next`, so the type keys the helper.
@@ -815,7 +570,7 @@ iterator_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     }
     id: shared3.reserve_slot(^m, key)
     ^a: shared3.builder_new(shared3.hashed_function(^m, "lazy.{role}", key, "jet_ir_lazy_{role}_", "", 0))
-    if role == "iterator_next" { iterator_next_body(^m, p, ^a, cursor_ty, next_symbol, span) } else { iterator_release_body(^m, p, ^a, cursor_ty, span) }
+    if role == "iterator_next" { iterator_next_body(^m, p, ^a, cursor_ty, next_symbol, span) } else { iterator_manage_body(^m, p, ^a, cursor_ty, next_symbol, span) }
     failed: shared3.failed2(a)
     message: a.error.copy()
     shared3.resolve_deferred(^m, p, ^a)
@@ -827,9 +582,33 @@ iterator_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     id
 }
 
+// The function row of member `name` of the cursor whose `next` is
+// `next_symbol`. Only Core's cursors have the members an Iter's code reads
+// (Core/Collections/Iter.jet): a user Iterator's own never become a contract.
+priv ir_cursor_member: fn(p: shared3.Program, next_symbol: String, name: String) -> Int? {
+    if !next_symbol.starts_with("method:<corelib>/") { return None }
+    owner: next_symbol.byte_slice(0..<types_mod.symbol_key_leaf_start(next_symbol))
+    shared3.function_row2(p, "{owner}{name}")
+}
+
+// The call of cursor member `row` on the cursor lent at `payload`, with the
+// output pointer `slot` when the member fills one (-1: none).
+priv ir_cursor_call: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, row: Int, cursor_ty: foundation.TypeID, cursor_row: Int, payload: Int, slot: Int, span: foundation.Span) -> Int {
+    type_args: shared3.owner_args2(^m, p, p.functions[row], cursor_ty) ?? return shared3.fail_slot(^a, span, "Iterator {shared3.type_name2(m, p, cursor_ty)}, which does not spell its owner's type arguments")
+    ^receiver: payload
+    if m.types[cursor_row].kind != .Aggregate && shared3.receiver_access2(p.functions[row].kind) != "write" {
+        receiver = shared3.load_at2(m, ^a, payload, 0, cursor_row)
+    }
+    slots: if slot < 0 { [Int]{receiver} } else { [Int]{receiver, slot} }
+    moves: [loop _ in slots { false }]
+    shared3.call_row_emit(^m, p, ^a, row, type_args, slots, moves, [shared3.WriteBack]{}, [shared3.WriteBack]{}, [shared3.BoxLend]{}, span)
+}
+
 // lazy.iterator_next(payload, output) -> 0 at end, 1 with the moved item's
-// value in `output`, -1 stopped. The node lends its cursor storage to
-// `next`; a mutable receiver can update it in place.
+// value in `output`, -1 stopped. The block lends its cursor to `next`, or to
+// the `__iter_fill` a Core cursor has beside it, which moves the item into
+// `output` with no Option box between; a mutable receiver can update the
+// cursor in place.
 iterator_next_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, cursor_ty: foundation.TypeID, next_symbol: String, span: foundation.Span) {
     pointer_row: shared3.pointer_row2(^m)
     word_row: shared3.word_row2(^m)
@@ -844,6 +623,21 @@ iterator_next_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Build
     ^receiver: payload
     if !aggregate && shared3.receiver_access2(p.functions[next_row].kind) != "write" {
         receiver = shared3.load_at2(m, ^a, payload, 0, cursor_row)
+    }
+    if ir_cursor_member(p, next_symbol, "__iter_fill") == .Val(fill_row) {
+        slot_ty: shared3.callee_fact(^m, p, a, fill_row, next_args, p.functions[fill_row].params[0].ty, span)
+        slot_row: shared3.value_type2(^m, p, slot_ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, slot_ty)}")
+        slot: shared3.temp2(m, ^a, slot_row)
+        shared3.emit2(^a.f, shared3.Op2.Offset, slot, output, 0, -1, a.line)
+        filled: ir_cursor_call(^m, p, ^a, fill_row, cursor_ty, cursor_row, payload, slot, span)
+        if shared3.failed2(a) { return }
+        shared3.open_if(^a.f, filled, a.line)
+        moved: shared3.word_const(^m, ^a, 1)
+        shared3.emit2(^a.f, shared3.Op2.Return, -1, moved, -1, -1, a.line)
+        shared3.end2(^a.f, a.line)
+        done: shared3.word_const(^m, ^a, 0)
+        _: shared3.emit2(^a.f, shared3.Op2.Return, -1, done, -1, -1, a.line)
+        return
     }
     outcome: shared3.call2(^m, p, ^a, next_symbol, next_args, receiver, [shared3.WriteBack]{}, [foundation.CallArg2]{}, span)
     if shared3.failed2(a) || outcome < 0 {
@@ -866,19 +660,87 @@ iterator_next_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Build
     _: shared3.emit2(^a.f, shared3.Op2.Return, -1, done, -1, -1, a.line)
 }
 
-// lazy.iterator_release(payload): the source owns the cursor, so retire it
-// as at scope end (Close before drop). The node owns the storage itself.
-iterator_release_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, cursor_ty: foundation.TypeID, span: foundation.Span) {
+// lazy.iterator_manage(payload, what): what an Iter's head asks of the cursor
+// in its block (Core/Collections/Iter.jet). ITER_RETIRE closes and drops the
+// cursor as at scope end (lazy.retire), with no stop point between the two;
+// the others answer from the cursor's own member, or as a cursor of unknown
+// extent that gives its items once.
+iterator_manage_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, cursor_ty: foundation.TypeID, next_symbol: String, span: foundation.Span) {
     pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    a.f.result = word_row
+    // The asker polls: an answer is never read on a stop.
+    a.stopping = true
     cursor_row: shared3.value_type2(^m, p, cursor_ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, cursor_ty)}")
     aggregate: m.types[cursor_row].kind == .Aggregate
     payload: shared3.new_slot(^a, if aggregate { cursor_row } else { pointer_row }, shared3.SlotKind.Param, shared3.intern_name(^m, "payload"))
-    value: if aggregate { payload } else { shared3.load_at2(m, ^a, payload, 0, cursor_row) }
-    glue: shared3.close_glue2(^m, p, ^a, cursor_row, false, span)
-    if shared3.failed2(a) { return }
-    if glue >= 0 { shared3.close_call(^a, glue, value) }
-    if shared3.has_drop2(m, a, value) { shared3.emit2(^a.f, shared3.Op2.Drop, -1, value, -1, -1, a.line) }
-    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    what: shared3.new_slot(^a, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "what"))
+    retire: shared3.lazy_helper(^m, p, ^a, "retire", cursor_ty, span)
+    if retire < 0 { return }
+    zero: shared3.word_const(^m, ^a, 0)
+    ending: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, what, zero)
+    shared3.open_if(^a.f, ending, a.line)
+    place: shared3.address_at(^m, ^a, payload, 0)
+    cursor: shared3.args2(^a.f, [Int]{place})
+    shared3.emit2(^a.f, shared3.Op2.Call, -1, retire, cursor, 1, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, zero, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    loop (index, name) in [String]{"__iter_extent", "__iter_replays", "__iter_rewind"} {
+        row: ir_cursor_member(p, next_symbol, name) ?? skip
+        code: shared3.word_const(^m, ^a, index + 1)
+        asked: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, what, code)
+        shared3.open_if(^a.f, asked, a.line)
+        answer: ir_cursor_call(^m, p, ^a, row, cursor_ty, cursor_row, payload, -1, span)
+        if shared3.failed2(a) { return }
+        // The extent is a word already; a Bool answers as 1 or 0.
+        word: shared3.temp2(m, ^a, word_row)
+        shared3.emit2(^a.f, shared3.Op2.Copy, word, if answer < 0 { zero } else { answer }, -1, -1, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Return, -1, word, -1, -1, a.line)
+        shared3.end2(^a.f, a.line)
+    }
+    // Only the extent has a default other than 0.
+    unknown: shared3.word_const(^m, ^a, -1)
+    one: shared3.word_const(^m, ^a, 1)
+    extent: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, what, one)
+    shared3.open_if(^a.f, extent, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, unknown, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    _: shared3.emit2(^a.f, shared3.Op2.Return, -1, zero, -1, -1, a.line)
+}
+
+
+// The cell a walk keeps `list` in, a List it owns, with no step taken: the
+// open scope ends what the steps leave (lazy.rest), whichever way it is left.
+priv ir_taken_cell: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, span: foundation.Span) -> Int {
+    rest: shared3.lazy_helper(^m, p, ^b, "rest", shared3.row_ty2(m, p, row), span)
+    if rest < 0 { return -1 }
+    pointer_row: shared3.pointer_row2(^m)
+    word_row: shared3.word_row2(^m)
+    cell: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, shared3.TAKEN_AT + 8, 8, -1, b.line)
+    zero: shared3.word_const(^m, ^b, 0)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, shared3.TAKEN_AT, zero, b.line)
+    shared3.store_at(^m, p, ^b, cell, 0, list)
+    if shared3.failed2(b) { return -1 }
+    armed: shared3.new_slot(^b, word_row, shared3.SlotKind.Local, -1)
+    shared3.emit2(^b.f, shared3.Op2.Const, armed, 1, -1, -1, b.line)
+    flag: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    b.bindings.push(shared3.Binding{name: "", slot: cell})
+    b.closes.push(shared3.Close2{slot: cell, armed: armed, glue: rest, members_only: false, flag: flag})
+    cell
+}
+
+// The next item of the taken List in `cell`, which its step owns: the cell
+// counts it as taken before the body runs.
+priv ir_taken_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cell: Int, row: Int) -> Int {
+    index: shared3.load_word(p, ^m, ^b, cell, shared3.TAKEN_AT)
+    one: shared3.word_const(^m, ^b, 1)
+    after: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, index, one)
+    data: shared3.load_word(p, ^m, ^b, cell, 16)
+    address: shared3.element_address(p, ^m, ^b, data, index, shared3.list_stride(m, row))
+    item: cursor_item(m, ^b, address, row)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, shared3.TAKEN_AT, after, b.line)
+    item
 }
 
 // Whole cursor items and individual entry fields use the same binding path.
@@ -892,17 +754,20 @@ priv lazy_bind_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
 }
 
 // An opaque Iter is already an owned cursor. Keep it in the loop scope and
-// pull into one reusable frame cell. Each pass owns the item before any
-// check, stride guard or body edge can leave that pass.
-lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: foundation.Span, map_entries: Bool{false}) {
+// pull into one reusable frame cell. A `taken` List is walked where its items
+// lie, each moving out of it (ir_taken_cell). Each pass owns the item before
+// any check, stride guard or body edge can leave that pass.
+lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: foundation.Span, map_entries: Bool{false}, taken: Bool{false}) {
     int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
     shared3.scope_open(^b)
-    cursor: shared3.own3(^m, p, ^b, source)
+    cursor: if taken { ir_taken_cell(^m, p, ^b, source, row, span) } else { shared3.own3(^m, p, ^b, source) }
     if shared3.failed2(b) || cursor < 0 { return }
-    b.fresh[cursor] = false
-    b.bindings.push(shared3.Binding{name: "", slot: cursor, owned: true})
+    if !taken {
+        b.fresh[cursor] = false
+        b.bindings.push(shared3.Binding{name: "", slot: cursor, owned: true})
+    }
     has_value: m.types[row].kind != .Unit
-    slot: cursor_slot(^m, ^b, row)
+    slot: if taken { -1 } else { cursor_slot(^m, ^b, row) }
     one: shared3.word_const(^m, ^b, 1)
     zero: shared3.word_const(^m, ^b, 0)
     index: shared3.word_const(^m, ^b, 0)
@@ -912,7 +777,12 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
-    more: cursor_pull(^m, p, ^b, cursor, slot)
+    more: if taken {
+        at: shared3.load_word(p, ^m, ^b, cursor, shared3.TAKEN_AT)
+        length: shared3.load_word(p, ^m, ^b, cursor, 0)
+        shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, at, length)
+    } else { cursor_pull(^m, p, ^b, cursor, slot, row, span) }
+    if shared3.failed2(b) { return }
     shared3.exit_unless(m, ^b, more, exit)
     step_block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     mark: b.bindings.len()
@@ -921,7 +791,7 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     ^item: -1
     owned: has_value && m.types[row].drop.id != U32{0}
     if has_value {
-        item = cursor_item(m, ^b, slot, row)
+        item = if taken { ir_taken_item(^m, p, ^b, cursor, row) } else { cursor_item(m, ^b, slot, row) }
         b.fresh[item] = false
     }
     if map_entries && variable_two == .Val(second) {
@@ -974,11 +844,72 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
 }
 
 shared3: module {
-// The runtime took over the Iter in `slot`: a fresh temporary is no longer
+// Where the cell of a taken List keeps the index after its 24-byte header.
+TAKEN_AT: 24
+
+// Closes and drops the items of `list`, of row `row`, from slot `index` on, in
+// order; nothing for items that need neither. No stop point stands between
+// two items, so one whose Close stops never leaks the items after it.
+ir_end_items: fn(m: ^Module, p: Program, a: ^Builder, list: Int, index: Int, row: Int, span: foundation.Span) {
+    glue: close_glue2(^m, p, ^a, row, false, span)
+    if failed2(a) || m.types[row].kind == .Unit || (glue < 0 && m.types[row].drop.id == U32{0}) { return }
+    one: word_const(^m, ^a, 1)
+    length: list_length(p, ^m, ^a, list)
+    data: list_data2(p, ^m, ^a, list)
+    exit: open2(^a.f, Op2.Block, a.line)
+    _: open2(^a.f, Op2.Loop, a.line)
+    more: bool_op(p, ^m, ^a, Op2.Lt, index, length)
+    exit_unless(m, ^a, more, exit)
+    address: element_address(p, ^m, ^a, data, index, list_stride(m, row))
+    item: load_at2(m, ^a, address, 0, row)
+    if glue >= 0 { close_call(^a, glue, item) }
+    if has_drop2(m, a, item) { emit2(^a.f, Op2.Drop, -1, item, -1, -1, a.line) }
+    emit2(^a.f, Op2.Add, index, index, one, OVERFLOW_WRAP, a.line)
+    emit2(^a.f, Op2.Br, -1, 0, -1, -1, a.line)
+    end2(^a.f, a.line)
+    end2(^a.f, a.line)
+}
+
+// lazy.end(list, from): ends the items of the List at `list` from slot `from`
+// on; the caller empties the header (BuildRoutes.jet core_list_end).
+list_end_body: fn(m: ^Module, p: Program, a: ^Builder, element: foundation.TypeID, span: foundation.Span) {
+    word_row: word_row2(^m)
+    a.stopping = true
+    source: new_slot(^a, pointer_row2(^m), SlotKind.Param, intern_name(^m, "list"))
+    from: new_slot(^a, word_row, SlotKind.Param, intern_name(^m, "from"))
+    row: value_type2(^m, p, element) ?? return fail(^a, span, "type {type_name2(m, p, element)}")
+    list_ty: type_make2(^m, p, foundation.TypeView.List{element: element})
+    list_row: value_type2(^m, p, list_ty) ?? return fail(^a, span, "type {type_name2(m, p, list_ty)}")
+    list: load_at2(m, ^a, source, 0, list_row)
+    first: copy_word(m, ^a, from, word_row)
+    ir_end_items(^m, p, ^a, list, first, row, span)
+    _: emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+}
+
+// lazy.rest(cell): what a walk that takes a List's items over leaves of it
+// (ir_list_walk_taken). `cell` holds the List's header, then the index of the
+// first item no step took: it and the items after it close and drop in order,
+// then the emptied List frees its buffer.
+list_rest_body: fn(m: ^Module, p: Program, a: ^Builder, element: foundation.TypeID, span: foundation.Span) {
+    pointer_row: pointer_row2(^m)
+    a.stopping = true
+    cell: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "cell"))
+    row: value_type2(^m, p, element) ?? return fail(^a, span, "type {type_name2(m, p, element)}")
+    list_ty: type_make2(^m, p, foundation.TypeView.List{element: element})
+    list_row: value_type2(^m, p, list_ty) ?? return fail(^a, span, "type {type_name2(m, p, list_ty)}")
+    list: load_at2(m, ^a, cell, 0, list_row)
+    first: load_word(p, ^m, ^a, cell, TAKEN_AT)
+    ir_end_items(^m, p, ^a, list, first, row, span)
+    if failed2(a) { return }
+    zero: word_const(^m, ^a, 0)
+    emit2(^a.f, Op2.Store, -1, list, 0, zero, a.line)
+    emit2(^a.f, Op2.Drop, -1, list, -1, -1, a.line)
+    _: emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+}
+
+// The runtime took over the handle in `slot`: a fresh temporary is no longer
 // the frame's to drop; a variable moved into the route is cleared, so its
-// scope-end drop (jet_rt_native_iter_drop, null-safe) does nothing. One read out
-// of a larger value (`payload.task.join()`) is marked as moved out of it, or
-// the holder would end it again.
+// scope-end drop, which skips a null handle, does nothing.
 lazy_consumed: fn(m: Module, b: ^Builder, slot: Int) {
     if slot < 0 {
         return
@@ -991,34 +922,23 @@ lazy_consumed: fn(m: Module, b: ^Builder, slot: Int) {
     close_disarm(^b, slot)
 }
 
-// A runtime route that takes over the Iter in `taken` (-1: none), whatever
+// A runtime route that takes over the handle in `taken` (-1: none), whatever
 // its outcome: the slot is cleared (ir_lazy_consumed) before the route's stop
-// check, so a stop edge never drops an Iter the runtime already owns.
-// `closure` is a callback box the route takes over with it (-1: none).
-// A String result is written by the route's `_into` export into a fresh
-// frame cell passed ahead of `args` (as ir_runtime_into).
-lazy_runtime: fn(p: Program, m: ^Module, b: ^Builder, symbol: String, args: [Int], ty: Int, taken: Int, closure: Int{-1}) -> Int {
-    text: text_row2(m, ty)
-    ^full: [Int]{}
+// check, so a stop edge never drops a handle the runtime already owns.
+lazy_runtime: fn(p: Program, m: ^Module, b: ^Builder, symbol: String, args: [Int], ty: Int, taken: Int) -> Int {
     dst: if ty >= 0 { fresh_temp(m, ^b, ty) } else { -1 }
-    if text {
-        emit2(^b.f, Op2.StackAddress, dst, 24, 8, -1, b.line)
-        full.push(dst)
-    }
-    loop arg in args { full.push(arg) }
-    name: if text { "{symbol}_into" } else { symbol.copy() }
-    start: args2(^b.f, full)
+    start: args2(^b.f, args)
     ^mask: 0
-    loop (idx, arg) in full {
-        if arg >= 0 && (arg == taken || arg == closure) { mask |= 1 << idx }
+    loop (idx, arg) in args {
+        if arg >= 0 && arg == taken { mask |= 1 << idx }
     }
     if mask != 0 {
         b.f.call_move_masks.push(b.f.op.len())
         b.f.call_move_masks.push(mask)
     }
-    emit2(^b.f, Op2.CallRuntime, if text { -1 } else { dst }, intern_name(^m, name), start, full.len(), b.line)
+    emit2(^b.f, Op2.CallRuntime, dst, intern_name(^m, symbol), start, args.len(), b.line)
     lazy_consumed(m, ^b, taken)
-    if route_can_stop(m, name) { stop_check(^m, ^b) }
+    if route_can_stop(m, symbol) { stop_check(^m, ^b) }
     dst
 }
 
@@ -1212,17 +1132,13 @@ text_bytes_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variabl
 }
 
 // `loop line in reader.lines()` / `loop line in io.stdin().lines()` /
-// `loop line in child.stdout.lines()`. A fresh stdin handle with no stride
-// reads each line into the binding (ir_stdin_lines_walk); any other file or
-// stdin handle with no stride is read in place, a line per step
-// (ir_line_next_walk), a fresh one owned by the loop and a kept one
-// borrowed. Otherwise the handle's line source (ir_lines_source) is walked as
-// any other Iter: a fresh handle is moved into it; a kept file or stdin
-// handle is borrowed, and both read lazily, a line per
-// pull. A kept process stream is cloned at init, so the Iter holds the
-// shared pipe and reads it lazily.
+// `loop line in child.stdout.lines()`, which only a loop can read (E2502). A
+// fresh stdin handle with no stride reads each line into the binding
+// (ir_stdin_lines_walk); any other handle is read in place, a line per step
+// (ir_line_next_walk), a fresh one owned by the loop and a kept file or stdin
+// handle borrowed. A kept process stream is cloned first, so the loop holds
+// the shared pipe whatever the body does with the child.
 lines_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, collection: Int, step: Int?, stdin: Bool, process: Bool, body: [Int], span: foundation.Span) {
-    row: string_row2(^m)
     handle_ty: ty2(^m, p, b, lazy_place(p, b, collection))
     handle: expr2(^m, p, ^b, collection)
     if failed2(b) || handle < 0 {
@@ -1236,7 +1152,7 @@ lines_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fo
         }
     }
     if step == None && !process {
-        return line_next_walk(^m, p, ^b, label, variable, variable_two, handle_ty, handle, b.fresh[handle], body, span)
+        return line_next_walk(^m, p, ^b, label, variable, variable_two, handle_ty, handle, b.fresh[handle], -1, body, span)
     }
     guard: guard_operand(^m, p, ^b, handle, span)
     stride: walk_stride2(^m, p, ^b, step)
@@ -1244,14 +1160,9 @@ lines_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fo
     if failed2(b) || (step != None && stride < 0) {
         return
     }
-    payload: if process && !b.fresh[handle] { copy_value(^m, p, ^b, handle, span, false) } else { handle }
-    if failed2(b) || payload < 0 { return }
-    source: lines_source(^m, p, ^b, handle_ty, payload, span)
-    if source < 0 {
-        return
-    }
-    release3(m, ^b, handle)
-    lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, row, stride, body, span)
+    source: if process && !b.fresh[handle] { copy_value(^m, p, ^b, handle, span, false) } else { handle }
+    if failed2(b) || source < 0 { return }
+    line_next_walk(^m, p, ^b, label, variable, variable_two, handle_ty, source, b.fresh[source], stride, body, span)
 }
 
 // lazy.line_next(payload, output) -> 0 at end, 1 with the moved line's
@@ -1261,7 +1172,7 @@ lines_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fo
 // handle as its one parameter. A read error panics with
 // its display at <core.prelude>:0, jet_panic does; a panic a task publishes
 // returns, and the source stops. Every stop edge returns -1 (stop_status):
-// iter_cursor_next treats only status 1 as a transfer. A stopped reader
+// the walk treats only status 1 as a transfer. A stopped reader
 // must never expose an unwritten output slot.
 line_next_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.TypeID, span: foundation.Span) {
     pointer_row: pointer_row2(^m)
@@ -1352,33 +1263,6 @@ line_next_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.Ty
     _: emit2(^a.f, Op2.Return, -1, stopped, -1, -1, a.line)
 }
 
-// lazy.line_release(payload): drops the handle an owned line source holds,
-// once, when the cursor is dropped. Inline aggregate storage belongs to
-// the cursor and needs no separate free.
-line_release_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.TypeID, boxed: Bool, span: foundation.Span) {
-    handle_row: value_type2(^m, p, handle_ty) ?? return fail(^a, span, "type {type_name2(m, p, handle_ty)}")
-    payload: new_slot(^a, handle_row, SlotKind.Param, intern_name(^m, "payload"))
-    if has_drop2(m, a, payload) { emit2(^a.f, Op2.Drop, -1, payload, -1, -1, a.line) }
-    if boxed {
-        size: align8(m.types[handle_row].size)
-        bytes: word_const(^m, ^a, size)
-        free2(p, ^m, ^a, payload, bytes)
-    }
-    _: emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
-}
-
-// lazy.line_clone(payload) -> payload: the line source's own reference to a
-// kept process stream, taken at init. The source
-// then holds the shared pipe, and line_release drops this reference.
-line_clone_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.TypeID, span: foundation.Span) {
-    handle_row: value_type2(^m, p, handle_ty) ?? return fail(^a, span, "type {type_name2(m, p, handle_ty)}")
-    a.f.result = handle_row
-    payload: new_slot(^a, handle_row, SlotKind.Param, intern_name(^m, "payload"))
-    copied: copy_value(^m, p, ^a, payload, span)
-    a.fresh[copied] = false
-    _: emit2(^a.f, Op2.Return, -1, copied, -1, -1, a.line)
-}
-
 // A walk's stride (`loop x in items, n`): the slot of `step`, evaluated
 // after the source, else -1. A stride other than a literal (Sema rejects a
 // literal below 1 with E0123) is checked before the first pull: below 1 it
@@ -1434,55 +1318,136 @@ walk_stride_tick: fn(p: Program, m: ^Module, b: ^Builder, countdown: Int) {
     _: emit2(^b.f, Op2.Sub, countdown, countdown, one, OVERFLOW_WRAP, b.line)
 }
 
-// `Iter<T>` handle lowering.
+// `Iter<T>` handles: one pointer to the block Core lays out
+// (Core/Mem/Mem.jet IterHead), which this file reads in
+// ir_iter_handle_row alone.
+
+// Where a block keeps its manage code, and its cursor.
+ITER_MANAGE: 8
+ITER_CURSOR: 24
+
+// The row of an Iter handle of type `ty`, an owned pointer that only moves.
+// Its drop, the generated jet_ir_iter_drop, asks the cursor to retire (ask 0)
+// and frees the block, in one cleanup scope and with no stop point: a panic
+// or a spent step limit in a user's Close never keeps the rest from ending. A
+// null handle holds nothing.
+iter_handle_row: fn(m: ^Module, p: Program, ty: foundation.TypeID) -> Int {
+    symbol: "jet_ir_iter_drop"
+    if keyed_function(m, symbol) == None {
+        // The function key is its symbol, so x64 resolves the row's drop
+        // symbol to this module function.
+        id: reserve_slot(^m, symbol)
+        ^a: builder_new(function_new(^m, "iter.drop", symbol, symbol, "", 0))
+        a.stopping = true
+        pointer_row: pointer_row2(^m)
+        block: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "block"))
+        zero: word_const(^m, ^a, 0)
+        present: bool_op(p, ^m, ^a, Op2.Ne, block, zero)
+        open_if(^a.f, present, a.line)
+        word_row: word_row2(^m)
+        saved: if m.stop_points { runtime3(^m, ^a, "jet_rt_cleanup_enter", [Int]{}, word_row) } else { -1 }
+        manage: load_at2(m, ^a, block, ITER_MANAGE, pointer_row)
+        cursor: address_at(^m, ^a, block, ITER_CURSOR)
+        retired: temp2(m, ^a, word_row)
+        start: args2(^a.f, [Int]{cursor, zero})
+        emit2(^a.f, Op2.CallIndirect, retired, manage, start, 2, a.line)
+        free_raw_at(^m, p, ^a, block, foundation.Span{start: 0, end: 0})
+        if saved >= 0 { _: runtime3(^m, ^a, "jet_rt_cleanup_leave", [Int]{saved}, -1) }
+        end2(^a.f, a.line)
+        emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+    }
+    tid: intern_tid(^m, p, tid_syntax(m, p, ty))
+    owned_row2(^m, foundation.type_carrier_identity(tid_syntax(m, p, ty)), TypeKind2.Pointer, tid, symbol, "")
+}
 
 lazy_slot_type: fn(m: Module, p: Program, b: Builder, slot: Int) -> foundation.TypeID {
     if slot < 0 { return foundation.TYPE_ID_UNIT }
     row_ty2(m, p, b.f.slot_type[slot])
 }
 
-// `list.lazy()`: an Iter over the List's elements; a fresh List's header and
+// `list.lazy()`: an Iter over the List's elements; a fresh List's buffer and
 // that of a moved one (`xs.move().lazy()`) are taken over, any other's elements
-// are cloned. An inline `[T#N]` gives a fresh List copy of it (ir_list_operand).
+// are copied first. An inline `[T#N]` gives a fresh List copy of it
+// (ir_list_operand). The List moves into Core's cursor
+// whole, so whoever holds it when a stop comes ends every item. Items that
+// copy get the cursor a `cycle()` can run again, unless this instance holds a
+// value with a Close, which a copy would close twice, or an Atomic, whose copy
+// would be a second cell. A List of any other items is uniquely owned by
+// construction (sema), so lowering one that is not fresh is an internal error
+// (I2).
 lazy_from_list: fn(m: ^Module, p: Program, b: ^Builder, lent: Int, row: Int, span: foundation.Span) -> Int {
     listed: list_operand(^m, p, ^b, lent, span)
     // The variable gives the List up, so its scope closes no item again.
     list: if listed >= 0 && !b.fresh[listed] && b.moving == listed { ir_own_pending(^m, p, ^b, listed) } else { listed }
-    if failed2(b) { return -1 }
+    if failed2(b) || list < 0 { return -1 }
     list_ty: lazy_slot_type(m, p, b, list)
-    ^element: foundation.Type?{None}
-    if type_view2(m, p, untag2(m, p, list_ty)) == .List(inner) { element = Val(tid_syntax(m, p, inner)) }
-    elem: element ?? return fail_slot(^b, span, "Iter source {type_name2(m, p, list_ty)} is not a List")
-    elem_id: intern_tid(^m, p, elem)
-    meta: lazy_meta(^m, p, ^b, elem_id, span)
-    if meta < 0 { return -1 }
-    elem_id2: intern_tid(^m, p, elem)
-    lazy_iter_from_list(^m, p, ^b, list, elem_id2, meta, row, span)
+    element: sequence_element(m, p, list_ty)
+    if foundation.type_is_none(element) { return fail_slot(^b, span, "Iter source {type_name2(m, p, list_ty)} is not a List") }
+    copies: lazy_type_can_clone(^m, p, element)
+    item_row: value_type2(^m, p, element) ?? return type_fail(m, p, ^b, span, element)
+    replays: copies && !has_observable_close(^m, p, item_row) && !holds_atomic(^m, p, item_row)
+    if !b.fresh[list] && !replays {
+        return fail_slot(^b, span, "an Iter over a shared [{type_name2(m, p, element)}], whose items have no copy")
+    }
+    role: if replays { "IterFromCopies" } else { "IterFromList" }
+    source: core_role_row(p, role) ?? return fail_slot(^b, span, "Core role {role} absent from the program")
+    owned: if b.fresh[list] { list } else { copy_value(^m, p, ^b, list, span) }
+    if failed2(b) || owned < 0 { return -1 }
+    b.fresh[owned] = true
+    guard: guard_until_release(^m, p, ^b, owned, span)
+    // The cursor holds the items' address: a frozen literal gets a buffer to
+    // move out of, and one an allocator serves moves to the heap, before it is
+    // read.
+    if copies { make_unique(^m, p, ^b, owned) }
+    move_heap(^m, p, ^b, owned)
+    items: ir_list_items(^m, p, ^b, owned, element, span)
+    length: list_length(p, ^m, ^b, owned)
+    unguard_lent_handle_base(^b, guard)
+    if failed2(b) { return -1 }
+    iter: call_row_typed_values(^m, p, ^b, source, [foundation.TypeID]{element}, [Int]{owned, items, length}, span)
+    if failed2(b) { return -1 }
+    adapt(^m, p, ^b, iter, row, span)
+}
+
+// The data word of the List at `list`, as the `*T` of its elements.
+priv ir_list_items: fn(m: ^Module, p: Program, b: ^Builder, list: Int, element: foundation.TypeID, span: foundation.Span) -> Int {
+    pointer_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "Ptr", args: [foundation.TypeID]{element}})
+    row: value_type2(^m, p, pointer_ty) ?? return type_fail(m, p, ^b, span, pointer_ty)
+    load_at2(m, ^b, list, 16, row)
 }
 
 // ---------------------------------------------------------------------------
-// Routes.
+// Builtins.
 
-// Whether ir_lazy_route builds the route `symbol` over a first operand of
-// type `source_ty`.
-lazy_iter_symbol: fn(symbol: String) -> Bool {
-    if symbol == {
-        "jet_iter_empty" | "jet_iter_indexes" -> return true
-        "jet_iter_from_vec" | "jet_iter_string_split" | "jet_iter_string_rsplit" -> return true
-        else -> {}
+// The builtins that make an Iter or read one, over their evaluated receiver
+// `source`: each is a call of the Core function filling its role. None for any
+// other builtin or receiver.
+lazy_builtin: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver_ty: foundation.TypeID, operation: foundation.TBuiltinOp, source: Int, span: foundation.Span) -> Int? {
+    element: iter_element(m, p, receiver_ty)
+    pulls: !foundation.type_is_none(element)
+    listed: operation == .ListLazy && !foundation.type_is_none(sequence_element(m, p, receiver_ty))
+    if !listed && operation != .Indexes && !(pulls && (operation == .IterCycle || operation == .IterNext || operation == .IterToList || operation == .IterCollect)) {
+        return None
     }
-    lazy_plain(symbol) || symbol == "jet_iter_flatten" || lazy_compared(symbol) || symbol == "jet_list_try_collect"
-}
-
-lazy_symbol: fn(m: Module, p: Program, symbol: String, source_ty: foundation.TypeID) -> Bool {
-    if symbol == {
-        "jet_iter_empty" | "jet_iter_indexes" -> return true
-        "jet_iter_from_vec" | "jet_iter_string_split" | "jet_iter_string_rsplit" -> return true
-        else -> {}
+    row: value_type2(^m, p, ty) ?? return Val(type_fail(m, p, ^b, span, ty))
+    if listed { return Val(lazy_from_list(^m, p, ^b, source, row, span)) }
+    if operation == .IterNext { return Val(cursor_option(^m, p, ^b, source, element, row, span)) }
+    if operation == .IterToList || operation == .IterCollect { return Val(lazy_drain(^m, p, ^b, source, element, row, span)) }
+    indexes: operation == .Indexes
+    role: if indexes { "IterIndexes" } else { "IterCycle" }
+    made: core_role_row(p, role) ?? return Val(fail_slot(^b, span, "Core role {role} absent from the program"))
+    value: if indexes {
+        count: lazy_count(^m, p, ^b, source, span)
+        core_word_int(^m, p, ^b, count, span)
+    } else {
+        source
     }
-    if symbol == "jet_list_try_collect" && type_view2(m, p, untag2(m, p, source_ty)) == .List(_) { return true }
-    if foundation.type_is_none(iter_element(m, p, source_ty)) { return false }
-    lazy_iter_symbol(symbol)
+    if failed2(b) { return Val(-1) }
+    type_args: if indexes { [foundation.TypeID]{} } else { [foundation.TypeID]{element} }
+    iter: call_row_typed_values(^m, p, ^b, made, type_args, [Int]{value}, span)
+    if failed2(b) { return Val(-1) }
+    Val(adapt(^m, p, ^b, iter, row, span))
 }
 
 // A scalar List's `cycle(n).to_list()` fills the List in place.
@@ -1500,165 +1465,24 @@ lazy_fused: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, recei
     None
 }
 
-// An Iter route over evaluated operands, the source first. Every route takes
-// the source Iter over; other owned operands go by value when fresh, borrowed
-// ones are released afterwards.
-lazy_route: fn(m: ^Module, p: Program, b: ^Builder, symbol: String, ty: foundation.TypeID, operands: [Int], span: foundation.Span) -> Int {
-    result_row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
-    pointer_row: pointer_row2(^m)
-    if symbol == "jet_iter_empty" || symbol == "jet_iter_indexes" {
-        elem: iter_element(m, p, ty)
-        if foundation.type_is_none(elem) { return fail_slot(^b, span, "Iter route {symbol} has no checked element type") }
-        meta: lazy_meta(^m, p, ^b, elem, span)
-        if meta < 0 { return -1 }
-        ^call_args: [Int]{}
-        if symbol == "jet_iter_indexes" {
-            if operands.len() != 1 {
-                return fail_slot(^b, span, "Iter indexes has no checked count")
-            }
-            count: lazy_count(^m, p, ^b, operands[0], span)
-            if failed2(b) { return -1 }
-            call_args.push(count)
-        }
-        call_args.push(meta)
-        return lazy_runtime(p, ^m, ^b, lazy_runtime_symbol(symbol), call_args, result_row, -1)
-    }
-    if operands.len() == 0 || operands[0] < 0 {
-        return fail_slot(^b, span, "Iter route {symbol} has no checked source")
-    }
-    source: operands[0]
-    if symbol == {
-        "jet_iter_from_vec" -> return lazy_from_list(^m, p, ^b, source, result_row, span)
-        "jet_iter_string_split" | "jet_iter_string_rsplit" -> {
-            if operands.len() != 2 {
-                return fail_slot(^b, span, "String Iter source {symbol} has no checked separator")
-            }
-            elem: iter_element(m, p, ty)
-            if foundation.type_is_none(elem) { return fail_slot(^b, span, "String Iter source {symbol} has no checked element type") }
-            meta: lazy_meta(^m, p, ^b, elem, span)
-            if meta < 0 { return -1 }
-            // The source and separator are borrowed by a polled call and
-            // released after it: keep fresh ones armed across its stop edge.
-            release_mark: b.statement_guards.len()
-            ir_route_guard(^m, p, ^b, source, span)
-            ir_route_guard(^m, p, ^b, operands[1], span)
-            out: runtime3(^m, ^b, lazy_runtime_symbol(symbol), [Int]{source, operands[1], meta}, result_row)
-            release3(m, ^b, source)
-            release3(m, ^b, operands[1])
-            ir_unguard_releases(^b, release_mark)
-            return out
-        }
-        else -> {}
-    }
-    source_ty: lazy_slot_type(m, p, b, source)
-    list_source: symbol == "jet_list_try_collect" && type_view2(m, p, untag2(m, p, source_ty)) == .List(_)
-    ^element: iter_element(m, p, source_ty)
-    ^handle: source
-    if list_source {
-        if type_view2(m, p, untag2(m, p, source_ty)) == .List(inner) { element = inner }
-        handle = lazy_from_list(^m, p, ^b, source, pointer_row, span)
-        if handle < 0 { return -1 }
-    }
-    elem: element
-    if foundation.type_is_none(elem) { return fail_slot(^b, span, "Iter route {symbol} over {type_name2(m, p, source_ty)}") }
-    if symbol == {
-        "jet_iter_next" -> return cursor_option(^m, p, ^b, handle, elem, result_row, span)
-        "jet_iter_to_list" | "jet_iter_collect" -> return lazy_drain(^m, p, ^b, handle, result_row, span)
-        else -> {}
-    }
-    compared: lazy_compared(symbol)
-    collects: symbol == "jet_list_try_collect"
-    ^call_args: [Int]{handle}
-    release_mark: b.statement_guards.len()
-    loop index in 1..<operands.len() {
-        value: operands[index]
-        if value < 0 {
-            return fail_slot(^b, span, "Iter route {symbol} operand without a value")
-        }
-        call_args.push(value)
-    }
-    if symbol == "jet_iter_flatten" {
-        output: iter_element(m, p, ty)
-        if foundation.type_is_none(output) { return fail_slot(^b, span, "Iter adapter {symbol} has no checked output element") }
-        output_meta: lazy_meta(^m, p, ^b, output, span)
-        if output_meta < 0 { return -1 }
-        call_args.push(output_meta)
-    } else if compared {
-        meta: lazy_meta(^m, p, ^b, elem, span)
-        if meta < 0 { return -1 }
-        if symbol == "jet_iter_join" {
-            lazy_meta_trait(^m, p, ^b, meta, elem, "show", span)
-        }
-        if failed2(b) { return -1 }
-        call_args.push(meta)
-    } else if collects {
-        result_ty: untag2(m, p, ty)
-        if type_view2(m, p, result_ty) == .Result(ok, err) {
-            ok_meta: lazy_meta(^m, p, ^b, ok, span)
-            if ok_meta < 0 { return -1 }
-            err_meta: lazy_meta(^m, p, ^b, err, span)
-            if err_meta < 0 { return -1 }
-            call_args.push(ok_meta)
-            call_args.push(err_meta)
-        } else if type_view2(m, p, result_ty) == .Option(ok) {
-            ok_meta: lazy_meta(^m, p, ^b, ok, span)
-            if ok_meta < 0 { return -1 }
-            call_args.push(ok_meta)
-            call_args.push(word_const(^m, ^b, 0))
-        } else {
-            return fail_slot(^b, span, "Iter try_collect has no checked failure carrier output")
-        }
-    }
-    // Armed only once every fallible step above has passed: a borrowed
-    // operand released after the route (a join's separator) stays armed
-    // across its stop edge.
-    loop index in 1..<operands.len() { ir_route_guard(^m, p, ^b, operands[index], span) }
-    // A flatten whose items are themselves Iters pulls through each item's
-    // own node; one over Lists walks each List it takes.
-    runtime: if collects { "jet_rt_native_iter_try_collect" } else if symbol == "jet_iter_flatten" && !foundation.type_is_none(iter_element(m, p, elem)) { "jet_rt_native_iter_flatten_iters" } else { lazy_runtime_symbol(symbol) }
-    ^out: -1
-    if option_inline(m, result_row) {
-        // The runtime answers its generic Option box (ir_option_unbox).
-        box_row: pointer_row2(^m)
-        boxed: lazy_runtime(p, ^m, ^b, runtime, call_args, box_row, handle)
-        out = option_unbox(^m, p, ^b, boxed, result_row)
-    } else { out = lazy_runtime(p, ^m, ^b, runtime, call_args, result_row, handle) }
-    loop index in 1..<operands.len() { release3(m, ^b, operands[index]) }
-    ir_unguard_releases(^b, release_mark)
-    out
-}
-
-// Whether ir_lazy_closure_method builds `operation` on a receiver of
-// `receiver_ty`: an operation on an Iter that is not walked as its items are
-// pulled (ir_iter_walks), and the List operations whose route makes an Iter.
-lazy_closure_receiver: fn(m: Module, p: Program, receiver_ty: foundation.TypeID, operation: foundation.TClosureOp) -> Bool {
-    if !foundation.type_is_none(iter_element(m, p, receiver_ty)) { return !iter_walks(m, p, receiver_ty, operation) }
-    if type_view2(m, p, untag2(m, p, receiver_ty)) == {
-        .List(_) | .FixedList(_, _) -> {}
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
-    operation == .DedupBy || operation == .ChunkWhile
-}
-
 // Whether `operation` on an Iter receiver runs its List method over the
 // Iter's items as they are pulled, including short-circuit searches.
 iter_walks: fn(m: Module, p: Program, receiver_ty: foundation.TypeID, operation: foundation.TClosureOp) -> Bool {
     if foundation.type_is_none(iter_element(m, p, receiver_ty)) { return false }
-    if operation == .Any || operation == .All || operation == .Position || operation == .CountWhere { return true }
-    route: closure_route(m, p, operation, receiver_ty) ?? return false
-    !lazy_callback_route(route.symbol)
+    operation == .Any || operation == .All || operation == .Position || operation == .CountWhere || closure_route(m, p, operation, receiver_ty) != None
 }
 
 // Opens a walk over the items of `source`, of row `row`: a List's elements
 // (ir_walk_open) or an Iter's items in one reusable frame slot. For a
 // pull, ir_walk_leave drops the typed item itself, never the frame slot.
-items_open: fn(m: ^Module, p: Program, b: ^Builder, source: Int, row: Int, _span: foundation.Span) -> Walk {
+items_open: fn(m: ^Module, p: Program, b: ^Builder, source: Int, row: Int, span: foundation.Span) -> Walk {
     if !foundation.type_is_none(iter_element(m, p, lazy_slot_type(m, p, b, source))) {
         slot: cursor_slot(^m, ^b, row)
         index: word_const(^m, ^b, 0)
         exit: open2(^b.f, Op2.Block, b.line)
         _: open2(^b.f, Op2.Loop, b.line)
-        more: cursor_pull(^m, p, ^b, source, slot)
+        more: cursor_pull(^m, p, ^b, source, slot, row, span)
+        if failed2(b) { return Walk{index: index, item: -1} }
         exit_unless(m, ^b, more, exit)
         item: cursor_item(m, ^b, slot, row)
         if item >= 0 && has_drop2(m, b, item) { hold_statement_guard(^b, item, -1, true) }
@@ -1683,134 +1507,6 @@ items_close: fn(p: Program, m: ^Module, b: ^Builder, walk: Walk) {
     walk_close(p, ^m, ^b, walk)
 }
 
-// `iter.map(f)`, `list.dedup_by(f)`, ...: the runtime adapter over the
-// source Iter (a List source first becomes one) with the closure box, its
-// lazy.callback, its release helper (the adapter owns the box) and the output
-// descriptor. A closure value of a `T Never!` function returns its Result
-// carrier: the adapter sees the Ok payload (lazy.carried), and a checked
-// `Iter<U> Never!` (a map over it) is the adapter in an Ok box.
-lazy_closure_method: fn(m: ^Module, p: Program, b: ^Builder, checked_ty: foundation.TypeID, receiver: Int, operation: foundation.TClosureOp, args: [Int], span: foundation.Span) -> Int {
-    result_ty: foundation.type_or(never_carrier_success(m, p, checked_ty), checked_ty)
-    receiver_type: ty2(^m, p, b, receiver)
-    receiver_ty: receiver_type
-    route: closure_route(m, p, operation, receiver_ty) ?? return fail_slot(^b, span, "closure method {closure_op_name(operation)} on {type_name2(m, p, receiver_type)}")
-    symbol: route.symbol
-    list_source: foundation.type_is_none(iter_element(m, p, receiver_ty)) && (symbol == "jet_iter_dedup_by" || symbol == "jet_iter_chunk_while")
-    if !lazy_callback_route(symbol) && !list_source {
-        return fail_slot(^b, span, "closure method {closure_op_name(operation)} on {type_name2(m, p, receiver_type)}")
-    }
-    if args.len() != 1 {
-        return fail_slot(^b, span, "Iter closure adapter {symbol} has no single checked callback")
-    }
-    closure_expr: args[0]
-    closure_ty: ty2(^m, p, b, closure_expr)
-    ^closure_ret: foundation.Type?{None}
-    if type_view2(m, p, untag2(m, p, closure_ty)) == .Fn(_, fn_ret, _, _, _, _) { closure_ret = if foundation.type_is_none(fn_ret) { foundation.Type?{None} } else { Val(tid_syntax(m, p, fn_ret)) } }
-    carried_ret: if closure_ret == .Val(ret) {
-        ret_id: intern_tid(^m, p, ret)
-        never_carrier_success(m, p, ret_id)
-    } else { foundation.type_none() }
-    carried: !foundation.type_is_none(carried_ret)
-    result_row: value_type2(^m, p, result_ty) ?? return type_fail(m, p, ^b, span, result_ty)
-    pointer_row: pointer_row2(^m)
-    ^source: expr2(^m, p, ^b, receiver)
-    if failed2(b) || source < 0 { return -1 }
-    if list_source {
-        ^list_elem: foundation.type_none()
-        receiver_view: type_view2(m, p, untag2(m, p, receiver_ty))
-        if receiver_view == .List(inner) { list_elem = inner } else if receiver_view == .FixedList(inner, _) { list_elem = inner }
-        iter_row: if !foundation.type_is_none(list_elem) {
-            iter_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{list_elem}})
-            value_type2(^m, p, iter_ty) ?? return type_fail(m, p, ^b, span, iter_ty)
-        } else {
-            pointer_row
-        }
-        source = lazy_from_list(^m, p, ^b, source, iter_row, span)
-        if source < 0 { return -1 }
-    }
-    // The runtime takes the source only once the callback is built.
-    source_guard: ir_guard_pending(^m, p, ^b, source, span)
-    expr_closure: expr2(^m, p, ^b, closure_expr)
-    if failed2(b) || expr_closure < 0 {
-        unguard_lent_handle_base(^b, source_guard)
-        return -1
-    }
-    id: lazy_helper(^m, p, ^b, if carried { "carried" } else { "callback" }, closure_ty, span)
-    if id < 0 {
-        unguard_lent_handle_base(^b, source_guard)
-        return -1
-    }
-    callback: lazy_address(^m, ^b, id)
-    handed: closure_handover(^m, p, ^b, expr_closure, span)
-    if handed.held < 0 {
-        unguard_lent_handle_base(^b, source_guard)
-        return -1
-    }
-    closure: handed.held
-    release: handed.release
-    returned: if carried { carried_ret } else { if closure_ret == .Val(cr) { intern_tid(^m, p, cr) } else { foundation.type_none() } }
-    ^output: iter_element(m, p, result_ty)
-    if !foundation.type_is_none(returned) { output = returned }
-    output_ty: output
-    if foundation.type_is_none(output_ty) {
-        unguard_lent_handle_base(^b, source_guard)
-        return fail_slot(^b, span, "Iter closure adapter {symbol} has no checked callback result")
-    }
-    // I3 (ir_check_callback_element): map's items are what its callback makes.
-    item_el: iter_element(m, p, result_ty)
-    if !foundation.type_is_none(returned) && !foundation.type_is_none(item_el) && symbol == "jet_iter_map" {
-        item_row_opt: value_type2(^m, p, item_el)
-        if item_row_opt == .Val(item_row) {
-            if !check_callback_element(^m, p, ^b, "map", item_row, returned, span) {
-                unguard_lent_handle_base(^b, source_guard)
-                return -1
-            }
-        } else {
-            unguard_lent_handle_base(^b, source_guard)
-            return type_fail(m, p, ^b, span, item_el)
-        }
-    }
-    meta: lazy_meta(^m, p, ^b, output_ty, span)
-    if meta < 0 {
-        unguard_lent_handle_base(^b, source_guard)
-        return -1
-    }
-    if symbol == "jet_iter_dedup_by" {
-        lazy_meta_trait(^m, p, ^b, meta, output_ty, "equal", span)
-    }
-    if failed2(b) {
-        unguard_lent_handle_base(^b, source_guard)
-        return -1
-    }
-    runtime: lazy_runtime_symbol(symbol)
-    ^call_args: [Int]{source, closure, callback, release, meta}
-    if symbol == "jet_iter_chunk_while" {
-        chunk: iter_element(m, p, result_ty)
-        if foundation.type_is_none(chunk) {
-            unguard_lent_handle_base(^b, source_guard)
-            return fail_slot(^b, span, "Iter chunk_while has no checked output element")
-        }
-        chunk_meta: lazy_meta(^m, p, ^b, chunk, span)
-        if chunk_meta < 0 {
-            unguard_lent_handle_base(^b, source_guard)
-            return -1
-        }
-        call_args.push(chunk_meta)
-    }
-    unguard_lent_handle_base(^b, source_guard)
-    ^out: -1
-    if option_inline(m, result_row) {
-        // The runtime answers its generic Option box (ir_option_unbox).
-        box_row: pointer_row2(^m)
-        boxed: lazy_runtime(p, ^m, ^b, runtime, call_args, box_row, source, closure)
-        out = option_unbox(^m, p, ^b, boxed, result_row)
-    } else { out = lazy_runtime(p, ^m, ^b, runtime, call_args, result_row, source, closure) }
-    if !foundation.type_is_none(never_carrier_success(m, p, checked_ty)) {
-        return result_box2(^m, p, ^b, checked_ty, true, out)
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // Pulls and loops.
 
@@ -1820,7 +1516,11 @@ cursor_option: fn(m: ^Module, p: Program, b: ^Builder, source: Int, element: fou
     row: value_type2(^m, p, element) ?? return type_fail(m, p, ^b, span, element)
     guard: ir_guard_pending(^m, p, ^b, source, span)
     slot: cursor_slot(^m, ^b, row)
-    present: cursor_pull(^m, p, ^b, source, slot)
+    present: cursor_pull(^m, p, ^b, source, slot, row, span)
+    if failed2(b) {
+        unguard_lent_handle_base(^b, guard)
+        return -1
+    }
     result: fresh_temp(m, ^b, result_row)
     option_none(m, ^b, result)
     open_if(^b.f, present, b.line)
@@ -1843,16 +1543,11 @@ lazy_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     collection_ty: ty2(^m, p, b, collection)
     element_ty: iter_element(m, p, collection_ty)
     if foundation.type_is_none(element_ty) { return fail(^b, span, "loop over {type_name2(m, p, collection_ty)}") }
-    // A fresh checked cursor consumed here never needs an Iter handle,
-    // payload box, release thunk or runtime descriptor. Positional sources
-    // with a validation flag must still pass through their checked boundary.
-    if variable_two == None && body_node2(p, b, collection).kind == .HandleMethod(cursor, operation, args) && operation == .IteratorIter(next) {
-        unvalidated: if args.len() == 0 { true } else if args.len() == 1 && body_node2(p, b, args[0]).kind == .IntLit(flag, _) { flag >= 2 } else { false }
-        if unvalidated {
-            kind: body_node2(p, b, cursor).kind
-            if kind == .Call(_, _, _) || kind == .Try(_, _, _) || kind == .Move(_) {
-                return iterable_walk(^m, p, ^b, label, variable, cursor, step, "", next, element_ty, foundation.TTryConvert.Never, body, span)
-            }
+    // A fresh cursor consumed here never needs an Iter handle or its block.
+    if variable_two == None && body_node2(p, b, collection).kind == .HandleMethod(cursor, operation, _) && operation == .IteratorIter(next) {
+        kind: body_node2(p, b, cursor).kind
+        if kind == .Call(_, _, _) || kind == .Try(_, _, _) || kind == .Move(_) {
+            return iterable_walk(^m, p, ^b, label, variable, cursor, step, "", next, element_ty, foundation.TTryConvert.Never, body, span)
         }
     }
     row: value_type2(^m, p, element_ty) ?? return fail(^b, span, "type {type_name2(m, p, element_ty)}")
@@ -1918,59 +1613,46 @@ list_walk_takes: fn(m: ^Module, p: Program, b: ^Builder, collection_ty: foundati
 }
 
 // The walk of a List whose items it takes over (ir_list_walk_takes): the
-// List moves into an Iter (jet_rt_native_iter_from_list), walked as any
-// other, whose item each step owns: the body may move it out (`x.move()`), and the
+// List moves into the walk's own cell (ir_taken_cell), and each step owns the
+// item it reached there: the body may move it out (`x.move()`), and the
 // step's scope closes and drops what is left. The items a `break`, `return`
-// or stop leaves in the Iter close as a scope end would close them (the
-// descriptor's drop is lazy.retire), when the cursor drops.
+// or stop leaves close as a scope end would close them, as the loop's scope
+// does. No Iter is made: a program that only walks Lists holds no Iter code.
 list_walk_taken: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, collection_ty: foundation.TypeID, list: Int, row: Int, stride: Int, by_value: Bool, body: [Int], span: foundation.Span) {
-    element: row_ty2(m, p, row)
     // A consuming walk moves the variable's List as `xs.move()` would: the
     // variable stops owning it, so its scope end drops no item again.
     if by_value && !b.fresh[list] && owned_binding(b, list) { b.moving = list }
     owned: own3(^m, p, ^b, list)
     close_handed(^m, p, ^b, list, owned)
-    meta: lazy_meta(^m, p, ^b, element, span)
-    if meta < 0 {
+    if failed2(b) || owned < 0 {
         return
     }
-    glue: close_glue2(^m, p, ^b, row, false, span)
-    if failed2(b) {
-        return
-    }
-    if glue >= 0 {
-        retire: lazy_helper(^m, p, ^b, "retire", element, span)
-        if retire < 0 {
+    // A step moves items out of the buffer: a frozen literal gets its own.
+    if lazy_type_can_clone(^m, p, row_ty2(m, p, row)) {
+        guard: ir_guard_pending(^m, p, ^b, owned, span)
+        make_unique(^m, p, ^b, owned)
+        unguard_lent_handle_base(^b, guard)
+        if failed2(b) {
             return
         }
-        address: lazy_address(^m, ^b, retire)
-        emit2(^b.f, Op2.Store, -1, meta, 16, address, b.line)
-    }
-    iter_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{element}})
-    iter_row: value_type2(^m, p, iter_ty) ?? return fail(^b, span, "loop over {type_name2(m, p, collection_ty)}")
-    source: lazy_iter_from_list(^m, p, ^b, owned, element, meta, iter_row, span)
-    if source < 0 {
-        return
     }
     map_entries: map_args2(m, p, collection_ty) != None
-    lazy_walk_source(^m, p, ^b, label, variable, variable_two, source, row, stride, body, span, map_entries)
+    lazy_walk_source(^m, p, ^b, label, variable, variable_two, owned, row, stride, body, span, map_entries, true)
 }
 
-// The ambient `input` (BodyHandleOp.LinesIter): its fresh receiver (core.term
-// __InputLines) as an owned, lazy `Iter<String>` line source, a value like any
-// other Iter. Aggregate receivers move inline like any checked cursor.
-lines_iter: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, span: foundation.Span) -> Int {
-    handle_ty: ty2(^m, p, b, receiver)
-    handle: expr2(^m, p, ^b, receiver)
-    if failed2(b) || handle < 0 { return -1 }
-    source: lines_source(^m, p, ^b, handle_ty, handle, span)
-    release3(m, ^b, handle)
-    source
+// The ambient `input` (BodyHandleOp.LinesIter) as a value: Core's cursor
+// (InputLinesIter) over the reader its receiver makes, an `Iter<String>` like
+// any other.
+input_iter: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, span: foundation.Span) -> Int {
+    source: core_role_row(p, "InputLinesIter") ?? return fail_slot(^b, span, "Core role InputLinesIter absent from the program")
+    reader: expr2(^m, p, ^b, receiver)
+    if failed2(b) || reader < 0 { return -1 }
+    call_row_values(^m, p, ^b, source, [Int]{reader}, span)
 }
 
-// Materialize an escaping Iter handle. Its single allocation includes
-// the checked cursor, whose callbacks run next and retire it in place.
-iterator_iter: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, next_symbol: String, args: [Int], span: foundation.Span) -> Int {
+// `cursor.iter()` as a value: Core's block over the cursor, whose head names
+// the code built for the cursor's type (ir_iterator_helper).
+iterator_iter: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, next_symbol: String, span: foundation.Span) -> Int {
     cursor_ty: ty2(^m, p, b, receiver)
     cursor_row: value_type2(^m, p, cursor_ty) ?? return fail_slot(^b, span, "type {type_name2(m, p, cursor_ty)}")
     if m.types[cursor_row].kind == .Unit {
@@ -1978,37 +1660,22 @@ iterator_iter: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, re
     }
     item_ty: iter_element(m, p, ty)
     if foundation.type_is_none(item_ty) { return fail_slot(^b, span, "Iter of {type_name2(m, p, ty)}") }
-    iter_row: value_type2(^m, p, ty) ?? return fail_slot(^b, span, "type {type_name2(m, p, ty)}")
-    next_helper: iterator_helper(^m, p, ^b, "iterator_next", cursor_ty, next_symbol, span)
-    if next_helper < 0 { return -1 }
-    release_helper: iterator_helper(^m, p, ^b, "iterator_release", cursor_ty, next_symbol, span)
-    if release_helper < 0 { return -1 }
-    meta: lazy_meta(^m, p, ^b, item_ty, span)
-    if failed2(b) { return -1 }
+    row: value_type2(^m, p, ty) ?? return fail_slot(^b, span, "type {type_name2(m, p, ty)}")
+    made: core_role_row(p, "IterErase") ?? return fail_slot(^b, span, "Core role IterErase absent from the program")
+    next: iterator_helper(^m, p, ^b, "iterator_next", cursor_ty, next_symbol, span)
+    if next < 0 { return -1 }
+    manage: iterator_helper(^m, p, ^b, "iterator_manage", cursor_ty, next_symbol, span)
+    if manage < 0 { return -1 }
     value: expr2(^m, p, ^b, receiver)
     if failed2(b) || value < 0 { return -1 }
-    bounded: if args.len() == 1 && body_node2(p, b, args[0]).kind == .IntLit(flag, _) { flag } else { -1 }
-    iterator_source(^m, p, ^b, value, cursor_row, meta, next_helper, release_helper, iter_row, bounded, span)
-}
-
-// `outer.flatten()` over Iterator items (BodyHandleOp.IteratorFlatten): the
-// runtime flatten adapter over the outer Iter (taken over), which hands each
-// item it pulls to lazy.iterator_child, the item's canonical Iter, and pulls
-// through that until it ends.
-iterator_flatten: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, next_symbol: String, span: foundation.Span) -> Int {
-    source_ty: ty2(^m, p, b, receiver)
-    cursor_ty: iter_element(m, p, source_ty)
-    if foundation.type_is_none(cursor_ty) { return fail_slot(^b, span, "flatten over {type_name2(m, p, source_ty)}") }
-    item_ty: iter_element(m, p, ty)
-    if foundation.type_is_none(item_ty) { return fail_slot(^b, span, "Iter of {type_name2(m, p, ty)}") }
-    iter_row: value_type2(^m, p, ty) ?? return fail_slot(^b, span, "type {type_name2(m, p, ty)}")
-    convert_helper: iterator_child_helper(^m, p, ^b, cursor_ty, item_ty, next_symbol, span)
-    if convert_helper < 0 { return -1 }
-    meta: lazy_meta(^m, p, ^b, item_ty, span)
+    ^code: [Int]{}
+    loop helper in [Int]{next, manage} {
+        address: lazy_address(^m, ^b, helper)
+        wr: word_row2(^m)
+        code.push(copy_word(m, ^b, address, wr))
+    }
+    iter: call_row_typed_values(^m, p, ^b, made, [foundation.TypeID]{item_ty, cursor_ty}, [Int]{value, code[0], code[1]}, span)
     if failed2(b) { return -1 }
-    source: expr2(^m, p, ^b, receiver)
-    if failed2(b) || source < 0 { return -1 }
-    convert: lazy_address(^m, ^b, convert_helper)
-    lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_flatten_with", [Int]{source, convert, meta}, iter_row, source)
+    adapt(^m, p, ^b, iter, row, span)
 }
 }

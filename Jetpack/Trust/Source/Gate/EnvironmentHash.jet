@@ -3,6 +3,7 @@
 // gate uses. Secret values never enter any hash.
 use {
     ref_spec: jet_pkg_model.ref_spec
+    shared4: jet_pkg_model.shared4
     plans: jet_env_model.plans
 }
 use {
@@ -104,6 +105,120 @@ trust_environment_definition_hash: fn(refs: [ref_spec.RefSpec], table: ref_spec.
     digest.pkg_sha256_hex("jet-env-definition-with-managed-source-v1\nbase={base}\nmanaged-source={snapshot}\n".bytes())
 }
 
+// One project-configured package registry that replaces a provider's default.
+ProviderRegistryOverride: struct {
+    provider: String,
+    registry: String,
+    default_registry: String,
+}
+
+// The default upstream registry URL for each built-in native registry provider.
+trust_default_provider_registry: fn(provider: String) -> String? {
+    if provider == {
+        "cran" -> Val("https://cloud.r-project.org")
+        "luarocks" -> Val("https://luarocks.org")
+        "ruby" -> Val("https://index.rubygems.org")
+        "perl" -> Val("https://fastapi.metacpan.org")
+        "php" -> Val("https://repo.packagist.org")
+        else -> None
+    }
+}
+
+priv trust_trim_trailing_slashes: fn(url: String) -> String {
+    ^trimmed: url.copy()
+    loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
+    trimmed
+}
+
+// Sorted `authority.providers` entries declared by the project's `package.jet`.
+trust_project_provider_authorities: fn(project_dir: String) -[FS, Env]> [shared4.ProviderAuthority] {
+    facts: if shared4.PackageFacts.load(project_dir) == {
+        .Val(facts) -> facts
+        .None -> return [shared4.ProviderAuthority]{}
+        .Err(_) -> return [shared4.ProviderAuthority]{}
+    }
+    ^providers: facts.authority.providers.copy()
+    providers.sort_by(fn(left: shared4.ProviderAuthority, right: shared4.ProviderAuthority) { left.provider <=> right.provider })
+    providers
+}
+
+// Package registries replaced (or widened with extra `allow` hosts) by the
+// project's `package.jet`, sorted by provider name.
+trust_project_provider_overrides: fn(project_dir: String) -[FS, Env]> [ProviderRegistryOverride] {
+    ^overrides: [ProviderRegistryOverride]{}
+    loop configured in trust_project_provider_authorities(project_dir) {
+        if trust_default_provider_registry(configured.provider) == {
+            .Val(default_url) -> {
+                if trust_trim_trailing_slashes(configured.registry) != trust_trim_trailing_slashes(default_url) {
+                    overrides.push(ProviderRegistryOverride{provider: configured.provider.copy(), registry: configured.registry.copy(), default_registry: default_url})
+                } else if configured.allow.len() > 0 {
+                    ^allow: configured.allow.copy()
+                    allow.sort()
+                    overrides.push(ProviderRegistryOverride{provider: configured.provider.copy(), registry: "{configured.registry} (allow: {allow.join(", ")})", default_registry: default_url})
+                }
+            }
+            .None -> {
+                overrides.push(ProviderRegistryOverride{provider: configured.provider.copy(), registry: configured.registry.copy(), default_registry: ""})
+            }
+        }
+    }
+    overrides
+}
+
+// Built-in sources (`batteries`, `releases`, `jetpack`, `nixpkgs`) replaced by
+// a project's `env.jet` source table.
+trust_table_builtin_overrides: fn(table: ref_spec.SourceTable) -> [ProviderRegistryOverride] {
+    builtins: [{name: String, default_upstream: String}]{
+        {name: "batteries", default_upstream: "embedded:batteries"},
+        {name: "jetpack", default_upstream: "jetpack"},
+        {name: "nixpkgs", default_upstream: "nixpkgs"},
+        {name: "releases", default_upstream: "github:can1357/oh-my-pi"},
+    }
+    ^overrides: [ProviderRegistryOverride]{}
+    loop builtin in builtins {
+        if table.upstream(builtin.name) == .Val(upstream) {
+            if upstream != builtin.default_upstream {
+                overrides.push(ProviderRegistryOverride{provider: builtin.name.copy(), registry: upstream.copy(), default_registry: builtin.default_upstream.copy()})
+            }
+        }
+    }
+    overrides
+}
+
+// All registry or built-in source replacements declared by the project's
+// `package.jet` or `env.jet`, sorted by provider name.
+trust_all_registry_overrides: fn(project_dir: String, table: ref_spec.SourceTable) -[FS, Env]> [ProviderRegistryOverride] {
+    ^overrides: trust_project_provider_overrides(project_dir)
+    loop item in trust_table_builtin_overrides(table) {
+        overrides.push(item)
+    }
+    overrides.sort_by(fn(left: ProviderRegistryOverride, right: ProviderRegistryOverride) { left.provider <=> right.provider })
+    overrides
+}
+
+// True when the project replaces or widens any provider registry in
+// `package.jet` or overrides any built-in source in `env.jet`.
+trust_project_replaces_registries: fn(project_dir: String, table: ref_spec.SourceTable) -[FS, Env]> Bool {
+    trust_all_registry_overrides(project_dir, table).len() > 0
+}
+
+// Bind a trust definition hash to the project's `authority.providers` table so
+// any registry replacement or authority edit requires fresh approval. When the
+// project declares no provider overrides, `base_hash` is returned unchanged.
+trust_project_provider_hash: fn(project_dir: String, base_hash: String) -[FS, Env]> String {
+    providers: trust_project_provider_authorities(project_dir)
+    if providers.len() == 0 { return base_hash.copy() }
+    ^content: [String]{"jet-env-provider-authority-v1\nbase={base_hash}\n"}
+    loop configured in providers {
+        ^allow: configured.allow.copy()
+        allow.sort()
+        ^deny: configured.deny.copy()
+        deny.sort()
+        content.push("provider={configured.provider}\nregistry={configured.registry}\nallow={allow.join(",")}\ndeny={deny.join(",")}\n")
+    }
+    digest.pkg_sha256_hex(content.join("").bytes())
+}
+
 // U16: a foreign flake/devenv file is untrusted evaluator input keyed by
 // its content.
 trust_flake_definition_hash: fn(content: String) -> String {
@@ -130,13 +245,13 @@ trust_is_typed_environment: fn(facts: plans.EnvironmentFacts) -> Bool {
 }
 
 // Unified env trust: a hash or pattern, an env grant naming the project or
-// hash, a build grant naming the hash, or (without secrets) package grants
-// covering every ref.
-trust_is_env_trusted: fn(store: String, project_dir: String, hash: String, refs: [ref_spec.RefSpec], secrets: [env_model.SecretSpec]) -[FS, Env]> Bool {
+// hash, a build grant naming the hash, or (without secrets or replaced
+// provider registries) package grants covering every ref.
+trust_is_env_trusted: fn(store: String, project_dir: String, hash: String, refs: [ref_spec.RefSpec], secrets: [env_model.SecretSpec], *, has_provider_overrides: Bool{false}) -[FS, Env]> Bool {
     if trust_store.trust_is_trusted(store, project_dir, hash) { return true }
     records: trust_store.trust_list_records(store)
     if trust_has_env_or_build_grant(records, project_dir, hash) { return true }
-    if secrets.len() > 0 || refs.len() == 0 { return false }
+    if secrets.len() > 0 || refs.len() == 0 || has_provider_overrides { return false }
     loop spec in refs {
         if !trust_package_granted(records, spec) { return false }
     }
@@ -185,12 +300,12 @@ trust_is_typed_environment_trusted: fn(store: String, project_dir: String, hash:
 
 // The complete environment check: integration grants first, then the typed
 // or untyped env check.
-trust_is_environment_trusted: fn(store: String, project_dir: String, hash: String, refs: [ref_spec.RefSpec], secrets: [env_model.SecretSpec], facts: plans.EnvironmentFacts) -[FS, Env]> Bool {
+trust_is_environment_trusted: fn(store: String, project_dir: String, hash: String, refs: [ref_spec.RefSpec], secrets: [env_model.SecretSpec], facts: plans.EnvironmentFacts, *, has_provider_overrides: Bool{false}) -[FS, Env]> Bool {
     if !trust_integration_grants_trusted(store, facts) { return false }
     if trust_is_typed_environment(facts) {
         return trust_is_typed_environment_trusted(store, project_dir, hash)
     }
-    trust_is_env_trusted(store, project_dir, hash, refs, secrets)
+    trust_is_env_trusted(store, project_dir, hash, refs, secrets, has_provider_overrides: has_provider_overrides)
 }
 
 // `--trust` can approve a definition for one run but never manufactures

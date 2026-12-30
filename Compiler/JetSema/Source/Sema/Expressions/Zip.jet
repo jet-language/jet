@@ -328,7 +328,7 @@ expression_zip_infer_arg: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 priv expression_zip_input: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, method: String, refused: ^Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     checked: expression_zip_infer_arg(^type_delta, tables, argument, program, environment, ^check) ?? return None
     if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, checked.ty) {
-        if !shared3.expression_zip_consume_receiver(^type_delta, tables, argument.expr, checked.ty, method, program, environment, ^check) { return None }
+        if !shared3.copy_site_refuse_in_place_take(^type_delta, checked, program, environment, ^check) || !shared3.expression_zip_consume_receiver(^type_delta, tables, argument.expr, checked.ty, method, program, environment, ^check) { return None }
         return Val(checked)
     }
     expression_zip_written_column(^type_delta, tables, argument.expr, ^^checked, method, ^refused, program, environment, ^check)
@@ -664,6 +664,16 @@ expression_zip_free_call: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     expression_zip_family(^type_delta, name_text2(program, check.context, method), ^^inputs, fields, common_fill_index, column_fills_index, ^^fill_args, call.name_span, expected, program, environment, ^check)
 }
 
+// The receiver an Iter method called on an Iterator takes over: a name by the
+// rule below, any other place like every built-in method's taken receiver.
+expression_zip_take_receiver: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, value: ^^TExpr, method: String, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        if !expression_zip_consume_receiver(^type_delta, tables, receiver, value.ty, method, program, environment, ^check) { return None }
+        return Val(value)
+    }
+    ownership_take_method_receiver(^type_delta, tables, program, environment, ^check, receiver, ^^value, method, overlay.ast_over_expr_span(tables, check.tables_own, receiver))
+}
+
 expression_zip_consume_receiver: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_type: foundation.TypeID, method: String, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
@@ -728,7 +738,7 @@ expression_zip_method: fn(type_delta: ^[foundation.InternerDelta], tables: found
         }
     }
     if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty) {
-        if !expression_zip_consume_receiver(^type_delta, tables, receiver, receiver_value.ty, method, program, environment, ^check) {
+        if !copy_site_refuse_in_place_take(^type_delta, receiver_value, program, environment, ^check) || !expression_zip_consume_receiver(^type_delta, tables, receiver, receiver_value.ty, method, program, environment, ^check) {
             return MethodSpecialCheck{handled: true, value: None}
         }
     }

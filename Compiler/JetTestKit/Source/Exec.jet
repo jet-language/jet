@@ -4,6 +4,7 @@ use {
     sys: core.sys
     time: core.time
     environment_names: jet_environment_names
+    evidence_io: jet_foundation.evidence_io
 }
 use exit_codes
 
@@ -154,6 +155,7 @@ kit_exec_path_without: fn(path: String, hidden: [String], scratch: String) -> St
     loop (index, directory) in path.split(":").to_list() {
         // Empty search entries resolve against the child's working directory.
         if directory == "" { skip }
+        if directory == "" { skip }
         ^holds: false
         loop name in hidden {
             if files.exists(files.join(directory, name)) { holds = true }
@@ -285,8 +287,8 @@ kit_exec_wait: fn(child: ProcessChild, watched: ^KitResident, spent: ^KitCPU, st
         if exited {
             return
         }
-        kit_exec_watch_resident(^watched, at)
-        kit_exec_watch_cpu(^spent, at)
+        kit_exec_watch_resident(child, ^watched, at)
+        kit_exec_watch_cpu(child, ^spent, at)
         time.sleep(if until >= 0 && until - at < pause * 1000000 { time.duration_ns(until - at) } else { time.duration_ms(pause) })
         if pause < 10 { pause = if pause * 2 > 10 { 10 } else { pause * 2 } }
     }
@@ -311,13 +313,11 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
         if exited { return "@signal_child: the step's process ended before a child of it ran" }
         at: started.elapsed().ns
         if at >= deadline {
-            ^pids: [Int]{}
-            _: kit_exec_tree_resident(pid, true, ^pids)
-            _: kit_exec_stop_tree(pid, pids)
+            child.kill().drop("the step child may have exited")
             return "@signal_child: no child of the step's process ran within {deadline / 1000000} ms"
         }
-        kit_exec_watch_resident(^watched, at)
-        kit_exec_watch_cpu(^spent, at)
+        kit_exec_watch_resident(child, ^watched, at)
+        kit_exec_watch_cpu(child, ^spent, at)
         time.sleep(time.duration_ms(pause))
         if pause < 10 { pause = if pause * 2 > 10 { 10 } else { pause * 2 } }
     }
@@ -374,7 +374,7 @@ KitCPU: struct {
 // stops the child and its live descendants once it passes the limit. CPU
 // time is what the step's own work costs: a host busy with other work slows
 // the step's wall time, not this.
-kit_exec_watch_cpu: fn(spent: ^KitCPU, at: Int) {
+kit_exec_watch_cpu: fn(child: ProcessChild, spent: ^KitCPU, at: Int) {
     if spent.pid <= 0 || spent.killed || at < spent.due {
         return
     }
@@ -384,26 +384,8 @@ kit_exec_watch_cpu: fn(spent: ^KitCPU, at: Int) {
     if spent.used <= spent.limit {
         return
     }
-    ^pids: [Int]{}
-    _: kit_exec_tree_resident(spent.pid, true, ^pids)
-    if !kit_exec_stop_tree(spent.pid, pids) {
-        return
-    }
+    child.kill() !! return
     spent.killed = true
-}
-
-// Kills `pid` and the descendants listed beside it in `pids`; false when
-// `pid` itself could not be signaled.
-kit_exec_stop_tree: fn(pid: Int, pids: [Int]) -> Bool {
-    #Raw("the testkit stops its own step child at a resource guard") {
-        sys.kill(pid, 9) !! return false
-        loop descendant in pids {
-            if descendant != pid {
-                sys.kill(descendant, 9).drop("a descendant may exit before its signal")
-            }
-        }
-    }
-    true
 }
 
 // The resident-memory guard on one child: the child (`pid` 0 is unwatched),
@@ -442,7 +424,7 @@ KitResident: struct {
 // their own limits. A child past its claim is stopped too once the run has
 // less than KIT_EXEC_ROOM_FLOOR left (kit_exec_room_exhausted): that costs
 // its row, where the out-of-memory killer would end the whole run, unreported.
-kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) {
+kit_exec_watch_resident: fn(child: ProcessChild, watched: ^KitResident, at: Int) {
     if watched.pid <= 0 || watched.killed || at < watched.due {
         return
     }
@@ -462,9 +444,7 @@ kit_exec_watch_resident: fn(watched: ^KitResident, at: Int) {
     if held <= watched.limit && !starved {
         return
     }
-    if !kit_exec_stop_tree(watched.pid, pids) {
-        return
-    }
+    child.kill() !! return
     watched.killed = true
     watched.starved = starved
 }
@@ -750,12 +730,18 @@ kit_exec_spec: fn(env: Env2, argv: [String], cwd: String, scratch: String, overl
     // of its own, its loopback up, so the fixed port it binds is free whatever
     // the host holds.
     if env.own_network { spec = spec.isolate() }
+    ^handoff: ""
     loop variable in overlay {
+        if variable.name == environment_names.ENV_JET_LAUNCH_HANDOFF {
+            handoff = variable.value.copy() ?? ""
+            skip
+        }
         if variable.value == {
             .Val(value) -> { spec = spec.env(variable.name, value) }
             .None -> spec = spec.env_remove(variable.name)
         }
     }
+    spec = spec.env(environment_names.ENV_JET_LAUNCH_HANDOFF, evidence_io.handoff_push(handoff, "reap", "1"))
     spec
 }
 
@@ -856,7 +842,7 @@ kit_exec_run: fn(env: Env2, argv: [String], cwd: String, scratch: String, stdin:
     started: time.instant()
     stdin_null_pty: if terminal == .Val(shape) { shape.stdin_null } else { false }
     ^spec: if {
-        stdin_null_pty -> kit_exec_spec(env, [String]{"/bin/sh", "-c", "exec \"$@\" </dev/null", "_"}, cwd, scratch, overlay).args_extend(argv)
+        stdin_null_pty -> kit_exec_spec(env, [String]{"/bin/sh", "-c", "exec -- \"$@\" </dev/null", "_"}, cwd, scratch, overlay).args_extend(argv)
         else -> kit_exec_spec(env, argv, cwd, scratch, overlay)
     }
     if terminal == .Val(shape) {
@@ -1038,31 +1024,6 @@ kit_exec_remove_tree: fn(path: String) -> Bool Err! {
     kit_exec_make_writable(path)
     files.remove_all(path) !! return Err("{err:Debug}")
     Ok(true)
-}
-
-// A case's descendants that moved to a process group of their own outlive the
-// step that started them. Before its scratch goes, stop every process still
-// running an executable from that scratch or working inside it.
-kit_exec_stop_strays: fn(scratch: String) {
-    if sys.name() != "linux" {
-        return
-    }
-    root: files.canonicalize(scratch) !! return
-    inside: "{root}/"
-    own: process.current_pid()
-    entries: files.list_dir("/proc") !! return
-    loop entry in entries {
-        pid: Int.parse(files.basename(entry.path)) !! skip
-        if pid == own { skip }
-        executable: files.read_link("/proc/{pid}/exe") !! ""
-        directory: files.read_link("/proc/{pid}/cwd") !! ""
-        if !executable.starts_with(inside) && !directory.starts_with(inside) && directory != root {
-            skip
-        }
-        #Raw("the testkit stops a process its own case left running in the case scratch") {
-            sys.kill(pid, 9).drop("a stray may exit before its signal")
-        }
-    }
 }
 
 kit_exec_optional: fn(path: String) -> String? {

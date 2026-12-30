@@ -902,7 +902,7 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
     // An unsigned order is the signed one on nonnegative operands only.
     if (r.unsigned[value] || r.unsigned[other]) && (lo_in < 0 || r.lo[other] < 0) { return same }
     // value `rel` other.
-    ^rel: if left == value { op } else { range_swap(op) }
+    ^rel: if left == value { op.copy() } else { range_swap(op) }
     if !holds { rel = range_negate(rel) }
     peer: range_so_far(r, other)
     other_lo: range_has_lo(peer)
@@ -1494,7 +1494,7 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
         }
         if op == .CallRuntime && f.dst[at] >= 0 && ((f.c[at] == 1 && (f.a[at] == to_i64 || f.a[at] == clone)) || (f.c[at] == 4 && f.a[at] == native)) {
             used: s.use_args[f.b[at]]
-            native_call: f.c[at] == 4
+            may_stop: f.a[at] != clone
             if !range_has(s, r, used) || !r.exact[shared3.find2(s, used)] || !range_inline(range_at(f, s, r, used, block)) {
                 skip
             }
@@ -1504,8 +1504,9 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
             f.c[at] = -1
             s.use_a[at] = used
             rewritten += 1
-            // A native index call that is gone delivers no stop either.
-            if native_call { range_drop_point(^f, poll, at + 1) }
+            // A conversion that is gone delivers no stop either. (A clone
+            // never stops, so a poll after one checks something before it.)
+            if may_stop { range_drop_point(^f, poll, at + 1) }
             skip
         }
         if op == .CallRuntime && f.a[at] == fixed && f.c[at] == 5 && f.dst[at] >= 0 {
@@ -1581,7 +1582,7 @@ range_strictly_by: fn(f: shared3.Function, s: shared3.Ssa, value: Int, rel: shar
     at: s.val_at[cond]
     if !range_is_compare(f.op[at]) || s.use_a[at] < 0 || s.use_b[at] < 0 { return false }
     if f.a[at] < 0 || f.b[at] < 0 || f.slot_type[f.a[at]] != f.slot_type[f.b[at]] { return false }
-    given: if holds { f.op[at] } else { range_negate(f.op[at]) }
+    given: if holds { f.op[at].copy() } else { range_negate(f.op[at]) }
     if shared3.find2(s, s.use_a[at]) == value { return given == rel }
     shared3.find2(s, s.use_b[at]) == value && range_swap(given) == rel
 }
@@ -1774,7 +1775,7 @@ range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int
     if !r.ranged[x] || !r.ranged[y] || r.unsigned[x] || r.unsigned[y] { return -1 }
     rx: range_root(f, s, r, loads, to_i64, x)
     ry: range_root(f, s, r, loads, to_i64, y)
-    ^rel: if holds { f.op[at] } else { range_negate(f.op[at]) }
+    ^rel: if holds { f.op[at].copy() } else { range_negate(f.op[at]) }
     if rx == rr && ry == l { rel = range_swap(rel) } else if rx != l || ry != rr {
         near: if rx == l || rx == rr { rx } else { ry }
         if near != l && near != rr { return -1 }
@@ -1865,7 +1866,7 @@ range_top_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], t
     z: shared3.find2(s, s.use_b[at])
     if !r.ranged[x] || !r.ranged[z] || r.unsigned[x] || r.unsigned[z] { return none }
     // `y rel other`.
-    ^rel: if holds { f.op[at] } else { range_negate(f.op[at]) }
+    ^rel: if holds { f.op[at].copy() } else { range_negate(f.op[at]) }
     ^other: z
     if range_root(f, s, r, loads, to_i64, z) == y {
         rel = range_swap(rel)
@@ -1948,6 +1949,43 @@ range_fixed_kind: fn(f: shared3.Function, s: shared3.Ssa, used: Int) -> Range2 {
     assert_eq(idx.lo, 0)
     assert_eq(idx.hi, 3)
     assert(range_inline(idx))
+}
+
+// `w := route(v); stopped := poll(); if stopped { return }`, as the builder
+// writes a list position's conversion. A constant's conversion goes with the
+// stop only it could deliver; a parameter's stays, and so does a poll after
+// a clone, which never stops: that poll checks something before it.
+#Test("A proven index's conversion takes its stop point along, a clone's and an unproven one's stay") {
+    loop route_name in ([String]{"jet_int_owned_to_i64", "jet_rt_int_clone"}) {
+        loop proven in ([Bool]{true, false}) {
+            ^m: shared3.module_new()
+            m.stop_points = true
+            int_row: shared3.scalar_type_row(^m, foundation.TYPE_ID_INT)
+            word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+            flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+            converts: route_name == "jet_int_owned_to_i64"
+            route: shared3.intern_name(^m, route_name)
+            poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+            ^f: shared3.function_new(^m, "at", "at", "at", "", 1)
+            x: shared3.slot2(^f, int_row, shared3.SlotKind.Param, -1, 1)
+            five: shared3.slot2(^f, int_row, shared3.SlotKind.Temp, -1, 1)
+            w: shared3.slot2(^f, if converts { word } else { int_row }, shared3.SlotKind.Temp, -1, 1)
+            stopped: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 1)
+            _: shared3.emit2(^f, shared3.Op2.Const, five, 5, -1, -1, 1)
+            value: shared3.args2(^f, [Int]{if proven { five } else { x }})
+            route_at: shared3.emit2(^f, shared3.Op2.CallRuntime, w, route, value, 1, 1)
+            none: shared3.args2(^f, [Int]{})
+            poll_at: shared3.emit2(^f, shared3.Op2.Call, stopped, poll, none, 0, 1)
+            _: shared3.open_if(^f, stopped, 1)
+            _: shared3.emit2(^f, shared3.Op2.Return, -1, w, -1, -1, 1)
+            shared3.end2(^f, 1)
+            _: shared3.emit2(^f, shared3.Op2.Return, -1, w, -1, -1, 1)
+            ^s: shared3.build4(f)
+            _: shared3.opt_int_facts(m, ^f, ^s)
+            assert_eq(f.op[route_at] == .Move, proven)
+            assert_eq(f.op[poll_at] == .Call, !(proven && converts))
+        }
+    }
 }
 
 #Test("OptRange eliminates checks on struct fields seeded from TTypeDef.predicates and skips validators and stored bases") {

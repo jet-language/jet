@@ -7,7 +7,7 @@
 // within the level's cap, it never writes a parameter, it reveals no fixed
 // value (IRFunction.slot_fixed) to a call whose result is public, it is not
 // a last-owner routine (BuildOwn.jet IR_LAST_OWNER: one shared copy the drop
-// sites call), the call is not a generated entry function's (its synthetic
+// sites call) or a list's `#unique<..>` helper (ir_opt_stays_shared), the call is not a generated entry function's (its synthetic
 // frame would hide the entry's own from a backtrace), it doesn't read
 // `context.trace` (the trace names the reading function's own frame, on
 // every tier), it reserves no frame storage when the caller opens a
@@ -348,8 +348,7 @@ spliced: fn(m: shared3.Module, bodies: shared3.Cells, out: ^shared3.Function, ca
 size2: fn(m: shared3.Module, callee: shared3.Function, caller: shared3.Function, at: Int, limit: Int) -> Int {
     if callee.asm { return -1 }
     if callee.host_symbol != names_mod.name_empty() { return -1 }
-    // A last-owner routine stays one shared copy (BuildOwn.jet IR_LAST_OWNER).
-    if callee.source_file == names_mod.name_empty() && shared3.name2(m, callee.name) == shared3.LAST_OWNER { return -1 }
+    if shared3.opt_stays_shared(m, callee) { return -1 }
     // A generated entry function (Build.jet ir_entry_function) keeps its call
     // of the entry: a stop's backtrace names the entry's own frame, which the
     // generated function's synthetic `entry` frame would hide.
@@ -1441,7 +1440,7 @@ stop_frames_rewrite: fn(f: ^shared3.Function, pointer_row: Int, word_row: Int, p
             lines.push(line)
             next_patch += 1
         }
-        ops.push(f.op[at])
+        ops.push(f.op[at].copy())
         dsts.push(f.dst[at])
         as.push(f.a[at])
         bs.push(f.b[at])
@@ -1581,12 +1580,24 @@ OptCalleeSummary: struct {
     quiet: Bool,
 }
 
+// Whether a routine the build made itself stays one shared copy: a last-owner
+// routine (BuildOwn.jet IR_LAST_OWNER), and the `#unique<..>` helper every
+// list write calls (ir_unique_helper). Selection open-codes that call's
+// usual path as one test of the capacity (X64Select.jet ir_x64_unique_call);
+// spliced in, its copy of a frozen buffer is about 35 instructions a write
+// for every later pass to read, and spends the caller's budget.
+opt_stays_shared: fn(m: Module, callee: Function) -> Bool {
+    if callee.source_file != names_mod.name_empty() { return false }
+    name: name2(m, callee.name)
+    name == LAST_OWNER || name == UNIQUE_HELPER
+}
+
 opt_callee_summary_none: fn() -> OptCalleeSummary {
     OptCalleeSummary{cost: 0, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
 }
 
 opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: Int, trace_name: Int, cap: Int{ONCE_O2}) -> OptCalleeSummary {
-    if callee.asm || callee.host_symbol != names_mod.name_empty() || (callee.source_file == names_mod.name_empty() && name2(m, callee.name) == LAST_OWNER) {
+    if callee.asm || callee.host_symbol != names_mod.name_empty() || opt_stays_shared(m, callee) {
         return opt_callee_summary_none()
     }
     op_count: callee.op.len()

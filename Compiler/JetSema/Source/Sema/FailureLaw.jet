@@ -26,7 +26,6 @@ use {
     remap_mod: jet_foundation.remap
     runtime_handles: jet_foundation.runtime_handles
     spellings: jet_foundation.spellings
-    type_metadata
     types: jet_foundation.types
     value_tail: jet_parser.value_tail
     views: jet_foundation.views
@@ -91,7 +90,7 @@ compiler_error_record: fn(name: String) -> Bool {
 // or the `[FieldError]` list every Core typed decode fails with, so
 // `run: fn()` passes a failed decode up as it passes a failed read.
 core_error_family_source: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], source: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, source) == .List(elem) && foundation.types_view(type_table, type_delta, elem) == .Named(name) { return shared3.error_conversion_leaf(name) == "FieldError" }
+    if foundation.types_view(type_table, type_delta, source) == .List(elem) && foundation.types_view(type_table, type_delta, elem) == .Named(name) { return foundation.builtin_type_is(name, "FieldError") }
     if foundation.types_view(type_table, type_delta, source) == .Apply(name, _) { return shared3.core_error_family_member(name) }
     shared3.core_error_family_member(foundation.type_name(foundation.types_syntax(type_table, type_delta, source)))
 }
@@ -112,17 +111,17 @@ error_has_explicit_debug: fn(type_delta: ^[foundation.InternerDelta], ty: founda
     if nominal.source == .SourceAST(item) {
         if item == {
             .Struct(definition) -> {
-                if type_metadata.has_trait_block(graph.interner.names, definition.trait_impls, "Debug") { return true }
+                if shared3.type_owned_block(^type_delta, graph, nominal.symbol.module_identity, definition.trait_impls, "Debug") { return true }
             }
             .Enum(definition) -> {
-                if type_metadata.has_trait_block(graph.interner.names, definition.trait_impls, "Debug") { return true }
+                if shared3.type_owned_block(^type_delta, graph, nominal.symbol.module_identity, definition.trait_impls, "Debug") { return true }
             }
             .Distinct(_) | .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
     if graph.impl_traits_indexed {
-        if shared3.registration_impl_trait_name_slot(graph, "Debug") == .Val(found) {
-            loop impl_row in graph.impl_trait_name_buckets[found] {
+        if shared3.registration_owned_trait_slot(graph, "Debug") == .Val(found) {
+            loop impl_row in graph.impl_trait_buckets[found] {
                 if (shared3.type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, "Debug") ?? false) {
                     return true
                 }
@@ -1669,7 +1668,7 @@ error_conversion_leaf: fn(name: String) -> String {
 }
 
 core_error_family_member: fn(name: String) -> Bool {
-    leaf: error_conversion_leaf(name)
+    leaf: foundation.builtin_type_name(name)
     loop member in JET_CORE_ERROR_FAMILY {
         if member == leaf { return true }
     }

@@ -53,14 +53,17 @@ COVERAGE_TREES: [String]{"Compiler", "Jetpack", "Tests"}
 // test some package owes a run.
 INPUT_TREES: [String]{"Tests/AgentWorkloads", "Tests/Cases", "Tests/CLI", "Tests/Conformance", "Tests/Fuzz", "Tests/Run", "Tests/UI", "Tests/UILint"}
 
-// The packages the compiler assembles from their sources instead of building
-// them as packages, so they have no standalone `jet test`: the bootstrap chain
-// links JetRuntime's sources.list into the native runtime library, and the
-// `registries` profile runs its Test registries as assembled standalone files
-// (Tools/Agent/CompilerRegistries.jet). The compiler embeds Prelude's sources
-// through the registry files that read or copy them; Prelude has no #Test. A
-// `packages` run reports each as a skipped row.
-ASSEMBLED_PACKAGES: [String]{"Compiler/JetRuntime", "Compiler/Prelude"}
+// The packages the compiler embeds directly through registry files rather than
+// building or testing as packages: Prelude has no #Test. A `packages` run
+// reports each as a skipped row.
+ASSEMBLED_PACKAGES: [String]{"Compiler/Prelude"}
+
+// The runtime package is composed from `Compiler/JetRuntime/sources.list` by
+// `Compiler/Toolchain/RuntimePack.jet unit` into a scratch directory and tested
+// as that one composed unit (runtime_unit_rows), never as separate file modules.
+RUNTIME_UNIT_PACKAGE: "Compiler/JetRuntime"
+
+RUNTIME_UNIT_MARK: "// [unit source: "
 
 // The tests.list sections whose areas have no package.jet: Store, Provider
 // and Recipe (`Engine`, one dependency cycle), Services, Image and CLI. Their
@@ -227,11 +230,14 @@ native_census_checks: fn(rows: TestRows) {
         native_source_run("Compiler/test.jet", "Compiler", false, true) == "Compiler/test.jet" &&
         native_source_run("Compiler/JetRuntime/Tests/RunAllocParity.jet", "Compiler/JetRuntime/Tests", true, false) == "Compiler/JetRuntime/Tests/RunAllocParity.jet")
     native_census_check(rows, "native census routes scripts and standalone sources separately from the engine",
-        native_source_run("Compiler/JetRuntime/Source/PluginHost.jet", "Compiler/JetRuntime", false, true) == "Compiler/JetRuntime/Source/PluginHost.jet" &&
+        native_source_run("Compiler/JetRuntime/Source/PluginHost.jet", "Compiler/JetRuntime", false, true) == "Compiler/JetRuntime" &&
         native_source_run("Compiler/JetRuntime/Tests/RunAllocParity.jet", "Compiler/JetRuntime/Tests", true, true) == "Compiler/JetRuntime/Tests/RunAllocParity.jet" &&
         native_source_run("Tools/Agent/VerifyFull.jet", "", false, true) == "Tools/Agent/VerifyFull.jet" &&
         native_source_run("Core/Encoding/JSON.jet", "Core", false, true) == "Core/Encoding/JSON.jet" &&
         native_source_run("Jetpack/Store/Example.jet", "", false, true) == "")
+    origins: runtime_unit_origins("use core.mem\n\n// [unit source: Compiler/JetRuntime/Source/Alloc.jet]\nline1\nline2\n")
+    native_census_check(rows, "runtime unit source marks map unit.jet lines back to fragment paths",
+        runtime_unit_rewrite_lines("  --> /tmp/x/unit.jet:5:4\n", origins) == "  --> Compiler/JetRuntime/Source/Alloc.jet:2:4\n")
     native_census_check(rows, "native census takes generated and function test names from the compiler",
         native_needs_listing(`    #Test("case {case.n}") {`) &&
         native_needs_listing(`#Test reverse_twice: fn(xs: [Int]) {`) &&
@@ -351,7 +357,7 @@ package_tree_rows: fn(rows: TestRows, only: String, census: Bool{false}) {
     loop (index, run) in runs {
         if package_run(^results[index + first]) == {
             .Val(receipt) -> {
-                if package_rows(rows, run, receipt, census, goldens.get(run)) == {
+                if package_rows(rows, run, receipt, census, goldens.get(run), held.get(run) ?? [String]{}) == {
                     .Val(names) -> { ran[run] = names }
                     .None -> broke.push(run.copy())
                 }
@@ -360,6 +366,12 @@ package_tree_rows: fn(rows: TestRows, only: String, census: Bool{false}) {
                 rows.fail(run, "couldn't run `jet test {run}`: {results[index + first].error}")
                 broke.push(run.copy())
             }
+        }
+    }
+    if (only == "" || only == "Compiler") && run_selected(rows, RUNTIME_UNIT_PACKAGE, held.get(RUNTIME_UNIT_PACKAGE) ?? [String]{}) {
+        if runtime_unit_rows(rows, setup, held.get(RUNTIME_UNIT_PACKAGE) ?? [String]{}, census) == {
+            .Val(names) -> { ran[RUNTIME_UNIT_PACKAGE] = names }
+            .None -> broke.push(RUNTIME_UNIT_PACKAGE)
         }
     }
     // The hosted engine's build, when the batch ran it: why it left no
@@ -757,10 +769,10 @@ workspace_members: fn(setup: SuiteSetup) -> [String] Err! {
 
 // Adds every package directory at or below `relative` (from `checkout`) to
 // `found`, except the workspace root, the `members`, ASSEMBLED_PACKAGES,
-// build output, hidden directories and fixtures.
+// RUNTIME_UNIT_PACKAGE, build output, hidden directories and fixtures.
 package_dirs: fn(checkout: String, relative: String, members: [String], found: ^[String]) Err! {
     directory: files.join(checkout, relative)
-    if relative != "Compiler" && !members.contains(relative) && !ASSEMBLED_PACKAGES.contains(relative) && files.is_file(files.join(directory, "package.jet")) {
+    if relative != "Compiler" && relative != RUNTIME_UNIT_PACKAGE && !members.contains(relative) && !ASSEMBLED_PACKAGES.contains(relative) && files.is_file(files.join(directory, "package.jet")) {
         found.push(relative.copy())
     }
     listed: files.list_dir(directory) !! return Err("couldn't list `{relative}`: {err:Debug}")
@@ -788,23 +800,32 @@ native_output_matches: fn(expected: String, output: String, code: Int) -> Bool {
 }
 
 // A run's rows, a package's or a script's, from its `<test>: <verdict>`
-// lines; a run that ended without a summary, or failed with no failing test,
-// is the row `<run>`; a run with no #Test blocks is that row, skipped.
+// lines; a run that ended without a summary, failed with no failing test, or
+// ran 0 tests when declared tests are selected is the failing row `<run>`; a
+// run with no declared #Test blocks is that row, skipped.
 // Returns the names of the tests it reported, none when the row `<run>`
 // failed: that row stands for every #Test the run holds.
-package_rows: fn(rows: TestRows, package: String, receipt: PackageRun, census: Bool{false}, golden: String?{None}) -> [String]? {
+package_rows: fn(rows: TestRows, package: String, receipt: PackageRun, census: Bool{false}, golden: String?{None}, expected: [String]{[String]{}}) -> [String]? {
     ^names: [String]{}
+    ^wanted: 0
+    loop name in expected {
+        if rows.selects("{package}: {name}") { wanted += 1 }
+    }
     if golden == .Val(path) {
-        expected: files.read(path) !! {
+        expected_text: files.read(path) !! {
             rows.fail(package, "couldn't read `{path}`: {err:Debug}")
             return None
         }
-        if !receipt.ended || !native_output_matches(expected, receipt.output, receipt.code) {
+        if !receipt.ended || !native_output_matches(expected_text, receipt.output, receipt.code) {
             rows.fail(package, "`jet test {package}` stdout or exit ({receipt.code}) differs from `{path}`")
             return None
         }
     }
     if receipt.errors.contains("Jet.NoTestsFound") || receipt.output.contains("Jet.NoTestsFound") {
+        if wanted > 0 {
+            rows.fail(package, "`jet test {package}` reported no #Test blocks, but {wanted} are declared")
+            return None
+        }
         rows.skip(package, "no #Test blocks")
         return Val(names)
     }
@@ -836,7 +857,107 @@ package_rows: fn(rows: TestRows, package: String, receipt: PackageRun, census: B
         rows.fail(package, "`jet test {package}` exited {receipt.code}: {if detail == "" { failure_line(receipt.output) } else { detail }}")
         return None
     }
+    if names.len() == 0 && wanted > 0 {
+        rows.fail(package, "`jet test {package}` ran 0 tests, but {wanted} are declared")
+        return None
+    }
     Val(names)
+}
+
+// One line of a composed runtime unit mapped back to its fragment path and
+// 1-based line number (`path == ""` for lines before the first mark).
+RuntimeUnitOrigin: struct {
+    path: String,
+    line: Int,
+}
+
+runtime_unit_origins: fn(unit_text: String) -> [RuntimeUnitOrigin] {
+    ^origins: [RuntimeUnitOrigin]{}
+    ^current: ""
+    ^offset: 0
+    loop raw in unit_text.split("\n") {
+        if {
+            raw.starts_with(RUNTIME_UNIT_MARK) && raw.ends_with("]") -> {
+                current = raw.removeprefix(RUNTIME_UNIT_MARK).removesuffix("]").copy()
+                offset = 0
+                origins.push(RuntimeUnitOrigin{path: current.copy(), line: 1})
+            }
+            else -> {
+                offset += 1
+                origins.push(RuntimeUnitOrigin{path: current.copy(), line: offset})
+            }
+        }
+    }
+    origins
+}
+
+// Rewrites `.../unit.jet:<line>:<col>` spans in `text` back to their original
+// fragment path and line number using `origins`.
+runtime_unit_rewrite_lines: fn(text: String, origins: [RuntimeUnitOrigin]) -> String {
+    ^out: [String]{}
+    loop line in text.split("\n") {
+        cut: line.partition("unit.jet:")
+        if cut.sep == "" {
+            out.push(line.copy())
+            skip
+        }
+        num_part: cut.tail.partition(":")
+        number: Int.parse(num_part.head) !! 0
+        if number < 1 || number > origins.len() || origins[number - 1].path == "" {
+            out.push(line.copy())
+            skip
+        }
+        head: if cut.head.last_index_of(" ") == .Val(space) { cut.head.slice(0, space + 1) } else { "" }
+        tail: if num_part.sep == "" { "" } else { ":{num_part.tail}" }
+        out.push("{head}{origins[number - 1].path}:{origins[number - 1].line}{tail}")
+    }
+    out.join("\n")
+}
+
+// Composes `Compiler/JetRuntime` into a scratch directory via
+// `Compiler/Toolchain/RuntimePack.jet unit`, runs `jet test` on the one
+// composed unit, and maps any `unit.jet:<line>` diagnostics back to the
+// fragment paths named by `// [unit source: PATH]`.
+runtime_unit_rows: fn(rows: TestRows, setup: SuiteSetup, expected: [String], census: Bool) -> [String]? {
+    scratch: files.temp_dir("jet-runtime-unit") !! {
+        rows.fail(RUNTIME_UNIT_PACKAGE, "couldn't create a scratch directory for the runtime unit: {err:Debug}")
+        return None
+    }
+    tool: files.join(setup.checkout, "Compiler/Toolchain/RuntimePack.jet")
+    compiler_dir: files.join(setup.checkout, "Compiler")
+    composed: jet_command(setup, setup.jet, [String]{tool, "--root", compiler_dir, "unit", scratch.path.copy()}).run() !! {
+        rows.fail(RUNTIME_UNIT_PACKAGE, "couldn't compose runtime unit via RuntimePack.jet: {err:Debug}")
+        return None
+    }
+    if !composed.success {
+        detail: failure_line(composed.errors)
+        rows.fail(RUNTIME_UNIT_PACKAGE, "`RuntimePack.jet unit` exited {composed.code}: {if detail == "" { failure_line(composed.output) } else { detail }}")
+        return None
+    }
+    unit_path: files.join(scratch.path, "unit.jet")
+    unit_text: files.read(unit_path) !! {
+        rows.fail(RUNTIME_UNIT_PACKAGE, "couldn't read composed `{unit_path}`: {err:Debug}")
+        return None
+    }
+    origins: runtime_unit_origins(unit_text)
+    ^args: native_test_args(unit_path.copy())
+    if run_filter(rows, RUNTIME_UNIT_PACKAGE, expected) == .Val(filter) {
+        args.push("--filter")
+        args.push(filter)
+    }
+    receipt: jet_command(setup, setup.jet, args).env(environment_names.ENV_JET_BIN, setup.jet).run() !! {
+        rows.fail(RUNTIME_UNIT_PACKAGE, "couldn't run `jet test` on composed runtime unit: {err:Debug}")
+        return None
+    }
+    mapped: PackageRun{
+        output: runtime_unit_rewrite_lines(receipt.output, origins),
+        errors: runtime_unit_rewrite_lines(receipt.errors, origins),
+        code: receipt.code,
+        success: receipt.success,
+        ended: process.exited(receipt),
+        note: "",
+    }
+    package_rows(rows, RUNTIME_UNIT_PACKAGE, mapped, census, None, expected)
 }
 
 COVERAGE_ROW: "#Test coverage"
@@ -1089,7 +1210,7 @@ core_rows: fn(rows: TestRows) {
     }
     loop (index, run) in runs {
         if package_run(^results[index]) == {
-            .Val(receipt) -> { ^_: package_rows(rows, ids[run], receipt) }
+            .Val(receipt) -> { ^_: package_rows(rows, ids[run], receipt, false, None, held[run]) }
             .None -> {
                 rows.fail(ids[run], "couldn't run `jet test {tested[at[run].file]} -{CORE_LEVELS[at[run].level]}`: {results[index].error}")
             }

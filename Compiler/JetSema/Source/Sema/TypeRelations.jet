@@ -1069,8 +1069,9 @@ type_graph_declares_assoc_type: fn(graph: shared3.RegistrationGraph, name: Strin
 // with `Box: struct<T>`), or None when it names no such type.
 type_bare_generic_params: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, caller: Int, name: String, generic_names: [String]) -> [String]? {
     if generic_names.contains(name) { return None }
-    named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: name.copy()})
-    row: shared3.type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return None
+    // This is a written name, before the caller's binding has been qualified.
+    resolved: shared3.type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
+    row: shared3.type_lookup_nominal_row(graph, resolved, name, caller) ?? return None
     if names_mod.module_is_core(graph.modules[row.module_index].module_identity) { return None }
     params: [loop param in graph.modules[row.module_index].nominals[row.row].generic_params { param.name.copy() }]
     if params.len() == 0 { return None }
@@ -1325,53 +1326,66 @@ type_resolve_declared_head: fn(type_delta: ^[foundation.InternerDelta], graph: s
         else -> {
             // Empty means every argument still lives in the original child run.
             count: foundation.types_child_count(graph.interner, type_delta, ty)
+            // Resolve the owner before its arguments. In Vec<N>, a type
+            // also named N is irrelevant to the compute dimension.
+            ^head: type_i_ds.types_a_name(graph.interner, type_delta, ty)
+            carrier: if count == 1 { type_core_carrier_name(graph, name, caller) } else { None }
+            generic: shared3.type_name_is_generic(generic_params, name)
+            ^resolved: shared3.RegistrationResolvedSymbol?{None}
+            ^row: shared3.RegistrationRowRef?{None}
+            ^shaped: false
+            if carrier == .Val(key) {
+                head = type_views.types_intern_name(graph.interner, ^type_delta, key)
+            } else if !generic {
+                if def_row >= 0 && !site_names.contains(name) {
+                    resolved = shared3.type_graph_lookup_symbol_hashed(^type_delta, graph, def_row, name, hash)
+                }
+                if resolved == None {
+                    resolved = shared3.type_graph_lookup_symbol_hashed(^type_delta, graph, caller, name, hash)
+                }
+                if resolved == .Val(found) {
+                    if shared3.resolved_kind2(graph, found) == types_mod.SymbolKind.Type {
+                        nominal: shared3.type_graph_resolved_nominal_row(graph, found)
+                        if nominal == .Val(owner) {
+                            head = type_canonical_written_head_id(^type_delta, graph, owner, ty, name)
+                            row = nominal
+                        } else if names_mod.module_is_core(found.source_module_identity) {
+                            builtin: shared3.resolved_ty2(^type_delta, graph, found)
+                            if !foundation.type_is_none(builtin) && foundation.types_kind(graph.interner, type_delta, builtin) == foundation.TypeKind.Named {
+                                head = type_i_ds.types_a_name(graph.interner, type_delta, builtin)
+                            }
+                        }
+                    }
+                } else if !(caller >= 0 && names_mod.module_is_core(graph.modules[caller].module_identity)) {
+                    row = type_unscoped_nominal_row(graph, name, caller)
+                    if row == None {
+                        if type_core_scoped_head(graph, name, caller) == .Val(core_head) { head = type_views.types_intern_name(graph.interner, ^type_delta, core_head) }
+                    }
+                }
+                if row == None && (count == 1 || count == 2) {
+                    identity: type_i_ds.types_name_text(graph.interner, type_delta, head)
+                    shaped = foundation.builtin_type_is(identity, "Vec", "core.compute") || foundation.builtin_type_is(identity, "Matrix", "core.compute")
+                }
+            }
             ^rewritten: [foundation.TypeID]{}
             loop index in 0..<count {
                 arg: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
-                next: type_resolve_declared_rows(^type_delta, graph, arg, caller, generic_params, def_row, site_names, true)
+                next: if shaped {
+                    type_shape_argument(^type_delta, graph, arg, caller, generic_params)
+                } else if foundation.types_kind(graph.interner, type_delta, arg) == foundation.TypeKind.Measure {
+                    measure: type_views.types_measure(graph.interner, type_delta, arg)
+                    value: type_resolve_measure(graph, measure, caller, generic_params, 0)
+                    if value == measure { arg } else { foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Measure{measure: value}) }
+                } else {
+                    type_resolve_declared_rows(^type_delta, graph, arg, caller, generic_params, def_row, site_names, true)
+                }
                 if rewritten.len() == 0 {
                     if next == arg { skip }
                     type_fill_args(graph.interner, type_delta, ty, index, ^rewritten)
                 }
                 rewritten.push(next)
             }
-            ^head: type_i_ds.types_a_name(graph.interner, type_delta, ty)
-            if count == 1 {
-                if type_core_carrier_name(graph, name, caller) == .Val(carrier) {
-                    head = type_views.types_intern_name(graph.interner, ^type_delta, carrier)
-                    return type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten)
-                }
-            }
-            if shared3.type_name_is_generic(generic_params, name) {
-                return type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten)
-            }
-            ^resolved: shared3.RegistrationResolvedSymbol?{None}
-            if def_row >= 0 && !site_names.contains(name) {
-                resolved = shared3.type_graph_lookup_symbol_hashed(^type_delta, graph, def_row, name, hash)
-            }
-            if resolved == None {
-                resolved = shared3.type_graph_lookup_symbol_hashed(^type_delta, graph, caller, name, hash)
-            }
-            ^row: shared3.RegistrationRowRef?{None}
-            if resolved == .Val(found) {
-                if shared3.resolved_kind2(graph, found) == types_mod.SymbolKind.Type {
-                    nominal: shared3.type_graph_resolved_nominal_row(graph, found)
-                    if nominal == .Val(owner) {
-                        head = type_canonical_written_head_id(^type_delta, graph, owner, ty, name)
-                        row = nominal
-                    } else if names_mod.module_is_core(found.source_module_identity) {
-                        builtin: shared3.resolved_ty2(^type_delta, graph, found)
-                        if !foundation.type_is_none(builtin) && foundation.types_kind(graph.interner, type_delta, builtin) == foundation.TypeKind.Named {
-                            head = type_i_ds.types_a_name(graph.interner, type_delta, builtin)
-                        }
-                    }
-                }
-            } else if !(caller >= 0 && names_mod.module_is_core(graph.modules[caller].module_identity)) {
-                row = type_unscoped_nominal_row(graph, name, caller)
-                if row == None {
-                    if type_core_scoped_head(graph, name, caller) == .Val(core_head) { head = type_views.types_intern_name(graph.interner, ^type_delta, core_head) }
-                }
-            }
+            if carrier != None || generic { return type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten) }
             // A number family nothing the caller sees binds is Core's, as a
             // size name is (sema_type_graph_resolve_size_name): `Unsigned<8>`
             // is U8 wherever core.prelude is not loaded.
@@ -1411,6 +1425,28 @@ type_resolve_declared_head: fn(type_delta: ^[foundation.InternerDelta], graph: s
             type_apply_rewritten(^type_delta, graph, ty, head, count, ^rewritten)
         }
     }
+}
+
+// Parenthesized arithmetic is a length until the resolved owner selects
+// shape semantics. Each child participates in folding with the same kind.
+type_shape_measure: fn(measure: foundation.Measure) -> foundation.Measure {
+    if measure == {
+        .Symbol(_, name) -> foundation.Measure.Symbol{kind: "shape", name: name.copy()}
+        .Literal(_, value) -> foundation.Measure.Literal{kind: "shape", value: value}
+        .SignedLiteral(_, value) -> foundation.Measure.SignedLiteral{kind: "shape", value: value}
+        .Combined(_, rule, left, right) -> foundation.Measure.Combined{kind: "shape", rule: rule, left: type_shape_measure(left), right: type_shape_measure(right)}
+    }
+}
+
+type_shape_argument: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, arg: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam]) -> foundation.TypeID {
+    kind: foundation.types_kind(graph.interner, type_delta, arg)
+    measure: if kind == foundation.TypeKind.Named {
+        foundation.Measure.Symbol{kind: "shape", name: type_i_ds.types_a_name_text(graph.interner, type_delta, arg)}
+    } else if kind == foundation.TypeKind.Measure {
+        type_shape_measure(type_views.types_measure(graph.interner, type_delta, arg))
+    } else { return arg }
+    resolved: type_resolve_measure(graph, measure, caller, generic_params, 0)
+    foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Measure{measure: resolved})
 }
 
 type_fill_args: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, count: Int, args: ^[foundation.TypeID]) {
@@ -1884,7 +1920,28 @@ type_graph_base_id: fn(type_table: foundation.Interner, type_delta: [foundation.
 }
 
 type_nominal_by_head: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, caller: Int, name: String, hash: Int) -> shared3.RegistrationRowRef? {
-    shared3.type_lookup_nominal_row(graph, shared3.type_graph_lookup_symbol_hashed(^type_delta, graph, caller, name, hash), name, caller)
+    resolved: shared3.type_graph_lookup_symbol_hashed(^type_delta, graph, caller, name, hash)
+    row: shared3.type_lookup_nominal_row(graph, resolved, name, caller) ?? return None
+    // A checked program nominal carries its module key. Looking up a bare
+    // compiler head in the caller must never lend it a local type's fields.
+    if !name.contains(".") && !graph.modules[row.module_index].nominals[row.row].compiler_owned && builtin_type_head(name) && !foundation.builtin_type_is(shared3.registration_nominal_spelling(graph, row), name) {
+        return None
+    }
+    Val(row)
+}
+
+// Read the catalogs themselves, including private carriers Core declares
+// after this checker was written. No per-use list of protected spellings.
+builtin_type_head: fn(name: String) -> Bool {
+    shared3.type_compiler_owned_name(name) || foundation.builtin_carrier_named(name) || core_modules.intrinsic_type_named(name) || collections.sema_reserved_type_name(name) || foundation.ir_runtime_handle_row(name) != None
+}
+
+#Test("every built-in type catalog protects its bare heads") {
+    loop row in foundation.IR_RUNTIME_HANDLES { assert(builtin_type_head(row.jet_name)) }
+    loop name in spellings.TYPE_NAMES { assert(builtin_type_head(name)) }
+    loop name in TYPE_COMPILER_CARRIERS { assert(builtin_type_head(name)) }
+    loop name in core_modules.INTRINSIC_TYPES { assert(builtin_type_head(name)) }
+    loop row in builtin_carriers.BUILTIN_CARRIERS { assert(builtin_type_head(row.name)) }
 }
 
 // A value's type can reach a module that never names it: a call into a dependency
@@ -1894,7 +1951,7 @@ type_nominal_by_head: fn(type_delta: ^[foundation.InternerDelta], graph: shared3
 // one in a module the caller's package reaches; otherwise it is unknown. A bare
 // builtin type name is that builtin (sema_type_graph_unique_type_owner).
 type_unscoped_nominal_row: fn(graph: shared3.RegistrationGraph, name: String, caller: Int) -> shared3.RegistrationRowRef? {
-    if types_mod.symbol_builtin(types_mod.SymbolKind.Type, name) != None { return None }
+    if builtin_type_head(name) { return None }
     ^scan: type_scan_unscoped_rows(graph, name, caller, OwnerCount.Every)
     if scan.ambiguous {
         scan = type_scan_unscoped_rows(graph, name, caller, OwnerCount.Reached)
@@ -1944,11 +2001,9 @@ type_graph_impl_rowless_target: fn(implementation: shared3.RegistrationImpl) -> 
 }
 
 type_graph_impl_matches_trait: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, implementation: shared3.RegistrationImpl, trait_symbol: types_mod.Symbol) -> Bool? {
-    declared_trait: implementation.trait_symbol
-    if declared_trait == .Val(declared) { return Val(declared.id == trait_symbol.id) }
-    name: implementation.trait_name ?? return Val(false)
-    resolved: shared3.type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, name) ?? return None
-    Val(resolved.id == trait_symbol.id)
+    if implementation.trait_name == None { return Val(false) }
+    id: shared3.type_graph_impl_trait(^type_delta, graph, implementation) ?? return None
+    Val(id == trait_symbol.id)
 }
 
 // A trait block written inside a struct or enum body implements that trait
@@ -1967,8 +2022,8 @@ type_graph_inline_impl_matches_trait: fn(type_delta: ^[foundation.InternerDelta]
 
 type_graph_trait_blocks_match: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, blocks: [foundation.TraitImplBlock], trait_symbol: types_mod.Symbol) -> Bool {
     loop block in blocks {
-        resolved: shared3.type_graph_trait_symbol(^type_delta, graph, module_identity, graph.interner.names.texts[Int{block.trait_name.id}]) ?? skip
-        if resolved.id == trait_symbol.id { return true }
+        resolved: shared3.type_trait_identity(^type_delta, graph, shared3.type_module_row(graph, module_identity), graph.interner.names.texts[Int{block.trait_name.id}], true) ?? skip
+        if resolved == trait_symbol.id { return true }
     }
     false
 }
@@ -2116,8 +2171,8 @@ type_builtin_bound_satisfied_nominal: fn(type_delta: ^[foundation.InternerDelta]
     // built they are read from that name's rows instead of every impl.
     if {
         graph.impl_traits_indexed -> {
-            if shared3.registration_impl_trait_name_slot(graph, bound_name) == .Val(found) {
-                loop impl_row in graph.impl_trait_name_buckets[found] {
+            if shared3.registration_owned_trait_slot(graph, bound_name) == .Val(found) {
+                loop impl_row in graph.impl_trait_buckets[found] {
                     matched: shared3.type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, bound_name) ?? {
                         unresolved_impl = true
                         skip
@@ -2141,17 +2196,17 @@ type_builtin_bound_satisfied_nominal: fn(type_delta: ^[foundation.InternerDelta]
     if nominal.source == .SourceAST(item) {
         if item == {
             .Struct(definition) -> {
-                if shared3.type_blocks_or_derives_name(graph.interner.names, definition.trait_impls, definition.derives, bound_name) {
+                if shared3.type_owned_block(^type_delta, graph, nominal.symbol.module_identity, definition.trait_impls, bound_name) || shared3.type_derives_name(graph.interner.names, definition.derives, bound_name) {
                     return Val(true)
                 }
             }
             .Enum(definition) -> {
-                if shared3.type_blocks_or_derives_name(graph.interner.names, definition.trait_impls, definition.derives, bound_name) {
+                if shared3.type_owned_block(^type_delta, graph, nominal.symbol.module_identity, definition.trait_impls, bound_name) || shared3.type_derives_name(graph.interner.names, definition.derives, bound_name) {
                     return Val(true)
                 }
             }
             .Distinct(definition) -> {
-                if shared3.type_blocks_or_derives_name(graph.interner.names, [foundation.TraitImplBlock]{}, definition.derives, bound_name) {
+                if shared3.type_derives_name(graph.interner.names, definition.derives, bound_name) {
                     return Val(true)
                 }
             }
@@ -3444,6 +3499,13 @@ type_names_undeclared: fn(type_delta: ^[foundation.InternerDelta], graph: Regist
 // E0104 at each generic type `ty` writes bare (`b: Box` for `Box: struct<T>`):
 // a type position names one instance, so it spells the type arguments.
 type_bare_generic_names: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic]) {
+    if generic_names.len() == 0 && (type_facts_kept(type_delta, ty, caller) & TYPE_FACT_APPLIED) != 0 { return }
+    before: diagnostics.len()
+    type_bare_generic_walk(^type_delta, graph, caller, ty, span, generic_names, ^diagnostics)
+    if generic_names.len() == 0 && diagnostics.len() == before { type_fact_keep(^type_delta, ty, caller, TYPE_FACT_APPLIED) }
+}
+
+type_bare_generic_walk: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic]) {
     if foundation.types_view(graph.interner, type_delta, ty) == .Apply(name, _) {
         type_check_mem_head(^type_delta, graph, caller, name, span, generic_names, ^diagnostics)
     }
@@ -3510,6 +3572,14 @@ type_written_projection: fn(name: String, generic_names: [String]) -> String? {
 // (sema_type_core_leaf_ambiguity), in walk order, and E0363 for a named
 // union case whose name another member of its union takes.
 type_unknown_written_names: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic], def_row: Int{-1}, generic_params: [foundation.TGenericParam]{[foundation.TGenericParam]{}}) {
+    bare: def_row < 0 && generic_names.len() == 0 && generic_params.len() == 0
+    if bare && (type_facts_kept(type_delta, ty, caller) & TYPE_FACT_WRITTEN) != 0 { return }
+    before: diagnostics.len()
+    type_unknown_names_walk(^type_delta, graph, caller, ty, span, generic_names, ^diagnostics, def_row, generic_params)
+    if bare && diagnostics.len() == before { type_fact_keep(^type_delta, ty, caller, TYPE_FACT_WRITTEN) }
+}
+
+type_unknown_names_walk: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic], def_row: Int, generic_params: [foundation.TGenericParam]) {
     kind: foundation.types_kind(graph.interner, type_delta, ty)
     if kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Never || kind == foundation.TypeKind.Apply {
         head: type_i_ds.types_a_name(graph.interner, type_delta, ty)
@@ -3716,24 +3786,44 @@ TYPE_FACT_UNOWNED_KNOWN: 32
 TYPE_FACT_UNOWNED: 64
 TYPE_FACT_DROP_KNOWN: 128
 TYPE_FACT_DROP: 256
+// With no type parameter in scope: every name in it is known
+// (type_unknown_written_names), no generic stands without its arguments
+// (type_bare_generic_names), and a signature may name it
+// (function_type_names_nothing).
+TYPE_FACT_WRITTEN: 512
+TYPE_FACT_APPLIED: 1024
+TYPE_FACT_HEADED: 2048
+// Whether Core's ledger owns its declaration (type_source_owns_nominal).
+TYPE_FACT_OWNED_KNOWN: 4096
+TYPE_FACT_OWNED: 8192
 
-type_fact_key: fn(ty: foundation.TypeID, module_row: Int) -> Int { Int{ty.id} * 16777216 + module_row + 1 }
+// The questions an answer is kept for: the bits above, what the type resolves
+// to, its nominal row.
+TYPE_ASKED_FACTS: 0
+TYPE_ASKED_RESOLVED: 1
+TYPE_ASKED_ROW: 2
+
+type_fact_key: fn(ty: foundation.TypeID, module_row: Int, asked: Int) -> Int { (Int{ty.id} * 16777216 + module_row + 1) * 4 + asked }
+
+type_answer: fn(delta: foundation.InternerDelta, ty: foundation.TypeID, key: Int) -> Int {
+    if Int{ty.id} < delta.settled.base { foundation.answer_get(delta.settled.answers, key) } else { foundation.answer_get(delta.answers, key) }
+}
+
+type_answer_keep: fn(delta: ^foundation.InternerDelta, ty: foundation.TypeID, key: Int, answer: Int) {
+    if Int{ty.id} < delta.settled.base { foundation.answer_put(^delta.settled.answers, key, answer) } else { foundation.answer_put(^delta.answers, key, answer) }
+}
 
 // The answers kept for `ty` seen from `module_row`; 0 for none.
 type_facts_kept: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, module_row: Int) -> Int {
     if type_delta.len() == 0 || !type_delta[0].keeps_resolved { return 0 }
-    if Int{ty.id} < type_delta[0].settled.base { return type_delta[0].settled.facts.get(type_fact_key(ty, module_row)) ?? 0 }
-    type_delta[0].facts.get(type_fact_key(ty, module_row)) ?? 0
+    type_answer(type_delta[0], ty, type_fact_key(ty, module_row, TYPE_ASKED_FACTS))
 }
 
 type_fact_keep: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, module_row: Int, bits: Int) {
     if type_delta.len() == 0 || !type_delta[0].keeps_resolved { return }
-    key: type_fact_key(ty, module_row)
-    if Int{ty.id} < type_delta[0].settled.base {
-        type_delta[0].settled.facts[key] = (type_delta[0].settled.facts.get(key) ?? 0) | bits
-    } else {
-        type_delta[0].facts[key] = (type_delta[0].facts.get(key) ?? 0) | bits
-    }
+    key: type_fact_key(ty, module_row, TYPE_ASKED_FACTS)
+    known: type_answer(type_delta[0], ty, key)
+    type_answer_keep(^type_delta[0], ty, key, known | bits)
 }
 
 type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam], def_row: Int{-1}, site_names: [String]{[String]{}}) -> foundation.TypeID {
@@ -3747,10 +3837,13 @@ type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], gra
         .Never | .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 | .Measure -> return ty
         .Named | .Apply | .List | .Shared | .Option | .InlineRange | .Tagged | .Quantity | .Result | .Map | .Case | .Fn | .Tuple | .Union | .TraitObject | .FixedList -> {}
     }
-    key: type_fact_key(ty, caller)
+    key: type_fact_key(ty, caller, TYPE_ASKED_RESOLVED)
     settled_base: type_delta[0].settled.base
-    if Int{ty.id} < settled_base && type_delta[0].settled.resolved.get(key) == .Val(known) { return known }
-    if type_delta[0].resolved.get(key) == .Val(known) { return known }
+    // An answer is its id and one: a type may resolve to none.
+    ^known: type_answer(type_delta[0], ty, key)
+    // One of the shared interner that resolves to a row of this body.
+    if known == 0 && Int{ty.id} < settled_base { known = foundation.answer_get(type_delta[0].answers, key) }
+    if known != 0 { return foundation.TypeID{id: U32{known - 1}} }
     visits: type_delta[0].projecting.len()
     resolved: type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names)
     // A name met again below, which is still being opened (type_name_open),
@@ -3758,9 +3851,9 @@ type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], gra
     // elsewhere on the circle differs.
     if type_delta[0].projecting.len() != visits { return resolved }
     if Int{ty.id} < settled_base && Int{resolved.id} < settled_base {
-        type_delta[0].settled.resolved[key] = resolved
+        foundation.answer_put(^type_delta[0].settled.answers, key, Int{resolved.id} + 1)
     } else {
-        type_delta[0].resolved[key] = resolved
+        foundation.answer_put(^type_delta[0].answers, key, Int{resolved.id} + 1)
     }
     resolved
 }
@@ -3983,6 +4076,20 @@ type_resolve_nominal_row: fn(type_delta: ^[foundation.InternerDelta], graph: Reg
 
 // sema_type_resolve_nominal_row from the caller module's row `caller`.
 type_resolve_nominal_row_at: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, actual: foundation.TypeID, caller: Int) -> RegistrationRowRef? {
+    keeps: type_delta.len() > 0 && type_delta[0].keeps_resolved
+    key: type_fact_key(actual, caller, TYPE_ASKED_ROW)
+    if keeps {
+        // 1 is "none", else the module's and the nominal's row, and 2.
+        known: type_answer(type_delta[0], actual, key)
+        if known == 1 { return None }
+        if known != 0 { return Val(RegistrationRowRef{module_index: (known - 2) >> 32, row: (known - 2) & 4294967295}) }
+    }
+    found: type_nominal_row_asked(^type_delta, graph, actual, caller)
+    if keeps { type_answer_keep(^type_delta[0], actual, key, if found == .Val(row) { (row.module_index << 32) + row.row + 2 } else { 1 }) }
+    found
+}
+
+type_nominal_row_asked: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, actual: foundation.TypeID, caller: Int) -> RegistrationRowRef? {
     head: type_graph_base_id(graph.interner, type_delta, actual) ?? return None
     local: type_i_ds.types_name_local(type_delta, head)
     if local == 0 {
@@ -4008,9 +4115,15 @@ type_lookup_nominal_row: fn(graph: RegistrationGraph, resolved: RegistrationReso
 // The ledger alone is not declaration authority: require the registered row.
 type_source_owns_nominal: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, name: String, caller: Int) -> Bool {
     named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: name.copy()})
-    row: type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return false
-    nominal: graph.modules[row.module_index].nominals[row.row]
-    core_modules.core_source_owns_type("{names_mod.module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}")
+    kept: type_facts_kept(type_delta, named_id, caller)
+    if (kept & TYPE_FACT_OWNED_KNOWN) != 0 { return (kept & TYPE_FACT_OWNED) != 0 }
+    ^owned: false
+    if type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) == .Val(row) {
+        nominal: graph.modules[row.module_index].nominals[row.row]
+        owned = core_modules.core_source_owns_type("{names_mod.module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}")
+    }
+    type_fact_keep(^type_delta, named_id, caller, if owned { TYPE_FACT_OWNED_KNOWN | TYPE_FACT_OWNED } else { TYPE_FACT_OWNED_KNOWN })
+    owned
 }
 
 type_graph_trait_symbol: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_identity: names_mod.ModuleID, bound_name: String) -> types_mod.Symbol? {
@@ -4023,10 +4136,17 @@ type_graph_trait_symbol_at: fn(type_delta: ^[foundation.InternerDelta], graph: R
     Val(resolved_symbol2(graph, resolved))
 }
 
-type_trait_identity: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, name: String) -> foundation.SymbolID? {
+type_trait_identity: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, name: String, implementation: Bool{false}) -> foundation.SymbolID? {
+    if implementation && graph.impl_traits_indexed {
+        if caller < 0 { return None }
+        written: names_mod.name_find(graph.interner.names, name) ?? return None
+        return registration_impl_binding(graph, graph.modules[caller].module_identity, written)
+    }
     if type_graph_trait_symbol_at(^type_delta, graph, caller, name) == .Val(declared) {
         return Val(declared.id.copy())
     }
+    // Some traits (Iterable) allow implementations but no bare generic bound.
+    if implementation { return types_mod.symbol_builtin(types_mod.SymbolKind.Trait, name) }
     builtin: type_builtin_trait_symbol(name) ?? return None
     Val(builtin.id.copy())
 }
@@ -4075,19 +4195,32 @@ type_graph_bound_symbol: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     Val(RegistrationResolvedSymbol{place: RegistrationSymbolPlace.Detached{symbol: symbol}, source_module_identity: names_mod.module_none(), target_module_identity: names_mod.module_none(), visibility: 2})
 }
 
-type_graph_is_dsl_impl: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, implementation: RegistrationImpl) -> Bool {
-    ^resolved: implementation.trait_symbol.copy()
-    if resolved == None {
-        name: implementation.trait_name ?? return false
-        resolved = type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, name)
-        // No visible declaration shadows the name: the impl names the
-        // compiler-owned trait every module sees.
-        if resolved == None { return name == "DSL" }
+// A trait value can hold inline implementations from other modules.
+// Resolve each block in its own module. Only owned traits have derives.
+type_nominal_declares_trait: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, nominal: RegistrationNominal, symbol: types_mod.Symbol) -> Bool {
+    if type_graph_inline_impl_matches_trait(^type_delta, graph, nominal, symbol) { return true }
+    if !names_mod.module_is_none(symbol.module_identity) && !names_mod.module_is_core(symbol.module_identity) { return false }
+    if nominal.source == .SourceAST(item) {
+        if item == .Struct(definition) {
+            return type_derives_name(graph.interner.names, definition.derives, symbol.name)
+        }
+        if item == .Enum(definition) {
+            return type_derives_name(graph.interner.names, definition.derives, symbol.name)
+        }
     }
-    trait_symbol: resolved ?? return false
-    if trait_symbol.kind != types_mod.SymbolKind.Trait || trait_symbol.name != "DSL" { return false }
-    owner: registration_module_index2(graph, trait_symbol.module_identity) ?? return false
-    graph.modules[owner].module_name == "core.prelude"
+    false
+}
+
+// A written implementation can use an import or a re-export. Test the
+// selected declaration against the reserved range only after resolving it.
+type_builtin_trait_is: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: names_mod.ModuleID, written: String, expected: String) -> Bool {
+    id: type_trait_identity(^type_delta, graph, type_module_row(graph, caller), written, true) ?? return false
+    types_mod.symbol_owned_trait_name(id) == expected
+}
+
+type_graph_is_dsl_impl: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, implementation: RegistrationImpl) -> Bool {
+    id: type_graph_impl_trait(^type_delta, graph, implementation) ?? return false
+    types_mod.symbol_owned_trait_name(id) == "DSL"
 }
 
 // The declared DSL-sink fact of a type named `name` (a leaf name): None
@@ -4153,10 +4286,10 @@ type_graph_impl_target_nominal: fn(type_delta: ^[foundation.InternerDelta], grap
 // unresolved name has none and matches no bound
 // (`sema_type_graph_impl_matches_trait` false or None).
 type_graph_impl_trait: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, implementation: RegistrationImpl) -> foundation.SymbolID? {
-    if implementation.trait_symbol == .Val(declared) { return Val(foundation.SymbolID{id: declared.id.id}) }
+    if graph.impl_traits_indexed { return registration_impl_id(graph, implementation) }
+    if implementation.trait_symbol == .Val(declared) { return Val(declared.id.copy()) }
     name: implementation.trait_name ?? return None
-    resolved: type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, name) ?? return None
-    Val(foundation.SymbolID{id: resolved.id.id})
+    type_trait_identity(^type_delta, graph, type_module_row(graph, implementation.source_module_identity), name, true)
 }
 
 // The bindings structural impl head `head` (`impl [T].Trait`, `impl
@@ -4283,18 +4416,21 @@ type_item_auto_display: fn(type_delta: ^[foundation.InternerDelta], graph: Regis
 // Whether impl `implementation` declares `bound_name` for `nominal`; None when
 // an impl declaring it has an unresolved target.
 type_builtin_bound_impl_matches: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, implementation: RegistrationImpl, nominal: RegistrationNominal, bound_name: String) -> Bool? {
-    if implementation.trait_name != (Val(bound_name)) { return Val(false) }
+    written: implementation.trait_name ?? return Val(false)
+    if !type_builtin_trait_is(^type_delta, graph, implementation.source_module_identity, written, bound_name) { return Val(false) }
     target_matches: type_graph_impl_matches_nominal(^type_delta, graph, implementation, nominal) ?? return None
     Val(target_matches)
 }
 
-// A trait block or derive named `bound_name`, read in place: collecting the
-// blocks into locals copied every block with its methods. A derive also meets
-// the traits it requires (`#Numeric` gives `Comparable`).
-type_blocks_or_derives_name: fn(ast_names: names_mod.NameTable, blocks: [foundation.TraitImplBlock], derives: [foundation.NamedSpan], bound_name: String) -> Bool {
-    loop index in 0..<blocks.len() {
-        if names_mod.ast_name_text(ast_names, blocks[index].trait_name) == bound_name { return true }
+type_owned_block: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_identity: names_mod.ModuleID, blocks: [foundation.TraitImplBlock], bound_name: String) -> Bool {
+    loop block in blocks {
+        if type_builtin_trait_is(^type_delta, graph, module_identity, graph_name_text(graph, block.trait_name), bound_name) { return true }
     }
+    false
+}
+
+// A derive also meets its prerequisites (#Numeric gives Comparable).
+type_derives_name: fn(ast_names: names_mod.NameTable, derives: [foundation.NamedSpan], bound_name: String) -> Bool {
     loop index in 0..<derives.len() {
         if owned_traits.owned_trait_implies(names_mod.ast_name_text(ast_names, derives[index].name), bound_name) { return true }
     }

@@ -2390,13 +2390,14 @@ expression_lambda_merge_comptime_and_names: fn(source: shared3.CheckContext, tar
     loop index in body_source_start..<source.comptime_body_sources.len() {
         shared3.comptime_body_source_merge(^target, source.comptime_body_sources[index])
     }
-    if source.type_delta.len() > 0 && source.type_delta[0].names.texts.len() > 1 {
+    if source.type_delta.len() > 0 && (source.type_delta[0].names.texts.len() > 1 || source.type_delta[0].places.texts.len() > 1) {
         if target.type_delta.len() == 0 {
             target.type_delta.push(type_i_ds.interner_fork_delta_from_marks(source.type_delta[0].base))
         }
         loop idx in 1..<source.type_delta[0].names.texts.len() {
             ^_: names_mod.name_intern(^target.type_delta[0].names, "{source.type_delta[0].names.texts[idx]}")
         }
+        ^_: names_mod.name_table_merge(^target.type_delta[0].places, source.type_delta[0].places, 1)
     }
 }
 
@@ -3258,6 +3259,14 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
     }
     if inline_loop { lambda_context.last_loop_result_type = parent_last_loop_result }
     executable_value: executable ?? return None
+    // Whether a call may answer with a value of an unknown or closing type: in
+    // its result, or in a failure it was told to have or was found to have.
+    ^gives_out: shared3.ownership_never_copies(^type_delta, body_result_ty, program, environment, check.context.generic_params)
+    if expected_ret == .Val(answer) {
+        answer_ty: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, answer)
+        if shared3.ownership_never_copies(^type_delta, answer_ty, program, environment, check.context.generic_params) { gives_out = true }
+    }
+    if lambda_context.inferred_failure_carrier == .Val(.Result(_, failure)) && shared3.ownership_never_copies(^type_delta, failure, program, environment, check.context.generic_params) { gives_out = true }
     lambda_owner: "lambda@{lambda.span.start}"
     enclosing_owner: shared3.scope_function_owner_key(check.scopes)
     if !inline_loop {
@@ -3608,8 +3617,39 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                                 shared3.check_unsupported(^check.context, "the copy of captured `{binding.symbol.name}` (`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, capture_ty))}`) has no complete classification")
                                 return None
                             }
+                            // A value of a type parameter copies only for some
+                            // of its arguments. A scoped child answers at its
+                            // spawn. Elsewhere the capture is a copy (spec "Tasks",
+                            // and a plain function type promises one), so each
+                            // call's argument decides (GenericDuties.jet). The copy
+                            // a task takes, or a lambda that is only called and
+                            // only looks at it, of a value this body owns is that
+                            // value's move until the body uses it again. A lambda
+                            // whose result may hold the value gives one out at
+                            // every call, so it needs the copy.
+                            open: facts.accepted && !scoped_task && shared3.generic_reach(^type_delta, capture_ty, environment, program, check.context.generic_params).len() > 0
+                            // A value of a type parameter copies only for some
+                            // of its arguments. A scoped child answers at its
+                            // spawn. Elsewhere the capture is a copy (spec "Tasks",
+                            // and a plain function type promises one), so each
+                            // call's argument decides (GenericDuties.jet). A task's
+                            // copy of a value this body owns is that value's move
+                            // until the body uses the value again.
+                            generic_open: facts.accepted && !scoped_task && shared3.generic_reach(^type_delta, capture_ty, environment, program, check.context.generic_params).len() > 0
                             if {
                                 facts.accepted -> {
+                                    if generic_open && !borrowed && (task_body || (shared3.ownership_is_direct_call_lambda(check.state, lambda.span) && !gives_out)) {
+                                        given: shared3.generic_given_place(binding, lambda.span)
+                                        shared3.generic_reuse_note(^type_delta, capture_ty, given, true, environment, program, ^check)
+                                    } else if open {
+                                        shared3.generic_copy_note(^type_delta, capture_ty, binding.symbol.name, environment, program, ^check.context)
+                                    }
+                                    if open && task_body && !borrowed {
+                                        given: shared3.generic_given_place(binding, lambda.span)
+                                        shared3.generic_reuse_note(^type_delta, capture_ty, given, true, environment, program, ^check)
+                                    } else if open {
+                                        shared3.generic_copy_note(^type_delta, capture_ty, binding.symbol.name, environment, program, ^check.context)
+                                    }
                                     shared3.expression_lambda_append_name(^lambda_work.meta.cloned_captures, binding.symbol.name)
                                     lambda_context.copy_events.push(shared3.Event{span: binding.symbol.span, facts: facts})
                                     // A changeable local this lambda only reads is copied now; a
@@ -3908,7 +3948,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
         check.context.generic_calls.push(lambda_context.generic_calls[call_index].copy())
     }
     loop duty_index in generic_duty_start..<lambda_context.generic_duties.len() {
-        ^_: shared3.generic_duty_add(^check.context.generic_duties, lambda_context.generic_duties[duty_index].copy())
+        check.context.generic_duties.push(lambda_context.generic_duties[duty_index].copy())
     }
     // A call of a `#Recorded` callee in the body is the enclosing function's
     // (Calls/Recorded.jet); the body's context began with none.

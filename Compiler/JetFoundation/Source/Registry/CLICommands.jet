@@ -1,5 +1,7 @@
 // The shared command registry owns help, completion and semantic job-name
 // reservation. This file is the one command table.
+use core.encoding.[Dyn]
+
 JET_CLI_JOB_INVOCATION_HELP: "\nRun a project job: jet [jet flags] <name> [job args...]\nJet flags go before the job name; every word after it belongs to the job.\n"
 
 // `jet help input`: every name a program reads its input through, one example
@@ -770,7 +772,7 @@ JET_CLI_FORMS: #run { [JetCLIFormSpec]{
     {form: "build --builder", ported: false, card: 6418, argv: [String]{"build", "--builder", "x", "<file>"}},
     {form: "build --output", ported: false, card: 6418, argv: [String]{"build", "--output", "x", "<file>"}},
     // Refused until the shared watch engine drives `jet build`, never a silent single build.
-    {form: "build --watch", ported: false, card: 6418, argv: [String]{"build", "--watch", "<file>"}},
+    {form: "build --watch", ported: true, card: 0, argv: [String]{"build", "--watch", "<file>"}},
     {form: "build --target <name>", ported: false, card: 6418, argv: [String]{"build", "--target", "hosted", "<file>"}},
     {form: "build --target web", ported: true, card: 0, argv: [String]{"build", "--target", "web", "<file>"}},
     {form: "build --target wasm.browser", ported: true, card: 0, argv: [String]{"build", "--target", "wasm.browser", "<file>"}},
@@ -887,11 +889,13 @@ jet_cli_flag_rows: fn() -> [shared4.JetCLIFlagSpec] {
                         if shared4.test_setting_row(option.name) == .Val(row) {
                             level_help = "{level_help}; with test: {jet_cli_test_setting_text(row)}"
                         }
-                        rows.push(shared4.JetCLIFlagSpec{long: shared4.build_option_level_flag(value), help: level_help})
+                        rows.push(shared4.JetCLIFlagSpec{project: option.project.copy(), long: shared4.build_option_level_flag(value), help: level_help})
                     }
                     skip
                 }
                 flag: shared4.build_option_flag(option.name)
+                // `--watch` is a fixed row, which other commands take too.
+                if flag == "--watch" { skip }
                 if flag == {
                     "--zones" -> help = "{help}; with perf attach: Record the program's zones this long, as 500ms"
                     "--entry" -> help = "{help}; with generate: Select a generator job source file"
@@ -900,7 +904,7 @@ jet_cli_flag_rows: fn() -> [shared4.JetCLIFlagSpec] {
                 if jet_cli_test_setting_of_flag(flag) == .Val(row) {
                     help = "{help}; with test: {jet_cli_test_setting_text(row)}"
                 }
-                rows.push(shared4.JetCLIFlagSpec{long: flag, help: help, value: jet_cli_build_option_value(option)})
+                rows.push(shared4.JetCLIFlagSpec{project: option.project.copy(), long: flag, help: help, value: jet_cli_build_option_value(option)})
             }
         }
         if spec.long == "--threads" {
@@ -918,7 +922,7 @@ jet_cli_flag_rows: fn() -> [shared4.JetCLIFlagSpec] {
             if shared4.JET_BUILD_OPTIONS.any(fn(option) { shared4.build_option_flag(option.name) == option_flag }) {
                 skip
             }
-            rows.push(shared4.JetCLIFlagSpec{long: flag, help: jet_cli_test_setting_help(setting), value: jet_cli_test_setting_value(setting), typed: setting.typed.copy(), of: if setting.of == "" { "" } else { shared4.test_setting_flag(setting.of) }})
+            rows.push(shared4.JetCLIFlagSpec{project: setting.project.copy(), long: flag, help: jet_cli_test_setting_help(setting), value: jet_cli_test_setting_value(setting), typed: setting.typed.copy(), of: if setting.of == "" { "" } else { shared4.test_setting_flag(setting.of) }})
         }
     }
     rows
@@ -981,36 +985,36 @@ jet_cli_test_setting_text: fn(setting: shared4.TestSettingRow) -> String {
 JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--live", help: "With inspect: Process id for a live plane scope", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--attach", help: "With inspect live: Process id of a program run with --observe; with debug: Process id of a running program to debug where it is", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--once", help: "With inspect live: Print one view and exit instead of watching"},
+    {long: "--once", help: "With inspect live: Print one view and exit instead of watching", project: shared4.ProjectSetting.Allowed},
     {long: "--observe", help: "With run: Expose bounded live runtime facts for attachment"},
     {long: "--capture-code", help: "With run --observe: Keep the linked code this run executes from as a captured generation for jet inspect code, kept only in the project's .jet/code, never uploaded, and evicted oldest first under JET_RECORD_BUDGET_BYTES"},
-    {long: "--log", help: "With run/dev: Set the log level filter, such as warn,shop.db=debug; above JET_LOG", value: shared4.JetCLIFlagValue.Value},
+    {long: "--log", help: "With run/dev: Set the log level filter, such as warn,shop.db=debug; above JET_LOG", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--deep-checks", help: "With run/dev/test/build/debug/repl: Keep every deep check", typed: "operand"},
     {long: "--deep-checks-in", help: "With run/dev/test/build/debug/repl: Keep the deep checks of one package, module, type or function, such as tree (repeatable)", value: shared4.JetCLIFlagValue.Repeated, typed: "operand", of: "--deep-checks"},
-    {long: "--raw-frames", help: "With debug: Show generated Rust frames and scopes (expert)"},
+    {long: "--raw-frames", help: "With debug: Show generated Rust frames and scopes (expert)", project: shared4.ProjectSetting.Allowed},
     {long: "--dap", help: "With debug: Speak the Debug Adapter Protocol over stdio"},
     {long: "--build", help: "With debug: Debug the build `jet build` runs with the same words: breakpoints in prep blocks, prep fn recipes, marker bodies and build: fn; with inspect code: Read the artifact of the build receipt ID the next word names"},
     {long: "--break", help: "With debug: Stop first at <file.jet>:<line> (repeatable) instead of the start of run", value: shared4.JetCLIFlagValue.Repeated, typed: "operand"},
     {long: "--stdin", help: "With debug: The program reads this file as its standard input, from the start of each run; the console keeps reading commands from its own", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--do", help: "With debug: Run this console command (repeatable), in order, then exit", value: shared4.JetCLIFlagValue.Repeated, typed: "operand"},
-    {long: "--command", help: "With env vars: List the controls as COMMAND sees them", value: shared4.JetCLIFlagValue.Value},
-    {long: "--structural", help: "With diff/merge: Compare checked definitions by semantic identity"},
+    {long: "--command", help: "With env vars: List the controls as COMMAND sees them", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--structural", help: "With diff/merge: Compare checked definitions by semantic identity", project: shared4.ProjectSetting.Allowed},
     {long: "--base-receipt", help: "With review: Proof receipt for the base change-set side", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--receipt", help: "With review: Proof receipt for the reviewed change-set side", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--out", help: "With structural merge: Write the checked result to this path; with doc: write the pages to this directory instead of .jet/doc; with perf: write the trace or export to this path", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--repo", help: "With merge install-driver: Git worktree to configure", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--json", help: "Emit machine-readable facts or diagnostics"},
-    {long: "--topic", help: "With inspect digest: Emit one digest topic", value: shared4.JetCLIFlagValue.Value},
+    {long: "--json", help: "Emit machine-readable facts or diagnostics", project: shared4.ProjectSetting.Allowed},
+    {long: "--topic", help: "With inspect digest: Emit one digest topic", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--to", help: "With publish/db migrate: Foreign registry or migration target version", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--list-topics", help: "With inspect digest: List digest topics"},
+    {long: "--list-topics", help: "With inspect digest: List digest topics", project: shared4.ProjectSetting.Allowed},
     {long: "--module", help: "With inspect notes: Show only the notes in this module", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--kind", help: "With inspect gates/package/facts: Filter one gate, bundle, or fact kind", value: shared4.JetCLIFlagValue.Value},
+    {long: "--kind", help: "With inspect gates/package/facts: Filter one gate, bundle, or fact kind", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--store", help: "With inspect facts: Read facts from one store (schema, or program SOURCE)", value: shared4.JetCLIFlagValue.Value},
     // #1659 criterion 3: one spelling, every command. Suppresses non-error
     // status/progress output (watch banners, hot-swap notices,
     // confirmations); never suppresses errors or requested data.
-    {long: "--quiet", help: "Suppress non-error status output"},
-    {long: "--color", help: "Color: auto | always | never", value: shared4.JetCLIFlagValue.Value},
+    {long: "--quiet", help: "Suppress non-error status output", project: shared4.ProjectSetting.Allowed},
+    {long: "--color", help: "Color: auto | always | never", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--version", help: "Print the compiler version", typed: "operand"},
     {long: "--bundle-version", help: "With package: Set the bundle version", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--migration-version", help: "With new: Set the migration version", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
@@ -1023,13 +1027,13 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--worker-id", help: "With remote: Worker identifier for a remote builder", value: shared4.JetCLIFlagValue.Value},
     {long: "--abi", help: "With remote: Target ABI for a remote builder", value: shared4.JetCLIFlagValue.Value},
     {long: "--timeout-ms", help: "With remote: Request timeout in milliseconds for a remote builder", value: shared4.JetCLIFlagValue.Value},
-    {long: "--cache-read", help: "With remote: Allow reading build artifacts from the remote builder cache"},
-    {long: "--cache-write", help: "With remote: Allow writing build artifacts to the remote builder cache"},
-    {long: "--execute", help: "With remote: Allow executing build actions on the remote builder"},
-    {long: "--fallback-local", help: "With remote: Fall back to local execution when the remote builder is unavailable"},
+    {long: "--cache-read", help: "With remote: Allow reading build artifacts from the remote builder cache", project: shared4.ProjectSetting.Off},
+    {long: "--cache-write", help: "With remote: Allow writing build artifacts to the remote builder cache", project: shared4.ProjectSetting.Off},
+    {long: "--execute", help: "With remote: Allow executing build actions on the remote builder", project: shared4.ProjectSetting.Off},
+    {long: "--fallback-local", help: "With remote: Fall back to local execution when the remote builder is unavailable", project: shared4.ProjectSetting.Off},
     {long: "--trust-key", help: "With self-update: Public trust-key file", value: shared4.JetCLIFlagValue.Value, typed: "authority"},
     {long: "--apply", help: "With self-update/generate/new: Apply the verified artifact or planned source writes", typed: "destructive"},
-    {long: "--preview", help: "With new/build --import: Preview source writes or an imported build graph without applying them; with dev: render named previews once and exit"},
+    {long: "--preview", help: "With new/build --import: Preview source writes or an imported build graph without applying them; with dev: render named previews once and exit", project: shared4.ProjectSetting.On},
     {long: "--remove", help: "With new: Remove only unchanged outputs recorded by the scaffold receipt", typed: "destructive"},
     {long: "--path", help: "With new: Route or output path, defaulting to `/<name>`; with add: Local path of the dependency to add", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--git", help: "With add: Git repository URL of the dependency to add", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
@@ -1038,30 +1042,30 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--rev", help: "With add: Git revision to pin for a Git dependency", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--model", help: "With new: Model name recorded beside the route source", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--allow-unofficial", help: "With self-update: Explicitly allow a local keyless channel", typed: "authority"},
-    {long: "--check", help: "With fmt/doc/split/fold/primer: Check or preview without changing files (CI gate)"},
-    {long: "--section", help: "With primer: Emit one primer section", value: shared4.JetCLIFlagValue.Value},
-    {long: "--list-sections", help: "With primer: List primer sections"},
+    {long: "--check", help: "With fmt/doc/split/fold/primer: Check or preview without changing files (CI gate)", project: shared4.ProjectSetting.Allowed},
+    {long: "--section", help: "With primer: Emit one primer section", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--list-sections", help: "With primer: List primer sections", project: shared4.ProjectSetting.Allowed},
     {long: "--lang", help: "With fmt: Delegate non-Jet files to the environment formatter for this language", value: shared4.JetCLIFlagValue.Value},
-    {long: "--stdout", help: "With fmt: Print each formatted source to standard output and write no file"},
-    {long: "--check-lines", help: "With fmt: Check as --check does, naming each changed line range as path:first-last"},
-    {long: "--diff", help: "With fmt --check: Also print unified diffs for each changed file"},
-    {long: "--simplify", help: "With fmt: Rewrite to the simplest canonical spelling"},
+    {long: "--stdout", help: "With fmt: Print each formatted source to standard output and write no file", project: shared4.ProjectSetting.On},
+    {long: "--check-lines", help: "With fmt: Check as --check does, naming each changed line range as path:first-last", project: shared4.ProjectSetting.Allowed},
+    {long: "--diff", help: "With fmt --check: Also print unified diffs for each changed file", project: shared4.ProjectSetting.Allowed},
+    {long: "--simplify", help: "With fmt: Rewrite to the simplest canonical spelling", project: shared4.ProjectSetting.Allowed},
     {long: "--changed", help: "With fmt: Format only VCS-changed .jet files (requires git)"},
-    {long: "--skipped", help: "With project parts: Show modules omitted from automatic discovery"},
+    {long: "--skipped", help: "With project parts: Show modules omitted from automatic discovery", project: shared4.ProjectSetting.Allowed},
     {long: "--stdin-path", help: "With fmt -: Path label used in diagnostics when reading from stdin", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--lib", help: "With build: Emit the native Library and C header"},
-    {long: "--output", help: "With build/run/dev/jobs/package: Select a named output, which Canvas uses as the initial selection; with build --lib: Select the native Library", value: shared4.JetCLIFlagValue.Value},
-    {long: "--locked", help: "With build/fetch/jobs/run/inspect gates: Require locked dependency and provenance facts"},
+    {long: "--lib", help: "With build: Emit the native Library and C header", project: shared4.ProjectSetting.Allowed},
+    {long: "--output", help: "With build/run/dev/jobs/package: Select a named output, which Canvas uses as the initial selection; with build --lib: Select the native Library", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Name},
+    {long: "--locked", help: "With build/fetch/jobs/run/inspect gates: Require locked dependency and provenance facts", project: shared4.ProjectSetting.On},
     {long: "--sha256", help: "With run: Pin the first fetch of a URL target to this sha256, as --sha256 HEX", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--effect", help: "With find: Require an effect such as FS.Read", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--example", help: "With find: Search by input/output example", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     // Script locking folds into `fetch`, not a separate verb.
-    {long: "--lock", help: "With fetch: Lock dependency fetching"},
+    {long: "--lock", help: "With fetch: Lock dependency fetching", project: shared4.ProjectSetting.On},
     {long: "--lock-policy", help: "With db migrate/new: Choose the migration or scaffold lock policy", value: shared4.JetCLIFlagValue.Value},
     // Select workspace members: one for run/dev/debug/check/build/jobs, and each
     // one named (repeatable) for test/doc.
-    {long: "-p", help: "With run/dev/debug/check/build/test/doc/jobs: Pick a workspace member by name; with env: Include an ad-hoc package in the shell", value: shared4.JetCLIFlagValue.Value},
-    {long: "--annotated", help: "With new: Include commented example deps"},
+    {long: "-p", help: "With run/dev/debug/check/build/test/doc/jobs: Pick a workspace member by name; with env: Include an ad-hoc package in the shell", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Member},
+    {long: "--annotated", help: "With new: Include commented example deps", project: shared4.ProjectSetting.Allowed},
     {long: "--force", help: "With publish/inspect gates: Bypass pre-publish gate (with warning)", typed: "destructive"},
     // #1659 criterion 1 (round 2): these 8 flags previously lived only in
     // usage-string prose (`NestedCommandSpec.usage`), invisible to
@@ -1074,33 +1078,33 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--import", help: "With build: Import and inspect an existing foreign build graph", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--type", help: "With bind: Root Jet type name for generated schema bindings", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--before", help: "With schema squash: Re-baseline migrations before this version", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--spdx", help: "With sbom: Emit SPDX tag-value format (default)"},
-    {long: "--cyclonedx", help: "With sbom: Emit CycloneDX JSON format"},
+    {long: "--spdx", help: "With sbom: Emit SPDX tag-value format (default)", project: shared4.ProjectSetting.Allowed},
+    {long: "--cyclonedx", help: "With sbom: Emit CycloneDX JSON format", project: shared4.ProjectSetting.Allowed},
     {long: "--advisory-db", help: "With audit: Path to advisory database file", value: shared4.JetCLIFlagValue.Value},
     {long: "--vendor-dir", help: "With vendor: Directory to copy dependencies into (default vendor/)", value: shared4.JetCLIFlagValue.Value},
     {long: "--sbom", help: "With build: Also write an SPDX SBOM next to the binary"},
-    {long: "--verbose", help: "With build/jobs: Print the bridge steps; with check: print the status line, proof rows, and receipt notices; with run: name the effects the program uses and show advisory lints; with dev/test: show advisory lints; with explain: show a syntax token's registry name and decision"},
-    {long: "--template", help: "With new: Start from a named template: cli, ui, web, or overrides", value: shared4.JetCLIFlagValue.Value},
-    {long: "--sort", help: "With help: Order commands by use (frequency, the default), A to Z (az), or Z to A (za)", value: shared4.JetCLIFlagValue.Value},
-    {long: "--online", help: "With doctor/inspect gates: Allow network checks"},
+    {long: "--verbose", help: "With build/jobs: Print the bridge steps; with check: print the status line, proof rows, and receipt notices; with run: name the effects the program uses and show advisory lints; with dev/test: show advisory lints; with explain: show a syntax token's registry name and decision", project: shared4.ProjectSetting.Allowed},
+    {long: "--template", help: "With new: Start from a named template: cli, ui, web, or overrides", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--sort", help: "With help: Order commands by use (frequency, the default), A to Z (az), or Z to A (za)", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--online", help: "With doctor/inspect gates: Allow network checks", project: shared4.ProjectSetting.Off},
     {long: "--fix", help: "With doctor: Apply auto-fixable problems", typed: "destructive"},
-    {long: "--dry-run", help: "With fix/fmt/package/import/inspect codemod/generate: Preview changes without writing"},
+    {long: "--dry-run", help: "With fix/fmt/package/import/inspect codemod/generate: Preview changes without writing", project: shared4.ProjectSetting.On},
     {long: "--keep", help: "With try: Keep a clean speculative edit", typed: "destructive"},
     {long: "--edition", help: "With fix: Apply edition migration rewrites --edition <year>", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--all", help: "With fix: Apply safety classes beyond formatting and behavior-preserving; with help: Also list every form this `jet` has not built yet, with the Tower card that owns its port"},
-    {long: "--markers", help: "With fix: Move every marker set above its declaration or into its body --markers <inside|above>", value: shared4.JetCLIFlagValue.Value},
+    {long: "--markers", help: "With fix: Move every marker set above its declaration or into its body --markers <inside|above>", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--rule", help: "With lint/fix: Enable an opt-in lint rule by its snake_case name --rule <lint_name>", value: shared4.JetCLIFlagValue.Repeated, typed: "operand"},
     {long: "--try-anyway", help: "With dev/inspect gates: Evaluate past unsupported features (no guarantees)", typed: "destructive"},
-    {long: "--restart", help: "With dev: Always rerun from scratch after a save"},
-    {long: "--swap", help: "With dev: Hot-swap compatible edits and restart after type changes"},
+    {long: "--restart", help: "With dev: Always rerun from scratch after a save", project: shared4.ProjectSetting.Allowed},
+    {long: "--swap", help: "With dev: Hot-swap compatible edits and restart after type changes", project: shared4.ProjectSetting.Allowed},
     {long: "--reload", help: "With explain: Explain the checked reload decision for a source or project path", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--caps", help: "With explain effects: List every effect cap written under a file or directory"},
+    {long: "--caps", help: "With explain effects: List every effect cap written under a file or directory", project: shared4.ProjectSetting.Allowed},
     {long: "--watch", help: "With run/dev/test/jobs/build/flash: Re-run on dependency changes; with dev: on by default, --no-watch runs once; with test: off by default, keys r=failed, a=all, o=output; with flash: rebuild and reflash on save"},
-    {long: "--graph", help: "With jobs: Show the checked job dependency graph"},
-    {long: "--status", help: "With jobs: Show fresh or stale status for declared jobs"},
-    {long: "--explain", help: "With jobs/package: Explain dependencies, phases, cache identity, and admission facts; with env: Show the full environment acquisition plan"},
+    {long: "--graph", help: "With jobs: Show the checked job dependency graph", project: shared4.ProjectSetting.Allowed},
+    {long: "--status", help: "With jobs: Show fresh or stale status for declared jobs", project: shared4.ProjectSetting.Allowed},
+    {long: "--explain", help: "With jobs/package: Explain dependencies, phases, cache identity, and admission facts; with env: Show the full environment acquisition plan", project: shared4.ProjectSetting.Allowed},
     {long: "--canvas", help: "With dev: Open the full Canvas IDE over this dev session"},
-    {long: "--app", help: "With dev: Select a checked local-app function", value: shared4.JetCLIFlagValue.Value},
+    {long: "--app", help: "With dev: Select a checked local-app function", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--share", help: "With dev: Select local-app sharing authority: loopback or lan", value: shared4.JetCLIFlagValue.Value},
     {long: "--port", help: "With dev: Serve the web build on this preview listener port, as --port N (0 lets the listener choose)", value: shared4.JetCLIFlagValue.Value},
     {long: "--canvas-host", help: "With dev: With --canvas, bind host (loopback by default)", value: shared4.JetCLIFlagValue.Value},
@@ -1111,23 +1115,23 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     // E2-M18 REPL flags.
     {long: "--project", help: "With repl: Load package settings and imports from this directory", value: shared4.JetCLIFlagValue.Value},
     {long: "--console", help: "With repl: Open the project-loaded authority-gated console"},
-    {long: "--sandbox", help: "With repl: Use the reversible data sandbox (`--sandbox data`)", value: shared4.JetCLIFlagValue.Value},
+    {long: "--sandbox", help: "With repl: Use the reversible data sandbox (`--sandbox data`)", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--console-ttl", help: "With repl: Expire console authority after this many milliseconds", value: shared4.JetCLIFlagValue.Value},
     // E3 interactive scripting flags.
-    {long: "--protocol", help: "With notebook: Use the bounded headless JSONL/script session"},
-    {long: "--headless", help: "With notebook: Use the bounded headless session"},
+    {long: "--protocol", help: "With notebook: Use the bounded headless JSONL/script session", project: shared4.ProjectSetting.Allowed},
+    {long: "--headless", help: "With notebook: Use the bounded headless session", project: shared4.ProjectSetting.Allowed},
     {long: "--bind", help: "With notebook: Bind the local HTTP client to this address", value: shared4.JetCLIFlagValue.Value},
     {long: "--token", help: "With notebook/dev: Require a bearer token for the session", value: shared4.JetCLIFlagValue.Value, typed: "authority"},
     // E2-M16 flags.
     // `jet run` delegates project environment realization
     // to Jetpack unless the caller explicitly opts out.
-    {long: "--prepare", help: "With run: Prepare the Jetpack project environment first, on by default"},
-    {long: "--pure", help: "With eval: Reject code with side effects; with env: Isolate the projected shell from host environment variables"},
+    {long: "--prepare", help: "With run: Prepare the Jetpack project environment first, on by default", project: shared4.ProjectSetting.Off},
+    {long: "--pure", help: "With eval: Reject code with side effects; with env: Isolate the projected shell from host environment variables", project: shared4.ProjectSetting.On},
     {long: "--flake", help: "With env: Force foreign flake or devenv detection over declared env modules"},
     {long: "--prep", help: "With env: Materialize the project environment without entering a shell"},
     {long: "--trust", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Bypass the environment trust gate for this run only", typed: "authority"},
     {long: "--local-nix-catalog", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Use an explicit unsigned local nixpkgs catalog for this run only", value: shared4.JetCLIFlagValue.Value, typed: "authority"},
-    {long: "--shell-on-fail", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Open a shell in preserved scratch when a build fails"},
+    {long: "--shell-on-fail", help: "With env/dev/import/add/update/outdated/search/info/explain/image/bridge/services: Open a shell in preserved scratch when a build fails", project: shared4.ProjectSetting.Off},
     {long: "--push", help: "With image: Push the built container image to this registry reference or local layout", value: shared4.JetCLIFlagValue.Value},
     {long: "--adapt", help: "With add: Draft an adapter declaration for the added dependency"},
     {long: "--deps", help: "With update: Update only project dependency pins"},
@@ -1135,8 +1139,8 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--allow", help: "With run/build/jobs/repl/db/inspect gates: Allow comma-separated effect roots or leaves as --allow RIGHTS", value: shared4.JetCLIFlagValue.Repeated, typed: "authority"},
     {long: "--allow-all", help: "With run/build/inspect gates: Allow every effect, as --allow with every right, so a run names none; --deny still wins", typed: "authority"},
     {long: "-A", help: "Short form of --allow-all"},
-    {long: "--deny", help: "With run/build/jobs/repl/db/inspect gates: Deny comma-separated effect roots or leaves as --deny RIGHTS", value: shared4.JetCLIFlagValue.Repeated},
-    {long: "--offline", help: "With env/fetch/add/update/trust/image/bridge/services/config/search/split/fold/clean/explain/import/build/run/dev/test/cc/c++/inspect gates: Reuse only cached signed toolchain and package data"},
+    {long: "--deny", help: "With run/build/jobs/repl/db/inspect gates: Deny comma-separated effect roots or leaves as --deny RIGHTS", value: shared4.JetCLIFlagValue.Repeated, project: shared4.ProjectSetting.Allowed},
+    {long: "--offline", help: "With env/fetch/add/update/trust/image/bridge/services/config/search/split/fold/clean/explain/import/build/run/dev/test/cc/c++/inspect gates: Reuse only cached signed toolchain and package data", project: shared4.ProjectSetting.On},
     {long: "--fixtures", help: "With env/add/update/trust/image/bridge/services/config/search/split/fold/clean/explain/import/logs/info/outdated/run/dev/test/cc/c++: Use an explicit fixture bundle", value: shared4.JetCLIFlagValue.Value},
     {long: "--project-root", help: "With cc/c++: Scope source paths to a project directory", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--build-root", help: "With cc/c++: Scope output paths to a build directory", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
@@ -1158,7 +1162,7 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "-v", help: "With build/jobs/check/run/dev/test/explain: Short form of --verbose; with cc/c++: Print pinned toolchain details or compile verbosely", typed: "operand"},
     // One invocation gate surface covers every audited escape.
     {long: "--gate", help: "With build/run/dev/jobs/check/inspect gates: Allow one audited gate as --gate name=allow", value: shared4.JetCLIFlagValue.Repeated, typed: "authority"},
-    {long: "--target", help: "With build/run/dev/jobs/check/doctor/inspect/package/cc/c++/flash: Select a target (triple, board.<name>, or named database target)", value: shared4.JetCLIFlagValue.Value},
+    {long: "--target", help: "With build/run/dev/jobs/check/doctor/inspect/package/cc/c++/flash: Select a target (triple, board.<name>, or named database target)", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--up", help: "With db migrate/new: Checked forward SQL", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--down", help: "With db migrate/new: Checked inverse SQL for rollback", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--database", help: "With db migrate: Project-relative database path (receipt identity is redacted)", value: shared4.JetCLIFlagValue.Value},
@@ -1166,36 +1170,36 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--step", help: "With db migrate: Number of ordered migrations to apply or roll back", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     // Bounded SQL console options share the canonical flag
     // registry with migration options and generated help/completions.
-    {long: "--format", help: "With db: Output format: human, text, json, jsonl, or csv; with config export: Export format: json, yaml, or toml", value: shared4.JetCLIFlagValue.Value},
+    {long: "--format", help: "With db: Output format: human, text, json, jsonl, or csv; with config export: Export format: json, yaml, or toml", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--value", help: "With config export: Select a single config value by name", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--csv", help: "With db: Select deterministic CSV output"},
-    {long: "--jsonl", help: "With db: Emit one JSON value per row"},
-    {long: "--machine", help: "With db: Select machine-readable output"},
-    {long: "--human", help: "With db: Select human-readable output"},
+    {long: "--csv", help: "With db: Select deterministic CSV output", project: shared4.ProjectSetting.Allowed},
+    {long: "--jsonl", help: "With db: Emit one JSON value per row", project: shared4.ProjectSetting.Allowed},
+    {long: "--machine", help: "With db: Select machine-readable output", project: shared4.ProjectSetting.Allowed},
+    {long: "--human", help: "With db: Select human-readable output", project: shared4.ProjectSetting.Allowed},
     {long: "--query", help: "With db: Execute one SQL query", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--script", help: "With db: Execute SQL from a script path", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--table", help: "With db: Set an explicit table identity as NAME=PATH", value: shared4.JetCLIFlagValue.Repeated, typed: "operand"},
-    {long: "--max-rows", help: "With db: Bound decoded input rows", value: shared4.JetCLIFlagValue.Value},
-    {long: "--max-bytes", help: "With db: Bound source or script bytes", value: shared4.JetCLIFlagValue.Value},
-    {long: "--max-output-bytes", help: "With db: Bound one rendered result", value: shared4.JetCLIFlagValue.Value},
+    {long: "--max-rows", help: "With db: Bound decoded input rows", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--max-bytes", help: "With db: Bound source or script bytes", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--max-output-bytes", help: "With db: Bound one rendered result", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--image", help: "With flash: Firmware image to program", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--audit", help: "With flash: Target audit JSON for the image", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--adapter", help: "With flash: Flash adapter: probe-rs, openocd, or emulator", value: shared4.JetCLIFlagValue.Value},
     {long: "--package", help: "With package: Set the bundle package identifier", value: shared4.JetCLIFlagValue.Value},
-    {long: "--name", help: "With package: Set the bundle executable name", value: shared4.JetCLIFlagValue.Value},
+    {long: "--name", help: "With package: Set the bundle executable name", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Name},
     {long: "--executable", help: "With package: Path to the executable to bundle", value: shared4.JetCLIFlagValue.Value},
     {long: "--icon", help: "With package: Path to the bundle icon", value: shared4.JetCLIFlagValue.Value},
-    {long: "--icon-format", help: "With package: Icon format: png, icns, ico, or svg", value: shared4.JetCLIFlagValue.Value},
-    {long: "--icon-size", help: "With package: Icon size in pixels", value: shared4.JetCLIFlagValue.Value},
-    {long: "--publisher", help: "With package: Publisher metadata", value: shared4.JetCLIFlagValue.Value},
-    {long: "--description", help: "With package: Application description metadata", value: shared4.JetCLIFlagValue.Value},
+    {long: "--icon-format", help: "With package: Icon format: png, icns, ico, or svg", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--icon-size", help: "With package: Icon size in pixels", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--publisher", help: "With package: Publisher metadata", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--description", help: "With package: Application description metadata", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--update-channel", help: "With package: Updater channel", value: shared4.JetCLIFlagValue.Value},
     {long: "--update-url", help: "With package: Updater URL", value: shared4.JetCLIFlagValue.Value},
     {long: "--game", help: "With package: Build a game bundle"},
     {long: "--source", help: "With package: Project source or package root for a game bundle; with perf attach: the source the samples are attributed to", value: shared4.JetCLIFlagValue.Value},
     {long: "--phase", help: "With package: Comma-separated game phases: build, cook, stage, package, export, deploy, run", value: shared4.JetCLIFlagValue.Value},
-    {long: "--backend", help: "With package: Game build backend: aot", value: shared4.JetCLIFlagValue.Value},
-    {long: "--renderer", help: "With package: Game renderer authority: headless or ui", value: shared4.JetCLIFlagValue.Value},
+    {long: "--backend", help: "With package: Game build backend: aot", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--renderer", help: "With package: Game renderer authority: headless or ui", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--cook", help: "With package: Asset cooking mode: fast, reproducible, or scripts-only", value: shared4.JetCLIFlagValue.Value},
     {long: "--export", help: "With package: Include the export phase"},
     {long: "--export-preset", help: "With package: Named export preset: default, store, or headless", value: shared4.JetCLIFlagValue.Value, of: "--export"},
@@ -1206,25 +1210,25 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--cancel", help: "With package: Cancel owned game staging", typed: "destructive"},
     {long: "--resume", help: "With package: Resume an owned game stage", typed: "operand"},
     {long: "--clean", help: "With package: Force-clean owned game cache/staging", typed: "destructive"},
-    {long: "--run-now", help: "With package: Explicitly opt into the run phase"},
-    {long: "--run", help: "With package: Include the run phase; with inspect code: Read the captured code of the observed run ID the next word names"},
+    {long: "--run-now", help: "With package: Explicitly opt into the run phase", project: shared4.ProjectSetting.Off},
+    {long: "--run", help: "With package: Include the run phase; with inspect code: Read the captured code of the observed run ID the next word names", project: shared4.ProjectSetting.Off},
     // `--env` selects one environment module; it never names a
     // preset and has no retired-spelling alias.
     {long: "--env", help: "With env/update/image/services/run/dev/test: Select one declared env.<name> module", value: shared4.JetCLIFlagValue.Value},
     // `--preset` selects a named environment composition.
     {long: "--preset", help: "With env/update/image/services/run/dev/test: Select one declared environment preset", value: shared4.JetCLIFlagValue.Value},
-    {long: "--explain-partition", help: "With build --target web: Show which code becomes JavaScript or WebAssembly"},
-    {long: "--no-capture", help: "With dev: Disable automatic replay capture for this session"},
+    {long: "--explain-partition", help: "With build --target web: Show which code becomes JavaScript or WebAssembly", project: shared4.ProjectSetting.Allowed},
+    {long: "--no-capture", help: "With dev: Disable automatic replay capture for this session", project: shared4.ProjectSetting.Allowed},
     {long: "--update", help: "With import: Merge generated Jet into an existing target", typed: "destructive"},
-    {long: "--coverage", help: "With test/inspect build: Show function or diagnostic coverage"},
-    {long: "--times", help: "With inspect build: Show how long each step and target of the last build took"},
-    {long: "--options", help: "With inspect build: Show the resolved build options of the last build"},
-    {long: "--estimate", help: "With inspect decisions: Show the stored and zstd-estimated size of each large raw value"},
+    {long: "--coverage", help: "With test/inspect build: Show function or diagnostic coverage", project: shared4.ProjectSetting.Allowed},
+    {long: "--times", help: "With inspect build: Show how long each step and target of the last build took", project: shared4.ProjectSetting.Allowed},
+    {long: "--options", help: "With inspect build: Show the resolved build options of the last build", project: shared4.ProjectSetting.Allowed},
+    {long: "--estimate", help: "With inspect decisions: Show the stored and zstd-estimated size of each large raw value", project: shared4.ProjectSetting.Allowed},
     {long: "--verify", help: "With build: Rebuild and compare one indexed receipt artifact", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     // The emit tiers (owner-directed 2026-10-15).
-    {long: "--ast", help: "With emit: Print the parsed syntax tree"},
-    {long: "--ir", help: "With emit: Print the slot IR the native backend builds"},
-    {long: "--asm", help: "With emit: Print pre-link x86-64 assembly mapped to Jet source lines"},
+    {long: "--ast", help: "With emit: Print the parsed syntax tree", project: shared4.ProjectSetting.Allowed},
+    {long: "--ir", help: "With emit: Print the slot IR the native backend builds", project: shared4.ProjectSetting.Allowed},
+    {long: "--asm", help: "With emit: Print pre-link x86-64 assembly mapped to Jet source lines", project: shared4.ProjectSetting.Allowed},
     {long: "--fn", help: "With emit --ast/--ir: Print only the named function", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--symbol", help: "With emit --asm/inspect code: Print only the named symbol", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--view", help: "With inspect code: The code view to read: asm, disasm, mir, backend-ir, or bridge", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
@@ -1232,12 +1236,12 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--generation", help: "With inspect code: The captured code generation of --run to read", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "-u", help: "Short form of --update-snapshots"},
     // (ratified 2026-06-25): named optimization bundles.
-    {long: "--release", help: "With build/run/dev/jobs/test/inspect: Optimize for release"},
-    {long: "--profile", help: "With build/run/dev/jobs/package/test/check/inspect: How hard to optimize: release, debug, or a named optimization bundle", value: shared4.JetCLIFlagValue.Value},
+    {long: "--release", help: "With build/run/dev/jobs/test/inspect: Optimize for release", project: shared4.ProjectSetting.Allowed},
+    {long: "--profile", help: "With build/run/dev/jobs/package/test/check/inspect: How hard to optimize: release, debug, or a named optimization bundle", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     // Command-line contribution to one typed package setting.
-    {long: "--set", help: "With build/run/dev/jobs/test/check: Set one declared package setting as key=value", value: shared4.JetCLIFlagValue.Repeated},
+    {long: "--set", help: "With build/run/dev/jobs/test/check: Set one declared package setting as key=value", value: shared4.JetCLIFlagValue.Repeated, project: shared4.ProjectSetting.Allowed},
     // The compiler's thread cap; never the program's own threads.
-    {long: "--threads", help: "With build/run/check/test/dev/inspect/flash: Use at most N compiler threads (1 = one thread); without it jet picks a safe number of compiler threads", value: shared4.JetCLIFlagValue.Value},
+    {long: "--threads", help: "With build/run/check/test/dev/inspect/flash: Use at most N compiler threads (1 = one thread); without it jet picks a safe number of compiler threads", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     // Compiler session protocol flags: stdio listener, workspace session owner, and attach policy.
     {long: "--listen", help: "With check/build/test/run/dev: Serve the compiler session protocol on standard input and output (--listen -)", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--serve", help: "With dev/lsp: Own or join the workspace compiler session endpoint"},
@@ -1245,34 +1249,34 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     // The compiler controls' rows (CLIControls.jet) follow this one.
     {long: "--builder", help: "With build/jobs: Select a previously bound remote builder", value: shared4.JetCLIFlagValue.Value},
     // (c134 Phase 6): accessibility is an opt-in lint category.
-    {long: "--a11y", help: "With lint: Check roles, labels, and other accessibility basics"},
-    {long: "--advice", help: "With review: Include optional evidence-bearing advice citing checked source facts"},
-    {long: "--diagnostics", help: "With review: Compare diagnostics between the base and reviewed Jet files"},
-    {long: "--api", help: "With lint: Check public library API review rules"},
-    {long: "--complexity", help: "With lint: Report per-function cognitive complexity"},
-    {long: "--cost", help: "With lint/explain: Show typed hidden-copy and fallback costs"},
-    {long: "--max", help: "With lint --complexity: Fail when a function exceeds this score", value: shared4.JetCLIFlagValue.Value},
+    {long: "--a11y", help: "With lint: Check roles, labels, and other accessibility basics", project: shared4.ProjectSetting.On},
+    {long: "--advice", help: "With review: Include optional evidence-bearing advice citing checked source facts", project: shared4.ProjectSetting.Allowed},
+    {long: "--diagnostics", help: "With review: Compare diagnostics between the base and reviewed Jet files", project: shared4.ProjectSetting.On},
+    {long: "--api", help: "With lint: Check public library API review rules", project: shared4.ProjectSetting.On},
+    {long: "--complexity", help: "With lint: Report per-function cognitive complexity", project: shared4.ProjectSetting.Allowed},
+    {long: "--cost", help: "With lint/explain: Show typed hidden-copy and fallback costs", project: shared4.ProjectSetting.Allowed},
+    {long: "--max", help: "With lint --complexity: Fail when a function exceeds this score", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--scope", help: "With inspect/trust: Choose a ledger or trust scope", value: shared4.JetCLIFlagValue.Value},
-    {long: "--core", help: "With inspect structure: Show the canonical core module export facts"},
-    {long: "--schema", help: "With inspect events: Print the JSON Schema of the events jet build --json lists; with config export: Emit the JSON Schema of the config value's type"},
-    {long: "--show-default", help: "With run/build/dev/test: Use and report the stock default"},
+    {long: "--core", help: "With inspect structure: Show the canonical core module export facts", project: shared4.ProjectSetting.Allowed},
+    {long: "--schema", help: "With inspect events: Print the JSON Schema of the events jet build --json lists; with config export: Emit the JSON Schema of the config value's type", project: shared4.ProjectSetting.Allowed},
+    {long: "--show-default", help: "With run/build/dev/test: Use and report the stock default", project: shared4.ProjectSetting.Allowed},
     {long: "--help-case", help: "With test: Print the .case authoring guide: steps, expectations, and exit codes", typed: "operand"},
     // Native cross-browser test controls.
-    {long: "--browser", help: "With db: Serve a loopback database inspector"},
+    {long: "--browser", help: "With db: Serve a loopback database inspector", project: shared4.ProjectSetting.Off},
     {long: "--browser-scaffold", help: "With test: Create an isolated browser-test project as --browser-scaffold <name>", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--record", help: "With run/dev/test/debug: Record a named replay as --record <name>", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--replay", help: "With inspect/debug/prove: Consume a named replay artifact", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--capture-replay", help: "With prove: Record a proof replay artifact for this run"},
     {long: "--capture-sensitive", help: "With prove: Record a proof replay artifact including sensitive inputs (requires interactive consent)", typed: "destructive"},
     {long: "--capture-to", help: "With prove: Write the proof replay artifact to this path", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--lens", help: "With prove: Project the human report by an exact evidence facet; with expand: Show one lens (source, inline, memory, web, effects, layout, origin, reflect, derive, templates, or callable-signature) --lens <lens>; with perf: what to sample (cpu, memory, alloc, topdown, or causal, or alloc, counts, or syscalls on attach)", value: shared4.JetCLIFlagValue.Value},
+    {long: "--lens", help: "With prove: Project the human report by an exact evidence facet; with expand: Show one lens (source, inline, memory, web, effects, layout, origin, reflect, derive, templates, or callable-signature) --lens <lens>; with perf: what to sample (cpu, memory, alloc, topdown, or causal, or alloc, counts, or syscalls on attach)", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--save", help: "With prove: Save an indexed replay artifact as a proof claim", value: shared4.JetCLIFlagValue.Value},
     {long: "--unsave", help: "With prove: Remove a saved replay artifact from proof claims", value: shared4.JetCLIFlagValue.Value},
-    {long: "--marker", help: "With expand: Show what one marker generated or wraps --marker <name>", value: shared4.JetCLIFlagValue.Value},
-    {long: "--depth", help: "With inspect: Walk at most N levels of callers for impact (default 3)", value: shared4.JetCLIFlagValue.Value},
-    {long: "--blame", help: "With semindex: Show semantic blame of the entry's definitions"},
-    {long: "--relation", help: "With test-compare: Compare under the named relation", value: shared4.JetCLIFlagValue.Value},
-    {long: "--annotations", help: "With budget/review: CI annotations auto, none, or github", value: shared4.JetCLIFlagValue.Value},
+    {long: "--marker", help: "With expand: Show what one marker generated or wraps --marker <name>", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--depth", help: "With inspect: Walk at most N levels of callers for impact (default 3)", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--blame", help: "With semindex: Show semantic blame of the entry's definitions", project: shared4.ProjectSetting.Allowed},
+    {long: "--relation", help: "With test-compare: Compare under the named relation", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--annotations", help: "With budget/review: CI annotations auto, none, or github", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--baseline", help: "With budget update: Selected baseline name; with perf compare: judge the head against this pinned baseline", value: shared4.JetCLIFlagValue.Value},
     {long: "--bootstrap", help: "With budget update: Create absent or stale baseline history", typed: "destructive"},
     {long: "--accept-regression", help: "With budget update: Explicitly accept a regression", typed: "destructive"},
@@ -1280,38 +1284,80 @@ JET_CLI_FIXED_FLAGS: #run { [shared4.JetCLIFlagSpec]{
     {long: "--yes", help: "With budget update: Apply a valid non-interactive plan; with env/trust/image/bridge/services/config/search/split/fold/clean/add/update/explain/import/logs/info/outdated/dev: Bypass confirmation prompts", typed: "destructive"},
     {long: "-y", help: "Short form of --yes"},
     // A Compiler/Prelude source checked as the compiler embeds it (LaneCheck).
-    {long: "--prelude", help: "With check: Check a Compiler/Prelude file as the compiler embeds it"},
+    {long: "--prelude", help: "With check: Check a Compiler/Prelude file as the compiler embeds it", project: shared4.ProjectSetting.Allowed},
     // Compile against the built-in Core bundle even inside a toolchain checkout (`JET_CORE=builtin`).
-    {long: "--bootstrap-builtin-core", help: "With build/run/check/test/emit: Compile against built-in Core even inside a toolchain checkout"},
+    {long: "--bootstrap-builtin-core", help: "With build/run/check/test/emit: Compile against built-in Core even inside a toolchain checkout", project: shared4.ProjectSetting.Allowed},
     // The opt-in style checks (#6561) and, with fix, their moves; impl
     // placement (L0535) is the first.
-    {long: "--errors", help: "With check: Show only the errors"},
-    {long: "--warnings", help: "With check: Show only the warnings"},
-    {long: "--deny-warnings", help: "With check/build/test: Fail on any warning, as CI gates do (no profile, --release included, does this on its own)"},
+    {long: "--errors", help: "With check: Show only the errors", project: shared4.ProjectSetting.Allowed},
+    {long: "--warnings", help: "With check: Show only the warnings", project: shared4.ProjectSetting.Allowed},
+    {long: "--deny-warnings", help: "With check/build/test: Fail on any warning, as CI gates do (no profile, --release included, does this on its own)", project: shared4.ProjectSetting.On},
     {long: "--file", help: "With check: Check this file, as `jet check <file.jet>` does", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--style", help: "With check/fix: Run the opt-in style checks, such as impl placement; fix applies their moves"},
+    {long: "--style", help: "With check/fix: Run the opt-in style checks, such as impl placement; fix applies their moves", project: shared4.ProjectSetting.Allowed},
     // `jet fix --pin-failures` (FixPinFailures.jet).
-    {long: "--pin-failures", help: "With fix: Write the failure contract inferred for each function into its source"},
+    {long: "--pin-failures", help: "With fix: Write the failure contract inferred for each function into its source", project: shared4.ProjectSetting.Allowed},
     // Built `jet perf` action flags (Perf/Command.jet JET_CLI_PERF_FLAG_HELP).
     {long: "--capture", help: "With perf: Keep these privacy fields in the trace", value: shared4.JetCLIFlagValue.Value},
-    {long: "--for", help: "With perf attach: Sample the process from outside this long, as 2s, at most 10 minutes", value: shared4.JetCLIFlagValue.Value},
-    {long: "--follow", help: "With perf attach: Print each zone row as it arrives, until Ctrl-C or the program ends"},
-    {long: "--html", help: "With perf view: Show the view as one self-contained HTML page"},
-    {long: "--frames", help: "With perf view: Jet frames only (the default), or every frame the trace kept (jet or all)", value: shared4.JetCLIFlagValue.Value},
+    {long: "--for", help: "With perf attach: Sample the process from outside this long, as 2s, at most 10 minutes", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
+    {long: "--follow", help: "With perf attach: Print each zone row as it arrives, until Ctrl-C or the program ends", project: shared4.ProjectSetting.Allowed},
+    {long: "--html", help: "With perf view: Show the view as one self-contained HTML page", project: shared4.ProjectSetting.Allowed},
+    {long: "--frames", help: "With perf view: Jet frames only (the default), or every frame the trace kept (jet or all)", value: shared4.JetCLIFlagValue.Value, project: shared4.ProjectSetting.Allowed},
     {long: "--retained-by", help: "With perf view: Show what retains the live blocks of this type in each heap snapshot", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
-    {long: "--instructions", help: "With perf view: Show the instructions the samples landed in, in the hottest function"},
+    {long: "--instructions", help: "With perf view: Show the instructions the samples landed in, in the hottest function", project: shared4.ProjectSetting.Allowed},
     {long: "--instructions-in", help: "With perf view: Show the instructions of the named function or source line", value: shared4.JetCLIFlagValue.Value, typed: "operand", of: "--instructions"},
     {long: "--heap", help: "With perf compare: Set two heap snapshots by name against each other", value: shared4.JetCLIFlagValue.Value, typed: "operand"},
     {long: "--override-identity", help: "With perf compare: Compare traces of different machines or mixed toolchains within a side", typed: "destructive"},
     {long: "--pprof", help: "With perf export: Write a gzip pprof profile.proto, beside the trace unless --out names a path"},
-    {long: "--otel", help: "With perf export: Print OTLP/JSON spans and per-line totals"},
-    {long: "--chrome", help: "With perf export: Print Chrome Trace Event JSON"},
-    {long: "--emit-profile-map", help: "With perf export: Print the profile map JSON"},
-    {long: "--stacks", help: "With perf export: Print folded stacks, one a line"},
+    {long: "--otel", help: "With perf export: Print OTLP/JSON spans and per-line totals", project: shared4.ProjectSetting.Allowed},
+    {long: "--chrome", help: "With perf export: Print Chrome Trace Event JSON", project: shared4.ProjectSetting.Allowed},
+    {long: "--emit-profile-map", help: "With perf export: Print the profile map JSON", project: shared4.ProjectSetting.Allowed},
+    {long: "--stacks", help: "With perf export: Print folded stacks, one a line", project: shared4.ProjectSetting.Allowed},
 } }
 
 shared4: module {
 // One flag. A `With <cmd>[/<cmd>…]: ` help prefix scopes it to those commands;
+// A package can supply only the defaults each flag explicitly permits.
+// Typed flags remain unavailable in either settings file.
+ProjectSetting: enum {
+    Profile,
+    Member,
+    Name,
+    OutputDirectory,
+    Never,
+    Allowed,
+    On,
+    Off,
+    File,
+    Directory,
+}
+
+// A package may choose a visible, single-component output name.
+project_setting_name: fn(name: String) -> Bool {
+    name != "" && !name.starts_with(".") && !name.contains("/") && !name.contains("\\") && !name.bytes().contains(U8{0})
+}
+
+// Both command fronts use this decision after parsing the setting and
+// checking for an explicit override. A path requires a checked resolution
+// from the caller. A front without a path resolver cannot inject one.
+project_command_words: fn(key: String, policy: ProjectSetting, value: Dyn, words: [String], resolved: String?{None}) -> [String]? {
+    if policy == {
+        .Never | .Profile -> return None
+        .Allowed -> {}
+        .Member -> { if key == "env.p" { return None } }
+        .Name -> {
+            if value == .Text(name) { if !project_setting_name(name) { return None } } else { return None }
+        }
+        .On -> { if value != .Bool(true) { return None } }
+        .Off -> { if value != .Bool(false) { return None } }
+        .File | .Directory | .OutputDirectory -> {
+            path: resolved.copy() ?? return None  // copy: the caller owns the path resolution.
+            flag: words.get(0) ?? return None
+            return Val([String]{flag.copy(), path})
+        }
+    }
+    Val(words.copy())  // copy: the caller retains the parsed words.
+}
+
 // `--json`, `--quiet`, and `--color` apply to every command. Each flag a
 // command takes is also that command's setting `<command>.<flag>`
 // (Compiler/JetCLI/Source/CLI/CommandSettings.jet) unless `typed` names the
@@ -1321,6 +1367,7 @@ shared4: module {
 // flag turns that switch on, and the switch, its `--no-` form and its value
 // flags are one setting.
 JetCLIFlagSpec: struct {
+    project: ProjectSetting{ProjectSetting.Never},
     long: String,
     help: String,
     value: JetCLIFlagValue{JetCLIFlagValue.Switch},

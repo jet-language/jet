@@ -1,0 +1,440 @@
+// An edited module put into a finished check of the program (sema.finalize):
+// the module alone is checked again, and the rest of the result stands when
+// no other module and no whole-program pass can see the edit.
+//
+// A function other code only calls is seen through its signature, through
+// what the effect pass solved for it (HeldEffects.jet) and through the names
+// its module uses. finalize_edit makes those again for the edited functions
+// and compares; no body of the held program is read, so none has to be held.
+//
+// Whatever this file can't decide is answered with a reason, and the caller
+// finalizes the whole program: it never guesses.
+use foundation: jet_foundation.common
+use {
+    body: jet_foundation.body
+    finalize
+    names_mod: jet_foundation.names
+    target_machine: jet_foundation.target_machine
+    threads_mod: jet_foundation.threads
+    trace: jet_foundation.trace
+}
+
+// The digits, or the quoted text, that follow each of these in a Debug text
+// say where code stands, not what it is.
+priv EDIT_PLACES: ["Span {{ start: ", "line: ", "column: ", "caret: ", "source_line: "]
+
+priv edit_starts: fn(text: [U8], at: Int, word: [U8]) -> Bool {
+    if at + word.len() > text.len() { return false }
+    loop index in 0..<word.len() { if text[at + index] != word[index] { return false } }
+    true
+}
+
+// `==` beside a text with holes would match it as a pattern.
+priv edit_differs: fn(left: String, right: String) -> Bool { left != right }
+
+// `function` without its body, its place and what the whole-program passes
+// wrote into it (edit_carry): what its callers were checked against.
+priv edit_head: fn(function: foundation.FnBody, blank: foundation.FnBody) -> String {
+    ^head: function.copy()
+    head.tree = body.tree_new()
+    head.body = [Int]{}
+    head.effects = blank.effects.copy()
+    head.web_bucket = None
+    head.web_reason = ""
+    head.heap = ""
+    head.frame_bound = -1
+    head.effect_scope = ""
+    head.masked = [foundation.Span]{}
+    head.fixed_tags = [String]{}
+    // Rows on the body itself, which only the code made from it reads.
+    head.max_depth = 0
+    head.uses_stack_sentry = false
+    head.typed_goals.clear()
+    head.catch_alls.clear()
+    head.index_proofs.clear()
+    head.effect_scope_regions.clear()
+    head.unchecked_bounds.clear()
+    head.local_obligations.clear()
+    head.local_obligations_truncated = false
+    shared3.edit_placeless("{head:Debug}")
+}
+
+// Whether `at` stands in one of `spans`.
+priv edit_inside: fn(spans: [foundation.Span], at: foundation.Span) -> Bool {
+    loop span in spans { if at.start >= span.start && at.end <= span.end { return true } }
+    false
+}
+
+// Gives `now` what the whole-program passes wrote into `held`, the same
+// function before the edit.
+priv edit_carry: fn(held: foundation.FnBody, now: ^foundation.FnBody) {
+    now.effects = held.effects.copy()
+    now.web_bucket = held.web_bucket.copy()
+    now.web_reason = held.web_reason.copy()
+    now.heap = held.heap.copy()
+    now.frame_bound = held.frame_bound
+    now.effect_scope = held.effect_scope.copy()
+}
+
+// Every name `part` holds, as text: a part numbers its spellings for itself.
+priv edit_reference_texts: fn(part: shared3.SideReferences) -> [String:Bool] {
+    ^texts: [String:Bool]{}
+    loop (row, _) in part.reached { texts["reached {row}"] = true }
+    loop (id, _) in part.address_taken { texts["value {id}"] = true }
+    spellings: part.uses.spellings.texts
+    loop (slot, _) in part.uses.fields { texts["field {slot >> U64{32}} {spellings[Int{slot & U64{4294967295}}]}"] = true }
+    loop (slot, _) in part.uses.case_names { texts["case {spellings[slot >> 32]} {spellings[slot & 0xffffffff]}"] = true }
+    loop (id, _) in part.uses.cases { texts["case {id}"] = true }
+    loop name in part.uses.field_names.texts { texts["fields {name}"] = true }
+    loop name in part.uses.read_types.texts { texts["reads {name}"] = true }
+    loop name in part.uses.built_types.texts { texts["builds {name}"] = true }
+    if part.uses.program_index { texts["index"] = true }
+    texts
+}
+
+// Whether module `row` using `now` instead of what `references` holds for it
+// changes what the program uses at least once.
+priv edit_uses_changed: fn(references: [shared3.SideReferences], row: Int, now: shared3.SideReferences) -> Bool {
+    old: edit_reference_texts(references[row])
+    new: edit_reference_texts(now)
+    ^open: [String:Bool]{}
+    loop (text, _) in old { if !new.has_key(text) { open[text.copy()] = true } }
+    loop (text, _) in new { if !old.has_key(text) { open[text.copy()] = true } }
+    if open.len() == 0 { return false }
+    loop (index, part) in references {
+        if index == row { skip }
+        others: edit_reference_texts(part)
+        ^next_open: [String:Bool]{}
+        loop (text, _) in open { if !others.has_key(text) { next_open[text.copy()] = true } }
+        open = next_open.move()
+        if open.len() == 0 { return false }
+    }
+    true
+}
+
+// What decides where a web build runs a function.
+priv edit_bucket: fn(modules: [shared3.GraphModuleResult], effects: shared3.HeldEffects, key: String) -> foundation.WebBucket? {
+    at: shared3.effect_node_index(effects.calls.node_by_key, key) ?? return None
+    input: effects.nodes[at].module_index
+    modules[effects.inputs[input].module_index].functions[at - effects.calls.function_bases[input]].web_bucket.copy()
+}
+
+// Whether the calls of `function` that changed since `old` join it to, or
+// part it from, code that runs in JS: the partition closes over calls.
+priv edit_moves_bucket: fn(modules: [shared3.GraphModuleResult], effects: shared3.HeldEffects, old: foundation.TEffectFacts, function: foundation.FnBody) -> Bool {
+    changed: [loop edge in old.call_edges if !function.effects.call_edges.contains(edge) { edge.copy() }]
+    added: [loop edge in function.effects.call_edges if !old.call_edges.contains(edge) { edge.copy() }]
+    loop edge in changed { if function.web_bucket == Val(foundation.WebBucket.JS) || edit_bucket(modules, effects, edge) == Val(foundation.WebBucket.JS) { return true } }
+    loop edge in added { if edit_bucket(modules, effects, edge) != function.web_bucket { return true } }
+    false
+}
+
+// Whether a report of `found` stands in one of `spans`.
+priv edit_reports_in: fn(found: [foundation.Diagnostic], spans: [foundation.Span]) -> Bool {
+    loop diagnostic in found {
+        at: diagnostic.span ?? return true
+        if edit_inside(spans, at) { return true }
+    }
+    false
+}
+
+// A report without its place.
+priv edit_report: fn(diagnostic: foundation.Diagnostic) -> String {
+    "{diagnostic.severity} {diagnostic.code} {diagnostic.what}\n{diagnostic.why}\n{diagnostic.fix}\n{diagnostic.detail:Debug}"
+}
+
+// Gives the functions of `old` the bodies of the same item's `now`.
+priv edit_item_bodies: fn(old: ^foundation.Item, now: foundation.Item) {
+    if old.in_place() == {
+        .Func(function) -> if now == .Func(current) { function.body = current.body.copy() }
+        .Struct(definition) -> if now == .Struct(current) {
+            edit_method_bodies(^definition.methods, current.methods)
+            loop index in 0..<definition.trait_impls.len() { edit_method_bodies(^definition.trait_impls[index].methods, current.trait_impls[index].methods) }
+        }
+        .Enum(definition) -> if now == .Enum(current) {
+            edit_method_bodies(^definition.methods, current.methods)
+            loop index in 0..<definition.trait_impls.len() { edit_method_bodies(^definition.trait_impls[index].methods, current.trait_impls[index].methods) }
+        }
+        .Impl(definition) -> if now == .Impl(current) { edit_method_bodies(^definition.methods, current.methods) }
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+    }
+}
+
+priv edit_method_bodies: fn(old: ^[foundation.Func], now: [foundation.Func]) { loop index in 0..<old.len() { old[index].body = now[index].body.copy() } }
+
+shared3: module {
+// `text`, a Debug text, without the positions it spells: an edit moves them,
+// and only reports read them.
+edit_placeless: fn(text: String) -> String {
+    bytes: text.bytes()
+    places: [loop word in EDIT_PLACES { word.bytes() }]
+    ^out: [U8]{}
+    ^at: 0
+    loop at < bytes.len() {
+        ^place: -1
+        loop (index, word) in places {
+            if bytes[at] == word[0] && edit_starts(bytes, at, word) { place = index }
+        }
+        if place < 0 {
+            out.push(bytes[at])
+            at += 1
+            skip
+        }
+        out.extend(places[place].copy())
+        at += places[place].len()
+        if place == 0 {
+            // `3, end: 9 }`
+            loop at < bytes.len() && bytes[at] != U8{125} { at += 1 }
+        } else if at < bytes.len() && bytes[at] == U8{34} {
+            at += 1
+            loop at < bytes.len() && bytes[at] != U8{34} { at += if bytes[at] == U8{92} { 2 } else { 1 } }
+            at += 1
+        } else {
+            loop at < bytes.len() && bytes[at] >= U8{48} && bytes[at] <= U8{57} { at += 1 }
+        }
+    }
+    String.from_bytes(out) !! panic("a Debug text is no text")
+}
+
+// Gives the rows `trail` keeps of module `row` the bodies the graph holds now:
+// finalization replaced a declaration for its failure contract, and undoing
+// that after an edit would bring the old body back.
+finalize_edit_trail: fn(trail: ^GraphTrail, graph: RegistrationGraph, row: Int) {
+    ^functions: 0
+    ^items: 0
+    loop entry in trail.entries.copy() {
+        if entry.kind == .FunctionRow || entry.kind == .NominalMethodRow || entry.kind == .ImplMethodRow {
+            at: functions
+            functions += 1
+            if entry.a != row { skip }
+            trail.old_functions[at].declaration.body = if {
+                entry.kind == .FunctionRow -> graph.modules[row].functions[entry.b].declaration.body.copy()
+                entry.kind == .NominalMethodRow -> graph.modules[row].nominals[entry.b].methods[entry.c].declaration.body.copy()
+                else -> graph.modules[row].impls[entry.b].methods[entry.c].declaration.body.copy()
+            }
+        }
+        if entry.kind == .DeclarationRow || entry.kind == .ProgramItemRow {
+            at: items
+            items += 1
+            if entry.a != row { skip }
+            now: if entry.kind == .DeclarationRow { graph.modules[row].declarations[entry.b].copy() } else { graph.modules[row].program.items[entry.b].copy() }
+            edit_item_bodies(^trail.old_items[at], now)
+        }
+    }
+}
+
+// What finalizing the program leaves for its edits, beside its result.
+HeldEdit: struct {
+    effects: HeldEffects,
+    // The names each module uses, by module, and the rows they are counted on.
+    index: SideIndex,
+    references: [SideReferences],
+    catalog: Catalog,
+    // The functions the failure solve proved can't fail, as projected.
+    projected: [String],
+}
+
+// The graph finalize_edit checked over, and why the whole program has to be
+// finalized; "" when the held result is what that would give.
+EditFinalized: struct {
+    graph: RegistrationGraph,
+    whole: String{""},
+}
+
+// Puts module `row` of `graph`, whose edited bodies the graph already holds
+// (registration_body_edit), into the finished check `held`. The graph moves in
+// and comes back. `values` and `checked_types` are the ones `held` was checked
+// against, `comptime_functions` every function the build checked to run while
+// compiling: `values` hold what they answered before the edit. `edit` is what
+// finalizing `held` left (Finalized.edit).
+//
+// `held` still has every checked module (GraphResult.modules); their
+// functions may have come without bodies. When the answer is not "", `held`,
+// `edit` and the graph are half changed and of no further use.
+finalize_edit: fn(owned: ^^RegistrationGraph, held: ^GraphResult, edit: ^HeldEdit, row: Int, values: [ComptimeItemValue], comptime_functions: [ComptimeFunctionResult], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> EditFinalized Err! {
+    ^graph: owned.move()
+    refused: edit_refused(graph, held, row)
+    if refused != "" { return EditFinalized{graph: graph.move(), whole: refused} }
+    ^type_delta: [foundation.InternerDelta]{}
+    ^facts: [PassFacts]{}
+    ^checked: [GraphModuleResult]{}
+    graph = check_modules(^type_delta, ^^graph, values, checked_types, [Int]{row}, false, host_hooks, ^core_cache, threads, "sema.edit", trace_sink, ^facts, ^checked)!
+    if checked.len() != 1 { return EditFinalized{graph: graph.move(), whole: "the module was not checked alone"} }
+    if trace_sink == .Val(sink) { sink.begin("sema.edit.solve", "", -1, -1) }
+    ^now: checked.pop() ?? panic("the edited module's check is gone")
+    source_segments_take_templates(^graph.modules[row].source_segments, now.functions)
+    now.imports = held.modules[row].imports.copy()
+    now.exports = held.modules[row].exports.copy()
+    before: replace(^held.modules[row], ^^now)
+    whole: edit_module(^type_delta, ^graph, ^held, ^edit, before, row, comptime_functions, threads)!
+    if trace_sink == .Val(sink) { sink.end("sema.edit.solve", held.modules.len()) }
+    EditFinalized{graph: graph.move(), whole: whole}
+}
+
+// Why no edit of module `row` can be put into `held`; "" when one may.
+edit_refused: fn(graph: RegistrationGraph, held: GraphResult, row: Int) -> String {
+    if {
+        !held.complete -> "the program held had errors"
+        held.modules.len() != graph.modules.len() || row >= held.modules.len() -> "the program held has other modules"
+        held.core_stand_ins > 0 -> "the program held stands in for Core functions"
+        graph.retain_programs || held.call_facts.len() > 0 -> "the program held is one an editor reads"
+        graph.core_seal -> "the program held is the Core library"
+        target_heap_free(graph) || graph.target_machine.no_os -> "the target has no system to run on"
+        target_machine.jet_target_environment_identity(graph.target_machine) == "browser" || active2(graph) -> "the program is split for the web"
+        else -> ""
+    }
+}
+
+// The passes of finalize.program3 over the edited module alone, whose new
+// check `held` already has at `row`; `before` is its old one. Why the whole
+// program has to be finalized, or "".
+edit_module: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGraph, held: ^GraphResult, edit: ^HeldEdit, before: GraphModuleResult, row: Int, comptime_functions: [ComptimeFunctionResult], threads: threads_mod.CompilerThreads) -> String Err! {
+    failure_reconcile_infallible(^graph.interner, ^held.modules, edit.projected, graph.symbols)
+    ownership_drop_unwritten_marks_of_values(graph, ^held.modules)
+    ^infallible: names_mod.name_table_sized(held.inferred_infallible.len() + 1)
+    loop key in held.inferred_infallible { ^_: names_mod.name_intern(^infallible, key) }
+    if failure_settle_obligations(^held.modules[row].diagnostics, infallible) { return "the edit has an error" }
+    failure_union_settle_reports(^held.modules[row].diagnostics)
+
+    // The new text stands behind the old, so a function that is where it was
+    // is the one it was.
+    ^edited: [Int]{}
+    ^spans: [foundation.Span]{}
+    difference: edit_module_difference(held, before, row, comptime_functions, ^edited, ^spans)
+    if difference != "" { return difference }
+    if edited.len() == 0 { return "no function changed" }
+    loop index in 0..<before.functions.len() { edit_carry(before.functions[index], ^held.modules[row].functions[index]) }
+
+    references: side_references2(graph, held.modules, edit.index, row, row + 1)
+    if edit_uses_changed(edit.references, row, references) { return "the program uses something it did not, or no longer does" }
+    if edit_placeless("{references.calls:Debug}") != edit_placeless("{edit.references[row].calls:Debug}") { return "a call the compiler promised to place inline changed" }
+
+    whole: effects_edit(^type_delta, ^graph, ^held.modules, ^edit.effects, row, edited, threads)!
+    if whole != "" { return whole }
+    loop index in edited {
+        if edit_moves_bucket(held.modules, edit.effects, before.functions[index].effects, held.modules[row].functions[index]) { return "a call that changed joins code that runs elsewhere" }
+    }
+
+    if edit_reports_in(check_module4(^type_delta, graph, state_table_of(graph), held.modules[row]), spans) { return "the edit has a report on a value's state" }
+    ^flow: flow_state_new(edit.catalog.copy(), [foundation.Span]{})
+    ^tagged: [foundation.Diagnostic]{}
+    check_module3(^type_delta, graph, ^flow, row, ^tagged)
+    if edit_reports_in(tagged, spans) { return "the edit has a report on a tagged value" }
+    ^masked: [loop _ in held.modules { [foundation.Span]{} }]
+    ^fixed: [loop _ in held.modules { [String]{} }]
+    masked[row] = foundation.compiler_take_rows<foundation.Span>(^flow.frames[flow.top].masked)
+    fixed[row] = foundation.compiler_take_rows<String>(^flow.frames[flow.top].fixed_tags)
+    finalize.finalize_mark_modules(graph.interner, ^held.modules, masked, fixed, [Int]{0, held.modules.len()})
+
+    core: edit_core_usage(^type_delta, graph, held.modules[row], row)
+    old_core: held.core_usage.modules[row]
+    if core.used_core != old_core.used_core || core.closure != old_core.closure || core.ffi_callback_keys != old_core.ffi_callback_keys { return "the module uses another part of Core" }
+    // The union names the first place of each use.
+    held.core_usage.modules[row] = core
+    held.core_usage = core_combine_module_usage(replace(^held.core_usage.modules, [CoreModuleUsageResult]{}), [Int]{0, held.modules.len()})
+
+    reports: edit_reports(held, before, row, graph.modules[row].source_segments)
+    if reports.whole != "" { return reports.whole.copy() }
+    loop (at, report) in reports.rows { held.diagnostics[reports.places[at]] = report }
+    held.modules[row].generic_crossing_facts.clear()
+    edit.references[row] = references
+    ""
+}
+
+// What module `row` uses of Core (finalize.core_job).
+edit_core_usage: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, checked: GraphModuleResult, row: Int) -> CoreModuleUsageResult {
+    source: graph.modules[row]
+    context: core_module_context(graph, source, checked.call_facts)
+    ^collected: core_collected_empty()
+    core_collect_item_range(graph.interner, ^type_delta, graph.interner.names, source.program.tables, source.program.items, 0, source.program.items.len(), context, ^collected)
+    core_module_usage_assemble(graph.interner, ^type_delta, graph.interner.names, graph.module_table, source.program.tables, source, context, checked.exact_int_reachable, collected)
+}
+
+// What other modules' checks and the passes over declarations would see
+// change from `before` to module `row` of `held`; "" when nothing. The
+// functions that changed go into `edited` (rows) and `spans`.
+edit_module_difference: fn(held: GraphResult, before: GraphModuleResult, row: Int, comptime_functions: [ComptimeFunctionResult], edited: ^[Int], spans: ^[foundation.Span]) -> String {
+    now: held.modules[row]
+    ^ran: [String:Bool]{}
+    loop function in comptime_functions { ran[function.function_key.copy()] = true }
+    if !now.complete || now.faults.len() > 0 || has_error_since(now.diagnostics, 0) { return "the edit has an error" }
+    if before.functions.len() != now.functions.len() { return "the module has other functions" }
+    if before.tests.len() > 0 || now.tests.len() > 0 { return "the module has tests" }
+    if before.eval_answers.len() > 0 || now.eval_answers.len() > 0 { return "a debugger asks in the module" }
+    if before.exact_int_reachable != now.exact_int_reachable { return "the module's use of large numbers changed" }
+    if edit_differs("{before.injected_function_keys:Debug}", "{now.injected_function_keys:Debug}") { return "the module has other error conversions" }
+    if edit_differs(edit_placeless("{before.recorded_calls:Debug}"), edit_placeless("{now.recorded_calls:Debug}")) { return "a recorded call changed" }
+    ^plain: [String:Bool]{}
+    loop index in 0..<now.functions.len() {
+        old: before.functions[index]
+        new: now.functions[index]
+        if old.key != new.key { return "the module has other functions" }
+        if old.source_span == new.source_span { skip }
+        if ran.has_key(new.key) { return "`{new.name}` runs while building" }
+        if old.endpoint != "" || old.system_run != "" { return "`{new.name}` is an endpoint" }
+        if old.frame_bound >= 0 { return "a stack promise counts `{new.name}`" }
+        if new.tree.templates.len() > 0 { return "a rule writes code into `{new.name}`" }
+        if edit_head(old, old) != edit_head(new, old) { return "what `{new.name}` is or promises changed" }
+        edited.push(index)
+        spans.push(new.source_span)
+        // A function that declares it can't fail tells nobody why.
+        infallible: new.failure_carrier == .Infallible
+        if infallible && !held.inferred_infallible.contains(new.key) { plain[new.key.copy()] = true }
+    }
+    if edit_failures(before.failure_facts, plain) != edit_failures(now.failure_facts, plain) { return "how a function can fail changed" }
+    if edit_placeless("{before.comptime_requests:Debug}") != edit_placeless("{now.comptime_requests:Debug}") { return "a value computed while building changed" }
+    if before.comptime_body_sources.len() != now.comptime_body_sources.len() { return "a value computed while building changed" }
+    loop fact in now.call_facts {
+        if edit_inside(spans, fact.span) && call_site_detail(fact).shared_lifetime != None { return "the edited function publishes a shared value" }
+    }
+    ^keys: [String:Bool]{}
+    loop function in now.functions { keys[function.key.copy()] = true }
+    crossings: [loop fact in held.generic_crossing_facts if keys.has_key(fact.function_key) { fact.copy() }]
+    if edit_placeless("{crossings:Debug}") != edit_placeless("{now.generic_crossing_facts:Debug}") { return "what a generic function does with its values changed" }
+    ""
+}
+
+// How the functions outside `plain` can fail.
+edit_failures: fn(facts: [FunctionFailureFacts], plain: [String:Bool]) -> [String] {
+    [loop fact in facts if !plain.has_key(fact.function_key) { edit_placeless("{fact:Debug}") }]
+}
+
+// The reports of `held` that change with the edit: their rows in
+// `held.diagnostics` and the new reports there.
+EditReports: struct {
+    places: [Int]{[Int]{}},
+    rows: [foundation.Diagnostic]{[foundation.Diagnostic]{}},
+    whole: String{""},
+}
+
+// A report of the module's own check is replaced by the one at the same place
+// in the new check; one a whole-program pass made takes its place in the file
+// from the new `segments`, and stands in an edited function only by its check.
+edit_reports: fn(held: GraphResult, before: GraphModuleResult, row: Int, segments: [SourceSegment]) -> EditReports {
+    ^out: EditReports{}
+    now: held.modules[row]
+    if before.diagnostics.len() != now.diagnostics.len() { return EditReports{whole: "the edit adds or removes a report"} }
+    ^rows: [Int:[Int]]{}
+    loop (index, diagnostic) in before.diagnostics {
+        if edit_report(diagnostic) != edit_report(now.diagnostics[index]) { return EditReports{whole: "the edit changes a report"} }
+        span: diagnostic.span ?? skip
+        ^same: rows.get(span.start) ?? [Int]{}
+        same.push(index)
+        rows[span.start] = same
+    }
+    held_spans: [loop (index, function) in before.functions if function.source_span != now.functions[index].source_span { function.source_span }]
+    loop (at, diagnostic) in held.diagnostics {
+        if diagnostic.source_path != Val(before.source_file) { skip }
+        span: diagnostic.span ?? return EditReports{whole: "a report of the file has no place"}
+        ^found: -1
+        candidates: rows.get(span.start) ?? [Int]{}
+        loop index in candidates {
+            if before.diagnostics[index].span == diagnostic.span && edit_report(before.diagnostics[index]) == edit_report(diagnostic) { found = index }
+        }
+        if found < 0 && edit_inside(held_spans, span) { return EditReports{whole: "a report on the whole program stands in the edited function"} }
+        out.places.push(at)
+        out.rows.push(if found >= 0 { now.diagnostics[found].copy() } else { diagnostic_with_source_location(diagnostic.copy(), segments) })
+    }
+    out
+}
+}

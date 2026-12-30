@@ -748,52 +748,6 @@ x64_asm_inline: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
     true
 }
 
-// The width of the one memory access Call `at` makes, else 0: a call of an
-// `#FFI(asm)` leaf in place (ir_x64_asm_inlinable) whose template is exactly
-// one store of its second operand at its first or one load at its operand
-// into its result. The template writes no other register a caller may read,
-// so the call is selected as a Load or Store is (ir_x64_memory): on the
-// operands' own registers, its address folded as theirs is (ir_x64_indexed).
-x64_asm_access_size: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Int {
-    if f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return 0 }
-    if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == shared3.TAIL_JUMP { return 0 }
-    if !m.functions[f.a[at]].asm || shared3.stop_name2(m, m.functions[f.a[at]].key) { return 0 }
-    leaf: m.functions[f.a[at]]
-    if !shared3.x64_asm_inlinable(m, f, leaf, f.args, f.b[at], f.c[at], f.dst[at]) { return 0 }
-    if f.c[at] == 2 && f.dst[at] < 0 { return x64_asm_store_size(leaf) }
-    if f.c[at] == 1 && f.dst[at] >= 0 { return x64_asm_load_size(leaf) }
-    0
-}
-
-// The width of a template that is exactly one store of its second operand at
-// its first: 8 for `mov qword ptr [{address}], {value}`, 1 for `mov rax,
-// {value}` then `mov byte ptr [{address}], al` (an Intel template names a
-// byte register, never a word operand's low byte, so a byte store goes
-// through al). 0 for any other template.
-x64_asm_store_size: fn(leaf: shared3.Function) -> Int {
-    ^word: encoder.x64_code()
-    encoder.x64_store_indexed(^word, leaf.asm_regs[0], -1, 1, 0, leaf.asm_regs[1], 8)
-    if word.bytes == leaf.asm_code { return 8 }
-    ^byte: encoder.x64_code()
-    encoder.x64_mov_rr(^byte, encoder.X64_RAX, leaf.asm_regs[1])
-    encoder.x64_store_u8(^byte, leaf.asm_regs[0], 0, encoder.X64_RAX)
-    if byte.bytes == leaf.asm_code { return 1 }
-    0
-}
-
-// The width of a template that is exactly one zero-extending load at its
-// operand into its result: 8 for `mov rax, qword ptr [{address}]`, 1 for
-// `movzx rax, byte ptr [{address}]`. 0 for any other template.
-x64_asm_load_size: fn(leaf: shared3.Function) -> Int {
-    ^word: encoder.x64_code()
-    encoder.x64_load_indexed(^word, leaf.asm_result, leaf.asm_regs[0], -1, 1, 0, 8)
-    if word.bytes == leaf.asm_code { return 8 }
-    ^byte: encoder.x64_code()
-    encoder.x64_load_u8(^byte, leaf.asm_result, leaf.asm_regs[0], 0)
-    if byte.bytes == leaf.asm_code { return 1 }
-    0
-}
-
 // A runtime helper call with general arguments (at most six) and a general result.
 x64_helper: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, symbol: String, args: [IRX64Arg], dst: Int) {
     loop (position, arg) in args {
@@ -1100,8 +1054,15 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
             }
             .Unique -> {
                 at: cold.left
-                // In place, no call: edx 0, as the helper's return leaves it
-                // with no stop (ir_x64_unique_call).
+                // A header the hot path tested from its base gets its address
+                // here; neither instruction changes the flags.
+                base: x64_unique_base(m, f, al, at)
+                if base >= 0 {
+                    from: x64_use(^e, m, f, al, base, encoder.X64_RAX)
+                    into: x64_home_reg(m, f, al, cold.right, encoder.X64_RAX)
+                    encoder.x64_lea(^e.code, into, from, f.b[at - 1])
+                    x64_store2(^e, m, f, al, cold.right, into)
+                }
                 ^quiet: [Int]{}
                 if cold.right >= 0 {
                     // Entered with the flags of the capacity's test (`right`
@@ -1114,13 +1075,15 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
                     quiet.push(encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.E))
                 }
                 x64_call(^e, m, f, al, emission.x64_reloc_function(0, f.a[at]), -1, f.args, f.b[at], f.c[at], -1, al.stack[at])
-                x64_jump_to(^e, cold.resume)
-                if quiet.len() > 0 {
-                    written: e.code.bytes.len()
-                    loop site in quiet { x64_patch(^e, site, written) }
-                    x64_no_stop(^e)
-                    x64_jump_to(^e, cold.resume)
+                if cold.pad >= 0 {
+                    // The helper is a selected body: edx is its stop.
+                    encoder.x64_test_rr(^e.code, encoder.X64_RDX, encoder.X64_RDX)
+                    stopped: encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.NE)
+                    target: x64_stop_target(e, cold, exit)
+                    x64_patch(^e, stopped, target)
                 }
+                x64_jump_to(^e, cold.resume)
+                loop site in quiet { x64_patch(^e, site, cold.resume) }
             }
         }
     }
@@ -1489,27 +1452,49 @@ x64_block_unique: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, a
 // capacity test; a header with non-positive capacity takes a slow path that
 // writes in place too for a write window (capacity < 0) or an empty frozen
 // header (capacity and length 0), and only calls the helper to materialize a
-// non-empty frozen header. The helper is a selected body, so a stop point
-// right after the Call reads edx as its stop (ir_x64_stop_point): each path
-// that writes in place without the call leaves edx 0. False when the call is
-// not of that shape.
+// non-empty frozen header. Only that call can stop: a stop point right after
+// takes its edge from the slow path (ir_x64_stop_point). A header that is a
+// constant step from its base (ir_x64_unique_base) is tested there in place;
+// only the slow path makes its address. False when the call is not of that
+// shape.
 x64_unique_call: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) -> Bool {
-    if f.c[at] != 1 || f.dst[at] >= 0 || !m.names.texts[Int{m.functions[f.a[at]].key.id}].starts_with("#unique<") {
-        return false
-    }
-    header: f.args[f.b[at]]
-    if header < 0 || shared3.x64_slot_class(m, f, header) != .General { return false }
-    reg: x64_use(^e, m, f, al, header, encoder.X64_RAX)
-    encoder.x64_load(^e.code, encoder.X64_RCX, reg, 8)
-    encoder.x64_test_rr(^e.code, encoder.X64_RCX, encoder.X64_RCX)
+    header: x64_unique_header(m, f, at)
+    if header < 0 { return false }
+    base: x64_unique_base(m, f, al, at)
+    place: if base >= 0 { base } else { header }
+    step: if base >= 0 { f.b[at - 1] } else { 0 }
+    address: x64_address(^e, m, f, al, place, step + 8, encoder.X64_RAX)
+    encoder.x64_alu_mi(^e.code, encoder.X64Alu.Cmp, address.base, address.disp, 0)
     unbuffered: encoder.x64_jcc_rel32(^e.code, encoder.X64Cond.LE)
-    x64_no_stop(^e)
     ^rare: x64_cold(shared3.IRX64ColdKind.Unique, [Int]{unbuffered})
     rare.resume = e.code.bytes.len()
     rare.left = at
     rare.right = header
     e.colds.push(rare)
     true
+}
+
+// The header a Call of a `#unique<T>` helper is given (ir_x64_unique_call),
+// else -1.
+x64_unique_header: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Int {
+    if f.op[at] != .Call || f.c[at] != 1 || f.dst[at] >= 0 || f.a[at] < 0 || f.a[at] >= m.functions.len() { return -1 }
+    if !m.names.texts[Int{m.functions[f.a[at]].key.id}].starts_with("#unique<") { return -1 }
+    header: f.args[f.b[at]]
+    if header < 0 || shared3.x64_slot_class(m, f, header) != .General { return -1 }
+    header
+}
+
+// The base of the header of unique Call `at` when the Offset right before
+// makes that header for this Call alone: the Offset then selects nothing
+// (ir_x64_folded). Else -1.
+x64_unique_base: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) -> Int {
+    if at < 1 || at >= f.op.len() || f.op[at - 1] != .Offset || f.op[at] != .Call { return -1 }
+    header: x64_unique_header(m, f, at)
+    if header < 0 || f.dst[at - 1] != header || !x64_passing(f, al, header, at - 1, at) { return -1 }
+    if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == shared3.TAIL_JUMP { return -1 }
+    base: f.a[at - 1]
+    if base == header || !x64_index_part(m, f, al, base) || !encoder.x64_fits_i32(f.b[at - 1] + 8) { return -1 }
+    base
 }
 
 // jet_rt_block_retain(block) inline (Refcount.jet): ordinary heap blocks carry
@@ -3452,7 +3437,7 @@ x64_access: fn(m: shared3.Module, f: shared3.Function, at: Int) -> IRX64Access? 
     if f.op[at] == .Store || f.op[at] == .StreamStore {
         return Val(IRX64Access{address: f.a[at], value: f.c[at], load: false, disp: f.b[at], width: 0})
     }
-    width: x64_asm_access_size(m, f, at)
+    width: shared3.x64_asm_access_size(m, f, at)
     if width == 0 { return None }
     start: f.b[at]
     load: f.dst[at] >= 0
@@ -3559,9 +3544,11 @@ x64_scale: fn(al: shared3.IRX64Allocation, slot: Int) -> Int {
 }
 
 // Whether instruction `at` is an Add, Mul or pointer Copy folded into the
-// access after it (ir_x64_indexed), which selects it.
+// access after it (ir_x64_indexed), or an Offset folded into the unique Call
+// after it (ir_x64_unique_base), which selects it.
 x64_folded: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, at: Int) -> Bool {
     count: f.op.len()
+    if f.op[at] == .Offset { return x64_unique_base(m, f, al, at + 1) >= 0 }
     if f.op[at] == .Copy && at + 1 < count { return x64_indexed(m, f, al, at + 1).through }
     if f.op[at] == .Add {
         if at + 1 < count && x64_indexed(m, f, al, at + 1).base >= 0 { return true }
@@ -3945,7 +3932,7 @@ x64_select: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: sha
             // A stop poll's leaf has no template (Build.jet ir_stop_poll): one
             // apart from its If (ir_x64_stop_point) is a call of its body.
             callee: f.a[at]
-            if x64_asm_access_size(m, f, at) > 0 { return x64_memory(^e, m, f, al, at) }
+            if shared3.x64_asm_access_size(m, f, at) > 0 { return x64_memory(^e, m, f, al, at) }
             if m.functions[callee].asm && !shared3.stop_name2(m, m.functions[callee].key) {
                 if x64_asm_inline(^e, m, f, al, m.functions[callee], f.args, f.b[at], f.c[at], dst) {
                     return
@@ -4175,7 +4162,13 @@ x64_stop_point: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
     ^site: -1
     if !wired {
         ^skips: [Int]{}
-        if (f.a[at] == poll || f.a[at] == turn) && at > 0 && shared3.x64_call_reports(m, f, at - 1) {
+        reports: (f.a[at] == poll || f.a[at] == turn) && at > 0 && shared3.x64_call_reports(m, f, at - 1)
+        if reports && traps < e.colds.len() && e.colds[traps].kind == .Unique && e.colds[traps].left == at - 1 {
+            // A unique helper tested in place (ir_x64_unique_call): only its
+            // slow path calls it, tests edx and takes the edge.
+            e.colds[traps].pad = branch
+            if f.a[at] == turn { x64_armed_poll(^e, at, branch, true, counted: m.step_count) }
+        } else if reports {
             // test edx, edx
             e.code.bytes.push(0x85)
             e.code.bytes.push(0xd2)
@@ -4309,13 +4302,6 @@ x64_armed_poll: fn(e: ^IRX64Emitter, at: Int, branch: Int, armed: Bool, counted:
 x64_reports_stop: fn(m: shared3.Module, id: Int) -> Bool {
     if id < 0 || id >= m.functions.len() || m.functions[id].asm { return false }
     !shared3.stop_name2(m, m.functions[id].key)
-}
-
-// `xor edx, edx`: no stop, as a selected body's return reports it, for a
-// Call of one selected without the call (ir_x64_unique_call).
-x64_no_stop: fn(e: ^IRX64Emitter) {
-    e.code.bytes.push(0x31)
-    e.code.bytes.push(0xd2)
 }
 
 // The log row of the Jcc at `offset`, whose condition the Else of an empty
@@ -5025,7 +5011,7 @@ x64_variables: fn(m: shared3.Module, f: shared3.Function, al: shared3.IRX64Alloc
             skip
         }
         stop: positions[al.ends[place] + 1]
-        last_op: if al.ends[place] >= 0 && al.ends[place] < f.op.len() { f.op[al.ends[place]] } else { shared3.Op2.Nop }
+        last_op: if al.ends[place] >= 0 && al.ends[place] < f.op.len() { f.op[al.ends[place]].copy() } else { shared3.Op2.Nop }
         dropped_param: last_op == .Drop
         freed: last_op == .Drop || last_op == .Move || (place >= f.param_count && m.types[f.slot_type[place]].drop.id != U32{0} && m.types[f.slot_type[place]].kind != .Int)
         limit: if freed && stop < end { stop } else { end }
@@ -6692,6 +6678,7 @@ x64_test_leaf: fn(f: ^shared3.Function, source: String, names: [String], returns
     f.asm_regs = assembled.regs.copy()
     f.asm_result = assembled.result
     f.asm_quiet = assembled.quiet
+    f.asm_writes = assembled.writes
 }
 
 // A lone asm leaf of `source` assembled for operands `names`.
@@ -6708,12 +6695,55 @@ x64_test_template: fn(source: String, names: [String], returns: Bool) -> shared3
 #Test("A template that is exactly one byte or word access is emitted as that access") {
     pair: [String]{"address", "value"}
     one: [String]{"address"}
-    assert(x64_asm_store_size(x64_test_template("mov rax, {{value}}\nmov byte ptr [{{address}}], al", pair, false)) == 1)
-    assert(x64_asm_store_size(x64_test_template("mov qword ptr [{{address}}], {{value}}", pair, false)) == 8)
-    assert(x64_asm_store_size(x64_test_template("mov qword ptr [{{address}}+8], {{value}}", pair, false)) == 0)
-    assert(x64_asm_load_size(x64_test_template("movzx rax, byte ptr [{{address}}] ; -> return", one, true)) == 1)
-    assert(x64_asm_load_size(x64_test_template("mov rax, qword ptr [{{address}}] ; -> return", one, true)) == 8)
-    assert(x64_asm_load_size(x64_test_template("mov rax, qword ptr [{{address}}+8] ; -> return", one, true)) == 0)
+    assert(shared3.x64_asm_store_size(x64_test_template("mov rax, {{value}}\nmov byte ptr [{{address}}], al", pair, false)) == 1)
+    assert(shared3.x64_asm_store_size(x64_test_template("mov qword ptr [{{address}}], {{value}}", pair, false)) == 8)
+    assert(shared3.x64_asm_store_size(x64_test_template("mov qword ptr [{{address}}+8], {{value}}", pair, false)) == 0)
+    assert(shared3.x64_asm_load_size(x64_test_template("movzx rax, byte ptr [{{address}}] ; -> return", one, true)) == 1)
+    assert(shared3.x64_asm_load_size(x64_test_template("mov rax, qword ptr [{{address}}] ; -> return", one, true)) == 8)
+    assert(shared3.x64_asm_load_size(x64_test_template("mov rax, qword ptr [{{address}}+8] ; -> return", one, true)) == 0)
+}
+
+// f holds seven values at once: two parameters, the thread's base from a
+// template that writes rax alone, and four words loaded from it. Its scan
+// takes three callee-saved registers; each moves onto one no instruction over
+// it writes, so f saves none.
+#Test("A leaf whose values all have registers saves none across a template and loads") {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    ^leaf: shared3.function_new(^m, "tls", "test:leaf.jet.tls#asm", "tls__asm", "leaf.jet", 1)
+    leaf.result = word
+    x64_test_leaf(^leaf, "mov rax, qword ptr gs:[0] ; -> return", [String]{}, true)
+    assert_eq(leaf.asm_writes, 1)
+    m.functions.push(leaf)
+    ^f: shared3.function_new(^m, "f", "test:leaf.jet.f", "", "leaf.jet", 2)
+    p: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 2)
+    q: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "q"), 2)
+    f.result = word
+    base: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+    none: shared3.args2(^f, [Int]{})
+    ^_: shared3.emit2(^f, shared3.Op2.Call, base, 0, none, 0, 3)
+    ^held: [Int]{p, q, base}
+    loop k in 0..<4 {
+        loaded: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^f, shared3.Op2.Load, loaded, base, 8 * k, -1, 3)
+        held.push(loaded)
+    }
+    ^sum: held[0]
+    loop k in 1..<held.len() {
+        next: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^f, shared3.Op2.Add, next, sum, held[k], shared3.OVERFLOW_WRAP, 4)
+        sum = next
+    }
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, sum, -1, -1, 5)
+    m.functions.push(f)
+    al: shared3.x64_allocate(m, m.functions[1])
+    assert_eq(al.saved.len(), 0)
+    // No two of the seven share a register.
+    ^used: 0
+    loop slot in held {
+        assert(al.regs[slot] >= 0 && used & 1 << al.regs[slot] == 0)
+        used = used | 1 << al.regs[slot]
+    }
 }
 
 // The bytes one SHA-256 leaf template line assembles to, its operands bound
@@ -7760,6 +7790,69 @@ x64_test_jcc_target: fn(code: [U8], at: Int) -> Int {
     }
 }
 
+// f makes the list header at data + 24 its own and polls: the hot path is one
+// compare of the capacity in memory and a branch, and the slow path makes the
+// address, calls the helper and takes the stop's edge by edx. A header that
+// something else reads too (`shared`) is made on the hot path.
+#Test("A unique helper's test folds its header's offset and leaves its stop to the slow path") {
+    loop shared in ([Bool]{false, true}) {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+        word: shared3.word_row2(^m)
+        poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+        ^g: shared3.function_new(^m, "#unique", "#unique<Aggregate:24:64:false:[I64]>", "", "", 1)
+        ^_: shared3.slot2(^g, word, shared3.SlotKind.Param, shared3.intern_name(^m, "header"), 1)
+        ^_: shared3.emit2(^g, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        m.functions.push(g)
+        ^f: shared3.function_new(^m, "f", "test:own.jet.f", "", "own.jet", 2)
+        data: shared3.slot2(^f, word, shared3.SlotKind.Param, shared3.intern_name(^m, "data"), 2)
+        f.result = word
+        header: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
+        stopped: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+        passed: shared3.args2(^f, [Int]{header})
+        none: shared3.args2(^f, [Int]{})
+        ^_: shared3.emit2(^f, shared3.Op2.Offset, header, data, 24, -1, 3)
+        ^_: shared3.emit2(^f, shared3.Op2.Call, -1, poll + 1, passed, 1, 3)
+        ^_: shared3.emit2(^f, shared3.Op2.Call, stopped, poll, none, 0, 3)
+        ^_: shared3.open_if(^f, stopped, 3)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 3)
+        shared3.end2(^f, 3)
+        ^_: shared3.emit2(^f, shared3.Op2.Return, -1, if shared { header } else { data }, -1, -1, 4)
+        m.functions.push(f)
+        row: m.functions.len() - 1
+        al: shared3.x64_allocate(m, m.functions[row])
+        assert_eq(x64_unique_base(m, m.functions[row], al, 1), if shared { -1 } else { data })
+        assert_eq(x64_folded(m, m.functions[row], al, 0), !shared)
+        compiled: shared3.x64_compile_function(m, shared3.x64_tables(m), row).function
+        ^call_at: -1
+        loop reloc in compiled.relocs {
+            if reloc.kind == emission.X64_RELOC_FUNCTION {
+                assert(reloc.target != poll)
+                if reloc.target == poll + 1 { call_at = reloc.at }
+            }
+        }
+        // cmp qword [base + 24 + 8], 0, or [header + 8], before the call.
+        place: if shared { header } else { data }
+        ^wanted: encoder.x64_code()
+        base: if al.regs[place] >= 0 { al.regs[place] } else { encoder.X64_RAX }
+        encoder.x64_alu_mi(^wanted, encoder.X64Alu.Cmp, base, if shared { 8 } else { 32 }, 0)
+        want: wanted.bytes
+        ^compared: -1
+        ^tested: -1
+        loop start in 0..<(compiled.code.len() - want.len() + 1) {
+            ^same: true
+            loop k in 0..<want.len() {
+                if compiled.code[start + k] != want[k] { same = false }
+            }
+            if same && compared < 0 { compared = start }
+            pair: (Int{compiled.code[start]} << 8) | Int{compiled.code[start + 1]}
+            if pair == 0x85d2 && tested < 0 { tested = start }
+        }
+        assert(compared >= 0 && compared < call_at && tested > call_at)
+    }
+}
+
 // f calls body g, directly or through a function value, and then polls: a
 // stop poll tests only the edx g returned; a turn poll (an entry check
 // folded into the call's poll) tests edx and then the armed word, and calls
@@ -8674,6 +8767,52 @@ x64_is_poll: fn(m: Module, id: Int) -> Bool {
 
 // ---------------------------------------------------------------------------
 // Calls.
+
+// The width of the one memory access Call `at` makes, else 0: a call of an
+// `#FFI(asm)` leaf in place (ir_x64_asm_inlinable) whose template is exactly
+// one store of its second operand at its first or one load at its operand
+// into its result. The template writes no other register a caller may read,
+// so the call is selected as a Load or Store is (ir_x64_memory): on the
+// operands' own registers, its address folded as theirs is (ir_x64_indexed).
+x64_asm_access_size: fn(m: Module, f: Function, at: Int) -> Int {
+    if f.op[at] != .Call || f.a[at] < 0 || f.a[at] >= m.functions.len() { return 0 }
+    if at + 1 < f.op.len() && f.op[at + 1] == .Return && f.b[at + 1] == TAIL_JUMP { return 0 }
+    if !m.functions[f.a[at]].asm || stop_name2(m, m.functions[f.a[at]].key) { return 0 }
+    leaf: m.functions[f.a[at]]
+    if !x64_asm_inlinable(m, f, leaf, f.args, f.b[at], f.c[at], f.dst[at]) { return 0 }
+    if f.c[at] == 2 && f.dst[at] < 0 { return x64_asm_store_size(leaf) }
+    if f.c[at] == 1 && f.dst[at] >= 0 { return x64_asm_load_size(leaf) }
+    0
+}
+
+// The width of a template that is exactly one store of its second operand at
+// its first: 8 for `mov qword ptr [{address}], {value}`, 1 for `mov rax,
+// {value}` then `mov byte ptr [{address}], al` (an Intel template names a
+// byte register, never a word operand's low byte, so a byte store goes
+// through al). 0 for any other template.
+x64_asm_store_size: fn(leaf: Function) -> Int {
+    ^word: encoder.x64_code()
+    encoder.x64_store_indexed(^word, leaf.asm_regs[0], -1, 1, 0, leaf.asm_regs[1], 8)
+    if word.bytes == leaf.asm_code { return 8 }
+    ^byte: encoder.x64_code()
+    encoder.x64_mov_rr(^byte, encoder.X64_RAX, leaf.asm_regs[1])
+    encoder.x64_store_u8(^byte, leaf.asm_regs[0], 0, encoder.X64_RAX)
+    if byte.bytes == leaf.asm_code { return 1 }
+    0
+}
+
+// The width of a template that is exactly one zero-extending load at its
+// operand into its result: 8 for `mov rax, qword ptr [{address}]`, 1 for
+// `movzx rax, byte ptr [{address}]`. 0 for any other template.
+x64_asm_load_size: fn(leaf: Function) -> Int {
+    ^word: encoder.x64_code()
+    encoder.x64_load_indexed(^word, leaf.asm_result, leaf.asm_regs[0], -1, 1, 0, 8)
+    if word.bytes == leaf.asm_code { return 8 }
+    ^byte: encoder.x64_code()
+    encoder.x64_load_u8(^byte, leaf.asm_result, leaf.asm_regs[0], 0)
+    if byte.bytes == leaf.asm_code { return 1 }
+    0
+}
 
 // Whether a call of the asm function `leaf` can be its template in place
 // (ir_x64_asm_inline): its operand registers are the argument registers in

@@ -249,7 +249,7 @@ priv kit_test_prepare_driver: fn(root: String, words: String, checked: Bool{true
     another: kit_test_prepare_driver(dir.path, "main.jet")
     common.kit_exec_write(another.witness.copy() ?? panic("missing record path"), "checked-alloc 1 complete 0 7 0 0\n")
     common.kit_steps_expect_witness(^expected, another.witness)
-    measured: common.kit_steps_record_witness(^observed, ^expected, common.kit_steps_action_run(), another.witness, another.direct)
+    measured: common.kit_steps_record_witness(^observed, ^expected, common.kit_steps_action_run(), another.witness, another.direct, true)
     assert(expected.complete == 2 && observed.len() == 2 && measured.error == "")
     if measured.allocation == .Complete(counts) {
         assert_eq(counts.unmanaged, 7)
@@ -352,8 +352,8 @@ priv kit_test_prepare_driver: fn(root: String, words: String, checked: Bool{true
     root: shared3.kit_test_core_scratch("allocation-steps")
     // The shell stands in for the driver. Only the runner supplies the path.
     env: common.Env2{root: root.copy(), scratch: root.copy(), jet: "/bin/sh", jetpack: "", timeout: 5s, memory_limit: 0}
-    common.kit_exec_write(files.join(root, "run"), "printf 'checked-alloc 1 complete %s\\n' \"$2\" > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\nif [ \"$3\" = retry ] && [ ! -f attempted ]; then : > attempted; exit 1; fi\n")
-    plan: common.kit_steps_parse("step: jet run --checked-alloc '0 7 0 0'\nspawn batch: jet run --checked-alloc '0 8 0 0'\nsession peer raw: jet run --checked-alloc '0 0 0 0'\nwait: batch\nclose peer\npoll ready: jet run --checked-alloc '0 9 0 0' retry until exit: 0 timeout 5s every 1ms\nstep: true\n")
+    common.kit_exec_write(files.join(root, "run"), "printf 'checked-alloc 1 complete %s\\n' \"$2\" > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\necho 'jet checked allocator: live at exit' >&2\nif [ \"$3\" = retry ] && [ ! -f attempted ]; then : > attempted; exit 1; fi\n")
+    plan: common.kit_steps_parse("step: jet run --checked-alloc '0 7 0 0'\nstderr: ~ \"live at exit\" # the report is expected\nspawn batch: jet run --checked-alloc '0 8 0 0'\nsession peer raw: jet run --checked-alloc '0 0 0 0'\nwait: batch\nstderr: ~ \"live at exit\" # the report is expected\nclose peer\npoll ready: jet run --checked-alloc '0 0 0 0' retry until exit: 0 timeout 5s every 1ms\nstep: true\n")
     outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(outcome.verdict.status, "PASS")
     assert(outcome.run.allocation == .Unchecked)
@@ -361,13 +361,27 @@ priv kit_test_prepare_driver: fn(root: String, words: String, checked: Bool{true
     assert_eq(row.allocations.len(), 5)
     assert_eq(row.allocations_expected.complete, 5)
     assert(row.allocations_expected.unchecked == 0 && row.allocations_expected.fatal == 0)
-    loop (index, expected) in [Int]{7, 8, 0, 9, 9} {
+    loop (index, expected) in [Int]{7, 8, 0, 0, 0} {
         if row.allocations[index] == .Complete(counts) {
             assert_eq(counts.unmanaged, expected)
             assert(counts.owned == 0 && counts.handles == 0 && counts.cycles == 0)
         } else { panic("missing sweep {index}") }
     }
     assert(!report.kit_report_document("jet", [row], ["cases"]).contains("allocations"))
+    // A lost `#Raw` block is as red as an owned one, however the step's
+    // program is ended, unless the text of the step expects the report.
+    loop text in [String]{
+        "step: jet run --checked-alloc '0 1 0 0'\n",
+        "step: jet run --checked-alloc '0 1 0 0'\nstdout: = \"\"\n",
+        "step: jet run --checked-alloc '0 1 0 0'\nstderr: !~ \"panic\" # another text\n",
+        "spawn batch: jet run --checked-alloc '0 1 0 0'\nwait: batch\n",
+        "session peer raw: jet run --checked-alloc '0 1 0 0'\nclose peer\n",
+    } {
+        lost: common.kit_steps_parse(text)
+        assert_eq(lost.error, "")
+        red: common.steps_execute(common.kit_steps_context(lost, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
+        assert(red.verdict.status == "ERROR" && red.verdict.detail.contains("1 unmanaged"), "{text}: {red.verdict.status}: {red.verdict.detail}")
+    }
     failed: common.kit_steps_parse("step: jet run --checked-alloc '0 0 0 0'\nstep: jet run --checked-alloc '2 3 4 5'\n")
     failure: common.steps_execute(common.kit_steps_context(failed, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
     assert_eq(failure.verdict.status, "ERROR")
@@ -437,10 +451,10 @@ priv kit_test_prepare_driver: fn(root: String, words: String, checked: Bool{true
     common.kit_exec_write(files.join(root, "pkg/build"), "exit 0\n")
     artifact: files.join(root, "pkg/.jet/build/tool")
     other: files.join(root, ".jet/build/tool")
-    common.kit_exec_write(artifact, "#!/bin/sh\nprintf 'checked-alloc 1 complete 0 %s 0 0\\n' \"$1\" > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\n")
+    common.kit_exec_write(artifact, "#!/bin/sh\nprintf 'checked-alloc 1 complete 0 %s 0 0\\n' \"$1\" > \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\necho 'jet checked allocator: live at exit' >&2\n")
     common.kit_exec_write(other, "#!/bin/sh\ntest -z \"${ENV_JET_NATIVE_TEST_RECORDS_PATH}\"\n")
     loop path in [artifact, other] { files.chmod(path, 0o755) !! panic("chmod tool: {err:Debug}") }
-    plan: common.kit_steps_parse("step: jet build tool.jet --checked-alloc\ncwd: pkg\nstep: ./.jet/build/tool 1\ncwd: pkg\nspawn batch: pkg/.jet/build/tool 2\nsession peer raw: ../.jet/build/tool 3\ncwd: pkg/.jet\nwait: batch\nclose peer\nstep: {{work}}/pkg/.jet/build/tool 4\nstep: ./.jet/build/tool\n")
+    plan: common.kit_steps_parse("step: jet build tool.jet --checked-alloc\ncwd: pkg\nstep: ./.jet/build/tool 1\ncwd: pkg\nstderr: ~ \"live at exit\" # the report is expected\nspawn batch: pkg/.jet/build/tool 2\nsession peer raw: ../.jet/build/tool 3\ncwd: pkg/.jet\nwait: batch\nstderr: ~ \"live at exit\" # the report is expected\nclose peer\nstderr: ~ \"live at exit\" # the report is expected\nstep: {{work}}/pkg/.jet/build/tool 4\nstderr: ~ \"live at exit\" # the report is expected\nstep: ./.jet/build/tool\n")
     outcome: common.steps_execute(common.kit_steps_context(plan, "case", env, root, root, root, kit_test_steps_bless()), common.steps_hooks())!
     assert(outcome.verdict.status == "PASS", "{outcome.verdict.status}: {outcome.verdict.detail}; {outcome.run.error}; {outcome.run.stderr}")
     assert(outcome.run.allocation == .Unchecked)

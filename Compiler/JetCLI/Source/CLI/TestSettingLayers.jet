@@ -4,9 +4,9 @@
 // earlier. A run decides them once; each child it starts (a profile run, an
 // optimize level, another compiler) gets them whole on `--handoff`
 // (`test.settings`) and decides nothing again.
-use source_edit: jet_foundation.source_files
 use {
     cli_files: core.files
+    source_edit: jet_foundation.source_files
     cli_process: core.process
     cli_sys: core.sys
     verbs: jet_driver.verbs
@@ -132,7 +132,7 @@ test_record_status: fn(outcome: evidence.Outcome, expected: Bool) -> String {
             assert_eq(envs[0], [String]{evidence_io.HANDOFF_FLAG, evidence_io.handoff_push("", test_settings.KEY, "")})
             assert_eq(shared5.test_runs_envs(envs, 2, "/s")[1], [String]{evidence_io.HANDOFF_FLAG, evidence_io.handoff_push(evidence_io.handoff_push("", test_settings.KEY, ""), evidence_io.EVIDENCE_REPORT_KEY, "/s/1.bin")})
         }
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {
             panic("a fan-out is a TestWorkspace plan")
         }
     }
@@ -199,6 +199,28 @@ test_setting_source: fn(settings: [test_settings.TestSetting], name: String) -> 
         if setting.name == name { return setting.source.copy() }
     }
     ""
+}
+
+// Only the winning layer matters. Inherited settings were checked by
+// their parent before fan-out. A project never chooses a host executable.
+test_project_refusal: fn(settings: ^[test_settings.TestSetting], root: String, color: Bool) -[FS, Env]> Plan4? {
+    loop index in 0..<settings.len() {
+        setting: settings[index]
+        if setting.source == TEST_FLAG_LAYER { skip }
+        row: shared4.test_setting_row(setting.name) ?? return Val(test_code_refusal("unknown test setting `{setting.name}`", color))
+        if row.project == .File || row.project == .Directory {
+            directory: row.project == .Directory
+            path: setting.value
+            if (path.starts_with(".jet/") || (directory && path == "testdata/fuzz")) && project_path(root, path, directory) {
+                settings[index].value = rooted_join(cli_files.realpath(root) !! root, path)
+                skip
+            }
+        } else {
+            if project_scalar(row.project, setting.value) { skip }
+        }
+        return Val(fail2("E2104", "test.{setting.name} ({setting.source}) is not allowed with this value in the project", why3("E2104"), "use a path under .jet/ for results or corpus, or set the option on the command line", color, verbs.EXIT_USAGE2))
+    }
+    None
 }
 
 // The combinations no run can carry out, refused before anything builds:
@@ -452,6 +474,40 @@ test_empty_refusal: fn(needle: String) -> verbs.VerbOutput {
     verbs.VerbOutput{stdout: "", stderr: "jet test: {exec.kit_exec_nothing_selected(needle)}; {TEST_ALLOW_EMPTY_HINT}\n", exit_code: verbs.EXIT_USER_ERROR2}
 }
 
+// The refusal of a run whose non-filter selector (`--cases`, `--docs`,
+// `--measure`) selects nothing without `--allow-empty`.
+test_empty_selection_refusal: fn(selector: String) -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: "", stderr: "jet test: {selector} matches no test: 0 selected; {TEST_ALLOW_EMPTY_HINT}\n", exit_code: verbs.EXIT_USER_ERROR2}
+}
+
+// The refusal of a package whose parsed AST declares active `#Test` blocks
+// yet zero tests ran: intentionally omits `TEST_ALLOW_EMPTY_HINT` so a
+// workspace or sibling fan-out never treats it as a benign empty filter match.
+test_declared_none_ran_refusal: fn(count: Int) -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: "", stderr: "jet test: package declares {count} `#Test` block(s), but none ran\n", exit_code: verbs.EXIT_USER_ERROR2}
+}
+
+// The refusal of a workspace or sibling-package fan-out where zero tests ran
+// across all members without `--allow-empty`.
+test_all_members_empty_refusal: fn() -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: "", stderr: "jet test: no `#Test` blocks ran across any member; {TEST_ALLOW_EMPTY_HINT}\n", exit_code: verbs.EXIT_USER_ERROR2}
+}
+
+// Whether a child test run's stdout shows at least one test executed or
+// skipped (or JSON status output), so an all-zero fan-out is distinguished
+// from a sibling package whose tests live in `Tests/`.
+test_run_executed_any: fn(output: String) -> Bool {
+    if output.starts_with("{{") { return true }
+    loop line in output.split("\n") {
+        if !line.contains(" passed, ") || !line.contains(" failed") { skip }
+        loop segment in line.split(",") {
+            word: segment.trim().partition(" ").head
+            if (Int.parse(word) !! 0) > 0 { return true }
+        }
+    }
+    false
+}
+
 // Whether a child ended with test_empty_refusal: it built, and ran no test
 // because the filter selects none of its own.
 test_ran_empty: fn(run: TestMemberRun) -> Bool {
@@ -481,6 +537,15 @@ test_none_ran_lines: fn(names: [String], runs: [TestMemberRun]) -> String {
     }
     assert(test_ran_empty(runs[4]) && !test_ran_empty(runs[0]), "a filter that selects nothing is no failed build")
     assert_eq(test_none_ran_lines(["bad", "good", "red", "empty", "other"], runs), "bad: FAIL: {TEST_NONE_RAN}\n")
+    cases_empty: TestMemberRun{index: 0, done: true, code: 1, output: "", errors: test_empty_selection_refusal("the case list `missing.list`").stderr}
+    assert(test_ran_empty(cases_empty), "an empty --cases selection participates in workspace fan-out aggregation")
+    declared_missing: TestMemberRun{index: 0, done: true, code: 1, output: "", errors: test_declared_none_ran_refusal(2).stderr}
+    assert(!test_ran_empty(declared_missing), "a package with declared #Tests that ran none is a hard failure")
+    assert(!test_run_executed_any(""))
+    assert(!test_run_executed_any("0 passed, 0 failed, 0 skipped\n"))
+    assert(test_run_executed_any("a: pass\n1 passed, 0 failed, 0 skipped\n"))
+    assert(test_run_executed_any("0 passed, 0 failed, 2 skipped\n"))
+    assert(test_run_executed_any("a: expected-fail\n0 passed, 0 failed, 0 skipped, 1 expected-fail\n"))
     row: test_none_ran("bad", "tests")
     assert_eq(row.status, "FAIL")
     assert_eq(row.case, "bad")

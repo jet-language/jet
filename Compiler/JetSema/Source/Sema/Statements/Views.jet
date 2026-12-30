@@ -1931,7 +1931,7 @@ stmt_view_value_places: fn(ast_names: names.NameTable, tables: foundation.ASTTab
 // owner in place (a `from` result, a pattern payload), a call that hands such
 // a value back, and whichever of them an `if`, a `??` or a wrapper picks. A
 // written copy or take is the binding's own.
-stmt_lent_places: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: ScopeTable, state: OwnershipState, context: CheckContext, places: ^[OwnershipPlace]) {
+stmt_lent_places: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: ScopeTable, state: OwnershipState, context: CheckContext, parts: Bool, places: ^[OwnershipPlace]) {
     kind: foundation.ast_over_expr_kind(tables, own, expr)
     if kind == {
         .Ident -> {
@@ -1944,25 +1944,30 @@ stmt_lent_places: fn(ast_names: names.NameTable, tables: foundation.ASTTables, o
                 ownership_append_held_owners(state, scopes.bindings[index].symbol.id, false, ^places)
             }
         }
-        // A binding of a part copies the part, whoever owns the whole.
-        .Field | .OptField | .Index -> {}
-        .Paren -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value, scopes, state, context, ^places)
-        .Tainted -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_tainted(tables, own, expr).value, scopes, state, context, ^places)
-        .Try -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_try(tables, own, expr).value, scopes, state, context, ^places)
-        .Present -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_present(tables, own, expr).value, scopes, state, context, ^places)
-        .Ok -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_ok(tables, own, expr).value, scopes, state, context, ^places)
+        // A binding of a part copies the part, whoever owns the whole, unless
+        // the part holds a resource (`parts`): that one is read where it lies.
+        .Field | .OptField | .Index -> {
+            if parts {
+                loop place in ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state) { ownership_append_place_unique(^places, place) }
+            }
+        }
+        .Paren -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value, scopes, state, context, parts, ^places)
+        .Tainted -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_tainted(tables, own, expr).value, scopes, state, context, parts, ^places)
+        .Try -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_try(tables, own, expr).value, scopes, state, context, parts, ^places)
+        .Present -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_present(tables, own, expr).value, scopes, state, context, parts, ^places)
+        .Ok -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_ok(tables, own, expr).value, scopes, state, context, parts, ^places)
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
-            stmt_lent_places(ast_names, tables, own, if_view.then_value, scopes, state, context, ^places)
-            stmt_lent_places(ast_names, tables, own, if_view.else_value, scopes, state, context, ^places)
+            stmt_lent_places(ast_names, tables, own, if_view.then_value, scopes, state, context, parts, ^places)
+            stmt_lent_places(ast_names, tables, own, if_view.else_value, scopes, state, context, parts, ^places)
         }
         .OrFallback -> {
             or_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
-            stmt_lent_places(ast_names, tables, own, or_view.value, scopes, state, context, ^places)
+            stmt_lent_places(ast_names, tables, own, or_view.value, scopes, state, context, parts, ^places)
             if or_view.fallback == {
-                .Value(inner) -> stmt_lent_places(ast_names, tables, own, inner, scopes, state, context, ^places)
+                .Value(inner) -> stmt_lent_places(ast_names, tables, own, inner, scopes, state, context, parts, ^places)
                 .Block(_, tail, _) -> {
-                    if tail == .Val(inner) { stmt_lent_places(ast_names, tables, own, inner, scopes, state, context, ^places) }
+                    if tail == .Val(inner) { stmt_lent_places(ast_names, tables, own, inner, scopes, state, context, parts, ^places) }
                 }
                 .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
@@ -1977,10 +1982,11 @@ stmt_lent_places: fn(ast_names: names.NameTable, tables: foundation.ASTTables, o
 
 // A binding whose type holds no `View` still keeps the owner of a value lent
 // to it: moving or changing that owner while the name is read is E0212.
-stmt_keep_lent_owner: fn(tables: foundation.ASTTables, binding: foundation.Binding, program: ProgramTables, check: ^BodyCheck) {
+stmt_keep_lent_owner: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, binding: foundation.Binding, ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     ast_names: program.registration_graph.interner.names
     ^places: [OwnershipPlace]{}
-    stmt_lent_places(ast_names, tables, check.tables_own, binding.init, check.scopes, check.state, check.context, ^places)
+    parts: copy_site_holds_resource(^type_delta, ty, program, environment, check)
+    stmt_lent_places(ast_names, tables, check.tables_own, binding.init, check.scopes, check.state, check.context, parts, ^places)
     ownership_record_owner_loans(^check, check_name_text(ast_names, check.context, binding.name), binding.name_span, places, false)
 }
 

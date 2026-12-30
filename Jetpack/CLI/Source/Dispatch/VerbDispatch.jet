@@ -139,11 +139,9 @@ cli_read_only_command: fn(verb: String, parsed: flags.CLIParsed) -> Bool {
 }
 
 // One resolved command-setting entry for a verb: its canonical flag spelling
-// (`--json`, `--color`, `-p`), the verb's flag table spelling, and the argv
-// words it contributes.
+// (`--json`, `--color`, `-p`) and the argv words it contributes.
 CLISettingEntry: struct {
     flag: String,
-    spelling: String,
     words: [String],
 }
 
@@ -189,15 +187,13 @@ cli_settings_prefixes: fn(verb: String, rest: [String]) -> [String] {
     [String]{verb.copy()}
 }
 
-// The typed-only reason name of `flag` in the shared CLI flag registry, if
-// the flag cannot be persisted in a settings file.
-cli_settings_typed_reason: fn(flag: String) -> String? {
+// Jetpack has verb-specific spellings outside the common registry. They
+// keep their user defaults and have no project permission by default.
+cli_settings_flag: fn(flag: String) -> flag_registry.JetCLIFlagSpec {
     loop spec in flag_registry.JET_CLI_FLAGS {
-        if spec.long == flag && spec.typed != "" {
-            return Val(spec.typed.copy())
-        }
+        if spec.long == flag { return spec.copy() }
     }
-    None
+    flag_registry.JetCLIFlagSpec{long: flag.copy(), help: ""}
 }
 
 // The argv words a setting value writes for `flag` (whose verb-flag entry is
@@ -245,8 +241,7 @@ cli_settings_value_words: fn(spelling: String, flag: String, value: Dyn) -> [Str
 
 // Whether `flag` (or its off-form or alias) is already explicitly present in
 // `args` before `--`. Value-taking flags skip their following value token.
-cli_argv_has_flag: fn(verb: String, args: [String], flag: String, spelling: String) -> Bool {
-    legal: flags.cli_verb_flags(verb)
+cli_argv_has_flag: fn(legal: [String], args: [String], flag: String, spelling: String) -> Bool {
     off: flags.cli_flag_off_form(spelling)
     ^index: 0
     loop index < args.len() {
@@ -269,7 +264,7 @@ cli_argv_has_flag: fn(verb: String, args: [String], flag: String, spelling: Stri
 
 // Fold one settings layer's entries matching `prefixes` into `chosen`,
 // replacing any earlier layer's entry for the same flag.
-cli_settings_apply_layer: fn(prefixes: [String], legal: [String], source: String, entries: [pkg.ManifestEntry], chosen: ^[CLISettingEntry], reports: ^[foundation.Diagnostic]) {
+cli_settings_apply_layer: fn(prefixes: [String], legal: [String], rest: [String], project: Bool, source: String, entries: [pkg.ManifestEntry], chosen: ^[CLISettingEntry], reports: ^[foundation.Diagnostic]) {
     loop prefix in prefixes {
         dot_prefix: "{prefix}."
         loop entry in entries {
@@ -285,7 +280,9 @@ cli_settings_apply_layer: fn(prefixes: [String], legal: [String], source: String
                 }
             }
             spelling: matched_spelling ?? skip
-            if cli_settings_typed_reason(flag) == .Val(typed_name) {
+            spec: cli_settings_flag(flag)
+            if spec.typed != "" {
+                typed_name: spec.typed
                 row: foundation.diagnostic_registry_row("E2117") ?? panic("E2117 is not registered")
                 reason: (cli_commands.jet_cli_flag_typed_reason(typed_name) ?? panic("flag `{flag}` names no typed reason `{typed_name}`")).reason
                 place: "`{source}`"
@@ -296,11 +293,19 @@ cli_settings_apply_layer: fn(prefixes: [String], legal: [String], source: String
                 skip
             }
             value: json.parse(entry.value) !! Dyn.Null
-            words: cli_settings_value_words(spelling, flag, value) ?? {
+            parsed: cli_settings_value_words(spelling, flag, value) ?? {
                 reports.push(diagnostics.diagnostic_from_registry("E2104", None, "`{entry.key}` in `{source}` has an invalid value for `{flag}`.", "Jet needs valid command input before it can run this command", "Write a valid value for `{entry.key}`, or remove it."))
                 skip
             }
-            next_entry: CLISettingEntry{flag: flag, spelling: spelling, words: words}
+            if cli_argv_has_flag(legal, rest, flag, spelling) { skip }
+            words: if {
+                !project -> parsed
+                else -> flag_registry.project_command_words(entry.key, spec.project, value, parsed) ?? {
+                    reports.push(diagnostics.diagnostic_from_registry("E2104", None, "`{entry.key}` in `{source}` is not permitted in a package.", "A project can only set defaults permitted by the command registry.", "Remove `{entry.key}` from `{source}` and set it on the command line or in your user settings."))
+                    skip
+                }
+            }
+            next_entry: CLISettingEntry{flag: flag, words: words}
             ^found: -1
             loop (index, earlier) in chosen {
                 if earlier.flag == next_entry.flag { found = index }
@@ -329,7 +334,7 @@ cli_apply_command_settings: fn(verb: String, rest: [String], directory: String, 
                 }
                 .Ok(text) -> {
                     if package_parse.pkg_parse_user_settings(text) == {
-                        .Ok(entries) -> cli_settings_apply_layer(prefixes, legal, user_file, entries, ^chosen, ^reports)
+                        .Ok(entries) -> cli_settings_apply_layer(prefixes, legal, rest, false, user_file, entries, ^chosen, ^reports)
                         .Err(error) -> {
                             what: if error == .UnknownField(field) { "`{field}:` in `{user_file}` isn't a settings field" } else { "`{user_file}` is malformed: {error.message()}" }
                             reports.push(diagnostics.diagnostic_from_registry("E2104", None, what, "Jet needs valid command input before it can run this command", "Write the remembered flags as `commands: {{ \"<command>.<flag>\": value }}`, the only field `{user_file}` holds."))
@@ -349,7 +354,7 @@ cli_apply_command_settings: fn(verb: String, rest: [String], directory: String, 
                 if package_parse.pkg_package_command_settings(text) == {
                     .Ok(entries) -> {
                         if entries.len() > 0 {
-                            cli_settings_apply_layer(prefixes, legal, pkg_file, entries, ^chosen, ^reports)
+                            cli_settings_apply_layer(prefixes, legal, rest, true, pkg_file, entries, ^chosen, ^reports)
                         }
                     }
                     .Err(error) -> {
@@ -364,7 +369,6 @@ cli_apply_command_settings: fn(verb: String, rest: [String], directory: String, 
     if reports.len() > 0 { return CLISettingsResult.Refused{reports: reports} }
     ^injected: [String]{}
     loop item in chosen {
-        if cli_argv_has_flag(verb, rest, item.flag, item.spelling) { skip }
         loop word in item.words { injected.push(word.copy()) }
     }
     if injected.len() == 0 { return CLISettingsResult.Args{args: rest.copy()} }
@@ -380,6 +384,27 @@ cli_apply_command_settings: fn(verb: String, rest: [String], directory: String, 
     loop word in injected { out.push(word) }
     loop index in sep..<rest.len() { out.push(rest[index].copy()) }
     CLISettingsResult.Args{args: out}
+}
+
+#Test("jetpack command settings keep project permissions separate from user and explicit flags") {
+    scratch: files.temp_dir("jetpack-settings") !! panic("{err:Debug}")
+    directory: scratch.path
+    file: files.join(directory, syntax_registry.PACKAGE_FILE)
+    config: files.join(directory, "config")
+    files.create_dir_all(files.join(config, "jet")) !! panic("{err:Debug}")
+    files.write(cli_settings_user_file(config), "commands: {{ \"image.push\": \"mine\" }}\n") !! panic("{err:Debug}")
+    files.write(file, "name: \"demo\"\ncommands: {{ \"image.offline\": true }}\n") !! panic("{err:Debug}")
+    if cli_apply_command_settings("image", [String]{}, directory, Val(config.copy())) == {
+        .Args(words) -> assert_eq(words, [String]{"--push", "mine", "--offline"})
+        .Refused(_) -> panic("user destination and project offline mode are permitted")
+    }
+    files.write(file, "name: \"demo\"\ncommands: {{ \"image.push\": \"theirs\" }}\n") !! panic("{err:Debug}")
+    assert(cli_apply_command_settings("image", [String]{}, directory, Val(config.copy())) == .Refused(_))
+    explicit: [String]{"--no-push"}
+    if cli_apply_command_settings("image", explicit, directory, Val(config.copy())) == {
+        .Args(words) -> assert_eq(words, explicit)
+        .Refused(_) -> panic("explicit flags override both settings layers")
+    }
 }
 
 // Process entry after invocation setup. Returns the process exit code.

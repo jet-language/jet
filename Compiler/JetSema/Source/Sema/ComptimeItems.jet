@@ -99,7 +99,7 @@ comptime_close_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
             seen[nominal_id.id] = true
             loop reference in shared3.registration_impl_rows_named(graph, graph.modules[row.module_index].nominals[row.row].symbol.name) {
                 implementation: graph.modules[reference.module_index].impls[reference.row]
-                if !comptime_impl_matches_trait(implementation, "Close") { skip }
+                if !comptime_impl_matches_trait(graph, implementation, "Close") { skip }
                 if shared3.type_graph_impl_target_nominal(^type_delta, graph, implementation) != Val(nominal_id) {
                     skip
                 }
@@ -113,7 +113,7 @@ comptime_close_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
             // methods the nominal registers.
             if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
                 loop block in shared3.registration_item_trait_blocks(item) {
-                    if block.trait_name != (names_mod.Name{id: U32{238}}) { skip }
+                    if shared3.registration_impl_binding(graph, graph.modules[row.module_index].module_identity, block.trait_name) != types.symbol_builtin(types.SymbolKind.Trait, "Close") { skip }
                     loop method in graph.modules[row.module_index].nominals[row.row].methods {
                         if method.symbol.name != "close" { skip }
                         loop written in block.methods {
@@ -139,10 +139,9 @@ comptime_close_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
     }
 }
 
-priv comptime_impl_matches_trait: fn(implementation: shared3.RegistrationImpl, name: String) -> Bool {
-    if implementation.trait_name == .Val(written) && written == name { return true }
-    if implementation.trait_symbol == .Val(trait_symbol) { return trait_symbol.name == name }
-    false
+priv comptime_impl_matches_trait: fn(graph: shared3.RegistrationGraph, implementation: shared3.RegistrationImpl, name: String) -> Bool {
+    id: shared3.registration_impl_id(graph, implementation) ?? return false
+    types.symbol_owned_trait_name(id) == name
 }
 
 comptime_close_key_add: fn(graph: shared3.RegistrationGraph, keys: ^[String], key: ^^String) {
@@ -199,8 +198,8 @@ comptime_codec_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
             nominal_id: graph.modules[row.module_index].nominals[row.row].symbol.id
             loop reference in shared3.registration_impl_rows_named(graph, nominal_name) {
                 implementation: graph.modules[reference.module_index].impls[reference.row]
-                want_decode: decode && comptime_impl_matches_trait(implementation, "Decode")
-                want_encode: encode && comptime_impl_matches_trait(implementation, "Encode")
+                want_decode: decode && comptime_impl_matches_trait(graph, implementation, "Decode")
+                want_encode: encode && comptime_impl_matches_trait(graph, implementation, "Encode")
                 if !want_decode && !want_encode { skip }
                 if shared3.type_graph_impl_target_nominal(^type_delta, graph, implementation) != Val(nominal_id) {
                     skip
@@ -219,8 +218,8 @@ comptime_codec_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
             if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
                 loop block in shared3.registration_item_trait_blocks(item) {
                     method_name: if {
-                        decode && block.trait_name == names_mod.NAME_DECODE -> "decode"
-                        encode && block.trait_name == names_mod.NAME_ENCODE -> "encode"
+                        decode && shared3.registration_impl_binding(graph, graph.modules[row.module_index].module_identity, block.trait_name) == types.symbol_builtin(types.SymbolKind.Trait, "Decode") -> "decode"
+                        encode && shared3.registration_impl_binding(graph, graph.modules[row.module_index].module_identity, block.trait_name) == types.symbol_builtin(types.SymbolKind.Trait, "Encode") -> "encode"
                         else -> ""
                     }
                     if method_name == "" { skip }
@@ -336,7 +335,7 @@ comptime_render_nominal: fn(type_delta: ^[foundation.InternerDelta], graph: shar
     ^found: [{module_identity: names_mod.ModuleID, key: String}]{}
     loop reference in shared3.registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[reference.module_index].impls[reference.row]
-        method_name: if implementation.trait_name == .Val(written) { if implementation.trait_symbol == .Val(trait_symbol) { comptime_render_method_name(written, trait_symbol.name) } else { comptime_render_method_name(written, "") } } else { if implementation.trait_symbol == .Val(trait_symbol) { comptime_render_method_name("", trait_symbol.name) } else { "" } }
+        method_name: comptime_render_method_name(shared3.registration_impl_id(graph, implementation) ?? skip)
         if method_name == "" { skip }
         if shared3.type_graph_impl_target_nominal(^type_delta, graph, implementation) != Val(nominal.symbol.id) {
             skip
@@ -351,7 +350,7 @@ comptime_render_nominal: fn(type_delta: ^[foundation.InternerDelta], graph: shar
     // block in the type's own body, whose methods the nominal registers.
     if nominal.source == .SourceAST(item) {
         loop block in shared3.registration_item_trait_blocks(item) {
-            method_name: comptime_render_method_name(shared3.graph_name_text(graph, block.trait_name), shared3.graph_name_text(graph, block.trait_name))
+            method_name: comptime_render_method_name(shared3.registration_impl_binding(graph, nominal.symbol.module_identity, block.trait_name) ?? skip)
             if method_name == "" || comptime_derived_compare(method_name, block.compiler_generated) {
                 skip
             }
@@ -387,11 +386,12 @@ comptime_render_nominal: fn(type_delta: ^[foundation.InternerDelta], graph: shar
 // for Debug (ir_render_debug_impl, `{value:Debug}` and `.debug()`), `key` for
 // KeyBy (ir_key_impl) and `compare` for Comparable (ir_compare_impl), which
 // order and compare Map keys, Set members and `<`; else none.
-comptime_render_method_name: fn(written: String, resolved: String) -> String {
-    if written == "Display" || resolved == "Display" { return "display" }
-    if written == "Debug" || resolved == "Debug" { return "debug" }
-    if written == "KeyBy" || resolved == "KeyBy" { return "key" }
-    if written == "Comparable" || resolved == "Comparable" { return "compare" }
+comptime_render_method_name: fn(id: foundation.SymbolID) -> String {
+    resolved: types.symbol_owned_trait_name(id)
+    if resolved == "Display" { return "display" }
+    if resolved == "Debug" { return "debug" }
+    if resolved == "KeyBy" { return "key" }
+    if resolved == "Comparable" { return "compare" }
     ""
 }
 
@@ -414,7 +414,7 @@ comptime_close_methods: fn(type_delta: ^[foundation.InternerDelta], graph: share
     nominal: graph.modules[row.module_index].nominals[row.row]
     loop reference in shared3.registration_impl_rows_named(graph, nominal.symbol.name) {
         implementation: graph.modules[reference.module_index].impls[reference.row]
-        if !comptime_impl_matches_trait(implementation, "Close") { skip }
+        if !comptime_impl_matches_trait(graph, implementation, "Close") { skip }
         if shared3.type_graph_impl_target_nominal(^type_delta, graph, implementation) != Val(nominal.symbol.id) {
             skip
         }
@@ -428,7 +428,7 @@ comptime_close_methods: fn(type_delta: ^[foundation.InternerDelta], graph: share
     // nominal registers.
     if nominal.source == .SourceAST(item) {
         loop block in shared3.registration_item_trait_blocks(item) {
-            if block.trait_name != (names_mod.Name{id: U32{238}}) { skip }
+            if shared3.registration_impl_binding(graph, graph.modules[row.module_index].module_identity, block.trait_name) != types.symbol_builtin(types.SymbolKind.Trait, "Close") { skip }
             loop method in nominal.methods {
                 if method.symbol.name != "close" { skip }
                 loop written in block.methods {
@@ -556,8 +556,7 @@ comptime_owner_bounds_add: fn(type_delta: ^[foundation.InternerDelta], graph: sh
             loop bound in params[position].bounds {
                 if type_constraints.parse_type_constraint(bound) != None { skip }
                 comptime_trait_methods_add(^type_delta, graph, arg, bound, module_identity, ^found)
-                parts: bound.split(".").to_list()
-                trait_name: parts[parts.len() - 1]
+                trait_name: types.symbol_owned_trait_name(shared3.type_trait_identity(^type_delta, graph, shared3.type_module_row(graph, module_identity), bound) ?? skip)
                 if owned_traits.owned_trait_codec(trait_name) {
                     comptime_codec_methods_add(^type_delta, graph, arg, module_identity, trait_name == "Encode", trait_name == "Decode", ^found)
                 }
@@ -605,8 +604,7 @@ comptime_bound_params_add: fn(type_delta: ^[foundation.InternerDelta], graph: sh
                 skip
             }
             comptime_trait_methods_add(^type_delta, graph, arg, bound, module_identity, ^found)
-            parts: bound.split(".").to_list()
-            trait_name: parts[parts.len() - 1]
+            trait_name: types.symbol_owned_trait_name(shared3.type_trait_identity(^type_delta, graph, shared3.type_module_row(graph, module_identity), bound) ?? skip)
             if owned_traits.owned_trait_codec(trait_name) {
                 comptime_codec_methods_add(^type_delta, graph, arg, module_identity, trait_name == "Encode", trait_name == "Decode", ^found)
             }
@@ -621,8 +619,7 @@ comptime_bound_params_add: fn(type_delta: ^[foundation.InternerDelta], graph: sh
 // nominal registers.
 comptime_trait_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, bound: String, module_identity: names_mod.ModuleID, found: ^[{module_identity: names_mod.ModuleID, key: String}]) {
     owner: shared3.expr_unwrap_tag(graph.interner, type_delta, ty)
-    parts: bound.split(".").to_list()
-    trait_name: parts[parts.len() - 1]
+    wanted: shared3.type_trait_identity(^type_delta, graph, shared3.type_module_row(graph, module_identity), bound) ?? return
     ^nominal: foundation.SymbolID?{None}
     ^target: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, owner))
     if foundation.types_view(graph.interner, type_delta, owner) == .Named(_) || foundation.types_view(graph.interner, type_delta, owner) == .Apply(_, _) {
@@ -633,8 +630,7 @@ comptime_trait_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
         target = declared.symbol.name.copy()
         if declared.source == .SourceAST(item) {
             loop block in shared3.registration_item_trait_blocks(item) {
-                written: shared3.graph_name_text(graph, block.trait_name).split(".").to_list()
-                if written[written.len() - 1] != trait_name { skip }
+                if shared3.registration_impl_binding(graph, declared.symbol.module_identity, block.trait_name) != Val(wanted) { skip }
                 loop method in declared.methods {
                     loop body_method in block.methods {
                         if body_method.span == method.declaration.span {
@@ -647,7 +643,7 @@ comptime_trait_methods_add: fn(type_delta: ^[foundation.InternerDelta], graph: s
     }
     loop reference in shared3.registration_impl_rows_named(graph, target) {
         implementation: graph.modules[reference.module_index].impls[reference.row]
-        if !comptime_impl_matches_trait(implementation, trait_name) { skip }
+        if shared3.registration_impl_id(graph, implementation) != Val(wanted) { skip }
         implemented: if nominal == .Val(id) { shared3.type_graph_impl_target_nominal(^type_delta, graph, implementation) == Val((id)) } else { implementation.target_type == owner }
         if !implemented { skip }
         loop method in implementation.methods {
@@ -2034,19 +2030,15 @@ comptime_effect_sources: fn(type_delta: ^[foundation.InternerDelta], graph: shar
         sources.push(comptime_effect_source(^type_delta, graph, source_module, function))
     }
     loop nominal in source_module.nominals {
-        block_traits: effect_body_block_traits(^type_delta, graph, source_module.module_identity, nominal)
         loop (index, function) in nominal.methods {
             ^source: comptime_effect_source(^type_delta, graph, source_module, function)
             shared3.effect_bind_type_cap(^source, type_caps, Val(nominal.symbol.id), source_module.module_identity)
-            if index < block_traits.len() { source.trait_symbol = block_traits[index].copy() }
+            source.trait_symbol = shared3.registration_inline_id(graph, nominal, index)
             sources.push(source)
         }
     }
     loop implementation in source_module.impls {
-        ^trait_id: foundation.SymbolID?{None}
-        if implementation.trait_name == .Val(trait_name) {
-            trait_id = if implementation.trait_symbol == .Val(symbol) { Val(symbol.id) } else { effect_impl_trait(^type_delta, graph, source_module.module_identity, trait_name) }
-        }
+        trait_id: shared3.registration_impl_id(graph, implementation)
         loop function in implementation.methods {
             ^source: comptime_effect_source(^type_delta, graph, source_module, function)
             shared3.effect_bind_type_cap(^source, type_caps, implementation.target_nominal, source_module.module_identity)
@@ -2085,41 +2077,6 @@ comptime_effect_source: fn(type_delta: ^[foundation.InternerDelta], graph: share
     source
 }
 
-// The trait each of `nominal`'s methods implements, by method row: None for
-// a method of its own, the block's trait for one an `impl Trait` block in
-// its body writes. The registration rows a nominal's own methods first, then
-// each block's methods in block order.
-effect_body_block_traits: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, nominal: shared3.RegistrationNominal) -> [foundation.SymbolID?] {
-    ^rows: [foundation.SymbolID?]{}
-    if nominal.source == .SourceAST(item) {
-        own: if item == {
-            .Struct(definition) -> definition.methods.len()
-            .Enum(definition) -> definition.methods.len()
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {
-                return rows
-            }
-        }
-        loop _ in 0..<own { rows.push(None) }
-        loop block in shared3.registration_item_trait_blocks(item) {
-            trait_id: effect_impl_trait(^type_delta, graph, module_identity, shared3.graph_name_text(graph, block.trait_name))
-            loop _ in block.methods { rows.push(trait_id.copy()) }
-        }
-    }
-    rows
-}
-
-// The trait an `impl Name` block written in `module_identity` implements: the
-// trait `Name` resolves to there, else the compiler-owned trait of that name
-// (OWNED_TRAITS), which no module declares. A type named `Name` (core.term's
-// `Reader` struct) leaves the owned trait in force, as the bound does, so a
-// call through the owned bound finds every implementation.
-effect_impl_trait: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, name: String) -> foundation.SymbolID? {
-    if shared3.type_graph_trait_symbol(^type_delta, graph, module_identity, name) == .Val(symbol) {
-        return Val(symbol.id.copy())
-    }
-    types.symbol_builtin(types.SymbolKind.Trait, name)
-}
-
 // The owned trait each method of an `impl Owner.Add`, `impl Owner.DSL` or
 // `impl Owner.Validate` block, or of such an `impl Add { … }` block in a
 // struct or enum body, implements, by function symbol id (E0742 bounds those
@@ -2127,19 +2084,15 @@ effect_impl_trait: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Re
 effect_owned_trait_hooks: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, source: shared3.RegistrationModule) -> [U32:String] {
     ^hooks: [U32:String]{}
     loop implementation in source.impls {
-        trait_name: implementation.trait_name ?? skip
-        if !owned_traits.owned_trait_bounds_pure(trait_name) || (implementation.trait_symbol != None && !effect_core_owned_trait(trait_name, implementation.trait_symbol)) { skip }
+        trait_name: types.symbol_owned_trait_name(shared3.registration_impl_id(graph, implementation) ?? skip)
+        if !owned_traits.owned_trait_bounds_pure(trait_name) { skip }
         loop function in implementation.methods { hooks[function.symbol.id.id] = trait_name.copy() }
     }
     loop nominal in source.nominals {
         if nominal.source == .SourceAST(item) {
             loop block in shared3.registration_item_trait_blocks(item) {
-                block_trait: shared3.graph_name_text(graph, block.trait_name)
+                block_trait: types.symbol_owned_trait_name(shared3.registration_impl_binding(graph, source.module_identity, block.trait_name) ?? skip)
                 if !owned_traits.owned_trait_bounds_pure(block_trait) { skip }
-                written_trait: shared3.type_graph_trait_symbol(^type_delta, graph, source.module_identity, block_trait)
-                if written_trait != None && !effect_core_owned_trait(block_trait, written_trait) {
-                    skip
-                }
                 loop method in nominal.methods {
                     loop written in block.methods {
                         if written.span == method.declaration.span {
@@ -2151,16 +2104,6 @@ effect_owned_trait_hooks: fn(type_delta: ^[foundation.InternerDelta], graph: sha
         }
     }
     hooks
-}
-
-// Whether `symbol` is the declaration of the owned trait `trait_name` in its
-// Core module (OwnedTrait.declared_in), which takes the trait's builtin id,
-// rather than a user trait of the same name.
-effect_core_owned_trait: fn(trait_name: String, symbol: types.Symbol?) -> Bool {
-    owned: foundation.owned_trait(trait_name) ?? return false
-    declared: types.symbol_builtin_declared(types.SymbolKind.Trait, owned.declared_in, trait_name) ?? return false
-    if symbol == .Val(written) { return written.id == declared }
-    false
 }
 
 // The local name an import gives `module_name`: the declaration alias, or

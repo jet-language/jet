@@ -152,7 +152,7 @@ provider_luarocks_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Ex
     loop artifact in artifacts {
         provider_luarocks_preserve_and_install(artifact, sources, lua_dir, scratch)!
     }
-    provider_luarocks_write_runtime_files(out_dir)!
+    provider_luarocks_write_runtime_files(out_dir, ctx.project_dir)!
     provider_registry_write_text(files.join(out_dir, "luarocks.provenance"), provider_luarocks_render_provenance(repository, fetch_authority, source_hash, artifacts), "could not write LuaRocks provenance")!
     provider_registry_seal(out_dir, "could not seal LuaRocks output")!
     envelope: Envelope.for_output(out_dir, spec.raw, LUAROCKS_RECIPE_ID)
@@ -222,6 +222,7 @@ provider_luarocks_parse_ref: fn(raw: String) -> {name: String, version: String} 
 
 // Non-empty ASCII letters, digits, `.`, `-`, and `_`, never `.` or `..`.
 provider_luarocks_valid_component: fn(value: String) -> Bool {
+    if !pkg_validate_dependency_name(value) { return false }
     if value == "" || value == "." || value == ".." { return false }
     loop byte in value.bytes() {
         code: Int{byte}
@@ -440,13 +441,13 @@ provider_luarocks_validate_archive: fn(path: String) -[FS]> RegistryError! {
 
 // `lua-path`, `lua-cpath`, and `bin/lua-with-rocks`, which runs the
 // provisioned Lua 5.4 with the output's module trees first.
-provider_luarocks_write_runtime_files: fn(out: String) -[FS, Env]> RegistryError! {
+provider_luarocks_write_runtime_files: fn(out: String, project_dir: String?) -[FS, Env]> RegistryError! {
     provider_registry_write_text(files.join(out, "lua-path"), "share/lua/5.4/?.lua;share/lua/5.4/?/init.lua\n", "could not write Lua module search paths")!
     provider_registry_write_text(files.join(out, "lua-cpath"), "lib/lua/5.4/?.so\n", "could not write Lua module search paths")!
-    lua: provider_registry_which("lua") ?? return Err(RegistryError.Reason("provisioned Lua 5.4 was not found"))
+    lua: provider_registry_which("lua", project_dir: project_dir) ?? return Err(RegistryError.Reason("provisioned Lua 5.4 was not found"))
     bin: files.join(out, "bin")
     provider_registry_create_dir_all(bin, "could not create LuaRocks wrapper directory")!
-    text: "#!/bin/sh\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nLUA_PATH=\"$root/share/lua/5.4/?.lua;$root/share/lua/5.4/?/init.lua;;\" LUA_CPATH=\"$root/lib/lua/5.4/?.so;;\" exec '{provider_registry_shell_quote(lua)}' \"$@\"\n"
+    text: "#!/bin/sh\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nLUA_PATH=\"$root/share/lua/5.4/?.lua;$root/share/lua/5.4/?/init.lua;;\" LUA_CPATH=\"$root/lib/lua/5.4/?.so;;\" exec -- '{provider_registry_shell_quote(lua)}' \"$@\"\n"
     provider_registry_write_wrapper(files.join(bin, "lua-with-rocks"), text, "Lua runtime wrapper")!
 }
 

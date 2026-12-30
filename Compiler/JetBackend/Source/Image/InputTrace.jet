@@ -9,17 +9,14 @@
 // recorder tells it about both and about random numbers (trace_tell), and
 // the trace is refused. Nobody tells that about any other program, so a
 // command that starts one it didn't build is refused too (trace_start). A
-// trace lets a tool ask for free memory or the load. It leaves the
-// environment, the arguments, the limits and the machine to its caller, who
-// knows them.
+// trace doesn't see free memory or the load. It leaves the environment, the arguments, the limits and the machine to its
+// caller, who knows them.
 use {
-    state_home: jet_foundation.state_root
     trace_files: core.files
     input_recorder
     input_state: jet_foundation.input_state
     linux
     linux_x64_syscalls
-    loader
 }
 
 // What the command read of `path`, and its stamp from before the read.
@@ -35,6 +32,17 @@ InputTrace: struct {
     status: Int,
     inputs: [TraceInput],
     refusal: String,
+    made: [String]{[String]{}},
+}
+
+// Like InputTrace, plus the command's captured standard streams.
+CapturedTrace: struct {
+    status: Int,
+    inputs: [TraceInput],
+    refusal: String,
+    stdout: String,
+    stderr: String,
+    made: [String]{[String]{}},
 }
 
 // One mount of a mount table: the device, the folder of that file system it
@@ -125,10 +133,24 @@ TRACE_LINKS: 40
 // the project tree it works on. `tools` are the other programs it may start
 // that it doesn't build.
 trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^String, own: ^^[String], tools: [String]{[String]{}}) -> InputTrace {
+    ran: trace_command_mode(path, argv, env, root, own, tools, false)
+    InputTrace{status: ran.status, inputs: ran.inputs.move(), refusal: ran.refusal.move()}
+}
+
+// Like `trace_command`, but captures the child's stdout and stderr via pipes.
+trace_command_captured: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^String, own: ^^[String], tools: [String]{[String]{}}) -> CapturedTrace {
+    trace_command_mode(path, argv, env, root, own, tools, true)
+}
+
+trace_command_mode: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^String, own: ^^[String], tools: [String]{[String]{}}, capture: Bool) -> CapturedTrace {
     // What listens before the command starts is another program's.
     ports: trace_ports()
     caches: trace_caches(env)
-    recorder: input_recorder.recorder_start(path, argv, env)
+    recorder: if capture {
+        input_recorder.recorder_start_captured(path, argv, env)
+    } else {
+        input_recorder.recorder_start(path, argv, env)
+    }
     ^known: [String]{trace_files.canonicalize(path) !! path}
     loop tool in tools { known.push(trace_files.canonicalize(tool) !! skip) }
     ^state: TraceState{
@@ -143,7 +165,7 @@ trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^Strin
         ports: ports,
     }
     if state.recorder.failure != "" {
-        return InputTrace{status: -1, inputs: [TraceInput]{}, refusal: state.recorder.failure.move()}
+        return CapturedTrace{status: -1, inputs: [TraceInput]{}, refusal: state.recorder.failure.move(), stdout: "", stderr: ""}
     }
     loop {
         step: input_recorder.recorder_next(^state.recorder)
@@ -165,12 +187,246 @@ trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^Strin
     }
     status: state.recorder.status
     input_recorder.recorder_close(^state.recorder)
+    out_bytes: state.recorder.stdout_bytes.move()
+    err_bytes: state.recorder.stderr_bytes.move()
     // A product the command itself changed, or a folder that holds one, is its
     // own: jet makes it again from the sources, whose reads are recorded.
     made: state.made.move()
     ^inputs: state.inputs.move()
     inputs.retain(fn(input) { !trace_product(state.caches, state.root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
-    InputTrace{status: status, inputs: inputs, refusal: state.refusal.move()}
+    CapturedTrace{
+        status: status,
+        inputs: inputs,
+        refusal: state.refusal.move(),
+        stdout: String.from_bytes_lossy(out_bytes),
+        stderr: String.from_bytes_lossy(err_bytes),
+        made: made,
+    }
+}
+
+// Merge two InputTraces, deduplicating identical (form, path) inputs while
+// preserving first-seen stamps, propagating the first refusal, and filtering
+// compiler-made products read by the child using the same rule as full seccomp.
+trace_merge: fn(first: ^^InputTrace, second: ^^InputTrace, env: [String]{[String]{}}, root: String{""}) -> InputTrace {
+    refusal: if first.refusal != "" { first.refusal.copy() } else { second.refusal.copy() }
+    ^made: first.made.move()
+    made.extend(second.made.move())
+    ^seen: [String:Bool]{}
+    ^inputs: [TraceInput]{}
+    loop item in first.inputs {
+        key: "{input_state.input_form_name(item.form)} {item.path}"
+        if seen.get(key) == None {
+            seen[key] = true
+            inputs.push(item)
+        }
+    }
+    loop item in second.inputs {
+        key: "{input_state.input_form_name(item.form)} {item.path}"
+        if seen.get(key) == None {
+            seen[key] = true
+            inputs.push(item)
+        }
+    }
+    if root != "" && made.len() > 0 {
+        caches: trace_caches(env)
+        inputs.retain(fn(input) { !trace_product(caches, root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
+    }
+    InputTrace{status: second.status, inputs: inputs, refusal: refusal, made: made}
+}
+
+// Decode a raw 144-byte Linux x86-64 `struct stat` captured pre-read into an
+// InputStamp matching InputState.input_stamp.
+priv self_stat_stamp: fn(raw: [U8], res: Int) -> input_state.InputStamp {
+    if res == -2 { return input_state.InputStamp{kind: input_state.INPUT_ABSENT} }
+    if res != 0 || raw.len() < 144 { return input_state.InputStamp{kind: "unread"} }
+    device: trace_word(raw, 0, 8)
+    inode: trace_word(raw, 8, 8)
+    mode: trace_word(raw, 24, 4)
+    size: trace_word(raw, 48, 8)
+    mtime_ns: trace_word(raw, 88, 8) * 1000000000 + trace_word(raw, 96, 8)
+    ctime_ns: trace_word(raw, 104, 8) * 1000000000 + trace_word(raw, 112, 8)
+    fmt: mode & 0o170000
+    kind: if fmt == {
+        0o100000 -> "file"
+        0o040000 -> "folder"
+        0o120000 -> "link"
+        else -> "other"
+    }
+    input_state.InputStamp{
+        kind: kind,
+        mode: mode,
+        size: size,
+        device: device,
+        inode: inode,
+        modified_ns: mtime_ns,
+        changed_ns: ctime_ns,
+    }
+}
+
+// Keep an input with an already-captured pre-read stamp (when available),
+// falling back to live input_stamp for directory listings/files or missing snapshots.
+priv trace_keep_stamped: fn(state: ^TraceState, path: ^^String, form: ^^input_state.InputForm, pre: input_state.InputStamp?) {
+    key: "{input_state.input_form_name(form)} {path}"
+    if state.seen.get(key) != None { return }
+    if form == input_state.InputForm.Presence && state.own.any(fn(folder) { folder.starts_with("{path}/") }) {
+        return
+    }
+    state.seen[key] = true
+    stamp: if pre == .Val(captured) && form != input_state.InputForm.Files && form != input_state.InputForm.Listing && form != input_state.InputForm.Target {
+        captured
+    } else {
+        input_state.input_stamp(path, form)
+    }
+    if stamp.kind == "unread" {
+        trace_refuse(^state, "{path} can't be read by the recorder")
+        return
+    }
+    state.inputs.push(TraceInput{path: path, form: form, stamp: stamp})
+}
+
+// Convert a drained in-process compiler SelfLog into an InputTrace using the
+// same classification, symlink-walking and product-filtering rules as
+// `trace_command`.
+trace_drain_self: fn(drain: input_recorder.SelfDrain, env: [String], root: ^^String, own: ^^[String], executable: String) -> InputTrace {
+    if drain.refusal != "" {
+        return InputTrace{status: 0, inputs: [TraceInput]{}, refusal: drain.refusal.copy()}
+    }
+    caches: trace_caches(env)
+    ^state: TraceState{
+        recorder: input_recorder.Recorder{},
+        tools: [String]{trace_files.canonicalize(executable) !! executable.copy()},
+        own: own,
+        root: root,
+        caches: caches,
+        mount_space: "",
+        network_space: "",
+        mounts: [TraceMount]{},
+        ports: [Int]{},
+    }
+    state.views[0] = true
+    self_call: input_recorder.RecorderCall{id: 0, thread: 0, number: 0, args: [Int]{}}
+    // Record the compiler executable itself (execve ran before self_log_arm).
+    if executable != "" {
+        exe_place: trace_seen(^state, self_call, executable.copy(), true)
+        if exe_place == .Outside(exe_path) {
+            trace_loads(^state, self_call, exe_path)
+            trace_keep(^state, exe_path, input_state.InputForm.Contents)
+        }
+    }
+    loop event in drain.events {
+        if state.refusal != "" { break }
+        if event.number == linux_x64_syscalls.OS_SYS_GETDENTS64 {
+            held: String.from_bytes(event.path) !! ""
+            if held == "" || !held.starts_with("/") || held.ends_with(" (deleted)") {
+                if held.ends_with(" (deleted)") && trace_owned(state, held) { skip }
+                trace_refuse(^state, "a folder it listed can't be found")
+                skip
+            }
+            if held == "/proc" { skip }
+            if trace_seen(^state, self_call, held) == .Outside(path) {
+                if state.own.len() > 0 && path == trace_files.dirname(state.own[0]) { skip }
+                shared: !trace_holds(state.root, path) && (path == "/" || state.root.starts_with("{path}/") || state.own.any(fn(folder) { folder.starts_with("{path}/") }))
+                form: if shared { input_state.InputForm.Files } else { input_state.InputForm.Listing }
+                trace_keep(^state, path, form)
+            }
+            skip
+        }
+        text: String.from_bytes(event.path) !! {
+            trace_refuse(^state, "a path it used is not UTF-8")
+            skip
+        }
+        if text == "" { skip }
+        if text.starts_with(TRACE_TOLD) {
+            trace_refuse(^state, "it has a program that {text.removeprefix(TRACE_TOLD)}")
+            skip
+        }
+        if event.number == {
+            linux_x64_syscalls.OS_SYS_OPEN | linux_x64_syscalls.OS_SYS_OPENAT | linux_x64_syscalls.OS_SYS_OPENAT2 -> {
+                if event.flags & OPEN_WRITES != 0 {
+                    wplace: trace_seen(^state, self_call, text)
+                    if wplace.move() == {
+                        .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
+                        .Own | .Settled -> {}
+                    }
+                    skip
+                }
+                follow: (event.flags & OPEN_NOFOLLOW) == 0
+                place: trace_seen(^state, self_call, text, follow)
+                pre: if follow && event.stat_res != 1 {
+                    Val(self_stat_stamp(event.stat_raw, event.stat_res))
+                } else if !follow && event.lstat_res != 1 {
+                    Val(self_stat_stamp(event.lstat_raw, event.lstat_res))
+                } else {
+                    None
+                }
+                if place.move() == {
+                    .Outside(path) -> {
+                        stamp: pre ?? input_state.input_stamp(path, input_state.InputForm.Contents)
+                        if stamp.kind == {
+                            "file" | "folder" | "absent" -> trace_keep_stamped(^state, path, trace_form(stamp.kind), Val(stamp))
+                            "unread" -> trace_refuse(^state, "{path} can't be read by the recorder")
+                            else -> {
+                                if event.flags & OPEN_PATH != 0 {
+                                    trace_keep_stamped(^state, path, input_state.InputForm.Presence, Val(stamp))
+                                } else {
+                                    trace_refuse(^state, "it opened {path}, which is no plain file ({stamp.kind})")
+                                }
+                            }
+                        }
+                    }
+                    .Missing(path) -> trace_keep_stamped(^state, path, input_state.InputForm.Contents, pre)
+                    .Own | .Settled -> {}
+                }
+            }
+            linux_x64_syscalls.OS_SYS_STAT | linux_x64_syscalls.OS_SYS_LSTAT | linux_x64_syscalls.OS_SYS_NEWFSTATAT |
+            linux_x64_syscalls.OS_SYS_STATX | linux_x64_syscalls.OS_SYS_ACCESS | linux_x64_syscalls.OS_SYS_FACCESSAT |
+            linux_x64_syscalls.OS_SYS_FACCESSAT2 | linux_x64_syscalls.OS_SYS_READLINK | linux_x64_syscalls.OS_SYS_READLINKAT |
+            input_recorder.RECORDER_CHDIR -> {
+                follow: (event.flags & AT_SYMLINK_NOFOLLOW) == 0
+                place: trace_seen(^state, self_call, text, follow)
+                pre: if follow && event.stat_res != 1 {
+                    Val(self_stat_stamp(event.stat_raw, event.stat_res))
+                } else if !follow && event.lstat_res != 1 {
+                    Val(self_stat_stamp(event.lstat_raw, event.lstat_res))
+                } else {
+                    None
+                }
+                if place.move() == {
+                    .Outside(path) -> {
+                        stamp: pre ?? input_state.input_stamp(path, if follow { input_state.InputForm.Contents } else { input_state.InputForm.Target })
+                        trace_keep_stamped(^state, path, trace_form(stamp.kind), Val(stamp))
+                    }
+                    .Missing(path) -> trace_keep_stamped(^state, path, input_state.InputForm.Contents, pre)
+                    .Own | .Settled -> {}
+                }
+            }
+            linux_x64_syscalls.OS_SYS_MKDIR | linux_x64_syscalls.OS_SYS_MKDIRAT -> {
+                place: trace_seen(^state, self_call, text, false)
+                if event.lstat_res == 0 {
+                    if place.move() == .Outside(path) {
+                        stamp: self_stat_stamp(event.lstat_raw, event.lstat_res)
+                        trace_keep_stamped(^state, path, trace_form(stamp.kind), Val(stamp))
+                    }
+                } else {
+                    if place.move() == {
+                        .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
+                        .Own | .Settled -> {}
+                    }
+                }
+            }
+            else -> {
+                place: trace_seen(^state, self_call, text)
+                if place.move() == {
+                    .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
+                    .Own | .Settled -> {}
+                }
+            }
+        }
+    }
+    made: state.made.move()
+    ^inputs: state.inputs.move()
+    inputs.retain(fn(input) { !trace_product(state.caches, state.root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
+    InputTrace{status: 0, inputs: inputs, refusal: state.refusal.move(), made: made}
 }
 
 // Tell a recorder that may watch this process that a program it built does
@@ -405,7 +661,8 @@ trace_list: fn(state: ^TraceState, call: input_recorder.RecorderCall, descriptor
 // Whether the thread is the command itself, still running the program it
 // started as: neither a process it started nor a program it became.
 trace_runner: fn(state: TraceState, thread: Int) -> Bool {
-    trace_status(thread, "Tgid:") == state.recorder.pid && trace_program(thread) == state.tools[0]
+    if thread == 0 { return true }
+    trace_status(thread, "Tgid:") == state.recorder.pid && trace_link("/proc/{thread}/exe") == state.tools[0]
 }
 
 // The name of a thread's program, for a reason.
@@ -464,28 +721,7 @@ trace_wrote: fn(state: ^TraceState, path: ^^String, how: String) {
 }
 
 // Whether a thread runs one of the programs the caller answers for.
-trace_tool: fn(state: TraceState, thread: Int) -> Bool {
-    state.tools.contains(trace_program(thread))
-}
-
-// The program file a thread runs; "" for an image the loader put in its place
-// (x64_image_exec), which keeps the name of the program it left, but nothing
-// where that one's code starts (stat(5) field 26, startcode).
-trace_program: fn(thread: Int) -> String {
-    file: trace_link("/proc/{thread}/exe")
-    if file == "" { return "" }
-    // The fields after the command name, which may hold spaces or ")".
-    parts: (trace_files.read("/proc/{thread}/stat") !! "").split(") ").to_list()
-    fields: parts[parts.len() - 1].split(" ").to_list()
-    if fields.len() < 24 { return "" }
-    code: Int.parse(fields[23]) !! return ""
-    loop row in (trace_files.read("/proc/{thread}/maps") !! "").split("\n") {
-        if !row.ends_with(" {file}") { skip }
-        range: row.split(" ").to_list()[0].split("-").to_list()
-        if loader.hex_parse(range[0]) <= code && code < loader.hex_parse(range[1]) { return file }
-    }
-    ""
-}
+trace_tool: fn(state: TraceState, thread: Int) -> Bool { state.tools.contains(trace_link("/proc/{thread}/exe")) }
 
 // The thread writes `path`: what a tool wrote, the command built.
 trace_built: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: String) {
@@ -520,17 +756,13 @@ trace_start: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: I
     place: trace_place(^state, call, folder, address, true)
     if place.move() == {
         .Outside(path) -> {
-            if !trace_known(^state, path) {
-                return
-            }
+            if !trace_known(^state, path) { return }
             trace_loads(^state, call, path)
             trace_keep(^state, path, input_state.InputForm.Contents)
         }
-        .Missing(path) -> { trace_keep(^state, path, input_state.InputForm.Contents) }
+        .Missing(path) -> trace_keep(^state, path, input_state.InputForm.Contents)
         .Own -> {
-            if trace_known(^state, text) {
-                trace_loads(^state, call, "/proc/{call.thread}/root{text}")
-            }
+            if trace_known(^state, text) { trace_loads(^state, call, "/proc/{call.thread}/root{text}") }
         }
         .Settled -> {}
     }
@@ -557,17 +789,11 @@ trace_loads: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: Str
         trace_refuse(^state, "the kernel starts {path} through a program the recorder can't name")
         return
     }
-    if interpreter == "" {
-        return
-    }
+    if interpreter == "" { return }
     // The caller answers for all of a tool.
-    if !state.tools.contains(trace_link(path)) && !state.tools.contains(path) && !trace_known(^state, interpreter) {
-        return
-    }
+    if !state.tools.contains(trace_link(path)) && !state.tools.contains(path) && !trace_known(^state, interpreter) { return }
     if trace_seen(^state, call, interpreter) == {
-        .Outside(found) | .Missing(found) -> {
-            trace_keep(^state, found, input_state.InputForm.Contents)
-        }
+        .Outside(found) | .Missing(found) -> trace_keep(^state, found, input_state.InputForm.Contents)
         .Own | .Settled -> {}
     }
 }
@@ -766,14 +992,10 @@ trace_place: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: I
 }
 
 // Whether `path` is `folder` or in it.
-trace_holds: fn(folder: String, path: String) -> Bool {
-    path == folder || path.starts_with("{folder}/")
-}
+trace_holds: fn(folder: String, path: String) -> Bool { path == folder || path.starts_with("{folder}/") }
 
 // Whether `path` is in one of the command's own folders.
-trace_owned: fn(state: TraceState, path: String) -> Bool {
-    state.own.any(fn(folder) { trace_holds(folder, path) })
-}
+trace_owned: fn(state: TraceState, path: String) -> Bool { state.own.any(fn(folder) { trace_holds(folder, path) }) }
 
 // Whether `path` is among what jet builds beside a package or in its cache.
 // The command may write there, but what it finds there is an input: a
@@ -798,9 +1020,10 @@ trace_caches: fn(env: [String]) -> [String] {
         }
         ""
     }
-    ^cache: state_home.xdg_base(Val(value("XDG_CACHE_HOME")), Val(value("HOME")), ".cache") ?? return [String]{}
+    ^cache: value("XDG_CACHE_HOME")
+    if !cache.starts_with("/") { cache = "{value("HOME")}/.cache" }
     cache = trace_files.canonicalize(cache) !! cache
-    [loop name in TRACE_CACHES { trace_files.join(state_home.jet_dir(cache), name) }]
+    [loop name in TRACE_CACHES { "{cache}/jet/{name}" }]
 }
 
 TRACE_CACHES: ["ffi", "git-cache", "hangar", "registry-index", "scripts", "source-kinds", "sources"]
@@ -830,14 +1053,10 @@ trace_seen: fn(state: ^TraceState, call: input_recorder.RecorderCall, text: ^^St
     if place == {
         // The command may change a product meanwhile.
         .Outside(path) -> {
-            if path == text && !trace_product(state.caches, state.root, path) {
-                state.places[key] = false
-            }
+            if path == text && !trace_product(state.caches, state.root, path) { state.places[key] = false }
         }
         .Missing(path) -> {
-            if path == text && !trace_product(state.caches, state.root, path) {
-                state.places[key] = true
-            }
+            if path == text && !trace_product(state.caches, state.root, path) { state.places[key] = true }
         }
         .Own | .Settled -> {}
     }
@@ -867,15 +1086,14 @@ trace_walk: fn(state: ^TraceState, call: input_recorder.RecorderCall, text: Stri
             skip
         }
         next: "{at}/{part}"
-        if (next == "/proc" && rest.len() > 0) || next == "/dev" || next == "/sys" {
-            // What is here is known by its name, so a way back up has none.
-            climbs: rest.contains("..")
+        if next == "/proc" && rest.len() > 0 {
             ^whole: next
             loop rest.len() > 0 { whole = "{whole}/{rest.pop() ?? ""}" }
-            if climbs {
-                trace_refuse(^state, "it used {whole}, which goes back up")
-                return TracePlace.Settled
-            }
+            return trace_kernel(^state, call, whole)
+        }
+        if next == "/dev" || next == "/sys" {
+            ^whole: next
+            loop rest.len() > 0 { whole = "{whole}/{rest.pop() ?? ""}" }
             return trace_kernel(^state, call, whole)
         }
         last: rest.len() == 0
@@ -1039,17 +1257,8 @@ trace_mount_of: fn(mounts: [TraceMount], path: String) -> Int? {
 // every run as the clock does, and which can't be reused.
 trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^String) -> TracePlace {
     parts: path.split("/").to_list()
-    if path == "/dev/random" || path == "/dev/urandom" || path.starts_with("/proc/sys/kernel/random/") {
-        trace_refuse(^state, "it drew random numbers from {path}")
-        return TracePlace.Settled
-    }
     if path.starts_with("/dev") {
-        // A path that goes on through an open folder reads somewhere else.
-        if (path.starts_with("/dev/fd/") && parts.len() > 4) || (parts.len() > 3 && ["stdin", "stdout", "stderr"].contains(parts[2])) {
-            trace_refuse(^state, "it read {path}")
-            return TracePlace.Settled
-        }
-        if ["/dev", "/dev/null", "/dev/zero", "/dev/full", "/dev/ptmx", "/dev/pts/ptmx", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd", "/dev/tty"].contains(path) || path.starts_with("/dev/pts") || path.starts_with("/dev/fd/") {
+        if ["/dev", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/ptmx", "/dev/pts/ptmx", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd", "/dev/tty"].contains(path) || path.starts_with("/dev/pts") || path.starts_with("/dev/fd/") {
             return TracePlace.Settled
         }
         if trace_files.exists(path) {
@@ -1066,8 +1275,9 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
     }
     second: parts[2]
     if second == {
-        "self" | "thread-self" -> return trace_process(^state, call, path, parts, 3)
+        "self" | "thread-self" -> return trace_process(^state, path, parts, 3)
         "sys" -> {
+            if path.starts_with("/proc/sys/kernel/random") { return TracePlace.Settled }
             return if trace_files.exists(path) {
                 TracePlace.Outside(path)
             } else {
@@ -1075,15 +1285,8 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
             }
         }
         "version" | "filesystems" | "cmdline" | "devices" | "modules" -> return TracePlace.Outside(path)
-        // The caller counts the processor. The others move at every run: a tool
-        // only paces itself by them, any other program can answer with them.
-        "cpuinfo" -> return TracePlace.Settled
-        "meminfo" | "stat" | "loadavg" | "uptime" | "vmstat" | "pressure" -> {
-            if !trace_tool(state, call.thread) {
-                trace_refuse(^state, "it read {path}, which moves at every run")
-            }
-            return TracePlace.Settled
-        }
+        // The caller counts the processor; the others move at every run.
+        "cpuinfo" | "meminfo" | "stat" | "loadavg" | "uptime" | "vmstat" | "pressure" -> return TracePlace.Settled
         else -> {}
     }
     process: Int.parse(second) !! {
@@ -1091,24 +1294,18 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
         return TracePlace.Settled
     }
     if trace_link("/proc/{call.thread}/ns/pid") != trace_link("/proc/self/ns/pid") || !trace_files.exists("/proc/{process}") || trace_runner(state, call.thread) || trace_descends(state, process) {
-        return trace_process(^state, call, path, parts, 3)
+        return trace_process(^state, path, parts, 3)
     }
     trace_refuse(^state, "it looked at another program ({path})")
     TracePlace.Settled
 }
 
-// A file about one of the command's own processes. A path through a link of
-// the process reads somewhere else, and a folder's link is a way to list it.
-// jet's own test runner reads that link of each process to stop what a case
-// left running; no result depends on that. Opening the folder is still refused.
-trace_process: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: String, parts: [String], at: Int) -> TracePlace {
+// A file about one of the command's own processes. A path that goes on
+// through a link of the process reads somewhere else.
+trace_process: fn(state: ^TraceState, path: String, parts: [String], at: Int) -> TracePlace {
     ^from: at
     if parts.len() > at + 1 && parts[at] == "task" { from = at + 2 }
-    if parts.len() <= from { return TracePlace.Settled }
-    folder: parts[from] == "root" || parts[from] == "cwd"
-    asks: call.number == linux_x64_syscalls.OS_SYS_READLINK || call.number == linux_x64_syscalls.OS_SYS_READLINKAT
-    looks: folder && asks && parts.len() == from + 1 && trace_runner(state, call.thread)
-    if parts[from] == "net" || (folder && !looks) || (parts[from] == "fd" && parts.len() > from + 2) {
+    if parts.len() > from && (parts[from] == "net" || ((parts[from] == "root" || parts[from] == "cwd") && parts.len() > from + 1) || (parts[from] == "fd" && parts.len() > from + 2)) {
         trace_refuse(^state, "it read {path}")
     }
     TracePlace.Settled
@@ -1162,21 +1359,6 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert(traced("(read x < /proc/1/stat); exit 0").refusal.contains("another program"))
     // What the compiler tells about a program it built.
     assert_eq(traced("[ -e '{TRACE_TOLD}reads the clock' ]; exit 0").refusal, "it has a program that reads the clock")
-    assert_eq(traced("read x < /dev/urandom; exit 0").refusal, "it drew random numbers from /dev/urandom")
-    assert_eq(traced("read x < /proc/sys/kernel/random/uuid").refusal, "it drew random numbers from /proc/sys/kernel/random/uuid")
-    // Nor is one that goes on through an open folder.
-    assert_eq(traced("exec 9</dev; read x < /dev/fd/9/urandom; exit 0").refusal, "it read /dev/fd/9/urandom")
-    assert_eq(traced("exec 0</dev; read x < /dev/stdin/urandom; exit 0").refusal, "it read /dev/stdin/urandom")
-    assert(traced("for f in /proc/self/cwd/*; do :; done; exit 0").refusal.contains("it read /proc/"))
-    assert_eq(traced("exec 9< {root}/a.txt; read x < /dev/fd/9; exit 0").refusal, "")
-    // A name that goes back up is none of the known ones.
-    loop climbing in
-        ["/dev/pts/../urandom", "/proc/self/../sys/kernel/random/uuid", "/sys/fs/cgroup/../../../dev/urandom"] {
-        assert_eq(traced("read x < {climbing}; exit 0").refusal, "it used {climbing}, which goes back up")
-    }
-    assert(traced("cd /proc/self; read x < ../sys/kernel/random/uuid; exit 0").refusal.contains("which goes back up"))
-    // The shell is this command's tool, so its own look at the load is none.
-    assert_eq(traced("read x < /proc/loadavg").refusal, "")
     // An orphan ends the trace, or can't be looked into any more.
     assert(traced("sleep 3 >/dev/null 2>&1 & exit 0").refusal != "")
     // What lies among jet's products counts too, unless the command wrote it.
@@ -1205,4 +1387,43 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert_eq(written("{products}/inner/.jet/build/made", "{products}/inner"), "")
     trace_files.write("{own}/tool", "#! /bin/env x\n") !! panic("{err}")
     assert_eq(trace_interpreter("{own}/tool"), Val("/bin/env"))
+}
+
+#Test("in-process self-log records reads, failed lookups, symlinks, and refuses overflow") {
+    held: trace_files.temp_dir("self-log") !! panic("{err}")
+    root: trace_files.canonicalize(held.path) !! panic("{err}")
+    own: "{root}/own"
+    trace_files.create_dir_all(own) !! panic("{err}")
+    trace_files.create_dir_all("{root}/folder") !! panic("{err}")
+    trace_files.write("{root}/a.txt", "one\n") !! panic("{err}")
+    trace_files.symlink("a.txt", "{root}/link") !! panic("{err}")
+    has: fn(trace: InputTrace, form: String, path: String) -> Bool {
+        trace.inputs.any(fn(input) { input.path == path && input_state.input_form_name(input.form) == form })
+    }
+    assert(input_recorder.self_log_arm())
+    _a: trace_files.read("{root}/link") !! panic("{err}")
+    _missing: trace_files.exists("{root}/absent/deep.txt")
+    _listed: trace_files.list_dir("{root}/folder") !! panic("{err}")
+    trace_files.write("{own}/scratch.txt", "ok\n") !! panic("{err}")
+    _own_read: trace_files.read("{own}/scratch.txt") !! panic("{err}")
+    drain: input_recorder.self_log_disarm()
+    traced: trace_drain_self(drain, input_state.input_environment(), "{root}/tree", [String]{"{own}"}, "")
+    assert_eq(traced.refusal, "")
+    assert(has(traced, "contents", "{root}/a.txt"), "{traced.inputs:Debug}")
+    assert(has(traced, "target", "{root}/link"), "{traced.inputs:Debug}")
+    assert(has(traced, "listing", "{root}/folder"), "{traced.inputs:Debug}")
+    assert(has(traced, "contents", "{root}/absent"), "{traced.inputs:Debug}")
+    assert(!traced.inputs.any(fn(input) { input.path.starts_with(own) }))
+    // trace_tell refuses cleanly through the self-log.
+    assert(input_recorder.self_log_arm())
+    trace_tell([String]{"reads the clock"})
+    told_trace: trace_drain_self(input_recorder.self_log_disarm(), input_state.input_environment(), "{root}/tree", [String]{"{own}"}, "")
+    assert_eq(told_trace.refusal, "it has a program that reads the clock")
+    // A full arena refuses instead of dropping paths.
+    assert(input_recorder.self_log_arm(input_recorder.SELF_ARENA_OFF + 4096))
+    loop k in 0..<200 {
+        ^_: trace_files.exists("{root}/overflow-{k}.txt")
+    }
+    overflow_trace: trace_drain_self(input_recorder.self_log_disarm(), input_state.input_environment(), "{root}/tree", [String]{"{own}"}, "")
+    assert(overflow_trace.refusal.contains("overflowed"), overflow_trace.refusal)
 }

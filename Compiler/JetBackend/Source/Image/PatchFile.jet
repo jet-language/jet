@@ -1,0 +1,3306 @@
+// In-place binary patching for development builds (Step F): updates changed
+// functions, newly added constants, and shifted debug lines inside an existing
+// static x86-64 ELF executable instead of relinking and rewriting the full
+// image. Release and landing builds always link in full; anything this patcher
+// cannot prove safe refuses with a clear reason so the caller runs a full link.
+//
+// Commit 1 handles existing functions (same length, shorter, longer via end
+// overflow arena P2 + 5-byte jmp trampoline at old_va), newly added .rodata
+// (P1) and .data (P3) constants, and shifted lines for unchanged functions.
+// Commit 2 adds brand-new functions.
+use {
+    patch_crypto: core.crypto
+    patch_files: core.files
+    patch_process: core.process
+    patch_sys: core.sys
+    threads_mod: jet_foundation.threads
+}
+use {
+    dwarf
+    emission
+    jetline
+    link_mod: link
+    runtime_object
+    static_link
+}
+
+// Relocation target kinds inside a changed function's code. Every target is
+// identified by name or local index, never by build-local row numbers.
+X64_PATCH_RELOC_CALL_OR_JUMP: 0
+
+X64_PATCH_RELOC_FUNCTION_ADDRESS: 1
+
+X64_PATCH_RELOC_NEW_DATA: 2
+
+X64_PATCH_RELOC_EXISTING_SYMBOL: 3
+
+X64_PATCH_RELOC_EXISTING_DATA_AT: 4
+
+X64_PATCH_MAGIC: 0x4354504a
+
+X64_PATCH_VERSION: 1
+
+X64_PATCH_SECTION_NAME: ".jet.patch"
+
+// Fixed capacities of the appended patch arenas (all page-aligned).
+X64_PATCH_VA_STRIDE: 0x1000000
+
+X64_PATCH_P1_SIZE: 0x20000
+
+X64_PATCH_P1_RODATA_OFF: 0x1000
+
+X64_PATCH_P1_RODATA_CAP: 0x18000
+
+X64_PATCH_P1_EH_OFF: 0x19000
+
+X64_PATCH_P1_EH_CAP: 0x7000
+
+X64_PATCH_P3_SIZE: 0x10000
+
+X64_PATCH_P2_VA_CAP: 0x4000000
+
+X64_PATCH_JL_BLOCK0_CAP: 0x10000
+
+X64_PATCH_DL_SLACK_CAP: 0x10000
+
+X64_PATCH_MAX_FUNCTIONS: 512
+
+X64_PATCH_MAX_BYTES: 0x1000000
+
+X64_PATCH_COPY_CHUNK: 0x100000
+
+X64PatchReloc: struct {
+    at: Int,
+    kind: Int,
+    symbol: String{""},
+    sym_index: Int{-1},
+    data_index: Int{-1},
+    data_va: Int{0},
+    addend: Int{0},
+}
+
+X64PatchDataReloc: struct {
+    offset: Int,
+    target_new_data: Int{-1},
+    target_symbol: String{""},
+    target_sym_index: Int{-1},
+    target_va: Int{0},
+    addend: Int{0},
+}
+
+X64PatchData: struct {
+    bytes: [U8],
+    align: Int{8},
+    read_only: Bool{true},
+    relocs: [X64PatchDataReloc]{[X64PatchDataReloc]{}},
+}
+
+X64PatchFunction: struct {
+    symbol: String,
+    sym_index: Int{-1},
+    code: [U8],
+    align: Int{16},
+    relocs: [X64PatchReloc]{[X64PatchReloc]{}},
+    debug: emission.X64FunctionDebug,
+    source: emission.X64FunctionSource,
+    zones: [Int]{[Int]{}},
+}
+
+// An unchanged function whose source lines moved. Supply `explicit: true` with
+// full `decl`, `lines`, and optional `inlines`/`inline_sites` whenever the
+// function holds inlined code; `delta_lines` refuses functions with inlines.
+X64PatchLineShift: struct {
+    symbol: String,
+    sym_index: Int{-1},
+    delta_lines: Int{0},
+    explicit: Bool{false},
+    decl: Int{0},
+    file: Int{-1},
+    name: String{""},
+    lines: [emission.X64LineRow]{[emission.X64LineRow]{}},
+    inlines: [emission.X64InlineRange]{[emission.X64InlineRange]{}},
+    inline_sites: [emission.X64InlineSite]{[emission.X64InlineSite]{}},
+}
+
+X64PatchRequest: struct {
+    path: String,
+    expected_stamp: [Int],
+    state_key: String,
+    runtime_key: String,
+    changed_functions: [X64PatchFunction],
+    line_shifts: [X64PatchLineShift]{[X64PatchLineShift]{}},
+    new_data: [X64PatchData]{[X64PatchData]{}},
+    debug_files: [String]{[String]{}},
+    debug_dir: String{""},
+    changed_sources: [emission.X64DebugSource]{[emission.X64DebugSource]{}},
+    command_record: [U8]?{None},
+    plant: Int{0},
+}
+
+X64PatchStats: struct {
+    in_place: Int{0},
+    moved: Int{0},
+    data_added: Int{0},
+    line_shifted: Int{0},
+    bytes_written: Int{0},
+    first_patch: Bool{false},
+    copied_on_busy: Bool{false},
+}
+
+X64PatchResult: struct {
+    patched: Bool,
+    refused_reason: String,
+    new_stamp: [Int],
+    stats: X64PatchStats,
+}
+
+// File identity used before patching: [device, inode, size, modified_ns,
+// changed_ns]. Refuses symlinks so a symlink is never silently patched through.
+x64_patch_file_stamp: fn(path: String) -[FS.Read]> [Int] {
+    found: patch_files.stat(path, Val(patch_files.LinkPolicy.Refuse)) !! return [Int]{}
+    if !found.is_file || found.is_symlink { return [Int]{} }
+    modified: found.modified.to_unix_ns() !! return [Int]{}
+    changed: found.changed.to_unix_ns() !! return [Int]{}
+    [Int]{found.id.device, found.id.inode, found.size, modified, changed}
+}
+
+#Error
+X64PatchError: struct {
+    message: String,
+}
+
+priv patch_err: fn(message: String) -> X64PatchError { X64PatchError{message: message.copy()} }
+
+priv patch_refuse: fn(reason: String) -> X64PatchResult {
+    X64PatchResult{patched: false, refused_reason: reason.copy(), new_stamp: [Int]{}, stats: X64PatchStats{}}
+}
+
+// Persisted state of one patched or line-shifted function inside `.jet.patch`.
+priv PatchFnRecord: struct {
+    symbol: String,
+    old_va: Int,
+    old_slot: Int,
+    cur_va: Int,
+    cur_slot: Int,
+    cur_size: Int,
+    sym_idx: Int,
+    fde_off: Int,
+    fde_len: Int,
+    fde_in_p1: Bool,
+    addr_idx: Int,
+    dl_seq_off: Int,
+    dl_seq_len: Int,
+    has_jl: Bool,
+    jl_name: String,
+    jl_file: String,
+    jl_dir: String,
+    jl_decl: Int,
+    jl_rows: [U8],
+    jl_sites: [emission.X64InlineSite],
+    jl_site_files: [String],
+    jl_runs: [emission.X64InlineRange],
+}
+
+priv PatchMeta: struct {
+    state_key: String,
+    runtime_key: String,
+    generation: Int,
+    total_patched_bytes: Int,
+    p1_file_off: Int,
+    p1_vaddr: Int,
+    p1_rodata_used: Int,
+    p1_eh_used: Int,
+    p1_eh_shidx: Int,
+    p3_file_off: Int,
+    p3_vaddr: Int,
+    p3_data_used: Int,
+    p2_file_off: Int,
+    p2_vaddr: Int,
+    p2_text_used: Int,
+    p2_text_shidx: Int,
+    jl_file_off: Int,
+    jl_base_size: Int,
+    dl_file_off: Int,
+    dl_base_size: Int,
+    dl_used: Int,
+    base_text_shidx: Int,
+    base_text_vaddr: Int,
+    base_text_file_off: Int,
+    base_text_size: Int,
+    base_eh_vaddr: Int,
+    base_eh_file_off: Int,
+    base_eh_size: Int,
+    base_addr_off: Int,
+    base_addr_size: Int,
+    records: [PatchFnRecord],
+}
+
+priv PatchWrite: struct {
+    offset: Int,
+    bytes: [U8],
+}
+
+priv PatchElfView: struct {
+    file_size: Int,
+    ehdr: [U8],
+    phnum: Int,
+    shstrndx: Int,
+    phdrs: [U8],
+    headers: [common.LinkSectionHeader],
+    high_va: Int,
+    has_zone_note: Bool,
+    zone_site_vas: [Int],
+    has_other_jet_note: Bool,
+    has_debuglink: Bool,
+    text_shidx: Int,
+    eh_shidx: Int,
+    symtab_shidx: Int,
+    strtab_shidx: Int,
+    jl_shidx: Int,
+    dl_shidx: Int,
+    addr_shidx: Int,
+    jetsource_shidx: Int,
+    build_id_shidx: Int,
+    command_shidx: Int,
+    patch_shidx: Int,
+}
+
+priv patch_u16: fn(bytes: [U8], at: Int) -> Int {
+    Int{bytes[at]} | (Int{bytes[at + 1]} << 8)
+}
+
+priv patch_u32: fn(bytes: [U8], at: Int) -> Int {
+    Int{bytes[at]} | (Int{bytes[at + 1]} << 8) | (Int{bytes[at + 2]} << 16) | (Int{bytes[at + 3]} << 24)
+}
+
+priv patch_s32: fn(bytes: [U8], at: Int) -> Int {
+    v: patch_u32(bytes, at)
+    if v >= 2147483648 { v - 4294967296 } else { v }
+}
+
+priv patch_u64: fn(bytes: [U8], at: Int) -> Int {
+    patch_u32(bytes, at) | (patch_u32(bytes, at + 4) << 32)
+}
+
+priv patch_push_str: fn(out: ^[U8], s: String) {
+    b: s.bytes()
+    common.elf64_u32(^out, b.len())
+    out.extend(b)
+}
+
+priv patch_read_str: fn(bytes: [U8], at: ^Int) -> String? {
+    if at + 4 > bytes.len() { return None }
+    n: patch_u32(bytes, at)
+    at += 4
+    if n < 0 || at + n > bytes.len() { return None }
+    s: String.from_bytes(bytes[at..<at + n]) !! return None
+    at += n
+    Val(s)
+}
+
+priv patch_encode_meta: fn(meta: PatchMeta) -> [U8] {
+    ^out: [U8]{}
+    common.elf64_u32(^out, X64_PATCH_MAGIC)
+    common.elf64_u32(^out, X64_PATCH_VERSION)
+    patch_push_str(^out, meta.state_key)
+    patch_push_str(^out, meta.runtime_key)
+    common.elf64_u32(^out, meta.generation)
+    common.elf64_u64(^out, meta.total_patched_bytes)
+    common.elf64_u64(^out, meta.p1_file_off)
+    common.elf64_u64(^out, meta.p1_vaddr)
+    common.elf64_u32(^out, meta.p1_rodata_used)
+    common.elf64_u32(^out, meta.p1_eh_used)
+    common.elf64_u32(^out, meta.p1_eh_shidx)
+    common.elf64_u64(^out, meta.p3_file_off)
+    common.elf64_u64(^out, meta.p3_vaddr)
+    common.elf64_u32(^out, meta.p3_data_used)
+    common.elf64_u64(^out, meta.p2_file_off)
+    common.elf64_u64(^out, meta.p2_vaddr)
+    common.elf64_u64(^out, meta.p2_text_used)
+    common.elf64_u32(^out, meta.p2_text_shidx)
+    common.elf64_u64(^out, meta.jl_file_off)
+    common.elf64_u64(^out, meta.jl_base_size)
+    common.elf64_u64(^out, meta.dl_file_off)
+    common.elf64_u64(^out, meta.dl_base_size)
+    common.elf64_u32(^out, meta.dl_used)
+    common.elf64_u32(^out, meta.base_text_shidx)
+    common.elf64_u64(^out, meta.base_text_vaddr)
+    common.elf64_u64(^out, meta.base_text_file_off)
+    common.elf64_u64(^out, meta.base_text_size)
+    common.elf64_u64(^out, meta.base_eh_vaddr)
+    common.elf64_u64(^out, meta.base_eh_file_off)
+    common.elf64_u64(^out, meta.base_eh_size)
+    common.elf64_u64(^out, meta.base_addr_off)
+    common.elf64_u64(^out, meta.base_addr_size)
+    common.elf64_u32(^out, meta.records.len())
+    loop rec in meta.records {
+        patch_push_str(^out, rec.symbol)
+        common.elf64_u64(^out, rec.old_va)
+        common.elf64_u32(^out, rec.old_slot)
+        common.elf64_u64(^out, rec.cur_va)
+        common.elf64_u32(^out, rec.cur_slot)
+        common.elf64_u32(^out, rec.cur_size)
+        common.elf64_u32(^out, rec.sym_idx)
+        common.elf64_u64(^out, rec.fde_off + 1)
+        common.elf64_u32(^out, rec.fde_len)
+        out.push(U8{if rec.fde_in_p1 { 1 } else { 0 }})
+        common.elf64_u32(^out, rec.addr_idx + 1)
+        common.elf64_u64(^out, rec.dl_seq_off + 1)
+        common.elf64_u32(^out, rec.dl_seq_len)
+        out.push(U8{if rec.has_jl { 1 } else { 0 }})
+        patch_push_str(^out, rec.jl_name)
+        patch_push_str(^out, rec.jl_file)
+        patch_push_str(^out, rec.jl_dir)
+        common.elf64_u32(^out, rec.jl_decl)
+        common.elf64_u32(^out, rec.jl_rows.len())
+        out.extend(rec.jl_rows.copy())
+        common.elf64_u32(^out, rec.jl_sites.len())
+        loop (si, site) in rec.jl_sites {
+            patch_push_str(^out, site.name)
+            sfile_name: if si < rec.jl_site_files.len() { rec.jl_site_files[si].copy() } else { "" }
+            patch_push_str(^out, sfile_name)
+            common.elf64_u32(^out, site.line)
+            common.elf64_u32(^out, site.parent)
+            common.elf64_u32(^out, site.call_line)
+        }
+        common.elf64_u32(^out, rec.jl_runs.len())
+        loop run in rec.jl_runs {
+            common.elf64_u32(^out, run.site)
+            common.elf64_u32(^out, run.start)
+            common.elf64_u32(^out, run.end)
+        }
+    }
+    out
+}
+
+priv patch_take_u32: fn(bytes: [U8], at: ^Int) -> Int {
+    v: patch_u32(bytes, at)
+    at += 4
+    v
+}
+
+priv patch_take_u64: fn(bytes: [U8], at: ^Int) -> Int {
+    v: patch_u64(bytes, at)
+    at += 8
+    v
+}
+
+priv patch_decode_meta: fn(bytes: [U8]) -> PatchMeta? {
+    if bytes.len() < 12 { return None }
+    if patch_u32(bytes, 0) != X64_PATCH_MAGIC || patch_u32(bytes, 4) != X64_PATCH_VERSION { return None }
+    ^at: 8
+    state_key: patch_read_str(bytes, ^at) ?? return None
+    runtime_key: patch_read_str(bytes, ^at) ?? return None
+    // Fixed scalar fields: 20 u64 + 9 u32 = 196 bytes (including rec_count).
+    if at + 196 > bytes.len() { return None }
+    generation: patch_take_u32(bytes, ^at)
+    total_patched_bytes: patch_take_u64(bytes, ^at)
+    p1_file_off: patch_take_u64(bytes, ^at)
+    p1_vaddr: patch_take_u64(bytes, ^at)
+    p1_rodata_used: patch_take_u32(bytes, ^at)
+    p1_eh_used: patch_take_u32(bytes, ^at)
+    p1_eh_shidx: patch_take_u32(bytes, ^at)
+    p3_file_off: patch_take_u64(bytes, ^at)
+    p3_vaddr: patch_take_u64(bytes, ^at)
+    p3_data_used: patch_take_u32(bytes, ^at)
+    p2_file_off: patch_take_u64(bytes, ^at)
+    p2_vaddr: patch_take_u64(bytes, ^at)
+    p2_text_used: patch_take_u64(bytes, ^at)
+    p2_text_shidx: patch_take_u32(bytes, ^at)
+    jl_file_off: patch_take_u64(bytes, ^at)
+    jl_base_size: patch_take_u64(bytes, ^at)
+    dl_file_off: patch_take_u64(bytes, ^at)
+    dl_base_size: patch_take_u64(bytes, ^at)
+    dl_used: patch_take_u32(bytes, ^at)
+    base_text_shidx: patch_take_u32(bytes, ^at)
+    base_text_vaddr: patch_take_u64(bytes, ^at)
+    base_text_file_off: patch_take_u64(bytes, ^at)
+    base_text_size: patch_take_u64(bytes, ^at)
+    base_eh_vaddr: patch_take_u64(bytes, ^at)
+    base_eh_file_off: patch_take_u64(bytes, ^at)
+    base_eh_size: patch_take_u64(bytes, ^at)
+    base_addr_off: patch_take_u64(bytes, ^at)
+    base_addr_size: patch_take_u64(bytes, ^at)
+    rec_count: patch_take_u32(bytes, ^at)
+    ^records: [PatchFnRecord]{}
+    loop _ in 0..<rec_count {
+        symbol: patch_read_str(bytes, ^at) ?? return None
+        if at + 62 > bytes.len() { return None }
+        old_va: patch_take_u64(bytes, ^at)
+        old_slot: patch_take_u32(bytes, ^at)
+        cur_va: patch_take_u64(bytes, ^at)
+        cur_slot: patch_take_u32(bytes, ^at)
+        cur_size: patch_take_u32(bytes, ^at)
+        sym_idx: patch_take_u32(bytes, ^at)
+        fde_off: patch_take_u64(bytes, ^at) - 1
+        fde_len: patch_take_u32(bytes, ^at)
+        fde_in_p1: bytes[at] != U8{0}
+        at += 1
+        addr_idx: patch_take_u32(bytes, ^at) - 1
+        dl_seq_off: patch_take_u64(bytes, ^at) - 1
+        dl_seq_len: patch_take_u32(bytes, ^at)
+        has_jl: bytes[at] != U8{0}
+        at += 1
+        jl_name: patch_read_str(bytes, ^at) ?? return None
+        jl_file: patch_read_str(bytes, ^at) ?? return None
+        jl_dir: patch_read_str(bytes, ^at) ?? return None
+        if at + 8 > bytes.len() { return None }
+        jl_decl: patch_take_u32(bytes, ^at)
+        rows_len: patch_take_u32(bytes, ^at)
+        if at + rows_len + 4 > bytes.len() { return None }
+        jl_rows: bytes[at..<at + rows_len].copy()
+        at += rows_len
+        sites_len: patch_take_u32(bytes, ^at)
+        ^jl_sites: [emission.X64InlineSite]{}
+        ^jl_site_files: [String]{}
+        loop _ in 0..<sites_len {
+            sname: patch_read_str(bytes, ^at) ?? return None
+            sfile_name: patch_read_str(bytes, ^at) ?? return None
+            if at + 12 > bytes.len() { return None }
+            sline: patch_take_u32(bytes, ^at)
+            sparent: patch_take_u32(bytes, ^at)
+            scall: patch_take_u32(bytes, ^at)
+            jl_sites.push(emission.X64InlineSite{function: -1, name: sname, file: -1, line: sline, parent: sparent, call_line: scall})
+            jl_site_files.push(sfile_name)
+        }
+        if at + 4 > bytes.len() { return None }
+        runs_len: patch_take_u32(bytes, ^at)
+        if at + runs_len * 12 > bytes.len() { return None }
+        ^jl_runs: [emission.X64InlineRange]{}
+        loop _ in 0..<runs_len {
+            rsite: patch_take_u32(bytes, ^at)
+            rstart: patch_take_u32(bytes, ^at)
+            rend: patch_take_u32(bytes, ^at)
+            jl_runs.push(emission.X64InlineRange{site: rsite, start: rstart, end: rend})
+        }
+        records.push(PatchFnRecord{
+            symbol: symbol, old_va: old_va, old_slot: old_slot, cur_va: cur_va, cur_slot: cur_slot, cur_size: cur_size,
+            sym_idx: sym_idx, fde_off: fde_off, fde_len: fde_len, fde_in_p1: fde_in_p1, addr_idx: addr_idx,
+            dl_seq_off: dl_seq_off, dl_seq_len: dl_seq_len, has_jl: has_jl, jl_name: jl_name, jl_file: jl_file,
+            jl_dir: jl_dir, jl_decl: jl_decl, jl_rows: jl_rows, jl_sites: jl_sites, jl_site_files: jl_site_files, jl_runs: jl_runs,
+        })
+    }
+    Val(PatchMeta{
+        state_key: state_key, runtime_key: runtime_key, generation: generation, total_patched_bytes: total_patched_bytes,
+        p1_file_off: p1_file_off, p1_vaddr: p1_vaddr, p1_rodata_used: p1_rodata_used, p1_eh_used: p1_eh_used, p1_eh_shidx: p1_eh_shidx,
+        p3_file_off: p3_file_off, p3_vaddr: p3_vaddr, p3_data_used: p3_data_used,
+        p2_file_off: p2_file_off, p2_vaddr: p2_vaddr, p2_text_used: p2_text_used, p2_text_shidx: p2_text_shidx,
+        jl_file_off: jl_file_off, jl_base_size: jl_base_size, dl_file_off: dl_file_off, dl_base_size: dl_base_size, dl_used: dl_used,
+        base_text_shidx: base_text_shidx, base_text_vaddr: base_text_vaddr, base_text_file_off: base_text_file_off, base_text_size: base_text_size,
+        base_eh_vaddr: base_eh_vaddr, base_eh_file_off: base_eh_file_off, base_eh_size: base_eh_size,
+        base_addr_off: base_addr_off, base_addr_size: base_addr_size, records: records,
+    })
+}
+
+priv patch_read_elf_view: fn(path: String, file_size: Int) -[FS.Read]> PatchElfView X64PatchError! {
+    if file_size < 64 { return Err(patch_err("old executable is smaller than an ELF64 header")) }
+    ehdr: patch_files.read_at(path, 0, 64) !! return Err(patch_err("couldn't read ELF header: {err:Debug}"))
+    if ehdr.len() != 64 { return Err(patch_err("short read of ELF header")) }
+    if ehdr[0] != U8{0x7f} || ehdr[1] != U8{0x45} || ehdr[2] != U8{0x4c} || ehdr[3] != U8{0x46} {
+        return Err(patch_err("old file is not an ELF executable"))
+    }
+    if ehdr[4] != U8{2} || ehdr[5] != U8{1} { return Err(patch_err("old file is not 64-bit little-endian ELF")) }
+    if patch_u16(ehdr, 16) != 2 || patch_u16(ehdr, 18) != 62 { return Err(patch_err("old file is not an x86-64 ET_EXEC executable")) }
+    phoff: patch_u64(ehdr, 32)
+    shoff: patch_u64(ehdr, 40)
+    phentsize: patch_u16(ehdr, 54)
+    phnum: patch_u16(ehdr, 56)
+    shentsize: patch_u16(ehdr, 58)
+    shnum: patch_u16(ehdr, 60)
+    shstrndx: patch_u16(ehdr, 62)
+    if phentsize != 56 || phnum == 0 || phoff + phnum * 56 > file_size { return Err(patch_err("invalid program header table")) }
+    if shentsize != 64 || shnum < 2 || shstrndx == 0 || shstrndx >= shnum || shoff + shnum * 64 > file_size {
+        return Err(patch_err("old executable has no valid section headers"))
+    }
+    phdrs: patch_files.read_at(path, phoff, phnum * 56) !! return Err(patch_err("couldn't read program headers: {err:Debug}"))
+    shdrs: patch_files.read_at(path, shoff, shnum * 64) !! return Err(patch_err("couldn't read section headers: {err:Debug}"))
+    if phdrs.len() != phnum * 56 || shdrs.len() != shnum * 64 { return Err(patch_err("short read of ELF tables")) }
+    ^high_va: 0
+    ^has_zone_note: false
+    ^zone_site_vas: [Int]{}
+    ^has_other_jet_note: false
+    loop k in 0..<phnum {
+        row: k * 56
+        kind: patch_u32(phdrs, row)
+        if kind == 1 {
+            end_va: patch_u64(phdrs, row + 16) + patch_u64(phdrs, row + 40)
+            if end_va > high_va { high_va = end_va }
+        }
+        if kind == 4 {
+            note_off: patch_u64(phdrs, row + 8)
+            note_vaddr: patch_u64(phdrs, row + 16)
+            note_sz: patch_u64(phdrs, row + 32)
+            if note_sz >= 16 && note_off + note_sz <= file_size {
+                nbytes: patch_files.read_at(path, note_off, note_sz) !! [U8]{}
+                if nbytes.len() >= 16 && patch_u32(nbytes, 0) == 4 && patch_u32(nbytes, 8) == common.ELF64_JET_PART_NOTE && patch_u32(nbytes, 12) == 0x0074654a {
+                    if {
+                        common.x64_part_note(nbytes, 0, nbytes.len(), static_link.LINK_ZONE_PART.bytes()) != None -> {
+                            has_zone_note = true
+                            // Layout from StaticLink.link_zone_write: 16B note header + 16B label + u64 count + count*(s32 rel32, u32 0).
+                            if nbytes.len() >= 40 {
+                                zcount: patch_u64(nbytes, 32)
+                                if zcount >= 0 && 40 + zcount * 8 <= nbytes.len() {
+                                    loop zi in 0..<zcount {
+                                        entry_off: 40 + zi * 8
+                                        field_va: note_vaddr + entry_off
+                                        zone_site_vas.push(field_va + 4 + patch_s32(nbytes, entry_off))
+                                    }
+                                }
+                            }
+                        }
+                        else -> has_other_jet_note = true
+                    }
+                }
+            }
+        }
+    }
+    shstr_off: patch_u64(shdrs, shstrndx * 64 + 24)
+    shstr_sz: patch_u64(shdrs, shstrndx * 64 + 32)
+    if shstr_off + shstr_sz > file_size { return Err(patch_err("section name table out of range")) }
+    shstr: patch_files.read_at(path, shstr_off, shstr_sz) !! return Err(patch_err("couldn't read .shstrtab: {err:Debug}"))
+    ^headers: [common.LinkSectionHeader]{}
+    ^has_debuglink: false
+    ^text_shidx: -1
+    ^eh_shidx: -1
+    ^symtab_shidx: -1
+    ^strtab_shidx: -1
+    ^jl_shidx: -1
+    ^dl_shidx: -1
+    ^addr_shidx: -1
+    ^jetsource_shidx: -1
+    ^build_id_shidx: -1
+    ^command_shidx: -1
+    ^patch_shidx: -1
+    loop k in 0..<shnum {
+        at: k * 64
+        name: common.x64_jetline_text(shstr, patch_u32(shdrs, at))
+        hdr_kind: patch_u32(shdrs, at + 4)
+        hdr_link: patch_u32(shdrs, at + 40)
+        hdr: common.LinkSectionHeader{
+            name: name.copy(),
+            kind: hdr_kind,
+            flags: patch_u64(shdrs, at + 8),
+            addr: patch_u64(shdrs, at + 16),
+            offset: patch_u64(shdrs, at + 24),
+            size: patch_u64(shdrs, at + 32),
+            link: hdr_link,
+            info: patch_u32(shdrs, at + 44),
+            align: patch_u64(shdrs, at + 48),
+            entry_size: patch_u64(shdrs, at + 56),
+        }
+        headers.push(hdr)
+        if name == ".gnu_debuglink" { has_debuglink = true }
+        if name == ".text" && text_shidx < 0 { text_shidx = k }
+        if name == ".eh_frame" && eh_shidx < 0 { eh_shidx = k }
+        if hdr_kind == common.LINK_SHT_SYMTAB && symtab_shidx < 0 {
+            symtab_shidx = k
+            strtab_shidx = hdr_link
+        }
+        if name == ".debug_jetline" && jl_shidx < 0 { jl_shidx = k }
+        if name == ".debug_line" && dl_shidx < 0 { dl_shidx = k }
+        if name == ".debug_addr" && addr_shidx < 0 { addr_shidx = k }
+        if name == ".debug_jetsource" && jetsource_shidx < 0 { jetsource_shidx = k }
+        if name == ".note.gnu.build-id" && build_id_shidx < 0 { build_id_shidx = k }
+        if name == ".jet_command" && command_shidx < 0 { command_shidx = k }
+        if name == X64_PATCH_SECTION_NAME && patch_shidx < 0 { patch_shidx = k }
+    }
+    Ok(PatchElfView{
+        file_size: file_size, ehdr: ehdr, phnum: phnum, shstrndx: shstrndx,
+        phdrs: phdrs, headers: headers, high_va: high_va, has_zone_note: has_zone_note, zone_site_vas: zone_site_vas, has_other_jet_note: has_other_jet_note,
+        has_debuglink: has_debuglink, text_shidx: text_shidx, eh_shidx: eh_shidx, symtab_shidx: symtab_shidx,
+        strtab_shidx: strtab_shidx, jl_shidx: jl_shidx, dl_shidx: dl_shidx, addr_shidx: addr_shidx,
+        jetsource_shidx: jetsource_shidx, build_id_shidx: build_id_shidx, command_shidx: command_shidx, patch_shidx: patch_shidx,
+    })
+}
+
+priv PatchSymInfo: struct {
+    index: Int,
+    name: String,
+    value: Int,
+    size: Int,
+    shndx: Int,
+    info: Int,
+}
+
+priv PatchSymIndex: struct {
+    by_name: [String:PatchSymInfo],
+    by_index: [Int:PatchSymInfo],
+    name_counts: [String:Int],
+    base_starts: [Int],
+    has_unwinder: Bool,
+}
+
+priv patch_read_symtab: fn(path: String, view: PatchElfView, base_text_start: Int, base_text_end: Int) -[FS.Read]> PatchSymIndex X64PatchError! {
+    if view.symtab_shidx < 0 || view.strtab_shidx <= 0 || view.strtab_shidx >= view.headers.len() {
+        return Err(patch_err("old executable has no .symtab/.strtab"))
+    }
+    sym_hdr: view.headers[view.symtab_shidx]
+    str_hdr: view.headers[view.strtab_shidx]
+    if sym_hdr.offset + sym_hdr.size > view.file_size || str_hdr.offset + str_hdr.size > view.file_size {
+        return Err(patch_err(".symtab or .strtab out of file range"))
+    }
+    sym_bytes: patch_files.read_at(path, sym_hdr.offset, sym_hdr.size) !! return Err(patch_err("couldn't read .symtab: {err:Debug}"))
+    str_bytes: patch_files.read_at(path, str_hdr.offset, str_hdr.size) !! return Err(patch_err("couldn't read .strtab: {err:Debug}"))
+    ^by_name: [String:PatchSymInfo]{}
+    ^by_index: [Int:PatchSymInfo]{}
+    ^name_counts: [String:Int]{}
+    ^base_starts: [Int]{}
+    ^has_unwinder: false
+    count: sym_bytes.len() /% 24
+    loop i in 1..<count {
+        at: i * 24
+        st_name: patch_u32(sym_bytes, at)
+        st_info: Int{sym_bytes[at + 4]}
+        st_shndx: patch_u16(sym_bytes, at + 6)
+        st_val: patch_u64(sym_bytes, at + 8)
+        st_sz: patch_u64(sym_bytes, at + 16)
+        if (st_info & 15) != 3 && st_shndx == view.text_shidx && st_val >= base_text_start && st_val < base_text_end {
+            base_starts.push(st_val)
+        }
+        name: if st_name > 0 && st_name < str_bytes.len() { common.x64_jetline_text(str_bytes, st_name) } else { "" }
+        info_rec: PatchSymInfo{index: i, name: name.copy(), value: st_val, size: st_sz, shndx: st_shndx, info: st_info}
+        by_index[i] = info_rec.copy()
+        if name == "" { skip }
+        if name == "_Unwind_Find_FDE" || name == "__register_frame_info" { has_unwinder = true }
+        prev_cnt: name_counts.get(name) ?? 0
+        name_counts[name] = prev_cnt + 1
+        if prev_cnt == 0 { by_name[name] = info_rec }
+    }
+    base_starts.sort()
+    Ok(PatchSymIndex{by_name: by_name, by_index: by_index, name_counts: name_counts, base_starts: base_starts, has_unwinder: has_unwinder})
+}
+
+priv patch_lookup_sym: fn(syms: PatchSymIndex, symbol: String, sym_index: Int, missing_msg: String) -> PatchSymInfo X64PatchError! {
+    if sym_index > 0 {
+        found: syms.by_index.get(sym_index) ?? return Err(patch_err("symbol identity sym_index={sym_index} not in .symtab"))
+        if symbol != "" && found.name != symbol {
+            return Err(patch_err("symbol identity sym_index={sym_index} names `{found.name}`, not `{symbol}`"))
+        }
+        return Ok(found)
+    }
+    cnt: syms.name_counts.get(symbol) ?? 0
+    if cnt == 0 { return Err(patch_err(missing_msg)) }
+    if cnt > 1 {
+        return Err(patch_err("ambiguous symbol `{symbol}` appears {cnt} times in .symtab; function identity (sym_index) is missing"))
+    }
+    found: syms.by_name.get(symbol) ?? return Err(patch_err(missing_msg))
+    Ok(found)
+}
+
+priv patch_slot_for_va: fn(starts: [Int], base_text_end: Int, va: Int, size: Int) -> Int {
+    // Binary search for first function starting strictly after `va`.
+    ^lo: 0
+    ^hi: starts.len()
+    loop lo < hi {
+        mid: (lo + hi) >> 1
+        if starts[mid] <= va { lo = mid + 1 } else { hi = mid }
+    }
+    next_va: if lo < starts.len() { starts[lo] } else { base_text_end }
+    slot: next_va - va
+    if slot >= size { slot } else { size }
+}
+
+priv patch_va_to_file: fn(meta: PatchMeta, va: Int) -> Int {
+    if va >= meta.base_text_vaddr && va < meta.base_text_vaddr + meta.base_text_size {
+        return meta.base_text_file_off + (va - meta.base_text_vaddr)
+    }
+    if va >= meta.p2_vaddr && va < meta.p2_vaddr + X64_PATCH_P2_VA_CAP {
+        return meta.p2_file_off + (va - meta.p2_vaddr)
+    }
+    -1
+}
+
+// Encode one `.eh_frame` FDE via Dwarf.eh_frame and relocate its CIE pointer
+// and pc_begin relative to `fde_va`.
+priv patch_build_fde: fn(fde_va: Int, cie_offset_from_fde_cid: Int, fn_va: Int, fn_size: Int, cfi: [U8]) -> [U8] X64PatchError! {
+    disp: fn_va - (fde_va + 8)
+    if !common.link_fits32(disp) { return Err(patch_err("FDE initial_location rel32 out of range")) }
+    syms: common.X64DwarfSymbols{text: 0, abbrev: 0, line: 0, loclists: 0, addr: 0, rnglists: 0, functions: [Int]{1}}
+    dbg: emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: cfi.copy(), ranges: [emission.X64VariableRange]{}}
+    built: dwarf.eh_frame([emission.X64FunctionDebug]{dbg}, [Int]{0}, [Int]{fn_size}, syms)
+    if built.bytes.len() < 4 { return Err(patch_err("Dwarf.eh_frame returned empty output")) }
+    cie_len: 4 + patch_u32(built.bytes, 0)
+    if cie_len >= built.bytes.len() || built.bytes.len() - cie_len < 16 {
+        return Err(patch_err("Dwarf.eh_frame returned no FDE"))
+    }
+    ^fde: built.bytes[cie_len..<built.bytes.len()].copy()
+    common.link_put32(^fde, 4, cie_offset_from_fde_cid)
+    common.link_put32(^fde, 8, disp)
+    Ok(fde)
+}
+
+// Standard Jet CIE encoded via Dwarf.eh_frame (empty function list).
+priv patch_build_cie: fn() -> [U8] {
+    syms: common.X64DwarfSymbols{text: 0, abbrev: 0, line: 0, loclists: 0, addr: 0, rnglists: 0, functions: [Int]{}}
+    dwarf.eh_frame([emission.X64FunctionDebug]{}, [Int]{}, [Int]{}, syms).bytes
+}
+
+// Scan an `.eh_frame` section to find the file offset and total byte length of
+// the FDE whose initial_location equals `target_va`.
+priv patch_find_fde: fn(eh_bytes: [U8], eh_vaddr: Int, eh_file_off: Int, target_va: Int) -> [Int] {
+    ^pos: 0
+    loop pos + 8 <= eh_bytes.len() {
+        len: patch_u32(eh_bytes, pos)
+        if len == 0 { break }
+        total: 4 + len
+        if pos + total > eh_bytes.len() { break }
+        cid: patch_u32(eh_bytes, pos + 4)
+        if cid != 0 && len >= 12 {
+            loc_va: eh_vaddr + pos + 8 + patch_s32(eh_bytes, pos + 8)
+            rng: patch_u32(eh_bytes, pos + 12)
+            if rng > 0 && loc_va == target_va {
+                return [Int]{eh_file_off + pos, total, pos}
+            }
+        }
+        pos += total
+    }
+    [Int]{-1, 0, -1}
+}
+
+// Find a function's slot index in `.debug_addr` by its start VA.
+priv patch_find_addr_slot: fn(addr_bytes: [U8], target_va: Int) -> Int {
+    if addr_bytes.len() < 16 { return -1 }
+    slots: (addr_bytes.len() - 8) /% 8
+    loop k in 0..<slots {
+        if patch_u64(addr_bytes, 8 + k * 8) == target_va { return k }
+    }
+    -1
+}
+
+// Shift row 0's line in an encoded `.debug_jetline` row byte buffer by `delta`.
+// Every row after row 0 is a relative line delta and stays byte-for-byte intact.
+priv patch_shift_jetline_rows: fn(rows: [U8], delta: Int) -> [U8] {
+    if rows.len() == 0 || delta == 0 { return rows.copy() }
+    ^at: 0
+    adv: common.link_debug_uleb(rows, ^at)
+    ^col: 0
+    is_call: (adv & 1) == 1
+    if is_call { col = common.link_debug_uleb(rows, ^at) }
+    line_delta: jetline.x64_jetline_sleb(rows, ^at)
+    ^out: [U8]{}
+    common.uleb(^out, adv)
+    if is_call { common.uleb(^out, col) }
+    common.sleb(^out, line_delta + delta)
+    if at < rows.len() { out.extend(rows[at..<rows.len()]) }
+    out
+}
+
+// Check whether a record in a linked `.debug_jetline` block has an inline entry
+// in the block's appendix (bytes between the last record's rows and `strings`).
+priv patch_jetline_has_inline: fn(table: [U8], block_start: Int, target_pc: Int) -> Bool {
+    if block_start + 20 > table.len() { return false }
+    end: block_start + 4 + patch_u32(table, block_start)
+    if end > table.len() { return false }
+    count: patch_u32(table, block_start + 4)
+    strings: block_start + patch_u32(table, block_start + 8)
+    ^addr: patch_u64(table, block_start + 12)
+    ^cursor: block_start + 20
+    ^match_pos: -1
+    loop idx in 0..<count {
+        if cursor >= end { break }
+        low: addr + jetline.x64_jetline_sleb(table, ^cursor)
+        high: low + common.link_debug_uleb(table, ^cursor)
+        ^_: common.link_debug_uleb(table, ^cursor)
+        ^_: common.link_debug_uleb(table, ^cursor)
+        ^_: common.link_debug_uleb(table, ^cursor)
+        rlen: common.link_debug_uleb(table, ^cursor)
+        if target_pc >= low && target_pc < high && match_pos < 0 { match_pos = idx }
+        cursor += rlen
+        addr = high
+    }
+    if match_pos < 0 || cursor >= strings { return false }
+    // Walk inline appendix entries: uleb(record_pos), uleb(sites), sites*5 ulebs, uleb(runs), runs*3 ulebs.
+    loop cursor < strings {
+        rec_pos: common.link_debug_uleb(table, ^cursor)
+        if rec_pos == match_pos { return true }
+        sites: common.link_debug_uleb(table, ^cursor)
+        loop _ in 0..<(sites * 5) { ^_: common.link_debug_uleb(table, ^cursor) }
+        runs: common.link_debug_uleb(table, ^cursor)
+        loop _ in 0..<(runs * 3) { ^_: common.link_debug_uleb(table, ^cursor) }
+    }
+    false
+}
+
+priv patch_file_index: fn(files: ^[String], seen: ^[String:Int], path: String) -> Int {
+    if seen.get(path) == .Val(idx) { return idx }
+    idx: files.len()
+    seen[path] = idx
+    files.push(path.copy())
+    idx
+}
+
+// Encode Block 0 of `.debug_jetline` via Dwarf.jet_line2 + DebugPrune.link_jetline_link,
+// padded to exactly `cap` bytes (64 KiB) so readers advance directly to Block 1 at `cap`.
+// Each record uses its own persisted `jl_file` and `jl_site_files`, never a later patch's
+// `debug_files` list.
+priv patch_build_jetline_block0: fn(records: [PatchFnRecord], debug_dir: String, cap: Int) -> [U8] X64PatchError! {
+    ^active: [PatchFnRecord]{}
+    loop rec in records {
+        if rec.has_jl && rec.jl_decl > 0 { active.push(rec.copy()) }
+    }
+    if active.len() == 0 {
+        ^empty: [U8]{}
+        empty.try_reserve(cap) !! ()
+        common.elf64_u32(^empty, cap - 4)
+        common.elf64_u32(^empty, 0)
+        common.elf64_u32(^empty, 20)
+        common.elf64_u64(^empty, 0)
+        common.link_pad_to(^empty, cap, 0)
+        return Ok(empty)
+    }
+    dir: if {
+        debug_dir != "" -> debug_dir.copy()
+        active[0].jl_dir != "" -> active[0].jl_dir.copy()
+        else -> "."
+    }
+    ^block_files: [String]{}
+    ^file_seen: [String:Int]{}
+    ^funcs: [emission.X64CompiledFunction]{}
+    ^dbgs: [emission.X64FunctionDebug]{}
+    ^srcs: [emission.X64FunctionSource]{}
+    ^offsets: [Int]{}
+    ^sizes: [Int]{}
+    ^sym_ids: [Int]{}
+    ^min_va: active[0].cur_va
+    ^max_va: active[0].cur_va
+    loop (i, rec) in active {
+        if rec.cur_va < min_va { min_va = rec.cur_va }
+        if rec.cur_va > max_va { max_va = rec.cur_va }
+        f_idx: patch_file_index(^block_files, ^file_seen, rec.jl_file)
+        ^remapped_sites: [emission.X64InlineSite]{}
+        loop (si, site) in rec.jl_sites {
+            sfile: if si < rec.jl_site_files.len() { rec.jl_site_files[si].copy() } else { "" }
+            sidx: if sfile != "" { patch_file_index(^block_files, ^file_seen, sfile) } else { -1 }
+            remapped_sites.push(emission.X64InlineSite{
+                function: site.function, name: site.name.copy(), file: sidx,
+                line: site.line, parent: site.parent, call_line: site.call_line,
+            })
+        }
+        funcs.push(emission.X64CompiledFunction{
+            id: emission.X64FunctionID{value: i}, name: rec.jl_name.copy(),
+            code: [U8]{}, relocs: [emission.X64Reloc]{}, align: 16,
+        })
+        dbgs.push(emission.X64FunctionDebug{
+            lines: patch_decode_jetline_rows(rec.jl_rows), body: 0, cfi: [U8]{},
+            ranges: [emission.X64VariableRange]{}, inlines: rec.jl_runs.copy(),
+        })
+        srcs.push(emission.X64FunctionSource{
+            name: rec.jl_name.copy(), file: f_idx, line: rec.jl_decl,
+            variables: [emission.X64DebugVariable]{}, inlines: remapped_sites,
+        })
+        offsets.push(rec.cur_va)
+        sizes.push(rec.cur_size)
+        sym_ids.push(i + 1)
+    }
+    prog: emission.X64ObjectModule{
+        data: [emission.X64Data]{},
+        debug: emission.X64ModuleDebug{directory: dir, files: block_files, types: [emission.X64DebugType]{}},
+        functions: srcs,
+    }
+    syms: common.X64DwarfSymbols{text: 0, abbrev: 0, line: 0, loclists: 0, addr: 0, rnglists: 0, functions: sym_ids}
+    built: dwarf.jet_line2(prog, funcs, dbgs, offsets, sizes, syms)
+    ^table: built.bytes.copy()
+    loop r in built.relas { common.link_put64(^table, r.at, r.addend) }
+    if !common.link_jetline_link(^table, min_va, max_va + 1) {
+        return Err(patch_err("failed to link patch .debug_jetline Block 0"))
+    }
+    if table.len() > cap {
+        return Err(patch_err("patch .debug_jetline Block 0 exceeded {cap} bytes ({table.len()} needed)"))
+    }
+    common.link_pad_to(^table, cap, 0)
+    common.link_put32(^table, 0, cap - 4)
+    Ok(table)
+}
+
+// Parse DWARF 5 `.debug_line` unit 0 header: file names (by 0-based DWARF 5
+// index) and program start offset.
+priv PatchDebugLineHeader: struct {
+    unit_end: Int,
+    program_start: Int,
+    opcode_base: Int,
+    file_to_index: [String:Int],
+}
+
+priv patch_parse_debug_line_header: fn(line: [U8]) -> PatchDebugLineHeader? {
+    if line.len() < 24 { return None }
+    unit_len: patch_u32(line, 0)
+    // Commit 1 patches single-CU `.debug_line` tables only; refuse multi-CU tables cleanly.
+    if unit_len < 16 || 4 + unit_len != line.len() { return None }
+    if patch_u16(line, 4) != 5 { return None }
+    hdr_len: patch_u32(line, 8)
+    program_start: 12 + hdr_len
+    opcode_base: Int{line[17]}
+    if opcode_base < 1 || 18 + opcode_base - 1 > program_start || program_start > 4 + unit_len { return None }
+    ^at: 18 + (opcode_base - 1)
+    if at >= program_start { return None }
+    // Skip directory format & entries.
+    dir_fmt_cnt: Int{line[at]}
+    at += 1
+    ^dir_forms: [Int]{}
+    loop _ in 0..<dir_fmt_cnt {
+        ^_: common.link_debug_uleb(line, ^at)
+        dir_forms.push(common.link_debug_uleb(line, ^at))
+    }
+    dir_cnt: common.link_debug_uleb(line, ^at)
+    loop _ in 0..<dir_cnt {
+        loop form in dir_forms {
+            if {
+                form == 0x08 -> at = common.link_debug_cstr_end(line, at)
+                form == 0x0f -> ^_: common.link_debug_uleb(line, ^at)
+                else -> return None
+            }
+        }
+    }
+    if at >= program_start { return None }
+    file_fmt_cnt: Int{line[at]}
+    at += 1
+    ^file_types: [Int]{}
+    ^file_forms: [Int]{}
+    loop _ in 0..<file_fmt_cnt {
+        file_types.push(common.link_debug_uleb(line, ^at))
+        file_forms.push(common.link_debug_uleb(line, ^at))
+    }
+    file_cnt: common.link_debug_uleb(line, ^at)
+    ^file_to_index: [String:Int]{}
+    loop idx in 0..<file_cnt {
+        ^fname: ""
+        loop (fi, form) in file_forms {
+            if {
+                form == 0x08 -> {
+                    s: common.x64_jetline_text(line, at)
+                    at = common.link_debug_cstr_end(line, at)
+                    if file_types[fi] == 1 { fname = s }
+                }
+                form == 0x0f -> ^_: common.link_debug_uleb(line, ^at)
+                else -> return None
+            }
+        }
+        // DWARF 5 index 0 is primary copy of files[0]; prefer 1..file_cnt for non-zero indices.
+        if fname != "" && (idx > 0 || file_to_index.get(fname) == None) {
+            file_to_index[fname] = idx
+        }
+    }
+    Val(PatchDebugLineHeader{unit_end: 4 + unit_len, program_start: program_start, opcode_base: opcode_base, file_to_index: file_to_index})
+}
+
+// Locate [seq_offset, seq_len] in `.debug_line` unit 0 for every address in `wanted`.
+priv patch_find_debug_line_seqs: fn(line: [U8], hdr: PatchDebugLineHeader, wanted: [Int:Bool]) -> [Int:[Int]] {
+    ^found: [Int:[Int]]{}
+    ^pos: hdr.program_start
+    end: hdr.unit_end
+    loop pos < end {
+        ^seq_start: pos
+        ^address: -1
+        ^addressed: false
+        ^ended: false
+        loop !ended && pos < end {
+            op_pos: pos
+            op: Int{line[pos]}
+            pos += 1
+            if {
+                op == 0 -> {
+                    size: common.link_debug_uleb(line, ^pos)
+                    if size < 1 || pos + size > end { return found }
+                    sub: Int{line[pos]}
+                    if sub == 2 && !addressed && size == 9 {
+                        seq_start = op_pos
+                        address = patch_u64(line, pos + 1)
+                        addressed = true
+                    }
+                    ended = sub == 1
+                    pos += size
+                }
+                op == 9 -> pos += 2
+                op < hdr.opcode_base -> {
+                    loop _ in 0..<(Int{line[17 + op]}) {
+                        pos = common.link_debug_leb_end(line, pos)
+                    }
+                }
+            }
+        }
+        if addressed && wanted.get(address) != None {
+            found[address] = [Int]{seq_start, pos - seq_start}
+        }
+    }
+    found
+}
+
+// Erase an obsolete `.debug_line` sequence in place with DW_LNS_advance_pc(0):
+// `02 00` (2 B) and `02 80 00` (3 B if odd). Emits zero rows, zero side effects.
+priv patch_debug_line_nops: fn(length: Int) -> [U8] {
+    ^out: [U8]{}
+    if length < 2 { return out }
+    ^rem: length
+    if (rem & 1) == 1 {
+        out.push(U8{0x02})
+        out.push(U8{0x80})
+        out.push(U8{0x00})
+        rem -= 3
+    }
+    loop rem >= 2 {
+        out.push(U8{0x02})
+        out.push(U8{0x00})
+        rem -= 2
+    }
+    out
+}
+
+// Encode one DWARF 5 `.debug_line` sequence via Dwarf.line_range.
+priv patch_encode_debug_line_seq: fn(fn_va: Int, fn_size: Int, file_idx: Int, body_off: Int, rows: [emission.X64LineRow]) -> [U8] {
+    if file_idx < 0 || rows.len() == 0 { return [U8]{} }
+    ^clean_rows: [emission.X64LineRow]{}
+    loop row in rows {
+        if !row.call && row.line > 0 { clean_rows.push(row.copy()) }
+    }
+    if clean_rows.len() == 0 { return [U8]{} }
+    // Dwarf.line_range emits DW_LNS_set_file(facts.file + 1) when facts.file != 0
+    // and keeps default file=1 when facts.file == 0.
+    dwarf_file: if file_idx > 0 { file_idx - 1 } else { 0 }
+    prog: emission.X64ObjectModule{
+        data: [emission.X64Data]{},
+        debug: emission.X64ModuleDebug{directory: ".", files: [String]{}, types: [emission.X64DebugType]{}},
+        functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "", file: dwarf_file, line: 1, variables: [emission.X64DebugVariable]{}}},
+    }
+    fns: [emission.X64CompiledFunction]{emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "", code: [U8]{}, relocs: [emission.X64Reloc]{}, align: 16}}
+    dbgs: [emission.X64FunctionDebug]{emission.X64FunctionDebug{lines: clean_rows, body: body_off, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}}}
+    syms: common.X64DwarfSymbols{text: 0, abbrev: 0, line: 0, loclists: 0, addr: 0, rnglists: 0, functions: [Int]{1}}
+    built: dwarf.line_range(prog, fns, dbgs, [Int]{0}, [Int]{fn_size}, syms, 0, 1)
+    ^seq: built.bytes.copy()
+    loop r in built.relas { common.link_put64(^seq, r.at, fn_va + r.addend) }
+    seq
+}
+
+// Decode statement rows from an encoded `.debug_jetline` row buffer.
+priv patch_decode_jetline_rows: fn(rows: [U8]) -> [emission.X64LineRow] {
+    ^out: [emission.X64LineRow]{}
+    ^at: 0
+    ^row: emission.X64LineRow{at: 0, line: 1}
+    loop at < rows.len() {
+        jetline.x64_jetline_next(rows, ^at, ^row)
+        out.push(emission.X64LineRow{at: row.at, line: row.line, column: row.column, call: row.call})
+    }
+    out
+}
+
+priv patch_copy_range: fn(path: String, src_off: Int, dst_off: Int, count: Int) -[FS]> String {
+    ^done: 0
+    loop done < count {
+        take: if count - done > X64_PATCH_COPY_CHUNK { X64_PATCH_COPY_CHUNK } else { count - done }
+        chunk: patch_files.read_at(path, src_off + done, take) !! return "read during section copy failed: {err:Debug}"
+        if chunk.len() != take { return "short read during section copy" }
+        patch_files.write_at(path, dst_off + done, chunk) !! return "write during section copy failed: {err:Debug}"
+        done += take
+    }
+    ""
+}
+
+priv patch_resolve_va: fn(rec_by_idx: [Int:Int], records: [PatchFnRecord], syms: PatchSymIndex, symbol: String, sym_index: Int, use_cur: Bool, missing_msg: String) -> Int X64PatchError! {
+    sym: patch_lookup_sym(syms, symbol, sym_index, missing_msg)!
+    if rec_by_idx.get(sym.index) == .Val(ri) {
+        return Ok(if use_cur { records[ri].cur_va } else { records[ri].old_va })
+    }
+    Ok(sym.value)
+}
+
+priv patch_inline_site_files: fn(sites: [emission.X64InlineSite], debug_files: [String]) -> [String] {
+    ^out: [String]{}
+    loop site in sites {
+        if {
+            site.file >= 0 && site.file < debug_files.len() -> out.push(debug_files[site.file].copy())
+            else -> out.push("")
+        }
+    }
+    out
+}
+
+priv patch_zone_in_range: fn(zone_vas: [Int], start: Int, end: Int) -> Int {
+    loop zva in zone_vas {
+        if zva >= start && zva < end { return zva }
+    }
+    -1
+}
+
+// Patch an existing static x86-64 ELF dev executable in place (or via fresh
+// inode copy on ETXTBSY). Returns `patched: false` with `refused_reason` on
+// any condition it cannot prove safe. Pre-write validation refusals leave
+// `req.path` untouched; a failure during the staging/write phase can leave
+// `req.path` absent, so on any `patched: false` the caller must link in full.
+x64_patch_executable: fn(req: X64PatchRequest) -[FS, Env, State.Read, State.Replace]> X64PatchResult {
+    if req.path == "" { return patch_refuse("empty executable path") }
+    if req.state_key == "" { return patch_refuse("empty state_key") }
+    if req.runtime_key == "" { return patch_refuse("empty runtime_key") }
+    if req.expected_stamp.len() != 5 { return patch_refuse("missing expected_stamp (need 5 identity words)") }
+
+    // 1. Identity & link-count check (Condition 3).
+    st: patch_files.stat(req.path, Val(patch_files.LinkPolicy.Refuse)) !! return patch_refuse("cannot stat old executable (missing or symlink): {err:Debug}")
+    if !st.is_file || st.is_symlink { return patch_refuse("old executable is not a regular file") }
+    if st.links != 1 { return patch_refuse("old executable has {st.links} hard links (must be 1)") }
+    cur_stamp: x64_patch_file_stamp(req.path)
+    if cur_stamp != req.expected_stamp {
+        return patch_refuse("old executable identity changed (inode/size/mtime/ctime mismatch)")
+    }
+
+    // 2. Read ELF headers, program headers, section headers (never loads full 319 MB file).
+    view: patch_read_elf_view(req.path, st.size) !! return patch_refuse(err.message)
+    if view.has_debuglink { return patch_refuse("split debug file (.gnu_debuglink)") }
+    if view.has_other_jet_note { return patch_refuse("image carries embedded parts (PT_NOTE)") }
+    if view.text_shidx < 0 || view.symtab_shidx < 0 || view.strtab_shidx < 0 {
+        return patch_refuse("old executable missing .text, .symtab, or .strtab")
+    }
+    if view.shstrndx <= view.symtab_shidx || view.shstrndx <= view.strtab_shidx || view.shstrndx <= view.text_shidx {
+        return patch_refuse("section header order puts .shstrtab before .text/.symtab/.strtab")
+    }
+    // Refuse any changed function that carries perf zone sites (whether or not
+    // the base image already has a zone note, since the site list stays fixed).
+    loop fn_item in req.changed_functions {
+        if fn_item.zones.len() > 0 {
+            return patch_refuse("changed function `{fn_item.symbol}` carries perf zone sites; full link required")
+        }
+    }
+
+    // 3. Load or initialize PatchMeta.
+    first_patch: view.patch_shidx < 0
+    ^meta: PatchMeta{
+        state_key: req.state_key.copy(), runtime_key: req.runtime_key.copy(), generation: 0, total_patched_bytes: 0,
+        p1_file_off: 0, p1_vaddr: 0, p1_rodata_used: 0, p1_eh_used: 0, p1_eh_shidx: -1,
+        p3_file_off: 0, p3_vaddr: 0, p3_data_used: 0,
+        p2_file_off: 0, p2_vaddr: 0, p2_text_used: 0, p2_text_shidx: -1,
+        jl_file_off: 0, jl_base_size: 0, dl_file_off: 0, dl_base_size: 0, dl_used: 0,
+        base_text_shidx: view.text_shidx,
+        base_text_vaddr: view.headers[view.text_shidx].addr,
+        base_text_file_off: view.headers[view.text_shidx].offset,
+        base_text_size: view.headers[view.text_shidx].size,
+        base_eh_vaddr: if view.eh_shidx >= 0 { view.headers[view.eh_shidx].addr } else { 0 },
+        base_eh_file_off: if view.eh_shidx >= 0 { view.headers[view.eh_shidx].offset } else { 0 },
+        base_eh_size: if view.eh_shidx >= 0 { view.headers[view.eh_shidx].size } else { 0 },
+        base_addr_off: if view.addr_shidx >= 0 { view.headers[view.addr_shidx].offset } else { 0 },
+        base_addr_size: if view.addr_shidx >= 0 { view.headers[view.addr_shidx].size } else { 0 },
+        records: [PatchFnRecord]{},
+    }
+    if {
+        !first_patch -> {
+            ph: view.headers[view.patch_shidx]
+            if ph.offset + ph.size > view.file_size { return patch_refuse("corrupt .jet.patch section bounds") }
+            pbytes: patch_files.read_at(req.path, ph.offset, ph.size) !! return patch_refuse("couldn't read .jet.patch: {err:Debug}")
+            meta = patch_decode_meta(pbytes) ?? return patch_refuse("invalid or incompatible .jet.patch metadata")
+            if meta.state_key != req.state_key { return patch_refuse("patch state_key mismatch") }
+            if meta.runtime_key != req.runtime_key { return patch_refuse("patch runtime_key mismatch") }
+        }
+        else -> {
+            // Compute initial arena file offsets & ascending VAs above mem_end.
+            ^tail_at: common.link_align(view.file_size, common.LINK_PAGE)
+            p1_va: common.link_align(view.high_va, common.LINK_PAGE)
+            meta.p1_file_off = tail_at
+            meta.p1_vaddr = p1_va
+            tail_at += X64_PATCH_P1_SIZE
+            meta.p3_file_off = tail_at
+            meta.p3_vaddr = p1_va + X64_PATCH_VA_STRIDE
+            tail_at += X64_PATCH_P3_SIZE
+            if view.jl_shidx >= 0 {
+                meta.jl_file_off = tail_at
+                meta.jl_base_size = view.headers[view.jl_shidx].size
+                tail_at = common.link_align(tail_at + X64_PATCH_JL_BLOCK0_CAP + meta.jl_base_size, 8)
+            }
+            if {
+                view.dl_shidx >= 0 -> {
+                    meta.dl_file_off = tail_at
+                    meta.dl_base_size = view.headers[view.dl_shidx].size
+                    tail_at = common.link_align(tail_at + meta.dl_base_size + X64_PATCH_DL_SLACK_CAP, common.LINK_PAGE)
+                }
+                else -> tail_at = common.link_align(tail_at, common.LINK_PAGE)
+            }
+            meta.p2_file_off = tail_at
+            meta.p2_vaddr = meta.p3_vaddr + X64_PATCH_VA_STRIDE
+        }
+    }
+
+    // 4. Read `.symtab` + `.strtab`, index functions by unique ELF identity (`sym_idx`),
+    // and include every previously moved function's canonical `old_va` as occupied in base `.text`
+    // so an adjacent function can never overwrite a moved function's 5-byte trampoline.
+    base_text_end: meta.base_text_vaddr + meta.base_text_size
+    syms: patch_read_symtab(req.path, view, meta.base_text_vaddr, base_text_end) !! return patch_refuse(err.message)
+    ^occupied_starts: syms.base_starts.copy()
+    ^rec_by_idx: [Int:Int]{}
+    loop (i, r) in meta.records {
+        rec_by_idx[r.sym_idx] = i
+        if req.plant != 1 && r.old_va >= meta.base_text_vaddr && r.old_va < base_text_end {
+            occupied_starts.push(r.old_va)
+        }
+    }
+    occupied_starts.sort()
+
+    // Validate all changed functions and line shifts exist (Commit 1: no new functions),
+    // resolve unambiguously by function identity, have no duplicates, and touch no perf zone site.
+    ^seen_changed: [Int:Bool]{}
+    ^changed_syms: [PatchSymInfo]{}
+    loop fn_item in req.changed_functions {
+        if fn_item.code.len() == 0 { return patch_refuse("empty code for function `{fn_item.symbol}`") }
+        if fn_item.align <= 0 || (fn_item.align & (fn_item.align - 1)) != 0 {
+            return patch_refuse("invalid alignment {fn_item.align} for `{fn_item.symbol}`")
+        }
+        sym: patch_lookup_sym(syms, fn_item.symbol, fn_item.sym_index, "new function `{fn_item.symbol}` not in base .symtab (commit 2)") !! return patch_refuse(err.message)
+        if seen_changed.get(sym.index) != None { return patch_refuse("duplicate changed function `{fn_item.symbol}` (sym_index={sym.index})") }
+        seen_changed[sym.index] = true
+        if (sym.info & 15) != 2 { return patch_refuse("symbol `{fn_item.symbol}` is not STT_FUNC") }
+        if {
+            rec_by_idx.get(sym.index) == .Val(existing_ri) -> {
+                erec: meta.records[existing_ri]
+                if view.zone_site_vas.len() > 0 {
+                    z1: patch_zone_in_range(view.zone_site_vas, erec.old_va, erec.old_va + erec.old_slot)
+                    z2: patch_zone_in_range(view.zone_site_vas, erec.cur_va, erec.cur_va + erec.cur_slot)
+                    if z1 >= 0 || z2 >= 0 {
+                        return patch_refuse("changed function `{fn_item.symbol}` has an active perf zone site in the binary; full link required")
+                    }
+                }
+            }
+            else -> {
+                if sym.shndx != meta.base_text_shidx || sym.value < meta.base_text_vaddr || sym.value >= base_text_end {
+                    return patch_refuse("function `{fn_item.symbol}` is outside base .text")
+                }
+                slot: patch_slot_for_va(occupied_starts, base_text_end, sym.value, sym.size)
+                if slot < 5 { return patch_refuse("function `{fn_item.symbol}` slot ({slot} B) too small for 5-byte trampoline") }
+                if view.zone_site_vas.len() > 0 {
+                    zva: patch_zone_in_range(view.zone_site_vas, sym.value, sym.value + slot)
+                    if zva >= 0 {
+                        return patch_refuse("changed function `{fn_item.symbol}` has an active perf zone site at {zva}; full link required")
+                    }
+                }
+            }
+        }
+        changed_syms.push(sym)
+    }
+    ^seen_shifted: [Int:Bool]{}
+    ^shifted_syms: [PatchSymInfo]{}
+    loop shift in req.line_shifts {
+        sym: patch_lookup_sym(syms, shift.symbol, shift.sym_index, "line-shifted symbol `{shift.symbol}` not in .symtab") !! return patch_refuse(err.message)
+        if seen_changed.get(sym.index) != None { return patch_refuse("symbol `{shift.symbol}` listed in both changed_functions and line_shifts") }
+        if seen_shifted.get(sym.index) != None { return patch_refuse("duplicate line_shift `{shift.symbol}`") }
+        seen_shifted[sym.index] = true
+        if (sym.info & 15) != 2 { return patch_refuse("line-shifted symbol `{shift.symbol}` is not STT_FUNC") }
+        shifted_syms.push(sym)
+    }
+
+    // 5. Place new constants (`req.new_data`) into P1 (.rodata) and P3 (.data).
+    ^stats: X64PatchStats{first_patch: first_patch}
+    ^writes: [PatchWrite]{}
+    ^new_data_vas: [Int]{}
+    ^new_data_offs: [Int]{}
+    loop (idx, item) in req.new_data {
+        if item.align < 0 || (item.align > 0 && (item.align & (item.align - 1)) != 0) {
+            return patch_refuse("invalid alignment {item.align} for new_data[{idx}]")
+        }
+        align: if item.align > 1 { item.align } else { 1 }
+        if {
+            item.read_only -> {
+                at: common.link_align(meta.p1_rodata_used, align)
+                if at + item.bytes.len() > X64_PATCH_P1_RODATA_CAP { return patch_refuse("patch .rodata arena full") }
+                new_data_vas.push(meta.p1_vaddr + X64_PATCH_P1_RODATA_OFF + at)
+                new_data_offs.push(meta.p1_file_off + X64_PATCH_P1_RODATA_OFF + at)
+                meta.p1_rodata_used = at + item.bytes.len()
+            }
+            else -> {
+                at: common.link_align(meta.p3_data_used, align)
+                if at + item.bytes.len() > X64_PATCH_P3_SIZE { return patch_refuse("patch .data arena full") }
+                new_data_vas.push(meta.p3_vaddr + at)
+                new_data_offs.push(meta.p3_file_off + at)
+                meta.p3_data_used = at + item.bytes.len()
+            }
+        }
+        stats.data_added += 1
+    }
+    loop (idx, item) in req.new_data {
+        ^buf: item.bytes.copy()
+        loop rel in item.relocs {
+            if rel.offset < 0 || rel.offset + 8 > buf.len() { return patch_refuse("new_data[{idx}] relocation offset out of range") }
+            target: if {
+                rel.target_new_data >= 0 -> {
+                    if rel.target_new_data >= new_data_vas.len() { return patch_refuse("new_data[{idx}] relocation target out of range") }
+                    new_data_vas[rel.target_new_data] + rel.addend
+                }
+                rel.target_symbol != "" || rel.target_sym_index > 0 -> {
+                    // Canonical address: old_va for moved functions so function pointers in data match unchanged callers.
+                    resolved: patch_resolve_va(rec_by_idx, meta.records, syms, rel.target_symbol, rel.target_sym_index, false, "new_data[{idx}] unknown symbol `{rel.target_symbol}`") !! return patch_refuse(err.message)
+                    resolved + rel.addend
+                }
+                else -> rel.target_va + rel.addend
+            }
+            common.link_put64(^buf, rel.offset, target)
+        }
+        writes.push(PatchWrite{offset: new_data_offs[idx], bytes: buf})
+        meta.total_patched_bytes += item.bytes.len()
+    }
+
+    // 6. Place changed functions (in-place or moved to P2) and prepare trampolines.
+    ^changed_rec_indices: [Int]{}
+    ^prev_va_for_changed: [Int]{}
+    loop (fi, fn_item) in req.changed_functions {
+        sym: changed_syms[fi]
+        ^rec_idx: rec_by_idx.get(sym.index) ?? -1
+        if rec_idx < 0 {
+            slot: patch_slot_for_va(occupied_starts, base_text_end, sym.value, sym.size)
+            rec_idx = meta.records.len()
+            rec_by_idx[sym.index] = rec_idx
+            meta.records.push(PatchFnRecord{
+                symbol: sym.name.copy(), old_va: sym.value, old_slot: slot, cur_va: sym.value, cur_slot: slot,
+                cur_size: sym.size, sym_idx: sym.index, fde_off: -1, fde_len: 0, fde_in_p1: false, addr_idx: -1,
+                dl_seq_off: -1, dl_seq_len: 0, has_jl: false, jl_name: "", jl_file: "", jl_dir: "", jl_decl: 0,
+                jl_rows: [U8]{}, jl_sites: [emission.X64InlineSite]{}, jl_site_files: [String]{}, jl_runs: [emission.X64InlineRange]{},
+            })
+        }
+        prev_va_for_changed.push(meta.records[rec_idx].cur_va)
+        changed_rec_indices.push(rec_idx)
+        align: if fn_item.align > link_mod.X64_FUNCTION_ALIGN { fn_item.align } else { link_mod.X64_FUNCTION_ALIGN }
+        if {
+            fn_item.code.len() <= meta.records[rec_idx].cur_slot -> {
+                meta.records[rec_idx].cur_size = fn_item.code.len()
+                stats.in_place += 1
+            }
+            else -> {
+                // Erase previous P2 slot with int3 if this function was already moved before.
+                if meta.records[rec_idx].cur_va != meta.records[rec_idx].old_va {
+                    old_p2_off: patch_va_to_file(meta, meta.records[rec_idx].cur_va)
+                    if old_p2_off >= 0 {
+                        ^dead: [U8]{}
+                        common.link_pad_to(^dead, meta.records[rec_idx].cur_slot, 0xcc)
+                        writes.push(PatchWrite{offset: old_p2_off, bytes: dead})
+                    }
+                }
+                prev_p2_used: meta.p2_text_used
+                at: common.link_align(prev_p2_used, align)
+                slot_len: common.link_align(fn_item.code.len(), link_mod.X64_FUNCTION_ALIGN)
+                if at + slot_len > X64_PATCH_P2_VA_CAP { return patch_refuse("patch .text arena (P2) VA window full") }
+                if at > prev_p2_used {
+                    ^gap_pad: [U8]{}
+                    common.link_pad_to(^gap_pad, at - prev_p2_used, 0xcc)
+                    writes.push(PatchWrite{offset: meta.p2_file_off + prev_p2_used, bytes: gap_pad})
+                }
+                new_va: meta.p2_vaddr + at
+                meta.p2_text_used = at + slot_len
+                meta.records[rec_idx].cur_va = new_va
+                meta.records[rec_idx].cur_slot = slot_len
+                meta.records[rec_idx].cur_size = fn_item.code.len()
+                // 5-byte jmp rel32 trampoline at canonical old_va (retargeted directly on 2nd move).
+                tramp_disp: new_va - (meta.records[rec_idx].old_va + 5)
+                if !common.link_fits32(tramp_disp) { return patch_refuse("trampoline rel32 out of range for `{fn_item.symbol}`") }
+                ^tramp: [U8]{U8{0xe9}}
+                common.elf64_u32(^tramp, tramp_disp)
+                common.link_pad_to(^tramp, meta.records[rec_idx].old_slot, 0xcc)
+                old_file_off: patch_va_to_file(meta, meta.records[rec_idx].old_va)
+                if old_file_off < 0 { return patch_refuse("old_va outside .text for `{fn_item.symbol}`") }
+                writes.push(PatchWrite{offset: old_file_off, bytes: tramp})
+                stats.moved += 1
+            }
+        }
+        meta.total_patched_bytes += fn_item.code.len()
+    }
+    if meta.records.len() > X64_PATCH_MAX_FUNCTIONS { return patch_refuse("exceeded max patched functions ({X64_PATCH_MAX_FUNCTIONS})") }
+    if meta.total_patched_bytes > X64_PATCH_MAX_BYTES { return patch_refuse("exceeded max patched bytes ({X64_PATCH_MAX_BYTES})") }
+
+    // 7. Relocate every changed function's code and queue its code write.
+    loop (fi, fn_item) in req.changed_functions {
+        rec: meta.records[changed_rec_indices[fi]]
+        ^code: fn_item.code.copy()
+        loop rel in fn_item.relocs {
+            if rel.at < 0 || rel.at + 4 > code.len() { return patch_refuse("reloc offset out of range in `{fn_item.symbol}`") }
+            target_va: if rel.kind == {
+                // Route existing-function calls through canonical `old_va` (0 hops when
+                // unmoved, 1 hop when moved) so a caller in P2 never goes stale if its
+                // callee moves a 2nd/Nth time and erases its previous P2 slot.
+                X64_PATCH_RELOC_CALL_OR_JUMP -> patch_resolve_va(rec_by_idx, meta.records, syms, rel.symbol, rel.sym_index, req.plant == 5, "unknown call target `{rel.symbol}` in `{fn_item.symbol}`") !! return patch_refuse(err.message)
+                X64_PATCH_RELOC_FUNCTION_ADDRESS -> patch_resolve_va(rec_by_idx, meta.records, syms, rel.symbol, rel.sym_index, false, "unknown function address `{rel.symbol}` in `{fn_item.symbol}`") !! return patch_refuse(err.message)
+                X64_PATCH_RELOC_NEW_DATA -> {
+                    if rel.data_index < 0 || rel.data_index >= new_data_vas.len() {
+                        return patch_refuse("new_data reloc index {rel.data_index} out of range in `{fn_item.symbol}`")
+                    }
+                    new_data_vas[rel.data_index]
+                }
+                X64_PATCH_RELOC_EXISTING_SYMBOL -> {
+                    s: patch_lookup_sym(syms, rel.symbol, rel.sym_index, "unknown symbol `{rel.symbol}` in `{fn_item.symbol}`") !! return patch_refuse(err.message)
+                    s.value
+                }
+                X64_PATCH_RELOC_EXISTING_DATA_AT -> rel.data_va
+                else -> return patch_refuse("unknown reloc kind {rel.kind} in `{fn_item.symbol}`")
+            }
+            disp: target_va + rel.addend - 4 - (rec.cur_va + rel.at)
+            if !common.link_fits32(disp) { return patch_refuse("rel32 out of range in `{fn_item.symbol}`") }
+            common.link_put32(^code, rel.at, disp)
+        }
+        common.link_pad_to(^code, rec.cur_slot, 0xcc)
+        dst_off: patch_va_to_file(meta, rec.cur_va)
+        if dst_off < 0 { return patch_refuse("target VA outside .text/P2 for `{fn_item.symbol}`") }
+        writes.push(PatchWrite{offset: dst_off, bytes: code})
+    }
+
+    // 8. Build updated section headers list (assigning P2 .text and optional P1 .eh_frame indices).
+    ^new_headers: [common.LinkSectionHeader]{}
+    loop k in 1..<view.headers.len() {
+        if k == view.shstrndx || k == view.patch_shidx || k == view.command_shidx { skip }
+        new_headers.push(view.headers[k].copy())
+    }
+    if first_patch {
+        meta.p2_text_shidx = new_headers.len() + 1
+        new_headers.push(common.LinkSectionHeader{
+            name: ".text", kind: common.LINK_SHT_PROGBITS, flags: 6, addr: meta.p2_vaddr,
+            offset: meta.p2_file_off, size: meta.p2_text_used, link: 0, info: 0, align: 16, entry_size: 0,
+        })
+        meta.p1_eh_shidx = new_headers.len() + 1
+        new_headers.push(common.LinkSectionHeader{
+            name: ".eh_frame", kind: common.LINK_SHT_PROGBITS, flags: 2, addr: meta.p1_vaddr + X64_PATCH_P1_EH_OFF,
+            offset: meta.p1_file_off + X64_PATCH_P1_EH_OFF, size: 0, link: 0, info: 0, align: 8, entry_size: 0,
+        })
+    }
+
+    // 9. Update `.symtab` in place (18 bytes: st_shndx, st_value, st_size).
+    symtab_off: view.headers[view.symtab_shidx].offset
+    loop fi in 0..<req.changed_functions.len() {
+        rec: meta.records[changed_rec_indices[fi]]
+        shndx: if rec.cur_va == rec.old_va { meta.base_text_shidx } else { meta.p2_text_shidx }
+        ^srow: [U8]{}
+        common.elf64_u16(^srow, shndx)
+        common.elf64_u64(^srow, rec.cur_va)
+        common.elf64_u64(^srow, rec.cur_size)
+        writes.push(PatchWrite{offset: symtab_off + rec.sym_idx * 24 + 6, bytes: srow})
+    }
+
+    // 10. Update `.eh_frame`: in place if FDE fits, else zero old range + append to P1 `.eh_frame`.
+    if view.eh_shidx >= 0 && req.changed_functions.len() > 0 {
+        base_eh_bytes: patch_files.read_at(req.path, meta.base_eh_file_off, meta.base_eh_size) !! return patch_refuse("couldn't read .eh_frame: {err:Debug}")
+        loop (fi, fn_item) in req.changed_functions {
+            ri: changed_rec_indices[fi]
+            prev_va: prev_va_for_changed[fi]
+            if meta.records[ri].fde_off < 0 {
+                found: patch_find_fde(base_eh_bytes, meta.base_eh_vaddr, meta.base_eh_file_off, prev_va)
+                if found[0] >= 0 {
+                    meta.records[ri].fde_off = found[0]
+                    meta.records[ri].fde_len = found[1]
+                    meta.records[ri].fde_in_p1 = false
+                }
+            }
+            rec: meta.records[ri]
+            if rec.fde_off >= 0 && !rec.fde_in_p1 {
+                rel_off: rec.fde_off - meta.base_eh_file_off
+                fde_va: meta.base_eh_vaddr + rel_off
+                old_cid: patch_u32(base_eh_bytes, rel_off + 4)
+                candidate: patch_build_fde(fde_va, old_cid, rec.cur_va, rec.cur_size, fn_item.debug.cfi) !! return patch_refuse(err.message)
+                if candidate.len() <= rec.fde_len {
+                    ^padded: candidate
+                    common.link_pad_to(^padded, rec.fde_len, 0)
+                    common.patch_length(^padded, 0)
+                    writes.push(PatchWrite{offset: rec.fde_off, bytes: padded})
+                    skip
+                }
+            }
+            // FDE grew past its old slot (or was already in P1 and grew): move to P1 `.eh_frame`.
+            if syms.has_unwinder { return patch_refuse("unwind table overflow with linked unwinder for `{fn_item.symbol}`") }
+            if rec.fde_off >= 0 {
+                // Zero old FDE address_range so no unwinder matches it.
+                writes.push(PatchWrite{offset: rec.fde_off + 12, bytes: [U8]{U8{0}, U8{0}, U8{0}, U8{0}}})
+            }
+            if meta.p1_eh_used == 0 {
+                cie: patch_build_cie()
+                cie_len: cie.len()
+                writes.push(PatchWrite{offset: meta.p1_file_off + X64_PATCH_P1_EH_OFF, bytes: cie})
+                meta.p1_eh_used = cie_len
+            }
+            fde_rel: meta.p1_eh_used
+            fde_va: meta.p1_vaddr + X64_PATCH_P1_EH_OFF + fde_rel
+            new_fde: patch_build_fde(fde_va, fde_rel + 4, rec.cur_va, rec.cur_size, fn_item.debug.cfi) !! return patch_refuse(err.message)
+            if fde_rel + new_fde.len() + 4 > X64_PATCH_P1_EH_CAP { return patch_refuse("patch .eh_frame arena full") }
+            ^with_term: new_fde.copy()
+            common.elf64_u32(^with_term, 0)
+            writes.push(PatchWrite{offset: meta.p1_file_off + X64_PATCH_P1_EH_OFF + fde_rel, bytes: with_term})
+            meta.records[ri].fde_off = meta.p1_file_off + X64_PATCH_P1_EH_OFF + fde_rel
+            meta.records[ri].fde_len = new_fde.len()
+            meta.records[ri].fde_in_p1 = true
+            meta.p1_eh_used = fde_rel + new_fde.len()
+        }
+    }
+
+    // 11. Update `.debug_addr` in place for moved functions.
+    if view.addr_shidx >= 0 && stats.moved > 0 {
+        addr_bytes: patch_files.read_at(req.path, meta.base_addr_off, meta.base_addr_size) !! return patch_refuse("couldn't read .debug_addr: {err:Debug}")
+        loop fi in 0..<req.changed_functions.len() {
+            ri: changed_rec_indices[fi]
+            prev_va: prev_va_for_changed[fi]
+            if meta.records[ri].cur_va == prev_va { skip }
+            if meta.records[ri].addr_idx < 0 {
+                meta.records[ri].addr_idx = patch_find_addr_slot(addr_bytes, prev_va)
+            }
+            if meta.records[ri].addr_idx >= 0 {
+                ^word: [U8]{}
+                common.elf64_u64(^word, meta.records[ri].cur_va)
+                writes.push(PatchWrite{offset: meta.base_addr_off + 8 + meta.records[ri].addr_idx * 8, bytes: word})
+            }
+        }
+    }
+
+    // 12. Update `.debug_jetsource` digests in place.
+    if view.jetsource_shidx >= 0 && req.changed_sources.len() > 0 {
+        jsh: view.headers[view.jetsource_shidx]
+        js_bytes: patch_files.read_at(req.path, jsh.offset, jsh.size) !! return patch_refuse("couldn't read .debug_jetsource: {err:Debug}")
+        ^src_offsets: [String:Int]{}
+        ^pos: 0
+        loop pos < js_bytes.len() {
+            end: common.link_debug_cstr_end(js_bytes, pos)
+            if end + 32 > js_bytes.len() { break }
+            pstr: common.x64_jetline_text(js_bytes, pos)
+            src_offsets[pstr] = end
+            pos = end + 32
+        }
+        loop src in req.changed_sources {
+            if src.digest.len() != 32 { return patch_refuse("changed source `{src.path}` digest must be 32 bytes") }
+            off: src_offsets.get(src.path) ?? return patch_refuse("new source `{src.path}` not in .debug_jetsource")
+            writes.push(PatchWrite{offset: jsh.offset + off, bytes: src.digest.copy()})
+        }
+    }
+
+    // 13. Update `.debug_jetline` (Block 0) and collect line-shifted functions.
+    ^shifted_rec_indices: [Int]{}
+    ^shifted_body_offs: [Int]{}
+    if view.jl_shidx >= 0 {
+        // Populate changed functions' jetline records.
+        loop (fi, fn_item) in req.changed_functions {
+            ri: changed_rec_indices[fi]
+            if fn_item.source.file >= 0 && fn_item.source.line > 0 {
+                ^rb: [U8]{}
+                common.x64_jetline_rows(^rb, fn_item.debug.lines)
+                meta.records[ri].has_jl = true
+                meta.records[ri].jl_name = if fn_item.source.name != "" { fn_item.source.name.copy() } else { fn_item.symbol.copy() }
+                meta.records[ri].jl_file = if fn_item.source.file < req.debug_files.len() { req.debug_files[fn_item.source.file].copy() } else { "" }
+                meta.records[ri].jl_dir = req.debug_dir.copy()
+                meta.records[ri].jl_decl = fn_item.source.line
+                meta.records[ri].jl_rows = rb
+                meta.records[ri].jl_sites = fn_item.source.inlines.copy()
+                meta.records[ri].jl_site_files = patch_inline_site_files(fn_item.source.inlines, req.debug_files)
+                meta.records[ri].jl_runs = fn_item.debug.inlines.copy()
+            }
+        }
+        // Handle line_shifts (unchanged functions behind an added/removed line).
+        if req.line_shifts.len() > 0 {
+            jl_hdr: view.headers[view.jl_shidx]
+            old_jl_bytes: patch_files.read_at(req.path, jl_hdr.offset, jl_hdr.size) !! return patch_refuse("couldn't read .debug_jetline: {err:Debug}")
+            parsed_jl: jetline.x64_jetline_parse(old_jl_bytes.copy())
+            loop (si_idx, shift) in req.line_shifts {
+                sym: shifted_syms[si_idx]
+                ^ri: rec_by_idx.get(sym.index) ?? -1
+                if ri < 0 {
+                    slot: patch_slot_for_va(occupied_starts, base_text_end, sym.value, sym.size)
+                    ri = meta.records.len()
+                    rec_by_idx[sym.index] = ri
+                    meta.records.push(PatchFnRecord{
+                        symbol: sym.name.copy(), old_va: sym.value, old_slot: slot, cur_va: sym.value, cur_slot: slot,
+                        cur_size: sym.size, sym_idx: sym.index, fde_off: -1, fde_len: 0, fde_in_p1: false, addr_idx: -1,
+                        dl_seq_off: -1, dl_seq_len: 0, has_jl: false, jl_name: "", jl_file: "", jl_dir: "", jl_decl: 0,
+                        jl_rows: [U8]{}, jl_sites: [emission.X64InlineSite]{}, jl_site_files: [String]{}, jl_runs: [emission.X64InlineRange]{},
+                    })
+                }
+                if {
+                    shift.explicit -> {
+                        ^rb: [U8]{}
+                        common.x64_jetline_rows(^rb, shift.lines)
+                        meta.records[ri].has_jl = true
+                        meta.records[ri].jl_name = if shift.name != "" { shift.name.copy() } else { sym.name.copy() }
+                        meta.records[ri].jl_file = if shift.file >= 0 && shift.file < req.debug_files.len() { req.debug_files[shift.file].copy() } else { "" }
+                        meta.records[ri].jl_dir = req.debug_dir.copy()
+                        meta.records[ri].jl_decl = shift.decl
+                        meta.records[ri].jl_rows = rb
+                        meta.records[ri].jl_sites = shift.inline_sites.copy()
+                        meta.records[ri].jl_site_files = patch_inline_site_files(shift.inline_sites, req.debug_files)
+                        meta.records[ri].jl_runs = shift.inlines.copy()
+                    }
+                    else -> {
+                        // Refuse delta_lines when this function has inline entries (either in Block 0 or in base blocks).
+                        if {
+                            meta.records[ri].has_jl -> {
+                                if meta.records[ri].jl_sites.len() > 0 && meta.records[ri].jl_runs.len() > 0 {
+                                    return patch_refuse("delta_lines refused on `{shift.symbol}` with inline entries; supply explicit lines")
+                                }
+                            }
+                            else -> {
+                                ^b_at: 0
+                                loop b_at + 20 <= old_jl_bytes.len() {
+                                    if patch_jetline_has_inline(old_jl_bytes, b_at, meta.records[ri].cur_va) {
+                                        return patch_refuse("delta_lines refused on `{shift.symbol}` with inline entries; supply explicit lines")
+                                    }
+                                    b_len: patch_u32(old_jl_bytes, b_at)
+                                    if b_len < 16 { break }
+                                    b_at += 4 + b_len
+                                }
+                            }
+                        }
+                        found_idx: jetline.x64_jetline_find(parsed_jl, meta.records[ri].cur_va)
+                        if found_idx < 0 { return patch_refuse("line-shifted function `{shift.symbol}` not found in .debug_jetline") }
+                        jf: parsed_jl.functions[found_idx]
+                        old_rows: parsed_jl.table[jf.rows..<jf.rows_end].copy()
+                        meta.records[ri].has_jl = true
+                        meta.records[ri].jl_name = jf.name.copy()
+                        meta.records[ri].jl_file = jf.file.copy()
+                        meta.records[ri].jl_dir = jf.dir.copy()
+                        meta.records[ri].jl_decl = jf.decl + shift.delta_lines
+                        meta.records[ri].jl_rows = patch_shift_jetline_rows(old_rows, shift.delta_lines)
+                        meta.records[ri].jl_sites = [emission.X64InlineSite]{}
+                        meta.records[ri].jl_site_files = [String]{}
+                        meta.records[ri].jl_runs = [emission.X64InlineRange]{}
+                    }
+                }
+                shifted_rec_indices.push(ri)
+                shifted_body_offs.push(0)
+                stats.line_shifted += 1
+            }
+        }
+        if req.plant == 3 {
+            loop k in 0..<meta.records.len() {
+                n: meta.records[k].jl_site_files.len()
+                meta.records[k].jl_site_files = [loop _ in 0..<n { req.debug_files[req.debug_files.len() - 1].copy() }]
+            }
+        }
+        block0: patch_build_jetline_block0(meta.records, req.debug_dir, X64_PATCH_JL_BLOCK0_CAP) !! return patch_refuse(err.message)
+        writes.push(PatchWrite{offset: meta.jl_file_off, bytes: block0})
+    }
+
+    // 14. Update `.debug_line` (DWARF 5): NOP old sequences + append new sequences in slack.
+    if view.dl_shidx >= 0 && (req.changed_functions.len() > 0 || shifted_rec_indices.len() > 0) {
+        dl_hdr_sec: view.headers[view.dl_shidx]
+        old_dl_bytes: patch_files.read_at(req.path, dl_hdr_sec.offset, dl_hdr_sec.size) !! return patch_refuse("couldn't read .debug_line: {err:Debug}")
+        dl_hdr: patch_parse_debug_line_header(old_dl_bytes) ?? return patch_refuse("unsupported .debug_line header")
+        ^wanted_vas: [Int:Bool]{}
+        loop fi in 0..<req.changed_functions.len() {
+            if meta.records[changed_rec_indices[fi]].dl_seq_off < 0 { wanted_vas[prev_va_for_changed[fi]] = true }
+        }
+        loop ri in shifted_rec_indices {
+            if meta.records[ri].dl_seq_off < 0 { wanted_vas[meta.records[ri].cur_va] = true }
+        }
+        found_seqs: if wanted_vas.len() > 0 { patch_find_debug_line_seqs(old_dl_bytes, dl_hdr, wanted_vas) } else { [Int:[Int]]{} }
+        ^appended_dl: [U8]{}
+        // Changed functions' sequences.
+        loop (fi, fn_item) in req.changed_functions {
+            ri: changed_rec_indices[fi]
+            if meta.records[ri].dl_seq_off < 0 {
+                if found_seqs.get(prev_va_for_changed[fi]) == .Val(pair) {
+                    meta.records[ri].dl_seq_off = pair[0]
+                    meta.records[ri].dl_seq_len = pair[1]
+                }
+            }
+            if meta.records[ri].dl_seq_off >= 0 && meta.records[ri].dl_seq_len >= 2 {
+                writes.push(PatchWrite{offset: meta.dl_file_off + meta.records[ri].dl_seq_off, bytes: patch_debug_line_nops(meta.records[ri].dl_seq_len)})
+            }
+            fname: meta.records[ri].jl_file
+            fidx: dl_hdr.file_to_index.get(fname) ?? (if fn_item.source.file >= 0 { fn_item.source.file + 1 } else { -1 })
+            seq: patch_encode_debug_line_seq(meta.records[ri].cur_va, meta.records[ri].cur_size, fidx, fn_item.debug.body, fn_item.debug.lines)
+            if seq.len() > 0 {
+                new_seq_off: meta.dl_base_size + meta.dl_used + appended_dl.len()
+                meta.records[ri].dl_seq_off = new_seq_off
+                meta.records[ri].dl_seq_len = seq.len()
+                appended_dl.extend(seq)
+            }
+        }
+        // Line-shifted unchanged functions' sequences.
+        loop (si, ri) in shifted_rec_indices {
+            if meta.records[ri].dl_seq_off < 0 {
+                if found_seqs.get(meta.records[ri].cur_va) == .Val(pair) {
+                    meta.records[ri].dl_seq_off = pair[0]
+                    meta.records[ri].dl_seq_len = pair[1]
+                }
+            }
+            if meta.records[ri].dl_seq_off >= 0 && meta.records[ri].dl_seq_len >= 2 {
+                writes.push(PatchWrite{offset: meta.dl_file_off + meta.records[ri].dl_seq_off, bytes: patch_debug_line_nops(meta.records[ri].dl_seq_len)})
+            }
+            fidx: dl_hdr.file_to_index.get(meta.records[ri].jl_file) ?? 1
+            decoded_rows: patch_decode_jetline_rows(meta.records[ri].jl_rows)
+            seq: patch_encode_debug_line_seq(meta.records[ri].cur_va, meta.records[ri].cur_size, fidx, shifted_body_offs[si], decoded_rows)
+            if seq.len() > 0 {
+                new_seq_off: meta.dl_base_size + meta.dl_used + appended_dl.len()
+                meta.records[ri].dl_seq_off = new_seq_off
+                meta.records[ri].dl_seq_len = seq.len()
+                appended_dl.extend(seq)
+            }
+        }
+        if meta.dl_used + appended_dl.len() > X64_PATCH_DL_SLACK_CAP { return patch_refuse("patch .debug_line slack full") }
+        if appended_dl.len() > 0 {
+            appended_len: appended_dl.len()
+            writes.push(PatchWrite{offset: meta.dl_file_off + meta.dl_base_size + meta.dl_used, bytes: appended_dl})
+            meta.dl_used += appended_len
+            ^ulen: [U8]{}
+            common.elf64_u32(^ulen, meta.dl_base_size + meta.dl_used - 4)
+            writes.push(PatchWrite{offset: meta.dl_file_off, bytes: ulen})
+        }
+    }
+
+    // 15. Update inline `.note.gnu.build-id` (if present without `.gnu_debuglink`).
+    meta.generation += 1
+    if view.build_id_shidx >= 0 {
+        bh: view.headers[view.build_id_shidx]
+        if bh.size >= 36 && bh.offset + 36 <= view.file_size {
+            old_note: patch_files.read_at(req.path, bh.offset, 36) !! return patch_refuse("couldn't read build-id: {err:Debug}")
+            ^manifest: old_note[16..<36].copy()
+            patch_push_str(^manifest, meta.state_key)
+            common.elf64_u32(^manifest, meta.generation)
+            loop rec in meta.records {
+                patch_push_str(^manifest, rec.symbol)
+                common.elf64_u64(^manifest, rec.cur_va)
+                common.elf64_u32(^manifest, rec.cur_size)
+            }
+            digest: patch_crypto.sha256(manifest).bytes
+            writes.push(PatchWrite{offset: bh.offset + 16, bytes: digest[0..<20].copy()})
+        }
+    }
+
+    // 16. Build relocated program headers in P1, updated section headers, and EOF metadata.
+    ^phdr_table: [U8]{}
+    new_phnum: if first_patch { view.phnum + 3 } else { view.phnum }
+    if new_phnum * 56 > X64_PATCH_P1_RODATA_OFF { return patch_refuse("program header table exceeds P1 header page") }
+    p2_map_size: common.link_align(if meta.p2_text_used > 0 { meta.p2_text_used } else { common.LINK_PAGE }, common.LINK_PAGE)
+    if {
+        first_patch -> {
+            // Keep existing headers in order; update any PT_PHDR; append P1 (R), P3 (RW), P2 (RX) in ascending vaddr order.
+            phdr_table.extend(view.phdrs.copy())
+            loop k in 0..<view.phnum {
+                if patch_u32(phdr_table, k * 56) != 6 { skip }
+                common.link_put64(^phdr_table, k * 56 + 8, meta.p1_file_off)
+                common.link_put64(^phdr_table, k * 56 + 16, meta.p1_vaddr)
+                common.link_put64(^phdr_table, k * 56 + 24, meta.p1_vaddr)
+                common.link_put64(^phdr_table, k * 56 + 32, new_phnum * 56)
+                common.link_put64(^phdr_table, k * 56 + 40, new_phnum * 56)
+            }
+            common.link_phdr(^phdr_table, meta.p1_file_off, 1, 4, meta.p1_vaddr, X64_PATCH_P1_SIZE, X64_PATCH_P1_SIZE, common.LINK_PAGE)
+            common.link_phdr(^phdr_table, meta.p3_file_off, 1, 6, meta.p3_vaddr, X64_PATCH_P3_SIZE, X64_PATCH_P3_SIZE, common.LINK_PAGE)
+            common.link_phdr(^phdr_table, meta.p2_file_off, 1, 5, meta.p2_vaddr, p2_map_size, p2_map_size, common.LINK_PAGE)
+        }
+        else -> {
+            phdr_table.extend(view.phdrs.copy())
+            // Update P2's p_filesz and p_memsz (the last PT_LOAD in the table).
+            last_row: (view.phnum - 1) * 56
+            common.link_put64(^phdr_table, last_row + 32, p2_map_size)
+            common.link_put64(^phdr_table, last_row + 40, p2_map_size)
+        }
+    }
+    writes.push(PatchWrite{offset: meta.p1_file_off, bytes: phdr_table})
+
+    // Refresh section header offsets & sizes for relocated / grown sections.
+    loop i in 0..<new_headers.len() {
+        shidx: i + 1
+        if shidx == meta.p2_text_shidx {
+            new_headers[i].offset = meta.p2_file_off
+            new_headers[i].addr = meta.p2_vaddr
+            new_headers[i].size = meta.p2_text_used
+        }
+        if shidx == meta.p1_eh_shidx {
+            new_headers[i].offset = meta.p1_file_off + X64_PATCH_P1_EH_OFF
+            new_headers[i].addr = meta.p1_vaddr + X64_PATCH_P1_EH_OFF
+            new_headers[i].size = if meta.p1_eh_used > 0 { meta.p1_eh_used + 4 } else { 0 }
+        }
+        if new_headers[i].name == ".debug_jetline" && view.jl_shidx >= 0 {
+            new_headers[i].offset = meta.jl_file_off
+            new_headers[i].size = X64_PATCH_JL_BLOCK0_CAP + meta.jl_base_size
+        }
+        if new_headers[i].name == ".debug_line" && view.dl_shidx >= 0 {
+            new_headers[i].offset = meta.dl_file_off
+            new_headers[i].size = meta.dl_base_size + meta.dl_used
+        }
+    }
+
+    // Read existing `.jet_command` if preserved and not overridden.
+    ^cmd_bytes: [U8]{}
+    if {
+        req.command_record == .Val(updated_cmd) -> cmd_bytes = updated_cmd.copy()
+        view.command_shidx >= 0 -> {
+            ch: view.headers[view.command_shidx]
+            if ch.size > 0 && ch.offset + ch.size <= view.file_size {
+                cmd_bytes = patch_files.read_at(req.path, ch.offset, ch.size) !! [U8]{}
+            }
+        }
+        else -> {}
+    }
+
+    // Build EOF tail: [.jet_command] + .jet.patch + .shstrtab + section headers.
+    eof_at: meta.p2_file_off + p2_map_size
+    ^eof_bytes: [U8]{}
+    if cmd_bytes.len() > 0 {
+        common.elf64_pad(^eof_bytes, 8)
+        cmd_off: eof_at + eof_bytes.len()
+        eof_bytes.extend(cmd_bytes.copy())
+        new_headers.push(common.LinkSectionHeader{
+            name: ".jet_command", kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0,
+            offset: cmd_off, size: cmd_bytes.len(), link: 0, info: 0, align: 8, entry_size: 8,
+        })
+    }
+    common.elf64_pad(^eof_bytes, 8)
+    patch_sec_off: eof_at + eof_bytes.len()
+    meta_bytes: patch_encode_meta(meta)
+    eof_bytes.extend(meta_bytes.copy())
+    new_headers.push(common.LinkSectionHeader{
+        name: X64_PATCH_SECTION_NAME, kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0,
+        offset: patch_sec_off, size: meta_bytes.len(), link: 0, info: 0, align: 8, entry_size: 0,
+    })
+    new_shoff: common.link_write_section_headers(^eof_bytes, eof_at, new_headers)
+    new_shnum: new_headers.len() + 2
+    ^new_ehdr: view.ehdr.copy()
+    common.link_put64(^new_ehdr, 32, meta.p1_file_off)
+    common.link_put16(^new_ehdr, 56, new_phnum)
+    common.link_elf_sections(^new_ehdr, new_shoff, new_shnum)
+
+    // 17. Busy (ETXTBSY) probe & atomic staging write.
+    pid: patch_sys.pid()
+    ^staging: ""
+    ^copied_on_busy: false
+    if {
+        patch_files.write_at(req.path, 0, [U8]{}) == .Err(_) -> {
+            // Old binary is running (ETXTBSY) or unwritable: copy to a fresh inode.
+            staging = "{req.path}.{pid}.new"
+            patch_files.copy(req.path, staging) !! return patch_refuse("old executable is busy and copy failed: {err:Debug}")
+            copied_on_busy = true
+        }
+        else -> {
+            staging = "{req.path}.{pid}.patch"
+            patch_files.rename(req.path, staging) !! return patch_refuse("couldn't stage old executable: {err:Debug}")
+        }
+    }
+    stats.copied_on_busy = copied_on_busy
+
+    // On first patch, initialize P1/P3/P2 backing bytes and copy .debug_jetline & .debug_line once.
+    // On any failure after staging, remove `staging` so no half-written file stays behind;
+    // the caller sees `patched: false` (and absent `req.path` if not busy) and links in full.
+    if first_patch {
+        ^zeros_p13: [U8]{}
+        common.link_pad_to(^zeros_p13, X64_PATCH_P1_SIZE + X64_PATCH_P3_SIZE, 0)
+        if patch_files.write_at(staging, meta.p1_file_off, zeros_p13) == .Err(err) {
+            patch_files.remove(staging).drop("cleanup failed staging")
+            return patch_refuse("couldn't allocate P1/P3 arenas: {err:Debug}")
+        }
+        stats.bytes_written += zeros_p13.len()
+        if view.jl_shidx >= 0 {
+            jl_copy_err: patch_copy_range(staging, view.headers[view.jl_shidx].offset, meta.jl_file_off + X64_PATCH_JL_BLOCK0_CAP, meta.jl_base_size)
+            if jl_copy_err != "" {
+                patch_files.remove(staging).drop("cleanup failed staging")
+                return patch_refuse(jl_copy_err)
+            }
+            stats.bytes_written += meta.jl_base_size
+        }
+        if view.dl_shidx >= 0 {
+            dl_copy_err: patch_copy_range(staging, view.headers[view.dl_shidx].offset, meta.dl_file_off, meta.dl_base_size)
+            if dl_copy_err != "" {
+                patch_files.remove(staging).drop("cleanup failed staging")
+                return patch_refuse(dl_copy_err)
+            }
+            ^dl_slack: [U8]{}
+            common.link_pad_to(^dl_slack, X64_PATCH_DL_SLACK_CAP, 0)
+            if patch_files.write_at(staging, meta.dl_file_off + meta.dl_base_size, dl_slack) == .Err(err) {
+                patch_files.remove(staging).drop("cleanup failed staging")
+                return patch_refuse("couldn't reserve .debug_line slack: {err:Debug}")
+            }
+            stats.bytes_written += meta.dl_base_size + dl_slack.len()
+        }
+    }
+    // Ensure P2 backing bytes up to p2_map_size are int3-filled on first patch or growth.
+    if first_patch || p2_map_size > 0 {
+        ^p2_pad: [U8]{}
+        pad_from: meta.p2_text_used
+        if p2_map_size > pad_from {
+            common.link_pad_to(^p2_pad, p2_map_size - pad_from, 0xcc)
+            if patch_files.write_at(staging, meta.p2_file_off + pad_from, p2_pad) == .Err(err) {
+                patch_files.remove(staging).drop("cleanup failed staging")
+                return patch_refuse("couldn't pad P2: {err:Debug}")
+            }
+            stats.bytes_written += p2_pad.len()
+        }
+    }
+
+    loop w in writes {
+        if patch_files.write_at(staging, w.offset, w.bytes) == .Err(err) {
+            patch_files.remove(staging).drop("cleanup failed staging")
+            return patch_refuse("couldn't apply patch at {w.offset}: {err:Debug}")
+        }
+        stats.bytes_written += w.bytes.len()
+    }
+    if patch_files.write_at(staging, eof_at, eof_bytes) == .Err(err) {
+        patch_files.remove(staging).drop("cleanup failed staging")
+        return patch_refuse("couldn't write EOF metadata: {err:Debug}")
+    }
+    stats.bytes_written += eof_bytes.len()
+    if patch_files.write_at(staging, 0, new_ehdr) == .Err(err) {
+        patch_files.remove(staging).drop("cleanup failed staging")
+        return patch_refuse("couldn't update ELF header: {err:Debug}")
+    }
+    stats.bytes_written += new_ehdr.len()
+
+    if copied_on_busy {
+        if patch_files.set_mode(staging, 0o755) == .Err(err) {
+            patch_files.remove(staging).drop("cleanup failed copy")
+            return patch_refuse("couldn't chmod patched copy: {err:Debug}")
+        }
+    }
+    if patch_files.rename(staging, req.path) == .Err(err) {
+        patch_files.remove(staging).drop("cleanup failed staging")
+        return patch_refuse("couldn't publish patched executable: {err:Debug}")
+    }
+    new_stamp: x64_patch_file_stamp(req.path)
+    X64PatchResult{patched: true, refused_reason: "", new_stamp: new_stamp, stats: stats}
+}
+
+// ---------------------------------------------------------------------------
+// Piece-by-piece equivalence verifier (used by tests and planted mutation checks).
+
+priv VerifySym: struct {
+    name: String,
+    va: Int,
+    size: Int,
+    file_off: Int,
+}
+
+priv verify_load_syms: fn(elf: [U8]) -> [String:VerifySym] {
+    ^out: [String:VerifySym]{}
+    shoff: patch_u64(elf, 40)
+    shnum: patch_u16(elf, 60)
+    ^sym_off: -1
+    ^sym_sz: 0
+    ^str_off: -1
+    ^sec_offs: [Int]{}
+    ^sec_vas: [Int]{}
+    loop k in 0..<shnum {
+        at: shoff + k * 64
+        kind: patch_u32(elf, at + 4)
+        sec_vas.push(patch_u64(elf, at + 16))
+        sec_offs.push(patch_u64(elf, at + 24))
+        if kind == common.LINK_SHT_SYMTAB {
+            sym_off = patch_u64(elf, at + 24)
+            sym_sz = patch_u64(elf, at + 32)
+            link_idx: patch_u32(elf, at + 40)
+            str_off = patch_u64(elf, shoff + link_idx * 64 + 24)
+        }
+    }
+    if sym_off < 0 || str_off < 0 { return out }
+    count: sym_sz /% 24
+    loop i in 1..<count {
+        at: sym_off + i * 24
+        st_info: Int{elf[at + 4]}
+        if (st_info & 15) != 2 { skip }
+        st_name: patch_u32(elf, at)
+        st_shndx: patch_u16(elf, at + 6)
+        st_val: patch_u64(elf, at + 8)
+        st_sz: patch_u64(elf, at + 16)
+        if st_name == 0 || st_shndx == 0 || st_shndx >= shnum { skip }
+        name: common.x64_jetline_text(elf, str_off + st_name)
+        if name == "" { skip }
+        foff: sec_offs[st_shndx] + (st_val - sec_vas[st_shndx])
+        key: name.copy()
+        out[key] = VerifySym{name: name, va: st_val, size: st_sz, file_off: foff}
+    }
+    out
+}
+
+priv verify_va_to_sym: fn(syms: [String:VerifySym], va: Int) -> String {
+    loop (name, s) in syms {
+        if s.va == va { return name }
+    }
+    ""
+}
+
+// Compare a patched ELF against a full-link ELF piece by piece:
+// - every named function's machine code (normalizing e8/e9 rel32 call/jmp
+//   targets to symbol names so moved functions compare equal, while a wrong
+//   target is caught)
+// - every moved function's old address holds a 5-byte `e9 rel32` to its new VA
+// - `.debug_jetline` (name, file, decl, line, column) matches at every offset
+// - `.eh_frame` FDEs match target range & CFI bytes
+// Returns "" when equivalent, else the first mismatch found.
+x64_patch_verify_equivalent: fn(patched: [U8], full: [U8], old_vas: [String:Int], base_text_va: Int, base_text_off: Int, check_names: [String], check_offsets: [String:[Int]]) -> String {
+    p_syms: verify_load_syms(patched)
+    f_syms: verify_load_syms(full)
+    p_jl: jetline.x64_jetline_read(patched) ?? return "patched image has no .debug_jetline"
+    f_jl: jetline.x64_jetline_read(full) ?? return "full image has no .debug_jetline"
+
+    loop name in check_names {
+        ps: p_syms.get(name) ?? return "patched .symtab missing `{name}`"
+        fs: f_syms.get(name) ?? return "full .symtab missing `{name}`"
+        if ps.size != fs.size { return "`{name}` size mismatch: patched {ps.size} vs full {fs.size}" }
+        // Check trampoline when moved.
+        if old_vas.get(name) == .Val(old_va) && ps.va != old_va {
+            tramp_off: base_text_off + (old_va - base_text_va)
+            if tramp_off < 0 || tramp_off + 5 > patched.len() { return "trampoline offset out of range for `{name}`" }
+            if patched[tramp_off] != U8{0xe9} { return "missing jmp trampoline (0xe9) at old_va for `{name}`" }
+            target: old_va + 5 + patch_s32(patched, tramp_off + 1)
+            if target != ps.va { return "trampoline for `{name}` targets {target}, expected {ps.va}" }
+        }
+        // Check machine code byte-for-byte, normalizing e8/e9 direct call/jmp rel32 to target symbol name.
+        ^i: 0
+        loop i < ps.size {
+            pb: patched[ps.file_off + i]
+            fb: full[fs.file_off + i]
+            if pb != fb { return "`{name}` opcode mismatch at +{i}: {Int{pb}} vs {Int{fb}}" }
+            if (pb == U8{0xe8} || pb == U8{0xe9}) && i + 5 <= ps.size {
+                p_tgt: ps.va + i + 5 + patch_s32(patched, ps.file_off + i + 1)
+                f_tgt: fs.va + i + 5 + patch_s32(full, fs.file_off + i + 1)
+                // Resolve patched target either via current symbol VA or canonical old_va.
+                ^p_tname: verify_va_to_sym(p_syms, p_tgt)
+                if p_tname == "" {
+                    loop (oname, ova) in old_vas {
+                        if ova == p_tgt { p_tname = oname.copy() }
+                    }
+                }
+                f_tname: verify_va_to_sym(f_syms, f_tgt)
+                if p_tname == "" || p_tname != f_tname {
+                    return "`{name}` call/jmp at +{i} targets `{p_tname}` in patched vs `{f_tname}` in full"
+                }
+                i += 5
+                skip
+            }
+            i += 1
+        }
+        // Check `.debug_jetline` at every requested code offset.
+        if check_offsets.get(name) == .Val(offs) {
+            loop off in offs {
+                pi: jetline.x64_jetline_find(p_jl, ps.va + off)
+                fi: jetline.x64_jetline_find(f_jl, fs.va + off)
+                if pi < 0 || fi < 0 { return "jetline missing for `{name}`+{off}: patched={pi} full={fi}" }
+                pf: p_jl.functions[pi]
+                ff: f_jl.functions[fi]
+                if pf.name != ff.name || pf.file != ff.file || pf.decl != ff.decl {
+                    return "jetline header mismatch for `{name}`+{off}: patched=({pf.name},{pf.file},{pf.decl}) full=({ff.name},{ff.file},{ff.decl})"
+                }
+                pr: jetline.x64_jetline_place(p_jl, pf, ps.va + off) ?? return "jetline place missing in patched for `{name}`+{off}"
+                fr: jetline.x64_jetline_place(f_jl, ff, fs.va + off) ?? return "jetline place missing in full for `{name}`+{off}"
+                if pr.line != fr.line || pr.column != fr.column || pr.call != fr.call {
+                    return "jetline line/col mismatch for `{name}`+{off}: patched=({pr.line},{pr.column}) full=({fr.line},{fr.column})"
+                }
+            }
+        }
+    }
+    ""
+}
+
+// ---------------------------------------------------------------------------
+// Tests: Commit 1 edits, piece-by-piece + planted mutation checks, live run,
+// ETXTBSY, and every refusal condition.
+
+priv test_u8s: fn(vals: [Int]) -> [U8] {
+    [loop v in vals { U8{v} }]
+}
+
+// Build a real, runnable static x86-64 Linux ELF with `_start`, `worker`, and
+// `behind` (unchanged function below `worker` in the same file). `_start` calls
+// `worker`, `worker` calls `behind`, and `_start` exits with `eax` via
+// `exit_group(eax)` (syscall 231).
+priv _test_build_linked_exe: fn(worker_code: [U8], worker_relocs: [emission.X64Reloc], worker_lines: [emission.X64LineRow], behind_decl: Int, behind_lines: [emission.X64LineRow], data_items: [emission.X64Data], extra_sources: [emission.X64DebugSource]{[emission.X64DebugSource]{}}) -> [U8] {
+    // _start: push rbp; mov rbp, rsp; call worker; mov edi, eax; mov eax, 231; syscall
+    start_code: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x89, 0xc7, 0xb8, 231, 0, 0, 0, 0x0f, 0x05})
+    // behind: push rbp; mov rbp, rsp; mov eax, 7; pop rbp; ret
+    behind_code: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xb8, 7, 0, 0, 0, 0x5d, 0xc3})
+    funcs: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: start_code, relocs: [emission.X64Reloc]{emission.x64_reloc_function(5, 1)}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "worker", code: worker_code.copy(), relocs: worker_relocs.copy(), align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 2}, name: "behind", code: behind_code, relocs: [emission.X64Reloc]{}, align: 16},
+    }
+    dbg: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: worker_lines.copy(), body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: behind_lines.copy(), body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    srcs: [emission.X64FunctionSource]{
+        emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "behind", file: 0, line: behind_decl, variables: [emission.X64DebugVariable]{}},
+    }
+    exports: [runtime_object.X64RuntimeExport]{
+        runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"},
+    }
+    program: emission.X64ObjectModule{
+        data: data_items.copy(),
+        debug: emission.X64ModuleDebug{directory: "/w", files: [String]{"app.jet"}, types: [emission.X64DebugType]{}, sources: extra_sources.copy()},
+        functions: srcs,
+    }
+    obj: common.x64_object_functions_threads(program, funcs, dbg, exports, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+    assert_eq(obj.errors, [String]{})
+    linked: static_link.x64_link_executable([String]{"app.o"}, [[U8]]{obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(linked.errors, [String]{})
+    linked.bytes.move()
+}
+
+#Test("patch_file: commit 1: same-length, shorter, longer (moved + 2nd move), new constants, shifted lines, live run, and planted checks") {
+    scratch: patch_files.temp_dir("jet-patch-c1") !! panic("temp dir")
+    exe_path: "{scratch.path}/app"
+
+    // Base worker: push rbp; mov rbp, rsp; call behind; add eax, 10; pop rbp; ret (14 bytes, returns 17)
+    base_worker: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x83, 0xc0, 10, 0x5d, 0xc3})
+    base_w_relocs: [emission.X64Reloc]{emission.x64_reloc_function(5, 2)}
+    base_w_lines: [emission.X64LineRow]{
+        emission.X64LineRow{at: 0, line: 10},
+        emission.X64LineRow{at: 4, line: 11, column: 5, call: true},
+        emission.X64LineRow{at: 9, line: 12},
+    }
+    base_b_lines: [emission.X64LineRow]{
+        emission.X64LineRow{at: 0, line: 20},
+        emission.X64LineRow{at: 4, line: 21, column: 9, call: true},
+        emission.X64LineRow{at: 9, line: 22},
+    }
+    src_digest_0: [loop k in 0..<32 { U8{k + 1} }]
+    src_digest_1: [loop k in 0..<32 { U8{k + 33} }]
+    base_bytes: _test_build_linked_exe(base_worker, base_w_relocs, base_w_lines, 20, base_b_lines, [emission.X64Data]{}, [emission.X64DebugSource]{emission.X64DebugSource{path: "app.jet", digest: src_digest_0}})
+    patch_files.write_bytes(exe_path, base_bytes) !! panic("write base")
+    patch_files.set_mode(exe_path, 0o755) !! panic("chmod base")
+    r0: patch_process.run([String]{exe_path.copy()}) !! panic("run base")
+    assert_eq(r0.code, 17)
+
+    // Record base `.text` and original VAs for verifier.
+    base_syms: verify_load_syms(base_bytes)
+    ^old_vas: [String:Int]{}
+    loop (nm, s) in base_syms { old_vas[nm] = s.va }
+    base_view: patch_read_elf_view(exe_path, base_bytes.len()) !! panic("view")
+    base_text_va: base_view.headers[base_view.text_shidx].addr
+    base_text_off: base_view.headers[base_view.text_shidx].offset
+
+    // Edit 1 (same length, 14 bytes): add eax, 20 -> returns 27.
+    ^stamp: x64_patch_file_stamp(exe_path)
+    edit1_worker: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x83, 0xc0, 20, 0x5d, 0xc3})
+    edit1_lines: [emission.X64LineRow]{
+        emission.X64LineRow{at: 0, line: 10},
+        emission.X64LineRow{at: 4, line: 12, column: 7, call: true},
+        emission.X64LineRow{at: 9, line: 13},
+    }
+    res1: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk-1", runtime_key: "rk-1",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: edit1_worker.copy(), align: 16,
+            relocs: [X64PatchReloc]{X64PatchReloc{at: 5, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: "behind"}},
+            debug: emission.X64FunctionDebug{lines: edit1_lines.copy(), body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+        changed_sources: [emission.X64DebugSource]{emission.X64DebugSource{path: "app.jet", digest: src_digest_1.copy()}},
+    })
+    assert(res1.patched, "edit 1 failed: {res1.refused_reason}")
+    assert_eq(res1.stats.in_place, 1)
+    assert_eq(res1.stats.moved, 0)
+    assert(res1.stats.first_patch)
+    stamp = res1.new_stamp.copy()
+    r1: patch_process.run([String]{exe_path.copy()}) !! panic("run edit 1")
+    assert_eq(r1.code, 27)
+    full1: _test_build_linked_exe(edit1_worker, base_w_relocs, edit1_lines, 20, base_b_lines, [emission.X64Data]{}, [emission.X64DebugSource]{emission.X64DebugSource{path: "app.jet", digest: src_digest_1.copy()}})
+    // Full-link identity: linking twice from scratch gives identical bytes.
+    full1_again: _test_build_linked_exe(edit1_worker, base_w_relocs, edit1_lines, 20, base_b_lines, [emission.X64Data]{}, [emission.X64DebugSource]{emission.X64DebugSource{path: "app.jet", digest: src_digest_1.copy()}})
+    assert_eq(patch_crypto.sha256(full1).bytes, patch_crypto.sha256(full1_again).bytes)
+    patched1: patch_files.read_bytes(exe_path) !! panic("read patched 1")
+    assert_eq(x64_patch_verify_equivalent(patched1, full1, old_vas, base_text_va, base_text_off, [String]{"_start", "worker", "behind"}, [String:[Int]]{"worker": [Int]{0, 4, 9}, "behind": [Int]{0, 4, 9}}), "")
+
+    // Edit 2 (shorter, 11 bytes): return 33 directly without calling behind.
+    edit2_worker: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xb8, 33, 0, 0, 0, 0x5d, 0xc3})
+    res2: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk-1", runtime_key: "rk-1",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: edit2_worker, align: 16, relocs: [X64PatchReloc]{},
+            debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}, emission.X64LineRow{at: 4, line: 11}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+    })
+    assert(res2.patched, "edit 2 failed: {res2.refused_reason}")
+    assert_eq(res2.stats.in_place, 1)
+    assert(!res2.stats.first_patch)
+    stamp = res2.new_stamp.copy()
+    r2: patch_process.run([String]{exe_path.copy()}) !! panic("run edit 2")
+    assert_eq(r2.code, 33)
+
+    // Edit 3 (longer > 16 B -> moved to P2 + 5-B jmp at old_va + new .rodata & .data constants + +3 shifted lines on `behind`).
+    // worker: push rbp; mov rbp, rsp; call behind; lea rcx, [rip + new_data(1)]; mov rcx, [rcx]; add al, [rcx]; pop rbp; ret (25 B)
+    // new_data[0] (.rodata) = [42]; new_data[1] (.data) = ptr to new_data[0]; returns 7 + 42 = 49!
+    edit3_worker: test_u8s([Int]{
+        0x55, 0x48, 0x89, 0xe5,
+        0xe8, 0, 0, 0, 0,
+        0x48, 0x8d, 0x0d, 0, 0, 0, 0,
+        0x48, 0x8b, 0x09,
+        0x02, 0x01,
+        0x90, 0x90,
+        0x5d, 0xc3,
+    })
+    edit3_lines: [emission.X64LineRow]{
+        emission.X64LineRow{at: 0, line: 10},
+        emission.X64LineRow{at: 4, line: 12, column: 11, call: true},
+        emission.X64LineRow{at: 9, line: 15},
+    }
+    res3: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk-1", runtime_key: "rk-1",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: edit3_worker.copy(), align: 16,
+            relocs: [X64PatchReloc]{
+                X64PatchReloc{at: 5, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: "behind"},
+                X64PatchReloc{at: 12, kind: X64_PATCH_RELOC_NEW_DATA, data_index: 1},
+            },
+            debug: emission.X64FunctionDebug{lines: edit3_lines.copy(), body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        line_shifts: [X64PatchLineShift]{X64PatchLineShift{symbol: "behind", delta_lines: 3}},
+        new_data: [X64PatchData]{
+            X64PatchData{bytes: [U8]{U8{42}}, align: 1, read_only: true},
+            X64PatchData{bytes: test_u8s([Int]{0, 0, 0, 0, 0, 0, 0, 0}), align: 8, read_only: false, relocs: [X64PatchDataReloc]{X64PatchDataReloc{offset: 0, target_new_data: 0, addend: 0}}},
+        },
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+    })
+    assert(res3.patched, "edit 3 failed: {res3.refused_reason}")
+    assert_eq(res3.stats.moved, 1)
+    assert_eq(res3.stats.data_added, 2)
+    assert_eq(res3.stats.line_shifted, 1)
+    stamp = res3.new_stamp.copy()
+    r3: patch_process.run([String]{exe_path.copy()}) !! panic("run edit 3")
+    assert_eq(r3.code, 49)
+
+    // Compare edit 3 against full link (note shifted `behind` lines 23/24/25 with col 9!).
+    shifted_b_lines: [emission.X64LineRow]{
+        emission.X64LineRow{at: 0, line: 23},
+        emission.X64LineRow{at: 4, line: 24, column: 9, call: true},
+        emission.X64LineRow{at: 9, line: 25},
+    }
+    full3_data: [emission.X64Data]{
+        emission.X64Data{id: emission.X64DataID{value: 0}, bytes: [U8]{U8{42}}, align: 1, relocs: [emission.X64DataReloc]{}, read_only: true},
+        emission.X64Data{id: emission.X64DataID{value: 1}, bytes: test_u8s([Int]{0, 0, 0, 0, 0, 0, 0, 0}), align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 0, target: emission.X64DataID{value: 0}, addend: 0}}, read_only: false},
+    }
+    full3_relocs: [emission.X64Reloc]{emission.x64_reloc_function(5, 2), emission.x64_reloc_data(12, 1)}
+    full3: _test_build_linked_exe(edit3_worker, full3_relocs, edit3_lines, 23, shifted_b_lines, full3_data)
+    f3_syms: verify_load_syms(full3)
+    f3_w: f3_syms.get("worker") ?? panic("no full3 worker")
+    patched3: patch_files.read_bytes(exe_path) !! panic("read patched 3")
+    p3_jl: jetline.x64_jetline_read(patched3) ?? panic("no jetline")
+    p3_syms: verify_load_syms(patched3)
+    w_sym: p3_syms.get("worker") ?? panic("no worker sym")
+    b_sym: p3_syms.get("behind") ?? panic("no behind sym")
+    assert_eq(w_sym.size, f3_w.size)
+    assert(w_sym.va != old_vas["worker"], "worker moved to P2")
+    assert_eq(b_sym.va, old_vas["behind"])
+    // Moved worker's call row: line 12, col 11.
+    wi: jetline.x64_jetline_find(p3_jl, w_sym.va + 4)
+    assert(wi >= 0)
+    wp: jetline.x64_jetline_place(p3_jl, p3_jl.functions[wi], w_sym.va + 4) ?? panic("worker place")
+    assert_eq([Int]{wp.line, wp.column}, [Int]{12, 11})
+    // Unchanged behind's shifted call row: decl 23, line 24, col 9!
+    bi: jetline.x64_jetline_find(p3_jl, b_sym.va + 4)
+    assert(bi >= 0)
+    assert_eq(p3_jl.functions[bi].decl, 23)
+    bp: jetline.x64_jetline_place(p3_jl, p3_jl.functions[bi], b_sym.va + 4) ?? panic("behind place")
+    assert_eq([Int]{bp.line, bp.column}, [Int]{24, 9})
+
+    // Edit 4 (2nd longer move > 32 B -> retargets old_va directly, never chained; returns 7 + 50 = 57).
+    edit4_worker: test_u8s([Int]{
+        0x55, 0x48, 0x89, 0xe5,
+        0xe8, 0, 0, 0, 0,
+        0x83, 0xc0, 50,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x5d, 0xc3,
+    })
+    res4: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk-1", runtime_key: "rk-1",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: edit4_worker.copy(), align: 16,
+            relocs: [X64PatchReloc]{X64PatchReloc{at: 5, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: "behind"}},
+            debug: emission.X64FunctionDebug{lines: edit3_lines.copy(), body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+    })
+    assert(res4.patched, "edit 4 failed: {res4.refused_reason}")
+    assert_eq(res4.stats.moved, 1)
+    r4: patch_process.run([String]{exe_path.copy()}) !! panic("run edit 4")
+    assert_eq(r4.code, 57)
+
+    full4: _test_build_linked_exe(edit4_worker, base_w_relocs, edit3_lines, 23, shifted_b_lines, [emission.X64Data]{})
+    patched4: patch_files.read_bytes(exe_path) !! panic("read patched 4")
+    check_offs: [String:[Int]]{"worker": [Int]{0, 4, 9}, "behind": [Int]{0, 4, 9}}
+    assert_eq(x64_patch_verify_equivalent(patched4, full4, old_vas, base_text_va, base_text_off, [String]{"_start", "worker", "behind"}, check_offs), "")
+
+    // Planted mutation checks (Condition 6): verifier MUST catch all three!
+    p4_syms: verify_load_syms(patched4)
+    w4: p4_syms.get("worker") ?? panic("w4")
+    // Planted 1: wrong call rel32 in `worker`.
+    ^mut_call: patched4.copy()
+    common.link_put32(^mut_call, w4.file_off + 5, patch_u32(mut_call, w4.file_off + 5) + 1)
+    assert(x64_patch_verify_equivalent(mut_call, full4, old_vas, base_text_va, base_text_off, [String]{"_start", "worker", "behind"}, check_offs) != "", "verifier must catch wrong call target")
+    // Planted 2: stale line record (compare patched4 against unshifted full with old behind lines 20/21/22).
+    full4_stale: _test_build_linked_exe(edit4_worker, base_w_relocs, edit3_lines, 20, base_b_lines, [emission.X64Data]{})
+    assert(x64_patch_verify_equivalent(patched4, full4_stale, old_vas, base_text_va, base_text_off, [String]{"_start", "worker", "behind"}, check_offs) != "", "verifier must catch stale line record")
+    // Planted 3: missing jmp trampoline at old_va.
+    ^mut_jmp: patched4.copy()
+    mut_jmp[base_text_off + (old_vas["worker"] - base_text_va)] = U8{0xcc}
+    assert(x64_patch_verify_equivalent(mut_jmp, full4, old_vas, base_text_va, base_text_off, [String]{"_start", "worker", "behind"}, check_offs) != "", "verifier must catch missing jmp trampoline")
+}
+
+#Test("patch_file: refusals: identity stamp, state_key, runtime_key, new function, hard link, symlink, split debug, and arena cap") {
+    scratch: patch_files.temp_dir("jet-patch-refuse") !! panic("temp dir")
+    exe_path: "{scratch.path}/app"
+    base_worker: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xb8, 1, 0, 0, 0, 0x5d, 0xc3})
+    base_lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}}
+    base_bytes: _test_build_linked_exe(base_worker, [emission.X64Reloc]{}, base_lines, 20, [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}}, [emission.X64Data]{})
+    patch_files.write_bytes(exe_path, base_bytes) !! panic("write")
+    patch_files.set_mode(exe_path, 0o755) !! panic("chmod")
+    stamp: x64_patch_file_stamp(exe_path)
+    dummy_fn: X64PatchFunction{
+        symbol: "worker", code: base_worker, align: 16,
+        debug: emission.X64FunctionDebug{lines: base_lines, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+    }
+
+    // Wrong identity stamp.
+    ^bad_stamp: stamp.copy()
+    bad_stamp[2] += 1
+    r_stamp: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: bad_stamp, state_key: "sk", runtime_key: "rk", changed_functions: [X64PatchFunction]{dummy_fn.copy()}})
+    assert(!r_stamp.patched && r_stamp.refused_reason != "")
+
+    // Commit 1 refuses new function.
+    ^new_fn: dummy_fn.copy()
+    new_fn.symbol = "brand_new_fn"
+    r_new: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk", runtime_key: "rk", changed_functions: [X64PatchFunction]{new_fn}})
+    assert(!r_new.patched && r_new.refused_reason.contains("new function"))
+
+    // Multiple hard links refused (must not mutate shared inode).
+    hl_path: "{scratch.path}/app.hardlink"
+    patch_files.hard_link(exe_path, hl_path) !! panic("hard link")
+    r_hl: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: stamp.copy(), state_key: "sk", runtime_key: "rk", changed_functions: [X64PatchFunction]{dummy_fn.copy()}})
+    assert(!r_hl.patched && r_hl.refused_reason.contains("hard links"))
+    patch_files.remove(hl_path) !! panic("remove hard link")
+
+    // First valid patch succeeds, then state_key & runtime_key mismatches refuse.
+    stamp2: x64_patch_file_stamp(exe_path)
+    ok1: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: stamp2, state_key: "sk-good", runtime_key: "rk-good", changed_functions: [X64PatchFunction]{dummy_fn.copy()}, debug_files: [String]{"app.jet"}})
+    assert(ok1.patched, "expected first patch ok: {ok1.refused_reason}")
+    r_sk: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: ok1.new_stamp.copy(), state_key: "sk-other", runtime_key: "rk-good", changed_functions: [X64PatchFunction]{dummy_fn.copy()}})
+    assert(!r_sk.patched && r_sk.refused_reason.contains("state_key"))
+    r_rk: x64_patch_executable(X64PatchRequest{path: exe_path.copy(), expected_stamp: ok1.new_stamp.copy(), state_key: "sk-good", runtime_key: "rk-other", changed_functions: [X64PatchFunction]{dummy_fn.copy()}})
+    assert(!r_rk.patched && r_rk.refused_reason.contains("runtime_key"))
+
+    // Arena overflow refused cleanly (rodata > 96 KiB).
+    big: [loop _ in 0..<(X64_PATCH_P1_RODATA_CAP + 16) { U8{7} }]
+    r_cap: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: ok1.new_stamp.copy(), state_key: "sk-good", runtime_key: "rk-good",
+        changed_functions: [X64PatchFunction]{}, new_data: [X64PatchData]{X64PatchData{bytes: big, read_only: true}},
+    })
+    assert(!r_cap.patched && r_cap.refused_reason.contains("rodata arena full"))
+    // Original file still intact with same stamp after refusal.
+    assert_eq(x64_patch_file_stamp(exe_path), ok1.new_stamp)
+
+    // Symlink refused (LinkPolicy.Refuse).
+    sym_path: "{scratch.path}/app.symlink"
+    patch_files.symlink(exe_path, sym_path) !! panic("symlink")
+    r_sym: x64_patch_executable(X64PatchRequest{path: sym_path, expected_stamp: ok1.new_stamp.copy(), state_key: "sk-good", runtime_key: "rk-good", changed_functions: [X64PatchFunction]{dummy_fn.copy()}})
+    assert(!r_sym.patched && r_sym.refused_reason != "")
+
+    // Split debug (.gnu_debuglink) refused.
+    split_path: "{scratch.path}/split_app"
+    split_obj_prog: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "/w", files: [String]{"app.jet"}, types: [emission.X64DebugType]{}}, functions: [emission.X64FunctionSource]{emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}}}}
+    split_fn: emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: test_u8s([Int]{0xb8, 231, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05}), relocs: [emission.X64Reloc]{}, align: 16}
+    split_dbg: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}}
+    split_obj: common.x64_object_functions_threads(split_obj_prog, [emission.X64CompiledFunction]{split_fn}, [emission.X64FunctionDebug]{split_dbg}, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+    assert_eq(split_obj.errors, [String]{})
+    split_res: static_link.x64_link_executable_split([String]{"s.o"}, [[U8]]{split_obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), "split_app.debug", [String]{})
+    assert_eq(split_res.errors, [String]{})
+    patch_files.write_bytes(split_path, split_res.bytes) !! panic("write split")
+    r_split: x64_patch_executable(X64PatchRequest{path: split_path.copy(), expected_stamp: x64_patch_file_stamp(split_path), state_key: "sk", runtime_key: "rk", changed_functions: [X64PatchFunction]{}})
+    assert(!r_split.patched && r_split.refused_reason.contains(".gnu_debuglink"))
+
+    // delta_lines refused on a function that holds inline entries.
+    inlined_path: "{scratch.path}/inlined_app"
+    inl_src: [emission.X64FunctionSource]{
+        emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}, inlines: [emission.X64InlineSite]{emission.X64InlineSite{function: 1, name: "helper", file: 0, line: 5, parent: 0, call_line: 2}}},
+    }
+    inl_dbg: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}, inlines: [emission.X64InlineRange]{emission.X64InlineRange{site: 1, start: 0, end: 5}}},
+    }
+    inl_fn: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: test_u8s([Int]{0xb8, 231, 0, 0, 0, 0x31, 0xff, 0x0f, 0x05}), relocs: [emission.X64Reloc]{}, align: 16},
+    }
+    inl_obj: common.x64_object_functions_threads(emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "/w", files: [String]{"app.jet"}, types: [emission.X64DebugType]{}}, functions: inl_src}, inl_fn, inl_dbg, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+    assert_eq(inl_obj.errors, [String]{})
+    inl_linked: static_link.x64_link_executable([String]{"i.o"}, [[U8]]{inl_obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(inl_linked.errors, [String]{})
+    patch_files.write_bytes(inlined_path, inl_linked.bytes) !! panic("write inlined")
+    r_inl: x64_patch_executable(X64PatchRequest{path: inlined_path.copy(), expected_stamp: x64_patch_file_stamp(inlined_path), state_key: "sk", runtime_key: "rk", changed_functions: [X64PatchFunction]{}, line_shifts: [X64PatchLineShift]{X64PatchLineShift{symbol: "_start", delta_lines: 2}}})
+    assert(!r_inl.patched && r_inl.refused_reason.contains("inline"))
+}
+
+#Test("patch_file: ETXTBSY while old binary runs: copies to fresh inode, running child finishes undisturbed, new run sees patch") {
+    scratch: patch_files.temp_dir("jet-patch-etxtbsy") !! panic("temp dir")
+    exe_path: "{scratch.path}/sleep_app"
+    // worker: nanosleep({0, 350_000_000}) then return 11.
+    // sub rsp, 16; mov qword ptr [rsp], 0; mov dword ptr [rsp+8], 350000000; mov dword ptr [rsp+12], 0;
+    // mov rdi, rsp; xor esi, esi; mov eax, 35; syscall; add rsp, 16; mov eax, 11; ret
+    sleep_worker: test_u8s([Int]{
+        0x48, 0x83, 0xec, 0x10,
+        0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0,
+        0xc7, 0x44, 0x24, 0x08, 0x80, 0x99, 0xdc, 0x14,
+        0xc7, 0x44, 0x24, 0x0c, 0, 0, 0, 0,
+        0x48, 0x89, 0xe7,
+        0x31, 0xf6,
+        0xb8, 35, 0, 0, 0,
+        0x0f, 0x05,
+        0x48, 0x83, 0xc4, 0x10,
+        0xb8, 11, 0, 0, 0,
+        0xc3,
+    })
+    base_bytes: _test_build_linked_exe(sleep_worker, [emission.X64Reloc]{}, [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}}, 20, [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}}, [emission.X64Data]{})
+    patch_files.write_bytes(exe_path, base_bytes) !! panic("write sleep")
+    patch_files.set_mode(exe_path, 0o755) !! panic("chmod sleep")
+    stamp: x64_patch_file_stamp(exe_path)
+
+    // Start the old binary so the kernel holds ETXTBSY on its inode.
+    child: patch_process.cmd([String]{exe_path.copy()}).spawn() !! panic("spawn child")
+    fast_worker: test_u8s([Int]{0xb8, 22, 0, 0, 0, 0xc3})
+    res: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: stamp, state_key: "sk-busy", runtime_key: "rk-busy",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: fast_worker, align: 16,
+            debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+    })
+    assert(res.patched, "busy patch failed: {res.refused_reason}")
+    assert(res.stats.copied_on_busy, "expected ETXTBSY copy fallback while child runs")
+    old_done: child.wait() !! panic("wait child")
+    assert_eq(old_done.code, 11)
+    new_done: patch_process.run([String]{exe_path.copy()}) !! panic("run patched")
+    assert_eq(new_done.code, 22)
+}
+
+#Test("patch_file: FunctionAddress pointer equality across unchanged and changed callers after function moves to P2") {
+    scratch: patch_files.temp_dir("jet-patch-fnptr") !! panic("temp dir")
+    exe_path: "{scratch.path}/fnptr_app"
+    // _start: lea rax, [rip + worker]; push rax; call behind; pop rcx;
+    //         cmp rax, rcx; jne 1f; call rax; jmp 2f; 1: mov eax, 99; 2: mov edi, eax; mov eax, 231; syscall
+    // Returns worker's return value iff unchanged `_start`'s &worker == changed `behind`'s &worker!
+    start_code: test_u8s([Int]{
+        0x48, 0x8d, 0x05, 0, 0, 0, 0,
+        0x50,
+        0xe8, 0, 0, 0, 0,
+        0x59,
+        0x48, 0x39, 0xc8,
+        0x75, 0x04,
+        0xff, 0xd0,
+        0xeb, 0x05,
+        0xb8, 99, 0, 0, 0,
+        0x89, 0xc7,
+        0xb8, 231, 0, 0, 0,
+        0x0f, 0x05,
+    })
+    worker_old: test_u8s([Int]{0xb8, 5, 0, 0, 0, 0xc3})
+    // behind: lea rax, [rip + worker]; ret
+    behind_code: test_u8s([Int]{0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3})
+    funcs: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: start_code, relocs: [emission.X64Reloc]{emission.x64_reloc_function(3, 1), emission.x64_reloc_function(9, 2)}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "worker", code: worker_old, relocs: [emission.X64Reloc]{}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 2}, name: "behind", code: behind_code.copy(), relocs: [emission.X64Reloc]{emission.x64_reloc_function(3, 1)}, align: 16},
+    }
+    dbg: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    srcs: [emission.X64FunctionSource]{
+        emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "behind", file: 0, line: 20, variables: [emission.X64DebugVariable]{}},
+    }
+    obj: common.x64_object_functions_threads(emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "/w", files: [String]{"app.jet"}, types: [emission.X64DebugType]{}}, functions: srcs}, funcs, dbg, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+    assert_eq(obj.errors, [String]{})
+    linked: static_link.x64_link_executable([String]{"f.o"}, [[U8]]{obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(linked.errors, [String]{})
+    patch_files.write_bytes(exe_path, linked.bytes) !! panic("write fnptr")
+    patch_files.set_mode(exe_path, 0o755) !! panic("chmod fnptr")
+    r0: patch_process.run([String]{exe_path.copy()}) !! panic("run fnptr base")
+    assert_eq(r0.code, 5)
+
+    // Move `worker` to P2 (> 16 B, returns 44) and also patch `behind` using X64_PATCH_RELOC_FUNCTION_ADDRESS.
+    worker_big: test_u8s([Int]{0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xb8, 44, 0, 0, 0, 0xc3})
+    res: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: x64_patch_file_stamp(exe_path), state_key: "sk-fp", runtime_key: "rk-fp",
+        changed_functions: [X64PatchFunction]{
+            X64PatchFunction{
+                symbol: "worker", code: worker_big, align: 16,
+                debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+                source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+            },
+            X64PatchFunction{
+                symbol: "behind", code: behind_code, align: 16,
+                relocs: [X64PatchReloc]{X64PatchReloc{at: 3, kind: X64_PATCH_RELOC_FUNCTION_ADDRESS, symbol: "worker"}},
+                debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+                source: emission.X64FunctionSource{name: "behind", file: 0, line: 20, variables: [emission.X64DebugVariable]{}},
+            },
+        },
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+    })
+    assert(res.patched, "fnptr patch failed: {res.refused_reason}")
+    assert_eq(res.stats.moved, 1)
+    r1: patch_process.run([String]{exe_path.copy()}) !! panic("run fnptr patched")
+    assert_eq(r1.code, 44)
+}
+
+#Test("patch_file: FDE overflow goes to P1 .eh_frame, linked unwinder refuses FDE overflow, and .debug_addr/.debug_jetsource/.debug_line stay right") {
+    scratch: patch_files.temp_dir("jet-patch-eh-dbg") !! panic("temp dir")
+    exe_path: "{scratch.path}/eh_app"
+    base_worker: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xb8, 7, 0, 0, 0, 0x5d, 0xc3})
+    base_lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}, emission.X64LineRow{at: 4, line: 11}}
+    d0: [loop k in 0..<32 { U8{k + 3} }]
+    d1: [loop k in 0..<32 { U8{k + 77} }]
+    base_bytes: _test_build_linked_exe(base_worker, [emission.X64Reloc]{}, base_lines, 20, [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}}, [emission.X64Data]{}, [emission.X64DebugSource]{emission.X64DebugSource{path: "app.jet", digest: d0}})
+    patch_files.write_bytes(exe_path, base_bytes) !! panic("write eh_app")
+    patch_files.set_mode(exe_path, 0o755) !! panic("chmod eh_app")
+
+    // Long CFI (> 24 B) forces worker's FDE to overflow into P1's `.eh_frame`, and > 16 B code moves worker to P2.
+    long_cfi: [loop _ in 0..<40 { U8{0x00} }]
+    big_worker: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xb8, 19, 0, 0, 0, 0x5d, 0xc3})
+    new_lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}, emission.X64LineRow{at: 4, line: 14}}
+    res: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: x64_patch_file_stamp(exe_path), state_key: "sk-eh", runtime_key: "rk-eh",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: big_worker, align: 16,
+            debug: emission.X64FunctionDebug{lines: new_lines, body: 4, cfi: long_cfi.copy(), ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+        changed_sources: [emission.X64DebugSource]{emission.X64DebugSource{path: "app.jet", digest: d1.copy()}},
+    })
+    assert(res.patched, "eh overflow patch failed: {res.refused_reason}")
+    r1: patch_process.run([String]{exe_path.copy()}) !! panic("run eh_app")
+    assert_eq(r1.code, 19)
+
+    // Verify P1 `.eh_frame` holds worker's new FDE, `.debug_addr` holds worker's new VA, `.debug_jetsource` holds d1,
+    // and `.debug_line` contains a sequence starting at worker's new VA.
+    patched: patch_files.read_bytes(exe_path) !! panic("read eh_app")
+    syms: verify_load_syms(patched)
+    ws: syms.get("worker") ?? panic("worker sym")
+    pview: patch_read_elf_view(exe_path, patched.len()) !! panic("pview")
+    ^found_p1_fde: false
+    loop k in 1..<pview.headers.len() {
+        h: pview.headers[k]
+        if h.name == ".eh_frame" && k != pview.eh_shidx && h.size > 0 {
+            ehb: patched[h.offset..<h.offset + h.size].copy()
+            hit: patch_find_fde(ehb, h.addr, h.offset, ws.va)
+            if hit[0] >= 0 { found_p1_fde = true }
+        }
+    }
+    assert(found_p1_fde, "P1 .eh_frame must hold overflowed FDE for moved worker")
+    ah: pview.headers[pview.addr_shidx]
+    assert(patch_find_addr_slot(patched[ah.offset..<ah.offset + ah.size].copy(), ws.va) >= 0, ".debug_addr must hold moved worker VA")
+    jsh: pview.headers[pview.jetsource_shidx]
+    assert(patched[jsh.offset + 8..<jsh.offset + 40] == d1, ".debug_jetsource digest must update in place")
+    dlh: pview.headers[pview.dl_shidx]
+    dlb: patched[dlh.offset..<dlh.offset + dlh.size].copy()
+    dl_parsed: patch_parse_debug_line_header(dlb) ?? panic("dl header")
+    dl_seqs: patch_find_debug_line_seqs(dlb, dl_parsed, [Int:Bool]{ws.va: true})
+    assert(dl_seqs.get(ws.va) != None, ".debug_line must hold sequence for moved worker VA")
+
+    // Linked unwinder (`_Unwind_Find_FDE` present) must refuse FDE overflow.
+    unw_path: "{scratch.path}/unw_app"
+    unw_funcs: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: test_u8s([Int]{0xe8, 0, 0, 0, 0, 0x31, 0xff, 0xb8, 231, 0, 0, 0, 0x0f, 0x05}), relocs: [emission.X64Reloc]{emission.x64_reloc_function(1, 1)}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "_Unwind_Find_FDE", code: test_u8s([Int]{0x31, 0xc0, 0xc3}), relocs: [emission.X64Reloc]{}, align: 16},
+    }
+    unw_dbg: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 5}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    unw_srcs: [emission.X64FunctionSource]{
+        emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "_Unwind_Find_FDE", file: 0, line: 5, variables: [emission.X64DebugVariable]{}},
+    }
+    unw_obj: common.x64_object_functions_threads(emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "/w", files: [String]{"u.jet"}, types: [emission.X64DebugType]{}}, functions: unw_srcs}, unw_funcs, unw_dbg, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+    assert_eq(unw_obj.errors, [String]{})
+    unw_linked: static_link.x64_link_executable([String]{"u.o"}, [[U8]]{unw_obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(unw_linked.errors, [String]{})
+    patch_files.write_bytes(unw_path, unw_linked.bytes) !! panic("write unw")
+    r_unw: x64_patch_executable(X64PatchRequest{
+        path: unw_path.copy(), expected_stamp: x64_patch_file_stamp(unw_path), state_key: "sk-u", runtime_key: "rk-u",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "_start", code: test_u8s([Int]{0xe8, 0, 0, 0, 0, 0x31, 0xff, 0xb8, 231, 0, 0, 0, 0x0f, 0x05}), align: 16,
+            relocs: [X64PatchReloc]{X64PatchReloc{at: 1, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: "_Unwind_Find_FDE"}},
+            debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: long_cfi, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}},
+        }},
+        debug_files: [String]{"u.jet"}, debug_dir: "/w",
+    })
+    assert(!r_unw.patched && r_unw.refused_reason.contains("linked unwinder"))
+}
+
+#Test("patch_file: report.S prints exact file:line for moved P2 function and line-shifted caller behind it") {
+    scratch: patch_files.temp_dir("jet-patch-report") !! panic("temp dir")
+    exe_path: "{scratch.path}/report_app"
+    // _start opens /proc/self/exe, mmaps it read-only, passes the image pointer in rdi to `behind`, then exits 0.
+    start_code: test_u8s([Int]{
+        0x31, 0xed,
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0,
+        0x31, 0xf6,
+        0x31, 0xd2,
+        0xb8, 2, 0, 0, 0,
+        0x0f, 0x05,
+        0x41, 0x89, 0xc0,
+        0x44, 0x89, 0xc7,
+        0x31, 0xf6,
+        0xba, 2, 0, 0, 0,
+        0xb8, 8, 0, 0, 0,
+        0x0f, 0x05,
+        0x48, 0x89, 0xc6,
+        0x31, 0xff,
+        0xba, 1, 0, 0, 0,
+        0x41, 0xba, 2, 0, 0, 0,
+        0x45, 0x31, 0xc9,
+        0xb8, 9, 0, 0, 0,
+        0x0f, 0x05,
+        0x48, 0x89, 0xc7,
+        0xe8, 0, 0, 0, 0,
+        0x31, 0xff,
+        0xb8, 231, 0, 0, 0,
+        0x0f, 0x05,
+    })
+    behind_code: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x5d, 0xc3})
+    // worker builds siginfo+ucontext on stack pointing RIP at itself & RBP at behind's frame, then calls jet_rt_fault_report.
+    worker_body: test_u8s([Int]{
+        0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00,
+        0x48, 0xc7, 0x44, 0x24, 0x10, 0, 0, 0, 0,
+        0x48, 0x89, 0xac, 0x24, 0x98, 0x00, 0x00, 0x00,
+        0x48, 0x89, 0xa4, 0x24, 0xc0, 0x00, 0x00, 0x00,
+        0x48, 0x8d, 0x05, 0, 0, 0, 0,
+        0x48, 0x89, 0x84, 0x24, 0xc8, 0x00, 0x00, 0x00,
+        0x49, 0x89, 0xf8,
+        0xbf, 4, 0, 0, 0,
+        0x48, 0x89, 0xe6,
+        0x48, 0x8d, 0x54, 0x24, 0x20,
+        0x31, 0xc9,
+        0x45, 0x31, 0xc9,
+        0xe8, 0, 0, 0, 0,
+        0x48, 0x81, 0xc4, 0x00, 0x01, 0x00, 0x00,
+        0x5d,
+        0xc3,
+    })
+    ^worker_base: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5})
+    worker_base.extend(worker_body.copy())
+    ^proc_path: "/proc/self/exe".bytes().copy()
+    proc_path.push(U8{0})
+    funcs: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: start_code, relocs: [emission.X64Reloc]{emission.x64_reloc_data(5, 0), emission.x64_reloc_function(70, 2)}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "worker", code: worker_base, relocs: [emission.X64Reloc]{emission.x64_reloc_runtime(73, "jet_rt_fault_report")}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 2}, name: "behind", code: behind_code, relocs: [emission.X64Reloc]{emission.x64_reloc_function(5, 1)}, align: 16},
+    }
+    dbg: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}, emission.X64LineRow{at: 4, line: 11}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 20}, emission.X64LineRow{at: 4, line: 21}, emission.X64LineRow{at: 4, line: 21, column: 5, call: true}, emission.X64LineRow{at: 9, line: 22}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    srcs: [emission.X64FunctionSource]{
+        emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        emission.X64FunctionSource{name: "behind", file: 0, line: 20, variables: [emission.X64DebugVariable]{}},
+    }
+    prog: emission.X64ObjectModule{
+        data: [emission.X64Data]{emission.X64Data{id: emission.X64DataID{value: 0}, bytes: proc_path, align: 1, relocs: [emission.X64DataReloc]{}, read_only: true}},
+        debug: emission.X64ModuleDebug{directory: "/w", files: [String]{"app.jet"}, types: [emission.X64DebugType]{}},
+        functions: srcs,
+    }
+    obj: common.x64_object_functions_threads(prog, funcs, dbg, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+    assert_eq(obj.errors, [String]{})
+    fault_obj: static_link.x64_fault_report_object()
+    linked: static_link.x64_link_executable([String]{"r.o", "fault.o"}, [[U8]]{obj.bytes.move(), fault_obj}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(linked.errors, [String]{})
+    patch_files.write_bytes(exe_path, linked.bytes) !! panic("write report_app")
+    patch_files.set_mode(exe_path, 0o755) !! panic("chmod report_app")
+    r0: patch_process.run([String]{exe_path.copy()}) !! panic("run report_app base")
+    assert_eq(r0.code, 0)
+    assert(r0.errors.contains("worker at app.jet:11"), "base report missing worker:11: {r0.errors}")
+    assert(r0.errors.contains("behind at app.jet:21"), "base report missing behind:21: {r0.errors}")
+
+    // Grow worker past its 96 B slot (add 16 NOPs -> 102 B, moves to P2) with new line 14, and shift behind by +5 lines (-> 26).
+    ^worker_grown: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5})
+    loop _ in 0..<16 { worker_grown.push(U8{0x90}) }
+    worker_grown.extend(worker_body.copy())
+    res: x64_patch_executable(X64PatchRequest{
+        path: exe_path.copy(), expected_stamp: x64_patch_file_stamp(exe_path), state_key: "sk-rep", runtime_key: "rk-rep",
+        changed_functions: [X64PatchFunction]{X64PatchFunction{
+            symbol: "worker", code: worker_grown, align: 16,
+            relocs: [X64PatchReloc]{X64PatchReloc{at: 73 + 16, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: "jet_rt_fault_report"}},
+            debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10}, emission.X64LineRow{at: 4, line: 14}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            source: emission.X64FunctionSource{name: "worker", file: 0, line: 10, variables: [emission.X64DebugVariable]{}},
+        }},
+        line_shifts: [X64PatchLineShift]{X64PatchLineShift{symbol: "behind", delta_lines: 5}},
+        debug_files: [String]{"app.jet"}, debug_dir: "/w",
+    })
+    assert(res.patched, "report patch failed: {res.refused_reason}")
+    assert_eq(res.stats.moved, 1)
+    assert_eq(res.stats.line_shifted, 1)
+    r1: patch_process.run([String]{exe_path.copy()}) !! panic("run report_app patched")
+    assert_eq(r1.code, 0)
+    assert(r1.errors.contains("worker at app.jet:14"), "patched report missing moved worker:14: {r1.errors}")
+    assert(r1.errors.contains("behind at app.jet:26"), "patched report missing shifted behind:26: {r1.errors}")
+}
+
+// ---- review tests (edge) ----
+priv edge_build: fn(names: [String], codes: [[U8]], relocs: [[emission.X64Reloc]], zones: [[Int]], files: [String]) -> [U8] {
+    ^funcs: [emission.X64CompiledFunction]{}
+    ^dbg: [emission.X64FunctionDebug]{}
+    ^srcs: [emission.X64FunctionSource]{}
+    loop (i, name) in names {
+        funcs.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: i}, name: name.copy(), code: codes[i].copy(), relocs: relocs[i].copy(), align: 16, zones: zones[i].copy(), zone_ends: [loop _ in zones[i] { codes[i].len() }]})
+        dbg.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 10 * (i + 1)}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}})
+        srcs.push(emission.X64FunctionSource{name: name.copy(), file: 0, line: 10 * (i + 1), variables: [emission.X64DebugVariable]{}})
+    }
+    ^own: false
+    loop list in zones { if list.len() > 0 { own = true } }
+    obj: common.x64_object_functions_threads(emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "/w", files: files.copy(), types: [emission.X64DebugType]{}}, functions: srcs}, funcs, dbg, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, own)
+    assert_eq(obj.errors, [String]{})
+    linked: static_link.x64_link_executable([String]{"e.o"}, [[U8]]{obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    assert_eq(linked.errors, [String]{})
+    linked.bytes.move()
+}
+
+priv edge_fn: fn(symbol: String, code: [U8], line: Int) -> X64PatchFunction {
+    X64PatchFunction{symbol: symbol.copy(), code: code.copy(), align: 16,
+        debug: emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: line}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        source: emission.X64FunctionSource{name: symbol.copy(), file: 0, line: line, variables: [emission.X64DebugVariable]{}}}
+}
+
+// _start: call first; mov ebx, eax; call second; add eax, ebx; mov edi, eax; exit_group
+priv edge_start: fn() -> [U8] { test_u8s([Int]{0xe8, 0, 0, 0, 0, 0x89, 0xc3, 0xe8, 0, 0, 0, 0, 0x01, 0xd8, 0x89, 0xc7, 0xb8, 231, 0, 0, 0, 0x0f, 0x05}) }
+
+priv edge_return: fn(value: Int) -> [U8] { test_u8s([Int]{0xb8, value, 0, 0, 0, 0xc3}) }
+
+priv edge_big: fn(value: Int) -> [U8] {
+    ^code: test_u8s([loop _ in 0..<20 { 0x90 }])
+    code.extend(edge_return(value))
+    code
+}
+
+priv edge_neighbour: fn(first_moves: Bool) -> Int {
+    scratch: patch_files.temp_dir("edge-patch-a") !! panic("temp dir")
+    exe: "{scratch.path}/app"
+    none: [emission.X64Reloc]{}
+    patch_files.write_bytes(exe, edge_build([String]{"_start", "first", "second"}, [[U8]]{edge_start(), edge_return(1), edge_return(2)}, [[emission.X64Reloc]]{[emission.X64Reloc]{emission.x64_reloc_function(1, 1), emission.x64_reloc_function(8, 2)}, none.copy(), none.copy()}, [[Int]]{[Int]{}, [Int]{}, [Int]{}}, [String]{"app.jet"})) !! panic("write")
+    patch_files.set_mode(exe, 0o755) !! panic("chmod")
+    ^stamp: x64_patch_file_stamp(exe)
+    if first_moves {
+        a: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: stamp.copy(), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{edge_fn("second", edge_big(20), 30)}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+        assert(a.patched, a.refused_reason)
+        stamp = a.new_stamp.copy()
+        run: patch_process.run([String]{exe.copy()}) !! panic("run")
+        assert_eq(run.code, 21)
+    }
+    b: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: stamp.copy(), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{edge_fn("first", edge_return(5), 20)}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+    assert(b.patched, b.refused_reason)
+    end: patch_process.run([String]{exe.copy()}) !! panic("run")
+    end.code
+}
+
+#Test("edge_patch: control: a change of the first function alone") { assert_eq(edge_neighbour(false), 7) }
+
+#Test("edge_patch: a change of the first function after the second moved") { assert_eq(edge_neighbour(true), 25) }
+
+#Test("edge_patch: two functions of one name") {
+    scratch: patch_files.temp_dir("edge-patch-b") !! panic("temp dir")
+    exe: "{scratch.path}/app"
+    none: [emission.X64Reloc]{}
+    patch_files.write_bytes(exe, edge_build([String]{"_start", "same", "same"}, [[U8]]{edge_start(), edge_return(1), edge_return(2)}, [[emission.X64Reloc]]{[emission.X64Reloc]{emission.x64_reloc_function(1, 1), emission.x64_reloc_function(8, 2)}, none.copy(), none.copy()}, [[Int]]{[Int]{}, [Int]{}, [Int]{}}, [String]{"app.jet"})) !! panic("write")
+    patch_files.set_mode(exe, 0o755) !! panic("chmod")
+    a: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: x64_patch_file_stamp(exe), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{edge_fn("same", edge_return(10), 20)}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+    assert(!a.patched, "an ambiguous name was patched")
+}
+
+#Test("edge_patch: an inlined call keeps its file name over the next patch") {
+    scratch: patch_files.temp_dir("edge-patch-c") !! panic("temp dir")
+    exe: "{scratch.path}/app"
+    none: [emission.X64Reloc]{}
+    patch_files.write_bytes(exe, edge_build([String]{"_start", "first", "second"}, [[U8]]{edge_start(), edge_return(1), edge_return(2)}, [[emission.X64Reloc]]{[emission.X64Reloc]{emission.x64_reloc_function(1, 1), emission.x64_reloc_function(8, 2)}, none.copy(), none.copy()}, [[Int]]{[Int]{}, [Int]{}, [Int]{}}, [String]{"app.jet"})) !! panic("write")
+    patch_files.set_mode(exe, 0o755) !! panic("chmod")
+    ^f: edge_fn("first", edge_return(5), 20)
+    f.source.inlines = [emission.X64InlineSite]{emission.X64InlineSite{function: 2, name: "helper", file: 1, line: 5, parent: 0, call_line: 20}}
+    f.debug.inlines = [emission.X64InlineRange]{emission.X64InlineRange{site: 1, start: 0, end: 5}}
+    a: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: x64_patch_file_stamp(exe), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{f}, debug_files: [String]{"app.jet", "helper.jet"}, debug_dir: "/w"})
+    assert(a.patched, a.refused_reason)
+    b: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: a.new_stamp.copy(), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{edge_fn("second", edge_return(6), 30)}, debug_files: [String]{"app.jet", "another.jet"}, debug_dir: "/w"})
+    assert(b.patched, b.refused_reason)
+    bytes: patch_files.read_bytes(exe) !! panic("read")
+    view: patch_read_elf_view(exe, bytes.len()) !! panic("view")
+    h: view.headers[view.jl_shidx]
+    table: [loop c in bytes[h.offset..<h.offset + X64_PATCH_JL_BLOCK0_CAP] { if c == U8{0} { U8{32} } else if c > U8{31} && c < U8{127} { c } else { U8{46} } }]
+    text: String.from_bytes(table) !! panic("ascii")
+    assert(text.contains("helper"), "the inline entry is there")
+    assert(text.contains("helper.jet") && !text.contains("another.jet"), "the inlined call now names another file")
+}
+
+#Test("edge_patch: a function that loses its zone site is refused, since the site list stays") {
+    scratch: patch_files.temp_dir("edge-patch-z") !! panic("temp dir")
+    exe: "{scratch.path}/app"
+    none: [emission.X64Reloc]{}
+    // first: test eax, 5 (the site); mov eax, 1; ret; the stub's place
+    site: test_u8s([Int]{0xa9, 6, 0, 0, 0, 0xb8, 1, 0, 0, 0, 0xc3, 0xeb, 0xf8})
+    bytes: edge_build([String]{"_start", "first", "second"}, [[U8]]{edge_start(), site, edge_return(2)}, [[emission.X64Reloc]]{[emission.X64Reloc]{emission.x64_reloc_function(1, 1), emission.x64_reloc_function(8, 2)}, none.copy(), none.copy()}, [[Int]]{[Int]{}, [Int]{0}, [Int]{}}, [String]{"app.jet"})
+    patch_files.write_bytes(exe, bytes) !! panic("write")
+    patch_files.set_mode(exe, 0o755) !! panic("chmod")
+    view: patch_read_elf_view(exe, bytes.len()) !! panic("view")
+    assert(view.has_zone_note, "control: the program lists its zone site")
+    a: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: x64_patch_file_stamp(exe), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{edge_fn("first", edge_return(5), 20)}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+    assert(!a.patched, "patched, while the list still names the old site inside the new code")
+}
+
+#Test("patch_file: duplicate symbol names patch cleanly by sym_index identity and gaining zone site without note is refused") {
+    scratch: patch_files.temp_dir("edge-patch-id") !! panic("temp dir")
+    exe: "{scratch.path}/app"
+    none: [emission.X64Reloc]{}
+    bytes: edge_build([String]{"_start", "same", "same"}, [[U8]]{edge_start(), edge_return(1), edge_return(2)}, [[emission.X64Reloc]]{[emission.X64Reloc]{emission.x64_reloc_function(1, 1), emission.x64_reloc_function(8, 2)}, none.copy(), none.copy()}, [[Int]]{[Int]{}, [Int]{}, [Int]{}}, [String]{"app.jet"})
+    patch_files.write_bytes(exe, bytes) !! panic("write")
+    patch_files.set_mode(exe, 0o755) !! panic("chmod")
+    // Collect both sym_index values for "same" in order.
+    view: patch_read_elf_view(exe, bytes.len()) !! panic("view")
+    text_hdr: view.headers[view.text_shidx]
+    syms: patch_read_symtab(exe, view, text_hdr.addr, text_hdr.addr + text_hdr.size) !! panic("syms")
+    ^same_ids: [Int]{}
+    loop idx in 1..<(view.headers[view.symtab_shidx].size /% 24) {
+        if syms.by_index.get(idx) == .Val(s) && s.name == "same" { same_ids.push(idx) }
+    }
+    assert_eq(same_ids.len(), 2)
+    // Patch ONLY the first "same" by sym_index (1 -> 10), leaving second "same" (= 2) untouched => 12.
+    ^f1: edge_fn("same", edge_return(10), 20)
+    f1.sym_index = same_ids[0]
+    p1: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: x64_patch_file_stamp(exe), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{f1}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+    assert(p1.patched, p1.refused_reason)
+    r1: patch_process.run([String]{exe.copy()}) !! panic("run 1")
+    assert_eq(r1.code, 12)
+    // Patch ONLY the second "same" by sym_index (grow to P2, 2 -> 30) => 40.
+    ^f2: edge_fn("same", edge_big(30), 30)
+    f2.sym_index = same_ids[1]
+    p2: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: p1.new_stamp.copy(), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{f2}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+    assert(p2.patched, p2.refused_reason)
+    r2: patch_process.run([String]{exe.copy()}) !! panic("run 2")
+    assert_eq(r2.code, 40)
+    // Gaining a perf zone site in a binary without a zone note must be refused.
+    assert(!view.has_zone_note)
+    ^fz: edge_fn("same", edge_return(7), 20)
+    fz.sym_index = same_ids[0]
+    fz.zones = [Int]{0}
+    pz: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: p2.new_stamp.copy(), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{fz}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+    assert(!pz.patched, "gaining zone site without zone note must be refused")
+}
+
+// ---- 200-step fixed-seed random edit chain ----
+priv ChainFnCode: struct {
+    bytes: [U8],
+    obj_relocs: [emission.X64Reloc],
+    patch_relocs: [X64PatchReloc],
+    call_at: Int,
+}
+
+priv chain_lcg: fn(seed: ^Int) -> Int {
+    // 31-bit Park-Miller / glibc LCG staying safely positive in signed 64-bit Int.
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    seed
+}
+
+priv chain_caller_code: fn(pad: Int, val: Int, use_data: Bool, indirect: Bool, callee_fn_id: Int, callee_sym: String, obj_data_id: Int, patch_data_idx: Int) -> ChainFnCode {
+    ^code: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5})
+    loop _ in 0..<pad { code.push(U8{0x90}) }
+    ^obj_relocs: [emission.X64Reloc]{}
+    ^patch_relocs: [X64PatchReloc]{}
+    ^call_at: code.len()
+    if {
+        indirect -> {
+            // lea rax, [rip + disp32]; call rax
+            rel_at: code.len() + 3
+            code.extend(test_u8s([Int]{0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xff, 0xd0}))
+            call_at = rel_at + 4
+            obj_relocs.push(emission.x64_reloc_function(rel_at, callee_fn_id))
+            patch_relocs.push(X64PatchReloc{at: rel_at, kind: X64_PATCH_RELOC_FUNCTION_ADDRESS, symbol: callee_sym.copy()})
+        }
+        else -> {
+            // call rel32
+            rel_at: code.len() + 1
+            code.extend(test_u8s([Int]{0xe8, 0, 0, 0, 0}))
+            obj_relocs.push(emission.x64_reloc_function(rel_at, callee_fn_id))
+            patch_relocs.push(X64PatchReloc{at: rel_at, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: callee_sym.copy()})
+        }
+    }
+    if {
+        use_data -> {
+            // add eax, [rip + disp32]
+            rel_at: code.len() + 2
+            code.extend(test_u8s([Int]{0x03, 0x05, 0, 0, 0, 0}))
+            obj_relocs.push(emission.x64_reloc_data(rel_at, obj_data_id))
+            patch_relocs.push(X64PatchReloc{at: rel_at, kind: X64_PATCH_RELOC_NEW_DATA, data_index: patch_data_idx})
+        }
+        else -> {
+            // add eax, imm32
+            code.push(U8{0x05})
+            common.elf64_u32(^code, val)
+        }
+    }
+    code.push(U8{0x5d})
+    code.push(U8{0xc3})
+    ChainFnCode{bytes: code, obj_relocs: obj_relocs, patch_relocs: patch_relocs, call_at: call_at}
+}
+
+priv chain_leaf_code: fn(pad: Int, val: Int, use_data: Bool, obj_data_id: Int, patch_data_idx: Int) -> ChainFnCode {
+    ^code: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5})
+    loop _ in 0..<pad { code.push(U8{0x90}) }
+    // Fault-report stub without epilogue (same layout as report.S test above).
+    report_start: code.len()
+    code.extend(test_u8s([Int]{
+        0x48, 0x81, 0xec, 0x00, 0x01, 0x00, 0x00,
+        0x48, 0xc7, 0x44, 0x24, 0x10, 0, 0, 0, 0,
+        0x48, 0x89, 0xac, 0x24, 0x98, 0x00, 0x00, 0x00,
+        0x48, 0x89, 0xa4, 0x24, 0xc0, 0x00, 0x00, 0x00,
+        0x48, 0x8d, 0x05, 0, 0, 0, 0,
+        0x48, 0x89, 0x84, 0x24, 0xc8, 0x00, 0x00, 0x00,
+        0x49, 0x89, 0xf8,
+        0xbf, 4, 0, 0, 0,
+        0x48, 0x89, 0xe6,
+        0x48, 0x8d, 0x54, 0x24, 0x20,
+        0x31, 0xc9,
+        0x45, 0x31, 0xc9,
+        0xe8, 0, 0, 0, 0,
+        0x48, 0x81, 0xc4, 0x00, 0x01, 0x00, 0x00,
+    }))
+    rep_rel: report_start + 69
+    ^obj_relocs: [emission.X64Reloc]{emission.x64_reloc_runtime(rep_rel, "jet_rt_fault_report")}
+    ^patch_relocs: [X64PatchReloc]{X64PatchReloc{at: rep_rel, kind: X64_PATCH_RELOC_CALL_OR_JUMP, symbol: "jet_rt_fault_report"}}
+    if {
+        use_data -> {
+            // mov eax, [rip + disp32]
+            rel_at: code.len() + 2
+            code.extend(test_u8s([Int]{0x8b, 0x05, 0, 0, 0, 0}))
+            obj_relocs.push(emission.x64_reloc_data(rel_at, obj_data_id))
+            patch_relocs.push(X64PatchReloc{at: rel_at, kind: X64_PATCH_RELOC_NEW_DATA, data_index: patch_data_idx})
+        }
+        else -> {
+            // mov eax, imm32
+            code.push(U8{0xb8})
+            common.elf64_u32(^code, val)
+        }
+    }
+    code.push(U8{0x5d})
+    code.push(U8{0xc3})
+    ChainFnCode{bytes: code, obj_relocs: obj_relocs, patch_relocs: patch_relocs, call_at: report_start}
+}
+
+priv chain_start_code: fn() -> [U8] {
+    test_u8s([Int]{
+        0x31, 0xed,
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0,
+        0x31, 0xf6,
+        0x31, 0xd2,
+        0xb8, 2, 0, 0, 0,
+        0x0f, 0x05,
+        0x41, 0x89, 0xc0,
+        0x44, 0x89, 0xc7,
+        0x31, 0xf6,
+        0xba, 2, 0, 0, 0,
+        0xb8, 8, 0, 0, 0,
+        0x0f, 0x05,
+        0x48, 0x89, 0xc6,
+        0x31, 0xff,
+        0xba, 1, 0, 0, 0,
+        0x41, 0xba, 2, 0, 0, 0,
+        0x45, 0x31, 0xc9,
+        0xb8, 9, 0, 0, 0,
+        0x0f, 0x05,
+        0x48, 0x89, 0xc7,
+        0xe8, 0, 0, 0, 0,
+        0x83, 0xe0, 0x7f,
+        0x89, 0xc7,
+        0xb8, 231, 0, 0, 0,
+        0x0f, 0x05,
+    })
+}
+
+priv chain_u32_bytes: fn(val: Int) -> [U8] {
+    ^out: [U8]{}
+    common.elf64_u32(^out, val)
+    out
+}
+
+priv chain_inline_files_check: fn(elf: [U8], jl_off: Int, jl_len: Int, expected: [String], forbidden: String) -> String {
+    slice: [loop c in elf[jl_off..<jl_off + jl_len] { if c == U8{0} { U8{32} } else if c > U8{31} && c < U8{127} { c } else { U8{46} } }]
+    text: String.from_bytes(slice) !! return "non-ascii"
+    loop want in expected {
+        if want != "" && !text.contains(want) { return "missing inline file `{want}`" }
+    }
+    if forbidden != "" && text.contains(forbidden) { return "stale decoy file `{forbidden}` leaked into jetline" }
+    ""
+}
+
+priv edge_chain: fn(first: Int, plant: Int, high: Bool) {
+    scratch: patch_files.temp_dir("jet-patch-chain200") !! panic("temp dir")
+    exe_patched: "{scratch.path}/patched"
+    exe_full: "{scratch.path}/full"
+    fault_obj: static_link.x64_fault_report_object()
+    ^proc_path: "/proc/self/exe".bytes().copy()
+    proc_path.push(U8{0})
+    behind_code: test_u8s([Int]{0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x5d, 0xc3})
+
+    // Mutable state of the 4 functions (behind, f1, f2, f3) across 200 random edits.
+    // Order in .text: _start (0), behind (1), f1 (2), f2 (3), f3 (4) so f1/f2/f3 are direct neighbors.
+    ^pads: [Int]{0, 0, 0}
+    ^high_pads: [Int]{0, 0, 0}
+    ^vals: [Int]{3, 5, 7}
+    ^use_datas: [Bool]{false, false, false}
+    ^ro_datas: [Bool]{true, true, true}
+    ^indirects: [Bool]{false, false, false}
+    ^decls: [Int]{100, 200, 300}
+    ^inline_files: [String]{"", "", ""}
+    ^inline_lines: [Int]{0, 0, 0}
+    ^behind_decl: 20
+
+    build_full: fn(pads_v: [Int], vals_v: [Int], use_d: [Bool], ro_d: [Bool], ind: [Bool], decls_v: [Int], in_files: [String], in_lines: [Int], b_decl: Int) -> [U8] {
+        ^datas: [emission.X64Data]{emission.X64Data{id: emission.X64DataID{value: 0}, bytes: proc_path.copy(), align: 1, relocs: [emission.X64DataReloc]{}, read_only: true}}
+        ^d_ids: [Int]{-1, -1, -1}
+        loop idx in 0..<3 {
+            if use_d[idx] {
+                did: datas.len()
+                d_ids[idx] = did
+                datas.push(emission.X64Data{id: emission.X64DataID{value: did}, bytes: chain_u32_bytes(vals_v[idx]), align: 4, relocs: [emission.X64DataReloc]{}, read_only: ro_d[idx]})
+            }
+        }
+        c1: chain_caller_code(pads_v[0], vals_v[0], use_d[0], ind[0], 3, "f2", d_ids[0], 0)
+        c2: chain_caller_code(pads_v[1], vals_v[1], use_d[1], ind[1], 4, "f3", d_ids[1], 0)
+        c3: chain_leaf_code(pads_v[2], vals_v[2], use_d[2], d_ids[2], 0)
+        ^files: [String]{"app.jet"}
+        ^fseen: [String:Int]{"app.jet": 0}
+        ^s_inlines: [[emission.X64InlineSite]]{}
+        ^d_inlines: [[emission.X64InlineRange]]{}
+        loop idx in 0..<3 {
+            if {
+                in_files[idx] != "" -> {
+                    fi: patch_file_index(^files, ^fseen, in_files[idx])
+                    s_inlines.push([emission.X64InlineSite]{emission.X64InlineSite{function: 10 + idx, name: "inl_{idx}", file: fi, line: in_lines[idx], parent: 0, call_line: decls_v[idx] + 1}})
+                    d_inlines.push([emission.X64InlineRange]{emission.X64InlineRange{site: 1, start: 0, end: 4}})
+                }
+                else -> {
+                    s_inlines.push([emission.X64InlineSite]{})
+                    d_inlines.push([emission.X64InlineRange]{})
+                }
+            }
+        }
+        funcs: [emission.X64CompiledFunction]{
+            emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "_start", code: chain_start_code(), relocs: [emission.X64Reloc]{emission.x64_reloc_data(5, 0), emission.x64_reloc_function(70, 1)}, align: 16},
+            emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "behind", code: behind_code.copy(), relocs: [emission.X64Reloc]{emission.x64_reloc_function(5, 2)}, align: 16},
+            emission.X64CompiledFunction{id: emission.X64FunctionID{value: 2}, name: "f1", code: c1.bytes.copy(), relocs: c1.obj_relocs.copy(), align: 16},
+            emission.X64CompiledFunction{id: emission.X64FunctionID{value: 3}, name: "f2", code: c2.bytes.copy(), relocs: c2.obj_relocs.copy(), align: 16},
+            emission.X64CompiledFunction{id: emission.X64FunctionID{value: 4}, name: "f3", code: c3.bytes.copy(), relocs: c3.obj_relocs.copy(), align: 16},
+        }
+        dbg: [emission.X64FunctionDebug]{
+            emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: 1}}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: b_decl}, emission.X64LineRow{at: 4, line: b_decl + 1}, emission.X64LineRow{at: 4, line: b_decl + 1, column: 3, call: true}, emission.X64LineRow{at: 9, line: b_decl + 2}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+            emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: decls_v[0]}, emission.X64LineRow{at: 4, line: decls_v[0] + 1}, emission.X64LineRow{at: c1.call_at, line: decls_v[0] + 1, column: 3, call: true}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}, inlines: d_inlines[0].copy()},
+            emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: decls_v[1]}, emission.X64LineRow{at: 4, line: decls_v[1] + 1}, emission.X64LineRow{at: c2.call_at, line: decls_v[1] + 1, column: 3, call: true}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}, inlines: d_inlines[1].copy()},
+            emission.X64FunctionDebug{lines: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: decls_v[2]}, emission.X64LineRow{at: 4, line: decls_v[2] + 1}}, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}, inlines: d_inlines[2].copy()},
+        }
+        srcs: [emission.X64FunctionSource]{
+            emission.X64FunctionSource{name: "_start", file: 0, line: 1, variables: [emission.X64DebugVariable]{}},
+            emission.X64FunctionSource{name: "behind", file: 0, line: b_decl, variables: [emission.X64DebugVariable]{}},
+            emission.X64FunctionSource{name: "f1", file: 0, line: decls_v[0], variables: [emission.X64DebugVariable]{}, inlines: s_inlines[0].copy()},
+            emission.X64FunctionSource{name: "f2", file: 0, line: decls_v[1], variables: [emission.X64DebugVariable]{}, inlines: s_inlines[1].copy()},
+            emission.X64FunctionSource{name: "f3", file: 0, line: decls_v[2], variables: [emission.X64DebugVariable]{}, inlines: s_inlines[2].copy()},
+        }
+        obj: common.x64_object_functions_threads(emission.X64ObjectModule{data: datas, debug: emission.X64ModuleDebug{directory: "/w", files: files, types: [emission.X64DebugType]{}}, functions: srcs}, funcs, dbg, [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "_start"}}, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, false)
+        assert_eq(obj.errors, [String]{})
+        linked: static_link.x64_link_executable([String]{"c.o", "f.o"}, [[U8]]{obj.bytes.move(), fault_obj.copy()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+        assert_eq(linked.errors, [String]{})
+        linked.bytes.move()
+    }
+
+    base_bytes: build_full(pads, vals, use_datas, ro_datas, indirects, decls, inline_files, inline_lines, behind_decl)
+    patch_files.write_bytes(exe_patched, base_bytes) !! panic("write chain base")
+    patch_files.set_mode(exe_patched, 0o755) !! panic("chmod chain base")
+    ^stamp: x64_patch_file_stamp(exe_patched)
+    ^seed: first
+    fn_names: [String]{"f1", "f2", "f3"}
+    callee_names: [String]{"f2", "f3", ""}
+    callee_ids: [Int]{3, 4, -1}
+    ^total_moves: 0
+    ^total_in_place: 0
+    ^total_data: 0
+    ^total_shifts: 0
+
+    loop step in 0..<200 {
+        // Choose 1 or 2 functions to mutate (deliberately hitting neighbors before/after moved functions).
+        primary: edge_next(^seed, high) % 3
+        both: (edge_next(^seed, high) % 4) == 0
+        secondary: (primary + 1) % 3
+        ^changed_ids: [Int]{primary}
+        if both { changed_ids.push(secondary) }
+
+        ^req_fns: [X64PatchFunction]{}
+        ^req_data: [X64PatchData]{}
+        ^req_files: [String]{"app.jet"}
+        ^req_fseen: [String:Int]{"app.jet": 0}
+        // Inject a fresh unused decoy file every step to prove stale indices cannot corrupt prior inline records.
+        decoy_file: "decoy_{step}.jet"
+        ^_: patch_file_index(^req_files, ^req_fseen, decoy_file)
+
+        loop idx in changed_ids {
+            mode: edge_next(^seed, high) % 5
+            if {
+                mode == 0 -> pads[idx] = 0
+                mode == 1 -> pads[idx] = 8 + (edge_next(^seed, high) % 12)
+                mode == 2 -> {
+                    high_pads[idx] = high_pads[idx] + 32 + (edge_next(^seed, high) % 32)
+                    pads[idx] = high_pads[idx]
+                }
+                mode == 3 -> pads[idx] = if pads[idx] > 16 { pads[idx] - 16 } else { 4 }
+                else -> pads[idx] = (edge_next(^seed, high) % 96)
+            }
+            if pads[idx] > high_pads[idx] { high_pads[idx] = pads[idx] }
+            vals[idx] = 1 + (edge_next(^seed, high) % 35)
+            use_datas[idx] = (edge_next(^seed, high) % 3) == 0
+            ro_datas[idx] = (edge_next(^seed, high) % 2) == 0
+            indirects[idx] = (edge_next(^seed, high) % 2) == 0
+            decls[idx] = 50 + idx * 100 + (edge_next(^seed, high) % 80)
+            inl_roll: edge_next(^seed, high) % 3
+            if {
+                inl_roll == 0 -> {
+                    inline_files[idx] = "inl_{step % 4}.jet"
+                    inline_lines[idx] = 5 + (edge_next(^seed, high) % 40)
+                }
+                inl_roll == 1 -> {
+                    inline_files[idx] = ""
+                    inline_lines[idx] = 0
+                }
+                else -> {}
+            }
+            ^d_idx: -1
+            if use_datas[idx] {
+                d_idx = req_data.len()
+                req_data.push(X64PatchData{bytes: chain_u32_bytes(vals[idx]), align: 4, read_only: ro_datas[idx]})
+            }
+            code_built: if idx < 2 {
+                chain_caller_code(pads[idx], vals[idx], use_datas[idx], indirects[idx], callee_ids[idx], callee_names[idx], -1, d_idx)
+            } else {
+                chain_leaf_code(pads[idx], vals[idx], use_datas[idx], -1, d_idx)
+            }
+            ^s_inl: [emission.X64InlineSite]{}
+            ^d_inl: [emission.X64InlineRange]{}
+            if inline_files[idx] != "" {
+                ifi: patch_file_index(^req_files, ^req_fseen, inline_files[idx])
+                s_inl.push(emission.X64InlineSite{function: 10 + idx, name: "inl_{idx}", file: ifi, line: inline_lines[idx], parent: 0, call_line: decls[idx] + 1})
+                d_inl.push(emission.X64InlineRange{site: 1, start: 0, end: 4})
+            }
+            ^lrows: [emission.X64LineRow]{emission.X64LineRow{at: 0, line: decls[idx]}, emission.X64LineRow{at: 4, line: decls[idx] + 1}}
+            if idx < 2 {
+                lrows.push(emission.X64LineRow{at: code_built.call_at, line: decls[idx] + 1, column: 3, call: true})
+            }
+            req_fns.push(X64PatchFunction{
+                symbol: fn_names[idx].copy(),
+                code: code_built.bytes.copy(),
+                align: 16,
+                relocs: code_built.patch_relocs.copy(),
+                debug: emission.X64FunctionDebug{lines: lrows, body: 4, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}, inlines: d_inl},
+                source: emission.X64FunctionSource{name: fn_names[idx].copy(), file: 0, line: decls[idx], variables: [emission.X64DebugVariable]{}, inlines: s_inl},
+            })
+        }
+
+        // Randomly shift `behind` lines (both positive and negative deltas, keeping decl >= 10).
+        ^req_shifts: [X64PatchLineShift]{}
+        shift_roll: edge_next(^seed, high) % 3
+        if shift_roll != 0 {
+            delta: if shift_roll == 1 || behind_decl <= 15 { 1 + (edge_next(^seed, high) % 5) } else { -(1 + (edge_next(^seed, high) % 3)) }
+            behind_decl += delta
+            req_shifts.push(X64PatchLineShift{symbol: "behind", delta_lines: delta})
+        }
+
+        res: x64_patch_executable(X64PatchRequest{
+            path: exe_patched.copy(),
+            expected_stamp: stamp.copy(),
+            state_key: "sk-chain200",
+            runtime_key: "rk-chain200",
+            changed_functions: req_fns,
+            new_data: req_data,
+            line_shifts: req_shifts,
+            debug_files: req_files,
+            debug_dir: "/w", plant: plant,
+        })
+        assert(res.patched, "step {step} patch refused: {res.refused_reason}")
+        stamp = res.new_stamp.copy()
+        total_moves += res.stats.moved
+        total_in_place += res.stats.in_place
+        total_data += res.stats.data_added
+        total_shifts += res.stats.line_shifted
+
+        // Build full link of the exact same state, write, and run BOTH binaries.
+        full_bytes: build_full(pads, vals, use_datas, ro_datas, indirects, decls, inline_files, inline_lines, behind_decl)
+        patch_files.write_bytes(exe_full, full_bytes) !! panic("write full step {step}")
+        patch_files.set_mode(exe_full, 0o755) !! panic("chmod full step {step}")
+
+        rp: patch_process.run([String]{exe_patched.copy()}) !! panic("run patched step {step}")
+        rf: patch_process.run([String]{exe_full.copy()}) !! panic("run full step {step}")
+        expected_code: (vals[0] + vals[1] + vals[2]) & 127
+        assert_eq(rp.code, expected_code)
+        assert_eq(rf.code, expected_code)
+
+        // Compare real report.S crash output across all 4 frames (f3, f2, f1, behind) on every step.
+        assert_eq(rp.errors, rf.errors)
+        assert(rp.errors.contains("f3 at app.jet:{decls[2] + 1}"), "step {step} report missing f3:{decls[2] + 1}: {rp.errors}")
+        assert(rp.errors.contains("f2 at app.jet:{decls[1] + 1}"), "step {step} report missing f2:{decls[1] + 1}: {rp.errors}")
+        assert(rp.errors.contains("f1 at app.jet:{decls[0] + 1}"), "step {step} report missing f1:{decls[0] + 1}: {rp.errors}")
+        assert(rp.errors.contains("behind at app.jet:{behind_decl + 1}"), "step {step} report missing behind:{behind_decl + 1}: {rp.errors}")
+
+        // Compare .debug_jetline line lookups and inline file preservation against full link.
+        pbytes: patch_files.read_bytes(exe_patched) !! panic("read patched step {step}")
+        pjl: jetline.x64_jetline_read(pbytes) ?? panic("patched jetline step {step}")
+        fjl: jetline.x64_jetline_read(full_bytes) ?? panic("full jetline step {step}")
+        p_syms: verify_load_syms(pbytes)
+        f_syms: verify_load_syms(full_bytes)
+        loop check_name in ([String]{"behind", "f1", "f2", "f3"}) {
+            ps: p_syms.get(check_name) ?? panic("step {step} missing patched sym {check_name}")
+            fs: f_syms.get(check_name) ?? panic("step {step} missing full sym {check_name}")
+            pi: jetline.x64_jetline_find(pjl, ps.va + 4)
+            fi: jetline.x64_jetline_find(fjl, fs.va + 4)
+            assert(pi >= 0 && fi >= 0, "step {step} jetline missing {check_name}")
+            assert_eq(pjl.functions[pi].name, fjl.functions[fi].name)
+            assert_eq(pjl.functions[pi].file, fjl.functions[fi].file)
+            assert_eq(pjl.functions[pi].decl, fjl.functions[fi].decl)
+            assert_eq(jetline.x64_jetline_line(pjl, pjl.functions[pi], ps.va + 4), jetline.x64_jetline_line(fjl, fjl.functions[fi], fs.va + 4))
+        }
+        pview: patch_read_elf_view(exe_patched, pbytes.len()) !! panic("view step {step}")
+        jh: pview.headers[pview.jl_shidx]
+        inl_err: chain_inline_files_check(pbytes, jh.offset, X64_PATCH_JL_BLOCK0_CAP, inline_files, decoy_file)
+        assert_eq(inl_err, "")
+    }
+    assert(total_moves > 20, "chain must exercise repeated moves to P2")
+    assert(total_in_place > 20, "chain must exercise in-place edits")
+    assert(total_data > 20, "chain must exercise new constants")
+    assert(total_shifts > 20, "chain must exercise shifted lines")
+}
+
+priv edge_next: fn(seed: ^Int, high: Bool) -> Int {
+    v: chain_lcg(^seed)
+    if high { v >> 12 } else { v }
+}
+
+#Test("edge2: chain, the author's seed") { edge_chain(0x5eed1234, 0, false) }
+
+#Test("edge2: chain, seed 7, mixed bits") { edge_chain(7, 0, true) }
+
+#Test("edge2: chain, seed 20251225, mixed bits") { edge_chain(20251225, 0, true) }
+
+#Test("edge2: PLANT 1, the wiped jump: must be red") { edge_chain(0x5eed1234, 1, false) }
+
+#Test("edge2: PLANT 3, the inlined file: must be red") { edge_chain(0x5eed1234, 3, false) }
+
+#Test("edge2: PLANT 5, the stale call: must be red") { edge_chain(0x5eed1234, 5, false) }
+
+#Test("edge2: a call by the kind for existing symbols follows a function that moves twice") {
+    scratch: patch_files.temp_dir("edge-patch-e") !! panic("temp dir")
+    exe: "{scratch.path}/app"
+    none: [emission.X64Reloc]{}
+    patch_files.write_bytes(exe, edge_build([String]{"_start", "first", "second"}, [[U8]]{edge_start(), edge_return(1), edge_return(2)}, [[emission.X64Reloc]]{[emission.X64Reloc]{emission.x64_reloc_function(1, 1), emission.x64_reloc_function(8, 2)}, none.copy(), none.copy()}, [[Int]]{[Int]{}, [Int]{}, [Int]{}}, [String]{"app.jet"})) !! panic("write")
+    patch_files.set_mode(exe, 0o755) !! panic("chmod")
+    ^stamp: x64_patch_file_stamp(exe)
+    ^second: edge_big(20)
+    loop step in 0..<3 {
+        ^f: edge_fn("second", second, 30)
+        if step == 1 {
+            // first: jmp second
+            f = edge_fn("first", test_u8s([Int]{0xe9, 0, 0, 0, 0}), 20)
+            f.relocs = [X64PatchReloc]{X64PatchReloc{at: 1, kind: X64_PATCH_RELOC_EXISTING_SYMBOL, symbol: "second"}}
+        }
+        r: x64_patch_executable(X64PatchRequest{path: exe.copy(), expected_stamp: stamp.copy(), state_key: "s", runtime_key: "r", changed_functions: [X64PatchFunction]{f}, debug_files: [String]{"app.jet"}, debug_dir: "/w"})
+        if !r.patched { return }
+        stamp = r.new_stamp.copy()
+        second = test_u8s([loop _ in 0..<60 { 0x90 }])
+        second.extend(edge_return(30))
+    }
+    end: patch_process.run([String]{exe.copy()}) !! panic("run")
+    assert_eq(end.code, 60)
+}
+
+common: module {}

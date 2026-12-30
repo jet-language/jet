@@ -307,6 +307,63 @@ priv vo_expect_lowering_leak: fn(m: ^shared3.Module) {
     }
 }
 
+// A stop edge as one row after c = make(): c's call stopped, so there is no c
+// to end. Then a behind its live flag.
+#Test("verify_own_reads_a_stop_edge_that_is_one_row") {
+    loop shape in 0..<4 {
+        { m: ^m, t: t }: vo_module()
+        poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+        ^f: vo_fn(^m, "edge_row")
+        a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 1)
+        b: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 2)
+        c: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "c"), 3)
+        loop slot in ([Int]{a, b, c}) { _: shared3.emit2(^f, shared3.Op2.Call, slot, t.make_handle, 0, 0, 4) }
+        slots: if {
+            shape == 1 -> [Int]{b, b, a}
+            shape == 2 -> [Int]{a}
+            shape == 3 -> [Int]{c, b, a}
+            else -> [Int]{b, a}
+        }
+        start: shared3.args2(^f, slots)
+        _: shared3.emit2(^f, shared3.Op2.DropList, -1, poll, start, slots.len(), 4)
+        loop slot in ([Int]{c, b, a}) { _: shared3.emit2(^f, shared3.Op2.Drop, -1, slot, -1, -1, 5) }
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        assert_eq(findings.len(), if shape == 0 { 0 } else { 1 })
+        if shape == 1 { assert_eq(findings[0].rule, verify_own.DOUBLE_DROP) }
+        if shape == 2 { assert_eq(findings[0].rule, shared3.LEAK) }
+    }
+    loop shape in 0..<3 {
+        { m: ^m, t: t }: vo_module()
+        poll: shared3.stop_poll2(^m, shared3.STOP_POLL_KEY)
+        ^f: vo_fn(^m, "edge_row_flag")
+        cond: shared3.slot2(^f, t.bool, shared3.SlotKind.Param, shared3.intern_name(^m, "cond"), 1)
+        a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 2)
+        b: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 3)
+        flag: shared3.slot2(^f, t.bool, shared3.SlotKind.Local, shared3.intern_name(^m, "live"), 2)
+        _: shared3.emit2(^f, shared3.Op2.Call, a, t.make_handle, 0, 0, 2)
+        _: shared3.emit2(^f, shared3.Op2.Const, flag, 1, -1, -1, 2)
+        shared3.open_if(^f, cond, 3)
+        _: shared3.emit2(^f, shared3.Op2.Move, b, a, -1, -1, 3)
+        _: shared3.emit2(^f, shared3.Op2.Const, flag, 0, -1, -1, 3)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, b, -1, -1, 3)
+        shared3.end2(^f, 3)
+        slots: if shape == 0 { [Int]{flag, a} } else if shape == 1 { [Int]{a} } else { [Int]{} }
+        start: shared3.args2(^f, slots)
+        _: shared3.emit2(^f, shared3.Op2.DropList, -1, poll, start, slots.len(), 4)
+        shared3.open_if(^f, flag, 5)
+        _: shared3.emit2(^f, shared3.Op2.Drop, -1, a, -1, -1, 5)
+        shared3.end2(^f, 5)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 6)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        assert_eq(findings.len(), if shape == 0 { 0 } else { 1 })
+        if shape == 1 { assert_eq(findings[0].rule, shared3.BRANCH_SKEW) }
+        if shape == 2 { assert_eq(findings[0].rule, shared3.LEAK) }
+    }
+}
+
 #Test("verify_own_catches_double_drop_and_use_after_move") {
     { m: ^m, t: t }: vo_module()
     // Double drop
@@ -415,7 +472,7 @@ priv vo_expect_lowering_leak: fn(m: ^shared3.Module) {
 }
 
 #Test("verify_own_task_spawn_takes_the_box_and_owes_the_handle_even_on_stop") {
-    loop symbol in ([String]{"jet_rt_native_task_spawn", "jet_rt_native_group_spawn", "jet_rt_native_group_spawn_joined"}) {
+    loop symbol in ([String]{"jet_rt_native_task_spawn", "jet_rt_native_task_spawn_joined", "jet_rt_native_group_spawn", "jet_rt_native_group_spawn_joined"}) {
         { m: ^m, t: t }: vo_module()
         ^f: vo_fn(^m, "spawn_handoff")
         word: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 100)
@@ -424,7 +481,7 @@ priv vo_expect_lowering_leak: fn(m: ^shared3.Module) {
         poll: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 101)
         ^_: shared3.emit2(^f, shared3.Op2.Const, word, 0, -1, -1, 100)
         ^_: shared3.emit2(^f, shared3.Op2.Call, env, t.make_handle, 0, 0, 100)
-        grouped: symbol != "jet_rt_native_task_spawn"
+        grouped: !symbol.starts_with("jet_rt_native_task_spawn")
         args: if grouped { [Int]{word, word, word, env, word, word, word} } else { [Int]{word, word, env, word, word, word} }
         start: shared3.args2(^f, args)
         ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, child, shared3.intern_name(^m, symbol), start, args.len(), 101)
@@ -2398,7 +2455,8 @@ priv vo_region_findings: fn(regions: Int, idle: Int, defect: Int) -> {visits: In
     { m: ^m, t: t }: vo_module()
     f: vo_regions(^m, t, regions, idle, defect)
     ^out: [shared3.Finding]{}
-    visits: shared3.verify_own_function(m, shared3.context3(m), f, "ir.build", ^out)
+    ^opened: false
+    visits: shared3.verify_own_function(m, shared3.context3(m), f, "ir.build", ^out, ^opened)
     {visits: visits, found: ([loop finding in out { "{finding.rule}: {finding.message}" }])}
 }
 

@@ -32,9 +32,20 @@ JetNativeTestChild: struct {
 }
 
 JetNativeTestRun: struct {
-    receipt: ProcessReceipt,
+    receipt: shared5.TestReuseChildResult,
     output: String,
     errors: String,
+}
+
+priv jet_native_test_wrap: fn(receipt: ProcessReceipt) -> shared5.TestReuseChildResult {
+    shared5.TestReuseChildResult{
+        success: receipt.success,
+        code: receipt.code,
+        signal: receipt.signal.copy(),
+        timed_out: receipt.timed_out,
+        output: "{receipt.output}",
+        errors: "{receipt.errors}",
+    }
 }
 
 // Outcome flag bit 4: the per-test checked-allocator sweep completed.
@@ -257,8 +268,8 @@ jet_native_test_merge: fn(records: [JetNativeTestRecord], selected: [U64:Int], o
     }
 }
 
-jet_native_test_failure: fn(test: shared5.JetNativeTestCase, receipt: ProcessReceipt) -> String {
-    ^message: receipt.errors.copy()
+jet_native_test_failure: fn(test: shared5.JetNativeTestCase, receipt: shared5.TestReuseChildResult) -> String {
+    ^message: "{receipt.errors}"
     if {
         receipt.timed_out -> {
             message = "test exceeded its time limit and was stopped\n{receipt.errors}"
@@ -293,7 +304,7 @@ priv jet_native_test_fault_err: fn(message: String, path: String, cause: String)
     JetNativeTestError{message: message.copy(), fault: Val(shared5.JetNativeTestRecordsFault{path: path.copy(), cause: cause.copy()})}
 }
 
-jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contracts: ^[shared5.JetNativeTestContract], checked_alloc: Bool{false}) -> [JetNativeTestRecord] JetNativeTestError! {
+jet_native_test_read_records: fn(path: String, receipt: shared5.TestReuseChildResult, contracts: ^[shared5.JetNativeTestContract], checked_alloc: Bool{false}) -> [JetNativeTestRecord] JetNativeTestError! {
     text: native_test_files.read(path) !! {
         native_test_files.remove(path).drop("the record read already failed")
         return Err(jet_native_test_fault_err("couldn't read native test records: {err:Debug}", path, shared5.io_error_text(err)))
@@ -371,7 +382,7 @@ JET_NATIVE_TEST_CHILD_MEMORY: 1073741824
 // (a panicking exit handler, a teardown fault) fails that test with
 // the fatal text: the process outlived the body, so the record alone isn't
 // the test's whole outcome.
-jet_native_test_one: fn(test: shared5.JetNativeTestCase, receipt: ProcessReceipt, path: String, contracts: ^[shared5.JetNativeTestContract], checked_alloc: Bool{false}) -> String JetNativeTestError! {
+jet_native_test_one: fn(test: shared5.JetNativeTestCase, receipt: shared5.TestReuseChildResult, path: String, contracts: ^[shared5.JetNativeTestContract], checked_alloc: Bool{false}) -> String JetNativeTestError! {
     start: contracts.len()
     records: jet_native_test_read_records(path, receipt, ^contracts, checked_alloc)!
     // A child that died before its record still ran only `test`.
@@ -842,14 +853,22 @@ native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], check_names
             if batch_size > 0 && time_limit == .Val(limit) {
                 batch_spec = batch_spec.timeout(limit * batch_size)
             }
-            batch: batch_spec.run() !! {
-                native_test_files.remove(batch_path).drop("native test spawn already failed")
-                return Err(jet_native_test_err("couldn't run native tests: {err:Debug}"))
+            batch: if shared5.test_reuse_active() && time_limit == None {
+                shared5.test_reuse_exec_binary(environment_names.ENV_JET_NATIVE_TEST_RECORDS_PATH, batch_path, None) ?? {
+                    native_test_files.remove(batch_path).drop("native test spawn already failed")
+                    return Err(jet_native_test_err("couldn't run recorded native tests"))
+                }
+            } else {
+                raw_batch: batch_spec.run() !! {
+                    native_test_files.remove(batch_path).drop("native test spawn already failed")
+                    return Err(jet_native_test_err("couldn't run native tests: {err:Debug}"))
+                }
+                jet_native_test_wrap(raw_batch)
             }
-            outputs.push(batch.output.copy())
-            errors.push(batch.errors.copy())
+            outputs.push("{batch.output}")
+            errors.push("{batch.errors}")
             batch_success = batch.success
-            batch_errors = batch.errors.copy()
+            batch_errors = "{batch.errors}"
             completed: jet_native_test_read_records(batch_path, batch, ^observed, checked_alloc)!
             // An unserial batch joins its tests after spawning them all, so its
             // failures can't name a test.
@@ -887,24 +906,33 @@ native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], check_names
         outcomes = [U64:String]{}
     }
     ^fatal_attributed: batch_success
+    traced_reuse: shared5.test_reuse_active() && time_limit == None
     if {
-        serial -> {
+        serial || traced_reuse -> {
             loop test in missing {
                 path: "{records_path}.{test.id}"
                 native_test_files.write(path, "") !! {
                     return Err(jet_native_test_fault_err("couldn't create selected native test records: {err:Debug}", path, io_error_text(err)))
                 }
-                receipt: jet_native_test_alone_run(alone.copy().env(environment_names.ENV_JET_NATIVE_TEST_ID, "{test.id}").env(environment_names.ENV_JET_NATIVE_TEST_RECORDS_PATH, path)) !! {
-                    native_test_files.remove(path).drop("selected native test spawn already failed")
-                    return Err(jet_native_test_err("couldn't run native test {test.name}: {err:Debug}"))
+                receipt: if traced_reuse {
+                    shared5.test_reuse_exec_binary(environment_names.ENV_JET_NATIVE_TEST_RECORDS_PATH, path, Val("{test.id}")) ?? {
+                        native_test_files.remove(path).drop("selected native test spawn already failed")
+                        return Err(jet_native_test_err("couldn't run recorded native test {test.name}"))
+                    }
+                } else {
+                    raw_receipt: jet_native_test_alone_run(alone.copy().env(environment_names.ENV_JET_NATIVE_TEST_ID, "{test.id}").env(environment_names.ENV_JET_NATIVE_TEST_RECORDS_PATH, path)) !! {
+                        native_test_files.remove(path).drop("selected native test spawn already failed")
+                        return Err(jet_native_test_err("couldn't run native test {test.name}: {err:Debug}"))
+                    }
+                    jet_native_test_wrap(raw_receipt)
                 }
                 wire: jet_native_test_one(test, receipt, path, ^observed, checked_alloc)!
                 if !receipt.success { fatal_attributed = true }
                 // A fatal receipt's raw streams already live inside its failure
                 // outcome. Successful tests' uncaptured streams remain separate.
                 if receipt.success && (!exit_fatal || test.isolated) {
-                    outputs.push(receipt.output.copy())
-                    errors.push(receipt.errors.copy())
+                    outputs.push("{receipt.output}")
+                    errors.push("{receipt.errors}")
                 }
                 jet_native_test_settle(^outcomes, streamed, test.id, wire, receipt.success)
             }
@@ -940,7 +968,7 @@ native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], check_names
                         wait_error = Val(jet_native_test_err("couldn't wait for native test {running.test.name}: {err:Debug}"))
                         skip
                     }
-                    wire: jet_native_test_one(running.test, receipt, running.path, ^observed, checked_alloc) !! {
+                    wire: jet_native_test_one(running.test, jet_native_test_wrap(receipt), running.path, ^observed, checked_alloc) !! {
                         wait_error = Val(err)
                         skip
                     }
@@ -989,15 +1017,23 @@ native_test_report: fn(spec: ^^ProcessSpec, outcomes: JetNativeTestOutcomes, rec
     native_test_files.write(records_path, outcomes.wires.join("")) !! {
         return Err(jet_native_test_fault_err("couldn't write native test outcomes: {err:Debug}", records_path, io_error_text(err)))
     }
-    reported: clean.env(environment_names.ENV_JET_NATIVE_TEST_REPORT_PATH, records_path).run() !! {
-        native_test_files.remove(records_path).drop("report already failed")
-        return Err(jet_native_test_err("couldn't run native test report: {err:Debug}"))
+    reported: if shared5.test_reuse_active() {
+        shared5.test_reuse_exec_binary(environment_names.ENV_JET_NATIVE_TEST_REPORT_PATH, records_path, None) ?? {
+            native_test_files.remove(records_path).drop("report already failed")
+            return Err(jet_native_test_err("couldn't run recorded native test report"))
+        }
+    } else {
+        raw_reported: clean.env(environment_names.ENV_JET_NATIVE_TEST_REPORT_PATH, records_path).run() !! {
+            native_test_files.remove(records_path).drop("report already failed")
+            return Err(jet_native_test_err("couldn't run native test report: {err:Debug}"))
+        }
+        jet_native_test_wrap(raw_reported)
     }
     native_test_files.remove(records_path).drop("the outcome file is process-private and one-shot")
     if reported.signal != None {
         return Err(jet_native_test_err("canonical native test reporter terminated by a signal"))
     }
-    Ok(JetNativeTestRun{receipt: reported.copy(), output: "{outcomes.outputs.join("")}{reported.output}", errors: "{outcomes.errors.join("")}{reported.errors}"})
+    Ok(JetNativeTestRun{output: "{outcomes.outputs.join("")}{reported.output}", errors: "{outcomes.errors.join("")}{reported.errors}", receipt: reported})
 }
 
 // The fields of one well-formed outcome wire (jet_cli_native_test_records

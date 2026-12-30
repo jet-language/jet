@@ -930,9 +930,8 @@ priv server_report: fn(server: HTTPServer) -> HTTPShutdownReport {
 // The peer's address without its port: what the per-peer limit counts.
 priv peer_host: fn(stream: TCPStream) -[Net]> String {
     addr: stream.peer_addr() !! return ""
-    parts: addr.split(":").to_list()
-    if parts.len() < 2 { return addr }
-    parts.slice(0, parts.len() - 1).join(":")
+    if addr.cut_last(":") == .Val(parts) { return parts.before.copy() }
+    addr
 }
 
 // Count a connection in, unless the server or its peer is at the limit.
@@ -1495,9 +1494,9 @@ priv mux_next_seq: fn(mux: HTTPMux) -> Int {
 
 // A served request's handler run, cancellation deferred until it answers.
 priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
-    ^reply: status_page(500)
-    #Shield { reply = __dispatch(mux, request) }
-    reply
+    ^reply: HTTPResponse?{None}
+    #Shield { reply = Val(__dispatch(mux, request)) }
+    reply ?? status_page(500)
 }
 
 // A route's failure is answered inside every layer, so each layer gets a
@@ -1626,12 +1625,16 @@ priv valid_request_id: fn(id: String) -> Bool {
 }
 
 priv with_request_id: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPRequest {
-    if request.header("x-request-id") == .Val(id) {
+    given: request.header("x-request-id")
+    if given == .Val(id) {
         if valid_request_id(id) { return request.copy() }
     }
     seq: mux_next_seq(mux)
+    made: "req-{__hex(rt.clock_mono_ns())}-{__hex(seq)}"
     ^out: request.copy()
-    out.headers = http.headers_set(out.headers, "x-request-id", built_value("req-{__hex(rt.clock_mono_ns())}-{__hex(seq)}"))
+    if given == None { out.headers.fields.push(Header{name: "x-request-id", value: made}) } else {
+        out.headers = http.headers_set(out.headers, "x-request-id", built_value(made))
+    }
     out
 }
 
@@ -1642,7 +1645,15 @@ priv HTTPPick: struct {
     answer: HTTPResponse?,
     index: Int,
     request: HTTPRequest,
-    route: HTTPRoute?,
+    route: HTTPPicked?,
+}
+
+// What a picked route's callers read of it: the request's own copy of its
+// contract and its segments is never made.
+priv HTTPPicked: struct {
+    method: String,
+    pattern: String,
+    handler: HTTPHandler,
 }
 
 priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
@@ -1685,7 +1696,8 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
     ^routed: request.copy()
     routed.__params = route_params(guard.value.routes[best].segments, segments)
     routed.__route_template = Val(guard.value.routes[best].pattern.copy())
-    HTTPPick{answer: None, index: best, request: routed, route: Val(guard.value.routes[best].copy())}
+    route: HTTPPicked{method: guard.value.routes[best].method.copy(), pattern: guard.value.routes[best].pattern.copy(), handler: guard.value.routes[best].handler.copy()}
+    HTTPPick{answer: None, index: best, request: routed, route: Val(route)}
 }
 
 priv select: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse HTTPError! {
@@ -2839,9 +2851,11 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
                 remaining: end_ns - rt.clock_mono_ns()
                 if remaining <= 0 { break }
                 count: (#Deadline(Duration{ns: remaining}) {
-                    net_rt.tcp_read_into(plain, ^dropped, C_READ_BYTES) !! 0
-                }) !! 0
-                if count == 0 { break }
+                    net_rt.tcp_read_into(plain, ^dropped, C_READ_BYTES) !! -1
+                }) !! -1
+                // Both sides have ended: nothing is left to shut down.
+                if count == 0 { return }
+                if count < 0 { break }
                 read += count
                 dropped.clear()
             }
@@ -3388,7 +3402,7 @@ priv response_head: fn(method: String, reply: HTTPResponse, framing: HTTPFraming
     if chunked {
         if content.len() > 0 {
             push_text(^out, "{__hex(content.len())}\r\n")
-            loop b in content { out.push(b) }
+            out.extend(content)
             push_text(^out, "\r\n")
         }
         push_text(^out, "0\r\n")
@@ -3396,7 +3410,7 @@ priv response_head: fn(method: String, reply: HTTPResponse, framing: HTTPFraming
         push_text(^out, "\r\n")
         return Ok(out)
     }
-    loop b in content { out.push(b) }
+    out.extend(content)
     Ok(out)
 }
 
@@ -3656,7 +3670,7 @@ priv __hex: fn(value: Int) -> String {
 
 priv pad: fn(value: Int, width: Int) -> String {
     ^text: "{value}"
-    loop text.bytes().len() < width { text = "0{text}" }
+    loop text.count_bytes() < width { text = "0{text}" }
     text
 }
 
@@ -3678,9 +3692,9 @@ priv imf_date: fn(seconds: Int) -> String {
     day: doy - (153 * mp + 2) /% 5 + 1
     month: if mp < 10 { mp + 3 } else { mp - 9 }
     year: if month <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }
-    names: [String]{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
-    months: [String]{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
-    "{names[weekday]}, {pad(day, 2)} {months[month - 1]} {pad(year, 4)} {pad(clock /% 3600, 2)}:{pad((clock /% 60) %% 60, 2)}:{pad(clock %% 60, 2)} GMT"
+    names: "SunMonTueWedThuFriSat"
+    months: "JanFebMarAprMayJunJulAugSepOctNovDec"
+    "{names.byte_slice(weekday * 3..<weekday * 3 + 3)}, {pad(day, 2)} {months.byte_slice(month * 3 - 3..<month * 3)} {pad(year, 4)} {pad(clock /% 3600, 2)}:{pad((clock /% 60) %% 60, 2)}:{pad(clock %% 60, 2)} GMT"
 }
 
 #Test("CORS policy defaults and explicit values") {

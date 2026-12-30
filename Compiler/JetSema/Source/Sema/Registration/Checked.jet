@@ -1070,7 +1070,7 @@ foreign_managed_task_return: fn(type_delta: ^[foundation.InternerDelta], graph: 
     if foundation.types_view(graph.interner, type_delta, qualified) == .Apply(name, args) {
         if name != "Task" || args.len() != 1 { return false }
         if foundation.types_view(graph.interner, type_delta, args[0]) == .Result(ok, err) {
-            err_ok: if foundation.types_view(graph.interner, type_delta, err) == .Named(err_name) { err_name == "Err" || err_name.ends_with(".Err") } else { false }
+            err_ok: if foundation.types_view(graph.interner, type_delta, err) == .Named(err_name) { foundation.builtin_type_is(err_name, "Err") } else { false }
             if !err_ok { return false }
             if foundation.types_view(graph.interner, type_delta, ok) == (foundation.TypeView.Named{name: "Unit"}) { return unit_ok }
             return !unit_ok && shared3.foreign_type(^type_delta, graph, ok, module_identity, false, handles, [foundation.SymbolID]{})
@@ -2662,19 +2662,13 @@ operator_marker2: fn(marker: items_mod.OperatorMarker?) -> declarations_mod.TOpe
 
 // Keep the written spelling in trait_name, but key the implementation by
 // the same declaration as a trait object, even through an inline module import.
-impl_trait_ref: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, name: names_mod.Name) -> String? {
-    if name == names_mod.name_empty() { return None }
-    caller: shared3.type_module_row(graph, module_identity)
-    Val(type_relations.type_graph_resolve_trait_bound(^type_delta, graph, shared3.graph_name_text(graph, name), caller))
-}
-
 impl_row2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, registered: shared3.RegistrationImpl, constants: [declarations_mod.TTraitConstantValue]) -> foundation.TImplDef {
     definition: registered.declaration
     module_name: names_mod.module_text(graph.module_table, module_row.module_identity)
     methods: [loop method in definition.methods { impl_method_key(graph.interner, ^type_delta, graph.interner.names, module_name, definition, method) }]
     ^associated: [loop value in registered.associated_types { declarations_mod.TAssociatedTypeValue{name: value.symbol.name.copy(), ty: shared3.qualify_type(^type_delta, graph, value.ty, module_row.module_identity), span: value.symbol.span} }]
     if definition.trait_name != names_mod.name_empty() {
-        trait_short: shared3.graph_name_text(graph, definition.trait_name)
+        trait_short: if shared3.registration_impl_id(graph, registered) == .Val(id) { types_mod.symbol_owned_trait_name(id) } else { "" }
         if foundation.owned_trait(trait_short) == .Val(owned) {
             if owned.contract == .Methods(_, declared_assoc, _) {
                 loop assoc_name in declared_assoc {
@@ -2721,7 +2715,7 @@ impl_row2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
         span: definition.span,
         self_type: shared3.qualify_type(^type_delta, graph, registered.target_type, module_row.module_identity),
         trait_name: if definition.trait_name != names_mod.name_empty() { Val(shared3.graph_name_text(graph, definition.trait_name)) } else { None },
-        trait_ref: impl_trait_ref(^type_delta, graph, module_row.module_identity, definition.trait_name),
+        trait_ref: shared3.registration_impl_id(graph, registered),
         associated_types: associated,
         constants: constants.copy(),
         methods: methods,
@@ -3105,12 +3099,12 @@ coherence_operator_marker: fn(marker: items_mod.OperatorMarker?, trait_name: Str
 
 // Dispatch on a read parameter so neither the declaring item nor the
 // sibling's associated type syntax needs to leave the AST.
-priv checked_coherence_inline_sibling: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, item: foundation.Item, block: Int, owned: foundation.OwnedTrait, owner_type: foundation.TypeID, rhs: foundation.TypeID, methods: [foundation.Func], associated: [foundation.NamedType], type_of: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic], defaults_unknown: Bool) -> Bool {
+priv checked_coherence_inline_sibling: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, item: foundation.Item, block: Int, owned: foundation.OwnedTrait, owner_type: foundation.TypeID, rhs: foundation.TypeID, methods: [foundation.Func], associated: [foundation.NamedType], type_of: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic], defaults_unknown: Bool) -> Bool {
     if item == .Struct(value) {
-        return shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, value.trait_impls[block].assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
+        return shared3.owned_check_impl(graph, module_identity, ^type_delta, owned, owner_type, rhs, methods, associated, value.trait_impls[block].assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
     }
     if item == .Enum(value) {
-        return shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, value.trait_impls[block].assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
+        return shared3.owned_check_impl(graph, module_identity, ^type_delta, owned, owner_type, rhs, methods, associated, value.trait_impls[block].assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
     }
     false
 }
@@ -3179,12 +3173,12 @@ coherence_register: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     defaults_unknown: shared3.trait_defaults_unknown(module_row.trait_defaults_unread, trait_name)
     valid: if sibling == .Val(source) {
         if source.block < 0 {
-            shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, module_row.impls[source.row].declaration.assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
+            shared3.owned_check_impl(graph, module_row.module_identity, ^type_delta, owned, owner_type, rhs, methods, associated, module_row.impls[source.row].declaration.assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
         } else {
-            checked_coherence_inline_sibling(^type_delta, graph, module_row.program.items[source.row], source.block, owned, owner_type, rhs, methods, associated, type_of, span, ^diagnostics, defaults_unknown)
+            checked_coherence_inline_sibling(^type_delta, graph, module_row.module_identity, module_row.program.items[source.row], source.block, owned, owner_type, rhs, methods, associated, type_of, span, ^diagnostics, defaults_unknown)
         }
     } else {
-        shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, [foundation.NamedType]{}, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
+        shared3.owned_check_impl(graph, module_row.module_identity, ^type_delta, owned, owner_type, rhs, methods, associated, [foundation.NamedType]{}, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
     }
     if keyed && valid { coherence_add_operator(graph.interner, type_delta, ^state, owner_name, trait_name, rhs) }
     if key_by && valid { shared3.alone2(^type_delta, tables, graph, module_row, owner_name, span, ^diagnostics) }
@@ -3477,7 +3471,7 @@ nested_impl_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regi
         _tid_4364: foundation.types_intern_syntax(graph.interner, ^type_delta, value.ty)
         declarations_mod.TAssociatedTypeValue{name: shared3.graph_name_text(graph, value.name), ty: shared3.qualify_type(^type_delta, graph, _tid_4364, module_row.module_identity), span: value.span}
     }]
-    trait_short: shared3.graph_name_text(graph, block.trait_name)
+    trait_short: if shared3.registration_impl_binding(graph, module_row.module_identity, block.trait_name) == .Val(id) { types_mod.symbol_owned_trait_name(id) } else { "" }
     if foundation.owned_trait(trait_short) == .Val(owned) {
         if owned.contract == .Methods(_, declared_assoc, _) {
             loop assoc_name in declared_assoc {
@@ -3523,7 +3517,7 @@ nested_impl_row: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regi
         span: block.trait_span,
         self_type: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: shared3.module_key2(module_name, owner_name)}),
         trait_name: Val(shared3.graph_name_text(graph, block.trait_name)),
-        trait_ref: impl_trait_ref(^type_delta, graph, module_row.module_identity, block.trait_name),
+        trait_ref: shared3.registration_impl_binding(graph, module_row.module_identity, block.trait_name),
         associated_types: associated,
         constants: constants.copy(),
         methods: methods,

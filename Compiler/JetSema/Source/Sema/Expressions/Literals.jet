@@ -1117,7 +1117,7 @@ expression_one_pass_fix: fn(type_table: foundation.Interner, type_delta: [founda
         }
         .Named(_) | .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
-            if shared3.call_reflection_leaf_name(name) == "Body" {
+            if foundation.builtin_type_is(name, "Body", "core.http") {
                 return "materialize it first: add `.text(limit)` before the interpolation"
             }
         }
@@ -1706,40 +1706,22 @@ expression_index_hook: fn(type_delta: ^[foundation.InternerDelta], program: Prog
     // `trait_name`, in module/row order; before the trait index is built,
     // every impl of the graph is read.
     if graph.impl_traits_indexed {
-        if registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
-            loop impl_row in graph.impl_trait_name_buckets[found] {
-                if graph.modules[impl_row.module_index].impls[impl_row.row].trait_name != (Val(trait_name)) || graph.modules[impl_row.module_index].impls[impl_row.row].target_identity_key != identity {
-                    skip
-                }
-                if graph.modules[impl_row.module_index].impls[impl_row.row].trait_symbol != None || type_graph_trait_symbol(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row].source_module_identity, trait_name) != None {
-                    skip
-                }
-                return true
+        if registration_owned_trait_slot(graph, trait_name) == .Val(found) {
+            loop impl_row in graph.impl_trait_buckets[found] {
+                if graph.modules[impl_row.module_index].impls[impl_row.row].target_identity_key == identity { return true }
             }
         }
     } else {
         loop module_row in graph.modules {
             loop implementation in module_row.impls {
-                if implementation.trait_name != (Val(trait_name)) || implementation.target_identity_key != identity {
-                    skip
-                }
-                if implementation.trait_symbol != None || type_graph_trait_symbol(^type_delta, graph, implementation.source_module_identity, trait_name) != None {
-                    skip
-                }
-                return true
+                if implementation.target_identity_key != identity { skip }
+                id: type_graph_impl_trait(^type_delta, graph, implementation) ?? skip
+                if types_mod.symbol_owned_trait_name(id) == trait_name { return true }
             }
         }
     }
-    // An `impl Index { … }` block in the type's own body is the hook the
-    // same way, unless the name is a user trait of the type's module.
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
-        loop block in registration_item_trait_blocks(item) {
-            if name_text2(program, check.context, block.trait_name) != trait_name { skip }
-            if type_graph_trait_symbol(^type_delta, graph, graph.modules[row.module_index].module_identity, trait_name) != None {
-                skip
-            }
-            return true
-        }
+        return type_owned_block(^type_delta, graph, graph.modules[row.module_index].module_identity, registration_item_trait_blocks(item), trait_name)
     }
     false
 }
@@ -1896,7 +1878,7 @@ expression_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: foundati
             if !call_reflection_is_displayable(^type_delta, apply_id, environment, program) && !expression_interpolation_derived(^type_delta, ty, environment, program) {
                 return false
             }
-            if call_reflection_leaf_name(name) == "KeyRef" { return true }
+            if foundation.builtin_type_is(name, "KeyRef", "core.crypto.vault") { return true }
             graph: program.registration_graph
             caller: scope_caller_row(environment, graph)
             if type_resolve_nominal_row_at(^type_delta, graph, ty, caller) == .Val(nominal_row) {
@@ -1918,9 +1900,9 @@ expression_displayable: fn(type_delta: ^[foundation.InternerDelta], ty: foundati
         // A trait value shows the concrete value its box holds, so it
         // interpolates when every type it may hold does.
         .TraitObject(bounds) -> {
-            if call_reflection_has_name(bounds, "Display") { return true }
+            if call_reflection_has_display(^type_delta, program, environment, bounds) { return true }
             graph: program.registration_graph
-            holders: call_reflection_trait_holders(graph, bounds) ?? return false
+            holders: call_reflection_trait_holders(^type_delta, graph, environment.module_identity, bounds) ?? return false
             loop reference in holders.impls {
                 if !expression_displayable(^type_delta, graph.modules[reference.module_index].impls[reference.row].target_type, environment, program) {
                     return false

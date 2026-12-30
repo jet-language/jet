@@ -415,25 +415,30 @@ priv Step: Grammar{
         // -----------------------------------------------------------------------
         // Expressions (exact SQLite 3.45.0 precedence hierarchy)
 
-        expr            : 'NOT'i operand=expr # Not
+        // Restrictions on the first name end at the prefix. Its operand is
+        // always a predicate for NOT or a single (possibly prefixed) atom
+        // for +, - and ~. The enclosing expression owns the remaining tails.
+        not_prefix      : 'NOT'i operand=not_or_eq ;
+        val_prefix      : op=('+' | '-' | '~') operand=unary_atom ;
+        expr            : not_prefix # Not
                         | left=expr 'AND'i right=expr # And
                         | left=expr 'OR'i right=expr # Or
                         | eq_expr # Eq
                         ;
 
-        non_db_expr     : 'NOT'i operand=expr # Not
+        non_db_expr     : not_prefix rest+=logic_tail* # Not
                         | left=non_db_val cmps+=cmp_tail* eqs+=eq_tail* rest+=logic_tail* # Pred
                         ;
         non_conflict_expr
-                        : 'NOT'i operand=expr # Not
+                        : not_prefix rest+=logic_tail* # Not
                         | left=non_conflict_val cmps+=cmp_tail* eqs+=eq_tail* rest+=logic_tail* # Pred
                         ;
         frame_expr      : left=non_frame_val cmps+=cmp_tail* eqs+=eq_tail* rest+=logic_tail* ;
-        paren_first_expr: 'NOT'i operand=expr # Not
+        paren_first_expr: not_prefix rest+=logic_tail* # Not
                         | left=non_with_val cmps+=cmp_tail* eqs+=eq_tail* rest+=logic_tail* # Pred
                         ;
         logic_tail      : op=('AND'i | 'OR'i) right=not_or_eq ;
-        not_or_eq       : 'NOT'i operand=not_or_eq # Not
+        not_or_eq       : not_prefix # Not
                         | eq_expr # Eq
                         ;
 
@@ -462,7 +467,7 @@ priv Step: Grammar{
         cmp_expr        : left=val_expr tails+=cmp_tail* ;
         cmp_tail        : op=('<' | '<=' | '>' | '>=') right=val_expr ;
 
-        val_expr        : op=('+' | '-' | '~') operand=val_expr # Unary
+        val_expr        : val_prefix # Unary
                         | operand=val_expr 'COLLATE'i collation=collate_name # Collate
                         | left=val_expr op=('||' | '->' | '->>') right=val_expr # Concat
                         | left=val_expr op=('*' | '/' | '%') right=val_expr # Mul
@@ -470,22 +475,22 @@ priv Step: Grammar{
                         | left=val_expr op=('&' | '|' | '<<' | '>>') right=val_expr # Bit
                         | atom_expr # Atom
                         ;
-        unary_atom      : op=('+' | '-' | '~') operand=unary_atom # Unary
+        unary_atom      : val_prefix # Unary
                         | atom_expr # Atom
                         ;
         val_tail        : 'COLLATE'i collation=collate_name # Collate
                         | op=('||' | '->' | '->>' | '*' | '/' | '%' | '+' | '-' | '&' | '|' | '<<' | '>>') right=unary_atom # Bin
                         ;
-        non_db_val      : op=('+' | '-' | '~') operand=val_expr # Unary
+        non_db_val      : val_prefix tails+=val_tail* # Unary
                         | head=atom_no_db tails+=val_tail* # Primary
                         ;
-        non_conflict_val: op=('+' | '-' | '~') operand=val_expr # Unary
+        non_conflict_val: val_prefix tails+=val_tail* # Unary
                         | head=atom_no_conflict tails+=val_tail* # Primary
                         ;
-        non_frame_val   : op=('+' | '-' | '~') operand=val_expr # Unary
+        non_frame_val   : val_prefix tails+=val_tail* # Unary
                         | head=atom_no_frame tails+=val_tail* # Primary
                         ;
-        non_with_val    : op=('+' | '-' | '~') operand=val_expr # Unary
+        non_with_val    : val_prefix tails+=val_tail* # Unary
                         | head=atom_no_with tails+=val_tail* # Primary
                         ;
 
@@ -1217,18 +1222,11 @@ priv walk_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if ni < 0 { return -1 }
     kids: nodes[ni].children
     if kids.len() == 0 { return -1 }
-    ^i: 0
-    ^acc: -1
-    if tok_is_kw(a, nodes, kids[0], "NOT") {
-        sub: walk_expr(^a, nodes, kids[1])
-        acc = ast.pexpr(^a, tk.TK_NOT, sub, -1)
-        i = 2
-    } else if is_rule(nodes, kids[0], .EqExpr) {
-        acc = walk_eq_expr(^a, nodes, kids[0])
-        i = 1
+    ^i: 1
+    ^acc: if is_rule(nodes, kids[0], .Expr) {
+        walk_expr(^a, nodes, kids[0])
     } else {
-        acc = walk_expr(^a, nodes, kids[0])
-        i = 1
+        walk_not_or_eq(^a, nodes, ni)
     }
     loop i + 1 < kids.len() {
         op_node: kids[i]
@@ -1244,25 +1242,21 @@ priv walk_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
 }
 
 priv walk_not_or_eq: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
-    if ni < 0 { return -1 }
-    kids: nodes[ni].children
-    if kids.len() == 0 { return -1 }
-    if tok_is_kw(a, nodes, kids[0], "NOT") {
-        sub: walk_not_or_eq(^a, nodes, kids[1])
-        return ast.pexpr(^a, tk.TK_NOT, sub, -1)
-    }
-    walk_eq_expr(^a, nodes, kids[0])
+    head: nodes[ni].children[0]
+    if is_rule(nodes, head, .EqExpr) { return walk_eq_expr(^a, nodes, head) }
+    sub: walk_not_or_eq(^a, nodes, nodes[head].children[1])
+    ast.pexpr(^a, tk.TK_NOT, sub, -1)
 }
 
 priv walk_restricted_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if ni < 0 { return -1 }
     kids: nodes[ni].children
     if kids.len() == 0 { return -1 }
-    if tok_is_kw(a, nodes, kids[0], "NOT") {
-        sub: walk_expr(^a, nodes, kids[1])
-        return ast.pexpr(^a, tk.TK_NOT, sub, -1)
+    ^acc: if is_rule(nodes, kids[0], .NotPrefix) {
+        walk_not_or_eq(^a, nodes, ni)
+    } else {
+        walk_restricted_val(^a, nodes, kids[0])
     }
-    ^acc: walk_restricted_val(^a, nodes, kids[0])
     ^i: 1
     loop i < kids.len() && is_rule(nodes, kids[i], .CmpTail) {
         acc = apply_cmp_tail(^a, nodes, acc, kids[i])
@@ -1273,28 +1267,19 @@ priv walk_restricted_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
         i += 1
     }
     // Fold logic_tail* with AND binding tighter than OR.
-    ^or_terms: [Int]{}
-    ^cur: acc
+    ^disjunction: -1
     loop i < kids.len() {
-        lt: kids[i]
-        if is_rule(nodes, lt, .LogicTail) {
-            lk: nodes[lt].children
-            rhs: walk_not_or_eq(^a, nodes, lk[1])
-            if tok_is_kw(a, nodes, lk[0], "AND") {
-                cur = ast.expr_and(^a, cur, rhs)
-            } else {
-                or_terms.push(cur)
-                cur = rhs
-            }
+        lk: nodes[kids[i]].children
+        rhs: walk_not_or_eq(^a, nodes, lk[1])
+        if tok_is_kw(a, nodes, lk[0], "AND") {
+            acc = ast.expr_and(^a, acc, rhs)
+        } else {
+            disjunction = if disjunction < 0 { acc } else { ast.pexpr(^a, tk.TK_OR, disjunction, acc) }
+            acc = rhs
         }
         i += 1
     }
-    or_terms.push(cur)
-    ^res: or_terms[0]
-    loop k in 1..<or_terms.len() {
-        res = ast.pexpr(^a, tk.TK_OR, res, or_terms[k])
-    }
-    res
+    if disjunction < 0 { acc } else { ast.pexpr(^a, tk.TK_OR, disjunction, acc) }
 }
 
 priv walk_eq_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
@@ -1489,26 +1474,11 @@ priv walk_val_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if ni < 0 { return -1 }
     kids: nodes[ni].children
     if kids.len() == 0 { return -1 }
-    ^i: 0
-    ^acc: -1
-    first: kids[0]
-    if is_rule(nodes, first, .AtomExpr) {
-        acc = walk_atom(^a, nodes, first)
-        i = 1
-    } else if is_rule(nodes, first, .ValExpr) {
-        acc = walk_val_expr(^a, nodes, first)
-        i = 1
+    ^i: 1
+    ^acc: if is_rule(nodes, kids[0], .ValExpr) {
+        walk_val_expr(^a, nodes, kids[0])
     } else {
-        // Unary prefix +, -, ~
-        op_s: tok_str(a, nodes, first)
-        sub: walk_val_expr(^a, nodes, kids[1])
-        uop: if op_s == {
-            "+" -> tk.TK_UPLUS
-            "-" -> tk.TK_UMINUS
-            else -> tk.TK_BITNOT
-        }
-        acc = ast.pexpr(^a, uop, sub, -1)
-        i = 2
+        walk_unary_atom(^a, nodes, ni)
     }
     loop i + 1 < kids.len() {
         op_node: kids[i]
@@ -1526,8 +1496,9 @@ priv walk_val_expr: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
 }
 
 priv walk_unary_atom: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
-    kids: nodes[ni].children
-    if is_rule(nodes, kids[0], .AtomExpr) { return walk_atom(^a, nodes, kids[0]) }
+    head: nodes[ni].children[0]
+    if !is_rule(nodes, head, .ValPrefix) { return walk_atom(^a, nodes, head) }
+    kids: nodes[head].children
     op_s: tok_str(a, nodes, kids[0])
     sub: walk_unary_atom(^a, nodes, kids[1])
     uop: if op_s == {
@@ -1543,51 +1514,32 @@ priv walk_unary_atom: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
 priv walk_restricted_val: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     kids: nodes[ni].children
     if kids.len() == 0 { return -1 }
-    if kids[0] >= 0 && nodes[kids[0]].tok >= 0 {
-        op_s: tok_str(a, nodes, kids[0])
-        sub: walk_val_expr(^a, nodes, kids[1])
-        uop: if op_s == {
-            "+" -> tk.TK_UPLUS
-            "-" -> tk.TK_UMINUS
-            else -> tk.TK_BITNOT
-        }
-        return ast.pexpr(^a, uop, sub, -1)
-    }
-    ^vals: [Int]{walk_atom(^a, nodes, kids[0])}
-    ^ops_s: [String]{}
-    ^ops_tok: [ast.SQLTok]{}
-    loop i in 1..<kids.len() {
-        vt: kids[i]
-        if !is_rule(nodes, vt, .ValTail) { skip }
-        vk: nodes[vt].children
+    head: walk_unary_atom(^a, nodes, ni)
+    ^i: 1
+    walk_val_tails(^a, nodes, kids, ^i, head, 0)
+}
+
+// Only tighter operators belong to the right operand. Recursion is bounded
+// by the number of precedence levels, even for a long chain of equal peers.
+priv walk_val_tails: fn(a: ^ast.AST, nodes: [SQLNode], kids: [Int], i: ^Int, head: Int, min_prec: Int) -> Int {
+    ^lhs: head
+    loop i < kids.len() {
+        vk: nodes[kids[i]].children
         if tok_is_kw(a, nodes, vk[0], "COLLATE") {
-            top: vals.pop() ?? -1
             nb: ast.tok_bytes(a, node_tok(nodes, vk[1]))
-            vals.push(ast.expr_add_collate_token(^a, top, nb, true))
+            lhs = ast.expr_add_collate_token(^a, lhs, nb, true)
+            i += 1
         } else {
-            op_s: tok_str(a, nodes, vk[0])
-            op_tok: node_tok(nodes, vk[0])
-            p: val_bin_prec(op_s)
-            loop ops_s.len() > 0 && val_bin_prec(ops_s[ops_s.len() - 1]) >= p {
-                rhs: vals.pop() ?? -1
-                lhs: vals.pop() ?? -1
-                ps: ops_s.pop() ?? ""
-                pt: ops_tok.pop() ?? no_tok()
-                vals.push(apply_val_bin(^a, pt, ps, lhs, rhs))
-            }
-            ops_s.push(op_s)
-            ops_tok.push(op_tok)
-            vals.push(walk_unary_atom(^a, nodes, vk[1]))
+            op: tok_str(a, nodes, vk[0])
+            prec: val_bin_prec(op)
+            if prec <= min_prec { break }
+            i += 1
+            atom: walk_unary_atom(^a, nodes, vk[1])
+            rhs: walk_val_tails(^a, nodes, kids, ^i, atom, prec)
+            lhs = apply_val_bin(^a, node_tok(nodes, vk[0]), op, lhs, rhs)
         }
     }
-    loop ops_s.len() > 0 {
-        rhs: vals.pop() ?? -1
-        lhs: vals.pop() ?? -1
-        ps: ops_s.pop() ?? ""
-        pt: ops_tok.pop() ?? no_tok()
-        vals.push(apply_val_bin(^a, pt, ps, lhs, rhs))
-    }
-    vals[0]
+    lhs
 }
 
 priv walk_atom: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {

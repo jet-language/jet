@@ -930,7 +930,7 @@ type_mismatch: fn(type_delta: ^[foundation.InternerDelta], required: foundation.
     offered_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, offered))
     // `/` of two whole numbers is an exact Fraction; storing it in an Int
     // most often wants floor division.
-    fix: if required == foundation.TYPE_ID_INT && type_nominal_leaf(program.registration_graph.interner, type_delta, offered) == "Fraction" { "use `/%` to divide and round down, or convert the Fraction explicitly" } else { integer_narrowing_fix(program.registration_graph.interner, type_delta, required, offered) ?? "use a value of the required type or convert it explicitly" }
+    fix: if required == foundation.TYPE_ID_INT && foundation.builtin_type_is(type_nominal_head(program.registration_graph.interner, type_delta, offered), "Fraction") { "use `/%` to divide and round down, or convert the Fraction explicitly" } else { integer_narrowing_fix(program.registration_graph.interner, type_delta, required, offered) ?? "use a value of the required type or convert it explicitly" }
     error2(
         "E0108",
         span,
@@ -1011,7 +1011,7 @@ slot_holds_mismatch: fn(type_table: foundation.Interner, type_delta: ^[foundatio
     if nested_fn_failure_mismatch(type_table, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
     }
-    fix: if required == foundation.TYPE_ID_INT && type_nominal_leaf(type_table, type_delta, offered) == "Fraction" { "use `/%` to divide and round down (`/%=` in place), or make the {holder} a Float" } else { type_fix_hint(type_table, type_delta, required, offered) }
+    fix: if required == foundation.TYPE_ID_INT && foundation.builtin_type_is(type_nominal_head(type_table, type_delta, offered), "Fraction") { "use `/%` to divide and round down (`/%=` in place), or make the {holder} a Float" } else { type_fix_hint(type_table, type_delta, required, offered) }
     error2("E0108", span, "{slot} holds {type_show(type_table, type_delta, required)}, but this value is {type_show(type_table, type_delta, offered)}", "a {holder} keeps one type for its whole life", fix)
 }
 
@@ -1164,13 +1164,13 @@ type_show_quoted: fn(type_table: foundation.Interner, type_delta: [foundation.In
 
 // The last path segment of a nominal type, or "" for any other type.
 type_nominal_leaf: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
+    foundation.symbol_key_leaf(type_nominal_head(type_table, type_delta, ty))
+}
+
+// The checked head retains the declaration identity for choosing a repair.
+type_nominal_head: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
     if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
-            ^parts: name.split(".").to_list()
-            if parts.len() < 2 { parts = name.split(".").to_list() }
-            parts[parts.len() - 1].copy()
-        }
+        .Named(_) | .Never -> foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
 }
@@ -1192,19 +1192,19 @@ type_fix_hint: fn(type_table: foundation.Interner, type_delta: [foundation.Inter
     if foundation.types_view(type_table, type_delta, want) == {
         .Float -> {
             if got == foundation.TYPE_ID_INT { return "write the number with a decimal part, like `2.0`" }
-            if type_nominal_leaf(type_table, type_delta, got) == "Decimal" {
+            if foundation.builtin_type_is(type_nominal_head(type_table, type_delta, got), "Decimal") {
                 return "convert it with `Float{{value}}`, or keep Decimal on both sides"
             }
         }
         .Int -> {
             if got == foundation.TYPE_ID_FLOAT { return "drop the decimal part, like `2`" }
             if foundation.types_view(type_table, type_delta, got) == .IntN(_, _) { return "widen it explicitly with `Int{{value}}`" }
-            if type_nominal_leaf(type_table, type_delta, got) == "Fraction" { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
+            if foundation.builtin_type_is(type_nominal_head(type_table, type_delta, got), "Fraction") { return "use `/%` to divide and round down, or convert the Fraction explicitly" }
         }
         .String -> return "put the value in text with interpolation: \"{{x}}\""
         .Named(_) | .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, want))
-            if name.ends_with(".RNG") { return "use RNG here" }
+            if foundation.builtin_type_is(name, "RNG", "core.math.random") { return "use RNG here" }
         }
         .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -1224,7 +1224,7 @@ return_value_fix: fn(type_table: foundation.Interner, type_delta: [foundation.In
     // The checker hands over the types as written and as inferred: a written
     // `Int` may still be the name `Int` and a Core `Fraction` its qualified
     // name, so the shapes below compare by name, not by representation.
-    if foundation.type_name(foundation.types_syntax(type_table, type_delta, success)) == "Int" && type_nominal_leaf(type_table, type_delta, offered) == "Fraction" {
+    if foundation.type_name(foundation.types_syntax(type_table, type_delta, success)) == "Int" && foundation.builtin_type_is(type_nominal_head(type_table, type_delta, offered), "Fraction") {
         return "`/` on whole numbers makes an exact Fraction; divide with `/%` to get a whole number rounded down"
     }
     if foundation.types_view(type_table, type_delta, success) == .List(item) && foundation.type_name(foundation.types_syntax(type_table, type_delta, item)) == foundation.type_name(foundation.types_syntax(type_table, type_delta, offered)) {

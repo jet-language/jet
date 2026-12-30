@@ -40,6 +40,7 @@ CoreProvider: struct {
     }
 
     realize: fn(self, verification: StoreVerification, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized ProviderError! {
+        if !pkg_validate_dependency_name(spec.package) { return Err(ProviderError.CoreBuild("use a nonempty package name without a leading dot, consecutive dots, slashes, colons or control characters")) }
         source_name: spec.source.label()
         upstream: table.upstream(source_name) ?? return Err(ProviderError.CoreBuild("source `{source_name}` has no upstream"))
         repo: provider_source_repo(upstream, spec.package, ctx)!
@@ -79,7 +80,7 @@ CoreProvider: struct {
         // a store entry and changes get a fresh one.
         fingerprint: provider_core_tree_fingerprint(src_dir) !! return Err(ProviderError.CoreBuild(err.message.copy()))
         toolchain: CargoToolchain.resolve_for_core(ctx.offline)
-        out_dir: files.join(ctx.store_dir, "{spec.package}-{provider_prefix(fingerprint, 12)}")
+        out_dir: files.join(ctx.store_dir, pkg_path_component(spec.package, suffix: Val(provider_prefix(fingerprint, 12))) ?? return Err(ProviderError.CoreBuild("invalid package name")))
         // Reuse is owned by Store verification. Reaching the provider with an
         // existing object means no verified record leased it.
         if files.exists(out_dir) || files.is_symlink(out_dir) {
@@ -201,7 +202,7 @@ provider_core_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: Prov
     recipe: provider_core_recipe_identity(resolved.src_dir, spec.package, resolved.manifest, resolved.kind, resolved.canonical, toolchain) !! return None
     Val(CacheExpectation{
         identity: provider_plain_cache_identity(fingerprint, recipe, ctx),
-        owned_output: Val(files.join(ctx.store_dir, "{spec.package}-{provider_prefix(fingerprint, 12)}")),
+        owned_output: Val(files.join(ctx.store_dir, pkg_path_component(spec.package, suffix: Val(provider_prefix(fingerprint, 12))) ?? return None)),
         allow_unsigned_local: true,
     })
 }
@@ -225,6 +226,7 @@ CoreResolvedSource: struct {
 // Resolve the repository, canonical Package or module source, and kind the
 // cache expectation and approval subject share.
 provider_core_resolve_source: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time.Wait, Rand]> CoreResolvedSource ProviderReason! {
+    if !pkg_validate_dependency_name(spec.package) { return Err(ProviderReason{message: "use a nonempty package name without a leading dot, consecutive dots, slashes, colons or control characters"}) }
     upstream: table.upstream(spec.source.label()) ?? return Err(ProviderReason{message: "Core source `{spec.source.label()}` has no resolved upstream"})
     repo: provider_source_repo(upstream, spec.package, ctx) !! return Err(ProviderReason{message: "could not resolve Core source: {err.message()}"})
     found: provider_find_canonical_package(repo, spec.package)!

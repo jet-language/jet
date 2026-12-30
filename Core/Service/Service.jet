@@ -2341,7 +2341,7 @@ priv service_create_dirs: fn(path: String) IOError! {
 }
 
 // Create `path` exclusively with mode 0600 and write `bytes` durably. An
-// existing name is AlreadyExists, the one kind lock acquisition retries.
+// existing name is AlreadyExists and belongs to someone else.
 priv service_create_private: fn(path: String, bytes: [U8]) IOError! {
     if !effects.__host_files() { return Err(file_unsupported("service_create_private", path)) }
     handle: service_files_rt.atomic_reserve(path, path)!
@@ -2368,14 +2368,7 @@ priv service_create_private: fn(path: String, bytes: [U8]) IOError! {
 // Replace `path` atomically with a private (0600) file holding `bytes`:
 // exclusive temporary, durable write, rename, then parent directory sync.
 priv service_replace_private: fn(path: String, temporary: String, bytes: [U8]) IOError! {
-    if !effects.__host_files() { return Err(file_unsupported("service_replace_private", path)) }
-    if service_create_private(temporary, bytes) == {
-        .Err(error) -> {
-            service_files_rt.remove_raw(temporary).drop("the temporary is removed best-effort")
-            return Err(error)
-        }
-        .Ok(_) -> {}
-    }
+    service_create_private(temporary, bytes)!
     if service_files_rt.atomic_rename(temporary, path) == {
         .Err(error) -> {
             service_files_rt.remove_raw(temporary).drop("the temporary is removed best-effort")
@@ -2383,8 +2376,7 @@ priv service_replace_private: fn(path: String, temporary: String, bytes: [U8]) I
         }
         .Ok(_) -> {}
     }
-    parent: state_parent_lex(path, false) ?? "."
-    service_files_rt.atomic_sync_parent(if parent == "" { "." } else { parent }, path)!
+    service_sync_parent(path)!
 }
 
 // Append `bytes` to `path`, creating it private (0600) first, then fsync.
@@ -2397,6 +2389,11 @@ priv service_append_private: fn(path: String, bytes: [U8]) IOError! {
     }
     service_files_rt.append_bytes_os(path, bytes)!
     service_files_rt.fsync_raw(path)!
+}
+
+priv service_sync_parent: fn(path: String) IOError! {
+    parent: state_parent_lex(path, state_path_windows()) ?? "."
+    service_files_rt.atomic_sync_parent(if parent == "" { "." } else { parent }, path)!
 }
 
 priv service_pid: fn() -> Int { service_files_rt.atomic_pid() }
@@ -2434,7 +2431,9 @@ priv service_current_dir: fn() -> String? {
     assert_eq(row[1], 3)
     assert_eq(row[2] % 512, 384)
     assert(service_create_private(file, "two".bytes()) == .Err(.AlreadyExists(_)))
-    service_append_private(file, " two".bytes()) !! panic("append_private: {err:Debug}")
+    assert(service_replace_private(file, file, "two".bytes()) == .Err(.AlreadyExists(_)))
+    assert_eq(service_read_bytes(file) !! panic("collision: {err:Debug}"), "one".bytes())
+    service_replace_private(file, "{nested}/next.tmp", "one two".bytes()) !! panic("replace: {err:Debug}")
     assert_eq(String.from_bytes(service_read_bytes(file) !! panic("read: {err:Debug}")) !! panic("core.service.service test: {err:Debug}"), "one two")
     service_replace_private(file, "{nested}/state.tmp", "three".bytes()) !! panic("replace_private: {err:Debug}")
     assert_eq(String.from_bytes(service_read_bytes(file) !! panic("read: {err:Debug}")) !! panic("core.service.service test: {err:Debug}"), "three")
@@ -2518,27 +2517,16 @@ priv authority_validate_runtime: fn(service_runtime: ServiceRuntime) ServiceErro
     authority_validate_store_path(service_runtime.store)!
 }
 
-// Cross-process exclusion: `{store}.{suffix}.lock` is created exclusively
-// (0600) holding its creation time in milliseconds. A lock older than two
-// minutes is abandoned and removed; waiting past 30 seconds fails closed.
-// An empty path holds nothing: a tree without a state store has no journal.
+// The system releases a descriptor's claim on close or process exit.
+// Never unlink a lock path. A waiter may already have that inode open.
 priv ServiceFileLock: struct {
-    path: String,
-
-    impl Close {
-        close: fn(^^self) {
-            if self.path == "" {
-                return
-            }
-            service_remove(self.path).drop("lock release is best-effort; a stale lock is recovered by age")
-        }
-    }
+    held: service_files.FileLock?,
 }
 
 priv authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock ServiceError! {
     authority_validate_store_path(store)!
     path: "{store}.{suffix}.lock"
-    if state_parent_lex(path, false) == {
+    if state_parent_lex(path, state_path_windows()) == {
         .Val(parent) -> {
             if parent != "" {
                 if service_create_dirs(parent) == {
@@ -2549,36 +2537,15 @@ priv authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock S
         }
         .None -> {}
     }
-    started: service_now()
-    loop {
-        if service_create_private(path, "{service_now()}".bytes()) == {
-            .Ok(_) -> return Ok(ServiceFileLock{path: path})
-            .Err(.AlreadyExists(_)) -> {
-                now: service_now()
-                if authority_lock_stale(path, now) {
-                    service_remove(path).drop("another waiter may already have removed the stale lock")
-                    skip
-                }
-                if now - started >= 30000 {
-                    return Err(ServiceError.Unavailable("service authority lock remained held beyond its recovery budget"))
-                }
-                service_sleep_ms(1)
-            }
-            .Err(error) -> return Err(ServiceError.Unavailable("could not create service authority lock: {error:Debug}"))
-        }
-    }
-}
-
-// Lock age is measured from the lock file's modification time.
-priv authority_lock_stale: fn(path: String, now: Int) -> Bool {
-    row: service_stat(path) !! return false
-    modified_ms: row[9] /% 1000000
-    now - modified_ms >= 120000
+    held: service_files.lock(path, timeout: Val(30s)) !! return Err(ServiceError.Unavailable("could not lock service store: {err:Debug}"))
+    Ok(ServiceFileLock{held: Val(held.move())})
 }
 
 priv authority_operation_lock: fn(service_runtime: ServiceRuntime, operation: String) -> ServiceFileLock ServiceError! {
     digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(service_runtime.store), operation})).bytes
-    authority_file_lock(service_runtime.store, "op-{service_encoding.bytes_to_hex(digest)}")!
+    // Lock files now survive close. Bound their number per store. Two
+    // operations in the same bucket serialize, as they do on the local gate.
+    authority_file_lock(service_runtime.store, "op-{digest[0]}")!
 }
 
 priv authority_retention_deadline: fn(now: Int, retention_ms: Int) -> Int {
@@ -2871,35 +2838,29 @@ priv __active_endpoint: fn(key_path: String) -[Env, FS, Rand]> ServiceEndpoint S
 // or that is not 32 bytes, is refused, never overwritten. `what` names the
 // key in each refusal.
 priv private_key_file: fn(path: String, what: String) -[Env, FS, Rand]> [U8] ServiceError! {
-    if service_files.exists(path) == false {
-        issued: service_issue_key() !! return Err(err)
-        nonce: service_issue_key() !! return Err(err)
-        temporary: "{path}.{service_encoding.bytes_to_hex(nonce)}.tmp"
-        if private_key_write(temporary, issued) == {
-            .Err(error) -> {
-                service_files.remove(temporary).drop("the private temporary is removed best-effort")
-                return Err(private_key_io(what, temporary, error))
-            }
-            .Ok(_) -> {}
-        }
-        if service_files.rename(temporary, path, if_exists: .Refuse) == {
-            .Ok(_) -> return Ok(issued)
-            .Err(.AlreadyExists(_)) -> {}
-            .Err(error) -> {
-                service_files.remove(temporary).drop("the private temporary is removed best-effort")
-                return Err(private_key_io(what, path, error))
-            }
-        }
-        // Another run published first: its key is the one.
-        service_files.remove(temporary).drop("the losing temporary is removed best-effort")
+    if service_files.stat(path, links: .Refuse) == {
+        .Ok(_) -> return private_key_read(path, what)!
+        .Err(.NotFound(_)) -> {}
+        .Err(error) -> return Err(private_key_io(what, path, error))
     }
+    issued: service_issue_key() !! return Err(err)
+    nonce: service_issue_key() !! return Err(err)
+    temporary: "{path}.{service_encoding.bytes_to_hex(nonce)}.tmp"
+    service_create_private(temporary, issued) !! return Err(private_key_io(what, temporary, err))
+    if service_files.rename(temporary, path, if_exists: .Refuse) == {
+        .Ok(_) -> {
+            service_sync_parent(path) !! return Err(private_key_io(what, path, err))
+            return Ok(issued)
+        }
+        .Err(.AlreadyExists(_)) -> {}
+        .Err(error) -> {
+            service_files.remove(temporary).drop("the private temporary is removed best-effort")
+            return Err(private_key_io(what, path, error))
+        }
+    }
+    // Another run published first: its key is the one.
+    service_files.remove(temporary).drop("the losing temporary is removed best-effort")
     private_key_read(path, what)!
-}
-
-priv private_key_write: fn(path: String, key: [U8]) -[FS.Add]> IOError! {
-    ^writer: service_files.create_new(path, mode: Val(0o600), links: .Refuse) !! return Err(err)
-    writer.write_bytes(key) !! return Err(err)
-    writer.fsync()!
 }
 
 priv private_key_read: fn(path: String, what: String) -[Env, FS]> [U8] ServiceError! {
@@ -2931,8 +2892,14 @@ priv private_key_io: fn(what: String, path: String, error: IOError) -> ServiceEr
 // moves or copies together with its key.
 priv store_signing_key: fn(store: String, create: Bool) -> service_crypto.Secret ServiceError! {
     path: "{authority_store_identity(store)}.key"
-    if !create && !service_files.exists(path) {
-        return Err(ServiceError.Policy("service store `{store}` has records but no signing key `{path}`; a store moves or copies together with its key file"))
+    if !create {
+        if service_stat(path) == {
+            .Err(.NotFound(_)) -> return Err(ServiceError.Policy("service store `{store}` has records but no signing key `{path}`; a store moves or copies together with its key file"))
+            .Err(error) -> return Err(private_key_io("service store key", path, error))
+            .Ok(_) -> {}
+        }
+        // If the key disappears after inspection, never issue a new one.
+        return Ok(service_crypto.Secret.from_bytes(private_key_read(path, "service store key")!))
     }
     Ok(service_crypto.Secret.from_bytes(private_key_file(path, "service store key")!))
 }
@@ -2983,7 +2950,7 @@ priv store_signing_key: fn(store: String, create: Bool) -> service_crypto.Secret
         },
     )
     short: "{dir}/short.key"
-    private_key_write(short, [U8]{1, 2, 3}) !! panic("write: {err:Debug}")
+    service_create_private(short, [U8]{1, 2, 3}) !! panic("write: {err:Debug}")
     too_short: "test key `{short}` is not a 32-byte key"
     assert(
         if private_key_read(short, "test key") == {
@@ -3634,6 +3601,7 @@ priv state_read_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAd
 priv state_load: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter) -> [String] ServiceError! {
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(authority.store, "state")!
+    state_check_restore(authority)!
     state_read_unlocked(authority, adapter)!
 }
 
@@ -3668,28 +3636,36 @@ priv state_create_parent: fn(path: String, label: String) ServiceError! {
     }
 }
 
-// Write `bytes` to a private exclusive temporary, then rename it over `path`;
-// a failed step removes the temporary.
+// Only a successfully reserved temporary belongs to this writer.
 priv state_publish: fn(path: String, temporary: String, bytes: [U8], label: String) ServiceError! {
     if !effects.__host_files() { return Err(ServiceError.Policy("service.state_publish: `{path}` is unsupported by this file stand-in; use HostFS")) }
-    if service_create_private(temporary, bytes) == {
-        .Err(error) -> {
-            service_remove(temporary).drop("the temporary is removed best-effort")
-            return Err(state_error("cannot write service {label}: {error:Debug}"))
+    service_replace_private(path, temporary, bytes) !! return Err(state_error("cannot publish service {label}: {err:Debug}"))
+    Ok()
+}
+
+// A failed restore can leave an intent that will replay the saved image.
+// Do not acknowledge a newer state change that replay would overwrite.
+// The caller holds the same state lock as rollout_restore.
+priv state_check_restore: fn(authority: TreeStateAuthority) ServiceError! {
+    path: rollout_path(authority)!
+    if service_stat(path) == {
+        .Err(.NotFound(_)) -> return Ok()
+        .Err(error) -> return Err(state_error("cannot inspect rollout journal: {error:Debug}"))
+        .Ok(row) -> {
+            if row[1] > 4194304 { return Err(state_error("service rollout journal exceeds its byte limit")) }
         }
-        .Ok(_) -> {}
     }
-    if service_files_rt.atomic_rename(temporary, path) == {
-        .Err(error) -> {
-            service_remove(temporary).drop("the temporary is removed best-effort")
-            Err(state_error("cannot publish service {label}: {error:Debug}"))
-        }
-        .Ok(_) -> Ok()
+    bytes: service_read_bytes(path) !! return Err(state_error("cannot read rollout journal: {err:Debug}"))
+    prefix: "JET-SERVICE-ROLLOUT/1\n".bytes()
+    if bytes.len() < prefix.len() || bytes.slice(0, prefix.len()) != prefix {
+        return Err(state_error("service rollout needs recovery before reading or writing state"))
     }
 }
 
 priv state_write: fn(authority: TreeStateAuthority, adapter: TreeStateAdapter, records: [String]) ServiceError! {
+    _gate: authority_gate().guard_edit()
     lock: authority_file_lock(authority.store, "state")!
+    state_check_restore(authority)!
     state_write_unlocked(authority, adapter, records)!
 }
 
@@ -3697,26 +3673,13 @@ priv state_append: fn(authority: TreeStateAuthority, record: String) ServiceErro
     if !effects.__host_files() { return Err(ServiceError.Policy("service.state_append: `{authority.store}` is unsupported by this file stand-in; use HostFS")) }
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(authority.store, "state")!
-    records: state_read_unlocked(authority, TreeStateAdapter.EventLog)!
+    state_check_restore(authority)!
+    // Loading already validates every prior frame. Publish the enlarged
+    // image once so a short write cannot damage the only readable copy.
+    ^records: state_read_unlocked(authority, TreeStateAdapter.EventLog)!
     if records.len() >= 100000 { return Err(ServiceError.Policy("event-log record limit exceeded")) }
-    ^row: [Int]{}
-    if service_stat(authority.store) == {
-        .Ok(value) -> row = value
-        .Err(.NotFound(_)) -> return state_write_unlocked(authority, TreeStateAdapter.EventLog, [String]{record})!
-        .Err(error) -> return Err(state_error("cannot inspect service state store before append: {error:Debug}"))
-    }
-    frame: workflow_frame(record).bytes()
-    if row[1] > 134217728 - frame.len() {
-        return Err(ServiceError.Policy("service state store exceeds its byte limit"))
-    }
-    if service_files_rt.append_bytes_os(authority.store, frame) == {
-        .Err(error) -> return Err(state_error("cannot append state event: {error:Debug}"))
-        .Ok(_) -> {}
-    }
-    if service_files_rt.fsync_raw(authority.store) == {
-        .Err(error) -> { Err(state_error("cannot sync state event: {error:Debug}")) }
-        .Ok(_) -> Ok()
-    }
+    records.push(record.copy())
+    state_write_unlocked(authority, TreeStateAdapter.EventLog, records)!
 }
 
 // Rollout journal: the generation, upgrade receipt and per-worker route
@@ -3734,6 +3697,7 @@ priv RolloutDirectory: struct {
 }
 
 priv RolloutState: struct {
+    restoring: Bool{false},
     generation: Int,
     previous_generation: Int,
     last_upgrade: ServiceUpgradeReceipt?,
@@ -3767,7 +3731,7 @@ priv rollout_frame: fn(lines: ^[String], label: String, value: String) ServiceEr
 }
 
 priv rollout_encode: fn(tree_name: String, state: RolloutState) -> [U8] ServiceError! {
-    ^lines: [String]{"JET-SERVICE-ROLLOUT/1\n"}
+    ^lines: [String]{if state.restoring { "JET-SERVICE-RESTORING/1\n" } else { "JET-SERVICE-ROLLOUT/1\n" }}
     rollout_frame(^lines, "tree", tree_name)!
     rollout_scalar(^lines, "generation", "{state.generation}")
     rollout_scalar(^lines, "previous", "{state.previous_generation}")
@@ -3909,7 +3873,8 @@ priv rollout_decode: fn(tree_name: String, bytes: [U8]) -> RolloutState ServiceE
         collected.push(if piece.ends_with("\r") { piece.removesuffix("\r") } else { piece.copy() })
     }
     ^lines: RolloutLines{lines: collected, next: 0}
-    if lines.lines.len() == 0 || lines.lines[0] != "JET-SERVICE-ROLLOUT/1" {
+    restoring: lines.lines.len() > 0 && lines.lines[0] == "JET-SERVICE-RESTORING/1"
+    if !restoring && (lines.lines.len() == 0 || lines.lines[0] != "JET-SERVICE-ROLLOUT/1") {
         return Err(state_error("rollout journal magic is invalid"))
     }
     lines.next = 1
@@ -4015,7 +3980,8 @@ priv rollout_decode: fn(tree_name: String, bytes: [U8]) -> RolloutState ServiceE
     if lines.next < lines.lines.len() {
         return Err(state_error("rollout journal has trailing records"))
     }
-    Ok(RolloutState{generation: generation, previous_generation: previous, last_upgrade: last_upgrade, workers: workers, draining: draining, partitioned: partitioned, directory: directory})
+    if restoring && previous != 0 { return Err(state_error("invalid pending rollback generation")) }
+    Ok(RolloutState{restoring: restoring, generation: generation, previous_generation: previous, last_upgrade: last_upgrade, workers: workers, draining: draining, partitioned: partitioned, directory: directory})
 }
 
 priv rollout_path: fn(authority: TreeStateAuthority) -> String ServiceError! {
@@ -4038,7 +4004,7 @@ priv state_authority_at: fn(authority: TreeStateAuthority, store: String) -> Tre
 
 // Serializes lifecycle operations across controllers of one state store.
 priv rollout_operation_lock: fn(service_tree: ServiceTree) -> ServiceFileLock ServiceError! {
-    authority: service_tree.state_authority ?? return Ok(ServiceFileLock{path: ""})
+    authority: service_tree.state_authority ?? return Ok(ServiceFileLock{held: None})
     authority_file_lock(authority.store, "rollout-operation")!
 }
 
@@ -4050,11 +4016,17 @@ priv rollout_store_load: fn(service_tree: ServiceTree) -> RolloutState? ServiceE
     ^row: [Int]{}
     if service_stat(path) == {
         .Ok(value) -> row = value
-        .Err(_) -> return Ok(None)
+        .Err(.NotFound(_)) -> return Ok(None)
+        .Err(error) -> return Err(state_error("cannot inspect service rollout journal: {error:Debug}"))
     }
     if row[1] > 4194304 { return Err(state_error("service rollout journal exceeds its byte limit")) }
     bytes: service_read_bytes(path) !! return Err(state_error("cannot read service rollout journal: {err:Debug}"))
-    Ok(Val(rollout_decode(service_tree.name, bytes)!))
+    ^state: rollout_decode(service_tree.name, bytes)!
+    if state.restoring {
+        _: rollout_restore(service_tree, authority, path, state, false)!
+        state.restoring = false
+    }
+    Ok(Val(state))
 }
 
 priv rollout_store_write: fn(service_tree: ServiceTree) ServiceError! {
@@ -4063,6 +4035,10 @@ priv rollout_store_write: fn(service_tree: ServiceTree) ServiceError! {
     bytes: rollout_encode(service_tree.name, rollout_snapshot(service_tree))!
     _gate: authority_gate().guard_edit()
     lock: authority_file_lock(path, "rollout")!
+    rollout_publish(path, bytes)!
+}
+
+priv rollout_publish: fn(path: String, bytes: [U8]) ServiceError! {
     state_create_parent(path, "rollout")!
     state_validate_path(path)!
     state_publish(path, "{path}.jet-rollout-{service_pid()}-{service_now()}-{state_temp_sequence()}", bytes, "rollout journal")!
@@ -4073,13 +4049,6 @@ priv rollout_store_assert_current: fn(service_tree: ServiceTree) ServiceError! {
     persisted: loaded ?? return Ok()
     if persisted != rollout_snapshot(service_tree) {
         return Err(ServiceError.Stale("service rollout state changed since this controller started"))
-    }
-}
-
-priv service_is_file: fn(path: String) -> Bool {
-    if service_path_kind(path) == {
-        .Ok(kind) -> kind == 0
-        .Err(_) -> false
     }
 }
 
@@ -4099,7 +4068,8 @@ priv restore_rollout_state: fn(service_tree: ^ServiceTree) ServiceError! {
                     return Err(state_error("rollout receipt names a rollback store outside its state authority"))
                 }
                 state_validate_path(receipt.rollback_store)!
-                if !service_is_file(receipt.rollback_store) {
+                kind: service_path_kind(receipt.rollback_store) !! return Err(state_error("cannot inspect service rollback store: {err:Debug}"))
+                if kind != 0 {
                     return Err(state_error("rollout receipt names a missing rollback store"))
                 }
                 _: state_load(state_authority_at(authority, receipt.rollback_store), service_tree.state_adapter)!
@@ -5133,7 +5103,6 @@ priv commit_snapshot: fn(service_tree: ^ServiceTree, payload: String) ServiceErr
         return Err(ServiceError.Policy("snapshot record exceeds the state record limit"))
     }
     record: state_record("v{authority.version}:", payload)
-    _gate: authority_gate().guard_edit()
     state_write(authority, TreeStateAdapter.Snapshot, [String]{record.copy()})!
     service_tree.snapshot = Val(record)
 }
@@ -5499,10 +5468,10 @@ priv authority_read: fn(service_runtime: ServiceRuntime) -> [DeliveryRecord] Ser
         return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
     }
     bytes: service_read_bytes(service_runtime.store) !! return Err(authority_error("could not read service store: {err:Debug}"))
-    if !service_utf8(bytes) {
+    complete_end: authority_complete_end(bytes)
+    if !service_utf8(bytes.slice(0, complete_end)) {
         return Err(authority_error("could not read service store: stream did not contain valid UTF-8"))
     }
-    complete_end: authority_complete_end(bytes)
     ^lines: 0
     loop byte in bytes {
         if byte == (U8{10}) { lines += 1 }
@@ -5534,47 +5503,32 @@ priv authority_append: fn(service_runtime: ServiceRuntime, op: String, fields: [
     lock: authority_file_lock(service_runtime.store, "store")!
     record: authority_record(op, fields).bytes()
     ^existing: [U8]{}
-    if service_read_bytes(service_runtime.store) == {
-        .Ok(value) -> existing = value
-        .Err(.NotFound(_)) -> {
-            if record.len() > 134217728 {
-                return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
-            }
-            if service_create_private(service_runtime.store, record) == {
-                .Err(error) -> return Err(authority_error("could not open service store: {error:Debug}"))
-                .Ok(_) -> return Ok()
-            }
+    if service_stat(service_runtime.store) == {
+        .Ok(row) -> {
+            if row[1] > 134217728 { return Err(ServiceError.Policy("service authority log exceeds its byte limit")) }
+            existing = service_read_bytes(service_runtime.store) !! return Err(authority_error("could not read service store before append: {err:Debug}"))
         }
-        .Err(error) -> return Err(authority_error("could not read service store before append: {error:Debug}"))
+        .Err(.NotFound(_)) -> {}
+        .Err(error) -> return Err(authority_error("could not inspect service store before append: {error:Debug}"))
     }
-    if existing.len() > 134217728 - record.len() {
+    complete_end: authority_complete_end(existing)
+    if complete_end > 134217728 - record.len() {
         return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
     }
+    if authority_tail_is_record(existing, complete_end) {
+        return Err(authority_error("service authority log ends with a truncated record"))
+    }
+    if complete_end < existing.len() { existing = existing.slice(0, complete_end) }
     if !service_utf8(existing) {
         return Err(authority_error("could not read service store before append: stream did not contain valid UTF-8"))
     }
-    complete_end: authority_complete_end(existing)
-    if complete_end < existing.len() {
-        if authority_tail_is_record(existing, complete_end) {
-            return Err(authority_error("service authority log ends with a truncated record"))
-        }
-        // Drop the incomplete tail and add the record in one atomic replacement.
-        ^repaired: existing.slice(0, complete_end)
-        loop byte in record { repaired.push(byte) }
-        temporary: "{service_runtime.store}.jet-repair-{service_pid()}-{service_now()}-{state_temp_sequence()}"
-        if service_replace_private(service_runtime.store, temporary, repaired) == {
-            .Err(error) -> return Err(authority_error("could not repair service authority log tail: {error:Debug}"))
-            .Ok(_) -> return Ok()
-        }
-    }
-    if service_files_rt.append_bytes_os(service_runtime.store, record) == {
-        .Err(error) -> return Err(authority_error("could not append service receipt: {error:Debug}"))
-        .Ok(_) -> {}
-    }
-    if service_files_rt.fsync_raw(service_runtime.store) == {
-        .Err(error) -> { Err(authority_error("could not commit service receipt: {error:Debug}")) }
-        .Ok(_) -> Ok()
-    }
+    ^lines: 0
+    loop byte in existing { if byte == (U8{10}) { lines += 1 } }
+    if lines >= 100000 { return Err(ServiceError.Policy("service authority log is full")) }
+    existing.extend(record)
+    temporary: "{service_runtime.store}.jet-receipt-{service_pid()}-{service_now()}-{state_temp_sequence()}"
+    service_replace_private(service_runtime.store, temporary, existing) !! return Err(authority_error("could not commit service receipt: {err:Debug}"))
+    Ok()
 }
 
 // Receipt ids name the logical operation: store, tree, worker, message and
@@ -7999,6 +7953,10 @@ priv start: fn(service_tree: ^ServiceTree) ServiceError! {
 // run accumulated.
 priv stop: fn(service_tree: ^ServiceTree) ServiceError! {
     lock: rollout_operation_lock(service_tree)!
+    stop_locked(^service_tree)!
+}
+
+priv stop_locked: fn(service_tree: ^ServiceTree) ServiceError! {
     reset: service_tree.state_adapter == TreeStateAdapter.Empty
     ^first: ServiceError?{None}
     loop index in 0..<service_tree.workers.len() {
@@ -8383,26 +8341,49 @@ priv rollback_rotate: fn(service_tree: ServiceTree, index: Int, endpoint: Servic
     if running { bind_delivery_endpoint(service_tree, endpoint)! }
 }
 
-// Put the pre-handoff state copy back in the live store and retire it.
+// Hold both stores until the journal stops naming an unfinished rollback.
+// A stop on either side of the state rename replays the same saved image.
+// The caller holds the rollout operation and journal locks and the gate.
+priv rollout_restore: fn(service_tree: ServiceTree, authority: TreeStateAuthority, path: String, pending: RolloutState, begin: Bool) -> [String] ServiceError! {
+    backup: rollback_store_path(authority, pending.generation)!
+    source: authority_file_lock(backup, "state")!
+    target: authority_file_lock(authority.store, "state")!
+    saved: state_authority_at(authority, backup)
+    state_validate_path(backup)!
+    info: service_stat(backup) !! return Err(state_error("cannot inspect service rollback store: {err:Debug}"))
+    if info[0] != 0 || info[1] > 134217728 { return Err(state_error("invalid service rollback store")) }
+    bytes: service_read_bytes(backup) !! return Err(state_error("cannot read service rollback store: {err:Debug}"))
+    records: state_decode(saved, service_tree.state_adapter, bytes)!
+    ^done: pending.copy()
+    done.restoring = false
+    final_bytes: rollout_encode(service_tree.name, done)!
+    if begin { rollout_publish(path, rollout_encode(service_tree.name, pending)!)! }
+    state_write_unlocked(authority, service_tree.state_adapter, records)!
+    rollout_publish(path, final_bytes)!
+    service_remove(backup).drop("the completed rollout no longer needs this copy")
+    Ok(records)
+}
+
 priv restore_rollback: fn(service_tree: ^ServiceTree, from: Int, plan: RollbackPlan) ServiceError! {
     if !plan.available { return Ok() }
     authority: service_tree.state_authority ?? return Err(ServiceError.Policy("upgrade receipt requires a state authority"))
     if plan.store != rollback_store_path(authority, from)! {
         return Err(state_error("rollout receipt names a rollback store outside its state authority"))
     }
-    lock: authority_file_lock(plan.store, "rollback")!
-    if !service_is_file(plan.store) {
-        return Err(state_error("service rollback store is missing or not a regular file"))
-    }
-    records: state_load(state_authority_at(authority, plan.store), service_tree.state_adapter)!
-    state_write(authority, service_tree.state_adapter, records)!
+    ^pending: rollout_snapshot(service_tree)
+    pending.generation = from
+    pending.previous_generation = 0
+    pending.last_upgrade = None
+    pending.restoring = true
+    loop index in 0..<pending.workers.len() { pending.workers[index].generation = from }
+    loop index in 0..<pending.directory.len() { pending.directory[index].generation = from }
+    path: rollout_path(authority)!
+    _gate: authority_gate().guard_edit()
+    lock: authority_file_lock(path, "rollout")!
+    records: rollout_restore(service_tree, authority, path, pending, true)!
     if service_tree.state_adapter == TreeStateAdapter.Snapshot {
         service_tree.snapshot = if records.len() == 0 { None } else { Val(records[0].copy()) }
     } else if service_tree.state_adapter == TreeStateAdapter.EventLog { service_tree.event_log = records }
-    if service_remove(plan.store) == {
-        .Err(error) -> return Err(state_error("cannot retire service rollback store: {error:Debug}"))
-        .Ok(_) -> {}
-    }
 }
 
 // Return every worker to the handoff's source generation and restore the
@@ -8429,15 +8410,31 @@ priv rollback_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
         rollback_endpoints.push(endpoint_new(worker.endpoint.tree, worker.endpoint.worker, from, worker.endpoint.authority)!)
         running.push(worker.running)
     }
+    // Settle the durable generation before publishing any new route.
+    // An error may follow a successful rename. Retract the live routes
+    // and let start recover from the journal under the operation lock.
+    if restore_rollback(^service_tree, from, plan) == {
+        .Err(error) -> {
+            stop_locked(^service_tree) !! return Err(rollout_failure(error, Val(err), None))
+            return Err(error)
+        }
+        .Ok(_) -> {}
+    }
     loop index in 0..<service_tree.workers.len() {
         if rollback_rotate(service_tree, index, rollback_endpoints[index], running[index]) == {
-            .Err(error) -> return Err(rollout_failure(error, restore_rollback_authority(service_tree, rollback_endpoints, running), None))
+            .Err(error) -> {
+                if !plan.available {
+                    return Err(rollout_failure(error, restore_rollback_authority(service_tree, rollback_endpoints, running), None))
+                }
+                ^failure: ServiceError?{None}
+                loop endpoint in rollback_endpoints {
+                    if authority_update(endpoint, false) == .Err(cause) { failure = Val(cause) }
+                }
+                stop_locked(^service_tree) !! return Err(rollout_failure(error, failure, Val(err)))
+                return Err(rollout_failure(error, failure, None))
+            }
             .Ok(_) -> {}
         }
-    }
-    if restore_rollback(^service_tree, from, plan) == {
-        .Err(error) -> return Err(rollout_failure(error, restore_rollback_authority(service_tree, rollback_endpoints, running), None))
-        .Ok(_) -> {}
     }
     service_tree.generation = from
     service_tree.previous_generation = 0
@@ -8448,7 +8445,7 @@ priv rollback_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
     }
     loop record in 0..<service_tree.idempotency.len() { service_tree.idempotency[record].endpoint.generation = from }
     service_tree.last_upgrade = None
-    rollout_store_write(service_tree)!
+    if !plan.available { rollout_store_write(service_tree)! }
     loop worker in service_tree.workers { feed_wake(worker.endpoint) }
     Ok(service_tree.generation)
 }
@@ -8478,4 +8475,60 @@ priv rollback_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
 priv file_unsupported: fn(name: String, path: String) -> IOError {
     IOError.Unsupported(IOContext{operation: .Resolve, resource: Val(path.copy()), os_code: None,
         cause: Val("service.{name}: `{path}` is unsupported by this file stand-in; use HostFS")})
+}
+
+
+#Test("a pending rollback replays the saved image before retiring it and a colliding temp is never removed") {
+    dir: service_files.mkdtemp("jet-restore") !! panic("scratch")
+    path: "{dir}/state"
+    ^services: tree("replay")
+    store: state_store(path) !! panic("store: {err:Debug}")
+    set_state_event_log(^services, store, "events", 1, "reversible") !! panic("adapter")
+    authority: services.state_authority ?? panic("authority")
+    prior: state_record("v1:", "old")
+    changed: state_record("v1:", "new")
+    state_append(authority, prior) !! panic("old: {err:Debug}")
+    backup: prepare_rollback(services) !! panic("prepare: {err:Debug}")
+    state_append(authority, changed) !! panic("new: {err:Debug}")
+    ^pending: rollout_snapshot(services)
+    pending.restoring = true
+    journal: rollout_path(authority) !! panic("journal")
+    bytes: rollout_encode(services.name, pending) !! panic("encode")
+    rollout_publish(journal, bytes) !! panic("intent")
+    assert(state_append(authority, changed) == .Err(_))
+    assert(state_load(authority, .EventLog) == .Err(_))
+    _: rollout_store_load(services) !! panic("recover: {err:Debug}")
+    assert_eq(state_load(authority, .EventLog) !! panic("load"), [String]{prior.copy()})
+    assert(service_stat(backup.store) == .Err(.NotFound(_)))
+    state_append(authority, changed) !! panic("resume")
+    _: rollout_store_load(services) !! panic("reopen")
+    assert_eq(state_load(authority, .EventLog) !! panic("load"), [String]{prior.copy(), changed.copy()})
+    assert(state_publish(path, journal, "bad".bytes(), "collision") == .Err(_))
+    _: rollout_store_load(services) !! panic("foreign file removed")
+    service_files.remove_all(dir) !! panic("cleanup")
+}
+
+#Test("a failed durable rollback stops serving until the journal is recovered") {
+    dir: service_files.mkdtemp("jet-restore-stop") !! panic("scratch")
+    store: state_store("{dir}/state") !! panic("store")
+    ^services: tree("restore-stop")
+    set_state_event_log(^services, store, "events", 1, "reversible") !! panic("adapter")
+    _: services.worker("echo", service_doc_shout, capacity: 4) !! panic("worker")
+    start(^services) !! panic("start")
+    authority: services.state_authority ?? panic("authority")
+    prior: state_record("v1:", "old")
+    state_append(authority, prior) !! panic("old")
+    _: handoff_generation(^services) !! panic("handoff")
+    state_append(authority, state_record("v1:", "new")) !! panic("new")
+    backup: rollback_store_path(authority, services.previous_generation) !! panic("backup")
+    saved: service_read_bytes(backup) !! panic("read backup")
+    service_remove(backup) !! panic("interrupt restore")
+    assert(rollback_generation(^services) == .Err(_))
+    assert(!services.started)
+    service_create_private(backup, saved) !! panic("repair backup")
+    start(^services) !! panic("restart")
+    _: rollback_generation(^services) !! panic("resume")
+    assert_eq(state_load(authority, .EventLog) !! panic("load"), [String]{prior.copy()})
+    stop(^services) !! panic("stop")
+    service_files.remove_all(dir) !! panic("cleanup")
 }

@@ -19,7 +19,6 @@ use {
     names: jet_foundation.names
     overlay: jet_foundation.overlay
     plugin_interfaces
-    type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
     views: jet_foundation.views
 }
@@ -978,10 +977,12 @@ fact_type_info_read: fn(type_table: foundation.Interner, type_delta: ^[foundatio
 // its `record` field off the TypeInfo record it holds.
 fact_read_node: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], resolved: FactReadValue, span: foundation.Span) -> shared3.TExpr {
     if resolved.record == .Val(field) {
+        if shared3.fact_struct_field(resolved.value, field) == .Val(read) { shared3.place_note_value(type_table, ^type_delta, read) }
         info_ty: shared3.fact_named(type_table, ^type_delta, "TypeInfo")
         record: shared3.tree_node(type_table, type_delta, info_ty, shared3.TExprKind.CtLit{value: resolved.value.copy()}, span)
         return shared3.tree_node(type_table, type_delta, resolved.ty, shared3.TExprKind.Field{receiver: record, field: foundation.TFieldRef{owner: None, name: field.copy(), ty: resolved.ty, boxed: false}}, span)
     }
+    shared3.place_note_value(type_table, ^type_delta, resolved.value)
     shared3.tree_node(type_table, type_delta, resolved.ty, shared3.TExprKind.CtLit{value: resolved.value.copy()}, span)
 }
 
@@ -1160,7 +1161,9 @@ fact_uses_check: fn(type_delta: ^[foundation.InternerDelta], name: String, symbo
         },
     })
     uses_list_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: use_type})
-    folded: shared3.tree_node(program.registration_graph.interner, type_delta, uses_list_ty, shared3.TExprKind.CtLit{value: foundation.TComptimeValue.List{values: uses}}, span)
+    listed: foundation.TComptimeValue.List{values: uses}
+    shared3.place_note_every_file(program.registration_graph.interner, ^type_delta)
+    folded: shared3.tree_node(program.registration_graph.interner, type_delta, uses_list_ty, shared3.TExprKind.CtLit{value: listed}, span)
     FactReadCheck{handled: true, value: shared3.expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -1593,6 +1596,79 @@ fact_struct_field: fn(value: foundation.TComptimeValue, name: String) -> foundat
     None
 }
 
+// Notes that code being checked rests on the text of `file`, not only on its
+// declarations: a place in it entered the code (`#here`, a `#caller` default,
+// or a reflected record, which holds where its declaration is written and its
+// documentation), or the check read a body written there. What was computed
+// from that code stands only while `file` has the text it had, so whatever
+// keeps a build-time value or a stored check asks for these files
+// (Interner.places; JetDriver IncrementalCache.jet). It is a table
+// of its own, never a name of the program: a source may spell any name. A
+// place in no file leaves none.
+place_note: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], file: String) {
+    if file != "" { place_note_row(type_table, ^type_delta, file) }
+}
+
+// The place that stands for every file of the program, one written later
+// included.
+PLACE_EVERY_FILE: "*"
+
+// Notes that code being checked rests on every file, as a marker's `uses`,
+// which lists them all.
+place_note_every_file: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta]) { place_note_row(type_table, ^type_delta, PLACE_EVERY_FILE) }
+
+place_note_row: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], file: String) {
+    if names.name_find(type_table.places, file) != None { return }
+    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(type_table)) }
+    ^_: names.name_intern(^type_delta[0].places, file)
+}
+
+// Notes the file of module row `row`, whose body a check in module `reader`
+// reads. A module's own file needs no note.
+place_note_body: fn(graph: RegistrationGraph, type_delta: ^[foundation.InternerDelta], row: Int, reader: names.ModuleID) {
+    if graph.modules[row].module_identity == reader { return }
+    loop segment in graph.modules[row].source_segments {
+        place_note(graph.interner, ^type_delta, segment.source_file)
+    }
+}
+
+// Notes each file a place in `value` names.
+place_note_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], value: foundation.TComptimeValue) {
+    if value == {
+        .Struct(record, fields) -> {
+            place: record == "SourceLocation" || record == "SourceSpan"
+            loop field in fields {
+                if place && field.name == "file" && field.value == .String(file) { place_note(type_table, ^type_delta, file) } else { place_note_value(type_table, ^type_delta, field.value) }
+            }
+        }
+        .List(values) -> { loop item in values { place_note_value(type_table, ^type_delta, item) } }
+        .Map(entries) -> { loop entry in entries { place_note_value(type_table, ^type_delta, entry.value) } }
+        .Enum(_, _, args) -> { loop arg in args { place_note_value(type_table, ^type_delta, arg.value) } }
+        .Present(inner) -> place_note_value(type_table, ^type_delta, inner)
+        .Int(_) | .Float(_, _) | .Bool(_) | .Char(_) | .String(_) | .BigInt(_) | .Bytes(_) | .Failed(_) | .Unit | .Function(_) -> {}
+    }
+}
+
+#Test("a reflected place names its file, a layout names none") {
+    table: foundation.interner()
+    text: fn(value: String) -> foundation.TComptimeValue { foundation.TComptimeValue.String{value: value.copy()} }
+    place: fn(record: String, file: String) -> foundation.TComptimeValue {
+        foundation.TComptimeValue.Struct{type_name: record.copy(), fields: [comptime_mod.TComptimeField]{comptime_mod.TComptimeField{name: "file", value: text(file)}}}
+    }
+    noted: fn(value: foundation.TComptimeValue, file: String) -> Bool {
+        ^delta: [foundation.InternerDelta]{foundation.interner_fork_delta(table)}
+        place_note_value(table, ^delta, value)
+        names.name_find(delta[0].places, file) != None
+    }
+    found: foundation.TComptimeValue.Present{value: place("SourceLocation", "a.jet")}
+    row: foundation.TComptimeValue.Struct{type_name: "FieldInfo", fields: [comptime_mod.TComptimeField]{comptime_mod.TComptimeField{name: "location", value: found}, comptime_mod.TComptimeField{name: "span", value: place("SourceSpan", "b.jet")}}}
+    listed: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{row}}
+    assert(noted(listed, "a.jet"))
+    assert(noted(listed, "b.jet"))
+    assert(!noted(listed, "c.jet"))
+    assert(!noted(place("LayoutInfo", "a.jet"), "a.jet"))
+}
+
 // `record.field` over a compiler-owned reflection record. The checked read
 // keeps a field reference with no nominal owner; codegen folds the prepared
 // constant path to its value.
@@ -1632,6 +1708,7 @@ fact_type_members: fn(type_delta: ^[foundation.InternerDelta], base: TExpr, memb
     info: fact_type_info_of(graph, ^type_delta, row, environment.module_identity)
     listed: if info == .Val(reflected) { fact_struct_field(reflected, row_name) } else { None }
     rows: if listed == .Val(found) { fact_declared_value(found) } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
+    place_note_value(graph.interner, ^type_delta, rows)
     ty: fact_list_of(graph.interner, ^type_delta, record)
     Val(tree_node(graph.interner, type_delta, ty, TExprKind.CtLit{value: rows}, span))
 }

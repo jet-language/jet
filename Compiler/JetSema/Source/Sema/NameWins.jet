@@ -8,6 +8,7 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     expressions: jet_foundation.expressions
     foundation: jet_foundation.common
+    items_mod: jet_foundation.items
     lexer: jet_lexer.shared
     names_mod: jet_foundation.names
     terminators: jet_lexer.terminators
@@ -499,9 +500,12 @@ rename_elsewhere: fn(graph: shared3.RegistrationGraph, module_index: Int, name: 
 }
 
 // A name for the function or value `name` that `source` does not write yet.
-suggest_value_name: fn(source: String, name: String) -> String {
-    first: "local_{name}"
-    if !shared3.name_is_written(source, first) { return first }
+suggest_value_name: fn(source: String, name: String) -> String { unwritten_name(source, "local_{name}") }
+
+// `first`, or `first` with the lowest number from 2 that `source` does not
+// write yet.
+unwritten_name: fn(source: String, first: String) -> String {
+    if !shared3.name_is_written(source, first) { return first.copy() }
     ^suffix: 2
     loop shared3.name_is_written(source, "{first}_{suffix}") { suffix += 1 }
     "{first}_{suffix}"
@@ -704,12 +708,7 @@ check_prelude_imports: fn(module_row: shared3.RegistrationModule, module_result:
         decl: import_row.declaration
         loop (binding_index, binding) in import_row.bindings {
             if !prelude2(binding.local) || names_mod.module_is_core(binding.target_module_identity) { skip }
-            span: if {
-                binding.symbol.kind == .Import && decl.alias_span.end > decl.alias_span.start -> decl.alias_span
-                binding.symbol.kind != .Import && binding_index < decl.local_spans.len() -> decl.local_spans[binding_index]
-                else -> decl.span
-            }
-            module_result.diagnostics.push(prelude_import_diagnostic(module_row.source, binding.local, span, module_spans))
+            module_result.diagnostics.push(prelude_import_diagnostic(module_row.source, binding.local, import_binding_span(decl, binding.symbol.kind == .Import, binding_index), module_spans))
         }
     }
     loop name in shared3.CALL_PRELUDE_NAMES {
@@ -728,6 +727,101 @@ prelude_import_diagnostic: fn(source: String, local: String, span: foundation.Sp
     why: "The readable Core prelude opens `{local}` in every file, and this import silently wins over it in its file, so a call that reads like the prelude's runs the imported one."
     base: shared3.lint2("L0510", span, what, why, "Import it under a name the prelude does not open with a row alias, like `use {suggested}: owner.{local}`, and call it by that name (or run `jet fix`).")
     import_edits(base, source, local, span, module_spans, suggested)
+}
+
+// Where import `declaration` writes the name of its binding at `index`: a
+// `whole` module's alias, or a member's own name in the list.
+import_binding_span: fn(declaration: foundation.ImportDecl, whole: Bool, index: Int) -> foundation.Span {
+    if {
+        whole && declaration.alias_span.end > declaration.alias_span.start -> declaration.alias_span
+        !whole && index < declaration.local_spans.len() -> declaration.local_spans[index]
+        else -> declaration.span
+    }
+}
+
+// One inline module of a file, as written: its dotted path and its place.
+InlineHome: struct {
+    path: String,
+    span: foundation.Span,
+}
+
+// A name an import of the file opens, where the import writes it, and the
+// inline module of this file it comes from (empty: from elsewhere).
+OpenedName: struct {
+    local: String,
+    span: foundation.Span,
+    home: String,
+}
+
+// The inline modules of `items`, at any depth, with the name span of each in
+// `declared`.
+push_inline_modules: fn(ast_names: names_mod.NameTable, items: [foundation.Item], parent: String, homes: ^[InlineHome], declared: ^[foundation.Span]) {
+    loop item in items {
+        if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(body) {
+            path: "{parent}{names_mod.ast_name_text(ast_names, definition.name)}"
+            homes.push(InlineHome{path: path.copy(), span: definition.span})
+            declared.push(definition.name_span)
+            push_inline_modules(ast_names, body, "{path}.", ^homes, ^declared)
+        }
+    }
+}
+
+// The innermost of `homes` that holds the declaration named at `name_span`.
+innermost_home: fn(homes: [InlineHome], name_span: foundation.Span) -> Int? {
+    ^found: Int?{None}
+    ^start: -1
+    loop (index, home) in homes {
+        if home.span.start > start && home.span.start < name_span.start && name_span.end <= home.span.end {
+            found = Val(index)
+            start = home.span.start
+        }
+    }
+    found
+}
+
+// L0538 for each import of this file that a member of one of its inline
+// modules is named like. The import opens its name in the whole file, so in
+// that module the member silently wins over it. The fix gives the import
+// another name in this file, which changes no other file: every mention
+// outside the member's module moves along. An import of the member itself
+// names the same declaration. A member is lifted out of its module before
+// this check, so it is found by where its name is written.
+check_member_imports: fn(ast_names: names_mod.NameTable, module_row: shared3.RegistrationModule, module_result: ^shared3.GraphModuleResult) {
+    ^homes: [InlineHome]{}
+    ^declared: [foundation.Span]{}
+    push_inline_modules(ast_names, module_row.program.items, "", ^homes, ^declared)
+    if homes.len() == 0 { return }
+    loop item in module_row.program.items {
+        if !(item == .Module(_)) { declared.push(shared3.registration_root_span(item)) }
+    }
+    ^opened: [OpenedName]{}
+    loop import_row in module_row.imports {
+        loop (index, binding) in import_row.bindings {
+            opened.push(OpenedName{local: binding.local.copy(), span: import_binding_span(import_row.declaration, binding.symbol.kind == .Import, index), home: ""})
+        }
+    }
+    loop (index, row) in module_row.inline_bindings.imports.rows {
+        if row == .Val(binding) {
+            opened.push(OpenedName{local: module_row.inline_bindings.imports.names.texts[index].copy(), span: binding.span, home: binding.module_alias.copy()})
+        }
+    }
+    bytes: module_row.source.bytes()
+    loop name in opened {
+        if name.span.end <= name.span.start { skip }
+        ^member: foundation.Span?{None}
+        ^places: [foundation.Span]{}
+        loop name_span in declared {
+            if !span_matches(bytes, name_span, name.local) { skip }
+            home: innermost_home(homes, name_span) ?? skip
+            if homes[home].path == name.home { skip }
+            places.push(homes[home].span)
+            if member == None { member = Val(name_span) }
+        }
+        at: member ?? skip
+        suggested: unwritten_name(module_row.source, "{name.local}_imported")
+        base: shared3.lint2("L0538", at, "Member `{name.local}` silently wins over the import `{name.local}`", "This file's import opens `{name.local}` everywhere in it, and inside this module the member wins without a visible tiebreaker, so a reader can't tell which one a mention resolves to.", "Import it under another name, like `use {suggested}: path`, and call it by that name (or run `jet fix`), or rename the member.")
+        module_result.diagnostics.push(import_edits(base, module_row.source, name.local, name.span, places, suggested))
+    }
 }
 
 shared3: module {
@@ -989,6 +1083,7 @@ check_module2: fn(environment: ScopeEnvironment, program: ProgramTables, module_
         }
     }
     if check_prelude { check_prelude_imports(module_row, ^module_result) }
+    check_member_imports(graph.interner.names, module_row, ^module_result)
     attach_diagnostic_source_locations(^module_result.diagnostics, start, module_row.source_segments)
 }
 }

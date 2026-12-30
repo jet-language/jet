@@ -25,6 +25,7 @@ use {
     math: core.math
     random: core.math.random
     time: core.time
+    db_tasks: core.tasks
     rt: jet.runtime.time
     encoding: core.encoding
     core.encoding.[Decode, Dyn, Encode]
@@ -3183,7 +3184,8 @@ priv policy_apply: fn(sql: SQL, row_policy: RowPolicy, user: String, allow_schem
 // `open` numbers the transaction open on it (0: none), out of `began` so far.
 // `call` is the mounted method's call (app.transactions) whose transaction
 // that is (0: none, or one a `begin` opened); `ended` wakes the statements
-// waiting for it to end (`db_free`).
+// waiting for it to end (`db_free`). `owner` identifies an explicit
+// transaction. A structured child is a separate task unless a call joins it.
 priv DBState: struct {
     driver: DBDriver,
     path: String,
@@ -3194,6 +3196,7 @@ priv DBState: struct {
     ended: Condition,
     open: Int{0},
     began: Int{0},
+    owner: db_tasks.TaskID?{None},
     call: Int{0},
     // The stored rows a row policy's key lookups read (`table_looked`), each
     // under its table and key. `judging` counts the policies running on the
@@ -3437,6 +3440,8 @@ Store: struct {
         }
 
         /// Opens a transaction, which has to be committed or rolled back.
+        /// Other tasks, including children, wait up to five seconds to use
+        /// the store. End the transaction before waiting for their results.
         ///
         /// ```jet
         /// store: open_memory()
@@ -3729,16 +3734,16 @@ DBScope: struct {
 
 // An open transaction on a connection. It is `#Linear`: whoever began it
 // has to `commit` or `rollback` it, on every path, before a function returns
-// with success. Either call ends the transaction, even when it fails: a commit
-// that fails is rolled back, and its error says so; the caller can't ignore it.
+// with success. Either call ends the transaction. An I/O failure may arrive
+// after publication, so the caller must check stored data before retrying.
 // One dropped while still open, by a canceled task or a stop unwinding past
 // it, is rolled back: it writes nothing, and the connection can begin again.
 #Linear DBTransaction: struct {
     priv state: Shared<DBState>,
     priv number: Int,
 
-    /// Ends the transaction keeping its writes; a commit that fails is
-    /// rolled back.
+    /// Ends the transaction keeping its writes. If publication cannot be
+    /// confirmed, check the stored data before retrying.
     ///
     /// ```jet
     /// store: open_memory()
@@ -4314,18 +4319,23 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         }
         ^guard: self.state.guard_edit()
         call: app.transactions.current() ?? 0
-        guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+        if !db_joinable(guard.value, call) {
+            _: (#Deadline(db_wait_budget(guard.value)) {
+                guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+            }) !! return Err(db_waited())
+        }
         db_join(^guard.value, self.state, call) !! return Err(err)
-        if !table_exists(^guard.value.driver, self.name) { return Ok() }
+        if !(table_exists(^guard.value.driver, self.name) !! return Err(err)) { return Ok() }
+        alone: table_begin_edit(^guard.value.driver) !! return Err(err)
+        #Defer(.Err, scope: .Fn) { if alone { _: __driver_rollback(^guard.value.driver) } }
         stored: __driver_query(^guard.value.driver, "SELECT {TABLE_ROW_COLUMN} FROM \"{self.name}\" WHERE {table_match(cells)}", table_values(cells)) !! return Err(err)
         gone: table_texts(stored) !! return Err(err)
         changed: __driver_execute(^guard.value.driver, "DELETE FROM \"{self.name}\" WHERE {table_match(cells)}", table_values(cells)) !! return Err(err)
-        if changed > 0 {
-            if self.search_of == .Val(_) {
-                table_unindex(^guard.value.driver, self.name, cells) !! return Err(err)
-            }
-            guard.value.wrote(self.name, Val(gone))
+        if changed > 0 && self.search_of == .Val(_) {
+            table_unindex(^guard.value.driver, self.name, cells) !! return Err(err)
         }
+        table_end_edit(^guard.value.driver, alone) !! return Err(err)
+        if changed > 0 { guard.value.wrote(self.name, Val(gone)) }
         Ok()
     }
 
@@ -4459,36 +4469,92 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         rows: table_rows<K, T>(self, "", [DBValue]{}, None) !! return Err(err)
         ^rewritten: 0
         loop stored in rows {
-            text: row_text(stored, TABLE_ROW_COLUMN) !! return Err(err)
             row: table_decode<T>(stored) !! return Err(err)
             cells: table_cells(self.name, self.key_of(row.copy()).encode()) !! return Err(err)
-            encoded: json.to_string(row.encode_stored()) !! return Err(db_error("the row for table `{self.name}` does not encode: {err:Debug}"))
-            terms: if self.search_of == .Val(text_of) { Val(search_terms(text_of(row.copy()))) } else { None }
-            if encoded == text && terms == .None { skip }
             ^guard: self.state.guard_edit()
             call: app.transactions.current() ?? 0
-            guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+            if !db_joinable(guard.value, call) {
+                _: (#Deadline(db_wait_budget(guard.value)) {
+                    guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+                }) !! return Err(db_waited())
+            }
             db_join(^guard.value, self.state, call) !! return Err(err)
-            if encoded != text {
-                kept: table_columns(^guard.value.driver, self.name, table_fields(row.encode_stored())) !! return Err(err)
-                ^sets: [String]{"{TABLE_ROW_COLUMN} = ?"}
-                ^values: [DBValue]{.Text(encoded.copy())}
-                loop field in kept {
-                    sets.push("\"{field.column}\" = ?")
-                    values.push(field.value.copy())
-                }
-                loop value in table_values(cells) { values.push(value) }
-                _: __driver_execute(^guard.value.driver, "UPDATE \"{self.name}\" SET {sets.join(", ")} WHERE {table_match(cells)}", values) !! return Err(err)
-                guard.value.wrote(self.name, Val([String]{text.copy(), encoded.copy()}))
-                rewritten += 1
-            }
-            if terms == .Val(words) {
-                indexed: table_index(^guard.value.driver, self.name, cells, words) !! return Err(err)
-                if indexed { guard.value.wrote(self.name, Val([String]{encoded})) }
-            }
+            changed: table_upgrade_row<K, T>(^guard.value, self, cells, stored) !! return Err(err)
+            if changed { rewritten += 1 }
         }
         Ok(rewritten)
     }
+}
+
+// A writer in another process does not share the store guard. Compare the
+// stored text in the UPDATE itself. Keep the writer lock through indexing,
+// including the index-only case where there is no UPDATE to do the check.
+priv table_upgrade_row: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(held: ^DBState, table: Table<K, T>, cells: [{column: String, value: DBValue}], initial: [String:DBValue]) -> Bool DBError! {
+    ^stored: initial.copy()
+    ^alone: false
+    #Defer(.Err, scope: .Fn) { if alone { _: __driver_rollback(^held.driver) } }
+    loop {
+        text: row_text(stored, TABLE_ROW_COLUMN) !! return Err(err)
+        row: table_decode<T>(stored) !! return Err(err)
+        fields: row.encode_stored()
+        encoded: json.to_string(fields) !! return Err(db_error("the row for table `{table.name}` does not encode: {err:Debug}"))
+        // Current, unindexed rows need no writer, even on read-only media.
+        if encoded == text && table.search_of == .None {
+            table_end_edit(^held.driver, alone) !! return Err(err)
+            return Ok(false)
+        }
+        if !alone { alone = table_begin_edit(^held.driver) !! return Err(err) }
+        ^matched: false
+        if encoded != text {
+            kept: table_columns(^held.driver, table.name, table_fields(fields)) !! return Err(err)
+            ^sets: [String]{"{TABLE_ROW_COLUMN} = ?"}
+            ^values: [DBValue]{.Text(encoded.copy())}
+            loop field in kept {
+                sets.push("\"{field.column}\" = ?")
+                values.push(field.value.copy())
+            }
+            loop value in table_values(cells) { values.push(value) }
+            values.push(.Text(text.copy()))
+            count: __driver_execute(^held.driver, "UPDATE \"{table.name}\" SET {sets.join(", ")} WHERE {table_match(cells)} AND {TABLE_ROW_COLUMN} COLLATE BINARY = ?", values) !! return Err(err)
+            matched = count == 1
+        }
+        if !matched {
+            latest: __driver_query(^held.driver, "SELECT {TABLE_ROW_COLUMN} FROM \"{table.name}\" WHERE {table_match(cells)}", table_values(cells)) !! return Err(err)
+            if latest.len() == 0 {
+                table_end_edit(^held.driver, alone) !! return Err(err)
+                return Ok(false)
+            }
+            current: row_text(latest[0], TABLE_ROW_COLUMN) !! return Err(err)
+            if current != text {
+                stored = latest[0].copy()
+                skip
+            }
+            if encoded != text { return Err(db_error("the row in table `{table.name}` was not updated")) }
+        }
+        ^indexed: false
+        if table.search_of == .Val(text_of) {
+            indexed = table_index(^held.driver, table.name, cells, search_terms(text_of(row.copy()))) !! return Err(err)
+        }
+        table_end_edit(^held.driver, alone) !! return Err(err)
+        if matched || indexed { held.wrote(table.name, Val([String]{text, encoded})) }
+        return Ok(matched)
+    }
+}
+
+// An existing transaction owns its commit and rollback.
+priv table_begin_edit: fn(driver: ^DBDriver) -> Bool DBError! {
+    alone: prep.get_autocommit(driver.database)
+    if alone && !__driver_begin_immediate(^driver) {
+        return Err(control_error(driver, "could not begin the table write"))
+    }
+    Ok(alone)
+}
+
+priv table_end_edit: fn(driver: ^DBDriver, alone: Bool) DBError! {
+    if alone && !__driver_commit(^driver) {
+        return Err(control_error(driver, "the table commit failed; check the stored row before retrying"))
+    }
+    Ok()
 }
 
 // The stored rows `filter` (a WHERE clause, empty for every row) selects,
@@ -4501,7 +4567,11 @@ priv table_rows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table:
     if !sql_identifier(table.name.bytes()) { return Err(table_name_error(table.name)) }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
     if reactive.live_reads.running() { db_live_watch(^guard.value, table.state, table.name) }
@@ -4509,8 +4579,11 @@ priv table_rows: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table:
     if filter.len() == 0 { return table_read(^guard.value.driver, table.name, every, values, None)! }
     if narrowed == .Val(bound) {
         read: {condition: filter.copy(), values: bound.copy()}
-        if table_read(^guard.value.driver, table.name, "{every} WHERE {filter}", values.copy(), Val(read)) == .Ok(rows) {
-            return Ok(rows)
+        if table_read(^guard.value.driver, table.name, "{every} WHERE {filter}", values.copy(), Val(read)) == {
+            .Ok(rows) -> return Ok(rows)
+            .Err(read_err) -> {
+                if !table_schema_miss(read_err) { return Err(read_err) }
+            }
         }
         // A condition over a field column no write has added yet reads the
         // whole table, whose filter still decides each row.
@@ -4621,7 +4694,11 @@ priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>
     row_policy: table_policy_sql(table.name, join, who)
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
     if reactive.live_reads.running() {
@@ -4651,10 +4728,12 @@ priv table_rows_joined: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>
     sql: "SELECT {TABLE_ROW_COLUMN} FROM \"{table.name}\"{where_clause}"
     if __driver_query(^guard.value.driver, sql, bound_values) == {
         .Ok(rows) -> Ok(Val(rows))
-        .Err(_) -> {
-            if !table_exists(^guard.value.driver, table.name) { return Ok(Val([[String:DBValue]]{})) }
+        .Err(failure) -> {
+            // Only a missing table or column allows a schema fallback.
+            if !table_schema_miss(failure) { return Err(failure) }
+            if !(table_exists(^guard.value.driver, table.name) !! return Err(err)) { return Ok(Val([[String:DBValue]]{})) }
             loop joined_table in row_policy.tables {
-                if !table_exists(^guard.value.driver, joined_table) {
+                if !(table_exists(^guard.value.driver, joined_table) !! return Err(err)) {
                     return Ok(Val([[String:DBValue]]{}))
                 }
             }
@@ -4687,7 +4766,11 @@ priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]
     }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
     if reactive.live_reads.running() {
@@ -4726,12 +4809,14 @@ priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]
             }
             Ok(Val(out))
         }
-        .Err(_) -> {
-            if !table_exists(^guard.value.driver, table.name) {
+        .Err(failure) -> {
+            // Only a missing table or column allows a schema fallback.
+            if !table_schema_miss(failure) { return Err(failure) }
+            if !(table_exists(^guard.value.driver, table.name) !! return Err(err)) {
                 return Ok(Val([{key: String, count: Int}]{}))
             }
             loop joined_table in policy_tables {
-                if !table_exists(^guard.value.driver, joined_table) {
+                if !(table_exists(^guard.value.driver, joined_table) !! return Err(err)) {
                     return Ok(Val([{key: String, count: Int}]{}))
                 }
             }
@@ -4972,7 +5057,7 @@ priv table_index: fn(driver: ^DBDriver, name: String, cells: [{column: String, v
 // under the key `cells`.
 priv table_unindex: fn(driver: ^DBDriver, name: String, cells: [{column: String, value: DBValue}]) DBError! {
     index: table_index_name(name)
-    if !table_exists(^driver, index) { return Ok() }
+    if !(table_exists(^driver, index) !! return Err(err)) { return Ok() }
     _: __driver_execute(^driver, "DELETE FROM \"{index}\" WHERE {table_match(cells)}", table_values(cells)) !! return Err(err)
     Ok()
 }
@@ -4986,14 +5071,18 @@ priv table_found: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     if terms.len() == 0 { return table_rows<K, T>(table, "", [DBValue]{}, None)! }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, table.state, call) !! return Err(err)
     if reactive.live_reads.running() {
         db_live_watch(^guard.value, table.state, table.name)
         reactive.live_reads.record(live_source(table.name))
     }
     index: table_index_name(table.name)
-    if !table_exists(^guard.value.driver, index) { return Ok([[String:DBValue]]{}) }
+    if !(table_exists(^guard.value.driver, index) !! return Err(err)) { return Ok([[String:DBValue]]{}) }
     known: __driver_query(^guard.value.driver, "PRAGMA table_info(\"{index}\")", [DBValue]{}) !! return Err(err)
     ^keys: [String]{}
     ^quoted: [String]{}
@@ -5048,9 +5137,15 @@ priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     terms: if table.search_of == .Val(text_of) { Val(search_terms(text_of(row.copy()))) } else { None }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
+    alone: table_begin_edit(^guard.value.driver) !! return Err(err)
+    #Defer(.Err, scope: .Fn) { if alone { _: __driver_rollback(^guard.value.driver) } }
     _: __driver_execute(^guard.value.driver, "CREATE TABLE IF NOT EXISTS \"{table.name}\" ({names}, {TABLE_ROW_COLUMN} TEXT NOT NULL{created.join("")}, PRIMARY KEY ({names}){checks.join("")})", [DBValue]{}) !! return Err(err)
     kept: table_columns(^guard.value.driver, table.name, fields) !! return Err(err)
     held: __driver_query(^guard.value.driver, "SELECT {TABLE_ROW_COLUMN} FROM \"{table.name}\" WHERE {table_match(cells)}", table_values(cells)) !! return Err(err)
@@ -5071,6 +5166,7 @@ priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     if terms == .Val(words) {
         _: table_index(^guard.value.driver, table.name, cells, words) !! return Err(err)
     }
+    table_end_edit(^guard.value.driver, alone) !! return Err(err)
     guard.value.wrote(table.name, Val(changed))
     Ok(row)
 }
@@ -5267,7 +5363,7 @@ priv table_lift_required: fn(driver: ^DBDriver, name: String, columns: [String])
     table_lift_marks(^driver, name, columns) !! return Err(err)
     _: __driver_execute(^driver, "PRAGMA writable_schema=RESET", [DBValue]{}) !! return Err(err)
     if alone && !__driver_commit(^driver) {
-        return Err(control_error(driver, "could not commit the lift of the required columns of table `{name}`, so it was rolled back"))
+        return Err(control_error(driver, "Could not confirm the commit for table `{name}`. Check the stored data before retrying."))
     }
     Ok()
 }
@@ -5337,9 +5433,18 @@ priv table_name_error: fn(name: String) -> DBError {
     db_error("`{name}` is not a table name: use letters, digits and `_`")
 }
 
-priv table_exists: fn(driver: ^DBDriver, name: String) -> Bool {
-    found: __driver_query(^driver, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [DBValue]{.Text(name.copy())}) !! return false
-    found.len() > 0
+// A deferred query may fall back to scanning an older row schema. Other
+// errors, including a failed step or a result limit, must reach collect.
+priv table_schema_miss: fn(failure: DBError) -> Bool {
+    if failure == .Failed(message) {
+        return message.starts_with("no such table:") || message.starts_with("no such column:")
+    }
+    false
+}
+
+priv table_exists: fn(driver: ^DBDriver, name: String) -> Bool DBError! {
+    found: __driver_query(^driver, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [DBValue]{.Text(name.copy())}) !! return Err(err)
+    Ok(found.len() > 0)
 }
 
 // A read of a typed table: a table no write has created yet holds no rows.
@@ -5356,7 +5461,8 @@ priv table_read: fn(driver: ^DBDriver, name: String, sql: String, values: [DBVal
     if __driver_query(^driver, sql, values) == {
         .Ok(rows) -> Ok(rows)
         .Err(failure) -> {
-            if !table_exists(^driver, name) { return Ok([[String:DBValue]]{}) }
+            if !table_schema_miss(failure) { return Err(failure) }
+            if !(table_exists(^driver, name) !! return Err(err)) { return Ok([[String:DBValue]]{}) }
             Err(failure)
         }
     }
@@ -5442,13 +5548,13 @@ priv db_open: fn(path: String, failure: String) -> Store {
         panic("db.open: `{path}` is unsupported by this file stand-in; install MemoryDatabase or use db.open_memory")
     }
     ^driver: __driver_open(path) ?? panic(failure)
-    ^store: path.copy()
+    ^store: if path == ":memory:" { path.copy() } else { files.realpath(path) !! path.copy() }
     if path == ":memory:" {
         ^opened: DB_MEMORY_OPENED.guard_edit()
         opened.value += 1
         store = ":memory: {opened.value}"
     }
-    jobs: path != ":memory:" && table_exists(^driver, "__jet_jobs")
+    jobs: path != ":memory:" && (table_exists(^driver, "__jet_jobs") !! true)
     state: Shared{DBState{driver: driver.move(), path: path.copy(), store: store.copy(), written: [DBWritten]{}, looked: [DBLooked]{}, ended: Condition.new()}}
     if jobs { app.jobs.store(db_outbox(state, store)) }
     if path != ":memory:" { app.push.store(db_push_devices(state, store)) }
@@ -5497,7 +5603,11 @@ priv db_begin: fn(state: Shared<DBState>, immediate: Bool) -> DBTransaction DBEr
         return Err(db_error("could not begin a transaction: a mounted method's call is one already, which commits when it succeeds"))
     }
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return Err(db_waited())
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, state, 0) !! return Err(err)
     began: if immediate { __driver_begin_immediate(^guard.value.driver) } else { __driver_begin(^guard.value.driver) }
     if !began {
@@ -5507,6 +5617,7 @@ priv db_begin: fn(state: Shared<DBState>, immediate: Bool) -> DBTransaction DBEr
     guard.value.looked = [DBLooked]{}
     guard.value.began += 1
     guard.value.open = guard.value.began
+    guard.value.owner = Val(db_tasks.current_task())
     Ok(DBTransaction{state: state.copy(), number: guard.value.open})
 }
 
@@ -5516,24 +5627,34 @@ priv db_open_is: fn(state: Shared<DBState>, number: Int) -> Bool {
     guard.value.open == number
 }
 
-// A commit that fails leaves the engine's transaction open, so it is rolled
-// back before the failure is reported: the transaction ends either way.
+// Never release another task into a transaction that failed to end.
+priv db_release_transaction: fn(held: ^DBState) {
+    if !driver_closed(held.driver) && !prep.get_autocommit(held.driver.database) {
+        _: __driver_shutdown(^held.driver)
+    }
+    held.open = 0
+    held.owner = None
+    held.call = 0
+    held.ended.notify_all()
+}
+
+// Try to roll back any transaction still open after a commit error. A
+// late I/O failure may have come after the commit became visible.
 // Either way every live binding over a table it wrote re-runs on its next
 // read: after a commit it reads the committed rows, and after a failed one
 // it drops anything read from the transaction's own uncommitted writes. The
 // statements waiting for the transaction to end go on (`db_free`).
 priv db_commit: fn(state: Shared<DBState>) DBError! {
     ^guard: state.guard_edit()
-    guard.value.open = 0
-    guard.value.call = 0
-    guard.value.ended.notify_all()
     if driver_closed(guard.value.driver) {
         return Err(db_error("could not commit: the database is closed"))
     }
     committed: __driver_commit(^guard.value.driver)
     // The engine's cause is read before the rollback resets it.
-    failure: if committed { DBError?{None} } else { Val(control_error(guard.value.driver, "could not commit, so the transaction was rolled back")) }
-    if !committed { _: __driver_rollback(^guard.value.driver) }
+    failure: if committed { DBError?{None} } else { Val(control_error(guard.value.driver, "Could not confirm the commit. Check the stored data before retrying.")) }
+    if !committed && !prep.get_autocommit(guard.value.driver.database) {
+        _: __driver_rollback(^guard.value.driver)
+    }
     loop written in guard.value.written {
         db_live_wrote(^guard.value.driver, written.table, written.rows)
         if committed { db_live_bump(^guard.value, written.table) }
@@ -5541,6 +5662,7 @@ priv db_commit: fn(state: Shared<DBState>) DBError! {
     if committed && guard.value.written.len() > 0 { db_kept_written(^guard.value) }
     guard.value.written = [DBWritten]{}
     guard.value.looked = [DBLooked]{}
+    db_release_transaction(^guard.value)
     if failure.move() == .Val(cause) { return Err(cause) }
     Ok()
 }
@@ -5549,9 +5671,6 @@ priv db_commit: fn(state: Shared<DBState>) DBError! {
 // over a table they touched re-runs on its next read.
 priv db_rollback: fn(state: Shared<DBState>) DBError! {
     ^guard: state.guard_edit()
-    guard.value.open = 0
-    guard.value.call = 0
-    guard.value.ended.notify_all()
     if driver_closed(guard.value.driver) {
         return Err(db_error("could not roll back: the database is closed"))
     }
@@ -5561,6 +5680,7 @@ priv db_rollback: fn(state: Shared<DBState>) DBError! {
     }
     guard.value.written = [DBWritten]{}
     guard.value.looked = [DBLooked]{}
+    db_release_transaction(^guard.value)
     if !rolled { return Err(db_error("could not roll back the transaction")) }
     Ok()
 }
@@ -5577,11 +5697,29 @@ priv db_ended: fn(held: DBState) -> Condition { held.ended.copy() }
 
 // Whether a statement of call `call` (0: of no call) may run now.
 priv db_free: fn(held: DBState, call: Int) -> Bool {
-    held.call == call || (held.call == 0 && (call == 0 || held.open == 0))
+    if held.open == 0 || driver_closed(held.driver) { return true }
+    // A mounted call supplies its own joining identity. An explicit
+    // transaction belongs only to the task that began it, even when
+    // another task holds a copy of the same Store.
+    if held.call != 0 { return held.call == call }
+    call == 0 && held.owner == Val(db_tasks.current_task())
+}
+
+// Only admission uses the connection timeout. Once admitted, a caller
+// keeps its own deadline for the work.
+priv db_wait_budget: fn(held: DBState) -> Duration {
+    Duration.milliseconds(held.driver.database.busy_timeout) !! 0ms
+}
+
+// A first store waits normally. Once a call holds a store it can wait
+// only for younger calls. A younger contender reaches db_join immediately
+// and is refused without touching the other call's transaction.
+priv db_joinable: fn(held: DBState, call: Int) -> Bool {
+    db_free(held, call) || (held.call != 0 && held.call < call && app.transactions.joined(call))
 }
 
 priv db_waited: fn() -> DBError {
-    db_error("the wait for another call's transaction ended early")
+    DBError.Busy("another task or call holds a transaction on this store. End it before waiting for work that uses the same store")
 }
 
 // Begins call `call`'s transaction on the connection when this is its first
@@ -5598,7 +5736,7 @@ priv db_join: fn(held: ^DBState, state: Shared<DBState>, call: Int) DBError! {
     if call == 0 { return Ok() }
     if app.transactions.repeated(call) { return Err(db_repeated()) }
     if held.call == call { return Ok() }
-    if app.transactions.refused(call) || !__driver_begin_immediate(^held.driver) {
+    if held.call != 0 || app.transactions.refused(call) || !__driver_begin_immediate(^held.driver) {
         app.transactions.refuse(call)
         return Err(db_error("the database is busy, so the call runs again"))
     }
@@ -5607,7 +5745,7 @@ priv db_join: fn(held: ^DBState, state: Shared<DBState>, call: Int) DBError! {
     held.began += 1
     held.open = held.began
     held.call = call
-    app.transactions.join(call, fn(commit: Bool) { db_end(state, commit) }, db_outbox(state, held.store))
+    app.transactions.join(call, fn() { db_prepare_call(state, call) }, fn(commit: Bool) { db_end(state, commit) }, db_outbox(state, held.store))
     if db_ran(^held.driver, call) == {
         .Ok(ran) -> {
             if !ran { return Ok() }
@@ -5714,11 +5852,22 @@ priv db_requested: fn(driver: ^DBDriver, call: Int, request: app.CallRequest) ->
 // store keeps already keeps that one.
 priv db_request_keep: fn(state: Shared<DBState>, call: Int, request: app.CallRequest, reply: String) -> Bool {
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return false
+    if !db_free(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return false
+        }) !! return false
+    }
     if driver_closed(guard.value.driver) { return false }
     _: __driver_execute(^guard.value.driver, DB_REQUESTS_TABLE, [DBValue]{}) !! return false
     values: [DBValue]{.Text(request.account.copy()), .Text(request.key.copy()), .Int(request.at), .Text(reply.copy())}
     __driver_execute(^guard.value.driver, "INSERT OR IGNORE INTO __jet_requests (account, key, at, reply) VALUES (?, ?, ?, ?)", values) == .Ok(_)
+}
+
+// The last statement has run. After this step the connection stays with
+// this call until its commit or rollback.
+priv db_prepare_call: fn(state: Shared<DBState>, call: Int) -> Bool {
+    ^guard: state.guard_edit()
+    guard.value.call == call && !driver_closed(guard.value.driver) && prep.prepare_commit(^guard.value.driver.database) == base.OK
 }
 
 // Ends a call's transaction on `state`: commits it, or rolls it back when
@@ -5755,6 +5904,7 @@ priv db_job_now: fn() -> Int { os.os_unix_ms() }
 // key, a random one the store makes, or "" when that failed.
 priv db_job_keep: fn(state: Shared<DBState>, job: String, args: String, until: Int) -> String {
     ^guard: state.guard_edit()
+    if guard.value.call == 0 || driver_closed(guard.value.driver) { return "" }
     _: __driver_execute(^guard.value.driver, "CREATE TABLE IF NOT EXISTS __jet_jobs (key TEXT PRIMARY KEY, job TEXT NOT NULL, args TEXT NOT NULL, runs INTEGER NOT NULL DEFAULT 0, error TEXT, due INTEGER NOT NULL)", [DBValue]{}) !! return ""
     _: __driver_execute(^guard.value.driver, "CREATE INDEX IF NOT EXISTS __jet_jobs_due ON __jet_jobs (due)", [DBValue]{}) !! return ""
     _: __driver_execute(^guard.value.driver, "INSERT INTO __jet_jobs (key, job, args, due) VALUES (lower(hex(randomblob(16))), ?, ?, ?)", [DBValue]{.Text(job.copy()), .Text(args.copy()), .Int(until)}) !! return ""
@@ -5769,7 +5919,11 @@ priv db_job_keep: fn(state: Shared<DBState>, job: String, args: String, until: I
 priv db_job_done: fn(state: Shared<DBState>, key: String) -> Int {
     ^guard: state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return -1
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return -1
+        }) !! return -1
+    }
     if db_join(^guard.value, state, call) == .Err(_) { return -1 }
     __driver_execute(^guard.value.driver, "DELETE FROM __jet_jobs WHERE key = ?", [DBValue]{.Text(key.copy())}) !! -1
 }
@@ -5779,7 +5933,11 @@ priv db_job_done: fn(state: Shared<DBState>, key: String) -> Int {
 // false when the store couldn't.
 priv db_job_failed: fn(state: Shared<DBState>, key: String, runs: Int, message: String, until: Int) -> Bool {
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
+        }) !! return false
+    }
     if db_join(^guard.value, state, 0) == .Err(_) { return false }
     __driver_execute(^guard.value.driver, "UPDATE __jet_jobs SET runs = ?, error = ?, due = ? WHERE key = ?", [DBValue]{.Int(runs), .Text(message.copy()), .Int(until), .Text(key.copy())}) == .Ok(_)
 }
@@ -5788,7 +5946,11 @@ priv db_job_failed: fn(state: Shared<DBState>, key: String, runs: Int, message: 
 // taken longer; false when the store couldn't.
 priv db_job_hold: fn(state: Shared<DBState>, keys: [String], until: Int) -> Bool {
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
+        }) !! return false
+    }
     if db_join(^guard.value, state, 0) == .Err(_) { return false }
     ^values: [DBValue]{.Int(until), .Int(until)}
     loop key in keys { values.push(.Text(key.copy())) }
@@ -5805,15 +5967,22 @@ priv DB_JOBS_TAKEN: 64
 priv db_job_take: fn(state: Shared<DBState>, names: [String], now: Int, until: Int) -> [app.CallQueued]? {
     ^taken: [app.CallQueued]{}
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return Val(taken)
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return Val(taken)
+        }) !! return Val(taken)
+    }
     if driver_closed(guard.value.driver) { return None }
-    if !table_exists(^guard.value.driver, "__jet_jobs") { return Val(taken) }
+    if !(table_exists(^guard.value.driver, "__jet_jobs") !! return Val(taken)) { return Val(taken) }
     sql: "SELECT key, job, args, runs FROM __jet_jobs WHERE due <= ? AND job IN ({db_marks(names.len())}) ORDER BY due LIMIT {DB_JOBS_TAKEN}"
     ^values: [DBValue]{.Int(now)}
     loop name in names { values.push(.Text(name.copy())) }
     due: __driver_query(^guard.value.driver, sql, values) !! return Val(taken)
     if due.len() == 0 || !__driver_begin_immediate(^guard.value.driver) { return Val(taken) }
-    rows: __driver_query(^guard.value.driver, sql, values) !! [[String:DBValue]]{}
+    rows: __driver_query(^guard.value.driver, sql, values) !! {
+        _: __driver_rollback(^guard.value.driver)
+        return Val(taken)
+    }
     loop row in rows {
         key: row_text(row, "key") !! skip
         job: row_text(row, "job") !! skip
@@ -5857,7 +6026,11 @@ priv db_push_devices: fn(state: Shared<DBState>, store: String) -> app.PushDevic
 priv db_push_add: fn(state: Shared<DBState>, device: app.PushDevice) -> Bool {
     ^guard: state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return false
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return false
+        }) !! return false
+    }
     if db_join(^guard.value, state, call) == .Err(_) { return false }
     _: __driver_execute(^guard.value.driver, "CREATE TABLE IF NOT EXISTS __jet_push_devices (service TEXT NOT NULL, token TEXT NOT NULL, account TEXT NOT NULL, key TEXT NOT NULL, auth TEXT NOT NULL, PRIMARY KEY (service, token))", [DBValue]{}) !! return false
     _: __driver_execute(^guard.value.driver, "CREATE INDEX IF NOT EXISTS __jet_push_devices_account ON __jet_push_devices (account)", [DBValue]{}) !! return false
@@ -5871,9 +6044,13 @@ priv db_push_of: fn(state: Shared<DBState>, account: String) -> [app.PushDevice]
     ^found: [app.PushDevice]{}
     ^guard: state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return None
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return None
+        }) !! return None
+    }
     if db_join(^guard.value, state, call) == .Err(_) { return None }
-    if !table_exists(^guard.value.driver, "__jet_push_devices") { return Val(found) }
+    if !(table_exists(^guard.value.driver, "__jet_push_devices") !! return None) { return Val(found) }
     rows: __driver_query(^guard.value.driver, "SELECT service, token, key, auth FROM __jet_push_devices WHERE account = ? ORDER BY rowid", [DBValue]{.Text(account.copy())}) !! return None
     loop row in rows {
         service: row_text(row, "service") !! skip
@@ -5890,9 +6067,13 @@ priv db_push_of: fn(state: Shared<DBState>, account: String) -> [app.PushDevice]
 priv db_push_forget: fn(state: Shared<DBState>, service: String, token: String) -> Bool {
     ^guard: state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return false
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return false
+        }) !! return false
+    }
     if db_join(^guard.value, state, call) == .Err(_) { return false }
-    if !table_exists(^guard.value.driver, "__jet_push_devices") { return true }
+    if !(table_exists(^guard.value.driver, "__jet_push_devices") !! return false) { return true }
     __driver_execute(^guard.value.driver, "DELETE FROM __jet_push_devices WHERE service = ? AND token = ?", [DBValue]{.Text(service.copy()), .Text(token.copy())}) == .Ok(_)
 }
 
@@ -5918,8 +6099,12 @@ priv db_kept_replies: fn(state: Shared<DBState>, store: String) -> app.KeptRepli
 // couldn't read it.
 priv db_kept_find: fn(state: Shared<DBState>, key: String) -> app.KeptReply? {
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return None
-    if driver_closed(guard.value.driver) || !table_exists(^guard.value.driver, "__jet_kept_replies") {
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return None
+        }) !! return None
+    }
+    if driver_closed(guard.value.driver) || !(table_exists(^guard.value.driver, "__jet_kept_replies") !! return None) {
         return None
     }
     now: db_job_now()
@@ -5938,7 +6123,11 @@ priv db_kept_find: fn(state: Shared<DBState>, key: String) -> app.KeptReply? {
 // not kept. False when the store couldn't keep or judge it.
 priv db_kept_keep: fn(state: Shared<DBState>, key: String, reply: String, max_age_ms: Int, ran_ms: Int) -> Bool {
     ^guard: state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! return false
+        }) !! return false
+    }
     if driver_closed(guard.value.driver) { return false }
     _: __driver_execute(^guard.value.driver, DB_KEPT_REPLIES_TABLE, [DBValue]{}) !! return false
     _: __driver_execute(^guard.value.driver, "CREATE INDEX IF NOT EXISTS __jet_kept_replies_fresh ON __jet_kept_replies (fresh)", [DBValue]{}) !! return false
@@ -5959,7 +6148,7 @@ priv db_kept_keep: fn(state: Shared<DBState>, key: String, reply: String, max_ag
 // replies is left as it is.
 priv db_kept_written: fn(held: ^DBState) {
     app.reply_cache.written()
-    if driver_closed(held.driver) || !table_exists(^held.driver, "__jet_kept_replies") {
+    if driver_closed(held.driver) || !(table_exists(^held.driver, "__jet_kept_replies") !! return) {
         return
     }
     _: __driver_execute(^held.driver, "DELETE FROM __jet_kept_replies", [DBValue]{}) !! return
@@ -6249,7 +6438,11 @@ priv db_kept_stale: fn(store: Store, key: String) {
 // How many jobs the store's outbox keeps, and each one's runs and last error.
 priv db_jobs_kept: fn(store: Store) -> String {
     ^guard: store.state.guard_edit()
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! panic("the outbox waits for open calls")
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_free(held, 0) }) !! panic("the outbox waits for open calls")
+        }) !! panic("the outbox waits for open calls")
+    }
     found: if __driver_query_one(^guard.value.driver, "SELECT count(*) AS n, group_concat(runs || ' ' || error) AS failed FROM __jet_jobs", [DBValue]{}) == { .Val(found) -> found, .None -> panic("the outbox reads"), .Err(_) -> panic("the outbox reads") }
     kept: if found.get("n") == .Val(.Int(n)) { n } else { -1 }
     failed: if found.get("failed") == .Val(.Text(text)) { text } else { "" }
@@ -6335,6 +6528,7 @@ priv db_shutdown: fn(state: Shared<DBState>) -> Bool {
         if result.value != None { return }
         ^guard: state.guard_edit()
         result.value = Val(__driver_shutdown(^guard.value.driver))
+        db_release_transaction(^guard.value)
     })
     guard: closed.guard_read()
     guard.value ?? false
@@ -6350,7 +6544,11 @@ priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBEr
     scoped: policy_apply(sql, scope.policy, scope.user, allow_schema) !! return Err(err)
     ^guard: scope.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, scope.state, call) !! return Err(err)
     if scope_confine(^guard.value.driver, scope.policy, scoped, allow_schema) == .Val(refused) {
         return Err(refused)
@@ -6372,13 +6570,13 @@ priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBEr
 // no table (`SELECT 1`) runs; SQL that names another table is refused, and
 // so is SQL that reads the policy's table without targeting it, past the
 // policy. db.migrate's steps (`allow_schema`) may change any table, so they
-// pass; a statement that does not compile is left for its run to report.
+// pass. Report a failed compile before trying to run the statement.
 // policy_apply has already refused every other statement kind.
 priv scope_confine: fn(driver: ^DBDriver, row_policy: RowPolicy, scoped: SQL, allow_schema: Bool) -> DBError? {
     if row_policy.table == "" || allow_schema { return None }
     tokens: sql_tokens(scoped.text)
     if tokens.len() == 0 { return None }
-    tables: driver_tables(^driver, scoped.text) !! return None
+    tables: driver_tables(^driver, scoped.text) !! return Val(err)
     table: sql_lower_text(row_policy.table)
     loop name in tables {
         if sql_lower_text(name) != table {
@@ -6405,7 +6603,11 @@ priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:D
     if read == .Val(table) { reactive.live_reads.record(live_source(table)) }
     ^guard: scope.state.guard_edit()
     call: app.transactions.current() ?? 0
-    guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
+    if !db_joinable(guard.value, call) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(held) { db_joinable(held, call) }) !! return Err(db_waited())
+        }) !! return Err(db_waited())
+    }
     db_join(^guard.value, scope.state, call) !! return Err(err)
     if scope_confine(^guard.value.driver, scope.policy, scoped, allow_schema) == .Val(refused) {
         return Err(refused)
@@ -6523,7 +6725,7 @@ priv db_live_version: fn(driver: ^DBDriver, table: String) -> Int? {
 // write to it committed, when some process polls the table. This process
 // counts the write as its own, so its poll skips it.
 priv db_live_bump: fn(held: ^DBState, table: String) {
-    if held.path == ":memory:" || !table_exists(^held.driver, LIVE_VERSIONS) {
+    if held.path == ":memory:" || !(table_exists(^held.driver, LIVE_VERSIONS) !! return) {
         return
     }
     ^watch: LIVE_WATCH.guard_edit()
@@ -6568,6 +6770,11 @@ priv db_live_watched: fn(path: String) -> Shared<DBState>? {
 priv db_live_polled: fn(path: String) -> [String]? {
     held: db_live_watched(path) ?? return None
     ^guard: held.guard_edit()
+    if !db_free(guard.value, 0) {
+        _: (#Deadline(db_wait_budget(guard.value)) {
+            guard.wait(db_ended(guard.value), fn(open_value) { db_free(open_value, 0) }) !! return Val([String]{})
+        }) !! return Val([String]{})
+    }
     if driver_closed(guard.value.driver) {
         ^watch: LIVE_WATCH.guard_edit()
         ^kept: [LiveWatch]{}
@@ -6577,7 +6784,6 @@ priv db_live_polled: fn(path: String) -> [String]? {
         watch.value = kept
         return None
     }
-    guard.wait(db_ended(guard.value), fn(open_value) { db_free(open_value, 0) }) !! return Val([String]{})
     ^written: [String]{}
     ^watch: LIVE_WATCH.guard_edit()
     loop index in 0..<watch.value.len() {
@@ -6979,12 +7185,12 @@ priv sql_schema: fn(sql: SQL) -> Bool {
 /// done // => 2
 /// ```
 transaction: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait, State]> Int DBError! {
-    tx: db_begin(scope.state, false) !! return Err(db_error("could not begin transaction: {name}"))
+    tx: db_begin(scope.state, false) !! return Err(err)
     done: transaction_steps(scope, steps) !! {
         tx.rollback().drop("the failed step is the reported failure")
         return Err(err)
     }
-    tx.commit() !! return Err(db_error("could not commit transaction"))
+    tx.commit() !! return Err(err)
     Ok(done)
 }
 
@@ -7255,12 +7461,12 @@ priv scope_migrate: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBErro
             return Err(db_error("a migration step is a Schema statement, not {sql_class_label(step, facts)}"))
         }
     }
-    tx: db_begin(scope.state, true) !! return Err(db_error("could not begin migration `{name}`"))
+    tx: db_begin(scope.state, true) !! return Err(err)
     applied: migration_apply(scope, name, steps) !! {
         tx.rollback_schema().drop("the failed migration step is the reported failure")
         return Err(err)
     }
-    tx.commit_schema() !! return Err(db_error(if applied < 0 { "could not commit idempotent migration read" } else { "could not commit migration `{name}`" }))
+    tx.commit_schema() !! return Err(err)
     Ok(if applied < 0 { 0 } else { applied })
 }
 
@@ -11026,4 +11232,200 @@ priv db_policy_test_node: fn(kind: ExprInfoKind, text: String, ty: Type, span: S
     files.set_mode(dir.path, 0o700) !! panic("restore parent")
     assert_eq(store.execute(SQL{INSERT INTO t (v) VALUES (2)}) !! panic("retry"), 1)
     assert(store.close())
+}
+
+#Test("durability rolls back prepared WAL truncation on the same connection") {
+    dir: files.temp_dir("jet-prepare-shrink-") !! panic("scratch")
+    av_path: "{dir.path}/autovac.db"
+    av_open: prep.open_v2(av_path, os.OPEN_READWRITE | os.OPEN_CREATE)
+    ^av_db: av_open.db.copy()
+    assert_eq(av_open.rc, 0)
+    assert_eq(prep.exec_sql(^av_db, "PRAGMA auto_vacuum=FULL".bytes()), 0)
+    assert_eq(prep.census_run(^av_db, 0, "", "PRAGMA journal_mode=WAL"), "wal\n")
+    assert_eq(prep.exec_sql(^av_db, "CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT); BEGIN IMMEDIATE".bytes()), 0)
+    loop i in 1..<250 {
+        assert_eq(prep.exec_sql(^av_db, "INSERT INTO t VALUES({i}, 'autovac-row-{i}-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')".bytes()), 0)
+    }
+    assert_eq(prep.exec_sql(^av_db, "COMMIT".bytes()), 0)
+    assert_eq(prep.exec_sql(^av_db, "BEGIN IMMEDIATE; DELETE FROM t WHERE id > 5".bytes()), 0)
+    assert_eq(prep.prepare_commit(^av_db), base.OK)
+    assert_eq(prep.exec_sql(^av_db, "ROLLBACK".bytes()), 0)
+    av_cnt_rb: prep.census_run(^av_db, 0, "", "SELECT count(*) FROM t")
+    av_ic_rb: prep.census_run(^av_db, 0, "", "PRAGMA integrity_check")
+    assert_eq(av_cnt_rb.trim(), "249")
+    assert_eq(av_ic_rb.trim(), "ok")
+    assert_eq(prep.exec_sql(^av_db, "BEGIN IMMEDIATE; DELETE FROM t WHERE id > 5".bytes()), 0)
+    assert_eq(prep.prepare_commit(^av_db), base.OK)
+    assert_eq(prep.exec_sql(^av_db, "COMMIT".bytes()), 0)
+    assert_eq(prep.census_run(^av_db, 0, "", "SELECT count(*) FROM t").trim(), "5")
+    assert_eq(prep.census_run(^av_db, 0, "", "PRAGMA integrity_check").trim(), "ok")
+    _: prep.close_v2(^av_db)
+}
+
+#Test("durability prepares reversible DELETE and WAL writes before commit") {
+    dir: files.temp_dir("jet-prepare-") !! panic("scratch")
+    loop mode in ["delete", "wal"] {
+        path: "{dir.path}/check-{mode}.db"
+        opened: prep.open_v2(path, os.OPEN_READWRITE | os.OPEN_CREATE)
+        ^database: opened.db.copy()
+        assert_eq(opened.rc, 0)
+        assert_eq(prep.census_run(^database, 0, "", "PRAGMA journal_mode={mode}"), "{mode}\n")
+        assert_eq(prep.exec_sql(^database, "PRAGMA synchronous=FULL; CREATE TABLE t(x); INSERT INTO t VALUES(0)".bytes()), 0)
+        other: prep.open_v2(path, os.OPEN_READWRITE | os.OPEN_CREATE)
+        ^reader: other.db.copy()
+        assert_eq(other.rc, 0)
+        assert_eq(prep.census_run(^reader, 0, "BEGIN", "SELECT x FROM t"), "0\n")
+        assert_eq(prep.exec_sql(^database, "BEGIN IMMEDIATE; UPDATE t SET x=1".bytes()), 0)
+        checked: prep.prepare_commit(^database)
+        if mode == "delete" { assert_eq(checked, base.BUSY) } else { assert_eq(checked, base.OK) }
+        assert_eq(prep.exec_sql(^reader, "ROLLBACK".bytes()), 0)
+        assert_eq(prep.exec_sql(^database, "ROLLBACK".bytes()), 0)
+        loop action in ["ROLLBACK", "COMMIT"] {
+            assert_eq(prep.exec_sql(^database, "BEGIN IMMEDIATE; UPDATE t SET x=2".bytes()), 0)
+            assert_eq(prep.prepare_commit(^database), base.OK)
+            if mode == "wal" { assert_eq(prep.census_run(^reader, 0, "", "SELECT x FROM t"), "0\n") }
+            assert_eq(prep.exec_sql(^database, action.bytes()), 0)
+            expected: if action == "ROLLBACK" { "0\n" } else { "2\n" }
+            assert_eq(prep.census_run(^reader, 0, "", "SELECT x FROM t"), expected)
+            assert_eq(prep.census_run(^database, 0, "", "SELECT x FROM t"), expected)
+        }
+        _: prep.close_v2(^reader)
+        _: prep.close_v2(^database)
+    }
+}
+
+priv db_test_busy_budget: fn(store: Store, ms: Int{1}) {
+    ^guard: store.state.guard_edit()
+    _: prep.busy_timeout(^guard.value.driver.database, ms)
+}
+
+#Test("durability reports failed schema reads on locked and damaged databases") {
+    dir: files.temp_dir("jet-locked-") !! panic("scratch")
+    store: open("{dir.path}/held.db")
+    counts: call_counts(store)
+    assert((counts.get(1) !! panic("missing")) == None)
+    _: counts.put(CallCount{id: 1, count: 1}) !! panic("put: {err:Debug}")
+    other: prep.open_v2("{dir.path}/held.db", os.OPEN_READWRITE | os.OPEN_CREATE)
+    ^locker: other.db.copy()
+    begin_rc: prep.exec_sql(^locker, "BEGIN EXCLUSIVE".bytes())
+    assert_eq(begin_rc, 0)
+    db_test_busy_budget(store)
+    assert(counts.get(1) == .Err(.Busy(_)))
+    assert(counts.delete(1) == .Err(.Busy(_)))
+    q: counts.query() !! panic("build: {err:Debug}")
+    assert(q.collect() == .Err(_))
+    assert_eq(prep.exec_sql(^locker, "ROLLBACK".bytes()), 0)
+    _: prep.close_v2(^locker)
+    found: store.query(SQL{SELECT * FROM counts}) !! panic("verify: {err:Debug}")
+    assert_eq(found.len(), 1)
+    files.write_bytes("{dir.path}/bad.db", "this is not a database and cannot hold a table".repeat(20).bytes()) !! panic("setup: {err:Debug}")
+    bad: open("{dir.path}/bad.db")
+    missing: call_counts(bad)
+    assert(missing.get(1) == .Err(_))
+    assert(missing.delete(1) == .Err(_))
+    failed: missing.query() !! panic("build: {err:Debug}")
+    assert(failed.collect() == .Err(_))
+}
+
+priv db_test_rows: fn(store: Store) -> Int {
+    found: store.query(SQL{SELECT v FROM t}) !! return -1
+    found.len()
+}
+
+priv db_test_save: fn(store: Store) -> Int {
+    store.execute(SQL{INSERT INTO t (v) VALUES (2)}) !! -1
+}
+
+priv db_test_hold: fn(store: Store, started: Sender<Int>) -> Int Err! {
+    tx: store.begin() !! panic("begin")
+    assert_eq(db_test_save(store), 1)
+    started.send(1)!
+    time.sleep(10s)
+    tx.commit() !! panic("commit")
+    1
+}
+priv db_test_closed: fn(store: Store) -> Bool {
+    if store.query(SQL{SELECT v FROM t}) == {
+        .Err(failure) -> failure == db_closed()
+        .Ok(_) -> false
+    }
+}
+
+#Test("durability close wakes waiting tasks while the transaction is still in scope") {
+    store: open_memory()
+    _: migrate(store.all_rows(), "t", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
+    tx: store.begin() !! panic("begin")
+    reader: #Task db_test_closed(store.copy())
+    time.sleep(50ms)
+    assert(store.close())
+    assert(reader.join() !! panic("join"))
+    assert(db_test_closed(store))
+    assert(tx.rollback() == .Err(_))
+}
+
+#Test("durability admission follows the configured busy timeout") {
+    store: open_memory()
+    _: migrate(store.all_rows(), "t", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
+    db_test_busy_budget(store, 9000)
+    tx: store.begin() !! panic("begin")
+    reader: #Task db_test_rows(store.copy())
+    time.sleep(5300ms)
+    tx.commit() !! panic("commit")
+    assert_eq(reader.join() !! panic("join"), 0)
+}
+
+#Test("durability isolates manual transactions and wakes waiters after cancellation") {
+    store: open_memory()
+    _: migrate(store.all_rows(), "t", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
+    tx: store.begin() !! panic("begin")
+    assert_eq(db_test_save(store), 1)
+    assert_eq(db_test_rows(store), 1)
+    read: #Task db_test_rows(store.copy())
+    time.sleep(50ms)
+    writing: #Task db_test_save(store.copy())
+    time.sleep(50ms)
+    tx.rollback() !! panic("rollback")
+    count: read.join() !! panic("reader")
+    assert(count == 0 || count == 1)
+    assert_eq(writing.join() !! panic("writer"), 1)
+    assert_eq(db_test_rows(store), 1)
+    next: store.begin() !! panic("begin")
+    assert_eq(db_test_save(store), 1)
+    canceled: #Task db_test_rows(store.copy())
+    time.sleep(30ms)
+    canceled.cancel()
+    assert(canceled.join() == .Err(_))
+    expired: #Task { (#Deadline(40ms) { db_test_rows(store) }) !! -2 }
+    assert((expired.join() !! -3) < 0)
+    db_test_busy_budget(store, 40)
+    blocked: store.copy()
+    limited: #Task {
+        if blocked.query(SQL{SELECT v FROM t}) == {
+            .Err(.Busy(message)) -> message.contains("another task or call")
+            .Err(_) | .Ok(_) -> false
+        }
+    }
+    assert(limited.join() !! panic("child"))
+    next.rollback() !! panic("rollback")
+    db_test_busy_budget(store, 5000)
+    {sender: sent, receiver: arrived}: channel<Int>(capacity: 1)
+    owner: #Task db_test_hold(store.copy(), sent)!
+    _: arrived.receive() !! panic("no writer")
+    waiting: #Task db_test_rows(store.copy())
+    time.sleep(30ms)
+    owner.cancel()
+    assert(owner.join() == .Err(_))
+    assert_eq(waiting.join() !! panic("reader"), 1)
+}
+
+#Test("durability keeps mounted statements together through commit and rollback") {
+    store: open_memory()
+    _: migrate(store.all_rows(), "t", [SQL{CREATE TABLE t (v INTEGER)}]) !! panic("migrate")
+    loop commit in [Bool]{false, true} {
+        call: app.transactions.begin() ?? panic("unexpected call")
+        assert_eq(db_test_save(store), 1)
+        assert_eq(db_test_rows(store), 1)
+        assert(app.transactions.end(call, commit))
+        assert_eq(db_test_rows(store), if commit { 1 } else { 0 })
+    }
 }

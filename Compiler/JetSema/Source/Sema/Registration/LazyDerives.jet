@@ -17,6 +17,9 @@ use {
     prelude_rows.[LAZY_DERIVE_TABLES]
     remap_mod: jet_foundation.remap
     types_mod: jet_foundation.types
+    nodes_mod: jet_foundation.nodes
+    views: jet_foundation.views
+    walk_mod: jet_foundation.walk
 }
 
 priv codec_named_leaf: fn(name: String) -> String {
@@ -457,7 +460,7 @@ priv lazy_item_has_field_serde_markers: fn(item: foundation.Item) -> Bool {
 // has, that name in the record's casing. Any other value stays as it is.
 priv lazy_key_plan: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], value: ^foundation.CtValue) {
     if value.in_place() == .Struct(type_name, plan) {
-        if type_name != migrations.MIGRATION_PLAN_TYPE && !type_name.ends_with(".{migrations.MIGRATION_PLAN_TYPE}") { return }
+        if !foundation.builtin_type_is(type_name, migrations.MIGRATION_PLAN_TYPE) { return }
         record: migrations.migration_ct_text(plan, "record")
         loop item in items {
             if item == .Struct(definition) && names_mod.ast_name_text(ast_names, definition.name) == record {
@@ -847,6 +850,295 @@ priv demand_rows_read: fn(methods: Int) -> Int {
     assert_eq(emptied.value.names.texts.len(), names_mod.name_table_sized(16).texts.len())
 }
 
+// ---------------------------------------------------------------------------
+// The plan a header needs.
+//
+// A provider first works out a plan (key names, slots, migration steps) and
+// then writes its impls from it. Registration writes the impls without their
+// method bodies, so it runs only the plan statements the remaining items and
+// their conditions read; a demanded body still runs the whole plan.
+
+// A read of the plan binding `name`: of its field `field`, or, "", of all of it.
+priv HeaderRead: struct { name: String, field: String }
+
+// What the part of a template already read, from its end, takes from the part
+// before it. `everything`: a form this projection doesn't know was read.
+priv HeaderPlan: struct {
+    reads: [HeaderRead]{[HeaderRead]{}},
+    everything: Bool{false},
+}
+
+priv header_plan_reads_field: fn(plan: HeaderPlan, name: String, field: String) -> Bool {
+    if plan.everything { return true }
+    loop read in plan.reads {
+        if read.name == name && (read.field == "" || read.field == field) { return true }
+    }
+    false
+}
+
+priv header_plan_reads: fn(plan: HeaderPlan, name: String) -> Bool {
+    if plan.everything { return true }
+    loop read in plan.reads { if read.name == name { return true } }
+    false
+}
+
+priv header_plan_add: fn(plan: ^HeaderPlan, name: String, field: String) {
+    loop read in plan.reads { if read.name == name && read.field == field { return } }
+    plan.reads.push(HeaderRead{name: "{name}", field: "{field}"})
+    // A paste names its binding inside its text, `#{x}` or `$x`; a pasted
+    // field may be any field.
+    if name.starts_with("#{{") { header_plan_add(^plan, name.slice(2, name.len() - 1), "") }
+    if name.starts_with("$") { header_plan_add(^plan, name.slice(1, name.len()), "") }
+    if field.starts_with("#{{") {
+        header_plan_add(^plan, name, "")
+        header_plan_add(^plan, field.slice(2, field.len() - 1), "")
+    }
+}
+
+priv header_plan_read: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, plan: ^HeaderPlan) {
+    ^nodes: [foundation.ExprNode]{}
+    walk_mod.ast_visit_expr(tables, tables, expression, fn(^nodes, value: foundation.ExprNode) { nodes.push(value) })
+    // The visitor hands out a field access before the binding it reads.
+    ^bases: [U32]{}
+    loop node in nodes {
+        kind: foundation.ast_expr_kind(tables, node)
+        if kind == .Field {
+            field_view: foundation.ast_expr_field(tables, node)
+            if foundation.ast_expr_kind(tables, field_view.base) == .Ident {
+                bases.push(field_view.base.id)
+                header_plan_add(^plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, field_view.base).name), names_mod.ast_name_text(ast_names, field_view.member))
+            }
+        }
+        if kind == .Ident && !bases.contains(node.id) {
+            header_plan_add(^plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, node).name), "")
+        }
+        if kind == .Call {
+            header_plan_add(^plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_call(tables, node).call.name), "")
+        }
+    }
+}
+
+// Reads the value of a binding of which `wanted` tells the fields read.
+priv header_plan_read_binding: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, binding: foundation.Binding, wanted: HeaderPlan, plan: ^HeaderPlan) {
+    if foundation.ast_expr_kind(tables, binding.init) != .StructLit {
+        header_plan_read(ast_names, tables, binding.init, ^plan)
+        return
+    }
+    name: names_mod.ast_name_text(ast_names, binding.name)
+    loop field in foundation.ast_expr_struct_lit(tables, binding.init).fields {
+        if header_plan_reads_field(wanted, name, names_mod.ast_name_text(ast_names, field.name)) { header_plan_read(ast_names, tables, field.value, ^plan) }
+    }
+}
+
+// Whether `statement` binds or changes a binding `plan` reads, with what it
+// reads itself then added to `plan`. `jumps`: it stands in a loop that stays,
+// whose `skip` and `break` stay with it. A statement in a loop also feeds the
+// ones before it, so the caller repeats this until `plan` stops growing.
+priv header_plan_keeps: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, jumps: Bool, plan: ^HeaderPlan) -> Bool {
+    if foundation.ast_stmt_kind(tables, statement) == {
+        .Val -> {
+            binding: foundation.ast_stmt_val(tables, statement).binding
+            if binding.pattern == None && !header_plan_reads(plan, names_mod.ast_name_text(ast_names, binding.name)) { return false }
+            wanted: plan.copy()
+            header_plan_read_binding(ast_names, tables, binding, wanted, ^plan)
+        }
+        .Assign -> {
+            assign_view: foundation.ast_stmt_assign(tables, statement)
+            if foundation.ast_expr_kind(tables, assign_view.place) == .Ident && !header_plan_reads(plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, assign_view.place).name)) { return false }
+            header_plan_read(ast_names, tables, assign_view.place, ^plan)
+            header_plan_read(ast_names, tables, assign_view.value, ^plan)
+        }
+        .Expr -> {
+            expression: foundation.ast_stmt_expr(tables, statement).expr
+            if foundation.ast_expr_kind(tables, expression) == .MethodCall {
+                call: foundation.ast_expr_method_call(tables, expression)
+                method: names_mod.ast_name_text(ast_names, call.method)
+                if (method == "push" || method == "extend") && call.args.len() == 1 && foundation.ast_expr_kind(tables, call.receiver) == .Ident && !header_plan_reads(plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, call.receiver).name)) { return false }
+            }
+            header_plan_read(ast_names, tables, expression, ^plan)
+        }
+        .Switch -> {
+            switch_view: foundation.ast_stmt_switch(tables, statement)
+            ^kept: false
+            loop arm in switch_view.arms {
+                if header_plan_keeps_any(ast_names, tables, arm.body, jumps, ^plan) { kept = true }
+            }
+            if switch_view.else_body == .Val(else_body) {
+                if header_plan_keeps_any(ast_names, tables, foundation.ast_view_owned(else_body), jumps, ^plan) { kept = true }
+            }
+            if !kept { return false }
+            header_plan_read(ast_names, tables, switch_view.subject, ^plan)
+            loop arm in switch_view.arms { header_plan_read(ast_names, tables, arm.cond, ^plan) }
+        }
+        .Loop -> {
+            loop_view: foundation.ast_stmt_loop(tables, statement)
+            loop_body: foundation.ast_view_owned(loop_view.body)
+            if !header_plan_keeps_any(ast_names, tables, loop_body, false, ^plan) { return false }
+            _: header_plan_keeps_any(ast_names, tables, loop_body, true, ^plan)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(condition) -> header_plan_read(ast_names, tables, condition, ^plan)
+                .For(_, _, _, .Range(start, end, step, _), _) -> {
+                    header_plan_read(ast_names, tables, start, ^plan)
+                    header_plan_read(ast_names, tables, end, ^plan)
+                    if step == .Val(range_step) { header_plan_read(ast_names, tables, range_step, ^plan) }
+                }
+                .For(_, _, _, .In(collection, _, _), _) | .For(_, _, _, .InMut(collection, _, _), _) -> header_plan_read(ast_names, tables, collection, ^plan)
+                .Counted(_, _, _) -> { plan.everything = true }
+            }
+        }
+        .Jump -> { return jumps }
+        .Return | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> { plan.everything = true }
+    }
+    true
+}
+
+priv header_plan_keeps_any: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, statements: [foundation.StmtNode], jumps: Bool, plan: ^HeaderPlan) -> Bool {
+    ^kept: false
+    loop statement in statements {
+        if header_plan_keeps(ast_names, tables, statement, jumps, ^plan) { kept = true }
+    }
+    kept
+}
+
+priv header_plan_statements: fn(ast_names: names_mod.NameTable, tables: ^foundation.ASTTables, statements: [foundation.StmtNode], jumps: Bool, plan: HeaderPlan) -> [foundation.StmtNode] {
+    ^kept: [foundation.StmtNode]{}
+    loop statement in statements {
+        ^reads: plan.copy()
+        if header_plan_keeps(ast_names, tables, statement, jumps, ^reads) { kept.push(header_plan_statement(ast_names, ^tables, statement, jumps, plan)) }
+    }
+    kept
+}
+
+// The kept `statement` with only what `plan` reads of it.
+priv header_plan_statement: fn(ast_names: names_mod.NameTable, tables: ^foundation.ASTTables, statement: foundation.StmtNode, jumps: Bool, plan: HeaderPlan) -> foundation.StmtNode {
+    if plan.everything { return statement.copy() }
+    kind: foundation.ast_stmt_kind(tables, statement)
+    if kind == .Val {
+        ^binding: foundation.ast_stmt_val(tables, statement).binding.copy()
+        if foundation.ast_expr_kind(tables, binding.init) != .StructLit { return statement.copy() }
+        name: names_mod.ast_name_text(ast_names, binding.name)
+        literal: foundation.ast_expr_struct_lit(tables, binding.init)
+        ^fields: [foundation.ExprField]{}
+        loop field in literal.fields {
+            if header_plan_reads_field(plan, name, names_mod.ast_name_text(ast_names, field.name)) { fields.push(field.copy()) }
+        }
+        type_name: literal.type_name
+        type_args: foundation.ast_view_owned(literal.type_args)
+        import_ns: literal.import_ns
+        as_trait: literal.as_trait
+        inferred: literal.inferred
+        literal_span: literal.span.copy()
+        id: literal.id
+        binding.init = views.ast_add_expr_struct_lit(^tables, type_name, type_args, import_ns, as_trait, ^^fields, inferred, literal_span, id)
+        return views.ast_add_stmt_val(^tables, ^^binding)
+    }
+    if kind == .Switch {
+        switch_view: foundation.ast_stmt_switch(tables, statement)
+        subject: switch_view.subject.copy()
+        ^arms: foundation.ast_view_owned(switch_view.arms)
+        ^else_body: [foundation.StmtNode]?{None}
+        if switch_view.else_body == .Val(else_view) { else_body = Val(foundation.ast_view_owned(else_view)) }
+        switch_span: switch_view.span.copy()
+        loop index in 0..<arms.len() {
+            arm_body: arms[index].body.copy()
+            arms[index].body = header_plan_statements(ast_names, ^tables, arm_body, jumps, plan)
+        }
+        ^kept_else: [foundation.StmtNode]?{None}
+        if else_body == .Val(else_statements) { kept_else = Val(header_plan_statements(ast_names, ^tables, else_statements, jumps, plan)) }
+        return views.ast_add_stmt_switch(^tables, subject, ^^arms, ^^kept_else, switch_span)
+    }
+    if kind == .Loop {
+        loop_view: foundation.ast_stmt_loop(tables, statement)
+        head: loop_view.head.copy()
+        loop_body: foundation.ast_view_owned(loop_view.body)
+        loop_span: loop_view.span.copy()
+        arrow_body: loop_view.arrow_body
+        label: loop_view.label.copy()
+        kept_body: header_plan_statements(ast_names, ^tables, loop_body, true, plan)
+        return views.ast_add_stmt_loop(^tables, head, kept_body, loop_span, arrow_body, label)
+    }
+    statement.copy()
+}
+
+// `body` without the statements nothing after them reads. It is read from its
+// end; `plan` gains what it reads. Only the outermost body ends a binding's
+// reads at its declaration: `info: target` before `target: EncodePlan{{…}}`
+// reads the type's facts, not the plan.
+priv header_plan_body: fn(ast_names: names_mod.NameTable, tables: ^foundation.ASTTables, body: [foundation.DeriveBodyItem], outermost: Bool, plan: ^HeaderPlan) -> [foundation.DeriveBodyItem] {
+    ^kept: [foundation.DeriveBodyItem]{}
+    ^index: body.len()
+    loop index > 0 {
+        index -= 1
+        if body[index] == {
+            .Stmt(statement) -> {
+                ^stays: false
+                if outermost && foundation.ast_stmt_kind(tables, statement) == .Val {
+                    binding: foundation.ast_stmt_val(tables, statement).binding
+                    name: names_mod.ast_name_text(ast_names, binding.name)
+                    stays = binding.pattern != None || header_plan_reads(plan, name)
+                    if stays {
+                        kept.push(foundation.DeriveBodyItem.Stmt{value: header_plan_statement(ast_names, ^tables, statement, false, plan)})
+                        wanted: plan.copy()
+                        plan.reads = [loop read in wanted.reads { if read.name == name { skip }
+                            read.copy() }]
+                        header_plan_read_binding(ast_names, tables, binding, wanted, ^plan)
+                    }
+                    skip
+                }
+                ^known: -1
+                loop plan.reads.len() != known {
+                    known = plan.reads.len()
+                    stays = header_plan_keeps(ast_names, tables, statement, false, ^plan)
+                }
+                if stays { kept.push(foundation.DeriveBodyItem.Stmt{value: header_plan_statement(ast_names, ^tables, statement, false, plan)}) }
+            }
+            .If(condition, condition_span, then_body, else_body, span) -> {
+                ^kept_else: [foundation.DeriveBodyItem]?{None}
+                if else_body == .Val(else_items) { kept_else = Val(header_plan_body(ast_names, ^tables, else_items, false, ^plan)) }
+                kept_then: header_plan_body(ast_names, ^tables, then_body, false, ^plan)
+                header_plan_read(ast_names, tables, condition, ^plan)
+                kept.push(foundation.DeriveBodyItem.If{cond: condition.copy(), cond_span: condition_span.copy(), then_body: kept_then, else_body: kept_else.move(), span: span.copy()})
+            }
+            .Item(item) -> {
+                // A copy holds this item's own nodes alone. The names it
+                // pastes are checked when it expands (derive_expand_name).
+                ^own: nodes_mod.ast_tables()
+                _: views.ast_copy_item(tables, tables, item, ^own)
+                loop node in nodes_mod.ast_expr_nodes_of_kind(own, .Ident) { header_plan_add(^plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(own, node).name), "") }
+                loop node in nodes_mod.ast_expr_nodes_of_kind(own, .Call) { header_plan_add(^plan, names_mod.ast_name_text(ast_names, foundation.ast_expr_call(own, node).call.name), "") }
+                kept.push(foundation.DeriveBodyItem.Item{value: item.copy()})
+            }
+            .Use(imports, span) -> {
+                kept.push(foundation.DeriveBodyItem.Use{imports: imports.copy(), span: span.copy()})
+            }
+        }
+    }
+    kept.reverse()
+    kept
+}
+
+priv lazy_derive_statements: fn(body: [foundation.DeriveBodyItem]) -> Int {
+    ^count: 0
+    loop item in body {
+        if item == .Stmt(_) { count += 1 }
+    }
+    count
+}
+
+#Test("A lazy provider's headers keep every item and only the plan the items read") {
+    ^ast_names: names_mod.name_table_sized(4096)
+    loaded: shared3.lazy_derive_load_providers(^ast_names, shared3.DecodeShape.FieldList)
+    assert_eq(loaded.providers.len(), 2)
+    loop provider in loaded.providers {
+        whole: lazy_derive_statements(provider.body)
+        kept: lazy_derive_statements(provider.headers)
+        assert(kept > 0)
+        assert(kept * 2 < whole)
+        assert_eq(provider.headers.len() - kept, provider.body.len() - whole)
+    }
+}
+
 shared3: module {
 // Loaded lazy derive providers, read from the pre-parsed PreludeRows tables
 // (`SEMA_LAZY_DERIVE_PROVIDERS`, `SEMA_LAZY_DERIVE_TABLES`,
@@ -875,6 +1167,8 @@ lazy_derive_load_providers: fn(ast_names: ^names_mod.NameTable, decode_shape: De
             // expansion always reads the unmodified body from the same tables.
             ^headers: body.copy()
             derive_template_strip_impl_bodies(^headers)
+            ^plan: HeaderPlan{}
+            headers = header_plan_body(ast_names, ^tables, headers, true, ^plan)
             providers.push(LazyDeriveProvider{
                 trait_name: names_mod.ast_name_text(ast_names, remapped.name),
                 auto_derive: remapped.auto_derive,

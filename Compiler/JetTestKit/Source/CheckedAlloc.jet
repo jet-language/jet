@@ -14,6 +14,9 @@ KitAllocCounts: struct {
     unmanaged: Int,
     handles: Int,
     cycles: Int,
+    // The step's text expects the blocks `#Raw` code left
+    // (kit_steps_expects_raw_blocks).
+    unmanaged_expected: Bool{false},
 }
 
 priv kit_steps_valid_counts: fn(counts: KitAllocCounts) -> Bool {
@@ -32,7 +35,7 @@ kit_steps_parse_witness: fn(record: String, code: Int{0}, stderr: String{""}) ->
         && stderr.contains("  allocated at:\n")
     if record == "checked-alloc 1 fatal\n" && trap { return common.KitAllocWitness.Fatal }
     invalid: common.KitAllocWitness.Invalid
-    if trap || kit_steps_fatal_stop(code, stderr) { return invalid }
+    if trap { return invalid }
     fields: record.trim().split(" ").to_list()
     if fields.len() != 7 { return invalid }
     loop index in 3..<7 {
@@ -52,9 +55,10 @@ priv kit_steps_report_footer: fn(text: String, code: String) -> Bool {
     text.contains("\n Why: ") && text.contains("\n Fix: ") && text.contains("\n{render.diagnostic_more_line(code)}")
 }
 
-// Located runtime stops bypass the normal exit sweep.
-// Only absence (not an unreadable or bad record) is expected for these
-// controls. Never waive a witness for an exit code alone.
+// A located stop that never reaches the process root (one inside a raw
+// operation, or an explicit exit) skips the exit sweep; one that does is swept
+// and judged by its record. Only absence (not an unreadable or bad record) is
+// expected for these controls. Never waive a witness for an exit code alone.
 priv kit_steps_fatal_stop: fn(code: Int, stderr: String) -> Bool {
     if code != 70 || !stderr.contains("\n  --> ") || stderr.contains("jet checked allocator: ") { return false }
     loop line in stderr.split("\n") {
@@ -83,7 +87,7 @@ kit_steps_read_witness: fn(path: String, code: Int, stderr: String) -> common.Ki
     kit_steps_parse_witness(record, code, stderr)
 }
 
-kit_steps_check_witness: fn(run: ^^common.Run, path: String) -> common.Run {
+kit_steps_check_witness: fn(run: ^^common.Run, path: String, raw_expected: Bool{false}) -> common.Run {
     if path == "" { return run }
     ^result: run
     if result.error != "" || result.timed_out || result.limit_hit != "" {
@@ -91,6 +95,11 @@ kit_steps_check_witness: fn(run: ^^common.Run, path: String) -> common.Run {
         return result
     }
     result.allocation = kit_steps_read_witness(path, steps.kit_steps_status(result), result.stderr)
+    if raw_expected && result.allocation == .Complete(counts) {
+        ^judged: counts.copy()
+        judged.unmanaged_expected = true
+        result.allocation = common.KitAllocWitness.Complete(judged)
+    }
     result.error = common.kit_steps_witness_issue(result.allocation)
     result
 }
@@ -130,10 +139,12 @@ priv kit_steps_driver_refusal: fn(run: common.Run) -> Bool {
     assert(!common.kit_steps_checked_command([String]{"jet", "run", "--", "--checked-alloc"}, "jet", "run"))
 }
 
-#Test("checked allocations require one complete result and reject every owned leak") {
+#Test("checked allocations require one complete result and reject every leak") {
     zero: "checked-alloc 1 complete 0 0 0 0\n"
     assert(common.kit_steps_witness_issue(kit_steps_parse_witness(zero)) == "")
-    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 1 0 0\n")) == "")
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 1 0 0\n")).contains("1 unmanaged"))
+    expected: common.KitAllocWitness.Complete(KitAllocCounts{owned: 0, unmanaged: 1, handles: 0, cycles: 0, unmanaged_expected: true})
+    assert(common.kit_steps_witness_issue(expected) == "")
     assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 1 1 0 0\n")).contains("1 owned"))
     assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 0 1 0\n")).contains("1 unreleased"))
     assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 0 0 1\n")).contains("1 Shared"))
@@ -158,11 +169,14 @@ priv kit_steps_driver_refusal: fn(run: common.Run) -> Bool {
     assert(!kit_steps_fatal_stop(70, ""))
     loop bad in [String]{"", "{fatal}{fatal}", "checked-alloc 1 incomplete\n", "checked-alloc 1 complete 0 0 0 -1\n", "checked-alloc 1 complete 0 0 1 0\n", "checked-alloc 1 complete 0 0 0 0\n"} {
         assert(common.kit_steps_witness_issue(kit_steps_parse_witness(bad, 134, trap)) != "")
+    }
+    loop bad in [String]{"", fatal, "checked-alloc 1 incomplete\n", "checked-alloc 1 complete 0 0 0 -1\n", "checked-alloc 1 complete 1 0 0 0\n"} {
         assert(common.kit_steps_witness_issue(kit_steps_parse_witness(bad, 70, stop)) != "")
     }
+    assert(common.kit_steps_witness_issue(kit_steps_parse_witness("checked-alloc 1 complete 0 0 0 0\n", 70, stop)) == "")
 }
 
-#Test("checked allocations accept located contract stops only without a sweep") {
+#Test("checked allocations accept located contract stops with a clean sweep or none") {
     dir: files.temp_dir("contract-stop") !! panic("{err:Debug}")
     path: files.join(dir.path, "child.alloc")
     loop clause in [String]{"#Requires", "#Ensures"} {
@@ -174,7 +188,7 @@ priv kit_steps_driver_refusal: fn(run: common.Run) -> Bool {
         assert(stopped.allocation == .Fatal && stopped.error == "")
         assert(!kit_steps_fatal_stop(70, heading))
         assert(!kit_steps_fatal_stop(1, run.stderr))
-        assert(kit_steps_parse_witness("checked-alloc 1 complete 0 0 0 0\n", 70, run.stderr) == .Invalid)
+        assert(kit_steps_parse_witness("checked-alloc 1 complete 0 0 0 0\n", 70, run.stderr) == .Complete(KitAllocCounts{owned: 0, unmanaged: 0, handles: 0, cycles: 0, ..}))
     }
     assert(!kit_steps_fatal_stop(70, "Stop: Jet.ContractFailed: unrelated\n  --> pre_stop.jet:5:1\n"))
 }
@@ -401,16 +415,38 @@ kit_steps_witness_issue: fn(witness: KitAllocWitness) -> String {
         .Invalid -> "invalid or incomplete checked allocation witness"
         .Complete(counts) -> {
             if !kit_steps_valid_counts(counts) { return "invalid checked allocation witness: negative counter" }
-            if counts.owned == 0 && counts.handles == 0 && counts.cycles == 0 { return "" }
+            if counts.owned == 0 && counts.handles == 0 && counts.cycles == 0 && (counts.unmanaged == 0 || counts.unmanaged_expected) { return "" }
             "checked allocation witness: {counts.owned} owned blocks, {counts.handles} unreleased handles, {counts.cycles} Shared cycles ({counts.unmanaged} unmanaged blocks)"
         }
     }
 }
 
+// Whether `step` expects its program to leave `#Raw` blocks: its text names
+// the leak witness's report, or pins the whole stream that report is in.
+// Any other lost `#Raw` block fails the step like an owned one.
+kit_steps_expects_raw_blocks: fn(step: Step) -> Bool {
+    if step.stderr_pinned { return true }
+    loop assertion in step.assertions {
+        if assertion.stream != "stderr" { skip }
+        if assertion.mode == "=" && assertion.json_mode == "" && assertion.transform == "" { return true }
+        if !kit_expect_named(["~", "~i", "^=", "~any"], assertion.mode) { skip }
+        if kit_steps_names_leak_report(assertion.value) { return true }
+        loop alternative in assertion.alternatives {
+            if kit_steps_names_leak_report(alternative) { return true }
+        }
+    }
+    false
+}
+
+// Words of the headline alloc_check_witness writes (JetRuntime Alloc.jet).
+kit_steps_names_leak_report: fn(text: String) -> Bool {
+    text.contains("jet checked allocator: ") || text.contains("live at exit")
+}
+
 // Record once at child completion, not on each use of the last receipt.
 // Keep each sweep separately: a later zero cannot mask a missing sweep,
 // and adding individually valid counters could overflow.
-kit_steps_record_witness: fn(witnesses: ^[KitAllocWitness], expected: ^KitAllocExpected, run: ^^Run, witness: String?, direct: Bool) -> Run {
+kit_steps_record_witness: fn(witnesses: ^[KitAllocWitness], expected: ^KitAllocExpected, run: ^^Run, witness: String?, direct: Bool, raw_expected: Bool{false}) -> Run {
     path: witness.copy() ?? return run
     // No program ran: preserve the driver's receipt without inventing an
     // unchecked execution. Any record that exists must still be validated.
@@ -418,7 +454,7 @@ kit_steps_record_witness: fn(witnesses: ^[KitAllocWitness], expected: ^KitAllocE
         if path == "" { expected.unchecked -= 1 } else { expected.complete -= 1 }
         return run
     }
-    result: kit_steps_check_witness(^^run, path)
+    result: kit_steps_check_witness(^^run, path, raw_expected)
     if path != "" && result.allocation == .Fatal {
         expected.complete -= 1
         expected.fatal += 1

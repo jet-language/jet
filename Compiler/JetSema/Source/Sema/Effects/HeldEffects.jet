@@ -1,0 +1,291 @@
+// The effect pass over one edited module of a held program
+// (sema.finalize_edit). The full pass (effects_check_modules with `hold`)
+// leaves its graph: a node for each function, the calls between them and what
+// each solved to. An edit collects its own functions again, puts their nodes
+// in place of the held ones and solves the same graph once more.
+//
+// The rest of the program stands when no other function can tell: every
+// solved row is the held one, and nothing a check walks to over the changed
+// calls is of a kind it looks for. Any other answer is a reason, and the
+// caller finalizes the whole program.
+use foundation: jet_foundation.common
+use {
+    authority: jet_foundation.authority
+    checks: effects.checks
+    names_mod: jet_foundation.names
+    threads_mod: jet_foundation.threads
+    types_mod: jet_foundation.types
+    writer_tasks
+}
+
+// What the walks of the effect pass look for past a body: a module variable,
+// a call into code a value picks, an input made while compiling, a foreign
+// function or a service a caller may install.
+priv held_marked: fn(node: shared3.EffectNode) -> Bool {
+    rare: node.rare ?? return false
+    checks.effect_node_storage_touch(node) != None || rare.erased_calls.len() > 0 || rare.comptime_inputs.len() > 0 || rare.bound_foreign != None || rare.service_calls.len() > 0
+}
+
+// The first marked node (held_marked) the calls of `from` lead to; -1: none.
+priv held_marked_below: fn(nodes: [shared3.EffectNode], from: [Int]) -> Int {
+    ^seen: [Int:Bool]{}
+    ^pending: from.copy()
+    loop pending.len() > 0 {
+        index: pending.pop() ?? break
+        if index < 0 || seen.has_key(index) { skip }
+        seen[index] = true
+        if held_marked(nodes[index]) { return index }
+        pending.extend(held_targets(nodes[index]))
+    }
+    -1
+}
+
+// Every node `node`'s body leads to: calls, functions taken as values and
+// calls the compiler adds.
+priv held_targets: fn(node: shared3.EffectNode) -> [Int] {
+    ^targets: node.call_targets.copy()
+    if node.rare == .Val(rare) {
+        targets.extend(rare.value_targets.copy())
+        loop implicit in rare.implicit_calls { targets.push(implicit.target_node) }
+    }
+    targets
+}
+
+// The entries of one of `left` and `right` that the other has not.
+priv held_apart: fn(left: [Int], right: [Int]) -> [Int] {
+    ^apart: [loop index in left if !right.contains(index) { index }]
+    loop index in right { if !left.contains(index) { apart.push(index) } }
+    apart
+}
+
+// `node` without what the solve reads again after an edit: the calls it
+// makes, its own effects and its places. The rest has to be the same.
+priv held_node_rest: fn(node: shared3.EffectNode) -> String {
+    ^rest: node.copy()
+    rest.direct = [String]{}
+    rest.direct_spans.clear()
+    rest.call_edges = [String]{}
+    rest.call_targets = [Int]{}
+    rest.memory_events.clear()
+    rest.memory_calls.clear()
+    rest.memory_call_rows = [Int:Bool]{}
+    rest.loop_spans.clear()
+    ^rare: rest.rare.copy() ?? shared3.EFFECT_NODE_NO_RARE.copy()
+    rest.rare = None
+    rare.implicit_calls.clear()
+    rare.library_reached.clear()
+    shared3.edit_placeless("{rest:Debug}{rare:Debug}")
+}
+
+// What `node` uses of the machine's memory, without places.
+priv held_node_memory: fn(node: shared3.EffectNode) -> String {
+    shared3.edit_placeless("{node.memory_events:Debug}{node.memory_calls:Debug}{node.loop_spans:Debug}{node.call_edges:Debug}")
+}
+
+// Whether a report of `found` stands in one of `spans`.
+priv held_reports_in: fn(found: [foundation.Diagnostic], spans: [foundation.Span]) -> Bool {
+    loop diagnostic in found {
+        at: diagnostic.span ?? return true
+        loop span in spans { if at.start >= span.start && at.end <= span.end { return true } }
+    }
+    false
+}
+
+// The nodes a walk of the pass starts from lead to, `node` among them.
+priv held_walked: fn(nodes: [shared3.EffectNode], roots: [Int], node: Int) -> Bool {
+    ^seen: [Int:Bool]{}
+    ^pending: roots.copy()
+    loop pending.len() > 0 {
+        index: pending.pop() ?? break
+        if index < 0 || seen.has_key(index) { skip }
+        if index == node { return true }
+        seen[index] = true
+        pending.extend(held_targets(nodes[index]))
+    }
+    false
+}
+
+shared3: module {
+// What the full effect pass leaves for an edit: the graph's nodes with their
+// final edges, the index of their calls (without its symbol table and each
+// module's own call rows, which only collecting reads), and what each node
+// solved to. No body is among them.
+HeldEffects: struct {
+    nodes: [EffectNode],
+    calls: EffectCallIndex,
+    inputs: [EffectModuleInput]{[EffectModuleInput]{}},
+    function_nodes: [[Int]],
+    solved: [[String]],
+    providers: [[String]],
+    secret: [Bool],
+    dispatch: [Bool],
+    library: EffectReach,
+    heaps: [String],
+    touches: [[String]],
+    unknown: [Int],
+    // The changeable module variables any thread may write, and whether the
+    // program has a module variable or a call that may touch any.
+    raw_words: names_mod.NameTable,
+    state: Bool,
+    // The nodes the memory, stack and cap checks walk from.
+    walk_roots: [Int],
+}
+
+// Puts the functions `edited` (rows of module `row`) into the solved graph
+// `held` and stamps what they solve to onto `modules`, whose row `row` is the
+// edited module's new check; the bodies of the others are not read. `graph`
+// holds the edited text. Returns why the whole program has to be finalized,
+// "" when nothing else changes.
+effects_edit: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGraph, modules: ^[GraphModuleResult], held: ^HeldEffects, row: Int, edited: [Int], threads: threads_mod.CompilerThreads) -> String Err! {
+    input: loop (index, module_row) in held.inputs { if module_row.module_index == row { break index } } ?? return "the effect pass left the module out"
+    source_index: registration_module_index2(graph, modules[row].module_identity) ?? return "the module is not registered"
+    ^prepared: effect_prepared_empty()
+    library: effects3(^type_delta, graph)
+    held.inputs[input] = effect_module_input(^type_delta, graph, source_index, row, held.calls.type_caps, library)
+    effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^prepared, modules[row].functions, modules[row].call_facts, held.inputs[input], input, graph.decls, graph.symbols)
+    if prepared.nodes.len() != held.function_nodes[input].len() { return "the module has other functions" }
+    held.calls.modules[input] = prepared.calls.pop() ?? panic("the module's call rows are gone")
+    held.calls.symbols = replace(^graph.symbols, types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}})
+    whole: effects_edit_solve(^type_delta, graph, ^modules, ^held, prepared.nodes, input, row, edited, threads)!
+    graph.symbols = replace(^held.calls.symbols, types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}})
+    if prepared.diagnostics.len() > 0 { return "the module's effect rows have a report" }
+    whole
+}
+
+// effects_edit while the call index holds the graph's symbol table.
+effects_edit_solve: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, modules: ^[GraphModuleResult], held: ^HeldEffects, fresh: [EffectNode], input: Int, row: Int, edited: [Int], threads: threads_mod.CompilerThreads) -> String Err! {
+    interner: graph.interner
+    spans: [loop index in edited { modules[row].functions[index].source_span }]
+    runtime: runtime_package(modules[row].package_identity)
+    ^own: [Int]{}
+    ^before: [EffectNode]{}
+    ^found: [foundation.Diagnostic]{}
+    loop index in edited {
+        at: held.function_nodes[input][index]
+        name: modules[row].functions[index].name
+        if at < 0 || held.calls.function_bases[input] + index != at { return "`{name}` has the key of another function" }
+        if held.nodes[at].type_params.len() > 0 || held.nodes[at].owner_params.len() > 0 { return "`{name}` is generic" }
+        if held.state && runtime { return "`{name}` is part of the runtime" }
+        own.push(at)
+        before.push(replace(^held.nodes[at], fresh[index].copy()))
+        checks.effect_collect_one(interner, ^type_delta, ^held.nodes, at, modules[row].functions[index], held.calls, modules[row].call_facts, input, true, ^found)
+        if found.len() > 0 { return "`{name}` has a report on its effects" }
+        targets: checks.effect_node_targets(held.nodes[at], held.calls)
+        checks.effect_place_targets(^held.nodes[at], targets)
+    }
+    // Calls the compiler adds matter to module variables only. The ones a
+    // generic callee makes for this body are the held ones: its
+    // instantiations are the same (held_node_rest).
+    if held.state {
+        checks.effect_collect_implicit_calls(interner, type_delta, modules, graph.modules, held.inputs, held.function_nodes, ^held.nodes, held.calls)
+        loop (position, at) in own {
+            old: before[position].rare ?? skip
+            kept: [loop implicit in old.implicit_calls if implicit.in_callee { implicit.copy() }]
+            if kept.len() == 0 { skip }
+            effect_node_rare_open(^held.nodes[at])
+            if held.nodes[at].rare.in_place() == .Val(rare) { rare.implicit_calls.extend(kept) }
+        }
+    }
+    loop (position, at) in own {
+        difference: effects_edit_node(held, before[position], at)
+        if difference != "" { return "`{held.nodes[at].name}`: {difference}" }
+    }
+    writers: writer_tasks.writer_facts(modules, held.inputs, held.function_nodes, held.nodes.len())
+    loop index in edited {
+        // Who keeps a function it is given, or runs it on a task, is a
+        // question over every caller.
+        loop param in modules[row].functions[index].params {
+            if foundation.type_name(foundation.types_syntax(interner, type_delta, param.ty)).contains("fn(") { return "`{modules[row].functions[index].name}` takes a function" }
+        }
+    }
+    sites: writer_tasks.writer_task_scan_range(modules, held.inputs, held.function_nodes, held.nodes.len(), writers, held.calls, input, input + 1)
+    lent: writer_tasks.writer_escape_sites_range(modules, held.inputs, held.nodes.len(), writers, held.calls, input, input + 1)
+    if held_reports_in(lent.diagnostics, spans) { return "the edit has a report on a function it lends" }
+    loop site in sites.sites { if edited.contains(site.function_row) { return "the edited function hands on a function that changes a name" } }
+    loop site in lent.sites { if edited.contains(site.function_row) { return "the edited function hands on a function that changes a name" } }
+
+    callers: checks.effect_callers(held.nodes, graph.module_table)
+    ^reaches: checks.effect_solve_reaches(held.nodes, callers, held.inputs, threads)
+    loop (index, provided) in reaches.providers {
+        loop effect_name in provided { ^_: effect_set_add(^reaches.solved[index], effect_name) }
+    }
+    if reaches.solved != held.solved { return effects_edit_changed(held.nodes, held.solved, reaches.solved) }
+    if reaches.providers != held.providers { return "what a function needs from its callers changed" }
+    if reaches.secret != held.secret || reaches.dispatch != held.dispatch { return "what a function reaches changed" }
+    if reaches.library.reached != held.library.reached { return "the package effects a function reaches changed" }
+    checks.effect_stamp_library_reached(^held.nodes, held.inputs, reaches.library)
+
+    loop at in own {
+        queue: checks.EffectCollectQueue{next: 0, order: [Int]{0}}
+        loop part in checks.effect_nodes_claimed(held.nodes, held.inputs, reaches.solved, reaches.secret, reaches.library, reaches.dispatch, held.calls.node_by_key, [Int]{at, at + 1}, queue) {
+            if part.diagnostics.len() + part.pure_nodes.len() + part.repeat.len() + part.routes.len() + part.callbacks.len() > 0 { return "`{held.nodes[at].name}` has a report on its effects" }
+        }
+    }
+    ^nominals: effect_nominal_index_unbuilt()
+    checks.effect_nominal_index_ensure(^nominals, modules, graph.modules, held.calls.symbols)
+    ruled: graph.modules.any(fn(module_row) { module_row.check_rules.len() > 0 })
+    scanned: checks.effect_key_path_scan_range(interner, type_delta, modules, graph.modules, held.inputs, held.nodes, held.calls, nominals, ruled, input, input + 1)
+    if held_reports_in(scanned.diagnostics, spans) { return "the edit has a report on a field path" }
+    loop update in scanned.updates { if own.contains(update.fn_node) { return "the edited function works on a type its trait leaves open" } }
+    // Only the edited module's index is read.
+    sources: [loop (index, module_row) in held.inputs { checks.effect_source_index(if index == input { module_row.sources } else { [EffectFunctionSource]{} }) }]
+    passes: checks.effect_check_module_passes_range(interner, modules, held.inputs, sources, reaches.solved, held.calls, held.nodes, input, input + 1)
+    if held_reports_in(passes.region_diags, spans) || held_reports_in(passes.call_diags, spans) { return "the edit has a report on its effects" }
+    if held.state {
+        ^seen: [loop _ in held.nodes { false }]
+        ^visited: [Int]{}
+        ^shared: [foundation.Diagnostic]{}
+        checks.effect_storage_range(modules, held.inputs, held.function_nodes, held.nodes, held.calls, held.raw_words, checks.effect_tracked_names(held.nodes, held.raw_words), input, input + 1, ^seen, ^visited, ^shared)
+        if held_reports_in(shared, spans) { return "the edit has a report on a module variable" }
+    }
+    effect_check_wait_under_lock(interner, type_delta, ^modules, held.inputs, held.calls, reaches.solved)
+
+    loop stamp in checks.effect_build_tfacts_range(modules, held.inputs, held.function_nodes, held.nodes, reaches.solved, held.touches, held.unknown, input, input + 1) {
+        if edited.contains(stamp.function_index) { modules[row].functions[stamp.function_index].effects = stamp.effects.copy() }
+    }
+    // An uncalled function's memory bound counts what it calls.
+    heaps: checks.effect_heaps(held.nodes)
+    loop (at, heap) in heaps {
+        if !own.contains(at) && !(heap != held.heaps[at]) { skip }
+        position: held.nodes[at].module_index
+        modules[held.inputs[position].module_index].functions[at - held.calls.function_bases[position]].heap = heap.copy()
+    }
+    ""
+}
+
+// Why the new node at `at` is not one other functions' checks can't tell
+// from `old`; "" when it is.
+effects_edit_node: fn(held: HeldEffects, old: EffectNode, at: Int) -> String {
+    now: held.nodes[at]
+    if held_node_rest(old) != held_node_rest(now) { return "what it promises, takes as a value or calls with type arguments changed" }
+    if now.rare == .Val(rare) {
+        if rare.pass_params.len() + rare.pass_through.len() + rare.pass_restrictions.len() + rare.lambda_bounds.len() > 0 { return "it hands on a function's effects" }
+        if rare.process_delegations.len() > 0 { return "it hands on a right" }
+    }
+    loop used in now.direct_spans {
+        if authority.expert2(used.name) && !old.direct_spans.any(fn(row) { row.name == used.name }) { return "it uses {used.name}, which a package has to hold" }
+    }
+    loop (position, target) in now.call_targets {
+        if target < 0 {
+            if !old.call_edges.contains(now.call_edges[position]) { return "it calls `{now.call_edges[position]}`, which the program did not reach" }
+            skip
+        }
+        if held.nodes[target].rare == .Val(rare) {
+            if rare.pass_through.len() > 0 { return "it calls `{held.nodes[target].name}`, which runs a function it is given" }
+            if rare.param_dispatches.len() > 0 { return "it calls `{held.nodes[target].name}`, which calls through its type parameter" }
+        }
+    }
+    marked: held_marked_below(held.nodes, held_apart(held_targets(old), held_targets(now)))
+    if marked >= 0 { return "a call that changed leads to `{held.nodes[marked].name}`, which the whole program has a say in" }
+    if held_node_memory(old) != held_node_memory(now) && held_walked(held.nodes, held.walk_roots, at) { return "a memory or stack promise counts it" }
+    ""
+}
+
+// The first function whose solved row an edit changes, for its reason.
+effects_edit_changed: fn(nodes: [EffectNode], old: [[String]], now: [[String]]) -> String {
+    loop (index, effects) in now {
+        if effects != old[index] { return "what `{nodes[index].name}` does changed" }
+    }
+    "what a function does changed"
+}
+}

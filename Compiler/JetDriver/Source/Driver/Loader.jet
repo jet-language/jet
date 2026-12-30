@@ -1520,8 +1520,16 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
         co_module: names.module_intern(^table, unit_module_identity(source_units[co_index]))
         co_roots.push(LoadRoot{package_identity: co_entry_packages[at].copy(), entry_module_identity: co_module, entry_path: co_entry_paths[at].copy()})
     }
+    // The source unit of each module as the walk numbered it.
+    walked: if request.keep_reach { [loop loaded in modules { loaded.source_unit_index }] } else { [Int]{} }
     unordered: replace(^modules, [LoadedModule]{})
     modules = order_core_modules(compilation_names, ^^unordered, source_units, request.core_sources, bare_modules)
+    // A kept reach names its modules by their place in the finished load.
+    if request.keep_reach {
+        ^places: [Int:Int]{}
+        loop (at, loaded) in modules { places[loaded.source_unit_index] = at }
+        loop at in 0..<reach.units.len() { reach.units[at].loaded = places.get(walked[reach.units[at].loaded]) ?? -1 }
+    }
     trace_step_end(request.trace_sink, "load.order", modules.len())
     trace_step_begin(request.trace_sink, "load.provenance")
     fill_line_starts(request, ^source_units)
@@ -1570,6 +1578,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
         internal_problem: internal_problem.move(),
         run_member_paths: run_member_paths.move(),
         spells_program: spells_program,
+        reach: if request.keep_reach { Val(reach.move()) } else { None },
     }
     trace_step_end(request.trace_sink, "load.handoff", result.modules.len())
     result.move()

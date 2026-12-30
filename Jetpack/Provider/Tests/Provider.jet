@@ -88,15 +88,28 @@ provider_core_test_is_bad_output: fn(error: ProviderError) -> Bool {
 
 #Test("provider git uses the shared source fetch policy") {
     policy: FoundationHardenedGitPolicy.current()
-    pairs: [String]{"credential.helper=", "protocol.ext.allow=never", "protocol.file.allow=always"}
+    null_device: if sys.is_windows() { "NUL" } else { "/dev/null" }
+    pairs: [String]{
+        "core.fsmonitor=false",
+        "core.hooksPath={null_device}",
+        "core.pager=cat",
+        "core.editor=false",
+        "core.askPass=",
+        "core.alternateRefsCommand=",
+        "diff.external=",
+        "credential.helper=",
+        "protocol.ext.allow=never",
+        "protocol.file.allow=always",
+    }
     loop value in pairs {
         ^found: false
         loop index in 0..<policy.args.len() - 1 {
             if policy.args[index] == "-c" && policy.args[index + 1] == value { found = true }
         }
-        assert(found)
+        assert(found, "missing -c {value}")
     }
-    null_device: if sys.is_windows() { "NUL" } else { "/dev/null" }
+    assert(policy.args.contains("--no-pager"))
+    assert(!policy.env.has_key("GIT_CONFIG_LOCAL"))
     assert_eq(policy.env.get("GIT_CONFIG_SYSTEM"), Val(null_device))
     assert_eq(policy.env.get("GIT_CONFIG_GLOBAL"), Val(null_device))
     assert_eq(policy.env.get("GIT_CONFIG_COUNT"), Val("0"))
@@ -107,6 +120,47 @@ provider_core_test_is_bad_output: fn(error: ProviderError) -> Bool {
         assert(policy.removed_env.contains(key))
         assert(!policy.env.has_key(key))
     }
+}
+
+#Test("hardened repo git refuses repository config programs while keeping worktree inspection working") {
+    root: provider_exclusive_temp_dir(sys.temp_dir(), "jetpack-hardened-repo-git") !! panic("root")
+    marker: files.join(root, "config-program-ran")
+    repo: files.join(root, "repo")
+    files.create_dir_all(repo) !! panic("repo")
+    init: foundation_hardened_repo_git_command(repo).args_extend([String]{"init", "-q"}).run() !! panic("git init")
+    if !init.success {
+        files.remove_all(root) !! panic("cleanup")
+        return
+    }
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "user.email", "test@example.com"}).run() !! panic("email")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "user.name", "Test"}).run() !! panic("name")
+    files.write(files.join(repo, ".gitattributes"), "*.jet filter=evil\n*.txt filter=a=b\n") !! panic("write .gitattributes")
+    files.write(files.join(repo, "a.jet"), "run: fn() {}\n") !! panic("write a.jet")
+    files.write(files.join(repo, "b.txt"), "one\n") !! panic("write b.txt")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"add", "--", ".gitattributes", "a.jet", "b.txt"}).run() !! panic("add")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"commit", "-q", "-m", "init"}).run() !! panic("commit")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "core.fsmonitor", "touch {marker} #"}).run() !! panic("fsmonitor")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "diff.external", "touch {marker} #"}).run() !! panic("diff.external")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "core.pager", "touch {marker} #"}).run() !! panic("pager")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "core.sshCommand", "touch {marker} #"}).run() !! panic("ssh")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "filter.evil.clean", "touch {marker} #"}).run() !! panic("filter clean")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "filter.evil.required", "true"}).run() !! panic("filter required")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "filter.a=b.clean", "touch {marker} #"}).run() !! panic("filter eq clean")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "filter.a=b.required", "true"}).run() !! panic("filter eq required")
+    files.write(files.join(repo, ".git/inc.cfg"), "[filter \"inc\"]\n\tclean = touch {marker} #\n") !! panic("write inc.cfg")
+    _: foundation_hardened_repo_git_command(repo).args_extend([String]{"config", "include.path", "inc.cfg"}).run() !! panic("include.path")
+    files.write(files.join(repo, "a.jet"), "run: fn() { print(\"changed\") }\n") !! panic("edit a.jet")
+    files.write(files.join(repo, "b.txt"), "two\n") !! panic("edit b.txt")
+    status: foundation_hardened_repo_git_command(repo).args_extend([String]{"status", "--porcelain", "-z"}).run() !! panic("status")
+    assert(status.success)
+    assert(foundation_git_nul_entries(status.output).len() > 0)
+    diff: foundation_hardened_repo_git_command(repo).args_extend([String]{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "HEAD", "--"}).run() !! panic("diff")
+    assert(diff.success)
+    diff_entries: foundation_git_nul_entries(diff.output)
+    assert(diff_entries.contains("a.jet"))
+    assert(diff_entries.contains("b.txt"))
+    assert(!files.exists(marker), "repository .git/config program or local filter executed under hardened repo git")
+    files.remove_all(root) !! panic("cleanup")
 }
 
 #Test("provider exclusive temporary directories are random and collision safe") {

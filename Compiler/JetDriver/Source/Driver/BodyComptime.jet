@@ -211,16 +211,44 @@ priv open_body_rows: fn(
 }
 
 // The body sources at `rows` of `modules` (jet_driver_pending_comptime_body_rows).
-comptime_body_sources_at: fn(modules: [shared3.GraphModuleResult], rows: [BodySourceRow]) -> [shared3.ComptimeBodySource] {
-    sources: [loop at in rows { modules[at.owner].comptime_body_sources[at.row].copy() }]
+// Each source holds its own expression tables, so many copy on the threads.
+comptime_body_sources_at: fn(modules: [shared3.GraphModuleResult], rows: [BodySourceRow], compiler_threads: threads.CompilerThreads) -> [shared3.ComptimeBodySource] {
+    ways: threads.compiler_threads_admit(compiler_threads, rows.len(), rows.len(), 64, 0, 0)
+    if ways <= 1 { return comptime_body_sources_range(modules, rows, 0, rows.len()) }
+    ^parts: [[shared3.ComptimeBodySource]]{}
+    comptime_body_sources_parts(modules, rows, 0, ways, ^parts)
+    ^sources: [shared3.ComptimeBodySource]{}
+    loop {
+        ^part: parts.pop() ?? break
+        foundation.compiler_transfer_rows<shared3.ComptimeBodySource>(^sources, ^part)
+    }
     sources
+}
+
+priv comptime_body_sources_range: fn(modules: [shared3.GraphModuleResult], rows: [BodySourceRow], first: Int, last: Int) -> [shared3.ComptimeBodySource] {
+    sources: [loop at in first..<last { modules[rows[at].owner].comptime_body_sources[rows[at].row].copy() }]
+    sources
+}
+
+// Fills `parts` last range first, so popping gives the rows in order.
+priv comptime_body_sources_parts: fn(modules: [shared3.GraphModuleResult], rows: [BodySourceRow], first: Int, ways: Int, parts: ^[[shared3.ComptimeBodySource]]) {
+    last: first + (rows.len() - first + ways - 1) /% ways
+    if ways <= 1 || last >= rows.len() {
+        parts.push(comptime_body_sources_range(modules, rows, first, rows.len()))
+        return
+    }
+    body_sources_group: #Task(.Group) {
+        head: #Task comptime_body_sources_range(modules, rows, first, last)
+        comptime_body_sources_parts(modules, rows, last, ways - 1, ^parts)
+        parts.push(threads.compiler_threads_joined(^^head))
+    }
 }
 
 pending_comptime_body_sources: fn(
     modules: [shared3.GraphModuleResult],
     values: [shared3.ComptimeItemValue],
 ) -> [shared3.ComptimeBodySource] {
-    comptime_body_sources_at(modules, pending_comptime_body_rows(modules, values))
+    comptime_body_sources_at(modules, pending_comptime_body_rows(modules, values), threads.compiler_threads_single())
 }
 
 // Whether a pending source is a call a check rule hears.
@@ -502,7 +530,6 @@ comptime_body_pass: fn(
         returned: shared4.run_comptime_carried(registration, lent_declared, None, ^^run_sources, foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values), ^functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache, prior_failed: shared4.has_errors2(diagnostics))!
         ^evaluated: returned.run.move()
         if !reuse_staging { current_graph.modules = replace(^evaluated.declared, [shared3.GraphModuleResult]{}) }
-        carried_staging = replace(^evaluated.carried_staging, [shared4.ComptimeStaging]{})
         shared4.comptime_diagnostics_add(^diagnostics, run_diagnostics)
         shared4.trace_step_end(request.trace_sink, "comptime.body.run", run_source_count)
         registration = returned.graph.move()
@@ -1296,7 +1323,7 @@ land_body_comptime: fn(
     loop landing.passes < 256 {
         pending_rows: open_body_rows(bodies.modules, index, values, ^landing)
         if pending_rows.len() == 0 { break }
-        ^pending: comptime_body_sources_at(bodies.modules, pending_rows)
+        ^pending: comptime_body_sources_at(bodies.modules, pending_rows, request.compiler_threads)
         if request.eval_config.native == None { comptime_unheard(^pending) }
         if program_failed { comptime_unasked(^pending) }
         if pending.len() == 0 { break }
@@ -1401,6 +1428,7 @@ land_body_comptime: fn(
             rollback_functions(^functions, ^run.functions, old_fn_len)
             values = run.values.move()
             comptime_precheck.graph_trail_undo(^registration, ^run.trail)
+            landing.staging = [ComptimeStaging]{}
             landing.stopped = true
             break
         }
@@ -1417,7 +1445,6 @@ land_body_comptime: fn(
         ^next_functions: run.functions.move()
         ^_: param_defaults.run_default_aliases_land(default_aliases, ^next_values)
         ^_: land_rules(^registration, batches, ^next_values, old_values_len)
-        landing.staging = run.carried_staging.move()
         param_defaults.run_default_cache_merge(^landing.defaults, batch_primaries)
         comptime_diagnostics_add(^landed_diagnostics, run_diagnostics)
         loop fi in old_fn_len..<next_functions.len() {

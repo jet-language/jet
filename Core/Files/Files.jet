@@ -1009,7 +1009,9 @@ FileReader: struct {
     /// reader: open("{root}/f") !! panic("{err}")
     /// (reader.stat() !! panic("{err}")).size // => 3
     /// ```
-    stat: fn(self) -[FS.Read]> Stat IOError! { stat_from_row(rt.reader_stat(self)!) }
+    stat: fn(self) -[FS.Read]> Stat IOError! {
+        stat_from_row(rt.reader_stat(self)!)
+    }
 
     /// The next line without its line ending, or None at end of file.
     ///
@@ -1024,7 +1026,9 @@ FileReader: struct {
     /// second ?? "" // => two
     /// third == None // => true
     /// ```
-    read_line: fn(^self) -[FS.Read]> String? IOError! { __reader_read_line(^self)! }
+    read_line: fn(^self) -[FS.Read]> String? IOError! {
+        __reader_read_line(^self)!
+    }
 
     /// Tell the system how the file will be read (posix_fadvise over the
     /// whole file). Advice only plans caching: reads return the same bytes
@@ -1170,7 +1174,9 @@ FileWriter: struct {
     /// buffered // => 0
     /// flushed // => 3
     /// ```
-    stat: fn(self) -[FS.Read]> Stat IOError! { stat_from_row(rt.writer_stat(self)!) }
+    stat: fn(self) -[FS.Read]> Stat IOError! {
+        stat_from_row(rt.writer_stat(self)!)
+    }
 
     /// Set the open file's permission bits (0o0..0o7777) without naming its
     /// path again. Windows keeps only the read-only flag.
@@ -2074,6 +2080,37 @@ priv process_directory: fn(spec: ProcessSpec, directory: Directory, child_fd: In
         )
     }
     Ok(row.spec.copy())
+}
+
+// Reject unsuitable entries before opening, then check the
+// descriptor and its name again before handing the writer to the caller.
+priv append_held: fn(folder: Directory, name: String) -[FS.Read, FS.Add]> FileWriter IOError! {
+    held_name(folder.path, name, true)!
+    ^old: FileID?{None}
+    if folder.entry_stat(name) == {
+        .Ok(info) -> {
+            if !info.is_file || info.is_symlink || info.links != 1 || (info.mode & 0o222) == 0 {
+                return Err(held_name_error(name, true, "append requires a writable regular file with one link"))
+            }
+            old = Val(info.id)
+        }
+        .Err(error) -> {
+            if !(error == .NotFound(_)) { return Err(error) }
+        }
+    }
+    append_checked_entry(folder, name, old)!
+}
+
+priv append_checked_entry: fn(folder: Directory, name: String, old: FileID?) -[FS.Read, FS.Add]> FileWriter IOError! {
+    file_fault_add(.Write, name)!
+    writer: rt.open_writer_add(folder.handle, name, true, 0, -1, 1)!
+    held: writer.stat()!
+    entry: folder.entry_stat(name)!
+    if !held.is_file || (held.mode & 0o222) == 0 || held.links != 1 || entry.id != held.id || entry.links != 1 {
+        return Err(held_name_error(name, true, "append target is no longer a writable regular file with one link"))
+    }
+    if old == .Val(id) && held.id != id { return Err(held_name_error(name, true, "append target changed during open")) }
+    Ok(writer)
 }
 
 // `toolchain.link_into`'s body: link the file `source` reads into `folder` as
@@ -6717,3 +6754,22 @@ priv metadata_fault_seen: fn(probe: String, error: IOError) {
 }
 
 
+
+#Test("a FIFO replacing a checked append entry needs no reader") {
+    if !sys.is_unix() { return }
+    root: temp_dir("append-swap") !! panic("{err:Debug}")
+    folder: open_directory(root.path) !! panic("{err:Debug}")
+    path: join(root.path, "record")
+    loop i in 0..<8 {
+        write(path, "header") !! panic("{err:Debug}")
+        before: folder.entry_stat("record") !! panic("{err:Debug}")
+        remove(path) !! panic("{err:Debug}")
+        #Raw("the test owns this temporary directory and removes the pipe") {
+            sys.mkfifo(path, 0o600) !! panic("{err:Debug}")
+        }
+        assert(append_checked_entry(folder, "record", Val(before.id)) == .Err(_))
+        assert(is_fifo(path) !! false)
+        remove(path) !! panic("{err:Debug}")
+    }
+}
+// Co-Authored-By: Codex <noreply@openai.com>

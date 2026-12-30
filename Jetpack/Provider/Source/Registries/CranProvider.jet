@@ -5,7 +5,6 @@
 // a sealed output plus an `Rscript` wrapper to Store.
 use {
     files: core.files
-    process: core.process
 }
 
 CRAN_RECIPE_ID: "cran-provider-v1"
@@ -53,6 +52,11 @@ CranProvider: struct {
         Val(CacheExpectation{identity: identity, owned_output: Val(locked.output.copy()), allow_unsigned_local: true})
     }
 
+    // The exact external approval subject for a CRAN source installation.
+    approval_facts: fn(self, spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> String? ProviderReason! {
+        provider_cran_approval_facts(spec, ctx)!
+    }
+
     // CRAN metadata carries no trusted sizes: every ref is a new item of
     // unknown size.
     plan_downloads: fn(self, verification: StoreVerification, specs: [RefSpec], table: SourceTable, ctx: ProviderCtx) -> DownloadPlan ProviderError! {
@@ -83,14 +87,16 @@ provider_cran_cache_authority: fn(ctx: ProviderCtx) -[FS, Env]> RegistryAuthorit
     Ok(authority)
 }
 
-provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized RegistryError! {
-    authority: provider_cran_authority(ctx)!
+// Resolved CRAN package closure and content hash, fetched without running R.
+CranFetchedClosure: struct {
+    root: CranRecord,
+    artifacts: [CranSourceArtifact],
+    source_hash: String,
+}
+
+provider_cran_fetch_closure: fn(spec: RefSpec, authority: RegistryAuthority, scratch: String) -[FS, Env, Net, Time, Rand, State]> CranFetchedClosure RegistryError! {
     repository: authority.registry()
-    fetch_authority: authority.provenance()
     wanted: provider_cran_parse_ref(spec.package)!
-    scratch: provider_registry_scratch(ctx.store_dir, "cran", "could not create CRAN scratch")!
-    guard: RegistryScratch{path: scratch.copy()}
-    #Defer { close(guard) }
     metadata_path: files.join(scratch, "PACKAGES")
     authority.to_path("{repository}/src/contrib/PACKAGES", metadata_path, scratch)!
     metadata: provider_registry_read_text(metadata_path, "could not read CRAN metadata")!
@@ -110,6 +116,50 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
         artifacts.push(CranSourceArtifact{record: record, path: path, hash: pkg_sha256_hex(bytes)})
     }
     source_hash: provider_cran_closure_hash(artifacts)
+    Ok(CranFetchedClosure{root: root, artifacts: artifacts, source_hash: source_hash})
+}
+
+provider_cran_approval_identity: fn(spec: RefSpec, repository: String, fetch_authority: String, source_hash: String) -> String {
+    authority: "jet-cran-build-hook.v1\npackage={spec.package}\nprovider={repository}\nauthority={fetch_authority}\nsource={spec.raw}\nsource_digest={source_hash}\nplatform={pkg_host_platform()}\nrecipe={CRAN_RECIPE_ID}\ncapabilities=exec:R\n"
+    "build-sha256:{pkg_sha256_hex(authority.bytes())}"
+}
+
+// The exact build approval identity for a CRAN install, derived from the
+// locked closure hash or fetched tarballs without executing package code.
+provider_cran_approval_facts: fn(spec: RefSpec, ctx: ProviderCtx) -[FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> String? ProviderReason! {
+    authority: provider_cran_authority(ctx) !! return Err(ProviderReason{message: err.message()})
+    repository: authority.registry()
+    fetch_authority: authority.provenance()
+    _wanted: provider_cran_parse_ref(spec.package) !! return Err(ProviderReason{message: err.message()})
+    if ctx.project_dir == .Val(project) {
+        if pkg_lock_cran_realization(project, spec.raw) == .Val(locked) {
+            if locked.repository == repository && locked.authority == fetch_authority {
+                return Ok(Val(provider_cran_approval_identity(spec, repository, fetch_authority, locked.source_hash)))
+            }
+            if ctx.offline {
+                return Err(ProviderReason{message: "locked CRAN authority changed for `{spec.raw}` (expected {locked.repository}, got {repository})"})
+            }
+        }
+    }
+    if ctx.offline { return Ok(None) }
+    scratch: provider_registry_scratch(ctx.store_dir, "cran-approval", "could not create CRAN approval scratch") !! return Err(ProviderReason{message: err.message()})
+    guard: RegistryScratch{path: scratch.copy()}
+    #Defer { close(guard) }
+    fetched: provider_cran_fetch_closure(spec, authority, scratch) !! return Err(ProviderReason{message: err.message()})
+    Ok(Val(provider_cran_approval_identity(spec, repository, fetch_authority, fetched.source_hash)))
+}
+
+provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, State]> Realized RegistryError! {
+    authority: provider_cran_authority(ctx)!
+    repository: authority.registry()
+    fetch_authority: authority.provenance()
+    scratch: provider_registry_scratch(ctx.store_dir, "cran", "could not create CRAN scratch")!
+    guard: RegistryScratch{path: scratch.copy()}
+    #Defer { close(guard) }
+    fetched: provider_cran_fetch_closure(spec, authority, scratch)!
+    root: fetched.root
+    artifacts: fetched.artifacts
+    source_hash: fetched.source_hash
     if ctx.project_dir == {
         .Val(project) -> {
             if pkg_lock_cran_realization(project, spec.raw) == {
@@ -129,13 +179,17 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     sources: files.join(out_dir, "sources")
     provider_registry_create_dir_all(library, "could not stage CRAN output")!
     provider_registry_create_dir_all(sources, "could not stage CRAN output")!
+    ^sandbox_class: "non-executing"
+    ^sandbox_policy: "no child launched"
     loop artifact in artifacts {
         target: files.join(sources, files.basename(artifact.path))
         provider_registry_copy(artifact.path, target, "could not preserve CRAN source")!
         provider_registry_validate_tar_archive(target, true)!
-        provider_cran_install(target, library)!
+        installed: provider_cran_install(target, library, project_dir: ctx.project_dir)!
+        sandbox_class = installed.mechanism.copy()
+        sandbox_policy = installed.policy.copy()
     }
-    provider_cran_write_runtime_wrapper(out_dir)!
+    provider_cran_write_runtime_wrapper(out_dir, project_dir: ctx.project_dir)!
     provider_registry_write_text(files.join(out_dir, "cran.provenance"), provider_cran_render_provenance(repository, fetch_authority, source_hash, artifacts), "could not write CRAN provenance")!
     provider_registry_seal(out_dir, "could not seal CRAN output")!
     envelope: Envelope.for_output(out_dir, spec.raw, CRAN_RECIPE_ID)
@@ -156,6 +210,9 @@ provider_cran_realize: fn(spec: RefSpec, ctx: ProviderCtx) -[IO, FS, Env, Exec, 
     ^facts: edges.facts.copy()
     facts["repository"] = repository.copy()
     facts["fetch.authority"] = fetch_authority.copy()
+    facts["build.sandbox"] = sandbox_class
+    facts["build.sandbox_policy"] = sandbox_policy
+    facts["build.trust"] = "private-untrusted"
     producer: provider_registry_producer("cran", "cran-install", source_hash, repository, fetch_authority, root.version, [String:String]{}, CRAN_RECIPE_ID, identity, facts)!
     Ok(
         Realized{
@@ -265,6 +322,7 @@ provider_cran_has_dependency: fn(dependencies: [CranDependency], name: String) -
 
 // Non-empty ASCII letters, digits, `.`, and `-`, never `.` or `..`.
 provider_cran_valid_component: fn(value: String) -> Bool {
+    if !pkg_validate_dependency_name(value) { return false }
     if value == "" || value == "." || value == ".." { return false }
     loop byte in value.bytes() {
         code: Int{byte}
@@ -383,21 +441,43 @@ provider_cran_closure_hash: fn(artifacts: [CranSourceArtifact]) -> String {
     provider_registry_identity_hash("jet-cran-source-v1", values)
 }
 
-// `R CMD INSTALL` one source tarball into the output library.
-provider_cran_install: fn(source: String, library: String) -[Exec, Time.Wait]> RegistryError! {
-    spec: process.cmd([String]{"R", "CMD", "INSTALL", "--no-multiarch", "--no-test-load", "--library={library}", source})
-        .env("R_LIBS_USER", library)
-        .stdout(.Inherit)
-        .stderr(.Inherit)
-    provider_registry_run(spec, "start provisioned R installer", "R rejected CRAN source `{source}`")!
+// `R CMD INSTALL` one source tarball into the output library inside the
+// shared native sandbox; fails closed when native isolation is unavailable.
+provider_cran_install: fn(source: String, library: String, *, project_dir: String?{None}) -[FS, Env, Exec, Time.Wait]> {mechanism: String, policy: String} RegistryError! {
+    r_bin: provider_registry_which("R", project_dir: project_dir) ?? return Err(RegistryError.Reason("provisioned R installer was not found"))
+    source_dir: files.dirname(source)
+    filename: files.basename(source)
+    if source_dir == "" || filename == "" {
+        return Err(RegistryError.Reason("CRAN source tarball path `{source}` is invalid"))
+    }
+    args: [String]{"CMD", "INSTALL", "--no-multiarch", "--no-test-load", "--library=/work/output", "/work/source/{filename}"}
+    env: [String:String]{
+        "HOME": "/tmp",
+        "R_ENVIRON": "/dev/null",
+        "R_ENVIRON_USER": "/dev/null",
+        "R_LIBS_USER": "/work/output",
+        "R_PROFILE": "/dev/null",
+        "R_PROFILE_USER": "/dev/null",
+        "SOURCE_DATE_EPOCH": "0",
+        "TMPDIR": "/tmp",
+    }
+    sandboxed: foundation_run_native_sandboxed(r_bin, args, source_dir, Val(library), env, false) !! return Err(RegistryError.Provider(ProviderError.SandboxUnavailable("CRAN package install could not enter the native sandbox: {err.message()}")))
+    receipt: sandboxed.receipt
+    if !receipt.success {
+        stderr: receipt.errors.trim()
+        detail: if stderr == "" { receipt.output.trim() } else { stderr.copy() }
+        separator: if detail == "" { "" } else { ": " }
+        return Err(RegistryError.Reason("R rejected CRAN source `{source}` (exit {receipt.code}){separator}{detail}"))
+    }
+    Ok({mechanism: sandboxed.mechanism.copy(), policy: sandboxed.policy.copy()})
 }
 
 // `bin/Rscript`: the provisioned Rscript with the output library first.
-provider_cran_write_runtime_wrapper: fn(out: String) -[FS, Env]> RegistryError! {
-    rscript: provider_registry_which("Rscript") ?? return Err(RegistryError.Reason("provisioned Rscript was not found"))
+provider_cran_write_runtime_wrapper: fn(out: String, *, project_dir: String?{None}) -[FS, Env]> RegistryError! {
+    rscript: provider_registry_which("Rscript", project_dir: project_dir) ?? return Err(RegistryError.Reason("provisioned Rscript was not found"))
     bin: files.join(out, "bin")
     provider_registry_create_dir_all(bin, "could not create R runtime wrapper")!
-    text: "#!/bin/sh\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nR_LIBS_USER=\"$root/library\" exec '{provider_registry_shell_quote(rscript)}' \"$@\"\n"
+    text: "#!/bin/sh\nroot=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nR_LIBS_USER=\"$root/library\" exec -- '{provider_registry_shell_quote(rscript)}' \"$@\"\n"
     provider_registry_write_wrapper(files.join(bin, "Rscript"), text, "R runtime wrapper")!
 }
 

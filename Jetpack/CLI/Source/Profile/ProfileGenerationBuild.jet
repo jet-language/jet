@@ -49,12 +49,6 @@ PACKAGE_PROFILE_COMPLETE_FILE: "complete"
 
 PACKAGE_PROFILE_CURRENT_FILE: "current"
 
-PACKAGE_PROFILE_CURRENT_PARTIAL: "current.partial"
-
-PACKAGE_PROFILE_STAGE_PREFIX: ".generation-"
-
-PACKAGE_PROFILE_STAGE_SUFFIX: ".partial"
-
 PACKAGE_PROFILE_SCHEMA: "jet-package-generation-v1"
 
 PACKAGE_PROFILE_POINTER_SCHEMA: "jet-package-generation-pointer-v1"
@@ -106,35 +100,18 @@ PackageCollisionRecord: struct {
     contenders: [PackageCollisionContender],
 }
 
-// A staged generation directory; unless published, it is removed at scope
-// exit (a published stage no longer exists at its staged path).
+// Staging is always exclusive. Only a completed generation is published.
 PackageGenerationStage: struct {
     path: String,
 
-    create: fn(generations: String, generation: Int) -[FS]> PackageGenerationStage cli_error.CLIError! {
-        path: files.join(generations, "{PACKAGE_PROFILE_STAGE_PREFIX}{generation}{PACKAGE_PROFILE_STAGE_SUFFIX}")
-        if bin_projection.cli_stat_optional(path)! == .Val(existing) {
-            if existing.is_symlink {
-                return Err(cli_error.CLIError.Other("profile generation stage is a symlink"))
-            }
-            if !existing.is_dir {
-                return Err(cli_error.CLIError.Other("profile generation stage is not a directory"))
-            }
-            files.remove_all(path)!
-        }
-        files.create_dir_all(path)!
-        Ok(PackageGenerationStage{path: path})
+    create: fn(generations: String) -[FS, Env, Time]> PackageGenerationStage cli_error.CLIError! {
+        stage: tree_hash.foundation_open_directory_authority(generations)!.private_child("generation")!
+        Ok(PackageGenerationStage{path: stage.path()})
     }
 
-    publish: fn(self, destination: String) -[FS, State]> cli_error.CLIError! { files.rename(self.path, destination)! }
+    publish: fn(self, destination: String) -[FS, State]> cli_error.CLIError! { files.rename(self.path, destination, if_exists: .Refuse)! }
 
-    impl Close {
-        close: fn(^^self) -[FS]> {
-            if files.exists(self.path) {
-                files.remove_all(self.path).drop("an unpublished generation stage is scratch")
-            }
-        }
-    }
+
 }
 
 cli_package_profile_state_dir: fn(project_dir: String, name: String) -> String {
@@ -178,7 +155,7 @@ cli_build_package_generation_body: fn(verification: seal_record.StoreVerificatio
     files.create_dir_all(generations)!
     previous: cli_read_package_generations(verification, state)!
     generation: cli_next_package_generation(state)!
-    stage: PackageGenerationStage.create(generations, generation)!
+    stage: PackageGenerationStage.create(generations)!
     generation_dir: stage.path
     final_generation_dir: files.join(generations, "{generation}")
     rootfs: files.join(generation_dir, PACKAGE_PROFILE_ROOTFS_DIR)
@@ -575,24 +552,6 @@ cli_copy_projection_file: fn(lease: cache_lease.CacheLease, relative: String, de
     }
 }
 
-// Remove every abandoned `.generation-<n>.partial` stage.
-cli_cleanup_package_generation_stages: fn(directory: String) -[FS]> cli_error.CLIError! {
-    ^removed: false
-    loop entry in files.list_dir(directory)! {
-        inner: generation_metadata.cli_strip_prefix(entry.name, PACKAGE_PROFILE_STAGE_PREFIX) ?? skip
-        if !inner.ends_with(PACKAGE_PROFILE_STAGE_SUFFIX) { skip }
-        number: generation_metadata.cli_parse_u64(inner.removesuffix(PACKAGE_PROFILE_STAGE_SUFFIX)) ?? 0
-        if number == 0 { return Err(cli_error.CLIError.Other("profile generation stage name is invalid")) }
-        info: files.stat(entry.path)!
-        if info.is_symlink || !info.is_dir {
-            return Err(cli_error.CLIError.Other("profile generation stage is not a real directory"))
-        }
-        files.remove_all(entry.path)!
-        removed = true
-    }
-    if removed { durable_sync.store_sync_store_directory(directory) !! return Err(cli_error.CLIError.Store(err)) }
-}
-
 cli_next_package_generation: fn(state: String) -[FS]> Int cli_error.CLIError! {
     directory: cli_package_generations_dir(state)
     files.create_dir_all(directory)!
@@ -607,14 +566,13 @@ cli_next_package_generation: fn(state: String) -[FS]> Int cli_error.CLIError! {
     Ok(maximum + 1)
 }
 
-// Every complete generation, ascending; abandoned stages are removed first.
+// Every complete generation, ascending. Ignore unpublished stages.
 cli_read_package_generations: fn(verification: seal_record.StoreVerification, state: String) -[FS, Env, Time, State]> [PackageGenerationRecord] cli_error.CLIError! {
     directory: cli_package_generations_dir(state)
     info: (bin_projection.cli_stat_optional(directory) !! None) ?? return Ok([PackageGenerationRecord]{})
     if info.is_symlink || !info.is_dir {
         return Err(cli_error.CLIError.Other("profile generations path is not a real directory"))
     }
-    cli_cleanup_package_generation_stages(directory)!
     ^numbers: [Int]{}
     loop entry in files.list_dir(directory)! {
         entry_info: files.stat(entry.path)!
@@ -778,10 +736,7 @@ cli_activate_package_generation: fn(verification: seal_record.StoreVerification,
     }
     files.create_dir_all(state)!
     pointer: "{generation_metadata.cli_json_render(Dyn.Object(["schema": Dyn.Text(PACKAGE_PROFILE_POINTER_SCHEMA), "generation": Dyn.Int(generation), "witness": Dyn.Text(record.witness)]))}\n"
-    partial: files.join(state, PACKAGE_PROFILE_CURRENT_PARTIAL)
-    if bin_projection.cli_stat_optional(partial)! != None { files.remove(partial)! }
-    bin_projection.cli_write_synced(partial, pointer.bytes())!
-    bin_projection.cli_finalize_profile_pointer(partial, files.join(state, PACKAGE_PROFILE_CURRENT_FILE))!
+    bin_projection.cli_write_profile_pointer(files.join(state, PACKAGE_PROFILE_CURRENT_FILE), pointer.bytes())!
     durable_sync.store_sync_store_directory(state) !! return Err(cli_error.CLIError.Store(err))
     current: (cli_read_package_current_pointer(verification, state) !! None) ?? return Err(cli_error.CLIError.Other("profile current pointer disappeared after publication"))
     if current.generation != generation || current.witness != record.witness {

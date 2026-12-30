@@ -158,6 +158,33 @@ list_sort: fn(m: ^Module, p: Program, b: ^Builder, list: Int, elem_row: Int, des
     return -1
 }
 
+// The `length` texts at `data` (`bytes` in all) in order: the runtime finds
+// their places (JetRuntime TextRoutes.jet jet_rt_text_order), then each moves
+// once as bytes. A stop waits until both buffers are freed; the caller of the
+// helper polls after it.
+text_sort_body: fn(m: ^Module, p: Program, a: ^Builder, length: Int, data: Int, bytes: Int, stride: Int, descending: Bool) {
+    word_row: word_row2(^m)
+    align: word_const(^m, ^a, 8)
+    stopping: a.stopping
+    a.stopping = true
+    order_bytes: word_op(p, ^m, ^a, Op2.Mul, length, align)
+    order: runtime3(^m, ^a, "jet_rt_alloc", [Int]{order_bytes, align}, word_row)
+    down: word_const(^m, ^a, if descending { 1 } else { 0 })
+    _: runtime3(^m, ^a, "jet_rt_text_order", [Int]{data, length, down, order}, -1)
+    scratch: runtime3(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    place: count_open(p, ^m, ^a, length)
+    order_at: element_address(p, ^m, ^a, order, place, 8)
+    from: load_word(p, ^m, ^a, order_at, 0)
+    target: element_address(p, ^m, ^a, scratch, place, stride)
+    origin: element_address(p, ^m, ^a, data, from, stride)
+    emit2(^a.f, Op2.CopyBytes, -1, target, origin, stride, a.line)
+    count_close(p, ^m, ^a, place)
+    _: runtime3(^m, ^a, "jet_rt_mem_move", [Int]{data, scratch, bytes}, -1)
+    _: runtime3(^m, ^a, "jet_rt_free", [Int]{scratch, bytes, align}, -1)
+    _: runtime3(^m, ^a, "jet_rt_free", [Int]{order, order_bytes, align}, -1)
+    a.stopping = stopping
+}
+
 // list.sort / list.sort_desc: a bottom-up merge sort. Runs of `width`
 // elements merge pairwise from one buffer into the other (the list's data and
 // a scratch buffer of the same length, swapping roles each pass); a merge
@@ -181,6 +208,12 @@ list_sort_body: fn(m: ^Module, p: Program, a: ^Builder, kind: String, list: Int,
     bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     bytes: word_op(p, ^m, ^a, Op2.Mul, length, stride_word)
     align: word_const(^m, ^a, 8)
+    if kind == "string" && order_box < 0 {
+        text_sort_body(^m, p, ^a, length, data, bytes, stride, descending)
+        end2(^a.f, a.line)
+        _: emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+        return
+    }
     source: temp2(m, ^a, word_row)
     emit2(^a.f, Op2.Copy, source, data, -1, -1, a.line)
     // Keep every comparator poll, but leave the passes on a stop rather

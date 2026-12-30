@@ -7,7 +7,7 @@ use names: jet_foundation.names
 // The element type `E` of Core's `core.mem.TableSlots<E>` aggregate, or none.
 table_slots_element: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID {
     if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Apply(name, args) {
-        if (name == "TableSlots" || name.ends_with(".TableSlots")) && args.len() == 1 {
+        if foundation.builtin_type_is(name, "TableSlots", "core.mem") && args.len() == 1 {
             return args[0]
         }
     }
@@ -17,7 +17,7 @@ table_slots_element: fn(m: shared3.Module, p: shared3.Program, ty: foundation.Ty
 // The header type `H` of Core's `core.mem.RawTableBuf<H, E>` aggregate, or none.
 raw_table_buf_header: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) -> foundation.TypeID {
     if shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .Apply(name, args) {
-        if (name == "RawTableBuf" || name.ends_with(".RawTableBuf")) && args.len() == 2 {
+        if foundation.builtin_type_is(name, "RawTableBuf", "core.mem") && args.len() == 2 {
             return args[0]
         }
     }
@@ -117,7 +117,7 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 priv copy_members_fixup: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, members: [shared3.Member], share_members: Bool) {
     ^fixups: [shared3.Member]{}
     loop member in members {
-        if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member) }
+        if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member.copy()) }
     }
     // A multi-member copy otherwise emits the caller's entire unwind
     // at each fallible member. Use the same per-row helper as a nested
@@ -290,7 +290,7 @@ debug_variants_of: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> share
 // `selector`.
 debug_variants_add: fn(m: ^shared3.Module, selector: shared3.DebugSelector, variants: [shared3.DebugVariant]) -> shared3.DebugVariants {
     first: m.variants.len()
-    loop variant in variants { m.variants.push(variant) }
+    loop variant in variants { m.variants.push(variant.copy()) }
     shared3.DebugVariants{selector: selector, first: first, count: variants.len()}
 }
 
@@ -614,7 +614,8 @@ unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
     // A List's copy comes from where its buffer or storage is served
     // (BuildMove.jet); any other's from the heap.
     if m.user_values && shared3.move_list(m, p, row) {
-        replica = shared3.runtime3(^m, ^a, "jet_rt_alloc_value_grow", [Int]{bytes, data, header}, buffer_row)
+        plain: shared3.runtime3(^m, ^a, "jet_rt_alloc_value_grow", [Int]{bytes, data, header}, buffer_row)
+        replica = shared3.list_buffer_note(^m, ^a, plain, entry)
     } else {
         align: shared3.word_const(^m, ^a, 8)
         replica = shared3.runtime3(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, buffer_row)
@@ -661,11 +662,16 @@ copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
 PlacePath: struct {
     root: Int,
     path: [shared3.PartStep],
+    // The tests that hold, innermost first, where the value is this one.
+    tests: [Int]{[Int]{}},
 }
 
 // The most parts of one variable's value that can move out: the bits of its
 // `armed` word above bit 0 that stay an inline Int.
 CLOSE_PARTS: 61
+
+// The step of a place that is its parent's whole value (ir_choice_read).
+WHOLE_STEP: -2
 
 // Whether a value of type row `row` holds a move-only handle (ir_close_handle)
 // directly: an inline tuple or struct member, a buffer element, an Option's
@@ -1106,10 +1112,51 @@ end_builtin_receiver: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
 place_index: fn(b: shared3.Builder, slot: Int) -> Int {
     ^index: b.places.len() - 1
     loop index >= 0 {
-        if b.places[index].slot == slot { return index }
+        if b.places[index].slot == slot && b.places[index].step.selector != WHOLE_STEP { return index }
         index -= 1
     }
     -1
+}
+
+// The `??` result `slot` that reads a hidden variable on the fallback's path
+// (ir_choice_read), -1 for none.
+spare_index: fn(b: shared3.Builder, slot: Int) -> Int {
+    ^index: b.places.len() - 1
+    loop index >= 0 {
+        if b.places[index].slot == slot && b.places[index].step.selector == WHOLE_STEP { return index }
+        index -= 1
+    }
+    -1
+}
+
+// Every closing variable the value in `slot` can be a part of: its place's,
+// the hidden variable of a `??` fallback, and what each arm of a choice lends
+// on the path that took the arm.
+place_paths: fn(b: shared3.Builder, slot: Int) -> [PlacePath] {
+    ^found: [PlacePath]{}
+    place_paths_into(b, slot, 0, ^found)
+    found
+}
+
+priv place_paths_into: fn(b: shared3.Builder, slot: Int, depth: Int, found: ^[PlacePath]) {
+    if shared3.closes2(b, slot) {
+        found.push(PlacePath{root: shared3.close_root(b, slot), path: [shared3.PartStep]{}, tests: [Int]{}})
+        return
+    }
+    if depth > b.places.len() { return }
+    first: found.len()
+    part: place_index(b, slot)
+    if part >= 0 {
+        place_paths_into(b, b.places[part].parent, depth + 1, ^found)
+        loop index in first..<found.len() { found[index].path.push(b.places[part].step.copy()) }
+    }
+    loop place in b.places {
+        if place.slot != slot || place.step.selector != WHOLE_STEP { skip }
+        start: found.len()
+        place_paths_into(b, place.parent, depth + 1, ^found)
+        if place.test < 0 { skip }
+        loop index in start..<found.len() { found[index].tests.push(place.test) }
+    }
 }
 
 // The closing variable whose value the value in `slot` was read out of, and
@@ -1122,16 +1169,16 @@ place_path: fn(b: shared3.Builder, slot: Int) -> PlacePath {
         if index < 0 || steps.len() > b.places.len() {
             return PlacePath{root: -1, path: [shared3.PartStep]{}}
         }
-        steps.push(b.places[index].step)
+        steps.push(b.places[index].step.copy())
         at = b.places[index].parent
     }
     ^path: [shared3.PartStep]{}
     ^index: steps.len() - 1
     loop index >= 0 {
-        path.push(steps[index])
+        path.push(steps[index].copy())
         index -= 1
     }
-    PlacePath{root: at, path: path}
+    PlacePath{root: shared3.close_root(b, at), path: path}
 }
 
 path_same: fn(a: [shared3.PartStep], b: [shared3.PartStep]) -> Bool {
@@ -1175,6 +1222,27 @@ priv copy_buffer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
 }
 
 shared3: module {
+spare_note: fn(b: ^Builder, result: Int, spare: Int) { b.places.push(Place{slot: result, parent: spare, step: PartStep{selector: WHOLE_STEP, offset: 0}}) }
+
+// `list`, the List a loop walks, is a fresh temporary (`loop x in make()`):
+// the walk only reads it, and it ends with the loop. At the top level of the
+// statement being built it is held until the statement ends (ir_stmt) or an
+// early exit leaves it (ir_exit_statement_guards); true when it is not, and
+// the walk drops it after its last step (ir_list_walk).
+end_walked_temporary: fn(m: Module, b: ^Builder, list: Int) -> Bool {
+    if list < 0 || !b.fresh[list] || !has_drop2(m, b, list) || b.views.get(list) != None {
+        return false
+    }
+    b.fresh[list] = false
+    if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
+        hold_statement_guard(^b, list, -1, true)
+        return false
+    }
+    true
+}
+
+UNIQUE_HELPER: "list_unique"
+
 // The element row of a type row whose value is a List-shaped buffer header
 // (a List or a View), None for any other.
 buffer_element: fn(m: ^Module, p: Program, row: Int) -> Int? {
@@ -1273,7 +1341,7 @@ copy_fixup: fn(m: ^Module, p: Program, b: ^Builder, row: Int, at: Int, copied: I
 priv(package) ir_copy_members: fn(m: ^Module, p: Program, b: ^Builder, at: Int, members: [Member]) {
     ^fixups: [Member]{}
     loop member in members {
-        if member.boxed || copy_needs(^m, p, member.ty) { fixups.push(member) }
+        if member.boxed || copy_needs(^m, p, member.ty) { fixups.push(member.copy()) }
     }
     ir_copy_fixups(^m, p, ^b, at, fixups)
 }
@@ -2050,13 +2118,16 @@ copy_fixup_at: fn(m: ^Module, p: Program, b: ^Builder, row: Int, base: Int, offs
 // type's own Close method) while the Word slot `armed` is nonzero; a move
 // out of the variable clears it. Bit k >= 1 of `armed` is set once the part
 // of the value whose IRMovedPart.bit is k moved out: the scope then closes
-// only the rest (ir_close_partial). `flag`: the Bool type row.
+// only the rest (ir_close_partial). `flag`: the Bool type row. A variable a
+// closure writes lives in a frame cell: `slot` is the cell's address then, and
+// `cell` the type row of the value in it (-1: `slot` holds the value itself).
 Close2: struct {
     slot: Int,
     armed: Int,
     glue: Int,
     members_only: Bool,
     flag: Int,
+    cell: Int{-1},
 }
 
 // One step from a value to a part it holds: the member at byte `offset` of
@@ -2073,6 +2144,8 @@ Place: struct {
     slot: Int,
     parent: Int,
     step: PartStep,
+    // Set where `slot` reads `parent` only on the path this Bool names.
+    test: Int{-1},
 }
 
 // The part at `path` of the value of the closing variable in `root`: bit
@@ -2392,7 +2465,7 @@ resolve_part_closes: fn(m: ^Module, p: Program, b: ^Builder) {
             loans.reverse()
             loop loans.len() > 0 { parts.push(loans.pop() ?? break) }
         }
-        row: b.f.slot_type[call.root]
+        row: if close.cell >= 0 { close.cell } else { b.f.slot_type[call.root] }
         callee: part_close_helper(^m, p, ^b, row, close.members_only, parts)
         if parts.len() > moved {
             loop parts.len() > moved { loans.push(parts.pop() ?? break) }
@@ -2427,14 +2500,18 @@ close_arm: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, members_only: Bool
     if slot < 0 || b.views.get(slot) != None {
         return
     }
-    glue: slot_close_glue(^m, p, ^b, slot, members_only, span)
+    ^cell: -1
+    loop binding in b.bindings {
+        if binding.slot == slot && binding.indirect >= 0 { cell = binding.indirect }
+    }
+    glue: if cell >= 0 { close_glue2(^m, p, ^b, cell, members_only, span) } else { slot_close_glue(^m, p, ^b, slot, members_only, span) }
     if glue < 0 {
         return
     }
     armed: new_slot(^b, word_row2(^m), SlotKind.Local, -1)
     emit2(^b.f, Op2.Const, armed, 1, -1, -1, b.line)
     flag: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
-    b.closes.push(Close2{slot: slot, armed: armed, glue: glue, members_only: members_only, flag: flag})
+    b.closes.push(Close2{slot: slot, armed: armed, glue: glue, members_only: members_only, flag: flag, cell: cell})
 }
 
 // A fresh temporary in `slot` that a call only read ends here: when its
@@ -2473,8 +2550,9 @@ end_operand: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation
 // level of the statement being built it is held until the statement ends
 // (ir_stmt) or an early exit leaves it (ir_exit_statement_guards). Anywhere
 // else the part is copied out (ir_copy_value) and the temporary ends now. A
-// temporary that closes closes once, before its drop, on either path. A part
-// with a drop and no clone, which a read moves out, is not ended here.
+// temporary that closes closes once, before its drop, on either path. A member
+// with a drop and no clone (a file) moves out instead of being copied, and the
+// temporary ends without it.
 end_read_base: fn(m: ^Module, p: Program, b: ^Builder, base: Int, read: Int, span: foundation.Span) -> Int {
     if base < 0 || failed2(b) || !b.fresh[base] || b.views.get(base) != None {
         return read
@@ -2482,40 +2560,180 @@ end_read_base: fn(m: ^Module, p: Program, b: ^Builder, base: Int, read: Int, spa
     drops: has_drop2(m, b, base)
     glue: slot_close_glue(^m, p, ^b, base, false, span)
     if failed2(b) || (glue < 0 && !drops) { return read }
-    if read >= 0 && has_drop2(m, b, read) && row_lacks_clone(^m, p, b.f.slot_type[read]) { return read }
+    moves: read >= 0 && has_drop2(m, b, read) && row_lacks_clone(^m, p, b.f.slot_type[read])
+    offset: if moves { taken_offset(^m, p, b, base, read) } else { -1 }
+    if moves && offset < 0 { return read }
+    // A part that closes may be given away (`eat(make().value)`): the
+    // temporary then closes what is left of it, as a variable does.
+    parts: glue >= 0 && read >= 0 && place_index(b, read) >= 0 && has_observable_close(^m, p, b.f.slot_type[read])
+    if parts { close_arm(^m, p, ^b, base, false, span) }
     if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
+        kept: if moves { take_part(^m, p, ^b, base, offset, read) } else { read }
         b.fresh[base] = false
         hold_statement_guard(^b, base, glue, drops)
-        return read
+        return kept
     }
     guard: ir_guard_pending(^m, p, ^b, base, span)
     // A Unit projection ends its receiver normally, with no value to copy.
-    copied: if read < 0 { -1 } else { copy_value(^m, p, ^b, read, span) }
+    copied: if {
+        read < 0 -> -1
+        moves -> take_part(^m, p, ^b, base, offset, read)
+        else -> copy_value(^m, p, ^b, read, span)
+    }
     unguard_lent_handle_base(^b, guard)
     if failed2(b) || (read >= 0 && copied < 0) { return -1 }
-    if glue >= 0 { close_call(^b, glue, base) }
-    release3(m, ^b, base)
+    if parts { close_rest(m, ^b, base) } else {
+        if glue >= 0 { close_call(^b, glue, base) }
+        release3(m, ^b, base)
+    }
     if copied < 0 { return copied }
     b.fresh[copied] = true
     lent: lent2(b, read)
     note_lent(^b, copied, lent)
 }
 
-// `list`, the List a loop walks, is a fresh temporary (`loop x in make()`):
-// the walk only reads it, and it ends with the loop. At the top level of the
-// statement being built it is held until the statement ends (ir_stmt) or an
-// early exit leaves it (ir_exit_statement_guards); true when it is not, and
-// the walk drops it after its last step (ir_list_walk).
-end_walked_temporary: fn(m: Module, b: ^Builder, list: Int) -> Bool {
-    if list < 0 || !b.fresh[list] || !has_drop2(m, b, list) || b.views.get(list) != None {
-        return false
+// The byte offset of `read` in `base` when it is a member lying there that can
+// be taken out (ir_take_part), else -1: a part behind a box, in a buffer or in
+// a variant's payload is not.
+priv taken_offset: fn(m: ^Module, p: Program, b: Builder, base: Int, read: Int) -> Int {
+    index: place_index(b, read)
+    if index < 0 || b.places[index].parent != base || b.places[index].step.selector != -1 { return -1 }
+    offset: b.places[index].step.offset
+    row: b.f.slot_type[read]
+    members: inline_members(^m, p, b.f.slot_type[base]) ?? return -1
+    loop member in members {
+        if member.offset == offset && member.ty == row && !member.boxed && zeroable(^m, p, row) { return offset }
     }
-    b.fresh[list] = false
-    if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
-        hold_statement_guard(^b, list, -1, true)
-        return false
+    -1
+}
+
+// Ends the fresh temporary `slot`, the variable-like holder ir_close_arm
+// made last: closes what is left of it once parts moved out, then drops it.
+// Its close record stays: ir_resolve_part_closes reads it at the body's end.
+close_rest: fn(m: Module, b: ^Builder, slot: Int) {
+    close_now(^b, slot)
+    release3(m, ^b, slot)
+}
+
+// Closes a held temporary's value: what is left of it when parts of it can
+// move out (ir_end_read_base), else all of it.
+close_guarded: fn(b: ^Builder, guard: StatementGuard) {
+    if closes2(b, guard.slot) { return close_now(^b, guard.slot) }
+    if guard.glue >= 0 { close_call(^b, guard.glue, guard.slot) }
+}
+
+// A hidden variable of type row `row` for the value a `??` fallback makes
+// while the carrier keeps its payload (ir_or_fallback). Only the fallback's
+// path fills it (ir_spare_fill), so a stop inside the fallback ends nothing
+// here; it closes where its scope ends, as a `let` there would.
+spare_value: fn(m: ^Module, p: Program, b: ^Builder, row: Int, span: foundation.Span) -> Int {
+    slot: temp2(m, ^b, row)
+    b.fresh[slot] = false
+    b.bindings.push(Binding{name: "", slot: slot, owned: false})
+    close_arm(^m, p, ^b, slot, false, span)
+    close_disarm(^b, slot)
+    slot
+}
+
+// The hidden variable `spare` takes the fallback's value in `value`.
+spare_fill: fn(m: ^Module, p: Program, b: ^Builder, spare: Int, value: Int) {
+    store2(^m, p, ^b, spare, value)
+    if has_drop2(m, b, spare) { reown(^b, Binding{name: "", slot: spare}) }
+    close_rearm(^b, spare)
+}
+
+// A value chosen between several: a valued `if`, match or block, or a `??`. A side may name a value another holder keeps (`look(if yes { row }
+// else { made() })`). Such a side lends its value and the holder closes it;
+// what a side makes goes to the hidden variable `spare`. A move out of the choice moves it out of the
+// holder on that arm's path only (ir_close_disarm).
+Choice: struct {
+    // The node that chooses, -1 for none.
+    node: Int,
+    spare: Int,
+    // The closing variables the choice found: a later one ends inside it.
+    held: Int,
+}
+
+// Whether `node`, an arm's value, may name a value another holder keeps.
+choice_names: fn(p: Program, b: Builder, node: Int) -> Bool {
+    kind: body_node2(p, b, node).kind
+    if kind == .Local(_) | .Field(_, _) | .OptField(_, _, _) | .Index(_, _, _, _, _, _) | .OrFallback(_, _, _) { return true }
+    choice_lends(p, b, node)
+}
+
+// Whether `node` chooses between values of which one may be lent.
+choice_lends: fn(p: Program, b: Builder, node: Int) -> Bool {
+    kind: body_node2(p, b, node).kind
+    if kind == .IfExpr(_, _, then_value, _, else_value) { return choice_names(p, b, then_value) || choice_names(p, b, else_value) }
+    if kind == .InlineBlock(body) && body.len() > 0 {
+        if body_stmt2(p, b, body[body.len() - 1]) == .ExprStmt(tail, _) { return choice_lends(p, b, tail) }
     }
-    true
+    false
+}
+
+// The choice `node` opens, or the one it is an arm of: with its hidden variable
+// when its value closes and an arm may lend it.
+choice_open: fn(m: ^Module, p: Program, b: ^Builder, node: Int) -> Choice {
+    if b.choice.node == node { return choice_side(b.choice, node) }
+    if b.mask < 0 && choice_lends(p, b, node) {
+        chosen: ty2(^m, p, b, node)
+        if value_type2(^m, p, untag2(m, p, chosen)) == .Val(row) {
+            if has_observable_close(^m, p, row) {
+                spare: spare_value(^m, p, ^b, row, body_node_span(p, b, node))
+                return Choice{node: node, spare: spare, held: b.closes.len()}
+            }
+        }
+    }
+    no_choice()
+}
+
+// The choice `choice` as its side `node` sees it.
+choice_side: fn(choice: Choice, node: Int) -> Choice { Choice{node: node, spare: choice.spare, held: choice.held} }
+
+no_choice: fn() -> Choice { Choice{node: -1, spare: -1, held: 0} }
+
+// Whether the value in `slot`, made since the statement guard `guards`, stays
+// with a holder that outlives the choice.
+choice_lent: fn(b: Builder, choice: Choice, slot: Int, guards: Int) -> Bool {
+    if slot < 0 || b.fresh[slot] || b.statement_guards.len() > guards { return false }
+    paths: place_paths(b, slot)
+    loop place in paths {
+        if close_index(b, place.root) >= choice.held { return false }
+    }
+    paths.len() > 0 || lent2(b, slot)
+}
+
+// Gives `result` the value of the arm on whose path `test` holds (-1: the only
+// one): where its holder keeps it, else out of the hidden variable.
+choice_arm: fn(m: ^Module, p: Program, b: ^Builder, choice: Choice, result: Int, slot: Int, guards: Int, test: Int) {
+    if choice_lent(b, choice, slot, guards) { choice_read(^b, result, slot, test) } else { choice_take(^m, p, ^b, choice.spare, result, slot, test) }
+}
+
+// The hidden variable `spare` takes the value a side made, `result` reads it.
+choice_take: fn(m: ^Module, p: Program, b: ^Builder, spare: Int, result: Int, slot: Int, test: Int) {
+    spare_fill(^m, p, ^b, spare, slot)
+    if !failed2(b) { choice_read(^b, result, spare, test) }
+}
+
+// `result` is the value in `source`, in place, where `test` holds (-1: on
+// every path that gets here), so a move out of it leaves `source` too
+// (ir_place_paths).
+choice_read: fn(b: ^Builder, result: Int, source: Int, test: Int) {
+    move_at: emit2(^b.f, Op2.Move, result, source, -1, -1, b.line)
+    b.f.borrow_moves.push(move_at)
+    b.places.push(Place{slot: result, parent: source, step: PartStep{selector: WHOLE_STEP, offset: 0}, test: test})
+    if lent2(b, source) { b.lent[result] = true }
+}
+
+// Whether the value in `slot` is part of a temporary that ends with the
+// statement being built, whose guards start at `first` (ir_end_read_base).
+part_of_guarded: fn(b: Builder, slot: Int, first: Int) -> Bool {
+    loop place in place_paths(b, slot) {
+        loop index in first..<b.statement_guards.len() {
+            if b.statement_guards[index].slot == place.root { return true }
+        }
+    }
+    false
 }
 
 // A fresh value ended in place (`close(make.move()("x"))`, `consume(make("x"))`),
@@ -2538,10 +2756,10 @@ close_fresh: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation
 close_note: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, parent: Int, step: PartStep) {
     // A part of a lent value is lent too.
     if slot >= 0 && lent2(b, parent) { b.lent[slot] = true }
-    if slot < 0 || parent < 0 || b.closes.len() == 0 {
+    if slot < 0 || parent < 0 || (b.closes.len() == 0 && !b.fresh[parent]) {
         return
     }
-    if !closes2(b, parent) && place_index(b, parent) < 0 {
+    if !b.fresh[parent] && !closes2(b, parent) && place_index(b, parent) < 0 && spare_index(b, parent) < 0 {
         return
     }
     row: b.f.slot_type[slot]
@@ -2562,6 +2780,10 @@ note_lent: fn(b: ^Builder, slot: Int, lent: Bool) -> Int {
     slot
 }
 
+// The slot a close record names for `slot`: the cell it was read out of
+// (IRBuilder.cell_reads), else itself.
+close_root: fn(b: Builder, slot: Int) -> Int { b.cell_reads.get(slot) ?? slot }
+
 // The latest b.closes row of the variable in `slot`, -1 for none.
 close_index: fn(b: Builder, slot: Int) -> Int {
     ^index: b.closes.len() - 1
@@ -2580,20 +2802,31 @@ close_disarm: fn(b: ^Builder, slot: Int) {
     if slot < 0 || b.closes.len() == 0 {
         return
     }
+    root: close_root(b, slot)
     ^whole: false
     loop index in 0..<b.closes.len() {
         close: b.closes[index]
-        if close.slot != slot { skip }
+        if close.slot != root { skip }
         emit2(^b.f, Op2.Const, close.armed, 0, -1, -1, b.line)
         whole = true
     }
     if whole {
         return
     }
-    place: place_path(b, slot)
-    if place.root < 0 {
-        return
+    loop place in place_paths(b, slot) {
+        ^inner: place.tests.len()
+        loop inner > 0 {
+            inner -= 1
+            open_if(^b.f, place.tests[inner], b.line)
+        }
+        disarm_path(^b, place)
+        loop _ in place.tests { end2(^b.f, b.line) }
     }
+}
+
+// Marks the part at `place` as moved out of its closing variable.
+disarm_path: fn(b: ^Builder, place: PlacePath) {
+    if place.path.len() == 0 { return close_disarm(^b, place.root) }
     bit: moved_bit(^b, place.root, place.path)
     if bit < 0 {
         return
@@ -2646,13 +2879,32 @@ close_keep_on_copy: fn(m: ^Module, p: Program, row: Int) -> Bool {
     has_table
 }
 
+// `owned` is a copy of `source` whose holder closes it from here on: the
+// tables `source` keeps of its own end, and its own Close is disarmed. Every
+// copy that hands its close over ends here.
+copy_handed: fn(m: ^Module, p: Program, b: ^Builder, source: Int, owned: Int, span: foundation.Span) {
+    copied_storage_end(^m, p, ^b, source, owned, span)
+    close_handed(^m, p, ^b, source, owned)
+}
+
+// Frees the tables `source`, a closing variable or a part of one, still holds
+// once `owned` took its resources with tables of its own: the Close that would
+// have freed them is about to be disarmed (close_handed).
+priv copied_storage_end: fn(m: ^Module, p: Program, b: ^Builder, source: Int, owned: Int, span: foundation.Span) {
+    if source < 0 || owned < 0 || owned == source || b.closes.len() == 0 { return }
+    row: b.f.slot_type[source]
+    if place_paths(b, source).len() == 0 || !has_observable_close(^m, p, row) { return }
+    glue: storage_glue(^m, p, ^b, row, span)
+    if glue >= 0 { close_call(^b, glue, source) }
+}
+
 // Disarms `source`'s scope-exit Close after a handoff produced `owned` for a
 // consumer: disarms on a move (`owned == source`) or when the copy does not
 // leave independent buffers, and keeps `source` armed when a deep copy left
 // `source` still owning its own table buffers.
 close_handed: fn(m: ^Module, p: Program, b: ^Builder, source: Int, owned: Int) {
     if source < 0 || owned < 0 || b.closes.len() == 0 { return }
-    if !closes2(b, source) && place_index(b, source) < 0 { return }
+    if !closes2(b, source) && place_paths(b, source).len() == 0 { return }
     if owned == source || !close_keep_on_copy(^m, p, b.f.slot_type[source]) {
         close_disarm(^b, source)
     }
@@ -2724,19 +2976,29 @@ close_now: fn(b: ^Builder, slot: Int) {
     loop part in b.moved {
         if part.root == slot { moves = true }
     }
+    ^value: slot
+    if close.cell >= 0 {
+        value = new_slot(^b, close.cell, SlotKind.Temp, -1)
+        emit2(^b.f, Op2.Load, value, slot, 0, -1, b.line)
+    }
     if moves {
-        start: args2(^b.f, [Int]{slot, close.armed})
+        start: args2(^b.f, [Int]{value, close.armed})
         call: emit2(^b.f, Op2.Call, -1, -1, start, 2, b.line)
         b.part_closes.push(PartClose{at: call, root: slot})
-    } else { close_call(^b, close.glue, slot) }
+    } else { close_call(^b, close.glue, value) }
     end2(^b.f, b.line)
     if owned >= 0 { end2(^b.f, b.line) }
 }
 
+// Whether `slot` reads a part of a value another variable keeps.
+reads_in_place: fn(b: Builder, slot: Int) -> Bool { place_paths(b, slot).len() > 0 }
+
 // Whether the variable in `slot` closes its value.
 closes2: fn(b: Builder, slot: Int) -> Bool {
+    if b.closes.len() == 0 { return false }
+    root: close_root(b, slot)
     loop close in b.closes {
-        if close.slot == slot { return true }
+        if close.slot == root { return true }
     }
     false
 }

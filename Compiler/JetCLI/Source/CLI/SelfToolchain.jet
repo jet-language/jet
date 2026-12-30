@@ -68,7 +68,19 @@ PINNED_VERBS: [String]{"run", "build", "test", "check", "fill", "jobs"}
 
 TREE_IDENTITY: "Compiler/JetCLI/.jet/build/IDENTITY"
 
-// The project's pin report, or, in a Jet toolchain tree where no project
+// Finding checkout sources authorizes reading them only. An editor may
+// start the checkout's compiler when the user explicitly selected this
+// tree. Relative names depend on the workspace the editor opened.
+editor_toolchain: fn(directory: String) -[FS, Env]> String? {
+    selected: cli_sys.get(TOOLCHAIN_ROOT_ENV) ?? return None
+    if !cli_files.is_absolute(selected) { return None }
+    root: cli_files.realpath(selected) !! return None
+    tree: enclosing_toolchain(directory) ?? return None
+    if tree != root { return None }
+    Val(root)
+}
+
+// The project's pin report, or, in a selected Jet toolchain tree where no project
 // pins a toolchain, the tree's: the jet its compiler build wrote is the
 // toolchain that tree selects. Either report's `binary:` line is the jet
 // `jet self lsp` hands the workspace's language server to
@@ -84,7 +96,7 @@ self_toolchain: fn(json: Bool) -[FS, Env]> Plan4 {
     if root == .Val(path) {
         if pin_read.trust_pin_declared(path) { return renderable(pin_read.trust_pin_report(path), json) }
     }
-    if enclosing_toolchain(cwd) == .Val(tree) { return renderable(tree_toolchain_report(tree), json) }
+    if editor_toolchain(cwd) == .Val(tree) { return renderable(tree_toolchain_report(tree), json) }
     if root == .Val(path) { return renderable(pin_read.trust_pin_report(path), json) }
     done2("", "Error: `jet self toolchain` needs a project — no `package.jet` found here or above\n", verbs.EXIT_USER_ERROR2)
 }
@@ -92,7 +104,7 @@ self_toolchain: fn(json: Bool) -[FS, Env]> Plan4 {
 // The jet the workspace at `directory` selects, as `jet self toolchain`
 // there reports it, when that is not the running jet: a pinned project's
 // realized toolchain when the pin is another than this jet
-// (trust_pin_other), else the jet the enclosing toolchain tree's compiler
+// (trust_pin_other), else the jet the explicitly selected tree's compiler
 // build wrote. None when the workspace selects this jet, or names one that
 // is not there to run.
 selected_jet: fn(directory: String) -[FS, Env]> String? {
@@ -106,7 +118,7 @@ selected_jet: fn(directory: String) -[FS, Env]> String? {
             }
         }
     }
-    tree: enclosing_toolchain(directory) ?? return None
+    tree: editor_toolchain(directory) ?? return None
     binary: authority_path(tree, TREE_JET)
     if !cli_files.is_file(binary) { return None }
     other_jet(binary)

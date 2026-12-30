@@ -32,6 +32,7 @@
 // The jet.runtime.db vfs_* leaves and core.mem.__process_shared.
 use {
     core: core
+    aead: __core_crypto_aead
     rt: jet.runtime.db
     base: __core_db_base
     __core_db_base.[SQLError]
@@ -1221,46 +1222,17 @@ os_random_bytes: fn(n: Int) -[DB]> [U8] {
     result
 }
 
-// The RFC 7539 ChaCha20 block function (random.c chacha_block): twenty
-// rounds over the 16-word state, added back to the input, as 64
-// little-endian bytes.
+// The context's key words are overwritten by the generator's own.
+CHACHA_NO_KEY: [U8]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+
+// The keystream block of the generator's 16 state words (random.c
+// chacha_block), from Core's one ChaCha20.
 chacha_block: fn(input: [Int]) -> [U8] {
-    ^x: input.copy()
-    loop _i in 0..<10 {
-        chacha_qr(^x, 0, 4, 8, 12)
-        chacha_qr(^x, 1, 5, 9, 13)
-        chacha_qr(^x, 2, 6, 10, 14)
-        chacha_qr(^x, 3, 7, 11, 15)
-        chacha_qr(^x, 0, 5, 10, 15)
-        chacha_qr(^x, 1, 6, 11, 12)
-        chacha_qr(^x, 2, 7, 8, 13)
-        chacha_qr(^x, 3, 4, 9, 14)
-    }
-    ^out: [U8]{}
-    loop i in 0..<16 {
-        w: (x[i] + input[i]) & U32_MASK
-        out.push(U8{w & 255})
-        out.push(U8{(w >> 8) & 255})
-        out.push(U8{(w >> 16) & 255})
-        out.push(U8{(w >> 24) & 255})
-    }
-    out
+    ^c: aead.chacha20_context(CHACHA_NO_KEY)
+    loop i in 0..<16 { c.state[i] = U32{input[i]} }
+    aead.chacha20_block(^c)
+    c.stream.copy()
 }
-
-// random.c QR(a, b, c, d): one ChaCha quarter round on 32-bit words.
-chacha_qr: fn(x: ^[Int], a: Int, b: Int, c: Int, d: Int) {
-    x[a] = (x[a] + x[b]) & U32_MASK
-    x[d] = chacha_rotl(x[d] ~ x[a], 16)
-    x[c] = (x[c] + x[d]) & U32_MASK
-    x[b] = chacha_rotl(x[b] ~ x[c], 12)
-    x[a] = (x[a] + x[b]) & U32_MASK
-    x[d] = chacha_rotl(x[d] ~ x[a], 8)
-    x[c] = (x[c] + x[d]) & U32_MASK
-    x[b] = chacha_rotl(x[b] ~ x[c], 7)
-}
-
-// random.c ROTL on a 32-bit word.
-chacha_rotl: fn(v: Int, n: Int) -> Int { ((v << n) | v >> (32 - n)) & U32_MASK }
 
 // Opt-in process-wide VFS mutation and sync boundary trace recorder.
 // Inactive (zero I/O and zero locks: single atomic load fast path) unless

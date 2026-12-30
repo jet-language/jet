@@ -99,7 +99,29 @@
 // it replaces is inline, so overwriting it frees nothing, and the drops of
 // the passes' partial totals only free memory. After the leaf, i = n and
 // the total is inline, so the Loop's one pass leaves by its exit test.
+//
+// A Loop that makes each Float element from the elements at the same place in
+// its lists (`y[i] += scale * x[i]`) gets a leaf of its own, written from what
+// one pass does (X64/Each.jet), and goes on from the index the leaf returns:
+//
+//     if n - i >= 8 and n <= every other list's length
+//       i <- each(i, n, lists.., Floats..)
+//     end
+//     <the Loop as it was, for the last few elements>
+//
+// Such a Loop has one way out, its index test, first in the pass; it loads and
+// stores Float elements at the index only, with + - * / and square roots
+// between them, and steps the index by 1 last. Each element goes through the
+// same IEEE operations in the same order, so its bits are the Loop's; the leaf
+// does nothing when an element it stores lies near one of another list.
+//
+// A Loop over lists of U8 (`out[i] = U8{Int{a[i]} * gain >> 8}`) goes the
+// same way: + - * >> & | ^ on Ints made from the elements, on literals and on
+// Ints the Loop doesn't change. The leaf proves the Ints small, or there is
+// none; it passes an element whose value is no U8 back to the Loop, which
+// stops at it.
 use {
+    each_mod: jet_backend.each
     int_sum: jet_backend.int_sum
     threads_mod: jet_foundation.threads
 }
@@ -137,6 +159,14 @@ ReduceLoop: struct {
     high: Int,
     low_out: Bool,
     high_out: Bool,
+    // An each loop's: what a pass does (X64/Each.jet), its leaf's row, the
+    // lists' data, the Floats (for bytes: Ints) that stay and the lengths its
+    // tests check.
+    spec: String{""},
+    leaf: Int{-1},
+    lists: [Int]{[Int]{}},
+    floats: [Int]{[Int]{}},
+    limits: [Int]{[Int]{}},
 }
 
 // The leaf's function name; its key is "jet_<name>#asm".
@@ -202,20 +232,20 @@ search_part: fn(view: shared3.Module, functions: ^^[shared3.Function]) -> Part2 
 }
 
 // Rewrites only the changed loop functions in `parts[at..]`.
-priv opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [Int], changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[shared3.Function]] {
+priv ir_opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [Int], changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[shared3.Function]] {
     ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(opt_reduce_rewrite_part_sparse(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], changed_pos, taken, leaves, word_row))
+        done.push(ir_opt_reduce_rewrite_part_sparse(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], changed_pos, taken, leaves, word_row))
         return done
     }
     head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     start: bounds[at]
     ir_opt_reduce_rewrite_group: #Task(.Group) {
         head: #Task ^^head_rows {
-            opt_reduce_rewrite_part_sparse(^^head_rows, start, changed_pos, taken, leaves, word_row)
+            ir_opt_reduce_rewrite_part_sparse(^^head_rows, start, changed_pos, taken, leaves, word_row)
         }
-        rest: opt_reduce_rewriters_sparse(^parts, bounds, changed_pos, taken, leaves, word_row, at + 1)
+        rest: ir_opt_reduce_rewriters_sparse(^parts, bounds, changed_pos, taken, leaves, word_row, at + 1)
         done.try_reserve(parts.len() - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -223,7 +253,7 @@ priv opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [Int]
     done
 }
 
-priv opt_reduce_rewrite_part_sparse: fn(functions: ^^[shared3.Function], start: Int, changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int) -> [shared3.Function] {
+priv ir_opt_reduce_rewrite_part_sparse: fn(functions: ^^[shared3.Function], start: Int, changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int) -> [shared3.Function] {
     ^rows: functions.move()
     loop row in 0..<rows.len() {
         rewrite2(^rows[row], taken[changed_pos[start + row]], leaves, word_row)
@@ -244,10 +274,10 @@ changed2: fn(taken: [[ReduceLoop]]) -> [Int] {
 // the next row after `bodies` in the order the Loops (`taken`, by body)
 // first call it; -1 when none does.
 leaves2: fn(m: shared3.Module, taken: [[ReduceLoop]]) -> [Int] {
-    opt_reduce_leaves_at(m, taken, taken.len())
+    ir_opt_reduce_leaves_at(m, taken, taken.len())
 }
 
-priv opt_reduce_leaves_at: fn(m: shared3.Module, taken: [[ReduceLoop]], bodies: Int) -> [Int] {
+priv ir_opt_reduce_leaves_at: fn(m: shared3.Module, taken: [[ReduceLoop]], bodies: Int) -> [Int] {
     ^leaves: [Int]{}
     loop kind in 0..<REDUCE_KINDS {
         leaves.push(shared3.keyed_function(m, reduce_key(kind)) ?? -1)
@@ -255,6 +285,7 @@ priv opt_reduce_leaves_at: fn(m: shared3.Module, taken: [[ReduceLoop]], bodies: 
     ^row: bodies
     loop plans in taken {
         loop plan in plans {
+            if plan.spec != "" { skip }
             if leaves[plan.kind] < 0 {
                 leaves[plan.kind] = row
                 row += 1
@@ -363,6 +394,14 @@ loops2: fn(m: shared3.Module, f: ^shared3.Function, report: ^shared3.Report) -> 
     loop at in 0..<f.op.len() {
         if f.op[at] != .Loop { skip }
         found: reduce_loop(m, f, at, first, latest)
+        if found.reason != "" {
+            if each_loop(m, f, at, first, latest) == .Val(plan) {
+                taken.push(plan.copy())
+                report.reduced += 1
+                report.reductions.push("each element {shared3.name2(m, f.name)}: vectorized ({plan.spec})")
+                skip
+            }
+        }
         what: if {
             found.plan.kind == shared3.REDUCE_SUM -> "sum"
             reduce_is_fill(found.plan.kind) -> "fill"
@@ -402,7 +441,8 @@ reduce_collapse_versioned: fn(f: ^shared3.Function, latest: [Int], taken: ^[Redu
             i += 1
             skip
         }
-        if p1.kind != p2.kind || p1.total != p2.total || p1.index != p2.index {
+        // An each leaf leaves short runs to the Loop, so the fast copy stays.
+        if p1.kind != p2.kind || p1.spec != "" || p1.total != p2.total || p1.index != p2.index {
             i += 1
             skip
         }
@@ -489,7 +529,9 @@ rewrite2: fn(f: ^shared3.Function, taken: [ReduceLoop], leaves: [Int], word_row:
     ^pending: 0
     loop at in 0..<f.op.len() {
         if pending < taken.len() && taken[pending].at == at {
-            reduce_call(^f, ^code, taken[pending], leaves[taken[pending].kind], word_row)
+            if taken[pending].spec != "" { each_call(^f, ^code, taken[pending], word_row) } else {
+                reduce_call(^f, ^code, taken[pending], leaves[taken[pending].kind], word_row)
+            }
             pending += 1
         }
         shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], f.code_line[at])
@@ -501,6 +543,354 @@ rewrite2: fn(f: ^shared3.Function, taken: [ReduceLoop], leaves: [Int], word_row:
     f.c = code.c.move()
     f.code_line = code.line.move()
     shared3.compact(^f)
+}
+
+// What a slot of an each loop's pass holds: the index, 8 times it, the
+// address of list `at`'s element there, the value operation `at` makes,
+// whether the index has reached slot `at`, or what the Loop doesn't change.
+EachSort: enum { Index, Bytes, Place, Value, Past, Same }
+
+EachSlot: struct { slot: Int, sort: EachSort, at: Int }
+
+each_slot: fn(f: shared3.Function, at: Int, end: Int, slots: [EachSlot], slot: Int) -> EachSlot? {
+    loop known in slots {
+        if known.slot == slot { return Val(known.copy()) }
+    }
+    if slot < 0 || reduce_writes(f, at, end, slot) > 0 { return None }
+    Val(EachSlot{slot: slot, sort: .Same, at: slot})
+}
+
+// The place of `slot` in `list`, by what it holds (ir_reduce_same); added
+// when new, -1 when the list is full.
+each_place: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, list: ^[Int], slot: Int, most: Int) -> Int {
+    loop (k, other) in list {
+        if reduce_same(m, f, at, end, other, slot, 0) { return k }
+    }
+    if list.len() >= most { return -1 }
+    list.push(slot)
+    list.len() - 1
+}
+
+each_letter: fn(k: Int) -> String { "abcdefghijklmnopqrstuvwxyz".slice(k, k + 1) }
+
+is_byte: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool {
+    row: f.slot_type[slot]
+    m.types[row].kind == .Word && m.types[row].size == 1 && !m.types[row].signed
+}
+
+is_float: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool { slot >= 0 && m.types[f.slot_type[slot]].kind == .Float }
+
+// The plan of the Loop at `at` when it is an each loop, as the header
+// comment says.
+each_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], latest: [Int]) -> ReduceLoop? {
+    end: f.a[at]
+    if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return None }
+    // Its way out, which names the index and the bound; and its stores, all of
+    // Floats or all of bytes.
+    ^exit: -1
+    ^writes: 0
+    ^bytes: 0
+    loop k in (at + 1)..<end {
+        if f.op[k] == .Loop { return None }
+        if f.op[k] == .BrIf && exit < 0 { exit = k }
+        if f.op[k] == .Store {
+            writes += 1
+            if is_byte(m, f, f.c[k]) { bytes += 1 } else if !is_float(m, f, f.c[k]) { return None }
+        }
+    }
+    of_bytes: bytes > 0
+    if exit < 0 || writes == 0 || (of_bytes && bytes != writes) || f.b[exit] < 1 { return None }
+    test: reduce_def(f, at, end, f.a[exit])
+    if test < 0 || test > exit || f.op[test] != .Ge { return None }
+    index: f.a[test]
+    bound: f.b[test]
+    if index < f.param_count || !reduce_counter(m, f, index) || !reduce_counter(m, f, bound) || reduce_writes(f, at, end, index) != 1 || !reduce_invariant(m, f, at, end, bound, 0) { return None }
+    poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
+    turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
+    ^slots: [EachSlot]{EachSlot{slot: index, sort: .Index, at: index}}
+    ^lists: [Int]{}
+    ^floats: [Int]{}
+    ^limits: [Int]{}
+    // Per list and per Float the operation that has its value, -1 for none.
+    ^in_list: [Int]{}
+    ^in_float: [Int]{}
+    ^ops: [String]{}
+    ^stepped: false
+    ^k: at + 1
+    loop k < end - 1 {
+        op: f.op[k]
+        a: f.a[k]
+        b: f.b[k]
+        dst: shared3.x64_write(f, k)
+        if op == .Nop {
+            k += 1
+            skip
+        }
+        if stepped && op != .Const { return None }
+        // A slot the pass writes lives within it.
+        if dst >= 0 && dst != index && (dst < f.param_count || first[dst] != k || latest[dst] > end) { return None }
+        if op == .Call && dst >= 0 && (a == poll || a == turn) && f.op[k + 1] == .If && f.a[k + 1] == dst && f.b[k + 1] < 0 {
+            if k < exit { return None }
+            k = f.c[k + 1] + 1
+            skip
+        }
+        if op == .If {
+            // A test of another list's length, which the leaf call rules out.
+            past: each_slot(f, at, end, slots, a) ?? return None
+            if past.sort != .Past || b >= 0 || f.op[f.c[k] - 1] != .Unreachable { return None }
+            if !reduce_same(m, f, at, end, past.at, bound, 0) && each_place(m, f, at, end, ^limits, past.at, 4) < 0 { return None }
+            k = f.c[k] + 1
+            skip
+        }
+        if op == .BrIf {
+            if k != exit { return None }
+            k += 1
+            skip
+        }
+        if op == .Const || (of_bytes && op == .DataAddress) {
+            slots.push(EachSlot{slot: dst, sort: .Same, at: dst})
+            k += 1
+            skip
+        }
+        if op == .Store {
+            place: each_slot(f, at, end, slots, a) ?? return None
+            if place.sort != .Place || b != 0 { return None }
+            value: each_value(m, f, at, end, slots, f.c[k], of_bytes, ^floats, ^in_float, ^ops)
+            if value < 0 { return None }
+            ops.push("w{each_letter(place.at)}{each_letter(value)}")
+            in_list[place.at] = value
+            k += 1
+            skip
+        }
+        if of_bytes && op == .Drop {
+            // A small Int owns nothing.
+            dropped: each_slot(f, at, end, slots, a) ?? return None
+            if dropped.sort != .Value { return None }
+            k += 1
+            skip
+        }
+        if of_bytes && op == .CallRuntime && dst >= 0 && is_byte(m, f, dst) && f.c[k] == 5 && shared3.calls_route(m, f, k, "jet_int_checked_fixed") {
+            // `U8{value}`, which stops when it isn't one.
+            value: each_value(m, f, at, end, slots, f.args[b], of_bytes, ^floats, ^in_float, ^ops)
+            if value < 0 || !reduce_is_const(f, at, end, f.args[b + 1], 4) { return None }
+            slots.push(EachSlot{slot: dst, sort: .Value, at: value})
+            k += 1
+            skip
+        }
+        if dst < 0 || (k < exit && k != test && op != .Load) { return None }
+        left: each_slot(f, at, end, slots, a) ?? return None
+        if op == .Load {
+            if left.sort == .Place {
+                if b != 0 || !(if of_bytes { is_byte(m, f, dst) } else { is_float(m, f, dst) }) { return None }
+                if in_list[left.at] < 0 {
+                    ops.push("l{each_letter(left.at)}a")
+                    in_list[left.at] = ops.len() - 1
+                }
+                slots.push(EachSlot{slot: dst, sort: .Value, at: in_list[left.at]})
+            } else {
+                // A word of a List header or a struct, which no Float element
+                // the pass stores lies in (see a fill's loads).
+                through: m.types[f.slot_type[a]]
+                if left.sort != .Same || m.types[f.slot_type[dst]].size != 8 || through.kind != .Aggregate || through.size < 24 || !reduce_invariant(m, f, at, end, dst, 0) { return None }
+                slots.push(EachSlot{slot: dst, sort: .Same, at: dst})
+            }
+            k += 1
+            skip
+        }
+        if op == .Move || op == .Copy {
+            if m.types[f.slot_type[a]].kind == .Int && left.sort != .Index && !(of_bytes && left.sort == .Value) { return None }
+            slots.push(EachSlot{slot: dst, sort: left.sort, at: if left.sort == .Same { dst } else { left.at }})
+            if left.sort == .Same && !reduce_invariant(m, f, at, end, dst, 0) { return None }
+            k += 1
+            skip
+        }
+        if is_float(m, f, dst) {
+            letter: if op == .Add { "p" } else if op == .Sub { "m" } else if op == .Mul { "t" } else if op == .Div { "d" } else if op == .Sqrt { "q" } else { "" }
+            if letter == "" { return None }
+            if !is_float(m, f, a) { return None }
+            x: each_value(m, f, at, end, slots, a, of_bytes, ^floats, ^in_float, ^ops)
+            y: if op == .Sqrt { 0 } else { each_value(m, f, at, end, slots, b, of_bytes, ^floats, ^in_float, ^ops) }
+            if x < 0 || y < 0 { return None }
+            ops.push("{letter}{each_letter(x)}{each_letter(y)}")
+            slots.push(EachSlot{slot: dst, sort: .Value, at: ops.len() - 1})
+            if ops.len() > each_mod.X64_EACH_VALUES - 4 { return None }
+            k += 1
+            skip
+        }
+        if of_bytes && dst != index && m.types[f.slot_type[dst]].kind == .Int {
+            letter: if op == .Add { "p" } else if op == .Sub { "m" } else if op == .Mul { "t" } else if op == .BitAnd { "a" } else if op == .BitOr { "o" } else if op == .BitXor { "x" } else if op == .Shr { "r" } else { "" }
+            if letter == "" || m.types[f.slot_type[a]].kind != .Int { return None }
+            x: each_value(m, f, at, end, slots, a, of_bytes, ^floats, ^in_float, ^ops)
+            y: if op == .Shr { reduce_const(f, at, end, b) ?? -1 } else { each_value(m, f, at, end, slots, b, of_bytes, ^floats, ^in_float, ^ops) }
+            if x < 0 || y < 0 || y > 25 { return None }
+            ops.push("{letter}{each_letter(x)}{each_letter(y)}")
+            slots.push(EachSlot{slot: dst, sort: .Value, at: ops.len() - 1})
+            if ops.len() > each_mod.X64_EACH_VALUES - 4 { return None }
+            k += 1
+            skip
+        }
+        right: each_slot(f, at, end, slots, b) ?? return None
+        if op == .Ge {
+            if left.sort != .Index || right.sort != .Same || !reduce_counter(m, f, b) { return None }
+            slots.push(EachSlot{slot: dst, sort: .Past, at: b})
+        } else if op == .Mul {
+            if f.c[k] != shared3.OVERFLOW_WRAP { return None }
+            by: if left.sort == .Index { b } else if right.sort == .Index { a } else { return None }
+            if !reduce_is_const(f, at, end, by, 8) { return None }
+            slots.push(EachSlot{slot: dst, sort: .Bytes, at: index})
+        } else if op == .Add && dst == index {
+            if a != index || !reduce_is_const(f, at, end, b, 1) { return None }
+            stepped = true
+        } else if op == .Add {
+            if f.c[k] != shared3.OVERFLOW_WRAP { return None }
+            step: if of_bytes { EachSort.Index } else { EachSort.Bytes }
+            base: if left.sort == .Same && right.sort == step { a } else if left.sort == step && right.sort == .Same { b } else { return None }
+            list: each_place(m, f, at, end, ^lists, base, each_mod.X64_EACH_LISTS)
+            if list < 0 { return None }
+            if list >= in_list.len() { in_list.push(-1) }
+            slots.push(EachSlot{slot: dst, sort: .Place, at: list})
+        } else { return None }
+        k += 1
+    }
+    if !stepped || ops.len() > each_mod.X64_EACH_VALUES { return None }
+    spec: "{if of_bytes { "u" } else { "b" }}{lists.len()}s{floats.len()}{ops.join("")}"
+    if each_mod.x64_each_leaf(spec).bytes.len() == 0 { return None }
+    ^plan: reduce_declined(shared3.REDUCE_EACH, "").plan
+    plan.at = at
+    plan.index = index
+    plan.bound = bound
+    plan.spec = spec
+    plan.lists = lists.move()
+    plan.floats = floats.move()
+    plan.limits = limits.move()
+    Val(plan)
+}
+
+// The operation that has `slot`'s value, a Float's or for bytes a small Int's.
+// One that stays gets it here, for bytes as a literal where it is one; -1
+// when it has none.
+each_value: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, slots: [EachSlot], slot: Int, of_bytes: Bool, floats: ^[Int], in_float: ^[Int], ops: ^[String]) -> Int {
+    known: each_slot(f, at, end, slots, slot) ?? return -1
+    if known.sort == .Value { return known.at }
+    if known.sort != .Same { return -1 }
+    loop (k, other) in floats {
+        if other == slot { return in_float[k] }
+    }
+    if of_bytes {
+        if reduce_const(f, at, end, slot) == .Val(literal) {
+            if literal < 0 || literal >= 676 { return -1 }
+            ops.push("c{each_letter(literal /% 26)}{each_letter(literal %% 26)}")
+            return ops.len() - 1
+        }
+        if m.types[f.slot_type[slot]].kind != .Int { return -1 }
+    }
+    if floats.len() >= each_mod.X64_EACH_FLOATS { return -1 }
+    ops.push("s{each_letter(floats.len())}a")
+    floats.push(slot)
+    in_float.push(ops.len() - 1)
+    ops.len() - 1
+}
+
+each_key: fn(spec: String) -> String { "{each_mod.X64_EACH_PREFIX}{spec}#asm" }
+
+// Gives every each plan its leaf's row: the module's, else the next one after
+// the kinds' `leaves`; returns the specs of the new rows in order.
+each_rows: fn(m: shared3.Module, taken: ^[[ReduceLoop]], leaves: [Int], bodies: Int) -> [String] {
+    ^next: bodies
+    loop row in leaves {
+        if row >= bodies { next += 1 }
+    }
+    ^specs: [String]{}
+    loop id in 0..<taken.len() {
+        loop at in 0..<taken[id].len() {
+            if taken[id][at].spec == "" { skip }
+            if shared3.keyed_function(m, each_key(taken[id][at].spec)) == .Val(row) {
+                taken[id][at].leaf = row
+                skip
+            }
+            ^place: -1
+            loop (k, spec) in specs {
+                if spec == taken[id][at].spec { place = k }
+            }
+            if place < 0 {
+                place = specs.len()
+                specs.push(taken[id][at].spec.copy())
+            }
+            taken[id][at].leaf = next + place
+        }
+    }
+    specs
+}
+
+// Appends the each leaves of `specs` at their rows (each_rows).
+add_each_leaves: fn(m: ^shared3.Module, functions: ^[shared3.Function], specs: [String], word_row: Int) {
+    float_row: if specs.len() > 0 { shared3.scalar_type_row(^m, foundation.TYPE_ID_FLOAT) } else { -1 }
+    loop spec in specs {
+        name: "rt_each_{spec}"
+        ^f: shared3.function_new(^m, name, each_key(spec), "jet_{name}__asm", "", 0)
+        ^regs: [Int]{encoder.X64_RDI, encoder.X64_RSI}
+        ^_: shared3.slot2(^f, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "first"), 0)
+        ^_: shared3.slot2(^f, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "end"), 0)
+        shape: spec.bytes()
+        loop list in 0..<(Int{shape[1]} - 48) {
+            ^_: shared3.slot2(^f, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, "list"), 0)
+            regs.push(([Int]{encoder.X64_RDX, encoder.X64_RCX, encoder.X64_R8, encoder.X64_R9})[list])
+        }
+        of_bytes: Int{shape[0]} == each_mod.OF_BYTES
+        loop float in 0..<(Int{shape[3]} - 48) {
+            ^_: shared3.slot2(^f, if of_bytes { word_row } else { float_row }, shared3.SlotKind.Param, shared3.intern_name(^m, "same"), 0)
+            if of_bytes { regs.push(([Int]{encoder.X64_RDX, encoder.X64_RCX, encoder.X64_R8, encoder.X64_R9})[Int{shape[1]} - 48 + float]) }
+        }
+        f.result = word_row
+        f.asm = true
+        f.asm_code = each_mod.x64_each_leaf(spec).bytes
+        f.asm_regs = regs.move()
+        f.asm_result = encoder.X64_RAX
+        shared3.function_bind_name(^m, f.key, functions.len())
+        functions.push(f)
+    }
+}
+
+// The each leaf's call in front of the Loop `plan.at`.
+each_call: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: ReduceLoop, word_row: Int) {
+    line: f.code_line[plan.at]
+    end: f.a[plan.at]
+    ^bool_row: -1
+    loop k in (plan.at + 1)..<end {
+        if f.op[k] == .BrIf {
+            bool_row = f.slot_type[f.a[k]]
+            break
+        }
+    }
+    bound_value: reduce_value(^f, ^code, plan.at, end, plan.bound, line)
+    bound: reduce_word(^f, ^code, bound_value, word_row, line)
+    first: reduce_word(^f, ^code, plan.index, word_row, line)
+    left: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Sub, left, bound, first, shared3.OVERFLOW_WRAP, line)
+    reduce_test_const(^f, ^code, .Ge, left, 8, bool_row, word_row, line)
+    ^opened: 1
+    loop slot in plan.limits {
+        limit_value: reduce_value(^f, ^code, plan.at, end, slot, line)
+        limit: reduce_word(^f, ^code, limit_value, word_row, line)
+        within: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+        shared3.opt_code_put(^code, .Le, within, bound, limit, -1, line)
+        shared3.opt_code_put(^code, .If, -1, within, -1, -1, line)
+        opened += 1
+    }
+    ^args: [Int]{first, bound}
+    loop slot in plan.lists {
+        value: reduce_value(^f, ^code, plan.at, end, slot, line)
+        args.push(reduce_word(^f, ^code, value, word_row, line))
+    }
+    loop slot in plan.floats {
+        value: reduce_value(^f, ^code, plan.at, end, slot, line)
+        args.push(if plan.spec.starts_with("u") { reduce_word(^f, ^code, value, word_row, line) } else { value })
+    }
+    start: shared3.args2(^f, args)
+    next: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Call, next, plan.leaf, start, args.len(), line)
+    shared3.opt_code_put(^code, .Move, plan.index, next, -1, -1, line)
+    loop _ in 0..<opened { shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line) }
 }
 
 // What ir_reduce_loop found: `reason` "" when the leaf takes the Loop,
@@ -1065,6 +1455,15 @@ reduce_is_const: fn(f: shared3.Function, at: Int, end: Int, slot: Int, value: In
     f.op[def] == .Const && f.a[def] == value
 }
 
+// The value of the one Const that writes `slot` in the function, before the
+// Loop or in it.
+reduce_const: fn(f: shared3.Function, at: Int, end: Int, slot: Int) -> Int? {
+    if slot < f.param_count { return None }
+    def: reduce_def(f, -1, f.op.len(), slot)
+    if def < 0 || def >= end || f.op[def] != .Const || !reduce_is_const(f, at, end, slot, f.a[def]) { return None }
+    Val(f.a[def])
+}
+
 // The instructions a Loop the leaf takes may hold.
 reduce_allowed: fn(op: shared3.Op2) -> Bool {
     if op == {
@@ -1330,6 +1729,9 @@ REDUCE_BAND: 10
 
 REDUCE_BAND_GUARD: 11
 
+// An each loop, whose leaf its spec names.
+REDUCE_EACH: 12
+
 // The bytes of one element the leaf steps over.
 reduce_width: fn(kind: Int) -> Int {
     if kind == REDUCE_COUNT_BYTES || kind == REDUCE_COUNT_WIDENED { return 1 }
@@ -1368,7 +1770,8 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
     workers: threads_mod.compiler_threads_admit(threads, active_count, loop_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
         loop id in loop_ids { taken.push(loops2(m, ^functions[id], ^report)) }
-        leaves: opt_reduce_leaves_at(m, taken, bodies)
+        leaves: ir_opt_reduce_leaves_at(m, taken, bodies)
+        specs: each_rows(m, ^taken, leaves, bodies)
         ^changed: [Int]{}
         loop pos in 0..<active_count {
             if taken[pos].len() > 0 {
@@ -1378,6 +1781,7 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
             }
         }
         add_leaves(^m, ^functions, leaves, bodies, word_row)
+        add_each_leaves(^m, ^functions, specs, word_row)
         return changed
     }
     bounds: threads_mod.compiler_threads_partition(loop_weights, workers)
@@ -1409,7 +1813,8 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
             put_pos += 1
         }
     }
-    leaves: opt_reduce_leaves_at(m, taken, bodies)
+    leaves: ir_opt_reduce_leaves_at(m, taken, bodies)
+    specs: each_rows(m, ^taken, leaves, bodies)
     ^changed: [Int]{}
     ^changed_pos: [Int]{}
     loop pos in 0..<active_count {
@@ -1447,7 +1852,7 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
                 }
                 rw_parts.push(^^rows)
             }
-            ^rewritten: opt_reduce_rewriters_sparse(^rw_parts, rw_bounds, changed_pos, taken, leaves, word_row, 0)
+            ^rewritten: ir_opt_reduce_rewriters_sparse(^rw_parts, rw_bounds, changed_pos, taken, leaves, word_row, 0)
             ^rw_k: 0
             loop at in 0..<rewritten.len() {
                 ^part_funcs: foundation.compiler_take_rows<Function>(^rewritten[at])
@@ -1465,6 +1870,7 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
         }
     }
     add_leaves(^m, ^functions, leaves, bodies, word_row)
+    add_each_leaves(^m, ^functions, specs, word_row)
     changed
 }
 }

@@ -2,6 +2,7 @@
 // The caller must pass items from this declaration's module only.
 use foundation: jet_foundation.common
 use {
+    types: jet_foundation.types
     items: jet_foundation.items
     names: jet_foundation.names
     owned_traits: jet_foundation.owned_traits
@@ -75,17 +76,8 @@ enum_auto_ok: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inter
     true
 }
 
-// Only an authored block suppresses a structural selection; a
-// compiler-generated block is that selection's own expansion.
-has_trait_block: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock], trait_name: String) -> Bool {
-    loop block in blocks {
-        if names.ast_name_text(ast_names, block.trait_name) == trait_name && !block.compiler_generated { return true }
-    }
-    false
-}
-
-// One module's top-level trait impl declarations: each (type, trait) pair's
-// name_pair_slot over `names`.
+// Authored inline and external blocks suppress a structural selection
+// only for the selected trait. Generated implementations never suppress it.
 DeclaredTraitImpls: struct {
     names: names.NameTable,
     pairs: [Int:Bool],
@@ -95,19 +87,20 @@ declared_new: fn() -> DeclaredTraitImpls {
     DeclaredTraitImpls{names: names.name_table_sized(4), pairs: [Int:Bool]{}}
 }
 
-declare_impl: fn(declared: ^DeclaredTraitImpls, type_name_value: String, trait_name: String) {
-    slot: names.name_pair_slot(^declared.names, type_name_value, trait_name)
+declare_impl: fn(declared: ^DeclaredTraitImpls, type_name_value: String, selected: foundation.SymbolID) {
+    slot: names.name_pair_slot(^declared.names, type_name_value, "{selected.id}")
     declared.pairs[slot] = true
 }
 
 has_explicit_impl: fn(declared_trait_impls: DeclaredTraitImpls, type_name_value: String, trait_name: String) -> Bool {
     if declared_trait_impls.pairs.len() == 0 { return false }
-    slot: names.name_pair_find_slot(declared_trait_impls.names, type_name_value, trait_name) ?? return false
+    selected: types.symbol_builtin(types.SymbolKind.Trait, trait_name) ?? return false
+    slot: names.name_pair_find_slot(declared_trait_impls.names, type_name_value, "{selected.id}") ?? return false
     declared_trait_impls.pairs.get(slot) != None
 }
 
-select_trait: fn(ast_names: names.NameTable, tables: foundation.ASTTables, markers: [foundation.Marker], package_default: Bool, structurally_eligible: Bool, explicit_block: Bool, explicit_impl: Bool, trait_name: String) -> Bool {
-    structurally_eligible && !explicit_block && !explicit_impl && (owned_traits.owned_trait_requested(ast_names, tables, tables, markers, trait_name) ?? package_default)
+select_trait: fn(ast_names: names.NameTable, tables: foundation.ASTTables, markers: [foundation.Marker], package_default: Bool, structurally_eligible: Bool, explicit_impl: Bool, trait_name: String) -> Bool {
+    structurally_eligible && !explicit_impl && (owned_traits.owned_trait_requested(ast_names, tables, tables, markers, trait_name) ?? package_default)
 }
 
 // `definition` supplies the complete type-marker sequence, package default,
@@ -123,17 +116,17 @@ auto_derives2: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inte
             }
             eligible: struct_auto_ok(type_table, ^type_delta, value)
             AutoDerives{
-                display: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Display"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Display"), "Display"),
-                debug: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Debug"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Debug"), "Debug"),
-                equatable: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Equatable"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
+                display: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Display"), "Display"),
+                debug: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Debug"), "Debug"),
+                equatable: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
             }
         }
         .Enum(value) -> {
             eligible: enum_auto_ok(type_table, ^type_delta, value)
             AutoDerives{
-                display: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Display"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Display"), "Display"),
-                debug: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Debug"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Debug"), "Debug"),
-                equatable: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_trait_block(ast_names, value.trait_impls, "Equatable"), has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
+                display: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Display"), "Display"),
+                debug: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Debug"), "Debug"),
+                equatable: select_trait(ast_names, tables, value.type_markers, value.auto_derive_default, eligible, has_explicit_impl(declared_trait_impls, names.ast_name_text(ast_names, value.name), "Equatable"), "Equatable"),
             }
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> AutoDerives{display: false, debug: false, equatable: false}

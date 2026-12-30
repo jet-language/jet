@@ -14,6 +14,9 @@ X64AsmResult: struct {
     // any width, a clobber included. A value in r8 or r9 lives through its
     // code in place (JetIR X64Alloc.jet ir_x64_silent). A rail never is.
     quiet: Bool{false},
+    // The registers the template may write, one bit each: its operands', every
+    // one a line writes or a call clobbers, and rax for a result.
+    writes: Int{X64_ASM_WRITES_ALL},
     // Per `syscall` the template makes, in order, two words: what rax holds
     // there (the syscall number) and what rsi holds (its second argument,
     // a futex call's operation). Each is a constant (>= 0), the template's
@@ -21,6 +24,9 @@ X64AsmResult: struct {
     // computed or negative (JetIR EvalLink.jet reads them).
     syscalls: [Int]{[Int]{}},
 }
+
+// Every register a call may clobber (rax, rcx, rdx, rsi, rdi, r8-r11).
+X64_ASM_WRITES_ALL: 0xfc7
 
 X64AsmState: struct {
     code: encoder.X64Code,
@@ -734,7 +740,12 @@ x64_assemble_template: fn(template: String, names: [String], returns: Bool, rail
     loop raw in lines {
         if x64_asm_names_r8_r9(raw) { quiet = false }
     }
-    X64AsmResult{code: s.code.bytes.copy(), regs: regs, result: s.result, error: None, quiet: quiet, syscalls: s.syscalls.move()}
+    ^writes: if returns { 1 } else { 0 }
+    loop reg in regs { writes = writes | 1 << reg }
+    loop (reg, wrote) in s.written {
+        if wrote { writes = writes | 1 << reg }
+    }
+    X64AsmResult{code: s.code.bytes.copy(), regs: regs, result: s.result, error: None, quiet: quiet, writes: writes, syscalls: s.syscalls.move()}
 }
 
 // Whether template line `line` (its comment too) names r8 or r9 at any

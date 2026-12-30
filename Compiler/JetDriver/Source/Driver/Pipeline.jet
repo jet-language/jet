@@ -151,7 +151,8 @@ module_display: fn(relative_path: String) -> String {
 // A dependency package is checked as its own package. A dependency with
 // errors fails the importer once per dependency package: its own errors are
 // reported inline, followed by one E0626 naming the package and the check
-// that owns it. A dependency's warnings stay with its own check. A lint the
+// that owns it. Tidy errors count on check and build. A dependency's
+// warnings stay with its own check. A lint the
 // entry package's `policy.lints.deny` names fails the build as E1293. A
 // workspace check (JetDriverLoadResult.co_roots) reports each root as its
 // own check: the result's first row is the entry package's, then one row
@@ -204,7 +205,7 @@ summarize_dependency_reports: fn(load: shared4.LoadResult, diagnostics: ^^[found
             kept[row].push(if denied { lint_policy.pkg_lint_e1293(placed) } else { placed })
             skip
         }
-        if diagnostic.severity != diagnostic_mod.ERROR { skip }
+        if diagnostic.severity != diagnostic_mod.ERROR && !(load.report_dependency_tidy && diagnostics_2.diagnostic_is_tidy(diagnostic)) { skip }
         failing[owner] = true
         held.push(diagnostic)
         held_owners.push(owner)
@@ -1782,6 +1783,9 @@ ComptimeFunctionClosure: struct {
     // yet to land, and the closure waits on it
     // (jet_driver_comptime_site_waits).
     site_waits: Bool{false},
+    // The body sites the closure waits on that no item of the pass lands,
+    // each to be staged by the item (jet_driver_comptime_site_waits).
+    site_items: [shared3.ComptimeItemSource]{[shared3.ComptimeItemSource]{}},
     // The DSL literals a fresh function check of the closure stood in for,
     // their staged runs (`parse`, `accepts`) not landed yet: the closure
     // waits on each as on a site, and the item stages them
@@ -2819,6 +2823,7 @@ comptime_function_closure: fn(
     ^foreign: [shared3.ForeignFunction]{}
     ^waiting: [String]{}
     ^site_waits: false
+    ^site_items: [shared3.ComptimeItemSource]{}
     ^dsl_waits: [shared3.DSLEvaluation]{}
     ^complete: true
     ^incomplete: [totality_mod.Row5]{}
@@ -2931,7 +2936,7 @@ comptime_function_closure: fn(
         // the site has landed. A fresh check whose DSL literal stood in for
         // its value waits on that literal's staged runs the same way. The
         // closure's other checks are kept for that next check of the item.
-        ^unlanded: fresh && comptime_site_waits(index, checked, request.key, ^waiting)
+        ^unlanded: fresh && comptime_site_waits(index, checked, request.key, ^waiting, ^site_items)
         if fresh && comptime_dsl_waits(checked, rejected_dsl, ^waiting, ^dsl_waits) { unlanded = true }
         if unlanded { site_waits = true }
         // A fresh check of a function with no row yet adds its row below,
@@ -3120,7 +3125,7 @@ comptime_function_closure: fn(
         }
         if complete && impurity == None && lowered_call == None { comptime_remember_order(^index, ready_key, queue_nodes, rows) }
     }
-    ComptimeFunctionClosure{functions: functions, rows: rows, waiting_dependencies: waiting, complete: complete, incomplete: incomplete, impurity: impurity, foreign: foreign, site_waits: site_waits, dsl_waits: dsl_waits, lowered_call: lowered_call}
+    ComptimeFunctionClosure{functions: functions, rows: rows, waiting_dependencies: waiting, complete: complete, incomplete: incomplete, impurity: impurity, foreign: foreign, site_waits: site_waits, site_items: site_items, dsl_waits: dsl_waits, lowered_call: lowered_call}
 }
 
 priv comptime_drop_prefetched_refs: fn(index: ^ComptimeRunIndex, node: Int) {
@@ -4515,17 +4520,21 @@ comptime_pass_site_add: fn(index: ^ComptimeRunIndex, source: shared3.ComptimeIte
 // function check `checked` captured with no value
 // (SemaComptimeFunctionResult.comptime_body_sources); true when it added
 // one. Each captured site is one lookup, by the offset its span starts at.
-comptime_site_waits: fn(index: ComptimeRunIndex, checked: shared3.ComptimeFunctionResult, own: String, waiting: ^[String]) -> Bool {
+// A site no item of the pass lands, whose body the store served or whose
+// function a module value calls before any body is checked, joins `items`.
+// A generic body's site, a call rule's and a parameter default's are staged
+// by their own passes alone.
+comptime_site_waits: fn(index: ComptimeRunIndex, checked: shared3.ComptimeFunctionResult, own: String, waiting: ^[String], items: ^[shared3.ComptimeItemSource]) -> Bool {
     ^found: false
     loop captured in checked.comptime_body_sources {
         if captured.local_value || captured.key == own { skip }
-        keys: index.pass_sites.get(captured.span.start) ?? skip
-        loop key in keys {
-            if key == captured.key {
-                comptime_wait_add(^waiting, key)
-                found = true
-            }
+        keys: index.pass_sites.get(captured.span.start) ?? [String]{}
+        if !keys.contains(captured.key) {
+            if captured.rule != None || captured.eval_module != None || shared3.comptime_generic_site(captured) { skip }
+            items.push(shared3.comptime_body_item_source(captured))
         }
+        comptime_wait_add(^waiting, captured.key)
+        found = true
     }
     found
 }
@@ -6563,10 +6572,7 @@ comptime_run2: fn(
                             skip
                         }
                         counters.items_folded += 1
-                        if plan.settled == .Val(ready) {
-                            comptime_closure_ran(^checked_functions, ready)
-                            shared4.jet_inc_comptime_record_ran(^inc_ct_plan, programs[0].registration_graph, source, checked_functions, ready)
-                        }
+                        if plan.settled == .Val(ready) { comptime_closure_ran(^checked_functions, ready) }
                         values.push(comptime_item_value_in(programs[0], source, plain, comptime_request.expression))
                         made_progress = true
                         skip
@@ -6658,10 +6664,7 @@ comptime_run2: fn(
                 }
                 // A local value's closure counts only once its value lands: a
                 // DSL refusal or its evaluation can still decline it.
-                if !source.local_value {
-                    comptime_closure_ran(^checked_functions, closure.rows)
-                    shared4.jet_inc_comptime_record_ran(^inc_ct_plan, programs[0].registration_graph, source, checked_functions, closure.rows)
-                }
+                if !source.local_value { comptime_closure_ran(^checked_functions, closure.rows) }
                 if source.module_value {
                     closure_errors: has_errors_since(diagnostics, closure_diagnostic_start)
                     // A finished closure whose functions fail their own
@@ -6732,6 +6735,12 @@ comptime_run2: fn(
                         if shared4.comptime_dsl_source_add(^next_pending, ^known_sources, evaluation) {
                             made_progress = true
                         }
+                    }
+                    // A site no item lands becomes an item of the next pass.
+                    loop site in foundation.compiler_take_rows<shared3.ComptimeItemSource>(^closure.site_items) {
+                        if !shared3.comptime_key_set_add(^known_sources, site.module_identity, site.key) { skip }
+                        next_pending.push(site)
+                        made_progress = true
                     }
                     // A wait on a body site is checked again next pass: a
                     // site's value never joins the available constants.
@@ -8274,6 +8283,7 @@ checked_budgets: fn(type_delta: ^[foundation.InternerDelta], load: shared4.LoadR
 }
 
 LoweringInputsResult: struct {
+    frozen_whole: String{""},
     compile: shared4.CompileResult,
     inputs: shared4.LoweringInputs?,
 }
@@ -8759,7 +8769,7 @@ ExpandWait: struct {
 comptime_expand_waits: fn(load: shared4.LoadResult) -> [ExpandWait] {
     ^providers: [expand_items.Provider]{}
     loop loaded in load.modules {
-        expand_items.module_providers(load.compilation_names, names_mod.module_text(load.module_table, loaded.module_identity), loaded.module_name, loaded.package_identity, loaded.program.items, ^providers)
+        expand_items.module_providers(load.compilation_names, names_mod.module_text(load.module_table, loaded.module_identity), loaded.module_name, loaded.package_identity, loaded.program.imports, loaded.program.items, ^providers)
     }
     ^waits: [ExpandWait]{}
     if providers.len() == 0 { return waits }
@@ -9859,12 +9869,12 @@ entry_package_index: fn(load: shared4.LoadResult) -> Int? {
     None
 }
 
-// The root package's row when its `authority` writes an `allow` or `deny`
-// row, the opt-in of the package effect budget.
+// The root package's row when its `authority` writes an `allow`, `deny`, or
+// per-dependency `grants` row, the opt-in of the package effect budget.
 effect_budget_root: fn(load: shared4.LoadResult) -> Int? {
     index: entry_package_index(load) ?? return None
     package: load.packages[index]
-    if (package.authority_allow == None || authority.expert_only(package.authority_allow ?? [String]{})) && package.authority_deny == None {
+    if (package.authority_allow == None || authority.expert_only(package.authority_allow ?? [String]{})) && package.authority_deny == None && package.authority_grants.len() == 0 {
         return None
     }
     Val(index)
@@ -10655,10 +10665,8 @@ effect_budget_diagnostics: fn(load: shared4.LoadResult, rows: PackageEffectRows)
         loop name in authority.DEFAULT_GRANT_EFFECTS { row.push(name) }
         loop name in allow { row.push(name.copy()) }
         if effect_scope.read_paths(allow).len() > 0 { row.push("FS.Read") }
-        if effect_scope.write_paths(allow).len() > 0 {
-            row.push("FS.Add")
-            row.push("FS.Replace")
-        }
+        if effect_scope.add_paths(allow).len() > 0 { row.push("FS.Add") }
+        if effect_scope.replace_paths(allow).len() > 0 { row.push("FS.Replace") }
         row.extend(effect_scope.host_effects(allow))
         manifest.authority.allow = Val(row.move())
     }
@@ -11933,6 +11941,7 @@ LoweringInputs: struct {
     // the image's line rows name for the code a marker made
     // (jet_driver_expand_companions).
     companions: [expand_source.Companion]{[expand_source.Companion]{}},
+    budgets: CheckedBudgets{checked_budgets_empty()},
 }
 
 // jet_driver_lowering_inputs of `request` with entry file `entry_path`,
@@ -12157,11 +12166,6 @@ comptime_expansions: fn(request: CompileRequest, core_cache: ^shared3.CoreBodies
     ^inc_miss_mods: [String]{}
     ^inc_miss_keys: [String]{}
     if request.incremental_dir != "" && request.host_hooks.core_bodies == None && !request.core_seal && unbound_core_digest != "" {
-        // Core's items read the machine's CPU features; `#package.*`, the
-        // profile, stamp, settings and host are refused to Core (FactReads.jet).
-        // The whole facts key holds the features, so it is safe, and misses on
-        // a new stamp or version Core could not read. Without a machine the
-        // empty key keeps the cache out.
         ^unreported: [foundation.Diagnostic]{}
         facts_key: if selected_target_machine(request, ^unreported) == .Val(machine) { jet_inc_build_facts_key(build_facts2(load, request, machine)) } else { "" }
         ^exp_hits: 0
@@ -12431,6 +12435,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     loop_probe: pass != StagesPass.Compile
     comptime_batch: pass == StagesPass.ComptimeBatch
     ^load: owned_load.move()
+    load.report_dependency_tidy = !loop_probe && (request.mode == CompileMode.Check || request.artifact_build)
     ^loop_values: owned_loop_values.move()
     expanded_items: owned_expanded_items.move()
     ^trace: empty_compile_trace()
@@ -12745,7 +12750,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     }
     if request.trace_sink == .Val(sink) { sink.end("sema.check", comptime_stage.modules.len()) }
     // Every stage graph shares one counter set (SemaLookupCounters).
-    ^check_lookups: register_lookups
+    ^check_lookups: register_lookups.copy()
     check_lookups = stage_lookup_counts(comptime_stage.graph, check_lookups)
     trace_lookup_counters(request.trace_sink, "sema.check", check_lookups, register_lookups)
     if kg.enabled {
@@ -13599,7 +13604,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
             registration_graph.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
             interner: registration_graph.interner.move()
             registration_graph.interner = type_i_ds.interner_empty()
-            capture.lowering_inputs = Val(LoweringInputs{functions: checked_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: check_entry.move(), core_seal: checked_graph.core_seal.move(), core_bodies: checked_graph.core_bodies.move(), core_jci: core_jci.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move()})
+            capture.lowering_inputs = Val(LoweringInputs{functions: checked_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: check_entry.move(), core_seal: checked_graph.core_seal.move(), core_bodies: checked_graph.core_bodies.move(), core_jci: core_jci.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), budgets: replace(^capture.budgets, checked_budgets_empty())})
             trace_step_end(request.trace_sink, "driver.check.capture", -1)
             if request.release_state_aside {
                 // The lowering inputs took the Core seal and captures.

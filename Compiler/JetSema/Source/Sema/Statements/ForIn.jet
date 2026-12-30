@@ -65,7 +65,7 @@ stmt_for_in_named_type_name: fn(type_table: foundation.Interner, type_delta: [fo
 
 stmt_for_in_type_is_named: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, name: String) -> Bool {
     actual: stmt_for_in_named_type_name(type_table, type_delta, ty) ?? return false
-    actual == name || actual.ends_with(".{name}")
+    foundation.builtin_type_is(actual, name)
 }
 
 // The associated types and method symbol keys of the `trait_name` impl of
@@ -97,11 +97,12 @@ stmt_for_in_method_key: fn(implementation: TraitImpl, name: String) -> String? {
 
 // Runtime handles have no nominal row. Resolve the registered target key
 // only among the Core source owners used by method lookup.
-priv stmt_for_in_handle_identity: fn(graph: shared3.RegistrationGraph, handle_name: String) -> String? {
+priv stmt_for_in_handle_identity: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, handle_name: String) -> String? {
     owners: shared3.registration_source_impl_owners(graph, handle_name) ?? return None
     loop owner in owners {
         loop implementation in graph.modules[owner].impls {
-            if implementation.target_type_name == handle_name && implementation.trait_name == (Val("Iterable")) {
+            written: implementation.trait_name ?? skip
+            if implementation.target_type_name == handle_name && shared3.type_builtin_trait_is(^type_delta, graph, implementation.source_module_identity, written, "Iterable") {
                 return Val(implementation.target_identity_key.copy())
             }
         }
@@ -116,7 +117,8 @@ stmt_for_in_trait_impl: fn(type_delta: ^[foundation.InternerDelta], graph: share
         reference: shared3.registration_next_impl(graph, ^cursor) ?? break
         module_index: reference.module_index
         implementation_index: reference.row
-        if graph.modules[module_index].impls[implementation_index].trait_name == (Val(trait_name)) && graph.modules[module_index].impls[implementation_index].target_identity_key == identity {
+        written: graph.modules[module_index].impls[implementation_index].trait_name ?? skip
+        if graph.modules[module_index].impls[implementation_index].target_identity_key == identity && shared3.type_builtin_trait_is(^type_delta, graph, graph.modules[module_index].module_identity, written, trait_name) {
             ^names: [loop declared in graph.modules[module_index].impls[implementation_index].associated_types { shared3.graph_name_text(graph, declared.declaration.name) }]
             ^types: [loop declared in graph.modules[module_index].impls[implementation_index].associated_types { foundation.types_intern_syntax(graph.interner, ^type_delta, declared.declaration.ty) }]
             ^method_names: [String]{}
@@ -137,7 +139,7 @@ stmt_for_in_trait_impl: fn(type_delta: ^[foundation.InternerDelta], graph: share
         if graph.modules[module_index].nominals[nominal_index].identity_key == identity {
             if graph.modules[module_index].nominals[nominal_index].source == .SourceAST(item) {
                 loop block in shared3.registration_item_trait_blocks(item) {
-                    if shared3.graph_name_text(graph, block.trait_name) != trait_name { skip }
+                    if !shared3.type_builtin_trait_is(^type_delta, graph, graph.modules[module_index].module_identity, shared3.graph_name_text(graph, block.trait_name), trait_name) { skip }
                     ^method_names: [String]{}
                     ^method_keys: [String]{}
                     loop method in graph.modules[module_index].nominals[nominal_index].methods {
@@ -1295,7 +1297,7 @@ stmt_for_in_iterable_fact: fn(type_delta: ^[foundation.InternerDelta], tables: f
         }
     } else if foundation.types_view(graph.interner, type_delta, collection_type) == .Apply(handle_name, handle_args) {
         if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
-            collection_identity = stmt_for_in_handle_identity(graph, handle_name) ?? return None
+            collection_identity = stmt_for_in_handle_identity(^type_delta, graph, handle_name) ?? return None
             owner_param_names.push("T")
         }
     }
@@ -1946,7 +1948,7 @@ expr_place_root_ident: fn(ast_names: names_mod.NameTable, tables: foundation.AST
 stmt_index_write_is_collection: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
         .Map(_, _, _) | .List(_) | .FixedList(_, _) -> true
-        .Apply(name, _) -> name == "Slots" || name.ends_with(".Slots") || name == "ViewMut"
+        .Apply(name, _) -> foundation.builtin_type_is(name, "Slots") || name == "ViewMut"
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }

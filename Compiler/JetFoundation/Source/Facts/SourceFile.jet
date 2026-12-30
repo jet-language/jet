@@ -10,8 +10,38 @@ file_id: fn(identity: String) -> ID {
     ID{value: stable_id_mod.stable_id("source-file", identity)}
 }
 
+// The positions `start..<end` of a file's code stand `by` further on in its
+// text.
+SourceMove: struct {
+    start: Int,
+    end: Int,
+    by: Int,
+}
+
+// `moves` is empty where positions count from the text's first byte. A held
+// program keeps the positions of the code an edit left alone, so its edited
+// file says where each part stands in the new text (JetDriver Frozen.jet).
 SourceFile: struct {
     id: ID,
     path: String,
     source: String,
+    moves: [SourceMove]{[SourceMove]{}},
+}
+
+// The byte of the text a position names; -1 for code the text no longer has.
+source_moved: fn(moves: [SourceMove], position: Int) -> Int {
+    if moves.len() == 0 { return position }
+    ^end: -1
+    loop move in moves {
+        if position >= move.start && position < move.end { return position + move.by }
+        if position == move.end { end = position + move.by }
+    }
+    end
+}
+
+#Test("a position follows the part of the file it stands in") {
+    // `ab|xx|cd` became `ab|yyy|cd`, whose new text stands from 7 on.
+    moves: [SourceMove{start: 0, end: 2, by: 0}, SourceMove{start: 4, end: 6, by: 1}, SourceMove{start: 7, end: 14, by: -7}]
+    assert_eq([loop at in [0, 1, 2, 3, 4, 5, 6, 7, 9, 14] { source_moved(moves, at) }], [0, 1, 2, -1, 5, 6, 7, 0, 2, 7])
+    assert_eq(source_moved([SourceMove]{}, 3), 3)
 }

@@ -684,6 +684,42 @@ symbol_builtin: fn(kind: SymbolKind, name: String) -> common.SymbolID? {
     None
 }
 
+// Inverse of symbol_builtin for the reserved first range. A trait's
+// selected declaration survives imports, aliases and re-exports.
+symbol_owned_trait_name: fn(id: common.SymbolID) -> String {
+    row: Int{id.id}
+    if row == 0 || row > common.OWNED_TRAITS.len() { return "" }
+    common.OWNED_TRAITS[row - 1].name.copy()
+}
+
+// Owned traits use the registry name throughout the method index.
+// All other declarations keep their full key, including their module.
+trait_dispatch_key: fn(table: SymbolTable, id: common.SymbolID) -> String {
+    owned: symbol_owned_trait_name(id)
+    if owned != "" { return owned }
+    trait_source_identity(symbol_table_key(table, id))
+}
+
+// The trait-object bound uses the whole declaring module and name.
+// Only the symbol namespace prefix is absent from the bound.
+trait_source_identity: fn(key: String) -> String {
+    if key.split_once(":") == .Val(parts) && parts.before == "trait" { return parts.after }
+    panic("expected a resolved trait key, got {key}")
+}
+
+core_trait_key: fn(module_name: String, name: String) -> String {
+    symbol_key_text(SymbolKind.Trait, "{names_mod.MODULE_CORE_PREFIX}{module_name}", "", name)
+}
+
+#Test("a user trait with a reserved leaf keeps its own dispatch key") {
+    ^table: symbol_table()
+    close: symbol_builtin(SymbolKind.Trait, "Close") ?? panic("missing Close")
+    other: symbol_mint(^table, SymbolKind.Trait, "other", "", "Close")
+    assert_eq(trait_dispatch_key(table, close), "Close")
+    assert_eq(trait_dispatch_key(table, other), "other.Close")
+    assert_eq(symbol_owned_trait_name(other), "")
+}
+
 // The id a declaration of `name` in the module named `module_name` takes when
 // it is an owned trait that module declares (OwnedTrait.declared_in): the
 // builtin's, keyed by that module name.
@@ -2636,6 +2672,24 @@ type_nominal_heads_equal: fn(left: String, right: String) -> Bool {
     if left_core { return core_identity_names_bare_export(left, right) }
     if right_core { return core_identity_names_bare_export(right, left) }
     false
+}
+
+// A bare head is a compiler spelling. An imported head must name the
+// declaration behind it. Private and ambiguous names (core.mem.TableSlots,
+// core.reactive.Effect) require their declaring module explicitly.
+builtin_type_is: fn(head: String, expected: String, owner: String{""}) -> Bool {
+    if head == expected { return true }
+    if !head.starts_with(names_mod.MODULE_CORE_PREFIX) { return false }
+    if owner != "" { return head == "{names_mod.MODULE_CORE_PREFIX}{owner}.{expected}" }
+    core_identity_names_bare_export(head, expected)
+}
+
+// For tables indexed by bare built-in names. No program declaration supplies
+// a table key, even when imported under the name of a built-in.
+builtin_type_name: fn(head: String) -> String {
+    leaf: symbol_key_leaf(head)
+    if builtin_type_is(head, leaf) { return leaf }
+    ""
 }
 
 // Whether Core declaration key `identity` (`<corelib>/core.math.Complex`) and

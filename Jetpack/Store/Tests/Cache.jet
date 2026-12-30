@@ -1,7 +1,11 @@
 // jetpack::Store::Cache unit tests: credential labels, write-access wording,
 // remote endpoints never executing commands, retired Nix store endpoints,
 // malformed bindings, and a missing trust key failing closed.
-use files: core.files
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+}
 
 store_cache_test_root: fn(label: String) -> String {
     files.tmpdir("jetpack-cache-{label}-") !! panic("claim cache test root")
@@ -138,5 +142,50 @@ store_cache_test_root: fn(label: String) -> String {
     assert_eq(word, "'/cache/[ab]*'")
     loop invalid in [String]{"", "relative", "/cache/../item", "/cache/nul\u{0}byte", "/cache/a b", "/cache/a'b"} {
         assert(store_cache_ssh_word(invalid) == .Err(_))
+    }
+}
+
+#Test("ssh cache quoting preserves special path words across sh and zsh") {
+    assert_eq(store_cache_ssh_quote("/a/b"), "'/a/b'")
+    assert_eq(store_cache_ssh_quote("/cache/it's here"), "'/cache/it'\\''s here'")
+    assert(store_cache_validate_remote_key("/cache/dir with space/it's/a;b|c/$x") == .Ok(_))
+    assert(store_cache_validate_remote_key("relative/path") == .Err(_))
+    assert(store_cache_validate_remote_key("/cache/../escape") == .Err(_))
+    assert(store_cache_validate_remote_key("/cache/nul\u{0}byte") == .Err(_))
+
+    if sys.is_windows() { return }
+    root: store_cache_test_root("ssh-quote")
+    #Defer { files.remove_all(root).drop("cleanup") }
+    bin_dir: files.join(root, "bin")
+    log_dir: files.join(root, "logs")
+    files.create_dir_all(bin_dir) !! panic("bin dir")
+    files.create_dir_all(log_dir) !! panic("log dir")
+    sh_bin: files.canonicalize("/bin/sh") !! "/bin/sh"
+    zsh_bin: sys.get("JET_TEST_ZSH") ?? (process.which("zsh") ?? "")
+    planted_ssh: files.join(bin_dir, "ssh")
+    files.write(
+        planted_ssh,
+        "#!{sh_bin}\nset -eu\nif [ \"$1\" = \"--\" ]; then shift; fi\ntarget=\"$1\"; shift\ncmd=\"$*\"\nrun_one() {{\n  sh_name=\"$1\"; shell=\"$2\"; out=\"{log_dir}/$sh_name.log\"\n  {{\n    printf 'rec() {{ name=$1; shift; printf \"%%s\" \"$name\" >> \"%s\"; for a in \"$@\"; do printf \"|%%s\" \"$a\" >> \"%s\"; done; printf \"\\n\" >> \"%s\"; }}\\n' \"$out\" \"$out\" \"$out\"\n    printf 'cat() {{ rec cat \"$@\"; }}\\nmkdir() {{ rec mkdir \"$@\"; }}\\ntee() {{ rec tee \"$@\"; }}\\nmv() {{ rec mv \"$@\"; }}\\n'\n    printf '%s\\n' \"$cmd\"\n  }} | \"$shell\"\n}}\nrun_one sh \"{sh_bin}\"\nif [ -n \"{zsh_bin}\" ] && [ -x \"{zsh_bin}\" ]; then run_one zsh \"{zsh_bin}\"; fi\n",
+    ) !! panic("write planted ssh")
+    files.chmod(planted_ssh, 0o755) !! panic("chmod ssh")
+    old_path: sys.get("PATH") ?? ""
+    sys.set("PATH", "{bin_dir}:{old_path}") !! panic("set PATH")
+    #Defer { sys.set("PATH", old_path).drop("restore PATH") }
+
+    bt: "`id`"
+    tricky: "/cache/dir with space/it's/{{a,b}}/*?[a]/$(id)/{bt}/~user/a;b|c/obj.nar"
+    tricky2: "/cache/dir with space/it's/final obj.nar"
+    store_cache_ssh_get("host.example", tricky, 4096) !! panic("ssh get failed: {err.message()}")
+    store_cache_ssh_mkdir("host.example", tricky) !! panic("ssh mkdir failed: {err.message()}")
+    store_cache_ssh_put("host.example", tricky, "hello".bytes()) !! panic("ssh put failed: {err.message()}")
+    store_cache_ssh_append("host.example", tricky, "world".bytes()) !! panic("ssh append failed: {err.message()}")
+    store_cache_ssh_promote("host.example", tricky, tricky2) !! panic("ssh promote failed: {err.message()}")
+
+    expected: "cat|--|{tricky}\nmkdir|-p|--|{tricky}\ntee|--|{tricky}\ntee|-a|--|{tricky}\nmv|-n|--|{tricky}|{tricky2}\n"
+    sh_log: files.read(files.join(log_dir, "sh.log")) !! panic("read sh log")
+    assert_eq(sh_log, expected)
+    if zsh_bin != "" {
+        zsh_log: files.read(files.join(log_dir, "zsh.log")) !! panic("read zsh log")
+        assert_eq(zsh_log, expected)
     }
 }

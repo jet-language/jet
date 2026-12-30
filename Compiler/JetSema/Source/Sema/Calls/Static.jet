@@ -972,6 +972,13 @@ call_try_builtin_static: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         if explicit && shared3.ownership_reject_read_param_move_go(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
             return shared3.MethodSpecialCheck{handled: true, value: None}
         }
+        // A row that takes its argument (`Shared{value}`, `Cell.new(value)`) is
+        // an owning position like any other: a resource in a place that keeps
+        // it, or in a parameter the caller owns, is refused.
+        written: args[index].convention == foundation.AccessConvention.Move && !args[index].flags.shared_operand
+        if !explicit && row.parameter_convention == foundation.AccessConvention.Move && (!shared3.copy_site_check_guard_owned(^type_delta, tables, value, program, environment, ^check, written) || (!written && !shared3.copy_site_refuse_borrowed_copy(^type_delta, tables, args[index].expr, "`{callee}`", program, environment, ^check))) {
+            return shared3.MethodSpecialCheck{handled: true, value: None}
+        }
         explicit_moves.push(explicit)
         values.push(shared3.call_marked_move_value(^type_delta, tables, program, environment, ^check, explicit, args[index].expr, value) ?? return shared3.MethodSpecialCheck{handled: true, value: None})
     }
@@ -986,7 +993,7 @@ call_try_builtin_static: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     // A builtin static (and the `Shared.new` of `Shared{x}`) declares no
     // parameter conventions: a written `.move()` is the consuming argument's
     // exact move. The bare name in `Shared{x}` moves here like an unmarked
-    // owning position: a borrowed parameter keeps its value, and a later use
+    // owning position: a borrowed parameter that copies keeps its value, and a later use
     // turns the move into a share.
     ^params: [shared3.CallParam]{}
     ^ownership_args: args
@@ -1335,6 +1342,7 @@ call_static_reflect_bound: fn(type_delta: ^[foundation.InternerDelta], name: Str
         return Val(shared3.MethodSpecialCheck{handled: true, value: None})
     }
     info: shared3.comptime_bound_reflection(name, ^check) ?? return None
+    shared3.place_note_value(program.registration_graph.interner, ^type_delta, info)
     _df_1438_3: shared3.fact_named(program.registration_graph.interner, ^type_delta, "TypeInfo")
     folded: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1438_3, shared3.TExprKind.CtLit{value: info}, span)
     Val(shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)})
@@ -1357,6 +1365,7 @@ call_static_reflect_function: fn(type_delta: ^[foundation.InternerDelta], tables
     if args.len() == 0 && local == .Val(closure_index) {
         if shared3.binding_closure(check.scopes.bindings[closure_index]) == .Val(closure) {
             // copy: the binding keeps its record for every later read.
+            shared3.place_note_value(program.registration_graph.interner, ^type_delta, closure)
             _df_1459_4: shared3.fact_named(program.registration_graph.interner, ^type_delta, "ClosureInfo")
             closure_info: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1459_4, shared3.TExprKind.CtLit{value: closure.move()}, span)
             return Val(shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, closure_info, expected, environment, program, ^check.diagnostics)})
@@ -1367,6 +1376,7 @@ call_static_reflect_function: fn(type_delta: ^[foundation.InternerDelta], tables
         local_ty: shared3.scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, info_index)
         if !foundation.type_is_none(local_ty) && foundation.types_kind(program.registration_graph.interner, type_delta, local_ty) == foundation.TypeKind.Fn && shared3.binding_prepared(check.scopes.bindings[info_index]) == .Val(prepared) && prepared == .Struct(_, _) {
             // copy: the binding keeps its record for every later read.
+            shared3.place_note_value(program.registration_graph.interner, ^type_delta, prepared)
             _df_1468_5: shared3.fact_named(program.registration_graph.interner, ^type_delta, "FunctionInfo")
             function_info: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1468_5, shared3.TExprKind.CtLit{value: prepared.move()}, span)
             return Val(shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, function_info, expected, environment, program, ^check.diagnostics)})
@@ -1399,6 +1409,7 @@ call_static_reflect_function: fn(type_delta: ^[foundation.InternerDelta], tables
         }
         return None
     }
+    shared3.place_note_value(program.registration_graph.interner, ^type_delta, info)
     _df_1498_6: shared3.fact_named(program.registration_graph.interner, ^type_delta, "FunctionInfo")
     folded: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1498_6, shared3.TExprKind.CtLit{value: shared3.fact_declared_value(info)}, span)
     Val(shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)})
@@ -2385,6 +2396,7 @@ call_try_static_method: fn(type_delta: ^[foundation.InternerDelta], tables: foun
                 return MethodSpecialCheck{handled: true, value: None}
             }
             if fact_type_info(^type_delta, Val(owner_symbol), type_name_value, static_args, program, environment, ^check) == .Val(info) {
+                place_note_value(program.registration_graph.interner, ^type_delta, info)
                 _df_1667_7: fact_named(program.registration_graph.interner, ^type_delta, "TypeInfo")
                 folded: tree_node(program.registration_graph.interner, type_delta, _df_1667_7, TExprKind.CtLit{value: fact_declared_value(info)}, span)
                 return MethodSpecialCheck{handled: true, value: expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)}

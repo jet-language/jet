@@ -1,5 +1,6 @@
 // Generators: a function declared `Stream<T>` builds as
-// a factory returning a native generator iterator (JetRuntime Generator.jet).
+// a factory returning Core's cursor (StreamSource) over the runtime's
+// generator state (JetRuntime Generator.jet).
 // The factory moves its parameters (a read parameter: a copy of it) into an
 // env and hands the runtime two helpers built here: the producer, the body
 // itself run as the iterator's child task, each `yield` a runtime wait
@@ -33,7 +34,7 @@ generator_producer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     ^a: shared3.builder_new(shared3.hashed_function(^m, name, key, "jet_ir_generator_", source_file, function.line))
     a.instance = b.instance.copy()
     a.row = b.row.copy()
-    a.bounds = b.bounds
+    a.bounds = b.bounds.copy()
     a.line = function.line
     pointer_row: shared3.pointer_row2(^m)
     env: shared3.new_slot(^a, pointer_row, shared3.SlotKind.Param, shared3.intern_name(^m, "env"))
@@ -58,7 +59,7 @@ generator_producer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
         a.bindings.push(shared3.Binding{name: capture.name.copy(), slot: slot, owned: layout.drop.id != U32{0}})
         shared3.take_ledgered(^m, p, ^a, slot, capture.row)
     }
-    shared3.arm_params(^m, p, ^a, function)
+    _: shared3.arm_params(^m, p, ^a, function)
     captured: shared3.mutable_captures(p, a, function.body)
     a.cells = shared3.window_cells(^m, p, a, captured)
     shared3.cell_params(^m, ^a)
@@ -211,9 +212,18 @@ build_generator: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.Fn
     string_row: string_row2(^m)
     label: temp2(m, ^b, string_row)
     emit2(^b.f, Op2.ConstText, label, intern_text(^m, function.name), -1, -1, b.line)
-    stream_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "Stream", args: [foundation.TypeID]{element.copy()}})
-    stream_row: value_type2(^m, p, stream_ty) ?? return fail(^b, span, "type {type_name2(m, p, stream_ty)}")
-    iter: runtime3(^m, ^b, "jet_rt_native_generator", [Int]{env, invoke_slot, release_slot, meta, label}, stream_row)
+    word_row: word_row2(^m)
+    state: runtime3(^m, ^b, "jet_rt_native_generator", [Int]{env, invoke_slot, release_slot, meta, label}, word_row)
+    // The state's slot block: its held word, then the item (JetRuntime
+    // Generator.jet).
+    item_ty: type_make2(^m, p, foundation.TypeView.Apply{name: "Ptr", args: [foundation.TypeID]{element.copy()}})
+    item_row: value_type2(^m, p, item_ty) ?? return fail(^b, span, "type {type_name2(m, p, item_ty)}")
+    held: load_at2(m, ^b, state, 40, pointer_row)
+    item: temp2(m, ^b, item_row)
+    emit2(^b.f, Op2.Offset, item, held, 8, -1, b.line)
+    source: core_role_row(p, "StreamSource") ?? return fail(^b, span, "Core role StreamSource absent from the program")
+    iter: call_row_typed_values(^m, p, ^b, source, [foundation.TypeID]{element.copy()}, [Int]{state, held, item}, span)
+    if failed2(b) { return }
     b.plain = !foundation.type_is_none(plain_return(m, p, function))
     written: function.ret
     if foundation.type_is_none(written) { return fail(^b, span, "generator `{function.name}` without a return type") }

@@ -76,11 +76,11 @@ NativeReleaseProvider: struct {
         }
         facts: provider_native_release_facts(spec, table, ctx) !! return Err(err.into_provider(RegistryErrorKind.NativeRelease))
         identity: provider_plain_cache_identity(provider_native_source_fingerprint(facts), NATIVE_RECIPE_ID, ctx)
-        out_dir: provider_native_output_path(ctx.store_dir, facts)
+        out_dir: provider_native_output_path(ctx.store_dir, facts) ?? return Err(provider_native_error("invalid native package name or version"))
         if provider_registry_exists(out_dir) {
             return Err(provider_native_error("unverified existing output {out_dir}; run `jet clean` before rebuilding"))
         }
-        staging: files.join(ctx.store_dir, ".omp-{facts.version}-{provider_registry_slice(facts.sha256, 0, 12)}-{process.current_pid()}.partial")
+        staging: files.join(ctx.store_dir, ".{files.basename(out_dir)}-{process.current_pid()}.partial")
         if provider_registry_exists(staging) {
             return Err(provider_native_error("native package staging path already exists: {staging}"))
         }
@@ -156,7 +156,7 @@ provider_native_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: Pr
     facts: provider_native_release_facts(spec, table, ctx) !! return None
     Val(CacheExpectation{
         identity: provider_plain_cache_identity(provider_native_source_fingerprint(facts), NATIVE_RECIPE_ID, ctx),
-        owned_output: Val(provider_native_output_path(ctx.store_dir, facts)),
+        owned_output: provider_native_output_path(ctx.store_dir, facts),
         allow_unsigned_local: true,
     })
 }
@@ -174,7 +174,7 @@ provider_native_download_size: fn(spec: RefSpec, table: SourceTable, ctx: Provid
 provider_native_catalog_cache_expectation: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx) -[FS, Env]> CacheExpectation {
     CacheExpectation{
         identity: provider_plain_cache_identity(recipe.canonical_json(), NATIVE_CATALOG_RECIPE_ID, ctx),
-        owned_output: Val(provider_native_catalog_output_path(ctx.store_dir, recipe)),
+        owned_output: provider_native_catalog_output_path(ctx.store_dir, recipe),
         allow_unsigned_local: true,
     }
 }
@@ -188,11 +188,11 @@ provider_native_catalog_download_size: fn(recipe: NixNativeRecipe) -[FS]> Int? P
 
 provider_native_realize_catalog_recipe: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx) -[FS, Env, Net, Time, Rand, State]> Realized ProviderError! {
     identity: provider_native_catalog_cache_expectation(spec, recipe, ctx).identity
-    out_dir: provider_native_catalog_output_path(ctx.store_dir, recipe)
+    out_dir: provider_native_catalog_output_path(ctx.store_dir, recipe) ?? return Err(provider_native_catalog_error("invalid native package name or version"))
     if provider_registry_exists(out_dir) {
         return Err(provider_native_catalog_error("unverified existing output {out_dir}; run `jet clean` before rebuilding"))
     }
-    staging: files.join(ctx.store_dir, ".jetpack-native-{recipe.name}-{recipe.version}-{provider_registry_slice(recipe.sha256, 0, 12)}.partial")
+    staging: files.join(ctx.store_dir, ".jetpack-native-{files.basename(out_dir)}.partial")
     if provider_registry_exists(staging) {
         return Err(provider_native_catalog_error("native package staging path already exists: {staging}"))
     }
@@ -268,8 +268,9 @@ provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx:
     )
 }
 
-provider_native_catalog_output_path: fn(store_dir: String, recipe: NixNativeRecipe) -> String {
-    files.join(store_dir, "{recipe.name}-{recipe.version}-{provider_registry_slice(recipe.sha256, 0, 12)}")
+provider_native_catalog_output_path: fn(store_dir: String, recipe: NixNativeRecipe) -> String? {
+    leaf: pkg_path_component(recipe.name, Val(recipe.version), Val(provider_registry_slice(recipe.sha256, 0, 12))) ?? return None
+    Val(files.join(store_dir, leaf))
 }
 
 // Resolve the release a native ref names: a fixture first, then the pinned
@@ -370,6 +371,7 @@ provider_native_valid_tag: fn(release_tag: String) -> Bool {
 }
 
 provider_native_valid_version: fn(version: String) -> Bool {
+    if !pkg_validate_dependency_name(version) { return false }
     provider_native_valid_tag(version)
 }
 
@@ -497,8 +499,9 @@ provider_native_source_fingerprint: fn(facts: NativeReleaseFacts) -> String {
     "{facts.url}\ntag={facts.release_tag}\nsha256={facts.sha256}"
 }
 
-provider_native_output_path: fn(store_dir: String, facts: NativeReleaseFacts) -> String {
-    files.join(store_dir, "{NATIVE_PACKAGE}-{facts.version}-{provider_registry_slice(facts.sha256, 0, 12)}")
+provider_native_output_path: fn(store_dir: String, facts: NativeReleaseFacts) -> String? {
+    leaf: pkg_path_component(NATIVE_PACKAGE, Val(facts.version), Val(provider_registry_slice(facts.sha256, 0, 12))) ?? return None
+    Val(files.join(store_dir, leaf))
 }
 
 // The fixture artifact, else the remote asset, staged at `destination`.

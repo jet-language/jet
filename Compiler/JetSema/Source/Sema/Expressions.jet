@@ -934,8 +934,8 @@ priv expected_name: fn(text: String, kind: foundation.TypeKind) -> ExpectedName 
         if text == "Err" { return ExpectedName.Failure }
     } else {
         if text == "View" { return ExpectedName.Window }
-        if text.ends_with("Predicate") { return ExpectedName.Predicate }
-        if text.ends_with("KeyPath") || text.ends_with("FieldPath") { return ExpectedName.FieldPath }
+        if foundation.builtin_type_is(text, "Predicate") { return ExpectedName.Predicate }
+        if foundation.builtin_type_is(text, "KeyPath") || foundation.builtin_type_is(text, "FieldPath") { return ExpectedName.FieldPath }
     }
     ExpectedName.Other
 }
@@ -1297,9 +1297,17 @@ check_expression: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     ^entered_splice: false
     if check.scopes.lowering_rules.len() > 0 {
         top: check.scopes.lowering_rules.len() - 1
-        if check.scopes.lowering_rules[top].in_splice == 0 && scope_is_lowering_splice_root(check.scopes.lowering_rules[top].splice_roots, expr) {
-            check.scopes.lowering_rules[top].in_splice = 1
-            entered_splice = true
+        if check.scopes.lowering_rules[top].in_splice == 0 {
+            if lowering_can_reuse_prechecked(check.scopes.lowering_rules[top], expr, expected, check) {
+                prechecked: replace(^check.scopes.lowering_rules[top].prechecked, None)
+                if prechecked.move() == .Val(pre) {
+                    return Val(pre.value.move())
+                }
+            }
+            if scope_is_lowering_splice_root(check.scopes.lowering_rules[top].splice_roots, expr) {
+                check.scopes.lowering_rules[top].in_splice = 1
+                entered_splice = true
+            }
         }
     }
     result: check_expression_checked(^type_delta, tables, expr, expected, program, environment, ^check)

@@ -501,8 +501,23 @@ list_fill: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list:
 // Plain data (ir_copy_needs, no drop) goes as one runtime fill of bytes
 // (JetRuntime RawWords.jet jet_rt_mem_fill: a word store for a 1-, 2-, 4-
 // or 8-byte period, else block copies). Any other element drops the one it
-// replaces (closed first by `glue`, -1 when it never closes) and stores a
-// copy of its pattern element.
+// Takes the value at `address` into an independent slot so `address` may be
+// overwritten immediately without clobbering the old value before it drops.
+priv list_take_slot: fn(m: ^shared3.Module, b: ^shared3.Builder, address: Int, row: Int) -> Int {
+    if m.types[row].kind != .Aggregate { return shared3.load_at2(m, ^b, address, 0, row) }
+    taken: shared3.temp2(m, ^b, row)
+    align: if m.types[row].align > 8 { m.types[row].align } else { 8 }
+    shared3.emit2(^b.f, shared3.Op2.StackAddress, taken, m.types[row].size, align, -1, b.line)
+    if m.types[row].size > 0 {
+        shared3.emit2(^b.f, shared3.Op2.CopyBytes, -1, taken, address, m.types[row].size, b.line)
+    }
+    taken
+}
+
+// Replaces `count` elements of `list` (row `row`) starting at `first` with
+// `source` repeated every `period` elements (`single`: `source` is one value's
+// address, not a buffer). Each overwritten slot gets its fresh replacement
+// before the old value closes and drops, so any stop leaves every slot owned.
 list_fill_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, first: Int, count: Int, source: Int, period: Int, single: Bool, glue: Int) {
     stride: shared3.list_stride(m, row)
     data: shared3.load_word(p, ^m, ^b, list, 16)
@@ -520,11 +535,12 @@ list_fill_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     index: shared3.count_open(p, ^m, ^b, count)
     at: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, first, index)
     target: shared3.element_address(p, ^m, ^b, data, at, stride)
-    old: shared3.load_at2(m, ^b, target, 0, row)
-    list_drop_item(^m, p, ^b, row, glue, old, false)
     from: if single { source } else { shared3.element_address(p, ^m, ^b, source, next, stride) }
     item: shared3.load_at2(m, ^b, from, 0, row)
-    shared3.store_at(^m, p, ^b, target, 0, item)
+    owned: shared3.ir_own_pending(^m, p, ^b, item)
+    old: list_take_slot(^m, ^b, target, row)
+    shared3.store_at(^m, p, ^b, target, 0, owned)
+    list_drop_item(^m, p, ^b, row, glue, old, false)
     shared3.emit2(^b.f, shared3.Op2.Add, next, next, one, shared3.OVERFLOW_WRAP, b.line)
     wrapped: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, next, period)
     shared3.open_if(^b.f, wrapped, b.line)
@@ -1349,6 +1365,7 @@ builtin_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
                 return empty
             }
             .Push -> {
+                // A Unit item has no slot; the List only counts it.
                 unit: m.types[element].kind == .Unit
                 if operands.len() != 2 || (operands[1] < 0 && !unit) {
                     return shared3.fail_slot(^b, span, "push without a value")
@@ -1617,10 +1634,16 @@ builtin_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     if cost_facts.checked_builtin_mutates_receiver(operation) && !shared3.is_handle2(m, b.f.slot_type[operands[0]]) {
         return shared3.fail_slot(^b, span, "mutating builtin {shared3.builtin_name(operation)} on {receiver_ty}")
     }
-    // `cycle()` with no count replays its source (jet_iter_cycle_replay);
-    // `cycle(n)` runs a Core cursor or the scalar fill in ir_lazy_fused.
-    if operation == .IterCycle && operands.len() == 1 {
-        return shared3.lazy_route(^m, p, ^b, "jet_iter_cycle_replay", ty, operands, span)
+    // A split that a loop does not walk in place (ir_text_walk) is Core's
+    // cursor over copies of the text and the separator.
+    if operation == .Split && operands.len() == 2 {
+        row: shared3.core_role_row(p, "StringSplit") ?? return shared3.fail_slot(^b, span, "Core role StringSplit absent from the program")
+        return shared3.call_row_typed_values(^m, p, ^b, row, [foundation.TypeID]{}, operands, span)
+    }
+    if operands.len() == 1 {
+        if shared3.lazy_builtin(^m, p, ^b, ty, receiver_ty, operation, operands[0], span) == .Val(made) {
+            return made
+        }
     }
     route: shared3.builtin_route_plan(m, p, operation, receiver_ty, ty, shared3.failure_carrier_for_type(m, p, ty)) ?? return shared3.fail_slot(^b, span, "builtin {shared3.builtin_name(operation)} has no route on {receiver_ty:Debug}")
     if route.arity != operands.len() {
@@ -1628,9 +1651,6 @@ builtin_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     }
     if list_value_builtin(^m, p, ^b, ty, route.symbol, operands, span) == .Val(expanded) {
         return expanded
-    }
-    if shared3.lazy_symbol(m, p, route.symbol, receiver_ty) {
-        return shared3.lazy_route(^m, p, ^b, route.symbol, ty, operands, span)
     }
     result: if shared3.unit_type(m, p, ty) || shared3.never_type(m, p, ty) { foundation.TYPE_ID_UNIT } else { ty }
     shared3.route2(^m, p, ^b, route.symbol, operands, route.borrow_mask, result, span)
@@ -2337,12 +2357,14 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             shared3.open_if(^b.f, kept, b.line)
             glue: shared3.close_glue2(^m, p, ^b, element, false, span)
             if shared3.failed2(b) { return -1 }
-            list_drop_item(^m, p, ^b, element, glue, walk.item, false)
             elements: shared3.load_word(p, ^m, ^b, list, 16)
             stride: shared3.list_stride(m, element)
             slot_address: shared3.element_address(p, ^m, ^b, elements, walk.index, stride)
             pending: b.fresh[replacement]
-            shared3.store_at(^m, p, ^b, slot_address, 0, replacement)
+            owned: if pending { replacement } else { shared3.ir_own_pending(^m, p, ^b, replacement) }
+            old: list_take_slot(^m, ^b, slot_address, element)
+            shared3.store_at(^m, p, ^b, slot_address, 0, owned)
+            list_drop_item(^m, p, ^b, element, glue, old, false)
             shared3.emit2(^b.f, shared3.Op2.Const, wrote, 1, -1, -1, b.line)
             shared3.emit2(^b.f, shared3.Op2.Br, -1, shared3.depth2(b.f, done), -1, -1, b.line)
             shared3.end2(^b.f, b.line)
@@ -2814,7 +2836,14 @@ closure_sort: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         key_width: shared3.word_const(^m, ^b, key_stride)
         key_span: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, length, key_width)
         key_bytes = shared3.word_op(p, ^m, ^b, shared3.Op2.Add, key_span, eight)
-        keys = shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{key_bytes, eight}, word_row)
+        keys = shared3.temp2(m, ^b, word_row)
+        keys_scope: list_stop_open(^m, ^b)
+        keys_alloc: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{key_bytes, eight}, word_row)
+        shared3.emit2(^b.f, shared3.Op2.Copy, keys, keys_alloc, -1, -1, b.line)
+        list_stop_normal_done(^b, keys_scope)
+        keys_repair: list_stop_repair_open(^m, ^b, keys_scope)
+        _: shared3.runtime3(^m, ^b, "jet_rt_free", [Int]{order, order_bytes, eight}, -1)
+        list_stop_repair_close(^m, ^b, keys_repair)
     }
     // A Unit sort_by keeps a null pointer outcome: Unit has no storage.
     pointer_row: shared3.pointer_row2(^m)
@@ -2860,10 +2889,23 @@ closure_sort: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     shared3.open_if(^b.f, whole, b.line)
     // Stable index merge: runs of `width` positions merge from `source`
     // into `target`, which then swap; the keys and elements stay in place
-    // until every comparison has completed.
-    spare: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{order_bytes, eight}, word_row)
+    // until every comparison has completed. Any stop inside the merge or
+    // key-retirement phase exits through `sort_scope` to free the temporary
+    // buffers and retire remaining keys.
+    zero_word: shared3.word_const(^m, ^b, 0)
+    spare: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, spare, zero_word, -1, -1, b.line)
+    scratch: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, scratch, zero_word, -1, -1, b.line)
+    element_width: shared3.word_const(^m, ^b, stride)
+    bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, length, element_width)
+    scratch_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, bytes, eight)
+    keys_retired: shared3.word_const(^m, ^b, 0)
     source: shared3.temp2(m, ^b, word_row)
     shared3.emit2(^b.f, shared3.Op2.Copy, source, order, -1, -1, b.line)
+    sort_scope: list_stop_open(^m, ^b)
+    spare_alloc: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{order_bytes, eight}, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, spare, spare_alloc, -1, -1, b.line)
     target: shared3.temp2(m, ^b, word_row)
     shared3.emit2(^b.f, shared3.Op2.Copy, target, spare, -1, -1, b.line)
     width: shared3.word_const(^m, ^b, 1)
@@ -2972,16 +3014,16 @@ closure_sort: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         origin_key: shared3.load_word(p, ^m, ^b, sorted_at, 0)
         retired_at: shared3.element_address(p, ^m, ^b, keys, origin_key, key_stride)
         retiring: shared3.load_at2(m, ^b, retired_at, 0, key_row)
+        shared3.emit2(^b.f, shared3.Op2.Add, keys_retired, retired, one, shared3.OVERFLOW_WRAP, b.line)
         shared3.close_call(^b, close_glue, retiring)
+        shared3.stop_check(^m, ^b)
         shared3.count_close(p, ^m, ^b, retired)
     }
 
     // The elements move to their sorted places (source[new] = old) through
     // a scratch buffer.
-    element_width: shared3.word_const(^m, ^b, stride)
-    bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, length, element_width)
-    scratch_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, bytes, eight)
-    scratch: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{scratch_bytes, eight}, word_row)
+    scratch_alloc: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{scratch_bytes, eight}, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, scratch, scratch_alloc, -1, -1, b.line)
     place: shared3.count_open(p, ^m, ^b, length)
     source_at: shared3.element_address(p, ^m, ^b, source, place, 8)
     origin_index: shared3.load_word(p, ^m, ^b, source_at, 0)
@@ -2990,6 +3032,40 @@ closure_sort: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{destination, origin, element_width}, -1)
     shared3.count_close(p, ^m, ^b, place)
     _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{data, scratch, bytes}, -1)
+    list_stop_normal_done(^b, sort_scope)
+    sort_repair: list_stop_repair_open(^m, ^b, sort_scope)
+    if by_key {
+        if close_glue >= 0 {
+            unclosed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, keys_retired, computed)
+            shared3.open_if(^b.f, unclosed, b.line)
+            rem_exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+            _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+            more_close: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, keys_retired, computed)
+            shared3.exit_unless(m, ^b, more_close, rem_exit)
+            sorted_at_c: shared3.element_address(p, ^m, ^b, source, keys_retired, 8)
+            origin_c: shared3.load_word(p, ^m, ^b, sorted_at_c, 0)
+            key_at_c: shared3.element_address(p, ^m, ^b, keys, origin_c, key_stride)
+            key_c: shared3.load_at2(m, ^b, key_at_c, 0, key_row)
+            shared3.close_call(^b, close_glue, key_c)
+            shared3.emit2(^b.f, shared3.Op2.Add, keys_retired, keys_retired, one, shared3.OVERFLOW_WRAP, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+            shared3.end2(^b.f, b.line)
+            shared3.end2(^b.f, b.line)
+            shared3.end2(^b.f, b.line)
+        }
+        sort_keys_drop(p, ^m, ^b, keys, key_row, key_stride, computed)
+    }
+    has_scratch: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, scratch, zero_word)
+    shared3.open_if(^b.f, has_scratch, b.line)
+    shared3.free2(p, ^m, ^b, scratch, scratch_bytes)
+    shared3.end2(^b.f, b.line)
+    has_spare: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, spare, zero_word)
+    shared3.open_if(^b.f, has_spare, b.line)
+    shared3.free2(p, ^m, ^b, spare, order_bytes)
+    shared3.end2(^b.f, b.line)
+    shared3.free2(p, ^m, ^b, order, order_bytes)
+    if by_key { shared3.free2(p, ^m, ^b, keys, key_bytes) }
+    list_stop_repair_close(^m, ^b, sort_repair)
     shared3.free2(p, ^m, ^b, scratch, scratch_bytes)
     shared3.free2(p, ^m, ^b, spare, order_bytes)
     if shared3.is_result2(m, p, ty) {
@@ -3232,6 +3308,90 @@ list_range_bounds: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     Val({start: bounds[0], stop: stop, length: length})
 }
 
+// Stop-safe repair scope for in-place list walks: intercepts any stop inside
+// the walk via `b.defer_stops` with zero hot-loop cost, runs the cold gap
+// closure / scratch cleanup under a runtime cleanup frame, and re-propagates
+// the stop on exit.
+priv ListStopScope: struct {
+    block: Int,
+    finished: Int,
+}
+
+priv ListStopRepair: struct {
+    saved: Int,
+    was_stopping: Bool,
+}
+
+priv list_stop_open: fn(m: ^shared3.Module, b: ^shared3.Builder) -> ListStopScope {
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    finished: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, finished, 0, -1, -1, b.line)
+    block: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    b.defer_stops.push(shared3.DeferStopFrame{exit: block, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+    ListStopScope{block: block, finished: finished}
+}
+
+priv list_stop_normal_done: fn(b: ^shared3.Builder, scope: ListStopScope) {
+    shared3.emit2(^b.f, shared3.Op2.Const, scope.finished, 1, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    _: b.defer_stops.pop()
+}
+
+priv list_stop_repair_open: fn(m: ^shared3.Module, b: ^shared3.Builder, scope: ListStopScope) -> ListStopRepair {
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    stopped: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Not, stopped, scope.finished, -1, -1, b.line)
+    shared3.open_if(^b.f, stopped, b.line)
+    was_stopping: b.stopping
+    b.stopping = true
+    ^saved: -1
+    if m.stop_points {
+        word_row: shared3.word_row2(^m)
+        saved = shared3.runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
+    }
+    ListStopRepair{saved: saved, was_stopping: was_stopping}
+}
+
+priv list_stop_repair_close: fn(m: ^shared3.Module, b: ^shared3.Builder, repair: ListStopRepair) {
+    if repair.saved >= 0 { _: shared3.runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{repair.saved}, -1) }
+    b.stopping = repair.was_stopping
+    if !repair.was_stopping { shared3.stop_check(^m, ^b) }
+    shared3.end2(^b.f, b.line)
+}
+
+// Closes the empty gap `[kept ..< tail_start)` inside `list`'s buffer by
+// sliding the live tail `[tail_start ..< length)` down to `kept` and storing
+// the settled length `kept + (length - tail_start)`.
+priv list_close_gap: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, list: Int, element: Int, kept: Int, tail_start: Int, length: Int) {
+    zero: shared3.word_const(^m, ^b, 0)
+    stride: shared3.list_stride(m, element)
+    tail: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, length, tail_start)
+    if stride > 0 {
+        has_tail: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, tail, zero)
+        shared3.open_if(^b.f, has_tail, b.line)
+        moved_tail: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, kept, tail_start)
+        shared3.open_if(^b.f, moved_tail, b.line)
+        data: shared3.load_word(p, ^m, ^b, list, 16)
+        from: shared3.element_address(p, ^m, ^b, data, tail_start, stride)
+        to: shared3.element_address(p, ^m, ^b, data, kept, stride)
+        width: shared3.word_const(^m, ^b, stride)
+        tail_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, tail, width)
+        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes}, -1)
+        shared3.end2(^b.f, b.line)
+        shared3.end2(^b.f, b.line)
+    }
+    new_len: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, kept, tail)
+    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, new_len, b.line)
+}
+
+// Whether a `^^T` visitor takes direct ownership of an element without cloning
+// it (matching `list_drop_item`'s `!cloned` branch).
+priv list_visitor_takes_direct: fn(m: ^shared3.Module, p: shared3.Program, element: Int, visit_takes: Bool) -> Bool {
+    if !visit_takes { return false }
+    cloned: if m.types[element].kind == .Aggregate { shared3.copy_needs(^m, p, element) } else { m.types[element].clone.id != U32{0} }
+    !cloned
+}
+
 // Retires one removed element of `list`: closes and drops it when the list
 // still owns it (`!moved`), or skips Close (and skips Drop when the visitor
 // took a non-cloneable value without copying) when a `^^T` visitor already
@@ -3239,18 +3399,24 @@ list_range_bounds: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
 list_drop_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, element: Int, close_glue: Int, item: Int, moved: Bool) {
     if item < 0 { return }
     if !moved && close_glue >= 0 { shared3.close_call(^b, close_glue, item) }
-    if !shared3.has_drop2(m, b, item) { return }
-    if moved {
-        cloned: if m.types[element].kind == .Aggregate { shared3.copy_needs(^m, p, element) } else { m.types[element].clone.id != U32{0} }
-        if !cloned { return }
+    if shared3.has_drop2(m, b, item) {
+        ^should_drop: true
+        if moved {
+            cloned: if m.types[element].kind == .Aggregate { shared3.copy_needs(^m, p, element) } else { m.types[element].clone.id != U32{0} }
+            if !cloned { should_drop = false }
+        }
+        if should_drop {
+            shared3.emit2(^b.f, shared3.Op2.Drop, -1, item, -1, -1, b.line).drop("emitted instruction index is unused")
+        }
     }
-    shared3.emit2(^b.f, shared3.Op2.Drop, -1, item, -1, -1, b.line).drop("emitted instruction index is unused")
+    if !moved && close_glue >= 0 { shared3.stop_check(^m, ^b) }
 }
 
 // `xs.retain(f)`: one pass in source order. Shared storage stays shared when
 // every item is kept and detaches once on the first rejected item. A kept
 // element moves down to the next kept position, a rejected one is closed and
-// dropped in place, and the length becomes the kept count.
+// dropped in place, and the length becomes the kept count. Any stop mid-walk
+// closes the `[kept ..< index)` gap so every unvisited element stays live.
 closure_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, element: Int, callback: Int, closure_ty: foundation.TypeID, span: foundation.Span) {
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     word_row: shared3.word_row2(^m)
@@ -3264,6 +3430,8 @@ closure_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     shared3.emit2(^b.f, shared3.Op2.Const, detached, 0, -1, -1, b.line)
     kept: shared3.word_const(^m, ^b, 0)
     index: shared3.word_const(^m, ^b, 0)
+    one: shared3.word_const(^m, ^b, 1)
+    scope: list_stop_open(^m, ^b)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, length)
@@ -3281,8 +3449,8 @@ closure_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, width}, -1)
         shared3.end2(^b.f, b.line)
     }
-    one_keep: shared3.word_const(^m, ^b, 1)
-    shared3.emit2(^b.f, shared3.Op2.Add, kept, kept, one_keep, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Add, kept, kept, one, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     shared3.else2(^b.f, b.line)
     not_detached: shared3.temp2(m, ^b, bool_row)
     shared3.emit2(^b.f, shared3.Op2.Not, not_detached, detached, -1, -1, b.line)
@@ -3295,42 +3463,24 @@ closure_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     if close_glue >= 0 || m.types[element].drop.id != U32{0} {
         drop_addr: shared3.element_address(p, ^m, ^b, data, index, stride)
         dropped_item: shared3.load_at2(m, ^b, drop_addr, 0, element)
+        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
         list_drop_item(^m, p, ^b, element, close_glue, dropped_item, false)
+    } else {
+        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     }
     shared3.end2(^b.f, b.line)
-    one_step: shared3.word_const(^m, ^b, 1)
-    shared3.emit2(^b.f, shared3.Op2.Add, index, index, one_step, shared3.OVERFLOW_WRAP, b.line)
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
     shared3.open_if(^b.f, detached, b.line)
     _: shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, kept, b.line)
     shared3.end2(^b.f, b.line)
-}
-
-// One retain verdict: a kept element moves from the walk's index down to
-// position `kept`, which then counts it; a rejected one is closed and dropped
-// in place.
-retain_settle: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, list: Int, element: Int, close_glue: Int, walk: shared3.Walk, keep_value: Int, kept: Int) {
-    stride: shared3.list_stride(m, element)
-    shared3.open_if(^b.f, keep_value, b.line)
-    if stride > 0 {
-        moved: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, kept, walk.index)
-        shared3.open_if(^b.f, moved, b.line)
-        data: shared3.load_word(p, ^m, ^b, list, 16)
-        from: shared3.element_address(p, ^m, ^b, data, walk.index, stride)
-        to: shared3.element_address(p, ^m, ^b, data, kept, stride)
-        width: shared3.word_const(^m, ^b, stride)
-        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, width}, -1)
-        shared3.end2(^b.f, b.line)
-    }
-    one: shared3.word_const(^m, ^b, 1)
-    shared3.emit2(^b.f, shared3.Op2.Add, kept, kept, one, shared3.OVERFLOW_WRAP, b.line)
-    if walk.item >= 0 && (close_glue >= 0 || shared3.has_drop2(m, b, walk.item)) {
-        shared3.else2(^b.f, b.line)
-        list_drop_item(^m, p, ^b, element, close_glue, walk.item, false)
-    }
+    list_stop_normal_done(^b, scope)
+    repair: list_stop_repair_open(^m, ^b, scope)
+    shared3.open_if(^b.f, detached, b.line)
+    list_close_gap(p, ^m, ^b, list, element, kept, index, length)
     shared3.end2(^b.f, b.line)
+    list_stop_repair_close(^m, ^b, repair)
 }
 
 // `xs.retain(f)` whose predicate can fail: every verdict is decided before
@@ -3353,6 +3503,7 @@ closure_try_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     word_row: shared3.word_row2(^m)
     pointer_row: shared3.pointer_row2(^m)
+    stride: shared3.list_stride(m, element)
     result: shared3.fresh_temp(m, ^b, result_row)
     zero: shared3.word_const(^m, ^b, 0)
     one: shared3.word_const(^m, ^b, 1)
@@ -3376,6 +3527,11 @@ closure_try_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.end2(^b.f, b.line)
     dropped_any: shared3.temp2(m, ^b, bool_row)
     shared3.emit2(^b.f, shared3.Op2.Const, dropped_any, 0, -1, -1, b.line)
+    detached: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, detached, 0, -1, -1, b.line)
+    kept: shared3.word_const(^m, ^b, 0)
+    settle_index: shared3.word_const(^m, ^b, 0)
+    scope: list_stop_open(^m, ^b)
     done: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     // Decide: each item's verdict is one bit; a word is cleared as its
     // first item is reached.
@@ -3406,23 +3562,59 @@ closure_try_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     // Commit: only once every verdict is Ok, detaching only when items drop.
     shared3.open_if(^b.f, dropped_any, b.line)
     shared3.make_unique(^m, p, ^b, list)
-    kept: shared3.word_const(^m, ^b, 0)
+    settle_data: shared3.list_data2(p, ^m, ^b, list)
+    shared3.emit2(^b.f, shared3.Op2.Const, detached, 1, -1, -1, b.line)
     close_glue: shared3.close_glue2(^m, p, ^b, element, false, span)
-    settle: shared3.walk_open(p, ^m, ^b, list, element)
-    settle_index: shared3.word_op(p, ^m, ^b, shared3.Op2.Shr, settle.index, six)
-    settle_at: shared3.element_address(p, ^m, ^b, bits, settle_index, 8)
+    settle_exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
+    _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
+    more_settle: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, settle_index, length)
+    shared3.exit_unless(m, ^b, more_settle, settle_exit)
+    settle_word_idx: shared3.word_op(p, ^m, ^b, shared3.Op2.Shr, settle_index, six)
+    settle_at: shared3.element_address(p, ^m, ^b, bits, settle_word_idx, 8)
     settle_word: shared3.load_word(p, ^m, ^b, settle_at, 0)
-    settle_bit: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, settle.index, low_bits)
+    settle_bit: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, settle_index, low_bits)
     shifted: shared3.word_op(p, ^m, ^b, shared3.Op2.Shr, settle_word, settle_bit)
     flag: shared3.word_op(p, ^m, ^b, shared3.Op2.BitAnd, shifted, one)
     verdict: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, flag, zero)
-    retain_settle(p, ^m, ^b, list, element, close_glue, settle, verdict, kept)
-    shared3.walk_close(p, ^m, ^b, settle)
+    shared3.open_if(^b.f, verdict, b.line)
+    if stride > 0 {
+        moved: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, kept, settle_index)
+        shared3.open_if(^b.f, moved, b.line)
+        from: shared3.element_address(p, ^m, ^b, settle_data, settle_index, stride)
+        to: shared3.element_address(p, ^m, ^b, settle_data, kept, stride)
+        width: shared3.word_const(^m, ^b, stride)
+        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, width}, -1)
+        shared3.end2(^b.f, b.line)
+    }
+    shared3.emit2(^b.f, shared3.Op2.Add, kept, kept, one, shared3.OVERFLOW_WRAP, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Add, settle_index, settle_index, one, shared3.OVERFLOW_WRAP, b.line)
+    shared3.else2(^b.f, b.line)
+    if close_glue >= 0 || m.types[element].drop.id != U32{0} {
+        drop_addr: shared3.element_address(p, ^m, ^b, settle_data, settle_index, stride)
+        dropped_item: shared3.load_at2(m, ^b, drop_addr, 0, element)
+        shared3.emit2(^b.f, shared3.Op2.Add, settle_index, settle_index, one, shared3.OVERFLOW_WRAP, b.line)
+        list_drop_item(^m, p, ^b, element, close_glue, dropped_item, false)
+    } else {
+        shared3.emit2(^b.f, shared3.Op2.Add, settle_index, settle_index, one, shared3.OVERFLOW_WRAP, b.line)
+    }
+    shared3.end2(^b.f, b.line)
+    shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
+    shared3.end2(^b.f, b.line)
+    shared3.end2(^b.f, b.line)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, kept, b.line)
     shared3.end2(^b.f, b.line)
     success: shared3.result_box2(^m, p, ^b, ty, true, -1)
     shared3.emit2(^b.f, shared3.Op2.Copy, result, success, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
+    list_stop_normal_done(^b, scope)
+    repair: list_stop_repair_open(^m, ^b, scope)
+    shared3.open_if(^b.f, detached, b.line)
+    list_close_gap(p, ^m, ^b, list, element, kept, settle_index, length)
+    shared3.end2(^b.f, b.line)
+    shared3.open_if(^b.f, on_heap, b.line)
+    _: shared3.runtime3(^m, ^b, "jet_rt_free", [Int]{bits, bytes, align}, -1)
+    shared3.end2(^b.f, b.line)
+    list_stop_repair_close(^m, ^b, repair)
     shared3.open_if(^b.f, on_heap, b.line)
     _: shared3.runtime3(^m, ^b, "jet_rt_free", [Int]{bits, bytes, align}, -1)
     shared3.end2(^b.f, b.line)
@@ -3432,6 +3624,7 @@ closure_try_retain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
 // `xs.drain(range, visit)`: removes `range` from `list` in place, handing
 // each removed element in order to `visit`. Stopping early (`.Stop` or `Err`)
 // still closes and drops unread items in `range` and compacts the tail down.
+// A stop mid-walk compacts `[index ..< length)` down to `bounds.start`.
 // An empty range leaves shared storage untouched.
 closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list: Int, element: Int, operands: [Int], args: [Int], fallible: Bool, span: foundation.Span) -> Int {
     if operands.len() != 2 || operands[0] < 0 || operands[1] < 0 {
@@ -3442,6 +3635,7 @@ closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     visit_ret: shared3.closure_result(m, p, visit_ty)
     if foundation.type_is_none(visit_ret) { return shared3.fail_slot(^b, span, "drain visitor has no checked single-input type") }
     visit_takes: shared3.lazy_access(m, p, visit_ty, 0) == .Move
+    visitor_owns: list_visitor_takes_direct(^m, p, element, visit_takes)
     step_ty: if fallible {
         if shared3.type_view2(m, p, shared3.untag2(m, p, visit_ret)) == .Result(ok, _) { ok } else {
             return shared3.fail_slot(^b, span, "fallible drain visitor does not return a Result")
@@ -3453,7 +3647,6 @@ closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     step_def: shared3.enum_def(m, p, step_row) ?? return shared3.fail_slot(^b, span, "drain visitor result {shared3.type_name2(m, p, step_ty)} has no definition")
     stop_idx: shared3.variant_index2(p, step_def, "Stop") ?? return shared3.fail_slot(^b, span, "drain visitor result {shared3.type_name2(m, p, step_ty)} has no Stop variant")
     word_row: shared3.word_row2(^m)
-    zero: shared3.word_const(^m, ^b, 0)
     one: shared3.word_const(^m, ^b, 1)
     ^result: -1
     ^err_row: -1
@@ -3479,18 +3672,20 @@ closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     close_glue: shared3.close_glue2(^m, p, ^b, element, false, span)
     index: shared3.temp2(m, ^b, word_row)
     shared3.emit2(^b.f, shared3.Op2.Copy, index, bounds.start, -1, -1, b.line)
+    scope: list_stop_open(^m, ^b)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, bounds.stop)
     shared3.exit_unless(m, ^b, more, exit)
     address: shared3.element_address(p, ^m, ^b, data, index, stride)
     item: shared3.load_at2(m, ^b, address, 0, element)
+    if visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line) }
     ^step: -1
     if fallible {
         called: shared3.call_closure(^m, p, ^b, visit, [Int]{item}, visit_ret_row)
         b.fresh[called] = false
+        if !visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line) }
         list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
-        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
         callback_failed(^m, p, ^b, ty, called, err_row, result)
         shared3.emit2(^b.f, shared3.Op2.Const, whole, 0, -1, -1, b.line)
         shared3.emit2(^b.f, shared3.Op2.Br, -1, shared3.depth2(b.f, exit), -1, -1, b.line)
@@ -3498,8 +3693,8 @@ closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
         step = shared3.box_take(^m, p, ^b, called, 8, step_row)
     } else {
         step = shared3.call_callback(^m, p, ^b, visit, visit_ty, [Int]{item}, step_row, span)
+        if !visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line) }
         list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
-        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     }
     tag: shared3.enum_tag_of(p, ^m, ^b, step)
     stop_const: shared3.temp_like(m, ^b, tag)
@@ -3518,26 +3713,17 @@ closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
         shared3.exit_unless(m, ^b, more_unread, drop_exit)
         unread_addr: shared3.element_address(p, ^m, ^b, data, index, stride)
         unread_item: shared3.load_at2(m, ^b, unread_addr, 0, element)
-        list_drop_item(^m, p, ^b, element, close_glue, unread_item, false)
         shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
+        list_drop_item(^m, p, ^b, element, close_glue, unread_item, false)
         shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
         shared3.end2(^b.f, b.line)
         shared3.end2(^b.f, b.line)
     }
-    tail: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, bounds.length, bounds.stop)
-    if stride > 0 {
-        has_tail: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, tail, zero)
-        shared3.open_if(^b.f, has_tail, b.line)
-        from: shared3.element_address(p, ^m, ^b, data, bounds.stop, stride)
-        to: shared3.element_address(p, ^m, ^b, data, bounds.start, stride)
-        width: shared3.word_const(^m, ^b, stride)
-        tail_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, tail, width)
-        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes}, -1)
-        shared3.end2(^b.f, b.line)
-    }
-    removed: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, bounds.stop, bounds.start)
-    new_len: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, bounds.length, removed)
-    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, new_len, b.line)
+    list_close_gap(p, ^m, ^b, list, element, bounds.start, bounds.stop, bounds.length)
+    list_stop_normal_done(^b, scope)
+    repair: list_stop_repair_open(^m, ^b, scope)
+    list_close_gap(p, ^m, ^b, list, element, bounds.start, index, bounds.length)
+    list_stop_repair_close(^m, ^b, repair)
     shared3.end2(^b.f, b.line)
     if fallible {
         shared3.open_if(^b.f, whole, b.line)
@@ -3551,9 +3737,9 @@ closure_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
 
 // `xs.extract_if(pred, visit)`: scans `list` in order; items accepted by
 // `pred` are removed and handed to `visit`, while rejected items stay in
-// place. Stopping early (`.Stop` or `Err`) commits prior removals and leaves
-// all unvisited items intact, compacting the tail down. Shared storage stays
-// shared if nothing is extracted.
+// place. Stopping early (`.Stop`, `Err`, or a stop) commits prior removals and
+// leaves all unvisited items intact, compacting the tail down. Shared storage
+// stays shared if nothing is extracted.
 closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list: Int, element: Int, operands: [Int], args: [Int], fallible: Bool, span: foundation.Span) -> Int {
     if operands.len() != 2 || operands[0] < 0 || operands[1] < 0 {
         return shared3.fail_slot(^b, span, "extract_if without a predicate and a visitor")
@@ -3569,6 +3755,7 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     pred_fallible: shared3.is_result2(m, p, pred_ret) && foundation.type_is_none(shared3.never_carrier_success(m, p, pred_ret))
     visit_fallible: shared3.is_result2(m, p, visit_ret) && foundation.type_is_none(shared3.never_carrier_success(m, p, visit_ret))
     visit_takes: shared3.lazy_access(m, p, visit_ty, 0) == .Move
+    visitor_owns: list_visitor_takes_direct(^m, p, element, visit_takes)
     step_ty: if visit_fallible {
         if shared3.type_view2(m, p, shared3.untag2(m, p, visit_ret)) == .Result(ok, _) { ok } else {
             return shared3.fail_slot(^b, span, "fallible extract_if visitor does not return a Result")
@@ -3581,7 +3768,6 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     stop_idx: shared3.variant_index2(p, step_def, "Stop") ?? return shared3.fail_slot(^b, span, "extract_if visitor result {shared3.type_name2(m, p, step_ty)} has no Stop variant")
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     word_row: shared3.word_row2(^m)
-    zero: shared3.word_const(^m, ^b, 0)
     one: shared3.word_const(^m, ^b, 1)
     ^result: -1
     ^err_row: -1
@@ -3613,6 +3799,7 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.emit2(^b.f, shared3.Op2.Const, detached, 0, -1, -1, b.line)
     kept: shared3.word_const(^m, ^b, 0)
     index: shared3.word_const(^m, ^b, 0)
+    scope: list_stop_open(^m, ^b)
     exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
     _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
     more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, index, length)
@@ -3642,12 +3829,13 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.end2(^b.f, b.line)
     ext_addr: shared3.element_address(p, ^m, ^b, data, index, stride)
     extracted_item: shared3.load_at2(m, ^b, ext_addr, 0, element)
+    if visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line) }
     ^step: -1
     if visit_fallible {
         visit_called: shared3.call_closure(^m, p, ^b, visit, [Int]{extracted_item}, visit_ret_row)
         b.fresh[visit_called] = false
+        if !visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line) }
         list_drop_item(^m, p, ^b, element, close_glue, extracted_item, visit_takes)
-        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
         callback_failed(^m, p, ^b, ty, visit_called, err_row, result)
         shared3.emit2(^b.f, shared3.Op2.Const, whole, 0, -1, -1, b.line)
         shared3.emit2(^b.f, shared3.Op2.Br, -1, shared3.depth2(b.f, exit), -1, -1, b.line)
@@ -3655,8 +3843,8 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
         step = shared3.box_take(^m, p, ^b, visit_called, 8, step_row)
     } else {
         step = shared3.call_callback(^m, p, ^b, visit, visit_ty, [Int]{extracted_item}, step_row, span)
+        if !visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line) }
         list_drop_item(^m, p, ^b, element, close_glue, extracted_item, visit_takes)
-        shared3.emit2(^b.f, shared3.Op2.Add, index, index, one, shared3.OVERFLOW_WRAP, b.line)
     }
     tag: shared3.enum_tag_of(p, ^m, ^b, step)
     stop_const: shared3.temp_like(m, ^b, tag)
@@ -3682,23 +3870,14 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
     shared3.open_if(^b.f, detached, b.line)
-    tail: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, length, index)
-    if stride > 0 {
-        has_tail: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, tail, zero)
-        shared3.open_if(^b.f, has_tail, b.line)
-        moved_tail: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, kept, index)
-        shared3.open_if(^b.f, moved_tail, b.line)
-        from: shared3.element_address(p, ^m, ^b, data, index, stride)
-        to: shared3.element_address(p, ^m, ^b, data, kept, stride)
-        width: shared3.word_const(^m, ^b, stride)
-        tail_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, tail, width)
-        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes}, -1)
-        shared3.end2(^b.f, b.line)
-        shared3.end2(^b.f, b.line)
-    }
-    new_len: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, kept, tail)
-    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, new_len, b.line)
+    list_close_gap(p, ^m, ^b, list, element, kept, index, length)
     shared3.end2(^b.f, b.line)
+    list_stop_normal_done(^b, scope)
+    repair: list_stop_repair_open(^m, ^b, scope)
+    shared3.open_if(^b.f, detached, b.line)
+    list_close_gap(p, ^m, ^b, list, element, kept, index, length)
+    shared3.end2(^b.f, b.line)
+    list_stop_repair_close(^m, ^b, repair)
     if fallible {
         shared3.open_if(^b.f, whole, b.line)
         success: shared3.result_box2(^m, p, ^b, ty, true, -1)
@@ -3710,11 +3889,13 @@ closure_extract_if: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
 }
 
 // Copies `count` elements from `source` into `dst_data[start ..< start + count]`
-// when `source` cannot give up its buffer (borrowed or frozen).
-list_splice_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, dst_data: Int, start: Int, source: Int, count: Int, element: Int) {
+// when `source` cannot give up its buffer (borrowed or frozen), advancing
+// `written` after each element so any stop mid-copy knows the settled prefix.
+list_splice_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, dst_data: Int, start: Int, source: Int, count: Int, element: Int, written: Int) {
     stride: shared3.list_stride(m, element)
     if stride == 0 { return }
     zero: shared3.word_const(^m, ^b, 0)
+    one: shared3.word_const(^m, ^b, 1)
     has_items: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, count, zero)
     shared3.open_if(^b.f, has_items, b.line)
     src_data: shared3.load_word(p, ^m, ^b, source, 16)
@@ -3723,6 +3904,7 @@ list_splice_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, count, width)
         dst_at: shared3.element_address(p, ^m, ^b, dst_data, start, stride)
         _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{dst_at, src_data, bytes}, -1)
+        shared3.emit2(^b.f, shared3.Op2.Add, written, start, count, shared3.OVERFLOW_WRAP, b.line)
     } else {
         at: shared3.count_open(p, ^m, ^b, count)
         src_at: shared3.element_address(p, ^m, ^b, src_data, at, stride)
@@ -3730,6 +3912,7 @@ list_splice_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         pos: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, start, at)
         dst_at: shared3.element_address(p, ^m, ^b, dst_data, pos, stride)
         shared3.store_at(^m, p, ^b, dst_at, 0, item)
+        shared3.emit2(^b.f, shared3.Op2.Add, written, written, one, shared3.OVERFLOW_WRAP, b.line)
         shared3.count_close(p, ^m, ^b, at)
         if m.user_values && shared3.move_needs(^m, p, element) {
             saved: shared3.move_open(p, ^m, ^b, shared3.MOVE_ENTER_AT, dst_data)
@@ -3749,7 +3932,9 @@ list_splice_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
 // inserts `replacements` in its place at the finish boundary. `.Stop` drops
 // unread items in `range` and commits `replacements`; `.Cancel` or `Err`
 // drops unread items in `range`, compacts the tail without inserting
-// `replacements`, and retires owned replacements.
+// `replacements`, and retires owned replacements. Any stop closes the active
+// `[gap_left ..< gap_right)` gap within `gap_end` and retires unconsumed
+// owned replacements.
 closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, list: Int, element: Int, operands: [Int], args: [Int], fallible: Bool, span: foundation.Span) -> Int {
     if operands.len() < 2 || operands.len() > 3 || operands[0] < 0 || operands[1] < 0 {
         return shared3.fail_slot(^b, span, "splice without a range and replacements")
@@ -3758,11 +3943,11 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     if has_visit && operands[2] < 0 {
         return shared3.fail_slot(^b, span, "splice without a visitor")
     }
-    replacements: operands[1]
+    ^replacements: operands[1]
     if shared3.list_element2(^m, p, b, replacements) != Val((element)) {
         return shared3.fail_slot(^b, span, "splice from a List of another element type")
     }
-    rep_fresh: b.fresh[replacements]
+    ^rep_fresh: b.fresh[replacements]
     rep_owned: rep_fresh || shared3.body_node2(p, b, args[1]).kind == .Move(_)
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     word_row: shared3.word_row2(^m)
@@ -3782,18 +3967,32 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     }
     bounds: list_range_bounds(^m, p, ^b, list, operands[0], "splice", span) ?? return -1
     shared3.release3(m, ^b, operands[0])
+    if rep_owned && !rep_fresh {
+        b.moving = replacements
+        replacements = shared3.ir_own_pending(^m, p, ^b, replacements)
+        if b.moving == operands[1] { b.moving = -1 }
+        rep_fresh = b.fresh[replacements]
+    }
     stride: shared3.list_stride(m, element)
     close_glue: shared3.close_glue2(^m, p, ^b, element, false, span)
     commit: shared3.temp2(m, ^b, bool_row)
     shared3.emit2(^b.f, shared3.Op2.Const, commit, 1, -1, -1, b.line)
-    visited_end: shared3.temp2(m, ^b, word_row)
-    shared3.emit2(^b.f, shared3.Op2.Copy, visited_end, bounds.start, -1, -1, b.line)
+    rep_live: shared3.temp2(m, ^b, bool_row)
+    shared3.emit2(^b.f, shared3.Op2.Const, rep_live, if rep_owned { 1 } else { 0 }, -1, -1, b.line)
+    gap_left: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, gap_left, bounds.start, -1, -1, b.line)
+    gap_right: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, gap_right, bounds.start, -1, -1, b.line)
+    gap_end: shared3.temp2(m, ^b, word_row)
+    shared3.emit2(^b.f, shared3.Op2.Copy, gap_end, bounds.length, -1, -1, b.line)
+    scope: list_stop_open(^m, ^b)
     if has_visit {
         visit: operands[2]
         visit_ty: shared3.ty2(^m, p, b, args[2])
         visit_ret: shared3.closure_result(m, p, visit_ty)
         if foundation.type_is_none(visit_ret) { return shared3.fail_slot(^b, span, "splice visitor has no checked single-input type") }
         visit_takes: shared3.lazy_access(m, p, visit_ty, 0) == .Move
+        visitor_owns: list_visitor_takes_direct(^m, p, element, visit_takes)
         step_ty: if fallible {
             if shared3.type_view2(m, p, shared3.untag2(m, p, visit_ret)) == .Result(ok, _) { ok } else {
                 return shared3.fail_slot(^b, span, "fallible splice visitor does not return a Result")
@@ -3809,16 +4008,17 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         visit_data: shared3.list_data2(p, ^m, ^b, list)
         exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
         _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
-        more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, visited_end, bounds.stop)
+        more: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, gap_right, bounds.stop)
         shared3.exit_unless(m, ^b, more, exit)
-        address: shared3.element_address(p, ^m, ^b, visit_data, visited_end, stride)
+        address: shared3.element_address(p, ^m, ^b, visit_data, gap_right, stride)
         item: shared3.load_at2(m, ^b, address, 0, element)
+        if visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, gap_right, gap_right, one, shared3.OVERFLOW_WRAP, b.line) }
         ^step: -1
         if fallible {
             called: shared3.call_closure(^m, p, ^b, visit, [Int]{item}, visit_ret_row)
             b.fresh[called] = false
+            if !visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, gap_right, gap_right, one, shared3.OVERFLOW_WRAP, b.line) }
             list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
-            shared3.emit2(^b.f, shared3.Op2.Add, visited_end, visited_end, one, shared3.OVERFLOW_WRAP, b.line)
             callback_failed(^m, p, ^b, ty, called, err_row, result)
             shared3.emit2(^b.f, shared3.Op2.Const, whole, 0, -1, -1, b.line)
             shared3.emit2(^b.f, shared3.Op2.Const, commit, 0, -1, -1, b.line)
@@ -3827,8 +4027,8 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
             step = shared3.box_take(^m, p, ^b, called, 8, step_row)
         } else {
             step = shared3.call_callback(^m, p, ^b, visit, visit_ty, [Int]{item}, step_row, span)
+            if !visitor_owns { shared3.emit2(^b.f, shared3.Op2.Add, gap_right, gap_right, one, shared3.OVERFLOW_WRAP, b.line) }
             list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
-            shared3.emit2(^b.f, shared3.Op2.Add, visited_end, visited_end, one, shared3.OVERFLOW_WRAP, b.line)
         }
         tag: shared3.enum_tag_of(p, ^m, ^b, step)
         cancel_const: shared3.temp_like(m, ^b, tag)
@@ -3852,15 +4052,17 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         drop_data: shared3.list_data2(p, ^m, ^b, list)
         drop_exit: shared3.open2(^b.f, shared3.Op2.Block, b.line)
         _: shared3.open2(^b.f, shared3.Op2.Loop, b.line)
-        more_unread: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, visited_end, bounds.stop)
+        more_unread: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, gap_right, bounds.stop)
         shared3.exit_unless(m, ^b, more_unread, drop_exit)
-        unread_addr: shared3.element_address(p, ^m, ^b, drop_data, visited_end, stride)
+        unread_addr: shared3.element_address(p, ^m, ^b, drop_data, gap_right, stride)
         unread_item: shared3.load_at2(m, ^b, unread_addr, 0, element)
+        shared3.emit2(^b.f, shared3.Op2.Add, gap_right, gap_right, one, shared3.OVERFLOW_WRAP, b.line)
         list_drop_item(^m, p, ^b, element, close_glue, unread_item, false)
-        shared3.emit2(^b.f, shared3.Op2.Add, visited_end, visited_end, one, shared3.OVERFLOW_WRAP, b.line)
         shared3.emit2(^b.f, shared3.Op2.Br, -1, 0, -1, -1, b.line)
         shared3.end2(^b.f, b.line)
         shared3.end2(^b.f, b.line)
+    } else {
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_right, bounds.stop, -1, -1, b.line)
     }
     removed: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, bounds.stop, bounds.start)
     tail: shared3.word_op(p, ^m, ^b, shared3.Op2.Sub, bounds.length, bounds.stop)
@@ -3869,9 +4071,19 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     rep_len: shared3.load_word(p, ^m, ^b, replacements, 0)
     new_len: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, remaining_base, rep_len)
     if stride > 0 {
+        // Detach owned non-frozen replacements before shifting `list`'s tail
+        // so any stop during `make_unique` finds `list`'s original layout intact.
+        if rep_owned {
+            rep_cap_pre: shared3.load_word(p, ^m, ^b, replacements, 8)
+            rep_not_frozen: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, rep_cap_pre, zero)
+            shared3.open_if(^b.f, rep_not_frozen, b.line)
+            shared3.make_unique(^m, p, ^b, replacements)
+            shared3.end2(^b.f, b.line)
+        }
         width: shared3.word_const(^m, ^b, stride)
         capacity: shared3.load_word(p, ^m, ^b, list, 8)
         need_grow: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, new_len, capacity)
+        tail_dst_idx: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, bounds.start, rep_len)
         shared3.open_if(^b.f, need_grow, b.line)
         growth: list_growth(stride)
         grown: list_grown(p, ^m, ^b, capacity, growth.step)
@@ -3894,44 +4106,51 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         shared3.end2(^b.f, b.line)
         has_tail_grow: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, tail, zero)
         shared3.open_if(^b.f, has_tail_grow, b.line)
-        tail_dst_idx: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, bounds.start, rep_len)
         tail_dst: shared3.element_address(p, ^m, ^b, new_data, tail_dst_idx, stride)
         tail_src: shared3.element_address(p, ^m, ^b, old_data, bounds.stop, stride)
         tail_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, tail, width)
         _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{tail_dst, tail_src, tail_bytes}, -1)
         shared3.end2(^b.f, b.line)
-        shared3.release_moved_buffer(p, ^m, ^b, old_data, new_data, capacity, stride)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 16, new_data, b.line)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 8, grown, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_right, tail_dst_idx, -1, -1, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_end, new_len, -1, -1, b.line)
+        shared3.release_moved_buffer(p, ^m, ^b, old_data, new_data, capacity, stride)
         shared3.else2(^b.f, b.line)
         has_tail_keep: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, tail, zero)
         shared3.open_if(^b.f, has_tail_keep, b.line)
         shift_needed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, rep_len, removed)
         shared3.open_if(^b.f, shift_needed, b.line)
         cur_data: shared3.load_word(p, ^m, ^b, list, 16)
-        tail_dst_idx2: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, bounds.start, rep_len)
-        tail_dst2: shared3.element_address(p, ^m, ^b, cur_data, tail_dst_idx2, stride)
+        tail_dst2: shared3.element_address(p, ^m, ^b, cur_data, tail_dst_idx, stride)
         tail_src2: shared3.element_address(p, ^m, ^b, cur_data, bounds.stop, stride)
         tail_bytes2: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, tail, width)
         _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{tail_dst2, tail_src2, tail_bytes2}, -1)
         shared3.end2(^b.f, b.line)
         shared3.end2(^b.f, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_right, tail_dst_idx, -1, -1, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_end, new_len, -1, -1, b.line)
         shared3.end2(^b.f, b.line)
         dst_data: shared3.load_word(p, ^m, ^b, list, 16)
         if rep_owned {
             rep_cap: shared3.load_word(p, ^m, ^b, replacements, 8)
             rep_frozen: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, rep_cap, zero)
             shared3.open_if(^b.f, rep_frozen, b.line)
-            list_splice_copy(^m, p, ^b, dst_data, bounds.start, replacements, rep_len, element)
+            list_splice_copy(^m, p, ^b, dst_data, bounds.start, replacements, rep_len, element, gap_left)
+            shared3.emit2(^b.f, shared3.Op2.Const, rep_live, 0, -1, -1, b.line)
             if shared3.has_drop2(m, b, replacements) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, replacements, -1, -1, b.line) }
             shared3.else2(^b.f, b.line)
-            shared3.make_unique(^m, p, ^b, replacements)
             has_reps: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, rep_len, zero)
             shared3.open_if(^b.f, has_reps, b.line)
             rep_data: shared3.load_word(p, ^m, ^b, replacements, 16)
             rep_dst: shared3.element_address(p, ^m, ^b, dst_data, bounds.start, stride)
             rep_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, rep_len, width)
             _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{rep_dst, rep_data, rep_bytes}, -1)
+            shared3.emit2(^b.f, shared3.Op2.Copy, gap_left, tail_dst_idx, -1, -1, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Const, rep_live, 0, -1, -1, b.line)
+            rep_cap_now: shared3.load_word(p, ^m, ^b, replacements, 8)
+            b.fresh[replacements] = false
+            list_retire(p, ^m, ^b, replacements, element, rep_cap_now)
             if m.user_values && shared3.move_needs(^m, p, element) {
                 saved: shared3.move_open(p, ^m, ^b, shared3.MOVE_ENTER_AT, dst_data)
                 moved: shared3.count_open(p, ^m, ^b, rep_len)
@@ -3941,21 +4160,28 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
                 shared3.count_close(p, ^m, ^b, moved)
                 shared3.move_close(p, ^m, ^b, saved)
             }
-            shared3.end2(^b.f, b.line)
-            rep_cap_now: shared3.load_word(p, ^m, ^b, replacements, 8)
+            shared3.else2(^b.f, b.line)
+            shared3.emit2(^b.f, shared3.Op2.Const, rep_live, 0, -1, -1, b.line)
+            rep_cap_empty: shared3.load_word(p, ^m, ^b, replacements, 8)
             b.fresh[replacements] = false
-            list_retire(p, ^m, ^b, replacements, element, rep_cap_now)
+            list_retire(p, ^m, ^b, replacements, element, rep_cap_empty)
+            shared3.end2(^b.f, b.line)
             shared3.end2(^b.f, b.line)
         } else {
-            list_splice_copy(^m, p, ^b, dst_data, bounds.start, replacements, rep_len, element)
+            list_splice_copy(^m, p, ^b, dst_data, bounds.start, replacements, rep_len, element, gap_left)
         }
     } else if rep_owned {
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_left, new_len, -1, -1, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_right, new_len, -1, -1, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Copy, gap_end, new_len, -1, -1, b.line)
         rep_cap: shared3.load_word(p, ^m, ^b, replacements, 8)
         rep_counted: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, rep_cap, zero)
         shared3.open_if(^b.f, rep_counted, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Const, rep_live, 0, -1, -1, b.line)
         b.fresh[replacements] = false
         list_retire(p, ^m, ^b, replacements, element, rep_cap)
         shared3.else2(^b.f, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Const, rep_live, 0, -1, -1, b.line)
         if shared3.has_drop2(m, b, replacements) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, replacements, -1, -1, b.line) }
         shared3.end2(^b.f, b.line)
     }
@@ -3965,26 +4191,31 @@ closure_splice: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     b.fresh[replacements] = rep_fresh
     any_removed: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, removed, zero)
     shared3.open_if(^b.f, any_removed, b.line)
-    if stride > 0 {
-        has_tail_cancel: shared3.bool_op(p, ^m, ^b, shared3.Op2.Gt, tail, zero)
-        shared3.open_if(^b.f, has_tail_cancel, b.line)
-        cancel_data: shared3.load_word(p, ^m, ^b, list, 16)
-        from: shared3.element_address(p, ^m, ^b, cancel_data, bounds.stop, stride)
-        to: shared3.element_address(p, ^m, ^b, cancel_data, bounds.start, stride)
-        width: shared3.word_const(^m, ^b, stride)
-        tail_bytes_cancel: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, tail, width)
-        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes_cancel}, -1)
-        shared3.end2(^b.f, b.line)
-    }
-    _: shared3.emit2(^b.f, shared3.Op2.Store, -1, list, 0, remaining_base, b.line)
+    list_close_gap(p, ^m, ^b, list, element, bounds.start, bounds.stop, bounds.length)
     shared3.end2(^b.f, b.line)
     if rep_owned {
+        shared3.emit2(^b.f, shared3.Op2.Const, rep_live, 0, -1, -1, b.line)
         rep_close: shared3.close_glue2(^m, p, ^b, b.f.slot_type[replacements], false, span)
         if rep_close >= 0 { shared3.close_call(^b, rep_close, replacements) }
         if shared3.has_drop2(m, b, replacements) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, replacements, -1, -1, b.line) }
+        b.fresh[replacements] = false
+        if rep_close >= 0 { shared3.stop_check(^m, ^b) }
     }
     shared3.end2(^b.f, b.line)
+    list_stop_normal_done(^b, scope)
+    repair: list_stop_repair_open(^m, ^b, scope)
+    list_close_gap(p, ^m, ^b, list, element, gap_left, gap_right, gap_end)
+    if rep_owned {
+        shared3.open_if(^b.f, rep_live, b.line)
+        b.fresh[replacements] = rep_fresh
+        rep_close_stop: shared3.close_glue2(^m, p, ^b, b.f.slot_type[replacements], false, span)
+        if rep_close_stop >= 0 { shared3.close_call(^b, rep_close_stop, replacements) }
+        if shared3.has_drop2(m, b, replacements) { shared3.emit2(^b.f, shared3.Op2.Drop, -1, replacements, -1, -1, b.line) }
+        b.fresh[replacements] = false
+        shared3.end2(^b.f, b.line)
+    }
     b.fresh[replacements] = false
+    list_stop_repair_close(^m, ^b, repair)
     if fallible {
         shared3.open_if(^b.f, whole, b.line)
         success: shared3.result_box2(^m, p, ^b, ty, true, -1)
@@ -7480,9 +7711,6 @@ call_callback: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, closure_ty: f
 closure_method: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receiver: Int, operation: foundation.TClosureOp, args: [Int], span: foundation.Span) -> Int {
     receiver_ty: ty2(^m, p, b, receiver)
     if operation == .OptionMap { return option_map(^m, p, ^b, ty, receiver, args, span) }
-    if lazy_closure_receiver(m, p, receiver_ty, operation) {
-        return lazy_closure_method(^m, p, ^b, ty, receiver, operation, args, span)
-    }
     // An Iter whose method has no Iter route runs the List method over its
     // items as they are pulled (ir_iter_walks).
     walks: iter_walks(m, p, receiver_ty, operation)
@@ -8014,13 +8242,9 @@ route_symbol: fn(symbol: String) -> String {
 }
 
 // Whether the builder lowers a Core call of route `name` itself, with no
-// runtime or environment route: an inline route or an Iter route
-// (BuildLazy.jet ir_lazy_symbol). IR Lint's registry check (Lint.jet
+// runtime or environment route. IR Lint's registry check (Lint.jet
 // ir_lint_core_routes) reads it.
-route_builder_lowered: fn(name: String) -> Bool {
-    if ROUTES_INLINE.contains(name) { return true }
-    lazy_iter_symbol(name)
-}
+route_builder_lowered: fn(name: String) -> Bool { ROUTES_INLINE.contains(name) }
 
 // A zeroed frame out slot of `words` words.
 out_slot: fn(p: Program, m: ^Module, b: ^Builder, words: Int) -> Int {
@@ -8681,8 +8905,8 @@ core_vault_current: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeI
     }
     key: nominal_name(m, p, untag2(m, p, type_args[0])) ?? ""
     key_type: if {
-        key == "SigningKey" || key.ends_with(".SigningKey") -> 1
-        key == "X25519SecretKey" || key.ends_with(".X25519SecretKey") -> 2
+        foundation.builtin_type_is(key, "SigningKey", "core.crypto") -> 1
+        foundation.builtin_type_is(key, "X25519SecretKey", "core.crypto") -> 2
         else -> {
             return fail_slot(^b, span, "vault.current of key type {type_name2(m, p, type_args[0])}")
         }
@@ -8840,6 +9064,34 @@ core_list_leaf: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrin
     reserved
 }
 
+// `__list_end<T>(xs, from)` (Core/Mem/Mem.jet): ends the items of the List at
+// the place `xs` from `from` on and empties its header, with no stop point in
+// between. Items that need no Close and no drop cost only the store.
+core_list_end: fn(m: ^Module, p: Program, b: ^Builder, args: [Int], type_args: [foundation.TypeID], span: foundation.Span) -> Int {
+    if type_args.len() != 1 || args.len() != 2 {
+        return fail_slot(^b, span, "core.mem.list_end without its checked element type and arguments")
+    }
+    element: value_type2(^m, p, type_args[0]) ?? return type_fail(m, p, ^b, span, type_args[0])
+    ^backs: [WriteBack]{}
+    list: place_address(^m, p, ^b, args[0], ^backs, span)
+    if failed2(b) || list < 0 { return -1 }
+    word: word_row2(^m)
+    from: value_as(^m, p, ^b, args[1], word, span)
+    if failed2(b) || from < 0 { return -1 }
+    glue: close_glue2(^m, p, ^b, element, false, span)
+    if failed2(b) { return -1 }
+    if m.types[element].kind != .Unit && (glue >= 0 || m.types[element].drop.id != U32{0}) {
+        end: lazy_helper(^m, p, ^b, "end", type_args[0], span)
+        if end < 0 { return -1 }
+        items: address_at(^m, ^b, list, 0)
+        start: args2(^b.f, [Int]{items, from})
+        emit2(^b.f, Op2.Call, -1, end, start, 2, b.line)
+    }
+    zero: word_const(^m, ^b, 0)
+    emit2(^b.f, Op2.Store, -1, list, 0, zero, b.line)
+    -1
+}
+
 // Frame-slot, type-meta, ledger-query, and raw-handle intrinsics in
 // `Core/Mem/Mem.jet` (`__type_meta`, `__type_ledgered`, `__frame_slot`,
 // `__handle_raw`, `__handle_from_raw`).
@@ -8926,19 +9178,20 @@ core_channel_mem_leaf: fn(m: ^Module, p: Program, b: ^Builder, operation: Runtim
 // them at the length reserved (jet_rt_mem_region_release). Each Int crosses
 // as a native word.
 core_region: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrinsicKind, args: [Int], span: foundation.Span) -> Int {
-    reserves: operation == RuntimeIntrinsicKind.RegionReserve
-    if args.len() != (if reserves { 1 } else { 2 }) {
+    releases: operation == RuntimeIntrinsicKind.RegionRelease
+    if args.len() != (if releases { 2 } else { 1 }) {
         return fail_slot(^b, span, "region operation has invalid checked arity")
     }
     words: core_native_words(^m, p, ^b, args, span)
     if failed2(b) { return -1 }
-    if !reserves {
+    if releases {
         _: runtime3(^m, ^b, "jet_rt_mem_region_release", words, -1)
         return -1
     }
     word_row: word_row2(^m)
-    address: runtime3(^m, ^b, "jet_rt_mem_region_reserve", words, word_row)
-    core_word_int(^m, p, ^b, address, span)
+    symbol: if operation == RuntimeIntrinsicKind.RegionReserve { "jet_rt_mem_region_reserve" } else { "jet_rt_mem_region_id" }
+    word: runtime3(^m, ^b, symbol, words, word_row)
+    core_word_int(^m, p, ^b, word, span)
 }
 
 // `context.allocator`'s blocks (Core/Mem/Mem.jet `__ContextAllocator`):

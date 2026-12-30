@@ -129,7 +129,19 @@ expr_float_literal: fn(type_delta: ^[foundation.InternerDelta], value: Float, is
         machine: expr_union_machine_float(program.registration_graph.interner, ^type_delta, members)
         if !foundation.type_is_none(machine) { ty = machine }
     }
-    expr_expected_owned(^type_delta, node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.FloatLit{value: value}, span), expected, environment, program, ^check.diagnostics)
+    // The lexer retains the exact digits for context-dependent literals.
+    // Resolve binary32 midpoints through the same decoder as typed input,
+    // then widen the rounded result losslessly for the FloatLit carrier.
+    // Leave out-of-range inputs on the existing range-checking path.
+    ^literal: value
+    if ty == foundation.TYPE_ID_FLOAT32 && raw == .Val(text) {
+        #Raw("the lexer validated this decimal and removed digit separators") {
+            if Dyn.Number(text.copy()).decode<F32>() == .Ok(single) {
+                literal = Float.from_f32(single)
+            }
+        }
+    }
+    expr_expected_owned(^type_delta, node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.FloatLit{value: literal}, span), expected, environment, program, ^check.diagnostics)
 }
 
 // The opposite Dyn operand contextualizes a fractional literal without

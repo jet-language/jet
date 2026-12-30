@@ -11,6 +11,9 @@ use {
     json: core.encoding.json
     base64: core.encoding.base64
     files: core.files
+    browser_path: core.files.path
+    crypto: core.crypto
+    sys: core.sys
     http: core.http
     net: core.net
     net_rt: jet.runtime.net
@@ -85,6 +88,8 @@ BrowserError: struct {
                 "missing binary" -> "locked browser binary was not found"
                 "missing driver" -> "this engine needs a locked WebDriver driver to launch"
                 "size mismatch" -> "locked browser binary size drifted"
+                "hash mismatch" -> "locked browser binary hash drifted"
+                "untrusted binary" -> "locked browser binary is outside Jet's store"
                 "invalid lock" -> "browser lock entry is incomplete"
                 else -> "browser protocol failed"
             }
@@ -1167,9 +1172,10 @@ BrowserLocked: struct {
     size: Int,
     output_hash: String,
     // The WebDriver driver a launch goes through ("" when the engine serves
-    // BiDi itself) and its locked size.
+    // BiDi itself), its locked size, and its locked `sha256-...` digest.
     driver: String,
     driver_size: Int,
+    driver_hash: String{""},
 
     engine: fn(self) -> String { self.engine.copy() }
 
@@ -1180,9 +1186,7 @@ BrowserLocked: struct {
     protocol: fn(self) -> String { self.protocol.copy() }
 
     verify: fn(self) -[FS]> BrowserError! {
-        if !files.is_file(self.binary) { return Err(BrowserError{kind: "missing binary"}) }
-        size: files.getsize(self.binary) !! return Err(BrowserError{kind: "missing binary"})
-        if size != self.size { return Err(BrowserError{kind: "size mismatch"}) }
+        verify_binary_file(self.binary, self.size, self.output_hash)!
         verify_driver(self)!
     }
 }
@@ -1470,26 +1474,143 @@ timeout: fn(ms: Int) -> BrowserTimeout BrowserError! {
 /// ```jet
 /// locked("opera") == .Err(_) // => true
 /// ```
-locked: fn(engine: String) -[FS, IO]> BrowserLocked BrowserError! {
+// Upper bound on a locked browser or driver binary (512 MiB), enforced before
+// reading bytes so an arbitrary `.jet/lock` cannot force an unbounded read.
+priv MAX_BROWSER_BINARY_BYTES: 536870912
+
+priv parse_locked_entry: fn(engine: String) -[FS, IO]> BrowserLocked BrowserError! {
     if engine != "chromium" && engine != "firefox" && engine != "webkit" {
         return Err(BrowserError{kind: "unknown engine"})
     }
     raw: files.read(".jet/lock") !! return Err(BrowserError{kind: "missing lock"})
-    entry: parse_locked(raw, engine)!
-    if !files.is_file(entry.binary) { return Err(BrowserError{kind: "missing binary"}) }
-    size: files.getsize(entry.binary) !! return Err(BrowserError{kind: "missing binary"})
-    if size != entry.size { return Err(BrowserError{kind: "size mismatch"}) }
+    parse_locked(raw, engine)!
+}
+
+locked: fn(engine: String) -[FS, IO]> BrowserLocked BrowserError! {
+    entry: parse_locked_entry(engine)!
+    verify_binary_file(entry.binary, entry.size, entry.output_hash)!
     verify_driver(entry)!
     Ok(entry)
 }
 
-// A pinned driver must still be the locked file; no driver pins nothing.
+priv verify_file_bounded: fn(path: String, expected_size: Int, expected_hash: String, missing_kind: String) -[FS]> BrowserError! {
+    canon: files.canonicalize(path) !! return Err(BrowserError{kind: missing_kind.copy()})
+    info: files.stat(canon) !! return Err(BrowserError{kind: missing_kind.copy()})
+    if !info.is_file { return Err(BrowserError{kind: missing_kind.copy()}) }
+    if expected_size < 0 || expected_size > MAX_BROWSER_BINARY_BYTES || info.size != expected_size {
+        return Err(BrowserError{kind: "size mismatch"})
+    }
+    if expected_hash == "" { return Err(BrowserError{kind: "hash mismatch"}) }
+    bytes: files.read_bytes(canon) !! return Err(BrowserError{kind: missing_kind.copy()})
+    if bytes.len() != expected_size { return Err(BrowserError{kind: "size mismatch"}) }
+    actual: "sha256-{crypto.sha256(bytes).hex()}"
+    if actual != expected_hash { return Err(BrowserError{kind: "hash mismatch"}) }
+    Ok()
+}
+
+priv verify_binary_file: fn(path: String, expected_size: Int, expected_hash: String) -[FS]> BrowserError! {
+    verify_file_bounded(path, expected_size, expected_hash, "missing binary")!
+}
+
+priv OpenedVerifiedFile: struct {
+    path: String,
+    reader: files.FileReader,
+    is_script: Bool,
+}
+
+// Open `canon` once, check its size limit via fstat before reading, stream its
+// SHA-256 directly from the open handle, verify the path still points at the
+// same inode, and return the open handle ready to execute.
+priv open_and_verify_file: fn(canon: String, expected_size: Int, expected_hash: String, missing_kind: String) -[FS, Time.Wait]> OpenedVerifiedFile BrowserError! {
+    ^reader: files.open(canon) !! return Err(BrowserError{kind: missing_kind.copy()})
+    info: reader.stat() !! return Err(BrowserError{kind: missing_kind.copy()})
+    if !info.is_file { return Err(BrowserError{kind: missing_kind.copy()}) }
+    if expected_size < 0 || expected_size > MAX_BROWSER_BINARY_BYTES || info.size != expected_size {
+        return Err(BrowserError{kind: "size mismatch"})
+    }
+    if expected_hash == "" { return Err(BrowserError{kind: "hash mismatch"}) }
+    ^hasher: crypto.Hasher.new()
+    ^first_two: [U8]{}
+    ^total: 0
+    loop {
+        chunk: reader.read(65536) !! return Err(BrowserError{kind: missing_kind.copy()})
+        if chunk.len() == 0 { break }
+        if first_two.len() < 2 {
+            loop byte in chunk {
+                first_two.push(byte)
+                if first_two.len() == 2 { break }
+            }
+        }
+        total += chunk.len()
+        if total > expected_size { return Err(BrowserError{kind: "size mismatch"}) }
+        hasher.update(chunk)
+    }
+    if total != expected_size { return Err(BrowserError{kind: "size mismatch"}) }
+    actual: "sha256-{hasher.digest()}"
+    if actual != expected_hash { return Err(BrowserError{kind: "hash mismatch"}) }
+    reader.seek(0) !! return Err(BrowserError{kind: missing_kind.copy()})
+    after: files.stat(canon) !! return Err(BrowserError{kind: missing_kind.copy()})
+    if after.id != info.id { return Err(BrowserError{kind: "hash mismatch"}) }
+    is_script: first_two.len() == 2 && first_two[0] == (U8{35}) && first_two[1] == (U8{33})
+    Ok(OpenedVerifiedFile{path: canon.copy(), reader: reader.move(), is_script: is_script})
+}
+
+priv browser_env_path: fn(name: String) -[Env.Read]> String? {
+    value: sys.get(name) ?? return None
+    if value == "" { return None }
+    Val(value)
+}
+
+priv browser_abs_env_path: fn(name: String) -[Env.Read]> String? {
+    value: browser_env_path(name) ?? return None
+    if !files.is_abs(value) { return None }
+    Val(value)
+}
+
+priv browser_home_dir: fn() -[Env.Read]> String {
+    if sys.is_windows() {
+        if browser_env_path("USERPROFILE") == .Val(home) { return home }
+    }
+    browser_env_path("HOME") ?? "."
+}
+
+// Jet's Hangar store directory (`<JETPACK_ROOT>/hangar`, else the default user
+// Hangar matching Jetpack/Foundation/Source/HangarRoot.jet).
+priv browser_store_dir: fn() -[Env.Read]> String {
+    if browser_env_path("JETPACK_ROOT") == .Val(explicit) {
+        return files.join(explicit, "hangar")
+    }
+    if sys.is_macos() {
+        return files.join(files.join(files.join(files.join(browser_home_dir(), "Library"), "Application Support"), "Jet"), "Hangar")
+    }
+    if sys.is_windows() {
+        local: browser_env_path("LOCALAPPDATA") ?? files.join(files.join(browser_home_dir(), "AppData"), "Local")
+        return files.join(files.join(local, "Jet"), "Hangar")
+    }
+    cache_base: browser_abs_env_path("XDG_CACHE_HOME") ?? files.join(browser_home_dir(), ".cache")
+    files.join(files.join(cache_base, "jet"), "hangar")
+}
+
+priv verify_store_path: fn(store: String, candidate: String, missing_kind: String) -[FS]> String BrowserError! {
+    canon: files.canonicalize(candidate) !! return Err(BrowserError{kind: missing_kind.copy()})
+    if !files.is_file(canon) { return Err(BrowserError{kind: missing_kind.copy()}) }
+    if !browser_path.is_relative_to(browser_path.of(canon), browser_path.of(store)) || canon == store {
+        return Err(BrowserError{kind: "untrusted binary"})
+    }
+    Ok(canon)
+}
+
+priv verify_store_pin: fn(pin: BrowserLocked) -[FS, Env.Read]> {binary: String, driver: String} BrowserError! {
+    store: files.canonicalize(browser_store_dir()) !! return Err(BrowserError{kind: "untrusted binary"})
+    binary: verify_store_path(store, pin.binary, "missing binary")!
+    driver: if pin.driver == "" { "" } else { verify_store_path(store, pin.driver, "missing driver")! }
+    Ok({binary: binary, driver: driver})
+}
+
+// A pinned driver must still match its locked size and SHA-256; no driver pins nothing.
 priv verify_driver: fn(entry: BrowserLocked) -[FS]> BrowserError! {
     if entry.driver == "" { return Ok() }
-    if !files.is_file(entry.driver) { return Err(BrowserError{kind: "missing driver"}) }
-    size: files.getsize(entry.driver) !! return Err(BrowserError{kind: "missing driver"})
-    if size != entry.driver_size { return Err(BrowserError{kind: "size mismatch"}) }
-    Ok()
+    verify_file_bounded(entry.driver, entry.driver_size, entry.driver_hash, "missing driver")!
 }
 
 /// Start the engine pinned by `locked(engine)` headless on a throwaway profile
@@ -1510,16 +1631,34 @@ launch: fn(engine: String) -[Exec, FS, IO, Net, Time, Time.Wait, Rand, Env.Read,
 // handshake's included. The engine's start itself waits on its event: the
 // port it announces, or its exit.
 priv launch_within: fn(engine: String, t: BrowserTimeout) -[Exec, FS, IO, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
-    pin: locked(engine)!
+    pin: parse_locked_entry(engine)!
     p: profile(pin.protocol)!
-    if pin.engine == "chromium" { return launch_chromium(pin, p, t)! }
+    if pin.engine == "chromium" {
+        if pin.driver == "" { return Err(BrowserError{kind: "missing driver"}) }
+        // Check store confinement before opening or reading any bytes.
+        verified: verify_store_pin(pin)!
+        opened_binary: open_and_verify_file(verified.binary, pin.size, pin.output_hash, "missing binary")!
+        opened_driver: open_and_verify_file(verified.driver, pin.driver_size, pin.driver_hash, "missing driver")!
+        return launch_chromium(opened_binary, opened_driver, p, t)!
+    }
     if pin.engine != "firefox" { return Err(BrowserError{kind: "missing driver"}) }
+    // Check store confinement before opening or reading any bytes.
+    verified: verify_store_pin(pin)!
+    opened: open_and_verify_file(verified.binary, pin.size, pin.output_hash, "missing binary")!
     dir: files.mkdtemp("jet-browser-") !! return Err(BrowserError{kind: "transport"})
     // Port 0 picks a free port, which Firefox records in the profile. The
     // session bus stays off: a desktop D-Bus can stall Firefox's startup
-    // after its BiDi server listens and before it answers.
-    spec: process.cmd([String]{pin.binary.copy(), "--headless", "--no-remote", "--profile", dir.copy(), "--remote-debugging-port=0", "about:blank"})
-        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:").stdout(.Capture).stderr(.Capture)
+    // after its BiDi server listens and before it answers. On Linux, execute
+    // binary programs via the open verified descriptor (`/proc/self/fd/9`);
+    // run `#!` wrapper scripts by their verified store path so `$0` resolves
+    // neighbor files inside the package.
+    ^spec: if sys.is_linux() && !opened.is_script {
+        process.cmd([String]{"/proc/self/fd/9", "--headless", "--no-remote", "--profile", dir.copy(), "--remote-debugging-port=0", "about:blank"})
+            .keep_open(opened.reader.move(), at: 9)
+    } else {
+        process.cmd([String]{opened.path.copy(), "--headless", "--no-remote", "--profile", dir.copy(), "--remote-debugging-port=0", "about:blank"})
+    }
+    spec = spec.env("DBUS_SESSION_BUS_ADDRESS", "disabled:").stdout(.Capture).stderr(.Capture)
     child: spec.spawn() !! {
         files.remove_all(dir).drop("a failed launch leaves no profile")
         return Err(BrowserError{kind: "transport"})
@@ -1538,10 +1677,17 @@ priv launch_within: fn(engine: String, t: BrowserTimeout) -[Exec, FS, IO, Net, T
 // BiDi socket is the connection. The session already exists, so the
 // connection skips `session.new`. chromedriver's BiDi mapper serves
 // `goog:cdp.*`, so `protocol("cdp")` is available.
-priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile, t: BrowserTimeout) -[Exec, FS, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
-    if pin.driver == "" { return Err(BrowserError{kind: "missing driver"}) }
+priv launch_chromium: fn(opened_binary: ^^OpenedVerifiedFile, opened_driver: ^^OpenedVerifiedFile, p: BrowserProfile, t: BrowserTimeout) -[Exec, FS, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
+    binary: opened_binary.path.copy()
+    driver_path: opened_driver.path.copy()
+    if driver_path == "" { return Err(BrowserError{kind: "missing driver"}) }
     dir: files.mkdtemp("jet-browser-") !! return Err(BrowserError{kind: "transport"})
-    child: process.cmd([String]{pin.driver.copy(), "--port=0"}).stdout(.Capture).stderr(.Capture).spawn() !! {
+    driver_spec: if sys.is_linux() && !opened_driver.is_script {
+        process.cmd([String]{"/proc/self/fd/9", "--port=0"}).keep_open(opened_driver.reader.move(), at: 9)
+    } else {
+        process.cmd([String]{driver_path, "--port=0"})
+    }
+    child: driver_spec.stdout(.Capture).stderr(.Capture).spawn() !! {
         files.remove_all(dir).drop("a failed launch leaves no profile")
         return Err(BrowserError{kind: "transport"})
     }
@@ -1557,7 +1703,7 @@ priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile, t: BrowserTimeou
     if port <= 0 || port > 65535 { return Err(BrowserError{kind: "transport"}) }
     driver_url: "http://127.0.0.1:{port}"
     args: Dyn.Array([Dyn]{Dyn.Text("--headless=new"), Dyn.Text("--no-first-run"), Dyn.Text("--user-data-dir={held.profile}")})
-    options: obj([{key: "binary", value: Dyn.Text(pin.binary.copy())}, {key: "args", value: args}])
+    options: obj([{key: "binary", value: Dyn.Text(binary.copy())}, {key: "args", value: args}])
     always: obj([{key: "browserName", value: Dyn.Text("chrome")}, {key: "webSocketUrl", value: Dyn.Bool(true)}, {key: "goog:chromeOptions", value: options}])
     request: json.dumps(obj([{key: "capabilities", value: obj([{key: "alwaysMatch", value: always}])}])) !! return Err(BrowserError{kind: "protocol"})
     response: http.post("{driver_url}/session", request) !! return Err(BrowserError{kind: "transport"})
@@ -3531,6 +3677,7 @@ priv apply_lock_line: fn(line: LockLine, engine: String, current: ^BrowserLocked
                 "driver-size" -> {
                     current.driver_size = parse_i64(value) ?? return Err(BrowserError{kind: "invalid lock"})
                 }
+                "driver-hash" -> current.driver_hash = value
                 else -> {}
             }
         }
@@ -3632,4 +3779,207 @@ priv strip_quotes: fn(raw: String) -> String {
         .Ok(_) -> { panic("non-object session accepted") }
         .Err(error) -> assert_eq(error.kind, "protocol")
     }
+}
+
+#Test("locked browser verification checks output-hash bytes at equal size") {
+    scratch: files.temp_dir("jet-browser-hash-") !! panic("temp dir")
+    bin_path: "{scratch.path}/firefox"
+    original: "#!/bin/sh\necho one\n"
+    replaced: "#!/bin/sh\necho two\n"
+    assert_eq(original.bytes().len(), replaced.bytes().len())
+    files.write(bin_path, original) !! panic("write original")
+    digest: "sha256-{core.crypto.sha256(original.bytes()).hex()}"
+    pin: BrowserLocked{
+        engine: "firefox",
+        version: "128.0",
+        binary: bin_path.copy(),
+        protocol: "bidi-2025.5",
+        size: original.bytes().len(),
+        output_hash: digest,
+        driver: "",
+        driver_size: 0,
+    }
+    pin.verify() !! panic("original pin should verify: {err}")
+    files.write(bin_path, replaced) !! panic("write replaced")
+    if pin.verify() == {
+        .Ok(_) -> panic("modified bytes of equal size must fail verification")
+        .Err(error) -> assert_eq(error.kind, "hash mismatch")
+    }
+}
+
+#Test("browser launch requires binary and driver inside the Jet store") {
+    scratch: files.temp_dir("jet-browser-store-") !! panic("temp dir")
+    proj: "{scratch.path}/proj"
+    outside: "{scratch.path}/outside"
+    jpk_root: "{scratch.path}/jpk-root"
+    hangar: "{jpk_root}/hangar"
+    files.create_dir_all("{proj}/.jet") !! panic("mkdir proj")
+    files.create_dir_all(outside) !! panic("mkdir outside")
+    files.create_dir_all(hangar) !! panic("mkdir hangar")
+
+    marker: "{scratch.path}/ran.marker"
+    outside_bin: "{outside}/firefox"
+    script: "#!/bin/sh\necho ran > '{marker}'\nexit 1\n"
+    files.write(outside_bin, script) !! panic("write outside bin")
+    files.chmod(outside_bin, 0o755) !! panic("chmod outside bin")
+    digest: "sha256-{core.crypto.sha256(script.bytes()).hex()}"
+    size: script.bytes().len()
+
+    prior_cwd: core.sys.current_dir() !! panic("cwd")
+    prior_root: core.sys.get("JETPACK_ROOT")
+    core.sys.set("JETPACK_ROOT", jpk_root) !! panic("set JETPACK_ROOT")
+    core.sys.set_current_dir(proj) !! panic("chdir proj")
+    #Defer {
+        core.sys.set_current_dir(prior_cwd).drop("restore cwd")
+        if prior_root == {
+            .Val(old) -> core.sys.set("JETPACK_ROOT", old).drop("restore JETPACK_ROOT")
+            .None -> core.sys.unset("JETPACK_ROOT").drop("unset JETPACK_ROOT")
+        }
+    }
+
+    // 1. Binary outside Jet's store is refused without starting.
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"firefox\"\nversion = \"128.0\"\nbinary = \"{outside_bin}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\n") !! panic("write lock")
+    if launch("firefox") == {
+        .Ok(_) -> panic("binary outside store must not launch")
+        .Err(error) -> assert_eq(error.kind, "untrusted binary")
+    }
+    assert(!files.exists(marker), "binary outside store must never be started")
+
+    // 2. Symlink inside Jet's store pointing outside is refused without starting.
+    link_bin: "{hangar}/link-firefox"
+    files.symlink(outside_bin, link_bin) !! panic("symlink")
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"firefox\"\nversion = \"128.0\"\nbinary = \"{link_bin}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\n") !! panic("write symlink lock")
+    if launch("firefox") == {
+        .Ok(_) -> panic("escaping symlink must not launch")
+        .Err(error) -> assert_eq(error.kind, "untrusted binary")
+    }
+    assert(!files.exists(marker), "escaping symlink must never be started")
+
+    // 3. Chromium driver outside Jet's store is refused before hashing or starting.
+    inside_chrome: "{hangar}/chromium"
+    files.write(inside_chrome, script) !! panic("write inside chrome")
+    files.chmod(inside_chrome, 0o755) !! panic("chmod inside chrome")
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"chromium\"\nversion = \"140.0\"\nbinary = \"{inside_chrome}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\ndriver = \"{outside_bin}\"\ndriver-size = {size}\ndriver-hash = \"{digest}\"\n") !! panic("write chromium lock")
+    if launch("chromium") == {
+        .Ok(_) -> panic("driver outside store must not launch")
+        .Err(error) -> assert_eq(error.kind, "untrusted binary")
+    }
+    assert(!files.exists(marker), "driver outside store must never be started")
+
+    // 3b. Chromium driver inside store with same-size hash mismatch or missing driver-hash is refused.
+    inside_driver: "{hangar}/chromedriver"
+    driver_v1: "#!/bin/sh\necho one > '{marker}'\nexit 1\n"
+    driver_v2: "#!/bin/sh\necho two > '{marker}'\nexit 1\n"
+    assert_eq(driver_v1.bytes().len(), driver_v2.bytes().len())
+    files.write(inside_driver, driver_v2) !! panic("write inside driver")
+    files.chmod(inside_driver, 0o755) !! panic("chmod inside driver")
+    driver_digest: "sha256-{core.crypto.sha256(driver_v1.bytes()).hex()}"
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"chromium\"\nversion = \"140.0\"\nbinary = \"{inside_chrome}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\ndriver = \"{inside_driver}\"\ndriver-size = {driver_v1.bytes().len()}\ndriver-hash = \"{driver_digest}\"\n") !! panic("write tampered driver lock")
+    if launch("chromium") == {
+        .Ok(_) -> panic("driver with hash mismatch must not launch")
+        .Err(error) -> assert_eq(error.kind, "hash mismatch")
+    }
+    assert(!files.exists(marker), "tampered driver must never be started")
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"chromium\"\nversion = \"140.0\"\nbinary = \"{inside_chrome}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\ndriver = \"{inside_driver}\"\ndriver-size = {driver_v1.bytes().len()}\n") !! panic("write missing driver-hash lock")
+    if launch("chromium") == {
+        .Ok(_) -> panic("driver without driver-hash must not launch")
+        .Err(error) -> assert_eq(error.kind, "hash mismatch")
+    }
+    assert(!files.exists(marker), "unhashed driver must never be started")
+
+    // 3c. Outside binary with bogus huge size is refused by store confinement first (never read).
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"firefox\"\nversion = \"128.0\"\nbinary = \"{outside_bin}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = 999999999999\n") !! panic("write huge outside lock")
+    if launch("firefox") == {
+        .Ok(_) -> panic("outside binary must be refused before size/hash")
+        .Err(error) -> assert_eq(error.kind, "untrusted binary")
+    }
+
+    // 4. Chromium without a driver still reports missing driver.
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"chromium\"\nversion = \"140.0\"\nbinary = \"{outside_bin}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\n") !! panic("write no-driver lock")
+    if launch("chromium") == {
+        .Ok(_) -> panic("chromium without driver must fail")
+        .Err(error) -> assert_eq(error.kind, "missing driver")
+    }
+
+    // 5. Verified binary inside Jet's store passes store, size, and opened-file hash checks and executes.
+    inside_ff: "{hangar}/firefox"
+    files.write(inside_ff, script) !! panic("write inside ff")
+    files.chmod(inside_ff, 0o755) !! panic("chmod inside ff")
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"firefox\"\nversion = \"128.0\"\nbinary = \"{inside_ff}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = {size}\n") !! panic("write inside lock")
+    if launch("firefox") == {
+        .Ok(_) -> panic("stub firefox exits 1")
+        .Err(error) -> assert_eq(error.kind, "transport")
+    }
+    assert(files.exists(marker), "verified binary inside Jet's store should run")
+
+    // 5b. Inside binary with declared size exceeding limit is refused before reading.
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"firefox\"\nversion = \"128.0\"\nbinary = \"{inside_ff}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{digest}\"\nsize = 999999999999\n") !! panic("write oversized inside lock")
+    if launch("firefox") == {
+        .Ok(_) -> panic("oversized inside binary must fail")
+        .Err(error) -> assert_eq(error.kind, "size mismatch")
+    }
+}
+
+#Test("browser launch preserves $0 for a store script wrapper finding its neighbor") {
+    scratch: files.temp_dir("jet-browser-wrapper-") !! panic("temp dir")
+    proj: "{scratch.path}/proj"
+    jpk_root: "{scratch.path}/jpk-root"
+    hangar: "{jpk_root}/hangar"
+    pkg_dir: "{hangar}/browser-pkg"
+    files.create_dir_all("{proj}/.jet") !! panic("mkdir proj")
+    files.create_dir_all(pkg_dir) !! panic("mkdir pkg")
+
+    neighbor: "{pkg_dir}/neighbor.txt"
+    files.write(neighbor, "FOUND_NEIGHBOR") !! panic("write neighbor")
+    found_ff: "{scratch.path}/ff-neighbor.txt"
+    found_cd: "{scratch.path}/cd-neighbor.txt"
+    ff_wrapper: "{pkg_dir}/firefox"
+    cd_wrapper: "{pkg_dir}/chromedriver"
+    ff_script: "#!/bin/sh\ndir=$(dirname \"$0\")\nif [ -f \"$dir/neighbor.txt\" ]; then cat \"$dir/neighbor.txt\" > '{found_ff}'; else echo \"BAD_ZERO=$0\" > '{found_ff}'; fi\nexit 1\n"
+    cd_script: "#!/bin/sh\ndir=$(dirname \"$0\")\nif [ -f \"$dir/neighbor.txt\" ]; then cat \"$dir/neighbor.txt\" > '{found_cd}'; else echo \"BAD_ZERO=$0\" > '{found_cd}'; fi\nexit 1\n"
+    files.write(ff_wrapper, ff_script) !! panic("write ff wrapper")
+    files.chmod(ff_wrapper, 0o755) !! panic("chmod ff wrapper")
+    files.write(cd_wrapper, cd_script) !! panic("write cd wrapper")
+    files.chmod(cd_wrapper, 0o755) !! panic("chmod cd wrapper")
+
+    ff_digest: "sha256-{core.crypto.sha256(ff_script.bytes()).hex()}"
+    cd_digest: "sha256-{core.crypto.sha256(cd_script.bytes()).hex()}"
+
+    prior_cwd: core.sys.current_dir() !! panic("cwd")
+    prior_root: core.sys.get("JETPACK_ROOT")
+    core.sys.set("JETPACK_ROOT", jpk_root) !! panic("set JETPACK_ROOT")
+    core.sys.set_current_dir(proj) !! panic("chdir proj")
+    #Defer {
+        core.sys.set_current_dir(prior_cwd).drop("restore cwd")
+        if prior_root == {
+            .Val(old) -> core.sys.set("JETPACK_ROOT", old).drop("restore JETPACK_ROOT")
+            .None -> core.sys.unset("JETPACK_ROOT").drop("unset JETPACK_ROOT")
+        }
+    }
+
+    // 1. Firefox wrapper script finds its sibling via dirname "$0".
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"firefox\"\nversion = \"128.0\"\nbinary = \"{ff_wrapper}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{ff_digest}\"\nsize = {ff_script.bytes().len()}\n") !! panic("write ff lock")
+    if launch("firefox") == {
+        .Ok(_) -> panic("wrapper stub exits 1")
+        .Err(error) -> assert_eq(error.kind, "transport")
+    }
+    assert_eq(files.read(found_ff) !! panic("read ff marker"), "FOUND_NEIGHBOR")
+
+    // 2. Chromium driver wrapper script finds its sibling via dirname "$0".
+    files.write("{proj}/.jet/lock", "[[browser]]\nengine = \"chromium\"\nversion = \"140.0\"\nbinary = \"{ff_wrapper}\"\nprotocol = \"bidi-2025.5\"\noutput-hash = \"{ff_digest}\"\nsize = {ff_script.bytes().len()}\ndriver = \"{cd_wrapper}\"\ndriver-size = {cd_script.bytes().len()}\ndriver-hash = \"{cd_digest}\"\n") !! panic("write cd lock")
+    if launch("chromium") == {
+        .Ok(_) -> panic("wrapper stub exits 1")
+        .Err(error) -> assert_eq(error.kind, "transport")
+    }
+    assert_eq(files.read(found_cd) !! panic("read cd marker"), "FOUND_NEIGHBOR")
+
+    // 3. Real binaries (non-#!) still keep the descriptor execution mode.
+    elf_path: "{pkg_dir}/elf-bin"
+    elf_bytes: [U8]{U8{127}, U8{69}, U8{76}, U8{70}, U8{2}, U8{1}, U8{1}, U8{0}}
+    files.write_bytes(elf_path, elf_bytes) !! panic("write elf")
+    elf_digest: "sha256-{core.crypto.sha256(elf_bytes).hex()}"
+    opened_elf: open_and_verify_file(elf_path, elf_bytes.len(), elf_digest, "missing binary") !! panic("verify elf")
+    assert(!opened_elf.is_script)
+    opened_script: open_and_verify_file(ff_wrapper, ff_script.bytes().len(), ff_digest, "missing binary") !! panic("verify script")
+    assert(opened_script.is_script)
 }

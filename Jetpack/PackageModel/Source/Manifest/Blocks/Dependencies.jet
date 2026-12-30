@@ -284,9 +284,43 @@ DepSource: enum {
 // A native C-library link dependency: `c@system` or `c@"vendor/path"`.
 // A package-backed foreign namespace dependency.
 
-// Dependency names become directory names in the store and build tree, so
-// the package model keeps them one safe path component.
-pkg_validate_dependency_name: fn(name: String) -> Bool {
-    name != "" && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":") && !byte_text.pkg_text_has_control(name)
+// The sole conversion from package identity text to a filesystem component.
+// Return the original spelling or refuse it. Normalization would alias names.
+pkg_path_component: fn(value: String, version: String?{None}, suffix: String?{None}, assembled: Bool{false}) -> String? {
+    raw: value.bytes()
+    limit: if assembled { 255 } else { 128 }
+    if raw.len() == 0 || raw.len() > limit || value.trim() != value || value.starts_with(".") || value.starts_with("-") || value.ends_with(".") || value.contains("..") || byte_text.pkg_text_has_control(value) { return None }
+    loop index in 0..<raw.len() {
+        code: Int{raw[index]}
+        if code == 47 || code == 92 || code == 58 || code == 42 || code == 63 || code == 34 || code == 60 || code == 62 || code == 124 { return None }
+        // Unicode Bidi_Control (Arabic letter mark, directional marks,
+        // embeddings, overrides and directional isolates).
+        if code == 216 && index + 1 < raw.len() && Int{raw[index + 1]} == 156 { return None }
+        if code == 226 && index + 2 < raw.len() {
+            second: Int{raw[index + 1]}
+            last: Int{raw[index + 2]}
+            if second == 128 && (last == 142 || last == 143 || (last >= 170 && last <= 174)) { return None }
+            if second == 129 && last >= 166 && last <= 169 { return None }
+        }
+    }
+    stem: byte_text.pkg_ascii_lower(value.split(".").to_list()[0].trim_end())
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$" { return None }
+    if stem.starts_with("com") || stem.starts_with("lpt") {
+        digit: if stem.starts_with("com") { stem.removeprefix("com") } else { stem.removeprefix("lpt") }
+        if [String]{"1","2","3","4","5","6","7","8","9","¹","²","³"}.contains(digit) { return None }
+    }
+    ^leaf: value.copy()
+    if version == .Val(raw_version) {
+        valid: pkg_path_component(raw_version) ?? return None
+        leaf = "{leaf}-{valid}"
+    }
+    if suffix == .Val(raw_suffix) {
+        valid: pkg_path_component(raw_suffix) ?? return None
+        leaf = "{leaf}-{valid}"
+    }
+    if leaf.bytes().len() > 255 { return None }
+    Val(leaf)
 }
+
+pkg_validate_dependency_name: fn(name: String) -> Bool { pkg_path_component(name) != None }
 }

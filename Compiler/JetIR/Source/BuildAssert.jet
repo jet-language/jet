@@ -131,43 +131,49 @@ assert_can_capture_type: fn(m: ^shared3.Module, p: shared3.Program, ty: foundati
     assert_type_renderable(^m, p, ty, ^visited)
 }
 
+// Where row `src_row`'s text holds a node.
+assert_span: fn(p: shared3.Program, b: shared3.Builder, src_row: Int, node_idx: Int) -> foundation.Span {
+    span: shared3.body_node2(p, b, node_idx).span
+    foundation.Span{start: shared3.source_moved_at(p, src_row, span.start), end: shared3.source_moved_at(p, src_row, span.end)}
+}
+
 assert_anchor_offset: fn(p: shared3.Program, b: shared3.Builder, src_row: Int, line_start: Int, line_end: Int, node_idx: Int) -> Int? {
     node: shared3.body_node2(p, b, node_idx)
-    sp: node.span
+    sp: assert_span(p, b, src_row, node_idx)
     if sp.start < line_start || sp.start >= line_end { return None }
     offset: if node.kind == {
         .Local(_) | .Unary(_, _) | .Call(_, _, _) | .StaticCall(_, _, _, _, _) | .IndirectCall(_, _, _, _) | .StructLit(_) | .List(_, _) | .ListLit(_) | .Map(_) | .MapLit(_) | .Tuple(_) | .EnumLit(_, _, _) | .EnumCtor(_, _, _) | .Present(_) | .Ok(_) | .Err(_) | .ConstRef(_) -> sp.start
         .Field(recv, _) | .OptField(recv, _, _) -> {
-            recv_sp: shared3.body_node2(p, b, recv).span
+            recv_sp: assert_span(p, b, src_row, recv)
             dot_at: assert_scan_byte(p, src_row, recv_sp.end, sp.end, U8{46}) ?? sp.start
             if dot_at + 1 < sp.end { dot_at + 1 } else { dot_at }
         }
         .MethodCall(recv, _, _, _) | .BuiltinMethod(recv, _, _) | .NumericMethod(recv, _) | .NumericBinaryMethod(recv, _, _) | .HandleMethod(recv, _, _) | .ClosureMethod(recv, _, _) | .OptMethodCall(recv, _, _, _) -> {
-            recv_sp: shared3.body_node2(p, b, recv).span
+            recv_sp: assert_span(p, b, src_row, recv)
             dot_at: assert_scan_byte(p, src_row, recv_sp.end, sp.end, U8{46}) ?? sp.start
             if dot_at + 1 < sp.end { dot_at + 1 } else { dot_at }
         }
         .Binary(_, _, _, lhs, rhs) -> {
-            lhs_sp: shared3.body_node2(p, b, lhs).span
-            rhs_sp: shared3.body_node2(p, b, rhs).span
+            lhs_sp: assert_span(p, b, src_row, lhs)
+            rhs_sp: assert_span(p, b, src_row, rhs)
             assert_scan_non_space(p, src_row, lhs_sp.end, rhs_sp.start) ?? sp.start
         }
         .CompareChain(operands, _, _) -> if {
             operands.len() >= 2 -> {
-                a_sp: shared3.body_node2(p, b, operands[0]).span
-                b_sp: shared3.body_node2(p, b, operands[1]).span
+                a_sp: assert_span(p, b, src_row, operands[0])
+                b_sp: assert_span(p, b, src_row, operands[1])
                 assert_scan_non_space(p, src_row, a_sp.end, b_sp.start) ?? sp.start
             }
             else -> sp.start
         }
         .Index(base, idx, _, _, _, _) -> {
-            base_sp: shared3.body_node2(p, b, base).span
-            idx_sp: shared3.body_node2(p, b, idx).span
+            base_sp: assert_span(p, b, src_row, base)
+            idx_sp: assert_span(p, b, src_row, idx)
             assert_scan_byte(p, src_row, base_sp.end, idx_sp.start, U8{91}) ?? sp.start
         }
         .OrFallback(value, fallback, _) -> {
-            v_sp: shared3.body_node2(p, b, value).span
-            end_at: if fallback == .Value(fb_node) { shared3.body_node2(p, b, fb_node).span.start } else { sp.end }
+            v_sp: assert_span(p, b, src_row, value)
+            end_at: if fallback == .Value(fb_node) { assert_span(p, b, src_row, fb_node).start } else { sp.end }
             assert_scan_byte(p, src_row, v_sp.end, end_at, U8{63}) ?? sp.start
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> return None

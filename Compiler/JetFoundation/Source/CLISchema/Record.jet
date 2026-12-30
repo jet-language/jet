@@ -111,6 +111,35 @@ cli_schema_bytes_start: fn(bytes: View<U8>, prefix: [U8]) -> Bool {
     true
 }
 
+cli_schema_valid_token: fn(value: String) -> Bool {
+    bytes: value.bytes()
+    if bytes.len() == 0 { return false }
+    loop (index, byte) in bytes {
+        code: Int{byte}
+        letter: (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+        digit: code >= 48 && code <= 57
+        punct: code == 45 || code == 95
+        if index == 0 && !(letter || digit || code == 95) { return false }
+        if !(letter || digit || punct) { return false }
+    }
+    true
+}
+
+cli_schema_valid_short: fn(value: String) -> Bool {
+    bytes: value.bytes()
+    if bytes.len() != 1 { return false }
+    code: Int{bytes[0]}
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
+}
+
+cli_schema_has_control: fn(value: String) -> Bool {
+    loop byte in value.bytes() {
+        code: Int{byte}
+        if code < 32 || code == 127 { return true }
+    }
+    false
+}
+
 decode_record: fn(record: View<U8>) -> schema_mod.CLICommandSchema DecodeError! {
     if record.len() < 46 || !cli_schema_bytes_start(record, CLI_SCHEMA_MAGIC) {
         return Err(DecodeError.Malformed{why: "bad record header"})
@@ -157,6 +186,9 @@ decode_record: fn(record: View<U8>) -> schema_mod.CLICommandSchema DecodeError! 
     commands.try_reserve(command_count) !! ()
     loop _ in 0..<command_count {
         name: cursor.string()!
+        if !cli_schema_valid_token(name) {
+            return Err(DecodeError.Malformed{why: "invalid command name"})
+        }
         command_description: cursor.optional_string()!
         input_count: cursor.u32()!
         if input_count > CLI_SCHEMA_MAX_INPUTS {
@@ -183,10 +215,22 @@ decode_record: fn(record: View<U8>) -> schema_mod.CLICommandSchema DecodeError! 
 cli_schema_decode_input: fn(cursor: ^CLIRecordCursor) -> schema_mod.CLIInputSchema DecodeError! {
     field: cursor.string()!
     flag: cursor.string()!
+    if !cli_schema_valid_token(flag) {
+        return Err(DecodeError.Malformed{why: "invalid flag name"})
+    }
     short: cursor.optional_string()!
+    if short == .Val(short_text) && !cli_schema_valid_short(short_text) {
+        return Err(DecodeError.Malformed{why: "invalid short option"})
+    }
     env: cursor.optional_string()!
     help: cursor.string()!
+    if cli_schema_has_control(help) {
+        return Err(DecodeError.Malformed{why: "invalid help text"})
+    }
     metavar: cursor.optional_string()!
+    if metavar == .Val(meta_text) && !cli_schema_valid_token(meta_text) {
+        return Err(DecodeError.Malformed{why: "invalid metavar"})
+    }
     shape: if cursor.byte()! == {
         CLI_SCHEMA_BYTE_0 -> schema_mod.CLIInputShape.Flag
         CLI_SCHEMA_BYTE_1 -> {

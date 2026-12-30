@@ -1,16 +1,23 @@
 use {
     data: __core_ui_font_data
     math: core.math
+    unicode: core.text
     core.ui.[UIRect]
+    internal.[font_error, raw16, raw32, directory, table, within, no_ranges, vertical_metrics, advance_units, pick_cmap, map_format4, map_format12, glyph_points, kerning_lookups, glyph_classes, kern_table, decode, positions, wrap_paragraph, cached_mask, fingerprint, size_64, units_64, min_int, max_int, raster_glyph, mask_of, tiny_font, control_square, filled, survives, layout_table, line_parts, shaped_by, direction_levels, scalars_of, peek, needs_more, completed, built_in_behind]
 }
 
 // core.ui.font — TrueType faces for ui text, in pure Jet.
 //
 // A face reads a TrueType (glyf) font: its metrics (head, hhea, OS/2),
 // glyph map (cmap formats 4 and 12), advances (hmtx) and outlines (loca,
-// glyf, composite glyphs included). `layout` places glyphs along a line with
-// pair kerning from GPOS (lookup type 2, formats 1 and 2), or from the kern
-// table when GPOS has none; `wrap` breaks text into lines that fit a width.
+// glyf, composite glyphs included). `layout` is the one way from text to
+// placed glyphs: it orders right-to-left text (UAX #9), joins Arabic letters,
+// replaces glyphs by GSUB (an emoji sequence becomes one glyph), kerns pairs
+// from GPOS, or from the kern table when GPOS has none, and sets marks on
+// their letters. A face draws what it lacks from the faces behind it: those
+// `with_fallback` gives it, and for a built-in face Noto Sans Arabic and Noto
+// Emoji. `wrap` breaks text into lines that fit a width, each line ordered by
+// its own first letter.
 // Every table is checked when the face loads, so a hostile font is a
 // `FontError` and never a fault; after that the face answers every query.
 // `raster` turns a glyph into an anti-aliased coverage mask, `GlyphCache`
@@ -18,8 +25,8 @@ use {
 // ARGB8888 pixels. Rasterizing and painting are integer arithmetic only, so
 // every target and optimization level draws the same bytes; layout's Float
 // results are single IEEE binary64 operations, likewise the same everywhere.
-// The default face is Atkinson Hyperlegible Next (SIL Open Font License 1.1),
-// built in: `regular()` and `bold()`.
+// The default face is Atkinson Hyperlegible Next, built in: `regular()` and
+// `bold()`. All built-in fonts are under the SIL Open Font License 1.1.
 
 // Budgets that bound the work a hostile font can cause.
 priv COMPONENT_DEPTH_MAX: 8
@@ -43,6 +50,106 @@ priv UNSCALED: 65536
 
 // Rasterizer units per pixel: outlines are drawn in 1/256 pixels.
 priv SUBPIXEL: 256
+
+// How deep lookups may call others, how many run for each glyph of a line, and
+// how many glyphs a line may grow to.
+priv LOOKUP_DEPTH_MAX: 6
+
+priv LOOKUPS_PER_SLOT: 1024
+
+priv SLOTS_MAX: 1048576
+
+// The features a line always gets.
+priv PLAIN_FEATURES: [String]{"", "ccmp", "locl", "rlig", "rclt", "calt", "clig", "liga"}
+
+priv MARK_FEATURES: [String]{"mark", "mkmk"}
+
+// The Arabic form a letter takes from its neighbors.
+priv FORM_ANY: 0
+
+priv FORM_ISOLATED: 1
+
+priv FORM_FINAL: 2
+
+priv FORM_MEDIAL: 3
+
+priv FORM_INITIAL: 4
+
+// How a character joins, as Layout.bin holds it: with the letter after it,
+// before it, both, as a cause (tatweel), or passed over.
+priv JOINS_AFTER: 1
+
+priv JOINS_BEFORE: 2
+
+priv JOINS_BOTH: 3
+
+priv JOINS_CAUSED: 4
+
+priv JOINS_NOT_SEEN: 5
+
+// Characters that draw nothing: any, and the two that steer joining.
+priv HIDDEN: 1
+
+priv HIDDEN_JOINER: 2
+
+priv HIDDEN_NON_JOINER: 3
+
+// What a rule's values are: glyphs, classes, or offsets of coverage tables.
+priv WANT_GLYPH: 0
+
+priv WANT_CLASS: 1
+
+priv WANT_COVERED: 2
+
+// Bidirectional classes, as Layout.bin holds them.
+priv BIDI_L: 0
+
+priv BIDI_R: 1
+
+priv BIDI_AL: 2
+
+priv BIDI_EN: 3
+
+priv BIDI_ES: 4
+
+priv BIDI_ET: 5
+
+priv BIDI_AN: 6
+
+priv BIDI_CS: 7
+
+priv BIDI_NSM: 8
+
+priv BIDI_BN: 9
+
+priv BIDI_B: 10
+
+priv BIDI_S: 11
+
+priv BIDI_WS: 12
+
+priv BIDI_ON: 13
+
+priv BIDI_LRE: 14
+
+priv BIDI_LRO: 15
+
+priv BIDI_RLE: 16
+
+priv BIDI_RLO: 17
+
+priv BIDI_PDF: 18
+
+priv BIDI_LRI: 19
+
+priv BIDI_RLI: 20
+
+priv BIDI_FSI: 21
+
+priv BIDI_PDI: 22
+
+// The deepest level right-to-left text may be nested to.
+priv LEVEL_MAX: 125
 
 // GDEF glyph classes a lookup flag can skip.
 priv GLYPH_CLASS_BASE: 1
@@ -76,8 +183,10 @@ FaceMetrics: struct {
 
 /// A glyph placed on a line: `x` from the line's start and `y` from the
 /// baseline (down is positive), in pixels. `cluster` is the byte offset of
-/// the text it draws.
+/// the text it draws. `face` is the face that draws it: 0 for the one asked, 1
+/// for the first of its fallbacks.
 PlacedGlyph: struct {
+    face: Int,
     id: Int,
     cluster: Int,
     x: Float,
@@ -85,7 +194,8 @@ PlacedGlyph: struct {
     advance: Float,
 }
 
-/// A line of placed glyphs and its total advance in pixels.
+/// A line of placed glyphs, from left to right, and its total advance in
+/// pixels.
 TextRun: struct {
     glyphs: [PlacedGlyph],
     advance: Float,
@@ -134,8 +244,103 @@ priv PairSubtable: struct {
 }
 
 priv PairLookup: struct {
+    plain: Bool,
+    arabic: Bool,
     skip_mask: Int,
     subtables: [PairSubtable],
+}
+
+// Lookups that run one after the other over the letters of one form.
+priv Stage: struct {
+    form: Int,
+    lookups: [Int],
+}
+
+priv NamedLookups: struct {
+    tag: String,
+    lookups: [Int],
+}
+
+// Where GSUB's or GPOS's lookup list is, and the stages for Arabic text and
+// for any other.
+priv LayoutTable: struct {
+    lookups: Int,
+    plain: [Stage],
+    arabic: [Stage],
+}
+
+// One glyph while its line is shaped. A mark on a ligature names the ligature
+// and the part it sits on; `later` is a glyph that one before it split into.
+// `under` is how many slots back the glyph a mark sits on is.
+priv Slot: struct {
+    id: Int,
+    cluster: Int,
+    hidden: Int,
+    form: Int,
+    class: Int,
+    ligature: Int,
+    part: Int,
+    parts: Int,
+    later: Bool,
+    advance: Int,
+    x: Int,
+    y: Int,
+    under: Int,
+}
+
+priv Line: struct {
+    slots: [Slot],
+    arabic: Bool,
+    ligatures: Int,
+    budget: Int,
+}
+
+// A stretch of a line with one face, one direction and one script.
+priv Part: struct {
+    face: Int,
+    level: Int,
+    arabic: Bool,
+    leftward: Bool,
+    slots: [Slot],
+}
+
+// The lookup being applied: what it passes over, and the form it is for.
+priv Rule: struct {
+    flag: Int,
+    marks: Int,
+    form: Int,
+    placing: Bool,
+    table: Int,
+    index: Int,
+}
+
+// A row of glyphs a contextual rule asks for, and the lookups it runs. When
+// `records` is -1 they follow the text after it.
+priv Pattern: struct {
+    before: Int,
+    before_at: Int,
+    before_base: Int,
+    count: Int,
+    input_at: Int,
+    base: Int,
+    after: Int,
+    after_at: Int,
+    after_base: Int,
+    kind: Int,
+    records: Int,
+    records_at: Int,
+}
+
+// One level of the text's nesting while its directions are found.
+priv Embedding: struct {
+    level: Int,
+    forced: Int,
+    isolate: Bool,
+}
+
+priv Bracket: struct {
+    at: Int,
+    other: Int,
 }
 
 /// A TrueType font face.
@@ -158,6 +363,15 @@ Face: struct {
     priv lookups: [PairLookup],
     priv kern_pairs: [Int:Int],
     priv classes: Ranges,
+    priv gsub: LayoutTable,
+    priv gpos: LayoutTable,
+    priv glyph_classes: Int,
+    priv mark_classes: Int,
+    priv mark_sets: Int,
+    priv others: [Face],
+    // Noto Sans Arabic and Noto Emoji stand behind `others`; a text that
+    // needs them reads them (completed).
+    priv built_in: Bool,
     priv fingerprint: Int,
 
     /// How many glyphs the face has. Glyph ids run from 0, the glyph drawn
@@ -202,7 +416,7 @@ Face: struct {
     /// typeface.glyph(0x10FFFF) // => 0
     /// ```
     glyph: fn(self, scalar: Int) -> Int {
-        id: if self.cmap_format == 12 { internal.map_format12(self, scalar) } else { internal.map_format4(self, scalar) }
+        id: if self.cmap_format == 12 { map_format12(self, scalar) } else { map_format4(self, scalar) }
         if id < 0 || id >= self.glyph_count { 0 } else { id }
     }
 
@@ -214,7 +428,7 @@ Face: struct {
     /// typeface.advance(id, 32.0) == 2.0 * typeface.advance(id, 16.0) // => true
     /// ```
     advance: fn(self, id: Int, size_px: Float) -> Float {
-        Float{internal.advance_units(self, id)} * size_px / Float{self.units}
+        Float{advance_units(self, id)} * size_px / Float{self.units}
     }
 
     /// Glyph `id`'s outline; an id outside the face is glyph 0's.
@@ -229,7 +443,7 @@ Face: struct {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
         // The face checked every glyph when it loaded.
-        internal.glyph_points(self, glyph, 0, UNSCALED, ^points, ^ends) !! return GlyphOutline{contours: [[OutlinePoint]]{}}
+        glyph_points(self, glyph, 0, UNSCALED, ^points, ^ends) !! return GlyphOutline{contours: [[OutlinePoint]]{}}
         ^contours: [[OutlinePoint]]{}
         ^first: 0
         loop end in ends {
@@ -239,8 +453,24 @@ Face: struct {
         GlyphOutline{contours: contours}
     }
 
-    /// `text` as one line of glyphs at `size_px` pixels per em, kerned. A
-    /// character the face lacks draws glyph 0.
+    /// This face with `others` behind it: a character it lacks comes from the
+    /// first of them that has it. A built-in face has Arabic and emoji behind
+    /// those already.
+    ///
+    /// ```jet
+    /// both: regular().with_fallback([bold()])
+    /// both.layout("Hi", 16.0).glyphs[0].face // => 0
+    /// ```
+    with_fallback: fn(self, others: [Face]) -> Face {
+        ^out: self.copy()
+        out.others = others.copy()
+        out
+    }
+
+    /// `text` as one line of glyphs at `size_px` pixels per em, from left to
+    /// right as they are drawn: Arabic letters joined, marks on their letters,
+    /// emoji sequences as one glyph where the face has it, pairs kerned. A
+    /// character no face has draws glyph 0.
     ///
     /// ```jet
     /// run: regular().layout("Hi", 16.0)
@@ -248,24 +478,35 @@ Face: struct {
     /// run.glyphs[1].cluster // => 1
     /// ```
     layout: fn(self, text: String, size_px: Float) -> TextRun {
-        shaped: internal.shape(self, text)
-        adjusted: internal.positions(self, shaped.ids)
-        scale: size_px / Float{self.units}
+        if needs_more(self, text) { return completed(self).layout(text, size_px) }
         ^glyphs: [PlacedGlyph]{}
+        // Units add up exactly inside one face; pixels only between faces.
+        ^left: Float{0.0}
         ^pen: 0
-        loop k in 0..<shaped.ids.len() {
-            glyphs.push(
-                PlacedGlyph{
-                    id: shaped.ids[k],
-                    cluster: shaped.clusters[k],
-                    x: Float{pen + adjusted.x_offsets[k]} * scale,
-                    y: Float{-adjusted.y_offsets[k]} * scale,
-                    advance: Float{adjusted.advances[k]} * scale,
-                },
-            )
-            pen += adjusted.advances[k]
+        ^units: self.units
+        loop part in line_parts(self, text) {
+            its_units: if part.face == 0 { self.units } else { self.others[part.face - 1].units }
+            if its_units != units {
+                left += Float{pen} * (size_px / Float{units})
+                pen = 0
+                units = its_units
+            }
+            scale: size_px / Float{units}
+            loop slot in shaped_by(self, part) {
+                glyphs.push(
+                    PlacedGlyph{
+                        face: part.face,
+                        id: slot.id,
+                        cluster: slot.cluster,
+                        x: left + Float{pen + slot.x} * scale,
+                        y: Float{-slot.y} * scale,
+                        advance: Float{slot.advance} * scale,
+                    },
+                )
+                pen += slot.advance
+            }
         }
-        TextRun{glyphs: glyphs, advance: Float{pen} * scale}
+        TextRun{glyphs: glyphs, advance: left + Float{pen} * (size_px / Float{units})}
     }
 
     /// `text` broken into lines no wider than `max_width` pixels at
@@ -279,13 +520,14 @@ Face: struct {
     /// lines[1].start // => 8
     /// ```
     wrap: fn(self, text: String, size_px: Float, max_width: Float) -> [TextLine] {
+        if needs_more(self, text) { return completed(self).wrap(text, size_px, max_width) }
         bytes: text.bytes()
         ^lines: [TextLine]{}
         ^start: 0
         loop {
             ^stop: start
             loop stop < bytes.len() && (Int{bytes[stop]}) != 10 { stop += 1 }
-            internal.wrap_paragraph(self, bytes, start, stop, size_px, max_width, ^lines)
+            wrap_paragraph(self, bytes, start, stop, size_px, max_width, ^lines)
             if stop >= bytes.len() { break }
             start = stop + 1
         }
@@ -307,7 +549,7 @@ Face: struct {
     /// ```
     raster: fn(self, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         shift: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 64.0)} } else { 0 }
-        internal.raster_glyph(self, id, internal.size_64(size_px), shift)
+        raster_glyph(self, id, size_64(size_px), shift)
     }
 }
 
@@ -351,47 +593,47 @@ FontError: struct {
 /// ```
 face: fn(bytes: [U8]) -> Face FontError! {
     if bytes.len() < 12 {
-        return Err(internal.font_error("a font needs at least 12 bytes, got {bytes.len()}"))
+        return Err(font_error("a font needs at least 12 bytes, got {bytes.len()}"))
     }
-    version: internal.raw32(bytes, 0)
+    version: raw32(bytes, 0)
     if version == {
-        1330926671 -> return Err(internal.font_error("CFF (PostScript) outlines are not supported; use a TrueType (glyf) build"))
-        1953784678 -> return Err(internal.font_error("font collections are not supported; pass one font"))
+        1330926671 -> return Err(font_error("CFF (PostScript) outlines are not supported; use a TrueType (glyf) build"))
+        1953784678 -> return Err(font_error("font collections are not supported; pass one font"))
         else -> {}
     }
     if version != 65536 && version != 1953658213 {
-        return Err(internal.font_error("not a TrueType font (sfnt version {version})"))
+        return Err(font_error("not a TrueType font (sfnt version {version})"))
     }
-    tables: internal.directory(bytes)!
-    head: internal.table(tables, "head") ?? return Err(internal.font_error("the font has no head table"))
-    maxp: internal.table(tables, "maxp") ?? return Err(internal.font_error("the font has no maxp table"))
-    hhea: internal.table(tables, "hhea") ?? return Err(internal.font_error("the font has no hhea table"))
-    hmtx: internal.table(tables, "hmtx") ?? return Err(internal.font_error("the font has no hmtx table"))
-    cmap: internal.table(tables, "cmap") ?? return Err(internal.font_error("the font has no cmap table"))
-    glyf: internal.table(tables, "glyf") ?? return Err(internal.font_error(if internal.table(tables, "CFF ") == .Val(_) { "CFF (PostScript) outlines are not supported; use a TrueType (glyf) build" } else { "the font has no glyf table" }))
-    loca: internal.table(tables, "loca") ?? return Err(internal.font_error("the font has no loca table"))
-    internal.within(head, 54, "head")!
-    internal.within(maxp, 6, "maxp")!
-    internal.within(hhea, 36, "hhea")!
-    units: internal.raw16(bytes, head.offset + 18)
+    tables: directory(bytes)!
+    head: table(tables, "head") ?? return Err(font_error("the font has no head table"))
+    maxp: table(tables, "maxp") ?? return Err(font_error("the font has no maxp table"))
+    hhea: table(tables, "hhea") ?? return Err(font_error("the font has no hhea table"))
+    hmtx: table(tables, "hmtx") ?? return Err(font_error("the font has no hmtx table"))
+    cmap: table(tables, "cmap") ?? return Err(font_error("the font has no cmap table"))
+    glyf: table(tables, "glyf") ?? return Err(font_error(if table(tables, "CFF ") == .Val(_) { "CFF (PostScript) outlines are not supported; use a TrueType (glyf) build" } else { "the font has no glyf table" }))
+    loca: table(tables, "loca") ?? return Err(font_error("the font has no loca table"))
+    within(head, 54, "head")!
+    within(maxp, 6, "maxp")!
+    within(hhea, 36, "hhea")!
+    units: raw16(bytes, head.offset + 18)
     if units < 16 || units > 16384 {
-        return Err(internal.font_error("head: units per em {units} is outside 16..16384"))
+        return Err(font_error("head: units per em {units} is outside 16..16384"))
     }
-    loca_format: internal.raw16(bytes, head.offset + 50)
+    loca_format: raw16(bytes, head.offset + 50)
     if loca_format > 1 {
-        return Err(internal.font_error("head: index-to-loc format {loca_format} is neither 0 nor 1"))
+        return Err(font_error("head: index-to-loc format {loca_format} is neither 0 nor 1"))
     }
-    glyph_count: internal.raw16(bytes, maxp.offset + 4)
-    if glyph_count == 0 { return Err(internal.font_error("maxp: the font has no glyphs")) }
-    hmetrics: internal.raw16(bytes, hhea.offset + 34)
+    glyph_count: raw16(bytes, maxp.offset + 4)
+    if glyph_count == 0 { return Err(font_error("maxp: the font has no glyphs")) }
+    hmetrics: raw16(bytes, hhea.offset + 34)
     if hmetrics == 0 || hmetrics > glyph_count {
-        return Err(internal.font_error("hhea: {hmetrics} horizontal metrics for {glyph_count} glyphs"))
+        return Err(font_error("hhea: {hmetrics} horizontal metrics for {glyph_count} glyphs"))
     }
-    internal.within(hmtx, hmetrics * 4, "hmtx")!
+    within(hmtx, hmetrics * 4, "hmtx")!
     loca_width: if loca_format == 1 { 4 } else { 2 }
-    internal.within(loca, (glyph_count + 1) * loca_width, "loca")!
-    vertical: internal.vertical_metrics(bytes, hhea, internal.table(tables, "OS/2"))!
-    picked: internal.pick_cmap(bytes, cmap)!
+    within(loca, (glyph_count + 1) * loca_width, "loca")!
+    vertical: vertical_metrics(bytes, hhea, table(tables, "OS/2"))!
+    picked: pick_cmap(bytes, cmap)!
     ^out: Face{
         bytes: bytes.copy(),
         glyph_count: glyph_count,
@@ -410,22 +652,41 @@ face: fn(bytes: [U8]) -> Face FontError! {
         cmap_count: picked.count,
         lookups: [PairLookup]{},
         kern_pairs: [Int:Int]{},
-        classes: internal.no_ranges(),
-        fingerprint: internal.fingerprint(bytes),
+        classes: no_ranges(),
+        gsub: layout_table(bytes, 0, true),
+        gpos: layout_table(bytes, 0, false),
+        glyph_classes: 0,
+        mark_classes: 0,
+        mark_sets: 0,
+        others: [Face]{},
+        built_in: false,
+        fingerprint: fingerprint(bytes),
     }
     // Every outline is read once now, so later queries cannot fail.
     loop id in 0..<glyph_count {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
-        internal.glyph_points(out, id, 0, UNSCALED, ^points, ^ends)!
+        glyph_points(out, id, 0, UNSCALED, ^points, ^ends)!
     }
-    if internal.table(tables, "GPOS") == .Val(gpos) { out.lookups = internal.kerning_lookups(bytes, gpos)! }
-    if out.lookups.len() == 0 && internal.table(tables, "kern") == .Val(kern) {
-        out.kern_pairs = internal.kern_table(bytes, kern)!
+    if table(tables, "GPOS") == .Val(gpos) {
+        out.lookups = kerning_lookups(bytes, gpos)!
+        out.gpos = layout_table(bytes, gpos.offset, false)
+    }
+    if table(tables, "GSUB") == .Val(gsub) { out.gsub = layout_table(bytes, gsub.offset, true) }
+    if table(tables, "GDEF") == .Val(gdef) {
+        classes_at: peek(bytes, gdef.offset + 4)
+        marks_at: peek(bytes, gdef.offset + 10)
+        sets_at: if peek(bytes, gdef.offset + 2) >= 2 { peek(bytes, gdef.offset + 12) } else { 0 }
+        out.glyph_classes = if classes_at == 0 { 0 } else { gdef.offset + classes_at }
+        out.mark_classes = if marks_at == 0 { 0 } else { gdef.offset + marks_at }
+        out.mark_sets = if sets_at == 0 { 0 } else { gdef.offset + sets_at }
+    }
+    if out.lookups.len() == 0 && table(tables, "kern") == .Val(kern) {
+        out.kern_pairs = kern_table(bytes, kern)!
     }
     ^mask: 0
     loop lookup in out.lookups { mask |= lookup.skip_mask }
-    if mask != 0 && internal.table(tables, "GDEF") == .Val(gdef) { out.classes = internal.glyph_classes(bytes, gdef)! }
+    if mask != 0 && table(tables, "GDEF") == .Val(gdef) { out.classes = glyph_classes(bytes, gdef)! }
     Ok(out)
 }
 
@@ -435,7 +696,9 @@ face: fn(bytes: [U8]) -> Face FontError! {
 /// regular().glyph(65) > 0 // => true
 /// ```
 regular: fn() -> Face {
-    face(data.FONT_REGULAR) !! panic("the built-in regular font does not load: {err:Debug}")
+    ^out: face(data.FONT_REGULAR) !! panic("the built-in regular font does not load: {err:Debug}")
+    out.built_in = true
+    out
 }
 
 /// The built-in face, Atkinson Hyperlegible Next Bold.
@@ -444,7 +707,9 @@ regular: fn() -> Face {
 /// bold().glyph(65) > 0 // => true
 /// ```
 bold: fn() -> Face {
-    face(data.FONT_BOLD) !! panic("the built-in bold font does not load: {err:Debug}")
+    ^out: face(data.FONT_BOLD) !! panic("the built-in bold font does not load: {err:Debug}")
+    out.built_in = true
+    out
 }
 
 /// The license of the built-in faces: the SIL Open Font License 1.1, with
@@ -489,12 +754,6 @@ priv Decoded: struct {
     next: Int,
 }
 
-// A text's glyphs and the byte offset each draws from.
-priv Shaped: struct {
-    ids: [Int],
-    clusters: [Int],
-}
-
 priv Positions: struct {
     advances: [Int],
     x_offsets: [Int],
@@ -526,6 +785,8 @@ GlyphCache: struct {
     priv older: [Int:GlyphMask],
     priv recent_bytes: Int,
     priv budget: Int,
+    // The faces behind the built-in ones, kept from their first glyph on.
+    priv behind: [Face],
 
     /// `face.raster(id, size_px, x_frac)` with `x_frac` rounded to a quarter
     /// pixel, drawn the first time and kept.
@@ -539,7 +800,25 @@ GlyphCache: struct {
     /// ```
     glyph: fn(^self, font_face: Face, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         quarter: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 4.0)} } else { 0 }
-        internal.cached_mask(^self, font_face, id, internal.size_64(size_px), quarter)
+        cached_mask(^self, font_face, id, size_64(size_px), quarter)
+    }
+
+    /// The mask of a glyph `font_face.layout` placed, from the face that
+    /// draws it: `font_face` itself or one of its fallbacks.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// ^glyph_cache: cache()
+    /// placed: typeface.layout("A", 16.0).glyphs[0]
+    /// glyph_cache.placed(typeface, placed, 16.0, 0.0).width > 0 // => true
+    /// ```
+    placed: fn(^self, font_face: Face, glyph: PlacedGlyph, size_px: Float, x_frac: Float) -> GlyphMask {
+        own: font_face.others.len()
+        if glyph.face >= 1 && glyph.face <= own { return self.glyph(font_face.others[glyph.face - 1], glyph.id, size_px, x_frac) }
+        if glyph.face <= own || !font_face.built_in || glyph.face > own + 2 { return self.glyph(font_face, glyph.id, size_px, x_frac) }
+        if self.behind.len() == 0 { self.behind = built_in_behind() }
+        drawn: self.behind[glyph.face - own - 1].copy()
+        self.glyph(drawn, glyph.id, size_px, x_frac)
     }
 }
 
@@ -564,7 +843,7 @@ cache: fn() -> GlyphCache { cache_within(CACHE_BYTES_MAX) }
 /// mask.width > 0 // => true
 /// ```
 cache_within: fn(budget: Int) -> GlyphCache {
-    GlyphCache{faces: [Int]{}, recent: [Int:GlyphMask]{}, older: [Int:GlyphMask]{}, recent_bytes: 0, budget: budget}
+    GlyphCache{faces: [Int]{}, recent: [Int:GlyphMask]{}, older: [Int:GlyphMask]{}, recent_bytes: 0, budget: budget, behind: [Face]{}}
 }
 
 // Per-pixel accumulators, `width + 1` cells a row (the last catches what
@@ -604,13 +883,13 @@ blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: Glyph
     if width <= 0 || height <= 0 || stride_bytes < width * 4 || pixels.len() < width * 4 || mask.width <= 0 || mask.height <= 0 || mask.coverage.len() < mask.width * mask.height {
         return
     }
-    rows: internal.min_int(height, (pixels.len() - width * 4) /% stride_bytes + 1)
+    rows: min_int(height, (pixels.len() - width * 4) /% stride_bytes + 1)
     x0: x + mask.left
     y0: y - mask.top
-    col_lo: internal.max_int(internal.max_int(x0, clip.x), 0)
-    col_hi: internal.min_int(internal.min_int(x0 + mask.width, clip.x + clip.width), width)
-    row_lo: internal.max_int(internal.max_int(y0, clip.y), 0)
-    row_hi: internal.min_int(internal.min_int(y0 + mask.height, clip.y + clip.height), rows)
+    col_lo: max_int(max_int(x0, clip.x), 0)
+    col_hi: min_int(min_int(x0 + mask.width, clip.x + clip.width), width)
+    row_lo: max_int(max_int(y0, clip.y), 0)
+    row_hi: min_int(min_int(y0 + mask.height, clip.y + clip.height), rows)
     opacity: (argb >> 24) & 255
     if col_lo >= col_hi || row_lo >= row_hi || opacity == 0 {
         return
@@ -652,20 +931,33 @@ blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: Glyph
 /// advance // => 19
 /// ```
 draw_text: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, glyph_cache: ^GlyphCache, font_face: Face, text: String, size_px: Float, x: Int, baseline_y: Int, argb: Int, clip: UIRect) -> Int {
-    size: internal.size_64(size_px)
+    size: size_64(size_px)
     if size == 0 { return 0 }
-    shaped: internal.shape(font_face, text)
-    adjusted: internal.positions(font_face, shaped.ids)
-    ^pen: 0
-    loop k in 0..<shaped.ids.len() {
-        at: x * 64 + internal.units_64(pen + adjusted.x_offsets[k], size, font_face.units)
-        whole: at /% 64
-        mask: internal.cached_mask(^glyph_cache, font_face, shaped.ids[k], size, (at - whole * 64 + 8) /% 16)
-        rise: internal.units_64(adjusted.y_offsets[k], size, font_face.units)
-        blend(^pixels, width, height, stride_bytes, mask, whole, baseline_y - (rise + 32) /% 64, argb, clip)
-        pen += adjusted.advances[k]
+    if needs_more(font_face, text) {
+        return draw_text(^pixels, width, height, stride_bytes, ^glyph_cache, completed(font_face), text, size_px, x, baseline_y, argb, clip)
     }
-    (internal.units_64(pen, size, font_face.units) + 32) /% 64
+    // Units add up exactly inside one face; 1/64 pixels only between faces.
+    ^left: 0
+    ^pen: 0
+    ^units: font_face.units
+    loop part in line_parts(font_face, text) {
+        its_units: if part.face == 0 { font_face.units } else { font_face.others[part.face - 1].units }
+        if its_units != units {
+            left += units_64(pen, size, units)
+            pen = 0
+            units = its_units
+        }
+        loop slot in shaped_by(font_face, part) {
+            at: x * 64 + left + units_64(pen + slot.x, size, units)
+            whole: at /% 64
+            quarter: (at - whole * 64 + 8) /% 16
+            mask: if part.face == 0 { cached_mask(^glyph_cache, font_face, slot.id, size, quarter) } else { cached_mask(^glyph_cache, font_face.others[part.face - 1], slot.id, size, quarter) }
+            rise: units_64(slot.y, size, units)
+            blend(^pixels, width, height, stride_bytes, mask, whole, baseline_y - (rise + 32) /% 64, argb, clip)
+            pen += slot.advance
+        }
+    }
+    (left + units_64(pen, size, units) + 32) /% 64
 }
 
 // The table readers, shaper and rasterizer behind the public items above:
@@ -849,8 +1141,8 @@ priv internal: module {
             encoding: raw16(b, row + 2)
             offset: cmap.offset + raw32(b, row + 4)
             format: u16(b, offset, "cmap")!
-            unicode: platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10))
-            if !unicode || (format != 4 && format != 12) { skip }
+            is_unicode: platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10))
+            if !is_unicode || (format != 4 && format != 12) { skip }
             rank: (if format == 12 { 4 } else { 0 }) + (if platform == 3 { 2 } else { 1 })
             if rank > best.rank {
                 best = CmapPick{offset: offset, format: format, count: 0, rank: rank}
@@ -1178,28 +1470,66 @@ priv internal: module {
         }
     }
 
-    // The GPOS lookups the `kern` feature names for Latin text (script latn,
-    // else DFLT, default language), in lookup order, read into pair tables.
+    // The GPOS lookups the `kern` feature names for Latin and for Arabic text
+    // (script latn or arab, else DFLT, default language), in lookup order, read
+    // into pair tables.
     kerning_lookups: fn(b: [U8], gpos: TableSpan) -> [PairLookup] FontError! {
         within(gpos, 10, "GPOS")!
         major: raw16(b, gpos.offset)
         if major != 1 { return Ok([PairLookup]{}) }
+        lookups_at: gpos.offset + raw16(b, gpos.offset + 8)
+        plain: kerning_of(b, gpos, "latn")!
+        arabic: kerning_of(b, gpos, "arab")!
+        ^chosen: plain.copy()
+        loop lookup in arabic { if !chosen.contains(lookup) { chosen.push(lookup) } }
+        chosen.sort()
+        lookup_count: u16(b, lookups_at, "GPOS lookups")!
+        need(b, lookups_at + 2, lookup_count * 2, "GPOS lookups")!
+        ^out: [PairLookup]{}
+        loop index in chosen {
+            if index >= lookup_count {
+                return Err(font_error("GPOS feature kern: lookup {index} of {lookup_count}"))
+            }
+            lookup: lookups_at + raw16(b, lookups_at + 2 + index * 2)
+            kind: u16(b, lookup, "GPOS lookup")!
+            flag: u16(b, lookup + 2, "GPOS lookup")!
+            count: u16(b, lookup + 4, "GPOS lookup")!
+            need(b, lookup + 6, count * 2, "GPOS lookup")!
+            ^subtables: [PairSubtable]{}
+            loop k in 0..<count {
+                ^sub: lookup + raw16(b, lookup + 6 + k * 2)
+                ^sub_kind: kind
+                if kind == 9 {
+                    // An extension subtable points to the real one.
+                    sub_kind = u16(b, sub + 2, "GPOS extension")!
+                    sub += u32(b, sub + 4, "GPOS extension")!
+                }
+                if sub_kind == 2 { subtables.push(pair_subtable(b, sub)!) }
+            }
+            if subtables.len() > 0 {
+                out.push(PairLookup{plain: plain.contains(index), arabic: arabic.contains(index), skip_mask: flag & 14, subtables: subtables})
+            }
+        }
+        Ok(out)
+    }
+
+    // The lookups the `kern` feature names for one script.
+    kerning_of: fn(b: [U8], gpos: TableSpan, wanted_script: String) -> [Int] FontError! {
         scripts_at: gpos.offset + raw16(b, gpos.offset + 4)
         features_at: gpos.offset + raw16(b, gpos.offset + 6)
-        lookups_at: gpos.offset + raw16(b, gpos.offset + 8)
         script_count: u16(b, scripts_at, "GPOS scripts")!
         need(b, scripts_at + 2, script_count * 6, "GPOS scripts")!
         ^script: Int{-1}
         loop i in 0..<script_count {
             row: scripts_at + 2 + i * 6
             name: tag_text(raw32(b, row))
-            if name == "latn" || (name == "DFLT" && script < 0) {
+            if name == wanted_script || (name == "DFLT" && script < 0) {
                 script = scripts_at + raw16(b, row + 4)
             }
         }
-        if script < 0 { return Ok([PairLookup]{}) }
+        if script < 0 { return Ok([Int]{}) }
         lang_offset: u16(b, script, "GPOS script")!
-        if lang_offset == 0 { return Ok([PairLookup]{}) }
+        if lang_offset == 0 { return Ok([Int]{}) }
         lang: script + lang_offset
         required: u16(b, lang + 2, "GPOS language")!
         feature_count: u16(b, lang + 4, "GPOS language")!
@@ -1228,35 +1558,7 @@ priv internal: module {
                 if !known { chosen.push(lookup) }
             }
         }
-        chosen.sort()
-        lookup_count: u16(b, lookups_at, "GPOS lookups")!
-        need(b, lookups_at + 2, lookup_count * 2, "GPOS lookups")!
-        ^out: [PairLookup]{}
-        loop index in chosen {
-            if index >= lookup_count {
-                return Err(font_error("GPOS feature kern: lookup {index} of {lookup_count}"))
-            }
-            lookup: lookups_at + raw16(b, lookups_at + 2 + index * 2)
-            kind: u16(b, lookup, "GPOS lookup")!
-            flag: u16(b, lookup + 2, "GPOS lookup")!
-            count: u16(b, lookup + 4, "GPOS lookup")!
-            need(b, lookup + 6, count * 2, "GPOS lookup")!
-            ^subtables: [PairSubtable]{}
-            loop k in 0..<count {
-                ^sub: lookup + raw16(b, lookup + 6 + k * 2)
-                ^sub_kind: kind
-                if kind == 9 {
-                    // An extension subtable points to the real one.
-                    sub_kind = u16(b, sub + 2, "GPOS extension")!
-                    sub += u32(b, sub + 4, "GPOS extension")!
-                }
-                if sub_kind == 2 { subtables.push(pair_subtable(b, sub)!) }
-            }
-            if subtables.len() > 0 {
-                out.push(PairLookup{skip_mask: flag & 14, subtables: subtables})
-            }
-        }
-        Ok(out)
+        Ok(chosen)
     }
 
     pair_subtable: fn(b: [U8], at: Int) -> PairSubtable FontError! {
@@ -1392,19 +1694,6 @@ priv internal: module {
         Decoded{scalar: scalar, next: i + width}
     }
 
-    shape: fn(font_face: Face, text: String) -> Shaped {
-        bytes: text.bytes()
-        ^out: Shaped{ids: [Int]{}, clusters: [Int]{}}
-        ^i: 0
-        loop i < bytes.len() {
-            decoded: decode(bytes, i)
-            out.ids.push(font_face.glyph(decoded.scalar))
-            out.clusters.push(i)
-            i = decoded.next
-        }
-        out
-    }
-
     skips: fn(font_face: Face, mask: Int, glyph: Int) -> Bool {
         if mask == 0 { return false }
         class: class_of(font_face.classes, glyph)
@@ -1413,7 +1702,7 @@ priv internal: module {
 
     // Advances and offsets in font units after pair kerning, applied lookup by
     // lookup in the order HarfBuzz applies them.
-    positions: fn(font_face: Face, ids: [Int]) -> Positions {
+    positions: fn(font_face: Face, ids: [Int], arabic: Bool) -> Positions {
         ^out: Positions{advances: [Int]{}, x_offsets: [Int]{}, y_offsets: [Int]{}}
         loop id in ids {
             out.advances.push(advance_units(font_face, id))
@@ -1422,6 +1711,7 @@ priv internal: module {
         }
         n: ids.len()
         loop lookup in font_face.lookups {
+            if !(if arabic { lookup.arabic } else { lookup.plain }) { skip }
             ^i: 0
             loop i < n {
                 if skips(font_face, lookup.skip_mask, ids[i]) {
@@ -1455,6 +1745,1051 @@ priv internal: module {
         }
         out
     }
+
+    // ---- shaping ----------------------------------------------------------
+    //
+    // A line is cut into parts of one face and one direction (`line_parts`),
+    // each part becomes glyphs in reading order, GSUB replaces them and GPOS
+    // places them (`shape_part`), and right-to-left parts are turned round at
+    // the end. The rules are OpenType's; HarfBuzz settles what they leave
+    // open. A substitution or mark table that points outside itself does
+    // nothing there, so a damaged one can't fail a query.
+
+    // The 16-bit value at `at`, or 0 outside the font.
+    peek: fn(b: [U8], at: Int) -> Int { if at < 0 || at + 2 > b.len() { 0 } else { raw16(b, at) } }
+
+    // The table's lookups for Latin text and for Arabic text, each as the
+    // stages they run in.
+    layout_table: fn(b: [U8], at: Int, gsub: Bool) -> LayoutTable {
+        ^out: LayoutTable{lookups: at + peek(b, at + 8), plain: [Stage]{}, arabic: [Stage]{}}
+        if at == 0 || peek(b, at) != 1 { return out }
+        latin: script_features(b, at, "latn")
+        arabic: script_features(b, at, "arab")
+        if !gsub {
+            out.plain.push(stage_of(latin, MARK_FEATURES, FORM_ANY))
+            out.arabic.push(stage_of(arabic, MARK_FEATURES, FORM_ANY))
+            return out
+        }
+        out.plain.push(stage_of(latin, PLAIN_FEATURES, FORM_ANY))
+        out.arabic.push(stage_of(arabic, [String]{"", "ccmp", "locl"}, FORM_ANY))
+        out.arabic.push(stage_of(arabic, [String]{"isol"}, FORM_ISOLATED))
+        out.arabic.push(stage_of(arabic, [String]{"fina"}, FORM_FINAL))
+        out.arabic.push(stage_of(arabic, [String]{"medi"}, FORM_MEDIAL))
+        out.arabic.push(stage_of(arabic, [String]{"init"}, FORM_INITIAL))
+        out.arabic.push(stage_of(arabic, [String]{"rlig"}, FORM_ANY))
+        out.arabic.push(stage_of(arabic, [String]{"rclt", "calt"}, FORM_ANY))
+        out.arabic.push(stage_of(arabic, [String]{"liga", "clig", "mset"}, FORM_ANY))
+        out
+    }
+
+    // The features `script` names (else script DFLT, else latn) in its default
+    // language, a required one under the name "", each with its lookups.
+    script_features: fn(b: [U8], at: Int, script: String) -> [NamedLookups] {
+        ^out: [NamedLookups]{}
+        scripts: at + peek(b, at + 4)
+        ^found: 0
+        loop wanted_script in [script, "DFLT", "latn"] {
+            if found != 0 { break }
+            loop i in 0..<peek(b, scripts) {
+                row: scripts + 2 + i * 6
+                if row + 6 <= b.len() && tag_text(raw32(b, row)) == wanted_script {
+                    found = scripts + raw16(b, row + 4)
+                    break
+                }
+            }
+        }
+        if found == 0 || peek(b, found) == 0 { return out }
+        language: found + peek(b, found)
+        features: at + peek(b, at + 6)
+        required: peek(b, language + 2)
+        loop i in -1..<peek(b, language + 4) {
+            if i < 0 && required == 65535 { skip }
+            index: if i < 0 { required } else { peek(b, language + 6 + i * 2) }
+            row: features + 2 + index * 6
+            if index >= peek(b, features) || row + 6 > b.len() { skip }
+            feature: features + raw16(b, row + 4)
+            lookups: [loop k in 0..<peek(b, feature + 2) { peek(b, feature + 4 + k * 2) }]
+            out.push(NamedLookups{tag: if i < 0 { "" } else { tag_text(raw32(b, row)) }, lookups: lookups})
+        }
+        out
+    }
+
+    // The lookups of the features named in `tags`, each once, in lookup order.
+    stage_of: fn(features: [NamedLookups], tags: [String], form: Int) -> Stage {
+        ^lookups: [Int]{}
+        loop feature in features {
+            if !tags.contains(feature.tag) { skip }
+            loop lookup in feature.lookups {
+                if !lookups.contains(lookup) { lookups.push(lookup) }
+            }
+        }
+        lookups.sort()
+        Stage{form: form, lookups: lookups}
+    }
+
+    // `glyph`'s index in the coverage table at `at`, or -1.
+    coverage_at: fn(b: [U8], at: Int, glyph: Int) -> Int {
+        format: peek(b, at)
+        ^lo: 0
+        ^hi: peek(b, at + 2)
+        if format == 1 {
+            loop lo < hi {
+                mid: (lo + hi) /% 2
+                if peek(b, at + 4 + mid * 2) < glyph { lo = mid + 1 } else { hi = mid }
+            }
+            return if lo < peek(b, at + 2) && peek(b, at + 4 + lo * 2) == glyph { lo } else { -1 }
+        }
+        if format != 2 { return -1 }
+        loop lo < hi {
+            mid: (lo + hi) /% 2
+            if peek(b, at + 6 + mid * 6) < glyph { lo = mid + 1 } else { hi = mid }
+        }
+        row: at + 4 + lo * 6
+        if lo < peek(b, at + 2) && peek(b, row) <= glyph && glyph <= peek(b, row + 2) { peek(b, row + 4) + glyph - peek(b, row) } else { -1 }
+    }
+
+    // `glyph`'s class in the class definition at `at`; 0 when it lacks one.
+    class_at: fn(b: [U8], at: Int, glyph: Int) -> Int {
+        format: peek(b, at)
+        if format == 1 {
+            first: peek(b, at + 2)
+            return if glyph >= first && glyph < first + peek(b, at + 4) { peek(b, at + 6 + (glyph - first) * 2) } else { 0 }
+        }
+        if format != 2 { return 0 }
+        ^lo: 0
+        ^hi: peek(b, at + 2)
+        loop lo < hi {
+            mid: (lo + hi) /% 2
+            if peek(b, at + 6 + mid * 6) < glyph { lo = mid + 1 } else { hi = mid }
+        }
+        row: at + 4 + lo * 6
+        if lo < peek(b, at + 2) && peek(b, row) <= glyph && glyph <= peek(b, row + 2) { peek(b, row + 4) } else { 0 }
+    }
+
+    gdef_class: fn(font_face: Face, id: Int, missing: Int) -> Int {
+        if font_face.glyph_classes == 0 { missing } else { class_at(font_face.bytes, font_face.glyph_classes, id) }
+    }
+
+    // Whether a lookup with this rule passes over `slot`.
+    passes: fn(font_face: Face, rule: Rule, slot: Slot) -> Bool {
+        if rule.flag & 0xFF1E == 0 { return false }
+        if slot.class == GLYPH_CLASS_BASE { return rule.flag & 2 != 0 }
+        if slot.class == GLYPH_CLASS_LIGATURE { return rule.flag & 4 != 0 }
+        if slot.class != GLYPH_CLASS_MARK { return false }
+        if rule.flag & 8 != 0 { return true }
+        if rule.flag & 16 != 0 { return coverage_at(font_face.bytes, rule.marks, slot.id) < 0 }
+        group: rule.flag >> 8
+        group != 0 && class_at(font_face.bytes, font_face.mark_classes, slot.id) != group
+    }
+
+    // Whether glyph `id` is what a rule asks for: the glyph `value`, a glyph of
+    // class `value` in the definition at `base`, or one the coverage table
+    // `value` bytes after `base` lists.
+    wanted: fn(b: [U8], kind: Int, base: Int, value: Int, id: Int) -> Bool {
+        if kind == {
+            WANT_GLYPH -> id == value
+            WANT_CLASS -> class_at(b, base, id) == value
+            else -> coverage_at(b, base + value, id) >= 0
+        }
+    }
+
+    // The slots after `from`, `step` by `step`, that match the `count` values
+    // stored at `values`; None when one doesn't. `context` marks text beside
+    // the glyphs a rule replaces, where joiners don't count.
+    matched: fn(font_face: Face, line: Line, rule: Rule, from: Int, step: Int, count: Int, values: Int, kind: Int, base: Int, context: Bool) -> [Int]? {
+        ^out: [Int]{}
+        ^at: from
+        loop k in 0..<count {
+            value: peek(font_face.bytes, values + k * 2)
+            loop {
+                at += step
+                if at < 0 || at >= line.slots.len() { return None }
+                slot: line.slots[at]
+                if passes(font_face, rule, slot) { skip }
+                if wanted(font_face.bytes, kind, base, value, slot.id) && (context || rule.form == FORM_ANY || slot.form == rule.form) { break }
+                // A character nobody sees may stand between two that match.
+                unseen: slot.hidden != 0 && (rule.placing || context || ((slot.hidden != HIDDEN_JOINER || !line.arabic) && slot.hidden != HIDDEN_NON_JOINER))
+                if !unseen { return None }
+            }
+            out.push(at)
+        }
+        Val(out)
+    }
+
+    // Applies one lookup at slot `at`. The slot to go on from, or -1 when it
+    // doesn't apply there.
+    apply: fn(font_face: Face, line: ^Line, table_at: Int, index: Int, at: Int, form: Int, placing: Bool, depth: Int) -> Int {
+        line.budget -= 1
+        if line.budget < 0 || at >= line.slots.len() || index >= peek(font_face.bytes, table_at) { return -1 }
+        lookup: table_at + peek(font_face.bytes, table_at + 2 + index * 2)
+        flag: peek(font_face.bytes, lookup + 2)
+        count: peek(font_face.bytes, lookup + 4)
+        ^marks: 0
+        if flag & 16 != 0 && font_face.mark_sets != 0 {
+            row: font_face.mark_sets + 4 + peek(font_face.bytes, lookup + 6 + count * 2) * 4
+            if row + 4 <= font_face.bytes.len() { marks = font_face.mark_sets + raw32(font_face.bytes, row) }
+        }
+        rule: Rule{flag: flag, marks: marks, form: form, placing: placing, table: table_at, index: index}
+        if passes(font_face, rule, line.slots[at]) { return -1 }
+        loop k in 0..<count {
+            ^sub: lookup + peek(font_face.bytes, lookup + 6 + k * 2)
+            ^kind: peek(font_face.bytes, lookup)
+            if kind == (if placing { 9 } else { 7 }) {
+                if sub + 8 > font_face.bytes.len() { skip }
+                kind = raw16(font_face.bytes, sub + 2)
+                sub += raw32(font_face.bytes, sub + 4)
+            }
+            context: kind - (if placing { 7 } else { 5 })
+            next: if context == 0 || context == 1 { in_context(font_face, ^line, rule, sub, at, context == 1, depth) } else if placing { place(font_face, ^line, rule, kind, sub, at) } else { substitute(font_face, ^line, rule, kind, sub, at) }
+            if next >= 0 { return next }
+        }
+        -1
+    }
+
+    // The slot now draws `id`; `class` is its class in a font without classes.
+    redraw: fn(font_face: Face, line: ^Line, at: Int, id: Int, class: Int) {
+        line.slots[at].id = id
+        line.slots[at].hidden = 0
+        line.slots[at].class = gdef_class(font_face, id, class)
+    }
+
+    // GSUB types 1 (one for one), 2 (one becomes several), 3 (the first
+    // alternate) and 4 (several become one).
+    substitute: fn(font_face: Face, line: ^Line, rule: Rule, kind: Int, sub: Int, at: Int) -> Int {
+        b: font_face.bytes
+        id: line.slots[at].id
+        class: line.slots[at].class
+        if kind < 1 || kind > 4 { return -1 }
+        covered_at: coverage_at(b, sub + peek(b, sub + 2), id)
+        if covered_at < 0 { return -1 }
+        if kind == 1 {
+            next: if peek(b, sub) == 1 { (id + peek(b, sub + 4)) % 65536 } else { peek(b, sub + 6 + covered_at * 2) }
+            if peek(b, sub) != 1 && covered_at >= peek(b, sub + 4) { return -1 }
+            redraw(font_face, ^line, at, next, class)
+            return at + 1
+        }
+        if covered_at >= peek(b, sub + 4) { return -1 }
+        set: sub + peek(b, sub + 6 + covered_at * 2)
+        count: peek(b, set)
+        if kind == 3 {
+            if count == 0 { return -1 }
+            redraw(font_face, ^line, at, peek(b, set + 2), class)
+            return at + 1
+        }
+        if kind == 2 {
+            if set + 2 + count * 2 > b.len() { return -1 }
+            if count == 0 {
+                _: line.slots.remove(at, .Slot)
+                return at
+            }
+            if line.slots.len() + count > SLOTS_MAX { return -1 }
+            whole: line.slots[at].copy()
+            loop k in 0..<count {
+                if k > 0 { line.slots.insert(at + k, whole.copy()) }
+                redraw(font_face, ^line, at + k, peek(b, set + 2 + k * 2), if class == GLYPH_CLASS_LIGATURE { GLYPH_CLASS_BASE } else { class })
+                line.slots[at + k].later = count > 1 && k > 0
+            }
+            return at + count
+        }
+        loop k in 0..<count {
+            ligature: set + peek(b, set + 2 + k * 2)
+            parts: peek(b, ligature + 2)
+            if parts == 0 { skip }
+            others: matched(font_face, line, rule, at, 1, parts - 1, ligature + 4, WANT_GLYPH, 0, false) ?? skip
+            if !same_ligature(line, at, others) { skip }
+            join(font_face, ^line, at, others, peek(b, ligature))
+            return at + 1
+        }
+        -1
+    }
+
+    // Marks join only when they sit on the same part of the same ligature.
+    same_ligature: fn(line: Line, at: Int, others: [Int]) -> Bool {
+        first: line.slots[at]
+        loop other in others {
+            slot: line.slots[other]
+            if first.part > 0 || slot.part > 0 {
+                if first.ligature != slot.ligature || first.part != slot.part { return false }
+            }
+        }
+        true
+    }
+
+    // Slot `at` and `others` become the one glyph `id`. Marks between them
+    // remember which part they sit on, so GPOS can place them there.
+    join: fn(font_face: Face, line: ^Line, at: Int, others: [Int], id: Int) {
+        ^all_marks: line.slots[at].class == GLYPH_CLASS_MARK
+        first_mark: all_marks
+        ^rest_marks: true
+        ^parts: line.slots[at].parts
+        ^cluster: line.slots[at].cluster
+        loop other in others {
+            if line.slots[other].class != GLYPH_CLASS_MARK { rest_marks = false }
+            parts += line.slots[other].parts
+            if line.slots[other].cluster < cluster { cluster = line.slots[other].cluster }
+        }
+        all_marks = first_mark && rest_marks
+        real: !all_marks && !(line.slots[at].class == GLYPH_CLASS_BASE && rest_marks)
+        if real { line.ligatures += 1 }
+        name: line.ligatures
+        ^before: 0
+        ^last_name: line.slots[at].ligature
+        ^last_parts: line.slots[at].parts
+        ^end: at + 1
+        loop other in others {
+            loop between in end..<other {
+                line.slots[between].cluster = cluster
+                if !real { skip }
+                old: line.slots[between].part
+                part: if old == 0 || old > last_parts { last_parts } else { old }
+                line.slots[between].ligature = name
+                line.slots[between].part = before + part
+            }
+            before += last_parts
+            last_name = line.slots[other].ligature
+            last_parts = line.slots[other].parts
+            end = other + 1
+        }
+        // Marks right after the last part keep their place on it.
+        ^tail: end
+        loop real && last_name != 0 && tail < line.slots.len() && line.slots[tail].ligature == last_name && line.slots[tail].part > 0 {
+            line.slots[tail].part = before + min_int(line.slots[tail].part, last_parts)
+            line.slots[tail].ligature = name
+            tail += 1
+        }
+        loop k in 0..<others.len() { _: line.slots.remove(others[others.len() - 1 - k], .Slot) }
+        line.slots[at].cluster = cluster
+        if real {
+            line.slots[at].ligature = name
+            line.slots[at].part = 0
+            line.slots[at].parts = parts
+        }
+        redraw(font_face, ^line, at, id, if real { GLYPH_CLASS_LIGATURE } else { line.slots[at].class })
+    }
+
+    // GSUB types 5 and 6, GPOS types 7 and 8: other lookups run where a row of
+    // glyphs matches, `chained` with text before and after it.
+    in_context: fn(font_face: Face, line: ^Line, rule: Rule, sub: Int, at: Int, chained: Bool, depth: Int) -> Int {
+        b: font_face.bytes
+        id: line.slots[at].id
+        format: peek(b, sub)
+        if format == 3 {
+            // One coverage table for each place.
+            ^cursor: sub + 2
+            before: if chained { peek(b, cursor) } else { 0 }
+            before_at: cursor + 2
+            if chained { cursor += 2 + before * 2 }
+            count: peek(b, cursor)
+            records: if chained { 0 } else { peek(b, cursor + 2) }
+            row: cursor + (if chained { 2 } else { 4 })
+            if count == 0 || coverage_at(b, sub + peek(b, row), id) < 0 { return -1 }
+            after_at: row + count * 2
+            return run_match(font_face, ^line, rule, at, Pattern{before: before, before_at: before_at, before_base: sub, count: count, input_at: row + 2, base: sub, after: if chained { peek(b, after_at) } else { 0 }, after_at: after_at + 2, after_base: sub, kind: WANT_COVERED, records: if chained { -1 } else { records }, records_at: after_at}, depth)
+        }
+        covered_at: coverage_at(b, sub + peek(b, sub + 2), id)
+        if covered_at < 0 || (format != 1 && format != 2) { return -1 }
+        classes: sub + 4
+        kind: if format == 1 { WANT_GLYPH } else { WANT_CLASS }
+        input_classes: if format == 1 { 0 } else { sub + peek(b, classes + (if chained { 2 } else { 0 })) }
+        before_classes: if format == 2 && chained { sub + peek(b, classes) } else { 0 }
+        after_classes: if format == 2 && chained { sub + peek(b, classes + 4) } else { 0 }
+        sets: sub + 4 + (if format == 1 { 0 } else if chained { 6 } else { 2 })
+        index: if format == 1 { covered_at } else { class_at(b, input_classes, id) }
+        if index >= peek(b, sets) || peek(b, sets + 2 + index * 2) == 0 { return -1 }
+        set: sub + peek(b, sets + 2 + index * 2)
+        loop k in 0..<peek(b, set) {
+            ^cursor: set + peek(b, set + 2 + k * 2)
+            before: if chained { peek(b, cursor) } else { 0 }
+            before_at: cursor + 2
+            if chained { cursor += 2 + before * 2 }
+            count: peek(b, cursor)
+            if count == 0 { skip }
+            input_at: cursor + (if chained { 2 } else { 4 })
+            after_at: input_at + (count - 1) * 2
+            next: run_match(font_face, ^line, rule, at, Pattern{before: before, before_at: before_at, before_base: before_classes, count: count, input_at: input_at, base: input_classes, after: if chained { peek(b, after_at) } else { 0 }, after_at: after_at + 2, after_base: after_classes, kind: kind, records: if chained { -1 } else { peek(b, cursor + 2) }, records_at: after_at}, depth)
+            if next >= 0 { return next }
+        }
+        -1
+    }
+
+    // Runs a pattern's lookups when the line matches it at `at`.
+    run_match: fn(font_face: Face, line: ^Line, rule: Rule, at: Int, row: Pattern, depth: Int) -> Int {
+        b: font_face.bytes
+        input: matched(font_face, line, rule, at, 1, row.count - 1, row.input_at, row.kind, row.base, false) ?? return -1
+        ^places: [Int]{at}
+        loop place_at in input { places.push(place_at) }
+        ^end: places[places.len() - 1] + 1
+        _: matched(font_face, line, rule, at, -1, row.before, row.before_at, row.kind, row.before_base, true) ?? return -1
+        _: matched(font_face, line, rule, end - 1, 1, row.after, row.after_at, row.kind, row.after_base, true) ?? return -1
+        tail: row.after_at + row.after * 2
+        records: if row.records < 0 { peek(b, tail) } else { row.records }
+        records_at: if row.records < 0 { tail + 2 } else { row.records_at }
+        if depth >= LOOKUP_DEPTH_MAX { return end }
+        loop k in 0..<records {
+            which: peek(b, records_at + k * 4)
+            if which >= places.len() { skip }
+            length: line.slots.len()
+            if apply(font_face, ^line, rule.table, peek(b, records_at + k * 4 + 2), places[which], FORM_ANY, rule.placing, depth + 1) < 0 { skip }
+            ^grown: line.slots.len() - length
+            if grown == 0 { skip }
+            // The lookup changed how many glyphs there are: the places after
+            // it move, new glyphs become places and lost ones stop being one.
+            end = max_int(end + grown, places[which])
+            if grown > 0 {
+                loop more in 0..<grown { places.insert(which + 1 + more, places[which] + 1 + more) }
+                loop later in (which + 1 + grown)..<places.len() { places[later] = places[later] + grown }
+            } else {
+                loop grown < 0 && places.len() > which + 1 {
+                    _: places.remove(which + 1, .Slot)
+                    grown += 1
+                    loop later in (which + 1)..<places.len() { places[later] = places[later] - 1 }
+                }
+            }
+        }
+        end
+    }
+
+    // An anchor's x and y.
+    anchor: fn(b: [U8], at: Int) -> OutlinePoint { OutlinePoint{x: signed16(peek(b, at + 2)), y: signed16(peek(b, at + 4)), on: true} }
+
+    // GPOS types 1 (one glyph), 2 (a pair) and 4 to 6 (a mark on a letter, on a
+    // part of a ligature, on a mark). Cursive joins (type 3) are left alone.
+    place: fn(font_face: Face, line: ^Line, rule: Rule, kind: Int, sub: Int, at: Int) -> Int {
+        b: font_face.bytes
+        if kind == 2 { return -1 }
+        covered_at: coverage_at(b, sub + peek(b, sub + 2), line.slots[at].id)
+        if covered_at < 0 { return -1 }
+        if kind == 1 {
+            format: peek(b, sub + 4)
+            record: if peek(b, sub) == 1 { sub + 6 } else { sub + 8 + covered_at * value_size(format) }
+            if record + 16 > b.len() { return -1 }
+            moved: value_record(b, record, format)
+            line.slots[at].x = line.slots[at].x + moved.x_place
+            line.slots[at].y = line.slots[at].y + moved.y_place
+            line.slots[at].advance = line.slots[at].advance + moved.x_advance
+            return at + 1
+        }
+        if kind < 4 || kind > 6 { return -1 }
+        // What the mark sits on: the last glyph before it that isn't a mark,
+        // or, for a mark on a mark, the last one the lookup looks at.
+        ^under: at - 1
+        if kind == 6 {
+            whole: Rule{flag: rule.flag & 0xFF10, marks: rule.marks, form: rule.form, placing: true, table: rule.table, index: rule.index}
+            loop under >= 0 && (passes(font_face, whole, line.slots[under]) || line.slots[under].hidden != 0) { under -= 1 }
+            if under < 0 || line.slots[under].class != GLYPH_CLASS_MARK { return -1 }
+            one: line.slots[at]
+            two: line.slots[under]
+            same: one.ligature == two.ligature && (one.ligature == 0 || one.part == two.part)
+            if !same && !(one.ligature > 0 && one.part == 0) && !(two.ligature > 0 && two.part == 0) { return -1 }
+        } else {
+            loop under >= 0 && (line.slots[under].class == GLYPH_CLASS_MARK || (kind == 4 && line.slots[under].later && line.slots[under].cluster == line.slots[at].cluster && coverage_at(b, sub + peek(b, sub + 4), line.slots[under].id) < 0)) { under -= 1 }
+            if under < 0 { return -1 }
+        }
+        base_at: coverage_at(b, sub + peek(b, sub + 4), line.slots[under].id)
+        if base_at < 0 { return -1 }
+        groups: peek(b, sub + 6)
+        mark_list: sub + peek(b, sub + 8)
+        base_list: sub + peek(b, sub + 10)
+        mark_row: mark_list + 2 + covered_at * 4
+        group: peek(b, mark_row)
+        if covered_at >= peek(b, mark_list) || base_at >= peek(b, base_list) || group >= groups { return -1 }
+        ^anchors: base_list
+        ^row: base_at
+        if kind == 5 {
+            anchors = base_list + peek(b, base_list + 2 + base_at * 2)
+            parts: peek(b, anchors)
+            if parts == 0 { return -1 }
+            slot: line.slots[at]
+            on_it: slot.ligature != 0 && slot.ligature == line.slots[under].ligature && slot.part > 0
+            row = (if on_it { min_int(parts, slot.part) } else { parts }) - 1
+        }
+        offset: peek(b, anchors + 2 + (row * groups + group) * 2)
+        if offset == 0 { return -1 }
+        on: anchor(b, anchors + offset)
+        own: anchor(b, mark_list + peek(b, mark_row + 2))
+        line.slots[at].x = on.x - own.x
+        line.slots[at].y = on.y - own.y
+        line.slots[at].under = at - under
+        at + 1
+    }
+
+    // Runs a lookup over the whole line.
+    sweep: fn(font_face: Face, line: ^Line, table_at: Int, index: Int, form: Int, placing: Bool) {
+        lookup: table_at + peek(font_face.bytes, table_at + 2 + index * 2)
+        first: lookup + peek(font_face.bytes, lookup + 6)
+        kind: if peek(font_face.bytes, lookup) == 7 && !placing { peek(font_face.bytes, first + 2) } else { peek(font_face.bytes, lookup) }
+        if index >= peek(font_face.bytes, table_at) || (kind == 8 && !placing) { return }
+        ^at: 0
+        loop at < line.slots.len() {
+            next: if form == FORM_ANY || line.slots[at].form == form { apply(font_face, ^line, table_at, index, at, form, placing, 0) } else { -1 }
+            at = if next < 0 { at + 1 } else { next }
+        }
+    }
+
+    // Each letter's Arabic form, from how its neighbors join. Marks and
+    // characters nobody sees don't part two letters.
+    join_letters: fn(line: ^Line) {
+        ^last: -1
+        ^last_joins: false
+        loop at in 0..<line.slots.len() {
+            joining: line.slots[at].form
+            line.slots[at].form = FORM_ANY
+            if joining == JOINS_NOT_SEEN { skip }
+            meets: last >= 0 && last_joins && (joining == JOINS_BEFORE || joining == JOINS_BOTH || joining == JOINS_CAUSED)
+            if meets {
+                if line.slots[last].form == FORM_ISOLATED { line.slots[last].form = FORM_INITIAL }
+                if line.slots[last].form == FORM_FINAL { line.slots[last].form = FORM_MEDIAL }
+            }
+            if joining == JOINS_BEFORE || joining == JOINS_BOTH || joining == JOINS_AFTER || joining == JOINS_CAUSED {
+                line.slots[at].form = if meets { FORM_FINAL } else { FORM_ISOLATED }
+            }
+            last = at
+            last_joins = joining == JOINS_BOTH || joining == JOINS_AFTER || joining == JOINS_CAUSED
+        }
+    }
+
+    // A part's glyphs from left to right, placed.
+    shape_part: fn(font_face: Face, part: Part) -> [Slot] {
+        ^line: Line{slots: part.slots.copy(), arabic: part.arabic, ligatures: 0, budget: 1024 + part.slots.len() * LOOKUPS_PER_SLOT}
+        if part.arabic { join_letters(^line) }
+        stages: if part.arabic { font_face.gsub.arabic.copy() } else { font_face.gsub.plain.copy() }
+        loop stage in stages {
+            loop index in stage.lookups { sweep(font_face, ^line, font_face.gsub.lookups, index, stage.form, false) }
+        }
+        kerned: positions(font_face, [loop slot in line.slots { slot.id }], part.arabic)
+        loop at in 0..<line.slots.len() {
+            line.slots[at].advance = kerned.advances[at]
+            line.slots[at].x = kerned.x_offsets[at]
+            line.slots[at].y = kerned.y_offsets[at]
+        }
+        placing: if part.arabic { font_face.gpos.arabic.copy() } else { font_face.gpos.plain.copy() }
+        loop stage in placing {
+            loop index in stage.lookups { sweep(font_face, ^line, font_face.gpos.lookups, index, FORM_ANY, true) }
+        }
+        // A mark takes no room, and stands where what it sits on stands.
+        loop at in 0..<line.slots.len() {
+            if line.slots[at].class == GLYPH_CLASS_MARK { line.slots[at].advance = 0 }
+            if line.slots[at].hidden != 0 {
+                line.slots[at].id = font_face.glyph(32)
+                line.slots[at].advance = 0
+                line.slots[at].x = 0
+                line.slots[at].y = 0
+            }
+        }
+        loop at in 0..<line.slots.len() {
+            if line.slots[at].under == 0 { skip }
+            under: at - line.slots[at].under
+            ^x: line.slots[at].x + line.slots[under].x
+            if part.leftward {
+                loop k in (under + 1)..<(at + 1) { x += line.slots[k].advance }
+            } else {
+                loop k in under..<at { x -= line.slots[k].advance }
+            }
+            line.slots[at].x = x
+            line.slots[at].y = line.slots[at].y + line.slots[under].y
+        }
+        seen: [loop slot in line.slots { if slot.hidden != 0 && slot.id == 0 { skip }; slot.copy() }]
+        if !part.leftward { return seen }
+        [loop k in 0..<seen.len() { seen[seen.len() - 1 - k].copy() }]
+    }
+
+    // ---- cutting a line into parts ----------------------------------------
+
+    // The layout properties of a scalar: its bidirectional class (0..31) and
+    // how it joins its neighbors, from FontData/Layout.bin.
+    traits_of: fn(scalar: Int) -> Int {
+        b: data.LAYOUT_DATA
+        ^lo: 0
+        ^hi: raw16(b, 0)
+        loop lo + 1 < hi {
+            mid: (lo + hi) /% 2
+            if raw32(b, 4 + mid * 4) >> 8 <= scalar { lo = mid } else { hi = mid }
+        }
+        raw32(b, 4 + lo * 4) & 255
+    }
+
+    direction_of: fn(scalar: Int) -> Int { traits_of(scalar) & 31 }
+
+    // The row of the pair table for `scalar`, or -1: its mirror image, and
+    // whether it opens (1) or closes (2) a pair of brackets.
+    pair_row: fn(scalar: Int) -> Int {
+        b: data.LAYOUT_DATA
+        first: 4 + raw16(b, 0) * 4
+        ^lo: 0
+        ^hi: raw16(b, 2)
+        loop lo < hi {
+            mid: (lo + hi) /% 2
+            if raw32(b, first + mid * 8) < scalar { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < raw16(b, 2) && raw32(b, first + lo * 8) == scalar { first + lo * 8 } else { -1 }
+    }
+
+    mirrored: fn(scalar: Int) -> Int {
+        row: pair_row(scalar)
+        if row < 0 { scalar } else { raw32(data.LAYOUT_DATA, row + 4) >> 8 }
+    }
+
+    // Characters that change their neighbors and draw nothing.
+    unseen_kind: fn(scalar: Int) -> Int {
+        if scalar < 173 { return 0 }
+        if scalar == 0x200D { return HIDDEN_JOINER }
+        if scalar == 0x200C { return HIDDEN_NON_JOINER }
+        unseen: scalar == 0xAD || scalar == 0x34F || scalar == 0x61C || scalar == 0x17B4 || scalar == 0x17B5 || (scalar >= 0x180B && scalar <= 0x180E) || (scalar >= 0x200B && scalar <= 0x200F) || (scalar >= 0x202A && scalar <= 0x202E) || (scalar >= 0x2060 && scalar <= 0x206F) || (scalar >= 0xFE00 && scalar <= 0xFE0F) || scalar == 0xFEFF || (scalar >= 0xFFF0 && scalar <= 0xFFF8) || (scalar >= 0x1D173 && scalar <= 0x1D17A) || (scalar >= 0xE0000 && scalar <= 0xE0FFF)
+        if unseen { HIDDEN } else { 0 }
+    }
+
+    is_arabic: fn(scalar: Int) -> Bool {
+        (scalar >= 0x600 && scalar <= 0x6FF) || (scalar >= 0x750 && scalar <= 0x77F) || (scalar >= 0x870 && scalar <= 0x8FF) || (scalar >= 0xFB50 && scalar <= 0xFDFF) || (scalar >= 0xFE70 && scalar <= 0xFEFC)
+    }
+
+    // The order Arabic marks are stacked in: shadda sits next to the letter,
+    // before the vowels, and the marks that change the letter come first.
+    mark_order: fn(scalar: Int) -> Int {
+        if scalar == {
+            0x654 | 0x658 | 0x6DC | 0x6E7 | 0x6E8 | 0x8CA | 0x8CB | 0x8CD | 0x8CE | 0x8CF | 0x8F3 -> 2
+            0x655 | 0x6E3 | 0x8D3 -> 1
+            0x651 -> 27
+            0x64B | 0x8F0 -> 28
+            0x64C | 0x8F1 -> 29
+            0x64D | 0x8F2 -> 30
+            0x64E -> 31
+            0x64F -> 32
+            0x650 -> 33
+            0x652 -> 34
+            0x670 -> 35
+            else -> 40
+        }
+    }
+
+    scalars_of: fn(text: String) -> [Int] {
+        bytes: text.bytes()
+        ^out: [Int]{}
+        ^i: 0
+        loop i < bytes.len() {
+            decoded: decode(bytes, i)
+            out.push(decoded.scalar)
+            i = decoded.next
+        }
+        out
+    }
+
+    draws_all: fn(font_face: Face, scalars: [Int]) -> Bool {
+        loop scalar in scalars {
+            if unseen_kind(scalar) == 0 && font_face.glyph(scalar) == 0 { return false }
+        }
+        true
+    }
+
+    // The spelling of one user-perceived character that `font_face` can draw:
+    // composed, as written, or taken apart.
+    spelling: fn(font_face: Face, cluster: String, scalars: [Int]) -> [Int]? {
+        if scalars.len() == 1 && draws_all(font_face, scalars) { return Val(scalars.copy()) }
+        loop other in [scalars_of(unicode.nfc(cluster)), scalars.copy(), scalars_of(unicode.nfd(cluster))] {
+            if draws_all(font_face, other) { return Val(other.copy()) }
+        }
+        None
+    }
+
+    // The faces behind the built-in ones: reading them checks every outline,
+    // tens of milliseconds, so it is done once, for the first text that has a
+    // character the built-in face lacks.
+    #Memo built_in_behind: fn() -> [Face] {
+        arabic: face(data.FONT_ARABIC) !! panic("the built-in Arabic font does not load: {err:Debug}")
+        emoji: face(data.FONT_EMOJI) !! panic("the built-in emoji font does not load: {err:Debug}")
+        [arabic, emoji]
+    }
+
+    needs_more: fn(font_face: Face, text: String) -> Bool {
+        if !font_face.built_in { return false }
+        ^plain: true
+        loop byte in text.bytes() { if Int{byte} >= 128 { plain = false } }
+        if plain { return false }
+        loop scalar in scalars_of(text) { if scalar >= 128 && font_face.glyph(scalar) == 0 { return true } }
+        false
+    }
+
+    // `font_face` with the built-in faces among its `others`, so laying out
+    // reads them in place.
+    completed: fn(font_face: Face) -> Face {
+        ^out: font_face.copy()
+        loop behind in built_in_behind() { out.others.push(behind.copy()) }
+        out.built_in = false
+        out
+    }
+
+    // `text` in parts of one face, one direction and one script, from left to
+    // right.
+    line_parts: fn(font_face: Face, text: String) -> [Part] {
+        bytes: text.bytes()
+        ^plain: true
+        loop byte in bytes { if Int{byte} >= 128 { plain = false } }
+        ^parts: [Part]{}
+        if bytes.len() == 0 { return parts }
+        if plain {
+            slots: [loop at in 0..<bytes.len() { slot_of(font_face, Int{bytes[at]}, at, false) }]
+            parts.push(Part{face: 0, level: 0, arabic: false, leftward: false, slots: slots})
+            return parts
+        }
+        all: scalars_of(text)
+        ^turns: false
+        loop scalar in all { if scalar >= 0x590 { turns = true } }
+        levels: if turns { direction_levels(all, -1) } else { [Int]{} }
+        ^offset: 0
+        ^index: 0
+        loop cluster in unicode.graphemes(text) {
+            scalars: scalars_of(cluster)
+            level: if turns { levels[index] } else { 0 }
+            ^which: 0
+            ^drawn: spelling(font_face, cluster, scalars)
+            loop k in 0..<font_face.others.len() {
+                if drawn != None { break }
+                drawn = spelling(font_face.others[k], cluster, scalars)
+                which = if drawn == None { 0 } else { k + 1 }
+            }
+            ^letters: drawn ?? scalars.copy()
+            arabic: is_arabic(scalars[0])
+            if arabic && letters.len() > 2 {
+                ^marks: letters[1..<letters.len()].copy()
+                // Equal marks keep the order they were written in.
+                ^keys: [loop k in 0..<marks.len() { mark_order(marks[k]) * 65536 + k }]
+                keys.sort()
+                marks = [loop key in keys { marks[key % 65536] }]
+                letters = [Int]{letters[0]}
+                loop mark in marks { letters.push(mark) }
+            }
+            // Spaces, digits and marks stay with the script before them.
+            count: parts.len()
+            ^of_arabic: arabic
+            neutral: !arabic && direction_of(scalars[0]) != BIDI_L
+            same: count > 0 && parts[count - 1].face == which && parts[count - 1].level == level
+            if neutral && same { of_arabic = parts[count - 1].arabic }
+            if !(same && parts[count - 1].arabic == of_arabic) {
+                parts.push(Part{face: which, level: level, arabic: of_arabic, leftward: level % 2 == 1, slots: [Slot]{}})
+            }
+            slots: if which == 0 { slots_of(font_face, letters, offset, level) } else { slots_of(font_face.others[which - 1], letters, offset, level) }
+            loop slot in slots { parts[parts.len() - 1].slots.push(slot.copy()) }
+            offset += cluster.bytes().len()
+            index += scalars.len()
+        }
+        in_sight_order(parts)
+    }
+
+    // A part's glyphs from the face it names.
+    shaped_by: fn(font_face: Face, part: Part) -> [Slot] {
+        if part.face == 0 { shape_part(font_face, part) } else { shape_part(font_face.others[part.face - 1], part) }
+    }
+
+    // One character's slots; brackets are mirrored where text reads leftward.
+    slots_of: fn(font_face: Face, letters: [Int], cluster: Int, level: Int) -> [Slot] {
+        [loop k in 0..<letters.len() {
+            image: if level % 2 == 1 { mirrored(letters[k]) } else { letters[k] }
+            slot_of(font_face, if font_face.glyph(image) != 0 { image } else { letters[k] }, cluster, k > 0)
+        }]
+    }
+
+    slot_of: fn(font_face: Face, scalar: Int, cluster: Int, follows: Bool) -> Slot {
+        id: font_face.glyph(scalar)
+        joining: if scalar < 128 { 0 } else { traits_of(scalar) >> 5 }
+        Slot{id: id, cluster: cluster, hidden: unseen_kind(scalar), form: joining, class: gdef_class(font_face, id, if follows && joining == JOINS_NOT_SEEN { GLYPH_CLASS_MARK } else { GLYPH_CLASS_BASE }), ligature: 0, part: 0, parts: 1, later: false, advance: 0, x: 0, y: 0, under: 0}
+    }
+
+    // Rule L2: from the highest level down, turn every run of that level or
+    // more round.
+    in_sight_order: fn(parts: [Part]) -> [Part] {
+        ^order: [loop at in 0..<parts.len() { at }]
+        ^highest: 0
+        loop part in parts { highest = max_int(highest, part.level) }
+        loop down in 0..<highest {
+            level: highest - down
+            ^at: 0
+            loop at < order.len() {
+                if parts[order[at]].level < level {
+                    at += 1
+                    skip
+                }
+                ^end: at
+                loop end < order.len() && parts[order[end]].level >= level { end += 1 }
+                loop k in 0..<((end - at) /% 2) {
+                    swapped: order[at + k]
+                    order[at + k] = order[end - 1 - k]
+                    order[end - 1 - k] = swapped
+                }
+                at = end
+            }
+        }
+        [loop at in order { parts[at].copy() }]
+    }
+
+    // ---- reading direction (UAX #9) -----------------------------------------
+
+    // The matching end of each isolate, the line's length for an open one,
+    // and -1 for every other character.
+    isolate_ends: fn(classes: [Int]) -> [Int] {
+        ^out: [loop _ in classes { -1 }]
+        ^open: [Int]{}
+        loop at in 0..<classes.len() {
+            if classes[at] >= BIDI_LRI && classes[at] <= BIDI_FSI {
+                open.push(at)
+                out[at] = classes.len()
+            } else if classes[at] == BIDI_PDI && open.len() > 0 {
+                out[open[open.len() - 1]] = at
+                _: open.pop()
+            } else if classes[at] == BIDI_B { open = [Int]{} }
+        }
+        out
+    }
+
+    // Rules P2 and P3 over `start..<end`: 1 when the first letter that has a
+    // direction reads from right to left, else 0.
+    first_direction: fn(classes: [Int], ends: [Int], start: Int, end: Int) -> Int {
+        ^at: start
+        loop at < end {
+            class: classes[at]
+            if class == BIDI_L || class == BIDI_B { return 0 }
+            if class == BIDI_R || class == BIDI_AL { return 1 }
+            at = if ends[at] >= 0 { ends[at] } else { at + 1 }
+        }
+        0
+    }
+
+    // Each character's embedding level: odd ones read from right to left.
+    // `base` is the line's own level, -1 to take it from the text.
+    direction_levels: fn(scalars: [Int], base: Int) -> [Int] {
+        original: [loop scalar in scalars { direction_of(scalar) }]
+        n: original.len()
+        ends: isolate_ends(original)
+        line_level: if base < 0 { first_direction(original, ends, 0, n) } else { base }
+        ^classes: original.copy()
+        ^levels: [loop _ in original { line_level }]
+        gone: [loop class in original { class == BIDI_BN || (class >= BIDI_LRE && class <= BIDI_PDF) }]
+        // X1 to X8. A state is its level, what it overrides letters to (-1 for
+        // nothing) and whether an isolate opened it.
+        ^states: [Embedding]{Embedding{level: line_level, forced: -1, isolate: false}}
+        ^lost_isolates: 0
+        ^lost_embeddings: 0
+        ^isolates: 0
+        loop at in 0..<n {
+            class: original[at]
+            top: states[states.len() - 1].copy()
+            if class >= BIDI_LRE && class <= BIDI_RLO {
+                leftward: class == BIDI_RLE || class == BIDI_RLO
+                level: next_level(top.level, leftward)
+                levels[at] = top.level
+                if level <= LEVEL_MAX && lost_isolates == 0 && lost_embeddings == 0 {
+                    forced: if class == BIDI_RLO { BIDI_R } else if class == BIDI_LRO { BIDI_L } else { -1 }
+                    states.push(Embedding{level: level, forced: forced, isolate: false})
+                } else if lost_isolates == 0 { lost_embeddings += 1 }
+            } else if class >= BIDI_LRI && class <= BIDI_FSI {
+                levels[at] = top.level
+                if top.forced >= 0 { classes[at] = top.forced }
+                leftward: class == BIDI_RLI || (class == BIDI_FSI && first_direction(original, ends, at + 1, ends[at]) == 1)
+                level: next_level(top.level, leftward)
+                if level <= LEVEL_MAX && lost_isolates == 0 && lost_embeddings == 0 {
+                    isolates += 1
+                    states.push(Embedding{level: level, forced: -1, isolate: true})
+                } else { lost_isolates += 1 }
+            } else if class == BIDI_PDI {
+                if lost_isolates > 0 { lost_isolates -= 1 } else if isolates > 0 {
+                    lost_embeddings = 0
+                    loop !states[states.len() - 1].isolate { _: states.pop() }
+                    _: states.pop()
+                    isolates -= 1
+                }
+                now: states[states.len() - 1].copy()
+                levels[at] = now.level
+                if now.forced >= 0 { classes[at] = now.forced }
+            } else if class == BIDI_PDF {
+                levels[at] = top.level
+                if lost_isolates == 0 {
+                    if lost_embeddings > 0 { lost_embeddings -= 1 } else if !top.isolate && states.len() > 1 { _: states.pop() }
+                }
+            } else if class == BIDI_B {
+                states = [Embedding]{Embedding{level: line_level, forced: -1, isolate: false}}
+                lost_isolates = 0
+                lost_embeddings = 0
+                isolates = 0
+            } else {
+                levels[at] = top.level
+                if top.forced >= 0 && class != BIDI_BN { classes[at] = top.forced }
+            }
+        }
+        // X10: runs of one level, joined across the isolates inside them.
+        ^taken: [loop _ in original { false }]
+        // The levels as embedded: a run's neighbors count by these, whatever
+        // their own run made of them.
+        embedded: levels.copy()
+        loop first in 0..<n {
+            if gone[first] || taken[first] { skip }
+            ^members: [Int]{}
+            ^at: first
+            loop at < n {
+                level: levels[at]
+                ^last: at
+                loop at < n && (gone[at] || levels[at] == level) {
+                    if !gone[at] {
+                        members.push(at)
+                        taken[at] = true
+                        last = at
+                    }
+                    at += 1
+                }
+                if ends[last] < 0 || ends[last] >= n { break }
+                at = ends[last]
+            }
+            resolve(scalars, original, ^classes, ^levels, embedded, gone, members, line_level, ends)
+        }
+        // A character that rule X9 takes out goes with the one before it.
+        loop at in 1..<n { if gone[at] { levels[at] = levels[at - 1] } }
+        // L1: separators and the spaces before them or at the end.
+        ^trailing: true
+        loop back in 0..<n {
+            at: n - 1 - back
+            class: original[at]
+            if class == BIDI_B || class == BIDI_S {
+                levels[at] = line_level
+                trailing = true
+            } else if class == BIDI_WS || (class >= BIDI_LRI && class <= BIDI_PDI) || gone[at] {
+                if trailing { levels[at] = line_level }
+            } else { trailing = false }
+        }
+        levels
+    }
+
+    next_level: fn(level: Int, leftward: Bool) -> Int { if leftward == (level % 2 == 1) { level + 2 } else { level + 1 } }
+
+    level_direction: fn(level: Int) -> Int { if level % 2 == 1 { BIDI_R } else { BIDI_L } }
+
+    is_neutral: fn(class: Int) -> Bool { class == BIDI_B || class == BIDI_S || class == BIDI_WS || class == BIDI_ON || (class >= BIDI_LRI && class <= BIDI_PDI) }
+
+    // A letter's direction for the neutral rules: numbers read as R there.
+    strong: fn(class: Int) -> Int {
+        if class == {
+            BIDI_L -> BIDI_L
+            BIDI_R | BIDI_EN | BIDI_AN -> BIDI_R
+            else -> -1
+        }
+    }
+
+    // Rules W1 to W7, N0 to N2, I1 and I2 over one run of characters.
+    resolve: fn(scalars: [Int], original: [Int], classes: ^[Int], levels: ^[Int], embedded: [Int], gone: [Bool], members: [Int], line_level: Int, ends: [Int]) {
+        count: members.len()
+        level: embedded[members[0]]
+        ^before: members[0] - 1
+        loop before >= 0 && gone[before] { before -= 1 }
+        final: members[count - 1]
+        ^after: final + 1
+        loop after < scalars.len() && gone[after] { after += 1 }
+        open_end: ends[final] >= 0
+        start_class: level_direction(max_int(level, if before < 0 { line_level } else { embedded[before] }))
+        end_class: level_direction(max_int(level, if after >= scalars.len() || open_end { line_level } else { embedded[after] }))
+        ^c: [loop at in members { classes[at] }]
+        // W1: a mark is what it sits on.
+        ^previous: start_class
+        loop k in 0..<count {
+            if c[k] == BIDI_NSM { c[k] = if previous >= BIDI_LRI && previous <= BIDI_PDI { BIDI_ON } else { previous } }
+            previous = c[k]
+        }
+        // W2: a number after an Arabic letter is an Arabic one; W3.
+        ^letter: start_class
+        loop k in 0..<count {
+            if c[k] == BIDI_L || c[k] == BIDI_R || c[k] == BIDI_AL { letter = c[k] }
+            if c[k] == BIDI_EN && letter == BIDI_AL { c[k] = BIDI_AN }
+        }
+        loop k in 0..<count { if c[k] == BIDI_AL { c[k] = BIDI_R } }
+        // W4: one separator between two numbers of a kind.
+        loop k in 1..<(count - 1) {
+            if (c[k] == BIDI_ES || c[k] == BIDI_CS) && c[k - 1] == BIDI_EN && c[k + 1] == BIDI_EN { c[k] = BIDI_EN }
+            if c[k] == BIDI_CS && c[k - 1] == BIDI_AN && c[k + 1] == BIDI_AN { c[k] = BIDI_AN }
+        }
+        // W5 and W6: signs beside a number belong to it.
+        ^k: 0
+        loop k < count {
+            if c[k] != BIDI_ET {
+                k += 1
+                skip
+            }
+            ^end: k
+            loop end < count && c[end] == BIDI_ET { end += 1 }
+            number: (k > 0 && c[k - 1] == BIDI_EN) || (end < count && c[end] == BIDI_EN)
+            loop at in k..<end { c[at] = if number { BIDI_EN } else { BIDI_ON } }
+            k = end
+        }
+        loop at in 0..<count { if c[at] == BIDI_ES || c[at] == BIDI_CS { c[at] = BIDI_ON } }
+        // W7: a number after a Latin letter reads as one.
+        letter = start_class
+        loop at in 0..<count {
+            if c[at] == BIDI_L || c[at] == BIDI_R { letter = c[at] }
+            if c[at] == BIDI_EN && letter == BIDI_L { c[at] = BIDI_L }
+        }
+        brackets(scalars, original, ^c, members, level, start_class)
+        // N1 and N2: neutrals between two of a direction take it, others the
+        // run's own.
+        ^at: 0
+        ^left: start_class
+        loop at < count {
+            if !is_neutral(c[at]) {
+                left = strong(c[at])
+                at += 1
+                skip
+            }
+            ^end: at
+            loop end < count && is_neutral(c[end]) { end += 1 }
+            right: if end < count { strong(c[end]) } else { end_class }
+            loop m in at..<end { c[m] = if left == right { left } else { level_direction(level) } }
+            at = end
+        }
+        loop m in 0..<count {
+            up: if level % 2 == 0 { (if c[m] == BIDI_R { 1 } else if c[m] == BIDI_L { 0 } else { 2 }) } else { (if c[m] == BIDI_R { 0 } else { 1 }) }
+            levels[members[m]] = level + up
+        }
+    }
+
+    // N0: a pair of brackets takes the direction of what it holds.
+    brackets: fn(scalars: [Int], original: [Int], c: ^[Int], members: [Int], level: Int, start_class: Int) {
+        ^open: [Bracket]{}
+        ^pairs: [Bracket]{}
+        loop at in 0..<members.len() {
+            if c[at] != BIDI_ON { skip }
+            scalar: same_bracket(scalars[members[at]])
+            row: pair_row(scalar)
+            side: if row < 0 { 0 } else { raw32(data.LAYOUT_DATA, row + 4) & 255 }
+            if side == 1 {
+                if open.len() == 63 { break }
+                open.push(Bracket{at: at, other: same_bracket(mirrored(scalar))})
+            } else if side == 2 {
+                ^k: open.len() - 1
+                loop k >= 0 && open[k].other != scalar { k -= 1 }
+                if k < 0 { skip }
+                pairs.push(Bracket{at: open[k].at, other: at})
+                loop open.len() > k { _: open.pop() }
+            }
+        }
+        pairs.sort_by(fn(one: Bracket) { one.at })
+        own: level_direction(level)
+        loop pair in pairs {
+            ^holds_own: false
+            ^holds_other: false
+            loop k in (pair.at + 1)..<pair.other {
+                direction: strong(c[k])
+                if direction == own { holds_own = true } else if direction >= 0 { holds_other = true }
+            }
+            if !holds_own && !holds_other { skip }
+            ^before: start_class
+            loop k in 0..<pair.at { if strong(c[k]) >= 0 { before = strong(c[k]) } }
+            takes: if holds_own || before == own { own } else { before }
+            loop side in [pair.at, pair.other] {
+                c[side] = takes
+                ^k: side + 1
+                loop k < members.len() && original[members[k]] == BIDI_NSM {
+                    c[k] = takes
+                    k += 1
+                }
+            }
+        }
+    }
+
+    // The two spellings Unicode has for the angle brackets are one pair.
+    same_bracket: fn(scalar: Int) -> Int { if scalar == 0x2329 { 0x3008 } else if scalar == 0x232A { 0x3009 } else { scalar } }
 
     is_space: fn(byte: Int) -> Bool { byte == 32 || byte == 9 }
 
@@ -1991,6 +3326,41 @@ priv internal: module {
     assert(accented.contours.len() > plain.contours.len(), "Á is A plus its accent")
 }
 
+#Test("right-to-left text gets the levels of Unicode's own test file") {
+    // Rows of BidiCharacterTest.txt (Unicode 17): the characters, the line's
+    // level (-1 from the text), each one's level (-1 for a removed one).
+    rows: [
+        {scalars: [0x05D0, 0x05D1, 0x0028, 0x05D2, 0x05D3, 0x005B, 0x0026, 0x0065, 0x0066, 0x005D, 0x002E, 0x0029, 0x0067, 0x0068], base: 0, wanted: [1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+        {scalars: [0x05D0, 0x05D1, 0x0028, 0x05D2, 0x05D3, 0x005B, 0x0026, 0x0065, 0x0066, 0x005D, 0x002E, 0x0029, 0x0067, 0x0068], base: 1, wanted: [1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2]},
+        {scalars: [0x0061, 0x0028, 0x0062, 0x202B, 0x0063, 0x202C, 0x0029, 0x0020, 0x0031], base: 1, wanted: [2, 2, 2, -1, 4, -1, 1, 1, 2]},
+        {scalars: [0x05D0, 0x0028, 0x05D1, 0x202A, 0x05D2, 0x202C, 0x0029, 0x0020, 0x0031], base: 0, wanted: [1, 1, 1, -1, 3, -1, 0, 0, 0]},
+        {scalars: [0x0061, 0x0028, 0x0062, 0x2067, 0x05D0, 0x005B, 0x05D1, 0x2066, 0x0063, 0x007B, 0x0064, 0x202B, 0x007D, 0x0020, 0x007B, 0x202C, 0x05D2, 0x007D, 0x05D3, 0x2069, 0x0065, 0x005D, 0x0066, 0x2069, 0x05D4, 0x0029, 0x05D5], base: 1, wanted: [2, 1, 2, 1, 3, 3, 3, 3, 4, 4, 4, -1, 5, 5, 5, -1, 5, 5, 5, 3, 4, 3, 4, 1, 1, 1, 1]},
+        {scalars: [0x05D0, 0x0028, 0x05D1, 0x2066, 0x0061, 0x005B, 0x0062, 0x2067, 0x05D2, 0x007B, 0x05D3, 0x202A, 0x007D, 0x0020, 0x007B, 0x202C, 0x0063, 0x007D, 0x0064, 0x2069, 0x05D4, 0x005D, 0x05D5, 0x2069, 0x0065, 0x0029, 0x0066], base: 0, wanted: [1, 0, 1, 0, 2, 2, 2, 2, 3, 3, 3, -1, 4, 4, 4, -1, 4, 4, 4, 2, 3, 2, 3, 0, 0, 0, 0]},
+    ]
+    loop row in rows {
+        levels: direction_levels(row.scalars, row.base)
+        loop at in 0..<levels.len() { if row.wanted[at] >= 0 { assert_eq(levels[at], row.wanted[at]) } }
+    }
+}
+
+#Test("a built-in face joins Arabic, sets it leftward and draws emoji from the faces behind it") {
+    line: regular().layout("a \u{628}\u{628}", 1000.0)
+    // Latin first, then the word's last letter: its byte is the higher one.
+    assert_eq(line.glyphs[0].face, 0)
+    assert_eq(line.glyphs[2].face, 1)
+    assert(line.glyphs[2].cluster > line.glyphs[line.glyphs.len() - 1].cluster)
+    family: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}"
+    emoji: regular().layout(family, 32.0)
+    assert_eq(emoji.glyphs.len(), 1)
+    assert_eq(emoji.glyphs[0].face, 2)
+    ^masks: cache()
+    assert(masks.placed(regular(), emoji.glyphs[0], 32.0, 0.0).width > 16)
+    // A face read from bytes has only what it is given.
+    alone: face(data.FONT_REGULAR) !! panic("{err:Debug}")
+    assert_eq(alone.layout(family, 32.0).glyphs[0].id, 0)
+    assert_eq(alone.with_fallback([face(data.FONT_EMOJI) !! panic("{err:Debug}")]).layout(family, 32.0).glyphs[0].face, 1)
+}
+
 #Test("wrap breaks after spaces and hyphens and inside a word too wide") {
     face: regular()
     text: "one two-three four\nfive"
@@ -2013,7 +3383,7 @@ priv internal: module {
 }
 
 #Test("cmap format 12 and the kern table work without GPOS") {
-    face: face(internal.tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
+    face: face(tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
     assert_eq(face.glyph(0x1F600), 1)
     assert_eq(face.glyph(65), 0)
     run: face.layout("😀😀", 1024.0)
@@ -2027,7 +3397,7 @@ priv internal: module {
 }
 
 #Test("raster covers a square exactly, at whole and half pixel positions") {
-    face: face(internal.tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
+    face: face(tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
     whole: face.raster(1, 1024.0, 0.0)
     assert_eq(whole.width, 100)
     assert_eq(whole.height, 100)
@@ -2054,10 +3424,10 @@ priv internal: module {
 
 // FreeType 2.14.3's smooth renderer draws these bytes for the same contours.
 #Test("a contour of control points only starts between its last and first") {
-    round: internal.mask_of(internal.control_square(0, 250), [Int]{3}, 0)
+    round: mask_of(control_square(0, 250), [Int]{3}, 0)
     assert_eq([Int]{round.left, round.top, round.width, round.height}, [Int]{0, 4, 4, 4})
     assert_eq(round.coverage, [U8]{88, 214, 209, 71, 234, 255, 255, 209, 238, 255, 255, 214, 107, 238, 234, 88})
-    inset: internal.mask_of(internal.control_square(10, 250), [Int]{3}, 0)
+    inset: mask_of(control_square(10, 250), [Int]{3}, 0)
     assert_eq(inset.coverage, [U8]{67, 209, 213, 78, 197, 255, 255, 213, 194, 255, 255, 209, 57, 194, 197, 67})
 }
 
@@ -2093,34 +3463,34 @@ priv internal: module {
     // mul(255, 127) = 127 of each byte, and alpha 128 + 127 = 255.
     mask: GlyphMask{width: 2, height: 1, left: 0, top: 1, coverage: [U8]{255, 128}}
     all: UIRect{x: 0, y: 0, width: 2, height: 1}
-    ^white: internal.filled(2, [U8]{255, 255, 255, 255})
+    ^white: filled(2, [U8]{255, 255, 255, 255})
     blend(^white, 2, 1, 8, mask, 0, 1, 0xFF000000, all)
     assert_eq(white, [U8]{0, 0, 0, 255, 127, 127, 127, 255})
-    ^clipped: internal.filled(2, [U8]{255, 255, 255, 255})
+    ^clipped: filled(2, [U8]{255, 255, 255, 255})
     blend(^clipped, 2, 1, 8, mask, 0, 1, 0xFF000000, UIRect{x: 1, y: 0, width: 5, height: 5})
     assert_eq(clipped, [U8]{255, 255, 255, 255, 127, 127, 127, 255})
     // White on a clear canvas: mul(255, 128) = 128, premultiplied.
-    ^clear: internal.filled(2, [U8]{0, 0, 0, 0})
+    ^clear: filled(2, [U8]{0, 0, 0, 0})
     blend(^clear, 2, 1, 8, mask, 0, 1, 0xFFFFFFFF, all)
     assert_eq(clear, [U8]{255, 255, 255, 255, 128, 128, 128, 128})
     // Color order B, G, R, A; a translucent source: half green (sa 128)
     // over blue keeps mul(255, 127) = 127 of the blue and adds
     // mul(255, 128) = 128 of green.
-    ^blue: internal.filled(1, [U8]{255, 0, 0, 255})
+    ^blue: filled(1, [U8]{255, 0, 0, 255})
     blend(^blue, 1, 1, 4, GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{255}}, 0, 1, 0x8000FF00, all)
     assert_eq(blue, [U8]{127, 128, 0, 255})
     // A translucent canvas: coverage 200 of black keeps mul(64, 55) = 14
     // of each byte, and alpha 200 + mul(128, 55) = 228.
-    ^gray: internal.filled(1, [U8]{64, 64, 64, 128})
+    ^gray: filled(1, [U8]{64, 64, 64, 128})
     blend(^gray, 1, 1, 4, GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{200}}, 0, 1, 0xFF000000, all)
     assert_eq(gray, [U8]{14, 14, 14, 228})
     // Alpha 20 of white over Jet black, 0x0B0B0D: 20 + mul(11, 235) = 30
     // and 20 + mul(13, 235) = 32, so 0x1E1E20, as a design tool mixes it.
-    ^jet: internal.filled(1, [U8]{13, 11, 11, 255})
+    ^jet: filled(1, [U8]{13, 11, 11, 255})
     blend(^jet, 1, 1, 4, GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{255}}, 0, 1, 0x14FFFFFF, all)
     assert_eq(jet, [U8]{32, 30, 30, 255})
     // Rows `stride_bytes` apart: the padding after each row stays.
-    ^padded: internal.filled(6, [U8]{9, 9, 9, 9})
+    ^padded: filled(6, [U8]{9, 9, 9, 9})
     tall: GlyphMask{width: 1, height: 2, left: 0, top: 2, coverage: [U8]{255, 255}}
     blend(^padded, 2, 2, 12, tall, 1, 2, 0xFF102030, UIRect{x: 0, y: 0, width: 2, height: 2})
     assert_eq(padded, [U8]{9, 9, 9, 9, 48, 32, 16, 255, 9, 9, 9, 9, 9, 9, 9, 9, 48, 32, 16, 255, 9, 9, 9, 9})
@@ -2128,18 +3498,18 @@ priv internal: module {
     ^short: [U8]{0, 0, 0, 0}
     blend(^short, 2, 4, 8, mask, -5, 3, 0xFF000000, UIRect{x: 0, y: 0, width: 9, height: 9})
     assert_eq(short, [U8]{0, 0, 0, 0})
-    ^narrow: internal.filled(2, [U8]{0, 0, 0, 0})
+    ^narrow: filled(2, [U8]{0, 0, 0, 0})
     blend(^narrow, 2, 1, 4, mask, 0, 1, 0xFF000000, all)
-    assert_eq(narrow, internal.filled(2, [U8]{0, 0, 0, 0}))
+    assert_eq(narrow, filled(2, [U8]{0, 0, 0, 0}))
     // A hand-built mask with less coverage than its size paints nothing.
     blend(^narrow, 2, 1, 8, GlyphMask{width: 2, height: 2, left: 0, top: 1, coverage: [U8]{255, 255}}, 0, 1, 0xFF000000, all)
-    assert_eq(narrow, internal.filled(2, [U8]{0, 0, 0, 0}))
+    assert_eq(narrow, filled(2, [U8]{0, 0, 0, 0}))
 }
 
 #Test("draw_text paints a line and returns its advance") {
     face: regular()
     ^kept: cache()
-    ^canvas: internal.filled(64 * 24, [U8]{0, 0, 0, 0})
+    ^canvas: filled(64 * 24, [U8]{0, 0, 0, 0})
     advance: draw_text(^canvas, 64, 24, 256, ^kept, face, "AV", 16.0, 2, 18, 0xFFFFFFFF, UIRect{x: 0, y: 0, width: 64, height: 24})
     assert_eq(advance, 19)
     ^inked: 0
@@ -2158,18 +3528,18 @@ priv internal: module {
 }
 
 #Test("a hostile font file causes only typed errors") {
-    fonts: [[U8]]{internal.tiny_font(), data.FONT_REGULAR}
+    fonts: [[U8]]{tiny_font(), data.FONT_REGULAR}
     loop source in fonts {
         loop cut in 0..<source.len() {
             if cut % 509 != 0 && cut > 400 { skip }
-            internal.survives(source[0..<cut].copy())
+            survives(source[0..<cut].copy())
         }
         loop at in 0..<source.len() {
             if at % 263 != 0 && at > 300 { skip }
             loop value in ([Int]{0, 1, 127, 128, 255}) {
                 ^mutated: source.copy()
                 mutated[at] = U8{value}
-                internal.survives(mutated)
+                survives(mutated)
             }
         }
     }
@@ -2184,8 +3554,8 @@ priv internal: module {
 #Test("the built-in faces are the shipped font files") {
     // The fingerprint sum over AtkinsonHyperlegibleNext-Regular.ttf (65068
     // bytes) and -Bold.ttf (66792 bytes), computed outside Jet over the files.
-    assert_eq(internal.fingerprint(data.FONT_REGULAR), 1256397185)
-    assert_eq(internal.fingerprint(data.FONT_BOLD), 522119484)
+    assert_eq(fingerprint(data.FONT_REGULAR), 1256397185)
+    assert_eq(fingerprint(data.FONT_BOLD), 522119484)
     assert_eq(regular().fingerprint, 1256397185)
     assert_eq(bold().fingerprint, 522119484)
 }

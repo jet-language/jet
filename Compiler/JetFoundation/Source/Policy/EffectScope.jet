@@ -200,6 +200,42 @@ write_paths: fn(rights: [String]) -> [String] {
     paths
 }
 
+// The paths that `FS.Add("<path>")` or `FS("<path>")` rights among the
+// canonical `rights` confine additive writes to, in order. Empty when no
+// right names an additive path, or when a bare `FS` or `FS.Add` grants
+// additive writes everywhere.
+add_paths: fn(rights: [String]) -> [String] {
+    ^paths: [String]{}
+    loop right in rights {
+        split: common.scope_split(right)
+        adds: split.base == "FS" || split.base == "FS.Add"
+        if split.scope == .Val(path) {
+            if adds && !paths.contains(path) { paths.push(path) }
+            skip
+        }
+        if adds { return [String]{} }
+    }
+    paths
+}
+
+// The paths that `FS.Replace("<path>")` or `FS("<path>")` rights among the
+// canonical `rights` confine destructive writes to, in order. Empty when no
+// right names a replace path, or when a bare `FS` or `FS.Replace` grants
+// destructive writes everywhere.
+replace_paths: fn(rights: [String]) -> [String] {
+    ^paths: [String]{}
+    loop right in rights {
+        split: common.scope_split(right)
+        replaces: split.base == "FS" || split.base == "FS.Replace"
+        if split.scope == .Val(path) {
+            if replaces && !paths.contains(path) { paths.push(path) }
+            skip
+        }
+        if replaces { return [String]{} }
+    }
+    paths
+}
+
 // The bare effects that `Net("<host>")` rights among `rights` scope, in order
 // (`Net` for `Net("api.example.com")`): the run holds each, and its launch row
 // (`Paths.net`) confines it to the hosts, as scoped `FS` rights hold their
@@ -216,15 +252,19 @@ host_effects: fn(rights: [String]) -> [String] {
 }
 
 // The paths and hosts a run's file and network access are confined to: `read`
-// the only files and directories it may read, `write` the only ones it may
-// write, create or remove anything beneath, and `net` the descriptor of
-// the run's network rights. An empty field leaves that access unconfined, so
-// `EffectScopePaths{}` confines nothing. A grant written as a `jet run
-// --allow` row and one written in a package's `authority.allow` row confine
-// the same way.
+// the only files and directories it may read, `write` the combined write
+// paths, `add` the paths granted for `FS.Add` (create/append), `replace` the
+// paths granted for `FS.Replace` (overwrite/truncate/remove), and `net` the
+// descriptor of the run's network rights. An empty field leaves that access
+// unconfined, so `EffectScopePaths{}` confines nothing. A grant written as a
+// `jet run --allow` row and one written in a package's `authority.allow` row
+// confine the same way.
 Paths: struct {
     read: [String]{[String]{}},
     write: [String]{[String]{}},
+    add: [String]{[String]{}},
+    replace: [String]{[String]{}},
+    denied_files: [String]{[String]{}},
     net: String{""},
 }
 
@@ -240,51 +280,390 @@ scope_kind: fn(base: String) -> String {
     "value"
 }
 
-// Core's scope publishers, read off their declarations: a top-level
-// `core.files` function whose first parameter is `path`, the one path it
-// touches, and whose row declares one leaf of a path effect (`FS.Read`,
-// `FS.Add`, `FS.Replace`) publishes that leaf; `core.http.get`, whose URL names the one
-// host it reaches, publishes the `Net` entry of its row (`Net`, or the leaf
-// `Net.Read` when the row names one). A call with a constant argument needs the
-// published effect scoped to that argument; any other call needs it bare.
-// `callee_key` is a `kind:module:owner:name` symbol key, `path_first` whether
-// the callee's first parameter is `path`, and `declared` its declared row.
-published_effect: fn(callee_key: String, path_first: Bool, declared: [String]) -> String? {
-    ^at: -1
-    if callee_key.ends_with(":<corelib>/core.http.get") {
-        loop (index, entry) in declared {
-            if entry == "Net" || entry.starts_with("Net.") {
-                at = index
-                break
-            }
-        }
-        if at < 0 { return Val("Net") }
-    } else {
-        if !callee_key.contains(":<corelib>/core.files.") || !path_first || declared.len() != 1 {
-            return None
-        }
-        if scope_kind(declared[0]) != "path" || !declared[0].contains(".") || is_scoped(declared[0]) {
-            return None
-        }
-        at = 0
+// The kind of path or host an operation touches for one argument.
+ScopePathKind: enum {
+    Read,
+    Add,
+    Replace,
+    Any,
+    Host,
+}
+
+// One path or host parameter an operation touches: 0-based parameter index
+// (0 is `self` on a method when the receiver carries the path) and the kind
+// of access performed on that argument.
+ScopePathArg: struct {
+    index: Int,
+    kind: ScopePathKind,
+}
+
+// One Core scope publisher row in the single canonical table.
+// `symbol` is the canonical suffix after `:<corelib>/`, `marker` is the
+// runtime `@<marker>` effect pushed on entry, `args` lists every path or
+// host argument touched (both sides for two-path operations), and
+// `static_narrow` is true when compile-time single-constant-argument
+// narrowing applies to argument 0.
+ScopePublisher: struct {
+    symbol: String,
+    marker: String,
+    args: [ScopePathArg],
+    static_narrow: Bool,
+}
+
+priv scope_pub_read: fn(symbol: String, static_narrow: Bool) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: "FS.Read", args: [ScopePathArg]{ScopePathArg{index: 0, kind: ScopePathKind.Read}}, static_narrow: static_narrow}
+}
+
+priv scope_pub_add: fn(symbol: String, static_narrow: Bool) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: "FS.Add", args: [ScopePathArg]{ScopePathArg{index: 0, kind: ScopePathKind.Add}}, static_narrow: static_narrow}
+}
+
+priv scope_pub_replace: fn(symbol: String, static_narrow: Bool) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: "FS.Replace", args: [ScopePathArg]{ScopePathArg{index: 0, kind: ScopePathKind.Replace}}, static_narrow: static_narrow}
+}
+
+priv scope_pub_fs: fn(symbol: String, kind: ScopePathKind) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: "FS", args: [ScopePathArg]{ScopePathArg{index: 0, kind: kind}}, static_narrow: false}
+}
+
+priv scope_pub_two: fn(symbol: String, marker: String, first: ScopePathKind, second: ScopePathKind) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: marker.copy(), args: [ScopePathArg]{ScopePathArg{index: 0, kind: first}, ScopePathArg{index: 1, kind: second}}, static_narrow: false}
+}
+
+priv scope_pub_method1: fn(symbol: String, marker: String, kind: ScopePathKind) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: marker.copy(), args: [ScopePathArg]{ScopePathArg{index: 0, kind: kind}}, static_narrow: false}
+}
+
+priv scope_pub_method2: fn(symbol: String, marker: String, kind: ScopePathKind) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: marker.copy(), args: [ScopePathArg]{ScopePathArg{index: 0, kind: kind}, ScopePathArg{index: 1, kind: kind}}, static_narrow: false}
+}
+
+priv scope_pub_method_arg1: fn(symbol: String, marker: String, kind: ScopePathKind) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: marker.copy(), args: [ScopePathArg]{ScopePathArg{index: 1, kind: kind}}, static_narrow: false}
+}
+
+priv scope_pub_method_two: fn(symbol: String, marker: String, first: ScopePathKind, second: ScopePathKind) -> ScopePublisher {
+    ScopePublisher{symbol: symbol.copy(), marker: marker.copy(), args: [ScopePathArg]{ScopePathArg{index: 1, kind: first}, ScopePathArg{index: 2, kind: second}}, static_narrow: false}
+}
+
+// The single canonical table of Core operations that publish a runtime
+// effect-scope mark, with every path or host argument and its access kind.
+// Nothing guesses from parameter names or single-leaf rows.
+scope_publishers: fn() -> [ScopePublisher] {
+    [ScopePublisher]{
+        // core.http
+        ScopePublisher{symbol: "core.http.get", marker: "Net", args: [ScopePathArg]{ScopePathArg{index: 0, kind: ScopePathKind.Host}}, static_narrow: true},
+        // core.files — single-path FS.Read (statically narrowed on constant path)
+        scope_pub_read("core.files.open", true),
+        scope_pub_read("core.files.open_nonblocking", true),
+        scope_pub_read("core.files.open_directory", true),
+        scope_pub_read("core.files.extended_attribute_names", true),
+        scope_pub_read("core.files.extended_attribute", true),
+        scope_pub_read("core.files.read_bytes", true),
+        scope_pub_read("core.files.read", true),
+        scope_pub_read("core.files.read_or", true),
+        scope_pub_read("core.files.map", true),
+        scope_pub_read("core.files.map_raw", false),
+        scope_pub_read("core.files.read_at", true),
+        scope_pub_read("core.files.space", true),
+        scope_pub_read("core.files.can_read", true),
+        scope_pub_read("core.files.can_write", true),
+        scope_pub_read("core.files.can_execute", true),
+        scope_pub_read("core.files.access_check", true),
+        scope_pub_read("core.files.exists", true),
+        scope_pub_read("core.files.is_dir", true),
+        scope_pub_read("core.files.stat", true),
+        scope_pub_read("core.files.lstat", true),
+        scope_pub_read("core.files.is_fifo", true),
+        scope_pub_read("core.files.canonicalize", true),
+        scope_pub_read("core.files.list_dir", true),
+        scope_pub_read("core.files.list_dir_or", true),
+        scope_pub_read("core.files.is_socket", true),
+        scope_pub_read("core.files.read_link", true),
+        scope_pub_read("core.files.is_file", true),
+        scope_pub_read("core.files.is_symlink", true),
+        scope_pub_read("core.files.scandir", true),
+        scope_pub_read("core.files.read_lines", true),
+        scope_pub_read("core.files.getsize", true),
+        scope_pub_read("core.files.getmtime", true),
+        scope_pub_read("core.files.lexists", true),
+        scope_pub_read("core.files.listdir", true),
+        scope_pub_read("core.files.is_mount", true),
+        scope_pub_read("core.files.readdir", true),
+        scope_pub_read("core.files.filesize", true),
+        scope_pub_two("core.files.samefile", "FS.Read", ScopePathKind.Read, ScopePathKind.Read),
+        // core.files — single-path FS.Add (statically narrowed on constant path)
+        scope_pub_add("core.files.create_new", true),
+        scope_pub_add("core.files.append", true),
+        scope_pub_add("core.files.append_all", true),
+        scope_pub_add("core.files.fsync", true),
+        scope_pub_add("core.files.sync_filesystem", true),
+        scope_pub_add("core.files.create_dir_all", true),
+        scope_pub_add("core.files.mkdir", true),
+        scope_pub_add("core.files.makedirs", true),
+        scope_pub_add("core.files.ensure_parent", true),
+        scope_pub_add("core.files.createdirectory", true),
+        // core.files — single-path FS.Replace (statically narrowed on constant path)
+        scope_pub_replace("core.files.create", true),
+        scope_pub_replace("core.files.set_extended_attribute", true),
+        scope_pub_replace("core.files.write", true),
+        scope_pub_replace("core.files.write_bytes", true),
+        scope_pub_replace("core.files.write_atomic", true),
+        scope_pub_replace("core.files.write_at", true),
+        scope_pub_replace("core.files.set_mode", true),
+        scope_pub_replace("core.files.set_times", true),
+        scope_pub_replace("core.files.chown", true),
+        scope_pub_replace("core.files.remove", true),
+        scope_pub_replace("core.files.remove_dir", true),
+        scope_pub_replace("core.files.chmod", true),
+        scope_pub_replace("core.files.write_lines", true),
+        // core.files — multi-leaf and bare-FS single-path operations
+        scope_pub_fs("core.files.remove_all", ScopePathKind.Replace),
+        scope_pub_fs("core.files.rmtree", ScopePathKind.Replace),
+        scope_pub_fs("core.files.truncate", ScopePathKind.Replace),
+        scope_pub_fs("core.files.map_write", ScopePathKind.Replace),
+        scope_pub_fs("core.files.touch", ScopePathKind.Replace),
+        scope_pub_fs("core.files.lock", ScopePathKind.Replace),
+        scope_pub_fs("core.files.try_lock", ScopePathKind.Replace),
+        scope_pub_fs("core.files.walk", ScopePathKind.Read),
+        scope_pub_fs("core.files.walk_files", ScopePathKind.Read),
+        scope_pub_fs("core.files.walkdir", ScopePathKind.Read),
+        scope_pub_fs("core.files.glob", ScopePathKind.Read),
+        scope_pub_fs("core.files.glob_recursive", ScopePathKind.Read),
+        scope_pub_fs("core.files.resolve", ScopePathKind.Read),
+        scope_pub_fs("core.files.absolute", ScopePathKind.Read),
+        scope_pub_fs("core.files.realpath", ScopePathKind.Read),
+        scope_pub_fs("core.files.topath", ScopePathKind.Read),
+        scope_pub_fs("core.files.expanduser", ScopePathKind.Read),
+        ScopePublisher{symbol: "core.files.temp_dir", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.mkdtemp", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.mktemp", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.temp_file", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.tmpdir", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.which", marker: "FS.Read", args: [ScopePathArg]{}, static_narrow: false},
+        // core.files — two-path operations (both paths and their kinds)
+        scope_pub_two("core.files.copy", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.copy2", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.copyfile", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.cp", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.copy_dir", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.rename", "FS.Replace", ScopePathKind.Replace, ScopePathKind.Replace),
+        scope_pub_two("core.files.relocate", "FS.Replace", ScopePathKind.Replace, ScopePathKind.Replace),
+        scope_pub_two("core.files.replace", "FS.Replace", ScopePathKind.Replace, ScopePathKind.Replace),
+        scope_pub_two("core.files.move", "FS.Replace", ScopePathKind.Replace, ScopePathKind.Replace),
+        scope_pub_two("core.files.symlink", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.hard_link", "FS.Add", ScopePathKind.Read, ScopePathKind.Add),
+        // core.files — FileScope helpers and methods
+        scope_pub_method_arg1("core.files.scoped_read", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.scoped_read_bytes", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.scoped_stat", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.scoped_list", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.FileScope.read", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.FileScope.read_bytes", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.FileScope.stat", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.files.FileScope.list", "FS.Read", ScopePathKind.Read),
+        // core.files — Directory methods
+        scope_pub_method2("core.files.Directory.open", "FS.Read", ScopePathKind.Read),
+        scope_pub_method2("core.files.Directory.open_raw", "FS.Read", ScopePathKind.Read),
+        scope_pub_method2("core.files.Directory.open_directory", "FS.Read", ScopePathKind.Read),
+        scope_pub_method2("core.files.Directory.entry_stat", "FS.Read", ScopePathKind.Read),
+        scope_pub_method2("core.files.Directory.read_link", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.files.Directory.list", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.files.Directory.entries", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.files.Directory.stat", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.files.Directory.duplicate", "FS.Read", ScopePathKind.Read),
+        scope_pub_method2("core.files.Directory.create", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.create_raw", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.remove", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.remove_raw", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.remove_directory", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.set_times", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.create_new", "FS.Add", ScopePathKind.Add),
+        scope_pub_method2("core.files.Directory.create_new_raw", "FS.Add", ScopePathKind.Add),
+        scope_pub_method2("core.files.Directory.create_directory", "FS.Add", ScopePathKind.Add),
+        scope_pub_method1("core.files.Directory.fsync", "FS.Add", ScopePathKind.Add),
+        ScopePublisher{symbol: "core.files.Directory.rename", marker: "FS.Replace", args: [ScopePathArg]{ScopePathArg{index: 0, kind: ScopePathKind.Replace}, ScopePathArg{index: 1, kind: ScopePathKind.Replace}, ScopePathArg{index: 2, kind: ScopePathKind.Replace}}, static_narrow: false},
+        scope_pub_method2("core.files.Directory.lock", "FS", ScopePathKind.Replace),
+        scope_pub_method2("core.files.Directory.try_lock", "FS", ScopePathKind.Replace),
+        scope_pub_method1("core.files.DirectoryEntriesCursor.next", "FS.Read", ScopePathKind.Read),
+        // core.files — BestEffort, Walk, Path extension methods
+        scope_pub_method_two("core.files.BestEffort.copy_file", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_method_two("core.files.BestEffort.copy_dir", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_method_arg1("core.files.BestEffort.remove", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method_arg1("core.files.BestEffort.remove_all", "FS", ScopePathKind.Replace),
+        scope_pub_method_arg1("core.files.BestEffort.create_dir_all", "FS.Add", ScopePathKind.Add),
+        scope_pub_method_two("core.files.BestEffort.symlink", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_method_arg1("core.files.BestEffort.canonicalize", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.files.Walk.list", "FS", ScopePathKind.Read),
+        scope_pub_method1("core.files.WalkCursor.next", "FS", ScopePathKind.Read),
+        scope_pub_method1("core.files.Path.walk", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.files.Path.write_atomic", "FS.Replace", ScopePathKind.Replace),
+        // core.files.path — Path functions
+        scope_pub_fs("core.files.path.resolve", ScopePathKind.Read),
+        scope_pub_fs("core.files.path.absolute", ScopePathKind.Read),
+        scope_pub_fs("core.files.path.expanduser", ScopePathKind.Read),
+        scope_pub_read("core.files.path.exists", false),
+        scope_pub_read("core.files.path.is_dir", false),
+        scope_pub_read("core.files.path.is_file", false),
+        scope_pub_read("core.files.path.is_symlink", false),
+        scope_pub_read("core.files.path.stat", false),
+        scope_pub_read("core.files.path.size", false),
+        scope_pub_read("core.files.path.mtime", false),
+        scope_pub_two("core.files.path.samefile", "FS.Read", ScopePathKind.Read, ScopePathKind.Read),
+        scope_pub_read("core.files.path.read_text", false),
+        scope_pub_read("core.files.path.read_bytes", false),
+        scope_pub_read("core.files.path.read_lines", false),
+        scope_pub_replace("core.files.path.write_text", false),
+        scope_pub_replace("core.files.path.write_bytes", false),
+        scope_pub_replace("core.files.path.write_lines", false),
+        scope_pub_add("core.files.path.append_text", false),
+        scope_pub_add("core.files.path.mkdir", false),
+        scope_pub_add("core.files.path.ensure_dir", false),
+        scope_pub_replace("core.files.path.rmdir", false),
+        scope_pub_fs("core.files.path.rmtree", ScopePathKind.Replace),
+        scope_pub_replace("core.files.path.unlink", false),
+        scope_pub_two("core.files.path.rename", "FS.Replace", ScopePathKind.Replace, ScopePathKind.Replace),
+        scope_pub_two("core.files.path.replace", "FS.Replace", ScopePathKind.Replace, ScopePathKind.Replace),
+        scope_pub_fs("core.files.path.touch", ScopePathKind.Replace),
+        scope_pub_replace("core.files.path.chmod", false),
+        scope_pub_two("core.files.path.symlink_to", "FS", ScopePathKind.Replace, ScopePathKind.Read),
+        scope_pub_two("core.files.path.hardlink_to", "FS.Add", ScopePathKind.Add, ScopePathKind.Read),
+        scope_pub_read("core.files.path.readlink", false),
+        scope_pub_two("core.files.path.copy_file", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_two("core.files.path.copy_into", "FS", ScopePathKind.Read, ScopePathKind.Replace),
+        scope_pub_fs("core.files.path.glob", ScopePathKind.Read),
+        scope_pub_fs("core.files.path.rglob", ScopePathKind.Read),
+        scope_pub_read("core.files.path.iterdir", false),
+        scope_pub_fs("core.files.path.walk", ScopePathKind.Read),
+        scope_pub_read("core.files.path.open_read", false),
+        scope_pub_replace("core.files.path.open_write", false),
+        // core.files.sealed
+        ScopePublisher{symbol: "core.files.sealed.seal", marker: "FS", args: [ScopePathArg]{ScopePathArg{index: 1, kind: ScopePathKind.Read}, ScopePathArg{index: 2, kind: ScopePathKind.Replace}}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.sealed.open", marker: "FS", args: [ScopePathArg]{ScopePathArg{index: 1, kind: ScopePathKind.Read}, ScopePathArg{index: 2, kind: ScopePathKind.Replace}}, static_narrow: false},
+        ScopePublisher{symbol: "core.files.sealed.migrate_v1", marker: "FS", args: [ScopePathArg]{ScopePathArg{index: 1, kind: ScopePathKind.Read}, ScopePathArg{index: 3, kind: ScopePathKind.Replace}}, static_narrow: false},
+        // core.watcher
+        scope_pub_fs("core.watcher.files", ScopePathKind.Read),
+        scope_pub_fs("core.watcher.recursive", ScopePathKind.Read),
+        scope_pub_method1("core.watcher.WatchHandle.poll", "FS.Read", ScopePathKind.Read),
+        scope_pub_method1("core.watcher.WatchSet.poll", "FS.Read", ScopePathKind.Read),
+        scope_pub_read("core.watcher.poll", false),
+        scope_pub_read("core.watcher.drain", false),
+        // core.sys — filesystem operations
+        scope_pub_read("core.sys.env_file", false),
+        scope_pub_read("core.sys.__decode_tree", false),
+        scope_pub_fs("core.sys.set_current_dir", ScopePathKind.Read),
+        scope_pub_add("core.sys.mkfifo", false),
+        scope_pub_add("core.sys.mknod", false),
+        // core.log — file sinks & source lookup
+        scope_pub_method_arg1("core.log.set_sink", "FS.Add", ScopePathKind.Add),
+        scope_pub_fs("core.log.otlp_file", ScopePathKind.Replace),
+        scope_pub_fs("core.log.export_otlp_traces_file", ScopePathKind.Replace),
+        scope_pub_read("core.log.lookup_source_site", false),
+        // core.net — file-backed network operations
+        scope_pub_method_arg1("core.net.sendfile", "FS.Read", ScopePathKind.Read),
+        scope_pub_fs("core.net.unix_listen", ScopePathKind.Replace),
+        scope_pub_fs("core.net.unix_connect", ScopePathKind.Replace),
+        // core.db — VFS path operations
+        scope_pub_fs("__core_db_os.os_open", ScopePathKind.Replace),
+        scope_pub_read("__core_db_os.os_open_directory", false),
+        scope_pub_replace("__core_db_os.os_delete", false),
+        scope_pub_read("__core_db_os.os_access", false),
+        scope_pub_read("__core_db_os.os_full_pathname", false),
+        ScopePublisher{symbol: "__core_db_os.os_has_moved", marker: "FS.Read", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "__core_db_os.os_shm_open", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        ScopePublisher{symbol: "__core_db_os.os_shm_unmap", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        // core.effects.HostFS — direct ambient provider methods
+        scope_pub_method_arg1("core.effects.HostFS.read_text", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.effects.HostFS.write_text", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method_arg1("core.effects.HostFS.exists", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.effects.HostFS.read_bytes", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.effects.HostFS.write_bytes", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method_arg1("core.effects.HostFS.append_text", "FS.Add", ScopePathKind.Add),
+        scope_pub_method_arg1("core.effects.HostFS.open", "FS.Read", ScopePathKind.Read),
+        scope_pub_method_arg1("core.effects.HostFS.create", "FS.Replace", ScopePathKind.Replace),
+        scope_pub_method_arg1("core.effects.HostFS.remove", "FS.Replace", ScopePathKind.Replace),
+        // core.testing — test file helpers
+        scope_pub_fs("core.testing.snap", ScopePathKind.Replace),
+        scope_pub_fs("core.testing.golden", ScopePathKind.Replace),
+        scope_pub_read("core.testing.fixture", false),
+        ScopePublisher{symbol: "core.testing.temp_dir", marker: "FS", args: [ScopePathArg]{}, static_narrow: false},
+        scope_pub_read("core.testing.corpus", false),
+        scope_pub_read("core.testing.corpus_entries", false),
     }
-    // copy: the caller keeps its declared row.
-    Val(declared[at].copy())
+}
+
+// Normalize a Sema symbol key inside `<corelib>/` into the canonical
+// `<module>.<fn>` or `<module>.<Type>.<method>` lookup name.
+// Handles top-level (`function:<corelib>/core.files.remove_all`), nominal
+// methods and inline trait impls (`function:<corelib>/core.files.type:<corelib>/core.files.Directory.create`),
+// and standalone `impl` blocks on builtins (`function:<corelib>/core.files.impl:<corelib>/core.files.<corelib>/core.files:impl:Path::<s:e>.walk`).
+priv scope_publisher_symbol: fn(callee_key: String) -> String? {
+    parts: callee_key.split_once(":<corelib>/") ?? return None
+    after: parts.after
+    if after.split_once(".type:<corelib>/") == .Val(typed) {
+        return Val(typed.after.copy())
+    }
+    if after.split_once(".impl:") == .Val(impled) {
+        if impled.after.split_once(":impl:") == .Val(tail) {
+            type_split: tail.after.split_once(":") ?? return None
+            method_split: tail.after.cut_last(".") ?? return None
+            return Val("{impled.before}.{type_split.before}.{method_split.after}")
+        }
+    }
+    Val(after.copy())
+}
+
+// Look up `callee_key` in the single canonical publisher table.
+scope_publisher: fn(callee_key: String) -> ScopePublisher? {
+    suffix: scope_publisher_symbol(callee_key) ?? return None
+    loop row in scope_publishers() {
+        if row.symbol == suffix { return Val(row) }
+    }
+    None
+}
+
+// The runtime marker for `callee_key` from the single publisher table
+// (`Net` / `Net.Read` for `core.http.get`, or the row's `FS*` marker for
+// every filesystem operation in Core).
+runtime_marker: fn(callee_key: String, declared: [String]) -> String? {
+    row: scope_publisher(callee_key) ?? return None
+    if row.symbol == "core.http.get" {
+        loop entry in declared {
+            if entry == "Net" || entry.starts_with("Net.") { return Val(entry.copy()) }
+        }
+        return Val("Net")
+    }
+    Val(row.marker.copy())
+}
+
+// Core's compile-time single-argument scope publishers, read from the single
+// canonical table (never from parameter names or single-leaf heuristics).
+// A call with a constant first argument needs the published effect scoped to
+// that argument; any other call needs it bare.
+published_effect: fn(callee_key: String, _path_first: Bool, declared: [String]) -> String? {
+    row: scope_publisher(callee_key) ?? return None
+    if !row.static_narrow { return None }
+    if row.symbol == "core.http.get" {
+        loop entry in declared {
+            if entry == "Net" || entry.starts_with("Net.") { return Val(entry.copy()) }
+        }
+        return Val("Net")
+    }
+    Val(row.marker.copy())
 }
 
 // The run-time effect-scope descriptor (FnBody.effect_scope) of function
-// `name`, symbol key `key`, whose first parameter is `path` when
-// `path_first`, from its written row `row` (None: no row). A Core scope
-// publisher's is its marker, `@` and the effect it publishes. A closed row
-// with a scoped `FS` or `Net` entry (an allow or a `!` denial) gives the
-// name, then the row's `FS` and `Net` entries one per line, each spelled as
-// effect_scope_name spells it and a denial keeping its `!`. Every other
-// function has none (""): an open row (`..E`) has no closed ceiling, and
-// a library effect's listed scopes stay static.
-scope_descriptor: fn(name: String, key: String, path_first: Bool, row: [String]?) -> String {
+// `name`, symbol key `key`, from its written row `row` (None: no row). A Core
+// scope publisher's is its marker, `@` and the effect it publishes from the
+// single table. A closed row with a scoped `FS` or `Net` entry (an allow or
+// a `!` denial) gives the name, then the row's `FS` and `Net` entries one per
+// line, each spelled as effect_scope_name spells it and a denial keeping its
+// `!`. Every other function has none (""): an open row (`..E`) has no closed
+// ceiling, and a library effect's listed scopes stay static.
+scope_descriptor: fn(name: String, key: String, _path_first: Bool, row: [String]?) -> String {
     written_row: row.copy() ?? return ""
     allowed: [loop entry in written_row if !entry.starts_with("!") && !entry.starts_with("..") { entry.trim().copy() }]
-    if published_effect(key, path_first, allowed) == .Val(published) {
+    if runtime_marker(key, allowed) == .Val(published) {
         return "@{published}"
     }
     ^entries: [String]{}

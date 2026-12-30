@@ -457,6 +457,27 @@ RootedDirectory: struct {
     // Best-effort removal of a staged name after a failed publication; the
     // original failure is what the caller reports.
     discard: fn(self, temp: String) -[FS]> { _: self.handle.remove(temp) !! return }
+
+    stage_at: fn(self, temp: String, bytes: [U8], mode: Int?) -[FS, Time.Wait]> cli_files.FileID? status_read.ReadError! {
+        shared5.rooted_validate_name(temp)!
+        ^writer: self.handle.create_new(temp, mode: mode) !! {
+            if err == .AlreadyExists(_) { return Ok(None) }
+            return Err(status_read.read_error("could not stage `{shared5.rooted_join(self.path, temp)}`: {shared5.io_error_text(err)}"))
+        }
+        info: writer.stat() !! {
+            close(writer)
+            self.discard(temp)
+            return Err(status_read.read_error("could not inspect staged file: {shared5.io_error_text(err)}"))
+        }
+        if rooted_fill(^writer, bytes, mode, self.durable) == .Err(error) {
+            close(writer)
+            if self.handle.entry_stat(temp) == .Ok(entry) && entry.id == info.id { self.discard(temp) }
+            return Err(status_read.read_error("could not write `{shared5.rooted_join(self.path, temp)}`: {shared5.io_error_text(error)}"))
+        }
+        close(writer)
+        Ok(Val(info.id))
+    }
+
 }
 
 rooted_missing: fn(error: IOError) -> Bool {

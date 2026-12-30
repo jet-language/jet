@@ -32,7 +32,7 @@ priv wave_method: fn(p: shared3.Program, tree: foundation.Tree, edges: ^[Int], m
     row: shared3.function_symbol_row(p, tree, method.symbol) ?? -1
     if row >= 0 { edges.push(row) }
     owner: method.trait_owner ?? return row
-    slot: shared3.trait_method_slot(p.trait_methods, shared3.short_name(types.symbol_key(p.symbols, tree.symbols, owner)), method.name)
+    slot: shared3.trait_method_slot(p.trait_methods, types.trait_dispatch_key(p.symbols, owner), method.name)
     if slot > 0 { edges.push(-slot) }
     row
 }
@@ -207,15 +207,20 @@ process_line_role: fn(owner: String) -> String {
 // (`display`, `show`, `debug`, `compare`, `close`), a line reader
 // (ir_line_reader_key), an encoding reader's `next`
 // (ir_encoding_reader_next_key) and the format trait methods print's styled
-// text calls (BuildTypes.jet ir_print_style_method). A compile that lowers
-// checks each up front under Core demand (driver
+// text calls (BuildTypes.jet ir_print_style_method), and the members an
+// Iter's code reads beside its cursor's `next` (BuildLazy.jet
+// ir_cursor_member). A compile that lowers checks each up front under Core demand (driver
 // jet_driver_core_lowering_roots). `debug` is the user Debug implementation
 // ir_render_debug_impl selects for `{value:Debug}`; unrooted, a Core type's
 // own `impl Debug` is pruned and the value renders in the derived struct
 // form instead.
 core_method_lowered_by_owner: fn(name: String) -> Bool {
-    name == "display" || name == "show" || name == "debug" || name == "compare" || name == "close" || name == "read_line" || name == "next" || name == "transient" || shared3.print_style_method(name)
+    name == "display" || name == "show" || name == "debug" || name == "compare" || name == "close" || name == "read_line" || name == "next" || name == "transient" || shared3.print_style_method(name) || CURSOR_MEMBERS.contains(name)
 }
+
+// What a Core cursor may have beside its `next` for the Iter it runs in
+// (Core/Collections/Iter.jet).
+CURSOR_MEMBERS: [String]{"__iter_fill", "__iter_extent", "__iter_replays", "__iter_rewind"}
 
 // The sibling reads of core.encoding's TypedDecodeRead read that lowering
 // selects by that read's target (BuildDyn.jet ir_decoding_read), with no
@@ -480,7 +485,6 @@ priv core_reach_node_keys: fn(interner: foundation.Interner, tree: foundation.Tr
                 }
             }
             if operation == .IteratorIter(next) { add2(^keys, next) }
-            if operation == .IteratorFlatten(next) { add2(^keys, next) }
             if operation == .LinesIter {
                 add2(^keys, line_reader_key(interner, functions, body_mod.type(interner, tree, receiver)))
             }
@@ -550,10 +554,10 @@ expr_children: fn(tree: foundation.Tree, expression: Int, pending: ^[Int]) {
 
 // The jet_builtins roles whose Core functions a checked body and its root
 // expressions run with no keyed call: a typed `abs`, a Float or F32 power
-// (BuildTypes ir_binary), the steps of a Fraction `/` (ir_precise_division)
-// and a fallible unit conversion's exact check (BuildUnits
-// ir_unit_convert_checked), each once. A comptime closure holds only
-// explicitly called functions, so it adds these
+// (BuildTypes ir_binary), a text `split` (BuildRoutes ir_builtin_route), the
+// steps of a Fraction `/` (ir_precise_division) and a fallible unit
+// conversion's exact check (BuildUnits ir_unit_convert_checked), each once. A
+// comptime closure holds only explicitly called functions, so it adds these
 // (`jet_driver_comptime_function_closure`). `type_delta` holds the types the
 // tree names that `interner` lacks.
 core_role_names: fn(interner: foundation.Interner, tree: foundation.Tree, roots: [Int], body: [Int], type_delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}}) -> [String] {
@@ -597,6 +601,14 @@ priv core_node_roles: fn(interner: foundation.Interner, type_delta: [foundation.
         }
         core_add_role(^found, Val("TableSlotsCopy"))
         core_add_role(^found, Val("TableSlotsLetGo"))
+        return
+    }
+    if node_kind == .BuiltinMethod(_, method, _) {
+        if method == .Split { core_add_role(^found, Val("StringSplit")) }
+        return
+    }
+    if node_kind == .HandleMethod(_, operation, _) {
+        if operation == .LinesIter { core_add_role(^found, Val("InputLinesIter")) }
         return
     }
     if node_kind == .UnitConvert(_, _, _, rounding, fallible, _, _, _) {
@@ -703,14 +715,18 @@ priv named_function_node: fn(tree: foundation.Tree, node_kind: foundation.NodeKi
         }
         .Try(_, conversion, _) -> { named_conversion_key(conversion, ^keys) }
         .TryWithContext(_, _, conversion, _, _, _) -> named_conversion_key(conversion, ^keys)
-        // The canonical Iter of an Iterator value pulls with its `next`, as
-        // a flatten over Iterator items pulls with theirs.
+        // The canonical Iter of an Iterator value pulls with its `next`, and
+        // that of a Core cursor through the members it has beside it.
         .HandleMethod(_, operation, _) -> {
             if operation == .IteratorIter(next) {
                 if !keys.contains(next) { keys.push(next.copy()) }
-            }
-            if operation == .IteratorFlatten(next) {
-                if !keys.contains(next) { keys.push(next.copy()) }
+                if next.starts_with("method:<corelib>/") {
+                    owner: next.byte_slice(0..<types.symbol_key_leaf_start(next))
+                    loop member in CURSOR_MEMBERS {
+                        key: "{owner}{member}"
+                        if !keys.contains(key) { keys.push(key) }
+                    }
+                }
             }
         }
         .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
@@ -1338,7 +1354,7 @@ body_roots: fn(p: Program, exports: [Int]) -> [Int] {
         }
     }
     if p.checks.debug_views {
-        loop row in p.trait_methods.rows[trait_method_slot(p.trait_methods, "DebugView", "debug_view")] {
+        loop row in p.trait_methods.rows[trait_method_slot(p.trait_methods, types.trait_source_identity(types.core_trait_key("core.prelude", "DebugView")), "debug_view")] {
             body_root(p, row, ^seen, ^roots)
         }
     }

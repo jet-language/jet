@@ -305,6 +305,7 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             }
             first_slot: b.f.slot_type.len()
             first_op: b.f.op.len()
+            first_guard: b.statement_guards.len()
             ^value: shared3.expr2(^m, p, ^b, init)
             b.or_lend = -1
             if shared3.failed2(b) {
@@ -344,11 +345,17 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             }
             // A compiler binder of a place another holder keeps (a switch's
             // hoisted subject `list[i]`, #6590) whose value has a drop and no
-            // clone cannot copy it, and moving it out would leave the place
+            // clone cannot copy it, one that closes would close with its copy
+            // and again with its holder, and moving it out would leave the place
             // and the binder both ending one value (a double close and
             // free). It reads the place in place; sema rejects every move out
-            // of such a binder (place alias, E0211).
-            if local.generated && !b.fresh[value] && shared3.has_drop2(m, b, value) && !shared3.owned_binding(b, value) && !shared3.lent2(b, value) && shared3.row_lacks_clone(^m, p, b.f.slot_type[value]) {
+            // of such a binder (place alias, E0211). A `:` name for a part that
+            // closes reads it in place too, as its holder closes it: sema
+            // refuses to change or give away the part while the name is read
+            // (stmt_lent_places, E0212). A part of a fresh value (`make().part`)
+            // has no such holder: the name takes the part over, and the rest
+            // ends with the statement.
+            if !shared3.part_of_guarded(b, value, first_guard) && (local.generated || (!local.mutable && !b.cells.contains(local.name) && shared3.has_observable_close(^m, p, b.f.slot_type[value]))) && !b.fresh[value] && shared3.has_drop2(m, b, value) && !shared3.owned_binding(b, value) && !shared3.lent2(b, value) && (shared3.row_lacks_clone(^m, p, b.f.slot_type[value]) || shared3.has_observable_close(^m, p, b.f.slot_type[value])) {
                 symbol: if local.symbol_id == .Val(id) { id } else { foundation.symbol_none() }
                 b.bindings.push(shared3.Binding{name: local.name.copy(), slot: value, symbol: symbol})
                 return
@@ -491,8 +498,11 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             // while it is still whole, as its scope end does: its drop
             // follows. So does a write parameter's old value behind its
             // address unless this write refills a moved-out gap.
-            if binding.indirect < 0 { shared3.close_now(^b, binding.slot) }
-            if !had_gap && binding.indirect >= 0 && binding.write && !shared3.close_fresh(^m, p, ^b, current, span) {
+            // A place another function's variable holds (a closure's `^name`, a
+            // `loop ^item`) has no close record here and closes the same way.
+            closes: shared3.closes2(b, binding.slot)
+            if closes { shared3.close_now(^b, binding.slot) }
+            if !had_gap && binding.indirect >= 0 && !closes && !shared3.close_fresh(^m, p, ^b, current, span) {
                 return
             }
             // The right side may have moved the old value out (`x = f(x)`,
@@ -511,6 +521,7 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
                 shared3.close_disarm(^b, owned)
                 shared3.emit2(^b.f, shared3.Op2.Store, -1, binding.slot, 0, owned, b.line)
                 b.fresh[owned] = false
+                shared3.close_rearm(^b, binding.slot)
                 if binding.write {
                     shared3.gap_clear_holder(^b, owned)
                 } else if op == None {
@@ -542,6 +553,13 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             result: shared3.expr2(^m, p, ^b, value)
             if shared3.failed2(b) {
                 return
+            }
+            if result >= 0 && b.transactions.len() > 0 && b.transactions[b.transactions.len() - 1].layout_save >= 0 {
+                val_ty: shared3.ty2(^m, p, b, value)
+                if shared3.layout_constraint_type(m, p, val_ty) {
+                    shared3.ir_guard_release(^m, p, ^b, result, span)
+                    _: shared3.runtime3(^m, ^b, "jet_rt_layout_accept_constraint", [Int]{result}, -1)
+                }
             }
             // A discarded fresh value (`make("x").drop("why")`) ends with the
             // statement: when its value closes, it closes once, then drops.
@@ -1146,7 +1164,7 @@ types_alike: fn(a: shared3.Type2, b: shared3.Type2) -> Bool {
 // or a value with a runtime clone; never one that closes.
 place_borrow_type: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, slot: Int, span: foundation.Span) -> Bool {
     row: b.f.slot_type[slot]
-    if shared3.has_observable_close(^m, p, row) { return false }
+    if shared3.has_observable_close(^m, p, row) { return true }
     if m.types[row].drop.id == U32{0} { return true }
     if m.types[row].kind == .Aggregate { return shared3.name2(m, m.types[row].drop) == shared3.drop_key2(m, row) }
     m.types[row].clone.id != U32{0}
@@ -1685,7 +1703,9 @@ bind_uninit: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, loc
     fixed: shared3.type_view2(m, p, shared3.untag2(m, p, ty)) == .FixedList(_, _)
     b.bindings.push(shared3.Binding{name: local.name.copy(), slot: slot, owned: fixed && shared3.has_drop2(m, b, slot), symbol: symbol})
     if b.cells.contains(local.name) && m.types[row].kind != .Aggregate {
-        _: cell_binding(^m, ^b, local.name)
+        cell: cell_binding(^m, ^b, local.name)
+        shared3.close_arm(^m, p, ^b, cell, false, span)
+        shared3.close_disarm(^b, cell)
     }
 }
 
@@ -2947,7 +2967,7 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
                 return shared3.fail_slot(^b, span, "generic method call outside the checked program")
             }
             if shared3.function_row2(p, key) == None {
-                if args.len() == 0 && method.trait_owner == .Val(owner) && shared3.short_name(shared3.symbol_key2(p, owner)) == "Encode" && (method.name == "encode" || method.name == "encode_stored") {
+                if args.len() == 0 && method.trait_owner == .Val(owner) && types.symbol_owned_trait_name(owner) == "Encode" && (method.name == "encode" || method.name == "encode_stored") {
                     return shared3.serde_encode(^m, p, ^b, expression_ty, receiver, method.name == "encode_stored", span)
                 }
                 if shared3.scalar_trait_operator_call(^m, p, ^b, receiver, method, args, span) == .Val(op_slot) {
@@ -3894,7 +3914,7 @@ drop_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
     value_ty: shared3.ty2(^m, p, b, value)
     if shared3.body_node2(p, b, value).kind == .Local(local) {
         binding: shared3.lookup_local(b, local) ?? return shared3.fail_slot(^b, span, "drop of unknown local {local.name}")
-        if binding.indirect < 0 && shared3.closes2(b, binding.slot) {
+        if shared3.closes2(b, binding.slot) {
             // A value that closes closes now, and its scope no longer closes it.
             shared3.close_now(^b, binding.slot)
             shared3.close_disarm(^b, binding.slot)
@@ -3911,7 +3931,7 @@ drop_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
             }
             return -1
         }
-        if !binding.owned || binding.indirect >= 0 {
+        if !binding.owned {
             return shared3.fail_slot(^b, span, "drop of {local.name}, which the function does not own")
         }
         shared3.drop_binding(m, ^b, binding)
@@ -4007,7 +4027,7 @@ defer_close: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, sta
         return shared3.fail(^b, span, "deferred close of {shared3.expr_kind_name(resource_kind)}")
     }
     binding: shared3.lookup_local(b, local) ?? return shared3.fail(^b, span, "deferred close of unknown local {local.name}")
-    if binding.indirect >= 0 {
+    if binding.indirect >= 0 && !binding.owned {
         return shared3.fail(^b, span, "deferred close of the write parameter {local.name}")
     }
     plugin_handle: shared3.plugin_close_slot(m, b, binding.slot)
@@ -4050,9 +4070,8 @@ handle_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     if operation == .AllocAlloc || operation == .AllocTryAlloc || operation == .AllocReset {
         return shared3.allocator_method(^m, p, ^b, ty, receiver, operation, args, span)
     }
-    if operation == .LinesIter { return shared3.lines_iter(^m, p, ^b, receiver, span) }
-    if operation == .IteratorIter(next) { return shared3.iterator_iter(^m, p, ^b, ty, receiver, next, args, span) }
-    if operation == .IteratorFlatten(next) { return shared3.iterator_flatten(^m, p, ^b, ty, receiver, next, span) }
+    if operation == .LinesIter { return shared3.input_iter(^m, p, ^b, receiver, span) }
+    if operation == .IteratorIter(next) { return shared3.iterator_iter(^m, p, ^b, ty, receiver, next, span) }
     if operation == .DynLen(site, location) {
         return shared3.dyn_len(^m, p, ^b, ty, receiver, site, location, span)
     }
@@ -4269,7 +4288,7 @@ plugin_row_members: fn(m: ^shared3.Module, p: shared3.Program, row: Int, fields:
         loop field in fields {
             slot: slots.get(field.index) ?? return None
             if slot < 0 { return None }
-            ordered.push(members[slot])
+            ordered.push(members[slot].copy())
         }
         return Val(ordered)
     }
@@ -4817,7 +4836,7 @@ static_call2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         return shared3.route2(^m, p, ^b, symbol, slots, borrowed, result, span)
     }
     ^method_key: shared3.body_symbol_key(p, b, method.symbol)
-    if method.trait_owner == .Val(bound_trait) && shared3.short_name(shared3.symbol_key2(p, bound_trait)) == "From" && method.name == "from" && args.len() == 1 {
+    if method.trait_owner == .Val(bound_trait) && types.symbol_owned_trait_name(bound_trait) == "From" && method.name == "from" && args.len() == 1 {
         return from_static_call(^m, p, ^b, ty, owner_type, bound_trait, args, span)
     }
     if method.trait_owner != None {
@@ -4828,7 +4847,7 @@ static_call2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
         method_key = shared3.method_key2(m, p, concrete, method)
     }
     row: shared3.function_row2(p, method_key) ?? {
-        if method.trait_owner == .Val(bound_trait) && shared3.short_name(shared3.symbol_key2(p, bound_trait)) == "Numeric" && (method.name == "zero" || method.name == "one") {
+        if method.trait_owner == .Val(bound_trait) && types.symbol_owned_trait_name(bound_trait) == "Numeric" && (method.name == "zero" || method.name == "one") {
             return numeric_identity(^m, p, ^b, owner_type, method.name == "one", span)
         }
         return shared3.fail_slot(^b, span, "static call outside the checked program: {method.name}")
@@ -4879,7 +4898,7 @@ from_static_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         if p.functions[row].params.len() != 1 { skip }
         implementer: if p.functions[row].kind == {
             .Method(_, candidate_owner) -> candidate_owner
-            .TraitMethod(_, _, candidate_owner, trait_name, _) -> if trait_name == bound_trait || shared3.short_name(shared3.symbol_key2(p, trait_name)) == "From" { candidate_owner } else { foundation.type_none() }
+            .TraitMethod(_, _, candidate_owner, trait_name, _) -> if trait_name == bound_trait { candidate_owner } else { foundation.type_none() }
             .TopLevel -> foundation.type_none()
         }
         if foundation.type_is_none(implementer) { skip }
@@ -4895,7 +4914,7 @@ from_static_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
                 if p.functions[row].params.len() != 1 { skip }
                 implementer: if p.functions[row].kind == {
                     .Method(_, candidate_owner) -> candidate_owner
-                    .TraitMethod(_, _, candidate_owner, trait_name, _) -> if trait_name == bound_trait || shared3.short_name(shared3.symbol_key2(p, trait_name)) == "From" { candidate_owner } else { foundation.type_none() }
+                    .TraitMethod(_, _, candidate_owner, trait_name, _) -> if trait_name == bound_trait { candidate_owner } else { foundation.type_none() }
                     .TopLevel -> foundation.type_none()
                 }
                 if foundation.type_is_none(implementer) { skip }
@@ -6305,6 +6324,8 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     }
     // Module storage is addressed through a pointer. Forward aggregates
     // under their own row, as for a field at offset zero.
+    // `^names`: a module binding's storage cell, written in place. As with a
+    // field, an Aggregate's slot holds its address under the value's own row.
     if node_kind == .ConstRef(symbol) {
         constant_key: shared3.body_symbol_key(p, b, symbol)
         at: shared3.constant_row(p, constant_key) ?? return shared3.fail_slot(^b, span, "constant {constant_key} without a declaration")
@@ -7414,8 +7435,9 @@ take_pattern: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
                 if row.name == field.name { cell = Val(row) }
             }
             capture: cell ?? return shared3.fail_slot(^b, span, "take_pattern capture {field.name} without a cell")
-            value: shared3.temp2(m, ^b, target.ty)
-            shared3.pending_load(^m, ^b, capture, value)
+            // The runtime made the capture for this cell alone, so it moves
+            // on: a copy would leave the cell's own value behind.
+            value: shared3.ir_take_value_at(m, ^b, capture.subject, capture.offset, target.ty)
             shared3.store_at(^m, p, ^b, boxed, 8 + target.offset, value)
         }
     }
@@ -9108,13 +9130,21 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
         b.fresh[subject] = true
     }
     owned_subject: b.fresh[subject] && takes_payload
+    // A held carrier keeps a payload that closes: the `??` hands on the
+    // payload where the carrier holds it, so reading it closes nothing & a
+    // move out of it moves it out of the carrier (ir_close_note). The value of
+    // a fallback that stays belongs to a hidden variable then (`spare`).
+    closes: result >= 0 && !view && !view_box && shared3.has_observable_close(^m, p, payload_row)
+    borrowed: shared3.lent2(b, subject)
+    keeps: closes && !owned_subject && !b.fresh[subject] && b.moving != subject && payload_row == b.f.slot_type[result]
+    spare: if closes && (keeps || borrowed) && !fallback_leaves2(^m, p, b, fallback) { shared3.spare_value(^m, p, ^b, payload_row, span) } else { -1 }
     test: if is_result { shared3.result_is_ok(p, ^m, ^b, subject) } else { shared3.option_is_some(p, ^m, ^b, subject) }
     // Each path starts from the ownership before the `??`: a variable the
     // fallback moves (`x ?? return keep(owner.move())`) still owns its value
     // on the present path, where ir_meet_paths reconciles the two.
     before: shared3.own_states(b, b.bindings.len())
-    lends: b.or_lend == value && !view && !view_box && !owned_subject && !b.fresh[subject] && b.moving != subject && result >= 0 && ambient == None && fallback_leaves2(^m, p, b, fallback)
-    ^lent: false
+    lends: keeps || b.or_lend == value && !view && !view_box && !owned_subject && !b.fresh[subject] && b.moving != subject && result >= 0 && ambient == None && fallback_leaves2(^m, p, b, fallback)
+    ^lent: keeps
     // `fail() !! 42` over a `Never` success: no value ever takes this path.
     // A `??` that is itself `Never` ends after both paths (never_ends).
     impossible: is_result && shared3.never_type(m, p, payload_ty) && !shared3.never_type(m, p, ty)
@@ -9129,6 +9159,7 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
             lends && payload >= 0 && b.f.slot_type[payload] == b.f.slot_type[result] && place_borrow_type(^m, p, ^b, payload, span) -> {
                 move_at: shared3.emit2(^b.f, shared3.Op2.Move, result, payload, -1, -1, b.line)
                 b.f.borrow_moves.push(move_at)
+                shared3.close_note(^m, p, ^b, result, subject, shared3.PartStep{selector: if is_result { 1 } else { -1 }, offset: offset})
                 lent = true
             }
             result >= 0 && payload >= 0 -> {
@@ -9138,8 +9169,10 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
                 shared3.store2(^m, p, ^b, result, adapted)
                 // A held carrier lends its payload: the result is that part of
                 // the carrier, so a move out of it (a binding) moves the part out
-                // of the carrier's closing variable (ir_close_disarm).
-                if !owned_subject && !view_box {
+                // of the carrier's closing variable (ir_close_disarm). A payload
+                // with a table was copied by the store: the carrier still
+                // closes its own (ir_close_keep_on_copy).
+                if !owned_subject && !view_box && !shared3.close_keep_on_copy(^m, p, payload_row) {
                     shared3.close_note(^m, p, ^b, result, subject, shared3.PartStep{selector: if is_result { 1 } else { -1 }, offset: offset})
                 }
             }
@@ -9192,7 +9225,7 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
         address: shared3.view_address(^m, p, ^b, alternative, span)
         if shared3.failed2(b) { return -1 }
         shared3.emit2(^b.f, shared3.Op2.Move, result, address, -1, -1, b.line)
-    } else { fallback_route(^m, p, ^b, fallback, result, span) }
+    } else { fallback_route(^m, p, ^b, fallback, result, span, spare, keeps) }
     if discards && (closing || reads) && !fallback_leaves { shared3.drop_bindings(^m, ^b, mark) }
     shared3.truncate_bindings(^b, mark)
     shared3.end2(^b.f, b.line)
@@ -9202,8 +9235,10 @@ or_fallback: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty:
         if viewed >= 0 { b.fresh[viewed] = false }
         return viewed
     }
-    if result >= 0 { b.fresh[result] = !lent && shared3.has_drop2(m, b, result) }
-    result
+    if result < 0 { return result }
+    b.fresh[result] = !lent && shared3.has_drop2(m, b, result)
+    if spare >= 0 && keeps { shared3.spare_note(^b, result, spare) }
+    shared3.note_lent(^b, result, closes && borrowed)
 }
 
 // A value fallback can return or jump from inside its block even when
@@ -9362,6 +9397,11 @@ optional_field: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     inner_row: shared3.value_type2(^m, p, inner_ty) ?? return shared3.type_fail(m, p, ^b, span, inner_ty)
     subject: shared3.expr2(^m, p, ^b, base)
     if shared3.failed2(b) || subject < 0 { return -1 }
+    // The member closes with the base. A fresh base hands it over & closes
+    // the rest here; a held or lent one keeps it, so the result only lends it.
+    closes: closing_member(^m, p, inner_row, member)
+    hands: closes && b.fresh[subject] && !shared3.lent2(b, subject)
+    if hands { shared3.close_arm(^m, p, ^b, subject, false, span) }
     guard: shared3.guard_operand(^m, p, ^b, subject, span)
     result: shared3.temp2(m, ^b, row)
     present: shared3.option_is_some(p, ^m, ^b, subject)
@@ -9373,14 +9413,24 @@ optional_field: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     field: shared3.member_of(^m, p, b, unwrapped, member) ?? return shared3.fail_slot(^b, span, "optional field {member} of {shared3.type_name2(m, p, inner_ty)}")
     selected: shared3.member_value(^m, ^b, unwrapped, field)
     if selected < 0 { return shared3.fail_slot(^b, span, "optional field {member} of Unit") }
+    if hands {
+        shared3.close_note(^m, p, ^b, unwrapped, subject, shared3.PartStep{selector: -1, offset: 0})
+        shared3.close_note(^m, p, ^b, selected, unwrapped, shared3.PartStep{selector: -1, offset: field.offset})
+    }
     optional_wrap(^m, p, ^b, result, selected, flatten, span)
     shared3.else2(^b.f, b.line)
     shared3.option_none(m, ^b, result)
     shared3.end2(^b.f, b.line)
     shared3.unguard_lent_handle_base(^b, guard)
-    shared3.end_operand(^m, p, ^b, subject, span)
+    if hands { shared3.close_rest(m, ^b, subject) } else { shared3.end_operand(^m, p, ^b, subject, span) }
     b.fresh[result] = shared3.has_drop2(m, b, result)
-    result
+    shared3.note_lent(^b, result, closes && !hands)
+}
+
+// Whether the member `name` of a value of type row `row` closes something.
+priv closing_member: fn(m: ^shared3.Module, p: shared3.Program, row: Int, name: String) -> Bool {
+    field: shared3.member_of_row(^m, p, row, name) ?? return false
+    shared3.has_observable_close(^m, p, field.ty)
 }
 
 // `base?.method(args)`: the call runs only on a present base, with `binding`
@@ -9469,7 +9519,10 @@ fallback_leaves2: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder,
     true
 }
 
-fallback_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, fallback: body_mod.OrFallback2, result: Int, span: foundation.Span) {
+// With a `spare` (or_fallback) the hidden variable owns the fallback's value:
+// `result` is that variable's value in place where it `reads` the carrier's,
+// else a copy whose Close stays the variable's.
+fallback_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, fallback: body_mod.OrFallback2, result: Int, span: foundation.Span, spare: Int{-1}, reads: Bool{false}) {
     guards: b.statement_guards.len()
     if fallback == {
         .Value(alternative) -> {
@@ -9478,7 +9531,17 @@ fallback_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
             if shared3.failed2(b) {
                 return
             }
-            if result >= 0 && slot >= 0 { shared3.store2(^m, p, ^b, result, slot) }
+            if spare >= 0 && slot >= 0 {
+                shared3.spare_fill(^m, p, ^b, spare, slot)
+                if reads {
+                    move_at: shared3.emit2(^b.f, shared3.Op2.Move, result, spare, -1, -1, b.line)
+                    b.f.borrow_moves.push(move_at)
+                } else {
+                    copied: shared3.copy_value(^m, p, ^b, spare, span, hands_close: false)
+                    if shared3.failed2(b) { return }
+                    shared3.store2(^m, p, ^b, result, copied)
+                }
+            } else if result >= 0 && slot >= 0 { shared3.store2(^m, p, ^b, result, slot) }
             if result < 0 { shared3.release3(m, ^b, slot) }
             shared3.release_statement_guards(m, ^b, guards)
         }
@@ -10126,8 +10189,8 @@ tuple_loan: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, valu
     if b.fresh[slot] {
         if b.tuple_loans.get(slot) == .Val(inner) {
             loop part in inner {
-                ^path: [shared3.PartStep]{step}
-                loop child in part.path { path.push(child) }
+                ^path: [shared3.PartStep]{step.copy()}
+                loop child in part.path { path.push(child.copy()) }
                 loans.push(shared3.MovedPart{root: -1, path: path.move(), bit: -1})
             }
             return false
@@ -10171,7 +10234,7 @@ tuple_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     ^guards: [Int]{}
     ^loans: [shared3.MovedPart]{}
     loop (index, value) in values {
-        ^member: members[index]
+        ^member: members[index].copy()
         loop candidate in members {
             if shared3.name2(m, candidate.name) == names[index] { member = candidate }
         }
@@ -10187,7 +10250,7 @@ tuple_literal: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     storage: shared3.fresh_temp(m, ^b, row)
     shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, m.types[row].size, 8, -1, b.line)
     loop (index, slot) in slots {
-        ^member: members[index]
+        ^member: members[index].copy()
         loop candidate in members {
             if shared3.name2(m, candidate.name) == names[index] { member = candidate }
         }
@@ -10674,6 +10737,12 @@ cell_binding: fn(m: ^shared3.Module, b: ^shared3.Builder, name: String) -> Int {
     shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, if size < 8 { 8 } else { size }, 8, -1, b.line)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, slot, b.line)
     b.bindings[index] = shared3.Binding{name: name.copy(), slot: cell, indirect: row, owned: b.bindings[index].owned, symbol: b.bindings[index].symbol, live: b.bindings[index].live, moved: b.bindings[index].moved}
+    // The scope closes what the cell holds then, not what the slot held now.
+    loop at in 0..<b.closes.len() {
+        if b.closes[at].slot != slot { skip }
+        b.closes[at].slot = cell
+        b.closes[at].cell = row
+    }
     cell
 }
 
@@ -11191,7 +11260,7 @@ comptime_enum: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
         if shared3.failed2(b) { return -1 }
         shared3.ir_guard_release(^m, p, ^b, owned, span)
         values.push(^^owned)
-        targets.push(members[target])
+        targets.push(members[target].copy())
     }
     publish_enum(^m, p, ^b, slot_type, row, index, targets, values, guards, span)
 }
@@ -11759,7 +11828,7 @@ build_function: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnB
     if failed2(b) {
         return
     }
-    arm_params(^m, p, ^b, function)
+    closes: arm_params(^m, p, ^b, function)
     b.plain = !foundation.type_is_none(plain_return(m, p, function))
     declared: if !foundation.type_is_none(function.ret) { fact2(^m, p, ^b, function.ret, function.source_span) } else { foundation.type_none() }
     if failed2(b) {
@@ -11798,7 +11867,9 @@ build_function: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnB
     if failed2(b) {
         return
     }
-    entry_check(^m, ^b)
+    // The close glue runs a type's Close method once, for a value that ends: a
+    // stop at its entry would skip the whole body and leak what it ends.
+    if !closes { entry_check(^m, ^b) }
     if handle_equal_body(^m, p, ^b, function) || err_transient_body(^m, p, ^b, function) {
         return
     }
@@ -11832,13 +11903,15 @@ param_slot: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, write
 // a type's own close method, which closes only its parts. That receiver is
 // not the body's to drop: the close glue lends it (an explicit `x.close()`
 // runs through that glue too, as `close(x)`), and the scope that closed the
-// value drops it once the method returns (ir_drop_bindings).
-arm_params: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody) {
+// value drops it once the method returns (ir_drop_bindings). Answers whether
+// the body is that close method.
+arm_params: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody) -> Bool {
     receiver: receiver_access2(function.kind)
     ^at: 0
+    ^closes: false
     if receiver != "static" {
         if b.bindings.len() == 0 {
-            return
+            return false
         }
         self_slot: b.bindings[0].slot
         own_close: if function.name == "close" && b.bindings[0].indirect < 0 {
@@ -11849,6 +11922,7 @@ arm_params: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody)
             disown(^b, self_slot)
             // The caller still drops the receiver after close returns.
             b.f.param_moved[0] = false
+            closes = true
         } else if receiver == "move" && b.bindings[0].indirect < 0 {
             close_arm(^m, p, ^b, self_slot, false, function.source_span)
         }
@@ -11856,7 +11930,7 @@ arm_params: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody)
     }
     loop param in function.params {
         if at >= b.bindings.len() {
-            return
+            return closes
         }
         slot: b.bindings[at].slot
         indirect: b.bindings[at].indirect
@@ -11865,6 +11939,7 @@ arm_params: fn(m: ^Module, p: Program, b: ^Builder, function: foundation.FnBody)
             close_arm(^m, p, ^b, slot, false, param.span)
         }
     }
+    closes
 }
 
 // The parameters a closure of the body writes move into frame cells.
@@ -12072,7 +12147,7 @@ release_statement_guards: fn(m: Module, b: ^Builder, mark: Int, terminated: Bool
                 if guard.drops { b.fresh[guard.slot] = false }
                 skip
             }
-            if guard.glue >= 0 { close_call(^b, guard.glue, guard.slot) }
+            close_guarded(^b, guard)
             if guard.drops {
                 b.fresh[guard.slot] = true
                 release3(m, ^b, guard.slot)
@@ -12970,6 +13045,22 @@ priv call_settle: fn(m: ^Module, p: Program, b: ^Builder, dst: Int, slots: [Int]
     ir_unguard_releases(^b, call_hold.mark)
 }
 
+// The call of the image's function `symbol` (core_bound, held_bound) on the
+// operands from `start`, one for each of `moves`, noting the moved ones.
+priv call_image: fn(m: ^Module, b: ^Builder, dst: Int, symbol: String, start: Int, moves: [Bool]) {
+    call_at: emit2(^b.f, Op2.CallRuntime, dst, intern_name(^m, symbol), start, moves.len(), b.line)
+    ^mask: 0
+    ^bit: 1
+    loop k in 0..<moves.len() {
+        if k < 60 && moves[k] { mask += bit }
+        if k < 59 { bit *= 2 }
+    }
+    if mask != 0 {
+        b.f.call_move_masks.push(call_at)
+        b.f.call_move_masks.push(mask)
+    }
+}
+
 // The Call of function row `row` on its argument `slots` (moved where
 // `moves`), the write-backs reloaded after it, each List copy of an inline
 // `[T#N]` (`bridges`: the List as the cell, the `[T#N]` as the slot) put
@@ -13016,19 +13107,7 @@ call_row_emit: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [fou
     if bracketed { _: host_method_words(^m, p, ^b, foundation.TYPE_ID_BOOL, "Impure.enter", [Int]{}, span) }
     start: args2(^b.f, slots)
     if {
-        bound != "" -> {
-            call_at: emit2(^b.f, Op2.CallRuntime, dst, intern_name(^m, bound), start, slots.len(), b.line)
-            ^mask: 0
-            ^bit: 1
-            loop k in 0..<moves.len() {
-                if k < 60 && moves[k] { mask += bit }
-                if k < 59 { bit *= 2 }
-            }
-            if mask != 0 {
-                b.f.call_move_masks.push(call_at)
-                b.f.call_move_masks.push(mask)
-            }
-        }
+        bound != "" -> call_image(^m, ^b, dst, bound, start, moves)
         else -> emit2(^b.f, Op2.Call, dst, callee, start, slots.len(), b.line)
     }
     ledger_follow(m, ^b, b.f.op.len() - 1)
@@ -13284,7 +13363,7 @@ enum_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, owner
                 if failed2(b) { return -1 }
                 ir_guard_release(^m, p, ^b, owned, span)
                 values.push(owned)
-                targets.push(members[position])
+                targets.push(members[position].copy())
             }
         }
         .Named(fields) -> {
@@ -13302,7 +13381,7 @@ enum_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, owner
                 if failed2(b) { return -1 }
                 ir_guard_release(^m, p, ^b, owned, span)
                 values.push(owned)
-                targets.push(members[found])
+                targets.push(members[found].copy())
             }
         }
     }
@@ -13832,7 +13911,10 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         // A group child reads a variable nothing in the group changes where it
         // lies (group_lends), as if sema had lent it.
         group_lent: group_child && binding.indirect < 0 && b.lends.contains(binding.slot) && !lambda.frozen_captures.contains(capture.source) && !lambda.capture_facts.frozen.contains(capture.source) && !lambda.materialized_captures.contains(capture.source) && !lambda.capture_facts.materialized.contains(capture.source)
-        lent_capture: !moved && (lambda.capture_facts.lent.contains(index) || guard_capture || group_lent)
+        // A handle nothing can copy (a file, a task) stays the variable's while
+        // a closure that does not escape reads it: the box would never end it.
+        handle_read: !task_body && !lambda.capture_facts.escapes && m.types[value_row].kind != .Aggregate && m.types[value_row].drop.id != U32{0} && row_lacks_clone(^m, p, value_row)
+        lent_capture: !moved && (lambda.capture_facts.lent.contains(index) || guard_capture || group_lent || handle_read)
         lent: lent_capture && m.types[value_row].kind == .Aggregate
         by_ref: shares_cell || lent || (!moved && (!lambda.capture_facts.escapes || binding.write) && (lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)))
         borrowed: lent_capture && !by_ref
@@ -14078,13 +14160,12 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
             b.bindings.push(Binding{name: capture.name.copy(), slot: value, owned: false})
         } else if capture.by_ref {
             pointer_row: pointer_row2(^m)
-            text: text_row2(m, capture.row)
-            address: temp2(m, ^b, if aggregate && !text { capture.row } else { pointer_row })
+            address: temp2(m, ^b, pointer_row)
             emit2(^b.f, Op2.Load, address, env, capture.offset, -1, b.line)
-            // A String is read in place (layout A): its slot is the value at
-            // the pointer word the box holds.
+            // An aggregate is read in place: its slot is the value at the
+            // pointer word the box holds, which its variable owns.
             ^place: address
-            if text {
+            if aggregate {
                 place = temp2(m, ^b, capture.row)
                 emit2(^b.f, Op2.Offset, place, address, 0, -1, b.line)
             }
@@ -14363,7 +14444,6 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
             callee_ret_row: value_type2(^m, p, callee_return) ?? return type_fail(m, p, ^b, span, callee_return)
             callee_row = callee_ret_row
         }
-        target: function_id(^m, p, key, [foundation.TypeID]{}) ?? return fail_slot(^b, span, "named function {p.functions[function_row].name} as a value")
         ^a: builder_new(hashed_function(^m, "{p.functions[function_row].name}.value", adapter_key, "{symbol_name(p.functions[function_row])}__value_", p.functions[function_row].source_file, p.functions[function_row].line))
         a.line = p.functions[function_row].line
         _: new_slot(^a, pointer_row2(^m), SlotKind.Param, intern_name(^m, "closure"))
@@ -14389,9 +14469,15 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
             if argument != values[index] { guards.push(ir_guard_pending(^m, p, ^a, argument, span)) }
             arguments.push(argument)
         }
+        // A Core function the image carries is called there and not built, as
+        // a direct call of it is (call_row_emit).
+        moves: [loop param in p.functions[function_row].params { param.convention == .Move }]
+        bound: core_bound(^m, p, a, function_row, [foundation.TypeID]{}, arguments, span)
+        target: if bound != "" { -1 } else { function_row_id(^m, p, function_row, [foundation.TypeID]{}) ?? -1 }
+        if bound == "" && target < 0 { fail(^a, span, "named function {p.functions[function_row].name} as a value") }
         dst: if callee_row >= 0 { fresh_temp(m, ^a, callee_row) } else { -1 }
         operands: args2(^a.f, arguments)
-        emit2(^a.f, Op2.Call, dst, target, operands, arguments.len(), a.line)
+        if bound != "" { call_image(^m, ^a, dst, bound, operands, moves) } else { emit2(^a.f, Op2.Call, dst, target, operands, arguments.len(), a.line) }
         // The function took its move arguments, even if it stopped.
         loop (index, param) in p.functions[function_row].params {
             if param.convention == .Move && arguments[index] >= 0 { a.fresh[arguments[index]] = false }

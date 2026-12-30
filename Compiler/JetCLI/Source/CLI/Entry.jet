@@ -1128,6 +1128,121 @@ parsed_program: fn(source: String) -> foundation.ParseResult? {
     Val(parsed)
 }
 
+// Counts of `#Test` declarations in a parsed AST: `active` are runnable on the
+// active OS/target, and `switched_off` are gated out by `#Target(...)` for
+// another platform or target (treated as skipped, never missing).
+DeclaredTests: struct {
+    active: Int,
+    switched_off: Int,
+}
+
+// Dotted identifier path of a `#Target(...)` argument expression (e.g.
+// `OS.Windows`, `Target.OS.Linux`, `Web`, `Wasm`, `JS`).
+ast_target_path: fn(names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_expr_kind(tables, expr) == {
+        .Ident -> Val(names_mod.ast_name_text(names, foundation.ast_expr_ident(tables, expr).name))
+        .Field -> {
+            view: foundation.ast_expr_field(tables, expr)
+            base: ast_target_path(names, tables, view.base) ?? return None
+            Val("{base}.{names_mod.ast_name_text(names, view.member)}")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> None
+    }
+}
+
+// Whether a `#Target(...)` marker list switches off a declaration for the
+// active OS (`linux`, `macos`, `windows`, ...) and web target flag.
+markers_target_switched_off: fn(names: names_mod.NameTable, tables: foundation.ASTTables, markers: [foundation.Marker], active_os: String, active_web: Bool) -> Bool {
+    want_os: active_os.to_lower()
+    loop marker in markers {
+        if marker.negated { skip }
+        if names_mod.ast_name_text(names, marker.name) != "Target" || marker.args.len() != 1 { skip }
+        if marker.args[0] == .Expr(arg_expr) {
+            raw: ast_target_path(names, tables, arg_expr) ?? skip
+            path: if raw.starts_with("Target.") { raw.removeprefix("Target.") } else { raw }
+            if {
+                path.starts_with("OS.") -> {
+                    os_name: path.removeprefix("OS.").to_lower()
+                    if want_os != "" && os_name != want_os { return true }
+                }
+                path == "Web" || path == "Wasm" || path == "JS" -> {
+                    if !active_web { return true }
+                }
+                else -> {}
+            }
+        }
+    }
+    false
+}
+
+items_declared_tests: fn(names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], switched_off: Bool, active_os: String, active_web: Bool, out: ^DeclaredTests) {
+    loop item in items {
+        if item == {
+            .Test(test) -> {
+                gated: switched_off || markers_target_switched_off(names, tables, test.markers, active_os, active_web)
+                if gated { out.switched_off += 1 } else { out.active += 1 }
+            }
+            .Module(module_def) -> {
+                if module_def.body == .Val(body_items) {
+                    mod_gated: switched_off || (module_def.web_target != None && !active_web)
+                    items_declared_tests(names, tables, body_items, mod_gated, active_os, active_web, ^out)
+                }
+            }
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// Counts active vs target-switched-off `#Test` declarations in `source` using
+// the parsed AST (never textual search, so comments and strings never count).
+source_declared_tests: fn(source: String, active_os: String, active_web: Bool) -> DeclaredTests {
+    ^counts: DeclaredTests{active: 0, switched_off: 0}
+    block: shared4.inline_package(source)
+    if block.error != None { return counts }
+    parsed: parsed_program(shared4.mask_inline_package(source, block)) ?? return counts
+    file_web: parsed.program.web_target_ceiling != None || (parsed.program.default_target ?? "").to_lower() == "web"
+    items_declared_tests(parsed.names, parsed.program.tables, parsed.program.items, file_web && !active_web, active_os, active_web, ^counts)
+    counts
+}
+
+// Counts active vs target-switched-off `#Test` declarations across the entry
+// root of `snapshot` (or only the entry file when `only_file` is true).
+snapshot_declared_tests: fn(snapshot: shared4.AuthorizedSourceSnapshot, only_file: Bool, active_os: String, active_web: Bool) -> DeclaredTests {
+    ^total: DeclaredTests{active: 0, switched_off: 0}
+    loop root in snapshot.roots {
+        if root.identity != snapshot.entry_root_identity { skip }
+        loop file in root.files {
+            if only_file && file.path != snapshot.entry_path { skip }
+            base: file_name2(file.relative_path)
+            if base == PACKAGE_FILE2 || base == "env.jet" || !base.ends_with(".jet") { skip }
+            one: source_declared_tests(file.source, active_os, active_web)
+            total.active += one.active
+            total.switched_off += one.switched_off
+        }
+        return total
+    }
+    total
+}
+
+#Test("parsed AST test declarations ignore comments and strings and count target-gated tests as skipped") {
+    non_test: "// #Test(\"in comment\") {{}}\nnote: \"#Test(\\\"in string\\\") {{}}\"\nrun: fn() {{}}\n"
+    none: source_declared_tests(non_test, "linux", false)
+    assert_eq(none.active, 0)
+    assert_eq(none.switched_off, 0)
+    active: source_declared_tests("#Test(\"real\") {{ assert(true) }}\n", "linux", false)
+    assert_eq(active.active, 1)
+    assert_eq(active.switched_off, 0)
+    web_file: source_declared_tests("#Target(Web)\n#Test(\"web\") {{ assert(true) }}\n", "linux", false)
+    assert_eq(web_file.active, 0)
+    assert_eq(web_file.switched_off, 1)
+    web_on: source_declared_tests("#Target(Web)\n#Test(\"web\") {{ assert(true) }}\n", "linux", true)
+    assert_eq(web_on.active, 1)
+    assert_eq(web_on.switched_off, 0)
+    wasm_file: source_declared_tests("#Target(Wasm)\n#Test(\"wasm\") {{ assert(true) }}\n", "linux", false)
+    assert_eq(wasm_file.active, 0)
+    assert_eq(wasm_file.switched_off, 1)
+}
+
 // `discover_source_files` under `root`, or the problem that stopped the walk.
 discover_sources: fn(root: String, files: ^[shared4.AuthorizedSourceFile]) -[FS]> String? {
     ^unretained: [identity.AuthorizedDirectory]{}
@@ -1506,6 +1621,11 @@ find_package_root: fn(start: String, color: Bool) -[FS, Env]> RootFound {
 // (or its command override).
 resolve_bare_entry: fn(command: String, cwd: String, member_flag: String?, use_override: Bool, color: Bool, notices: ^[String]) -[FS, Env]> Found2 {
     root: cli_files.realpath(cwd) !! return Found2.Absent
+    // The Core library is no program: its `package.jet` holds its layer
+    // table, so no file of it is an entry `command` may pick for the user.
+    if in_toolchain_core(root) {
+        return Found2.Refused{plan: fail2("E2104", "`{cwd}` is a folder of Jet's Core library, which has no program for `jet {command}`", why3("E2104"), "name one file, `jet {command} <file.jet>`; `jet check` and `jet test` take a Core folder", color, verbs.EXIT_USAGE2)}
+    }
     source: workspace_source(root, color)
     if source == .Failed(plan) { return Found2.Refused{plan: plan} }
     if !workspace_present(source) {
@@ -1730,7 +1850,7 @@ with_notices: fn(notices: [String], plan: ^^Plan4) -> Plan4 {
         .Done(output) -> return done2(output.stdout, "{notices.join("")}{output.stderr}", output.exit_code)
         .Refused(report, color, exit_code, notice) -> return Plan4.Refused{report: report.move(), color: color, exit_code: exit_code, notice: "{notices.join("")}{notice}"}
         .Diagnostics(file, source, report, color, notice) -> return Plan4.Diagnostics{file: file.move(), source: source.move(), report: report.move(), color: color, notice: "{notices.join("")}{notice}"}
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
     plan
 }

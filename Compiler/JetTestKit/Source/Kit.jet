@@ -6,6 +6,7 @@ use {
     files: core.files
     json: core.encoding.json
     sys: core.sys
+    testing: core.testing
     time: core.time
     environment_names: jet_environment_names
     evidence_io: jet_foundation.evidence_io
@@ -280,13 +281,6 @@ execute_suites: fn(options: common.Options, root: String, selected_suites: [Stri
     }
     files.create_dir_all(run_scratch) !! return execution_refused("ERROR\tselection\t\tscratch: {err:Debug}")
     ^env: common.Env2{root: root.copy(), scratch: run_scratch.copy(), jet: jet.copy(), jetpack: jetpack.copy(), timeout: limits.wall.copy(), cpu_limit: Val(limits.cpu.copy()), memory_limit: 0, resident_limit: resident_guard(), scratch_memory: scratch_memory, checked_alloc: options.checked_alloc}
-    // Golden and cases C rows build on every tier, each with a fresh Hangar:
-    // the run takes the pack once, so no tier unpacks a copy of its own, and
-    // the musl libraries are built once beside that pack, which each row's
-    // engine copies instead of building musl itself.
-    if jetpack != "" && (common.kit_expect_named(selected_suites, "golden") || common.kit_expect_named(selected_suites, "cases")) {
-        env.cc_pack = cc_pack_root(jetpack, state)
-    }
     if entries.any(fn(item) { item.suite == "ui" && item.entry.mode != "coverage" }) {
         common.kit_ui_stage(root, run_scratch, entries.any(fn(item) { item.suite == "ui" && item.entry.mode.ends_with("project") }), options.ui_corpora)
     }
@@ -309,7 +303,7 @@ execute_suites: fn(options: common.Options, root: String, selected_suites: [Stri
         env.stage = execute_stage(entries, options, root)
         reuse.store_open(state, if options.sharded { "corpora-{options.shard_index}-of-{options.shard_count}" } else { "corpora" })
     }
-    runs: execute_entries(entries, schedule, options, env, common.kit_known_load(options.ledger), root, run_scratch, ^store)!
+    runs: execute_entries(entries, schedule, options, env, common.kit_known_load(options.ledger), root, run_scratch, ^store, state)!
     if options.reuse {
         reuse.store_save(^store)
         print(reuse.store_summary(store))
@@ -617,7 +611,7 @@ unit_settings: fn(item: Selected, options: common.Options, env: common.Env2, kno
     s: evidence_io.HANDOFF_RECORD_SEP
     row: "{item.suite}{s}{entry.path}{s}{entry.expected}{s}{entry.project}{s}{entry.suite}{s}{entry.mode}{s}{options.tiers.join(",")}{s}{options.opt_in}{s}{single}{s}{case}{s}{fixed}"
     place: "{root}{s}{env.jet}{s}{env.jetpack}{s}{env.timeout.ns}{s}{cpu}{s}{env.scratch_memory}"
-    "{row}{s}{place}{s}{env.version}{s}{env.version_display}{s}{env.version_error}{s}{env.cc_pack}{s}{stage}"
+    "{row}{s}{place}{s}{env.version}{s}{env.version_display}{s}{env.version_error}{s}{stage}"
 }
 
 // The row of an entry that couldn't be run to its end.
@@ -638,7 +632,7 @@ execute_unit: fn(index: Int, item: Selected, settings: String, root: String, run
         return run
     }
     s: evidence_io.HANDOFF_RECORD_SEP
-    files.write(unit, "{settings}{s}{index}{s}{run_scratch}{s}{guard}{s}{claim}") !! {
+    files.write(unit, "{settings}{s}{env.cc_pack}{s}{index}{s}{run_scratch}{s}{guard}{s}{claim}") !! {
         run.results.push(entry_error(item.entry, "unit settings: {err:Debug}"))
         return run
     }
@@ -687,9 +681,9 @@ unit_command: fn(unit: String) -> Int {
     env.version = unit_field(^fields)
     env.version_display = unit_field(^fields)
     env.version_error = unit_field(^fields)
-    env.cc_pack = unit_field(^fields)
     // The stage's digest only sets the kept result apart.
     ^_: unit_field(^fields)
+    env.cc_pack = unit_field(^fields)
     index: unit_number(^fields)
     env.scratch = unit_field(^fields)
     guard: unit_number(^fields)
@@ -741,12 +735,18 @@ unit_rows: fn(text: String) -> [common.CaseResult]? {
     Val(rows)
 }
 
+// Unpack the C toolchain pack only once at least one golden or cases entry
+// actually has to run (first reuse miss, or reuse off).
+execute_needs_cc_pack: fn(entries: [Selected], order: [Int], env: common.Env2) -> Bool {
+    env.cc_pack == "" && env.jetpack != "" && order.any(fn(idx) { entries[idx].suite == "golden" || entries[idx].suite == "cases" })
+}
+
 // Runs the corpus in schedule order: an entry starts once fewer than `jobs` run and its
 // memory claim fits beside the running ones' (the first always starts). As each entry
 // finishes, its verdict diffs and rows print at once. Returns one run per entry in corpus
 // order for the report file; a serial (`--jobs 1`) run prints in schedule order.
 // With `store` on, an entry whose kept result stands reports it instead.
-execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Options, env: common.Env2, known: [String:String], root: String, run_scratch: String, store: ^reuse.Store) -> [EntryRun] Err! {
+execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Options, env: common.Env2, known: [String:String], root: String, run_scratch: String, store: ^reuse.Store, state: String{""}) -> [EntryRun] Err! {
     ^runs: [EntryRun]{}
     ^order: [Int]{}
     ^settings: [String]{}
@@ -783,6 +783,12 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
             loop result in runs[index].results { common.kit_report_row(result) }
         }
     }
+    // Golden and cases C rows share one unpacked toolchain pack, fetched only
+    // once at least one golden or cases row misses reuse and has to run.
+    ^run_env: env
+    if state != "" && execute_needs_cc_pack(entries, order, run_env) {
+        run_env.cc_pack = cc_pack_root(run_env.jetpack, state)
+    }
     { sender: done, receiver: finished }: channel<EntryRun>()
     pool: #Task(.Group, limit: schedule.jobs) {
         ^started: 0
@@ -792,7 +798,7 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
             if started < order.len() {
                 index: order[started]
                 if execute_admits(schedule, running, claimed, schedule.weights[index], execute_room(running)) {
-                    #Task execute_report(index, entries[index], settings[index], options, env, known, root, run_scratch, schedule.guards[index], schedule.weights[index], done.copy())!
+                    #Task execute_report(index, entries[index], settings[index], options, run_env, known, root, run_scratch, schedule.guards[index], schedule.weights[index], done.copy())!
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
@@ -905,11 +911,13 @@ pool_run: fn(specs: [ProcessSpec], schedule: Schedule) -> [PoolRun] {
 }
 
 // One pool child, run to its end and reported to the pool. process.run_all marks
-// it to die with this process.
+// it to die with this process, and `reap=1` supervises its entire subtree under
+// a per-child subreaper.
 pool_child: fn(index: Int, spec: ProcessSpec, done: Sender<PoolRun>) {
     started: time.instant()
     ^run: PoolRun{index: index, receipt: None, error: "", wall_ms: 0}
-    if process.run_all([ProcessSpec]{spec}, 1) == {
+    reaped: spec.copy().env(environment_names.ENV_JET_LAUNCH_HANDOFF, evidence_io.handoff_push("", "reap", "1"))
+    if process.run_all([ProcessSpec]{reaped}, 1) == {
         .Ok(outcomes) -> {
             loop outcome in outcomes {
                 if outcome == {
@@ -962,7 +970,6 @@ execute_entry: fn(index: Int, item: Selected, options: common.Options, env: comm
     loop outcome in suite_run(item.suite, entry, context)! {
         run.results.push(case_result(entry, outcome))
     }
-    common.kit_exec_stop_strays(scratch)
     common.kit_exec_remove_tree(scratch) !! {
         run.results.push(entry_error(entry, "remove case scratch: {err:Debug}"))
         false
@@ -975,6 +982,49 @@ execute_entry: fn(index: Int, item: Selected, options: common.Options, env: comm
         run.results[at].peak_kib = measured /% 1024
     }
     run
+}
+
+#Test("cc_pack_root runs only on a golden or cases miss, never when every entry is reused") {
+    root: testing.temp_dir("kit-cc-pack")
+    state: "{root}/state"
+    scratch: "{root}/scratch"
+    marker: "{root}/jetpack-called"
+    fake_jetpack: "{root}/fake-jetpack"
+    files.create_dir_all(state) !! panic("{err}")
+    files.create_dir_all(scratch) !! panic("{err}")
+    files.write(fake_jetpack, "#!/bin/sh\necho called > \"{marker}\"\nprintf '%s\\n' '{{\"root\":\"/fake/cc-pack\"}}'\n") !! panic("{err}")
+    files.set_mode(fake_jetpack, 0o755) !! panic("{err}")
+    ^options: exec.kit_exec_defaults()
+    options.reuse = true
+    options.tiers = ["o0"]
+    env: common.Env2{root: "{root}", scratch: scratch.copy(), jet: "/fake/jet", jetpack: fake_jetpack.copy(), timeout: Duration{ns: 1000000000}, cpu_limit: None, memory_limit: 0, scratch_memory: false}
+    golden: Selected{suite: "golden", entry: common.Entry{path: "Examples/Hello/run.jet", expected: "", project: "", suite: "golden", mode: "example"}}
+    ui_item: Selected{suite: "ui", entry: common.Entry{path: "Tests/UI/a.jet", expected: "", project: "", suite: "ui", mode: "ui"}}
+    known: [String:String]{}
+    // unit_settings stays independent of env.cc_pack, and the serialized unit
+    // payload keeps all 26 fields with cc_pack appended after stage.
+    settings_empty: unit_settings(golden, options, env, known, "{root}")
+    ^env_with_pack: env.copy()
+    env_with_pack.cc_pack = "/fake/cc-pack"
+    assert_eq(settings_empty, unit_settings(golden, options, env_with_pack, known, "{root}"))
+    s: evidence_io.HANDOFF_RECORD_SEP
+    assert_eq("{settings_empty}{s}{env_with_pack.cc_pack}{s}0{s}{scratch}{s}0{s}0".split(s).to_list().len(), 26)
+    // Seed one kept passing golden entry so execute_entries reuses it 100%.
+    trace: "{root}/trace"
+    files.write(trace, "{reuse.TRACE_HEAD}\t\nend") !! panic("{err}")
+    ^store: reuse.store_open(state, "corpora")
+    row: common.CaseResult{suite: "golden", case: "Examples/Hello/run.jet", tier: "o0", status: "PASS", detail: "", exit: 0}
+    reuse.store_keep(^store, history_key("golden", "Examples/Hello/run.jet"), settings_empty, trace, unit_text([row]))
+    schedule: Schedule{order: [0], weights: [0], guards: [0], jobs: 1, budget: 0}
+    runs: execute_entries([golden.copy()], schedule, options, env, known, "{root}", scratch, ^store, state) !! panic("{err}")
+    assert_eq(runs.len(), 1)
+    assert(runs[0].done && runs[0].results.len() == 1 && runs[0].results[0].status == "PASS")
+    assert(!files.exists(marker))
+    // On a miss, only golden/cases ask for cc_pack_root; ui-only misses do not.
+    assert(!execute_needs_cc_pack([ui_item], [0], env))
+    assert(execute_needs_cc_pack([golden], [0], env))
+    assert_eq(cc_pack_root(fake_jetpack, state), "/fake/cc-pack")
+    assert(files.exists(marker))
 }
 
 common: module {
@@ -1339,6 +1389,8 @@ Step: struct {
     action: String{""},
     literal_input: Bool{false},
     session_mode: String{""},
+    // The suite compares the whole stderr of this step itself.
+    stderr_pinned: Bool{false},
     duration: Int{0},
     instruction: String{""},
     limit_time: Int{0},

@@ -9,6 +9,8 @@
 // for it (jet_cli_control), so no value is passed down to the compile that
 // reads it.
 use {
+    command_layers
+    controls_files: core.files
     controls_process: core.process
     controls_sys: core.sys
     verbs: jet_driver.verbs
@@ -34,6 +36,7 @@ ControlSource: enum {
 // variable, the settings, or the command line. `variable` is the
 // environment's input when it is set, `shadowed` when a flag hides it.
 ControlValue: struct {
+    project: Bool{false},
     control: cli_controls.JetCLIControlSpec,
     value: status.Value2,
     source: ControlSource,
@@ -135,7 +138,7 @@ control_implied: fn(control: cli_controls.JetCLIControlSpec) -> status.Value2 {
 // variable's input (`environment`), and the variable of another control of
 // its group that is set (`group_variable`). The highest place that names any
 // control of the group decides the control.
-control_resolve: fn(control: cli_controls.JetCLIControlSpec, written: [String], settings: [String], environment: String?, group_variable: String?) -> ControlValue {
+control_resolve: fn(control: cli_controls.JetCLIControlSpec, written: [String], settings: [String], environment: String?, group_variable: String?, project: Bool{false}) -> ControlValue {
     group: control_group(control)
     from_variable: if environment == .Val(input) { control_environment(control, input) } else { status.Value2?{None} }
     from_written: control_written(control, written)
@@ -165,7 +168,7 @@ control_resolve: fn(control: cli_controls.JetCLIControlSpec, written: [String], 
             location = "settings"
         }
     }
-    ControlValue{control: control.copy(), value: value, source: source, location: location, variable: environment.copy(), shadowed: shadowed}  // copy: the caller keeps its control and input.
+    ControlValue{project: source == .Setting && project, control: control.copy(), value: value, source: source, location: location, variable: environment.copy(), shadowed: shadowed}  // copy: the caller keeps its control and input.
 }
 
 // The variable of another control of `control`'s group that this process's
@@ -201,17 +204,28 @@ control2: fn(name: String) -> ControlValue {
 // settings for that command.
 control_given: fn(name: String, words: [String]) -[FS, Env]> ControlValue {
     control: cli_controls.jet_cli_control_named(name) ?? panic("`{name}` is not a compiler control")
-    control_resolve(control, words, control_settings(words), controls_sys.get(control.variable), control_group_variable(control))
+    settings: control_settings(control, words)
+    control_resolve(control, words, settings.words, controls_sys.get(control.variable), control_group_variable(control), project: settings.project)
 }
 
-// The words the settings files write for the compiler controls of the
-// command the command line `words` runs (CommandLayers.jet); none when they
-// hold none, or when they have a problem, which the front door refused that
-// command line for already.
-control_settings: fn(words: [String]) -[FS, Env]> [String] {
-    command: shared5.settings_word2(words) ?? return [String]{}
-    if shared5.command_flag_words(command, words, true) == .Words(found) { return found }
-    [String]{}
+// Select the actual winning group, before the flags become a flat argv.
+// A value belonging to a different flag cannot supply a control or its origin.
+control_settings: fn(control: cli_controls.JetCLIControlSpec, words: [String]) -[FS, Env]> {words: [String], project: Bool} {
+    empty: {words: [String]{}, project: false}
+    command: shared5.settings_word2(words) ?? return empty
+    layers: if command_layers.command_layers(words) == {
+        .Layers(found) -> found
+        .Refused(_) -> return empty
+    }
+    if layers.len() == 0 { return empty }
+    spec: shared4.jet_cli_control_flag_row(control)
+    group: if spec.of == "" { spec.long.copy() } else { spec.of.copy() }
+    if shared5.setting_groups(command, words, layers) == .Groups(chosen) {
+        loop setting in chosen {
+            if setting.group == group { return {words: setting.words.copy(), project: setting.project} }
+        }
+    }
+    empty
 }
 
 // The values a control takes, when it names them: its registry row's, or
@@ -516,6 +530,59 @@ control_on: fn(name: String) -> Bool { control2(name).value == .Bool(true) }
 control_text: fn(name: String) -> String? {
     if control2(name).value == .Text(text) { return Val(text) }
     None
+}
+
+// Project files always carry their checked directory or an error. User
+// paths retain normal path semantics, including links and special files.
+ControlOutput: struct {
+    path: String,
+    project: Bool,
+    parent: RootedDirectory?{None},
+    problem: String{""},
+}
+
+control_output: fn(name: String) -> ControlOutput? {
+    resolved: control2(name)
+    if resolved.value == .Text(path) { return Val(hold_control_output(path, resolved.project)) }
+    None
+}
+
+hold_control_output: fn(path: String, project: Bool) -[FS, Env]> ControlOutput {
+    if !project || path == "-" { return ControlOutput{path: path.copy(), project: project} }
+    // Open every component without following links, even if an ancestor
+    // changed since the preliminary settings check.
+    parent: RootedDirectory.open(controls_files.dirname(path), [String]{}, false) !! {
+        return ControlOutput{path: path.copy(), project: true, problem: err.message.copy()}
+    }
+    ControlOutput{path: path.copy(), project: true, parent: Val(parent)}
+}
+
+// The variables of the compiler controls that the command line `argv` or its
+// command's settings decide, each with the text that says the same, "" for
+// none: a process that serves the command lines of others (SessionServe.jet
+// session_scope_enter) takes a request's controls through them.
+control_variables: fn(argv: [String]) -[FS, Env]> [EnvVar] {
+    words: owned_flags(argv)
+    ^rows: [EnvVar]{}
+    loop control in shared4.JET_CLI_CONTROLS {
+        settings: control_settings(control, words)
+        given: control_resolve(control, words, settings.words, controls_sys.get(control.variable), control_group_variable(control), project: settings.project)
+        if given.source == .Default || given.source == .Environment { skip }
+        text: if given.value == {
+            .Bool(on) -> if on { "1" } else { "0" }
+            .Text(value) -> value
+            .Array(values) -> {
+                ^items: [String]{}
+                loop value in values {
+                    if value == .Text(item) { items.push(item) }
+                }
+                items.join(",")
+            }
+            .Null | .Integer(_) | .Float(_) | .Object(_) -> ""
+        }
+        rows.push(EnvVar{name: control.variable.copy(), value: text})
+    }
+    rows
 }
 
 // The strings the Repeated control `name` holds.

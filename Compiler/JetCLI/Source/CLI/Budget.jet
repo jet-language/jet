@@ -15,6 +15,7 @@ use {
     cli_files: core.files
     cli_sys: core.sys
     cli_time: core.time
+    declarations: jet_driver.declarations
     pipeline: jet_driver.pipeline
     foundation: jet_foundation.common
     names: jet_foundation.names
@@ -29,6 +30,7 @@ use {
     build_options: jet_foundation.build_options
     canonical_json: jet_foundation.canonical_json
     diagnostics_mod: jet_foundation.diagnostics
+    environment_names: jet_environment_names
     render: jet_foundation.render
     run_receipt: jet_driver.run_receipt
     shared4: jet_driver.shared4
@@ -155,7 +157,7 @@ axis_applies: fn(axis: budget_specs.BudgetAxis, current: String, title: String) 
 // BuildArtifact budget sizes it and each measured claim timed, then the report, published immutably.
 // Sema admits only the closed provider set, so every provider here is one
 // `jet budget` knows. `profile` is the measured compile's.
-check2: fn(options: shared5.Options, root: String, entry: String, active: ^^[pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, sources: [shared5.BudgetSource], measured_start: String, profile: String, color: Bool) -> verbs.VerbOutput {
+check2: fn(options: shared5.Options, root: String, entry: String, active: ^^[pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, sources: [shared5.BudgetSource], measured_start: String, profile: String, color: Bool, gate: shared5.BudgetGate?{None}, built_already: ^^shared5.BudgetArtifact?{None}) -> verbs.VerbOutput {
     ^ordered: active
     ordered.sort_by(fn(left: pipeline.BudgetSpec2, right: pipeline.BudgetSpec2) { left.spec.name <=> right.spec.name })
     toolchain: toolchain2(entry) !! return tool_failure(options, err.message, color)
@@ -202,8 +204,11 @@ check2: fn(options: shared5.Options, root: String, entry: String, active: ^^[pip
     }
     ^artifact: shared5.BudgetArtifact?{None}
     if sized {
-        built_artifact: shared5.budget_build_artifact(root, entry) !! return tool_failure(options, err.message, color)
-        artifact = Val(built_artifact)
+        artifact = built_already
+        if artifact == None {
+            built_artifact: shared5.budget_build_artifact(root, entry) !! return tool_failure(options, err.message, color)
+            artifact = Val(built_artifact)
+        }
     }
     // Timed last, when nothing else of this command runs beside a claim.
     ^benches: [shared5.BudgetBench]{}
@@ -217,6 +222,9 @@ check2: fn(options: shared5.Options, root: String, entry: String, active: ^^[pip
         return update2(options, root, built, report_path, color)
     }
     created: publish_report(root, built) !! return tool_failure(options, err.message, color)
+    if gate == .Val(held) {
+        if built.fail == 0 { shared5.gate_keep(held, built.report_id, shared5.budget_emit(shared5.gate_options(false), built, report_path, created).stderr) }
+    }
     shared5.budget_emit(options, built, report_path, created)
 }
 
@@ -445,7 +453,7 @@ failed_status: fn(command: String, diagnostics: [String], failure_kind: String) 
             status.field4("results", status.array3([status.Value2]{})),
         },
     )
-    shared5.budget_status(command, false, budget)
+    "{status.render10(command, false, [status.Field2]{status.field4("budget", budget)})}\n"
 }
 
 // The entry's check failed before any budget ran.
@@ -642,6 +650,87 @@ measured_sources: fn(root: String, snapshot: shared4.AuthorizedSourceSnapshot) -
         }
     }
     sources
+}
+
+// The file that keeps a build's last passing summary, with the digest of what
+// that depends on.
+BudgetGate: struct {
+    kept: String,
+    digest: String,
+}
+
+gate_options: fn(json: Bool) -> Options {
+    Options{command: "check", baseline: None, bootstrap: false, accept_regression: false, reason: None, yes: false, json: json, verbose: false, quiet: false, annotations: "auto"}
+}
+
+// The summary a passing gate leaves for the next build of the same program.
+// One that can't be written costs that build a second measurement.
+gate_keep: fn(gate: BudgetGate, report_id: String, summary: String) {
+    cli_files.create_dir_all(parent2(gate.kept) ?? return) !! return
+    cli_files.write(gate.kept, "{gate.digest} {report_id}\n{summary}") !! return
+}
+
+// The summary kept for `gate`'s digest, if its report is still there.
+gate_kept: fn(root: String, gate: BudgetGate) -> String? {
+    text: cli_files.read(gate.kept) !! return None
+    ^lines: text.split("\n").to_list()
+    head: lines.remove(0, .Slot) ?? return None
+    prefix: "{gate.digest} "
+    if !head.starts_with(prefix) { return None }
+    report: join(root, ".jet/perf/reports/{head.removeprefix(prefix)}.json")
+    if !cli_files.is_file(report) { return None }
+    Val(lines.join("\n"))
+}
+
+// Every `jet build` of a native program holds it to its package's
+// deterministic budgets (`D-PERFBUDGET-INTEGRATION1`): a missed one is E2907
+// and leaves no executable. A build of the same program from the same sources
+// reuses the report of its last pass. `budgets` are the ones the build's own
+// check read; a package that declares none itself is held to none. A host
+// copy, which only the build's own steps run, has none.
+budget_gate: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, binary: String, color: Bool, json: Bool, budgets: ^^pipeline.CheckedBudgets, trace_sink: shared5.TraceSink?) -> verbs.VerbOutput {
+    passed: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    native: build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "os") != "web" && options.target_machine == "" && !build_options.options_value(options, "output_dir").ends_with(declarations.BUILD_SESSION_HOST_DIR)
+    if !native || cli_sys.get(environment_names.ENV_JET_BUDGET_BUILD) == Val("1") { return passed }
+    if budgets.specs.len() == 0 { return passed }
+    measured_start: rfc3339(cli_time.unix_ns())
+    root: root3(snapshot)
+    prefix: join(root, "")
+    // A build that names no profile is measured as the default one.
+    profile: if options.profile == "" { build_options.JET_BUILD_DEFAULT_PROFILE } else { "{options.profile}" }
+    ^declared: false
+    ^identity: [String]{"{compiler_id2()}\n{profile}\n{snapshot.entry_path}"}
+    loop held in snapshot.roots {
+        if held.identity != snapshot.entry_root_identity { skip }
+        loop file in held.files {
+            loop row in budgets.specs {
+                if row.source_path.removeprefix(prefix) == file.path.removeprefix(prefix) { declared = true }
+            }
+            identity.push("{file.path} {budget_crypto.sha256(file.source.bytes()).hex()}")
+        }
+    }
+    if !declared { return passed }
+    ^active: [pipeline.BudgetSpec2]{}
+    loop row in budgets.specs.move() {
+        if applies2(row.spec, profile) { active.push(row) }
+    }
+    if active.len() == 0 { return passed }
+    measuring: active.len()
+    if trace_sink == .Val(sink) { sink.begin("cli.budget", "", -1, -1) }
+    artifact: budget_artifact(binary) !! {
+        if trace_sink == .Val(sink) { sink.end("cli.budget", measuring) }
+        return tool_failure(gate_options(json), err.message, color)
+    }
+    identity.push(artifact.sha256.copy())
+    gate: BudgetGate{kept: join(root, ".jet/perf/gates/{file_name2(binary)}-{profile}"), digest: budget_crypto.sha256(identity.join("\n").bytes()).hex()}
+    if gate_kept(root, gate) == .Val(summary) {
+        if trace_sink == .Val(sink) { sink.end("cli.budget", measuring) }
+        return verbs.VerbOutput{stdout: "", stderr: summary, exit_code: verbs.EXIT_OK2}
+    }
+    output: check2(gate_options(json), root, snapshot.entry_path, ^^active, budgets.facts, measured_sources(root, snapshot), measured_start, profile, color, Val(gate), Val(artifact))
+    if trace_sink == .Val(sink) { sink.end("cli.budget", measuring) }
+    if output.exit_code != verbs.EXIT_OK2 { cli_files.remove(binary).drop("an executable that is already gone is what a missed budget leaves") }
+    output
 }
 
 // The report subject: the measured member sources, sorted, the built

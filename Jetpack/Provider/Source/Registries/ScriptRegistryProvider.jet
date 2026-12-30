@@ -183,7 +183,7 @@ provider_script_realize: fn(kind: ScriptRegistryKind, spec: RefSpec, ctx: Provid
     provider_registry_create_dir_all(sources, "could not stage provider output")!
     loop artifact in artifacts {
         provider_registry_copy(artifact.path, files.join(sources, files.basename(artifact.path)), "could not preserve source archive")!
-        provider_script_install_artifact(kind, artifact, out_dir, scratch)!
+        provider_script_install_artifact(kind, artifact, out_dir, scratch, project_dir: ctx.project_dir)!
     }
     provider_script_write_runtime_projection(kind, artifacts, out_dir)!
     provider_registry_write_text(files.join(out_dir, "{kind.label()}.provenance"), provider_script_render_provenance(kind, repository, fetch_authority, source_hash, artifacts), "could not write provenance")!
@@ -366,11 +366,11 @@ provider_script_fetch_candidates: fn(kind: ScriptRegistryKind, authority: Regist
 
 // ── Installation ──
 
-provider_script_install_artifact: fn(kind: ScriptRegistryKind, artifact: RegistryArtifact, out: String, scratch: String) -[FS, Exec, Time.Wait]> RegistryError! {
+provider_script_install_artifact: fn(kind: ScriptRegistryKind, artifact: RegistryArtifact, out: String, scratch: String, *, project_dir: String?{None}) -[FS, Env, Exec, Time.Wait]> RegistryError! {
     if kind.family == {
         .RubyGems -> { provider_rubygems_install(artifact, out, scratch)! }
         .Cpan -> { provider_cpan_install(artifact, out, scratch)! }
-        .Packagist -> provider_packagist_install(artifact, out, scratch)!
+        .Packagist -> provider_packagist_install(artifact, out, scratch, project_dir: project_dir)!
         .Core | .Nix | .Path | .Github | .JetRegistry | .Npm | .PyPI | .Cargo | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Cran | .LuaRocks | .JetPackage -> {
             Err(RegistryError.Reason("{kind.title} has no installer"))
         }
@@ -478,6 +478,7 @@ provider_script_render_provenance: fn(kind: ScriptRegistryKind, repository: Stri
 
 // Non-empty ASCII letters, digits, or `punctuation`, never `.` or `..`.
 provider_script_safe_piece: fn(value: String, punctuation: String) -> Bool {
+    if !pkg_validate_dependency_name(value) { return false }
     if value == "" || value == "." || value == ".." { return false }
     allowed: punctuation.bytes()
     loop byte in value.bytes() {

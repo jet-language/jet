@@ -15,6 +15,7 @@ use {
     effects: core.effects
     rt: jet.runtime.term
     files: core.files
+    iterators: core.collections.iter
     core.color.[Color]
     base64: core.encoding.base64
     json: core.encoding.json
@@ -127,10 +128,10 @@ StdinHandle: struct {
 }
 
 // The ambient `input`: the lines of the files the program was given, in
-// order, else of standard input (awk's file operands, perl's `<>`). Lowering
-// walks `read_line` as a lazy `Iter<String>` (BodyHandleOp.LinesIter). A file
-// that does not open ends the walk with its IOError, as any line source's
-// read error does; one file is open at a time.
+// order, else of standard input (awk's file operands, perl's `<>`). A loop
+// over `input` calls `read_line` in place; `input` as a value is __InputCursor's
+// Iter. A file that does not open ends the walk with its IOError, as any line
+// source's read error does; one file is open at a time.
 priv __InputLines: struct {
     priv paths: [String],
     priv at: Int,
@@ -152,6 +153,18 @@ priv __InputLines: struct {
             if line != None { return Ok(line) }
             self.open = [files.FileReader]{}
         }
+    }
+}
+
+// The lines `input` reads, one per pull. A read error stops the program with
+// its display, as it does in a loop over `input`.
+priv __InputCursor: struct {
+    priv lines: __InputLines,
+
+    impl Iterator {
+        Item: String,
+
+        next: fn(^self) -[IO, FS.Read, Time.Wait]> String? { self.lines.read_line() !! panic("{err}") }
     }
 }
 
@@ -754,6 +767,11 @@ stdin: fn() -> StdinHandle { StdinHandle{fd: 0} }
 // its files; none means standard input.
 #Builtin.Role(.InputLines) priv __input_lines: fn() -[Exec.Args]> __InputLines {
     __InputLines{paths: core.process.args(), at: 0, open: [files.FileReader]{}}
+}
+
+// `input` as a value: the Iter over the reader __input_lines made.
+#Builtin.Role(.InputLinesIter) priv __input_iter: fn(lines: ^^__InputLines) -[IO, FS.Read, Time.Wait]> Iter<String> {
+    __InputCursor{lines: lines.move()}.__iter()
 }
 
 // `input.edit(change)` (JetSema sema_call_try_ambient_input_method): each
@@ -1382,10 +1400,35 @@ WinSize: struct {
 // `progress(items, description, template)` (JetSema
 // sema_call_check_term_progress_iter): the items, handed on as the loop
 // pulls them, each reported under the description in the template's shape.
-// The compiler lowers each call to the runtime's progress Iter
-// (InlineIterProgress); it takes the items over.
-#Builtin.Role(.InlineIterProgress) priv __progress_items: fn<T>(items: ^^Iter<T>, description: String, template: String) -[IO]> Iter<T> {
-    __progress_items<T>(items, description, template)
+#Builtin.Role(.IterProgress) priv __progress_items: fn<T>(items: ^^Iter<T>, description: String, template: String) -[IO]> Iter<T> {
+    state: rt.progress_state_new(description, template, iterators.__iter_extent_of<T>(items))
+    __ProgressSource<T>{source: items, state: state}.__iter()
+}
+
+// `state` is the runtime's record of the report (JetRuntime
+// ProgressState.jet), which this cursor owns and ends before its items.
+priv __ProgressSource: struct<T> {
+    priv source: Iter<T>,
+    priv state: I64,
+
+    __iter_extent: fn(self) -> I64 { iterators.__iter_extent_of<T>(self.source) }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -[IO]> T? {
+            item: self.source.next() ?? {
+                rt.progress_state_finish(self.state)
+                return None
+            }
+            rt.progress_state_advance(self.state)
+            Val(item)
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) { rt.progress_state_drop(self.state) }
+    }
 }
 
 /// Emits a progress update `label` through `context.interaction`.

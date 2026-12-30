@@ -104,6 +104,7 @@ source_texts: fn(files: [source_file_mod.SourceFile]) -> shared3.SourceTexts {
     loop file in files {
         if source_texts_hold(sources, file.path) { skip }
         source_texts_add(^sources, file.path, file.source.copy())
+        if file.moves.len() > 0 { sources.moved.push(shared3.SourceMoved{row: sources.texts.len() - 2, moves: file.moves.copy()}) }
     }
     sources
 }
@@ -135,6 +136,7 @@ SourceIndex: struct {
     ranks: [SourceRank]{[SourceRank]{}},
     keys: names_mod.NameTable,
     rows: [Int],
+    moved: [shared3.SourceMoved]{[shared3.SourceMoved]{}},
 }
 
 // The source bytes (all files) worth indexing on a thread of their own
@@ -182,7 +184,7 @@ priv source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, i
 
 source_index2: fn(sources: shared3.SourceTexts, workers: Int{1}) -> SourceIndex {
     count: sources.texts.len()
-    ^index: SourceIndex{bytes: [[U8]]{}, lines: [[Int]]{}, keys: sources.keys.copy(), rows: names_mod.name_column(count)}
+    ^index: SourceIndex{bytes: [[U8]]{}, lines: [[Int]]{}, keys: sources.keys.copy(), rows: names_mod.name_column(count), moved: sources.moved.copy()}
     // Source text ids already are path ids. Only id zero has no file.
     loop id in 1..<count { index.rows.push(id - 1) }
     if count > 1 {
@@ -278,6 +280,7 @@ program_take_sources: fn(p: ^shared3.Program, index: ^^SourceIndex) {
     p.source_ranks = foundation.compiler_take_rows<SourceRank>(^owned.ranks)
     p.source_rows_keys = replace(^owned.keys, names_mod.name_column_table())
     p.source_rows = foundation.compiler_take_rows<Int>(^owned.rows)
+    p.source_moved = foundation.compiler_take_rows<shared3.SourceMoved>(^owned.moved)
 }
 
 // The templates that replaced calls of `functions`, by the file of the call: a
@@ -316,6 +319,9 @@ program_merge_sources: fn(p: ^shared3.Program, index: ^^SourceIndex) {
         p.source_bytes.push(foundation.compiler_take_rows<U8>(^owned.bytes[src_row]))
         p.source_lines.push(foundation.compiler_take_rows<Int>(^owned.lines[src_row]))
         p.source_ranks.push(replace(^owned.ranks[src_row], SourceRank{}))
+        loop file in owned.moved {
+            if file.row == src_row { p.source_moved.push(shared3.SourceMoved{row: new_row, moves: file.moves.copy()}) }
+        }
     }
 }
 
@@ -349,7 +355,9 @@ priv function_hashed: fn(p: shared3.Program, key: String, hash: Int) -> Int? {
 }
 
 priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int]) {
-    // A type row by its key, then by its name where no key names one. A
+    // Every declaration has its key. Only Core, compiler-owned rows and
+    // minted units can supply bare heads. Publishing a program's leaf here
+    // would give a compiler-built View<T> the fields of a user's View. A
     // jet_builtins record (`LockIdentity`) claims its name first: no program
     // can name it. A bare name is otherwise a Core spelling (a Core signature
     // or record row, a Core body checked once for every program), and program
@@ -371,7 +379,6 @@ priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names
     ^tier1: [Int]{}
     ^tier2: [Int]{}
     ^tier3: [Int]{}
-    ^tier4: [Int]{}
     loop (index, definition) in types {
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, definition.key, index)
         if runtime_handles.ir_host_value_name(definition.name) { skip }
@@ -385,11 +392,11 @@ priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names
         }
         if {
             definition.key.starts_with(builtins) -> tier1.push(index)
-            definition.key.starts_with(names_mod.MODULE_CORE_PREFIX) || definition.key == definition.name -> {
+            definition.key == definition.name || (definition.key.starts_with(names_mod.MODULE_CORE_PREFIX) && foundation.builtin_type_is(definition.key, definition.name)) -> {
                 tier3.push(index)
             }
             shared3.unit_minted_row(definition, types, families) -> tier2.push(index)
-            else -> tier4.push(index)
+            else -> {}
         }
     }
     loop index in tier1 {
@@ -399,9 +406,6 @@ priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
     }
     loop index in tier3 {
-        names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
-    }
-    loop index in tier4 {
         names_mod.name_column_set_first(^type_rows_keys, ^type_rows, types[index].name, index)
     }
 }
@@ -439,8 +443,7 @@ priv impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: 
     ^out: [ImplKeys]{}
     out.try_reserve(end - start) !! ()
     loop at in start..<end {
-        trait_name: if defs[at].trait_ref == .Val(name) { name } else if defs[at].trait_name == .Val(name) { name } else { "" }
-        if trait_name == "" {
+        if defs[at].trait_ref == None && defs[at].trait_name == None {
             out.push(ImplKeys{identity: "", first: 0, owner: ""})
             skip
         }
@@ -468,6 +471,24 @@ priv impl_key_parts: fn(table: foundation.Interner, keys: names_mod.NameTable, r
         tail: #Task impl_keys(table, keys, rows, types, defs, start, end)
         impl_key_parts(table, keys, rows, types, defs, workers, count - 1, ^out)
         out.extend(threads_mod.compiler_threads_joined(tail))
+    }
+}
+
+#Test("program declarations never publish a bare type head") {
+    ^table: shared3.rows_test_interner()
+    ^types: [foundation.TTypeDef]{}
+    // The rule applies to future carriers too, even before Core declares one.
+    loop name in ([String]{"View", "Err", "FutureCarrier"}) {
+        ^row: shared3.rows_test_struct(^table, name, [String]{}, [foundation.TypeTupleField]{})
+        row.key = "main.jet.{name}"
+        types.push(^^row)
+    }
+    ^keys: names_mod.name_column_table()
+    ^rows: names_mod.name_column()
+    declared_type_rows(types, ^keys, ^rows)
+    loop (index, row) in types {
+        assert_eq(names_mod.name_column_value(keys, rows, row.key), Val(index))
+        assert(names_mod.name_column_value(keys, rows, row.name) == None)
     }
 }
 
@@ -579,8 +600,7 @@ priv MethodMatch: struct {
     index: Int,
     bit: Int,
     owner: String,
-    explicit_trait: String?,
-    slot: Int,
+    trait_key: String,
 }
 
 priv MethodRun: struct {
@@ -588,27 +608,19 @@ priv MethodRun: struct {
     matches: [MethodMatch]{[MethodMatch]{}},
 }
 
-// One read-only pass for both owner bindings and trait expansion. Render
-// a plain method's owner once, even if both indexes need it.
+// Sema marks every implementing method with its selected trait.
 priv method_run: fn(p: shared3.Program, owned: [foundation.FnBody], start: Int, end: Int) -> MethodRun {
     ^run: MethodRun{}
     loop index in start..<end {
         if owned[index].role != "" { run.roles.push(index) }
         if owned[index].kind == {
             .TopLevel -> {}
-            .Method(_, owner_type) -> {
-                bit: owner_method_bit(owned[index].name)
-                owner: shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
-                slot: shared3.binding_get(p.impl_slots, owner, owned[index].name, owned[index].module_identity.id) ?? -1
-                if slot >= 0 || bit != 0 {
-                    run.matches.push(MethodMatch{index: index, bit: bit, owner: owner.move(), explicit_trait: None, slot: slot})
-                }
-            }
+            .Method(_, _) -> {}
             .TraitMethod(_, _, owner_type, trait_name, _) -> {
                 bit: owner_method_bit(owned[index].name)
-                short: shared3.short_name(types_mod.symbol_table_key(p.symbols, trait_name))
+                short: types_mod.trait_dispatch_key(p.symbols, trait_name)
                 owner: if bit == 0 { "" } else { shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type) }
-                run.matches.push(MethodMatch{index: index, bit: bit, owner: owner.move(), explicit_trait: Val(short), slot: -1})
+                run.matches.push(MethodMatch{index: index, bit: bit, owner: owner.move(), trait_key: short})
             }
         }
     }
@@ -640,25 +652,18 @@ priv bind_owners: fn(p: shared3.Program, owned: [foundation.FnBody], workers: In
         loop hit in run.matches {
             index: hit.index
             mask |= hit.bit
-            if hit.explicit_trait == .Val(short) {
-                trait_methods_add(^traits, short, owned[index].name, index)
-                if hit.bit == 0 { skip }
-                method_put(^methods, owned[index].name, hit.owner, short, index)
-                if short == "Display" && owned[index].name == "display" {
-                    method_put(^render, short, hit.owner, "", index)
-                }
-            } else {
-                if hit.bit != 0 { method_put(^methods, owned[index].name, hit.owner, "", index) }
-                if hit.slot >= 0 {
-                    loop short in p.impl_traits[hit.slot] { trait_methods_add(^traits, short, owned[index].name, index) }
-                }
+            trait_methods_add(^traits, hit.trait_key, owned[index].name, index)
+            if hit.bit == 0 { skip }
+            method_put(^methods, owned[index].name, hit.owner, hit.trait_key, index)
+            if hit.trait_key == "Display" && owned[index].name == "display" {
+                method_put(^render, hit.trait_key, hit.owner, "", index)
             }
         }
     }
     if mask == 0 { return traits }
     loop implementation in p.impl_methods {
         if (owner_method_bit(implementation.method) & mask) == 0 { skip }
-        row: shared3.method_row(methods, implementation.method, implementation.owner_key, implementation.trait_short) ?? shared3.method_row(methods, implementation.method, implementation.owner_key) ?? -1
+        row: shared3.method_row(methods, implementation.method, implementation.owner_key, implementation.trait_short) ?? -1
         if row < 0 { skip }
         if implementation.trait_short == "Close" {
             names_mod.name_column_set_first(^close_keys, ^closes, implementation.owner_key, row)
@@ -880,6 +885,7 @@ CORE_INTRINSICS: [CoreIntrinsicRow]{
     CoreIntrinsicRow{role: "InlineKeyDebug", intrinsic: shared3.RuntimeIntrinsicKind.KeyDebug},
     CoreIntrinsicRow{role: "InlineListCapacity", intrinsic: shared3.RuntimeIntrinsicKind.ListCapacity},
     CoreIntrinsicRow{role: "InlineListReserveExact", intrinsic: shared3.RuntimeIntrinsicKind.ListReserveExact},
+    CoreIntrinsicRow{role: "InlineListEnd", intrinsic: shared3.RuntimeIntrinsicKind.ListEnd},
     CoreIntrinsicRow{role: "InlineListAppend", intrinsic: shared3.RuntimeIntrinsicKind.ListAppend},
     CoreIntrinsicRow{role: "InlineListCopy", intrinsic: shared3.RuntimeIntrinsicKind.ListCopy},
     CoreIntrinsicRow{role: "InlineVolatileRead", intrinsic: shared3.RuntimeIntrinsicKind.VolatileRead},
@@ -891,6 +897,7 @@ CORE_INTRINSICS: [CoreIntrinsicRow]{
     CoreIntrinsicRow{role: "InlinePtrReadMove", intrinsic: shared3.RuntimeIntrinsicKind.PtrReadMove},
     CoreIntrinsicRow{role: "InlinePtrDropInPlace", intrinsic: shared3.RuntimeIntrinsicKind.PtrDropInPlace},
     CoreIntrinsicRow{role: "InlinePtrDropStorage", intrinsic: shared3.RuntimeIntrinsicKind.PtrDropStorage},
+    CoreIntrinsicRow{role: "InlineCallCode", intrinsic: shared3.RuntimeIntrinsicKind.CallCode},
     CoreIntrinsicRow{role: "InlineViewFromRaw", intrinsic: shared3.RuntimeIntrinsicKind.ViewFromRaw},
     CoreIntrinsicRow{role: "InlineMemCopy", intrinsic: shared3.RuntimeIntrinsicKind.MemCopy},
     CoreIntrinsicRow{role: "InlineMemFill", intrinsic: shared3.RuntimeIntrinsicKind.MemFill},
@@ -900,11 +907,11 @@ CORE_INTRINSICS: [CoreIntrinsicRow]{
     CoreIntrinsicRow{role: "InlineUnmapping", intrinsic: shared3.RuntimeIntrinsicKind.Unmapping},
     CoreIntrinsicRow{role: "InlineRegionReserve", intrinsic: shared3.RuntimeIntrinsicKind.RegionReserve},
     CoreIntrinsicRow{role: "InlineRegionRelease", intrinsic: shared3.RuntimeIntrinsicKind.RegionRelease},
+    CoreIntrinsicRow{role: "InlineRegionID", intrinsic: shared3.RuntimeIntrinsicKind.RegionID},
     CoreIntrinsicRow{role: "InlineContextTake", intrinsic: shared3.RuntimeIntrinsicKind.ContextTake},
     CoreIntrinsicRow{role: "InlineContextGive", intrinsic: shared3.RuntimeIntrinsicKind.ContextGive},
     CoreIntrinsicRow{role: "InlineMachineProvider", intrinsic: shared3.RuntimeIntrinsicKind.MachineProvider},
     CoreIntrinsicRow{role: "InlineContextRoom", intrinsic: shared3.RuntimeIntrinsicKind.ContextRoom},
-    CoreIntrinsicRow{role: "InlineIterProgress", intrinsic: shared3.RuntimeIntrinsicKind.IterProgress},
     CoreIntrinsicRow{role: "InlinePluginLoad", intrinsic: shared3.RuntimeIntrinsicKind.PluginLoad},
     CoreIntrinsicRow{role: "InlineVaultCurrent", intrinsic: shared3.RuntimeIntrinsicKind.VaultCurrent},
     CoreIntrinsicRow{role: "InlineReflectOf", intrinsic: shared3.RuntimeIntrinsicKind.ReflectOf},
@@ -932,8 +939,8 @@ core_intrinsics: fn(table: foundation.Interner, functions: [foundation.FnBody]) 
 // View over its element and owner types, the
 // raw heap pair is not, a region's reserve reads its size and its release
 // the address and size, and a context block's take reads its size and
-// align, its give and room the address. A described progress source is
-// generic over its items' element; each reads the arguments its lowering does.
+// align, its give and room the address. A call of an address is generic over
+// its last argument; each reads the arguments its lowering does.
 // A plugin load reads its artifact, authority and limits, and a vault's current
 // key, generic over the key type, its name; a reflect.of, generic over the
 // value's type, reads that value and then the checked names its call carries.
@@ -947,10 +954,12 @@ core_intrinsic_shaped: fn(table: foundation.Interner, function: foundation.FnBod
         .F32FromBits -> shared3.f32_bits_signature(table, function, false)
         .TypeSize | .TypeAlign | .TypeMeta | .TypeLedgered | .FrameSlot | .HandleRaw | .HandleFromRaw | .HashKey | .KeyEqual | .KeyCompare | .KeyDebug | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .PtrDropStorage | .MemCopy | .MemFill -> function.generic_params.len() == 1
         .ViewFromRaw -> function.generic_params.len() == 2
+        .IterProgress -> function.generic_params.len() == 0
         .AllocRaw | .FreeRaw -> function.generic_params.len() == 0
-        .RegionReserve | .ContextRoom -> shared3.intrinsic_signature(function, 1)
+        .RegionReserve | .RegionID | .ContextRoom -> shared3.intrinsic_signature(function, 1)
         .RegionRelease | .ContextTake | .ContextGive | .Mapped | .Unmapping -> shared3.intrinsic_signature(function, 2)
-        .IterProgress -> intrinsic_generic_shape(function, 1, 3)
+        .CallCode -> intrinsic_generic_shape(function, 1, 3)
+        .ListEnd -> intrinsic_generic_shape(function, 1, 2)
         .PluginLoad -> intrinsic_generic_shape(function, 0, 3)
         .MachineProvider | .VaultCurrent | .ReflectOf -> intrinsic_generic_shape(function, 1, 1)
         .FunctionAddress | .StaticText | .FaultReport -> false
@@ -1464,12 +1473,7 @@ TraitMethods: struct {
     rows: [[Int]]{[[Int]]{[Int]{}}},
 }
 
-// The implementation methods of every trait by (trait, method): an
-// implementation's method is the same-module method of that name on the
-// implementation's owner. It is checked as a TraitMethod when its trait
-// resolves in the implementing module, else as a plain Method of the owner,
-// which `impl_slots` (by module, owner key and method) and `impl_traits`
-// name the traits of; `symbols` holds the TraitMethods' trait keys.
+// The checked trait declaration and method select the candidate rows.
 trait_methods_add: fn(methods: ^TraitMethods, trait_short: String, method: String, index: Int) {
     key: names_mod.name_pair_slot(^methods.names, trait_short, method)
     id: methods.ids.get(key) ?? methods.rows.len()
@@ -1684,7 +1688,7 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
     }
     ^debug_view_keys: [String]{}
     if p.checks.debug_views {
-        loop view in p.trait_methods.rows[shared3.trait_method_slot(p.trait_methods, "DebugView", "debug_view")] {
+        loop view in p.trait_methods.rows[shared3.trait_method_slot(p.trait_methods, types_mod.trait_source_identity(types_mod.core_trait_key("core.prelude", "DebugView")), "debug_view")] {
             debug_view_keys.push(p.functions[view].key.copy())
         }
     }
@@ -2055,7 +2059,7 @@ package_batch_prepare: fn(
         if rkey != "" { reserved_keys[rkey] = true }
     }
     if p.checks.debug_views {
-        loop view in p.trait_methods.rows[shared3.trait_method_slot(p.trait_methods, "DebugView", "debug_view")] {
+        loop view in p.trait_methods.rows[shared3.trait_method_slot(p.trait_methods, types_mod.trait_source_identity(types_mod.core_trait_key("core.prelude", "DebugView")), "debug_view")] {
             reserved_keys[p.functions[view].key] = true
         }
     }
@@ -3387,7 +3391,7 @@ aggregate_take: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         // Only the clone path is a speculative prefill. Until its last
         // fixup succeeds the source still has its Close duty on a stop.
         shared3.copy_fixup(^m, p, ^b, row, address, copied)
-        shared3.close_handed(^m, p, ^b, value, address)
+        shared3.copy_handed(^m, p, ^b, value, address, foundation.Span{start: 0, end: 0})
     }
 }
 
@@ -3848,7 +3852,7 @@ recursion_drop_slots: fn(f: ^shared3.Function, written: [Int]) {
         if dropped[slot] { skip }
         if write != slot {
             f.slot_type[write] = f.slot_type[slot]
-            f.slot_kind[write] = f.slot_kind[slot]
+            f.slot_kind[write] = f.slot_kind[slot].copy()
             f.slot_name[write] = f.slot_name[slot]
             f.slot_line[write] = f.slot_line[slot]
             f.slot_fixed[write] = f.slot_fixed[slot]
@@ -4113,7 +4117,7 @@ stop_cleans: fn(m: shared3.Module, b: shared3.Builder, unwind: Bool) -> Bool {
 // (IRModule.alloc_held).
 alloc_row_holding: fn(m: ^shared3.Module, p: shared3.Program, row: Int, ty: foundation.TypeID, held: Int) -> Int {
     if !m.alloc_types { return row }
-    ^layout: m.types[row]
+    ^layout: m.types[row].copy()
     layout.ty = shared3.intern_tid(^m, p, foundation.Type.Apply{name: shared3.ALLOC_TYPE, args: [foundation.Type]{shared3.tid_syntax(m, p, shared3.untag2(m, p, ty))}})
     interned: shared3.intern_type(^m, "{shared3.ALLOC_TYPE}:{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}", layout)
     if held >= 0 && m.alloc_held.get(interned) == None { m.alloc_held[interned] = held }
@@ -4682,6 +4686,9 @@ Builder: struct {
     // or a local `Cell` gave (ir_shared_lend). Its Close duty is the cell's, its
     // storage this body's.
     kept: [Int:Bool]{[Int:Bool]{}},
+    // A value read out of a variable's frame cell, and that cell, where the
+    // variable closes its value (Close2.cell).
+    cell_reads: [Int:Int]{[Int:Int]{}},
     // Whether the close glue asked for ends only the tables of a kept value and
     // closes no resource in them (close_glue2).
     storage_only: Bool{false},
@@ -4703,7 +4710,7 @@ Builder: struct {
     // a valued `if` or block (ir_return): building one starts its failure's
     // journey there, as `return Err(...)` does.
     origins: [Int]{[Int]{}},
-    // The statement being built spawns a grouped task the next statement
+    // The statement being built spawns a task the next statement
     // joins first (BuildCoreClosures.jet ir_spawn_joined_next): its spawn
     // defers the task to that join (ir_task_spawn).
     spawn_joined: Bool{false},
@@ -4731,6 +4738,8 @@ Builder: struct {
     // (JetSema PlaceBorrows.jet; -1: none): ir_or_fallback lends the payload
     // where its place holds it instead of copying it into a value of its own.
     or_lend: Int{-1},
+    // The choice being built whose arms may lend their value (ir_choice).
+    choice: Choice{Choice{node: -1, spare: -1, held: 0}},
     // Open moved-out gaps in borrowed writable places (`^` params and write
     // windows): stop edges restore each active gap from `holder` back into
     // `address` before any rollback, close, or drop runs.
@@ -4942,14 +4951,7 @@ Program: struct {
     // The implementation methods a dynamic trait call may select, by
     // (trait, method) (function rows; see ir_trait_methods).
     trait_methods: TraitMethods{TraitMethods{}},
-    // The host target's trait implementations, read once by
-    // ir_program_declared: the traits each implementing method serves, by
-    // (module, owner, method) (`impl_slots` rows of `impl_traits`),
-    // and the Display, Close and user Comparable implementations
-    // (`impl_methods`) whose methods ir_program_bind selects among the bound
-    // functions.
-    impl_slots: BindingRows,
-    impl_traits: [[String]],
+    // Special owner hooks are joined only by their selected trait.
     impl_methods: [ImplMethod],
     // The associated types each trait implementation chooses, by its owner's
     // rendered type key (rows of `impl_associated_rows`), read by
@@ -4992,6 +4994,7 @@ Program: struct {
     source_ranks: [SourceRank]{[SourceRank]{}},
     source_rows_keys: names_mod.NameTable{names_mod.name_column_table()},
     source_rows: [Int]{names_mod.name_column()},
+    source_moved: [SourceMoved]{[SourceMoved]{}},
     source_templates_keys: names_mod.NameTable{names_mod.name_column_table()},
     source_templates: [[foundation.TemplateSpan]]{[[foundation.TemplateSpan]]{}},
     // The checked foreign functions a call may name: each function key's
@@ -5022,7 +5025,7 @@ Program: struct {
     // Whether the modules built from it check for a runtime stop after each
     // call that can deliver one (IRModule.stop_points); false only for the
     // runtime library (ir_build_library).
-    stop_points: Bool{true},
+    stop_points: Bool{false},
     // Whether `#FFI(asm)` leaves may be the runtime's closed rails (the fiber
     // switch, GS base write and signal return, X64/InlineAsm.jet): true only for a library
     // that defines the fiber entry the switch starts fresh stacks in
@@ -5118,6 +5121,21 @@ ImplAssociated: struct {
 SourceTexts: struct {
     keys: names_mod.NameTable{names_mod.name_column_table()},
     texts: [String]{[String]{""}},
+    moved: [SourceMoved]{[SourceMoved]{}},
+}
+
+// The source row whose positions do not count from its text's first byte.
+SourceMoved: struct {
+    row: Int,
+    moves: [source_file_mod.SourceMove],
+}
+
+// The byte of source row `row` a position of its own code names.
+source_moved_at: fn(p: Program, row: Int, position: Int) -> Int {
+    loop file in p.source_moved {
+        if file.row == row { return source_file_mod.source_moved(file.moves, position) }
+    }
+    position
 }
 
 // The `source_bytes` / `source_lines` row of checked source `path`.
@@ -5125,19 +5143,19 @@ source_row2: fn(p: Program, path: String) -> Int? {
     names_mod.name_column_get(p.source_rows_keys, p.source_rows, path)
 }
 
-// The byte of `path` a position names: a template's code is at the call it
-// replaced.
-source_offset_of: fn(p: Program, path: String, position: Int) -> Int {
-    if position < foundation.TEMPLATE_SPAN_BASE { return position }
+// The byte of `path`, source row `row`, a position names: a template's code is
+// at the call it replaced.
+source_offset_of: fn(p: Program, path: String, row: Int, position: Int) -> Int {
+    if position < foundation.TEMPLATE_SPAN_BASE { return source_moved_at(p, row, position) }
     file: names_mod.name_find(p.source_templates_keys, path) ?? return position
-    foundation.template_origin(p.source_templates[names_mod.name_index(file)], foundation.Span{start: position, end: position}).start
+    source_moved_at(p, row, foundation.template_origin(p.source_templates[names_mod.name_index(file)], foundation.Span{start: position, end: position}).start)
 }
 
 // The 1-based line holding byte `offset` of `path`; None when the file is not
 // a checked source.
 source_line_of: fn(p: Program, path: String, position: Int) -> Int? {
     row: source_row2(p, path) ?? return None
-    offset: source_offset_of(p, path, position)
+    offset: source_offset_of(p, path, row, position)
     if offset < 0 { return Val(0) }
     if offset >= p.source_bytes[row].len() { return Val(p.source_lines[row].len()) }
     Val(source_line_index(p.source_ranks[row], offset) + 1)
@@ -5147,7 +5165,7 @@ source_line_of: fn(p: Program, path: String, position: Int) -> Int? {
 // not a checked source, None when the offset falls outside it.
 source_column: fn(p: Program, path: String, position: Int) -> Int? {
     row: source_row2(p, path) ?? return Val(1)
-    offset: source_offset_of(p, path, position)
+    offset: source_offset_of(p, path, row, position)
     if offset < 0 || offset > p.source_bytes[row].len() { return None }
     line: source_line_index(p.source_ranks[row], offset)
     start: p.source_lines[row][line]
@@ -5321,6 +5339,14 @@ body_symbol_key: fn(p: Program, b: Builder, id: foundation.SymbolID) -> String {
     types_mod.symbol_local_keys_text(builder_body(p, b.row)[0].tree.symbols, id)
 }
 
+// An inherent method has no trait. A checked trait implementation with
+// no selected declaration would be a compiler error.
+impl_dispatch_key: fn(symbols: types_mod.SymbolTable, implementation: foundation.TImplDef) -> String {
+    if implementation.trait_ref == .Val(id) { return types_mod.trait_dispatch_key(symbols, id) }
+    if implementation.trait_name != None { panic("checked implementation missing its trait declaration: {implementation.key}") }
+    ""
+}
+
 // A program over the checked declarations with no function bound yet
 // (ir_program_bind binds them): the constants by key, the types with the
 // compiler-owned ones and the union types the declarations and `functions`'
@@ -5346,14 +5372,14 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
     // by ir_trait_constant_key alone.
     ^defs: constant_defs.move()
     loop (index, implementation) in impl_defs {
-        trait_name: if implementation.trait_ref == .Val(name) { name } else if implementation.trait_name == .Val(name) { name } else { "" }
+        trait_name: impl_dispatch_key(symbols, implementation)
         if trait_name == "" || implementation.constants.len() == 0 { skip }
         if implementation.target_os == .Val(os) {
             if os != .Linux { skip }
         }
         owner: resolved[index].identity
         loop constant in implementation.constants {
-            defs.push(foundation.TConstantDef{module_identity: implementation.module_identity.copy(), key: trait_constant_key(short_name(trait_name), owner, constant.name), name: "{owner}.{constant.name}", span: constant.span.copy(), visibility: foundation.NameVisibility.Public, ty: constant.ty.copy(), is_comptime: true, is_storage: false, value: constant.value.copy()})
+            defs.push(foundation.TConstantDef{module_identity: implementation.module_identity.copy(), key: trait_constant_key(trait_name, owner, constant.name), name: "{owner}.{constant.name}", span: constant.span.copy(), visibility: foundation.NameVisibility.Public, ty: constant.ty.copy(), is_comptime: true, is_storage: false, value: constant.value.copy()})
         }
     }
     // Each constant's key and name to its first row.
@@ -5372,8 +5398,6 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
     // (ir_trait_key_table). Every trait implementation of the host target
     // also names its methods' traits for ir_trait_methods, and one that
     // declares no method names its owner for ir_trait_implementers.
-    ^impl_slots: BindingRows{}
-    ^impl_traits: [[String]]{}
     ^impl_methods: [ImplMethod]{}
     ^implementers: [{identity: String, first: Int}]{}
     ^empty_impls: [EmptyImpl]{}
@@ -5381,7 +5405,7 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
     ^impl_associated: names_mod.name_column()
     ^impl_associated_rows: [[ImplAssociated]]{}
     loop (index, implementation) in impl_defs {
-        trait_name: if implementation.trait_ref == .Val(name) { name } else if implementation.trait_name == .Val(name) { name } else { "" }
+        trait_name: impl_dispatch_key(symbols, implementation)
         if trait_name == "" { skip }
         identity: replace(^resolved[index].identity, "")
         first: resolved[index].first
@@ -5389,7 +5413,7 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
         if implementation.target_os == .Val(os) {
             if os != .Linux { skip }
         }
-        trait_short: short_name(trait_name)
+        trait_short: trait_name.copy()
         owner_key: replace(^resolved[index].owner, "")
         if implementation.associated_types.len() > 0 {
             ^associated_row: names_mod.name_column_value(impl_associated_keys, impl_associated, owner_key) ?? -1
@@ -5413,18 +5437,8 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
                 }
             }
         }
-        loop key in implementation.methods {
-            method: impl_method_leaf(key)
-            ^slot: binding_get(impl_slots, owner_key, method, implementation.module_identity.id) ?? -1
-            if slot < 0 {
-                slot = impl_traits.len()
-                binding_put(^impl_slots, owner_key, method, implementation.module_identity.id, slot)
-                impl_traits.push([String]{})
-            }
-            impl_traits[slot].push(trait_short.copy())
-        }
         if implementation.methods.len() == 0 {
-            empty_impls.push(EmptyImpl{trait_short: short_name(trait_name), owner: implementation.self_type.copy()})
+            empty_impls.push(EmptyImpl{trait_short: trait_name.copy(), owner: implementation.self_type.copy()})
         }
         method: if trait_short == {
             "Display" -> "display"
@@ -5438,7 +5452,7 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
         impl_methods.push(ImplMethod{method: method, trait_short: trait_short, owner_key: owner_key})
     }
     indexed: types.len()
-    Program{functions: [foundation.FnBody]{}, rows: FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}, symbols: symbols, interner: table, types: types, type_rows_keys: type_rows_keys, type_rows: type_rows, declared_owner_keys: replace(^owners.keys, names_mod.name_column_table()), declared_owner_rows: replace(^owners.rows, [U64:Int]{}), declared_owner_indexed: indexed, constants_keys: constants_keys, constants: constants, constant_defs: defs, close_methods_keys: names_mod.name_column_table(), close_methods: names_mod.name_column(), impl_slots: impl_slots, impl_traits: impl_traits, impl_methods: impl_methods, impl_associated_keys: impl_associated_keys, impl_associated: impl_associated, impl_associated_rows: impl_associated_rows, trait_keys: trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
+    Program{functions: [foundation.FnBody]{}, rows: FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column()}, symbols: symbols, interner: table, types: types, type_rows_keys: type_rows_keys, type_rows: type_rows, declared_owner_keys: replace(^owners.keys, names_mod.name_column_table()), declared_owner_rows: replace(^owners.rows, [U64:Int]{}), declared_owner_indexed: indexed, constants_keys: constants_keys, constants: constants, constant_defs: defs, close_methods_keys: names_mod.name_column_table(), close_methods: names_mod.name_column(), impl_methods: impl_methods, impl_associated_keys: impl_associated_keys, impl_associated: impl_associated, impl_associated_rows: impl_associated_rows, trait_keys: trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
 }
 
 binding_get: fn(table: BindingRows, first: String, second: String, qualifier: U32) -> Int? {
@@ -6591,7 +6605,7 @@ exit_statement_guards: fn(b: ^Builder, mark: Int, exit: Int{-1}, returning: Int{
         // A stop has already transferred this temporary back to its place.
         if restored.contains(guard.slot) { skip }
         if guard.reload >= 0 { emit2(^b.f, Op2.Load, guard.slot, guard.reload, 0, -1, b.line) }
-        if guard.glue >= 0 { close_call(^b, guard.glue, guard.slot) }
+        close_guarded(^b, guard)
         if guard.drops { drop_emit(^b, guard.slot) }
     }
 }
@@ -6642,9 +6656,9 @@ drop_bindings: fn(m: ^Module, b: ^Builder, mark: Int) {
 // that never owns the value it reads.
 binding_is_alias: fn(b: Builder, index: Int) -> Bool {
     slot: b.bindings[index].slot
-    if slot < 0 || b.bindings[index].indirect >= 0 { return false }
+    if slot < 0 { return false }
     loop earlier in 0..<index {
-        if b.bindings[earlier].slot == slot && b.bindings[earlier].indirect < 0 { return true }
+        if b.bindings[earlier].slot == slot { return true }
     }
     false
 }
@@ -6676,7 +6690,10 @@ own3: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) -> Int {
     // closing parts no longer end it. That is the value's type, not its
     // layout: an enum too large to lie in place lies in a box, whose clone
     // would share the payload with a second owner that closes it, too.
-    if owned_binding(b, slot) && row_lacks_clone(^m, p, row) {
+    // A Map of values that close is given up as well, though its table can be
+    // copied: the variable stops closing it here (close_handed), so what a
+    // copy left behind nobody would end.
+    if owned_binding(b, slot) && (row_lacks_clone(^m, p, row) || (closes2(b, slot) && has_observable_close(^m, p, row))) {
         close_disarm(^b, slot)
         disown(^b, slot)
         b.fresh[slot] = true
@@ -6697,7 +6714,7 @@ own3: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) -> Int {
         }
         // Any other shared List whose items have no clone glue is an internal
         // error (I2): a by-value walk of a shared buffer clones each item
-        // (jet_rt_native_iter_from_list), and there is no clone to call.
+        // (ir_lazy_from_list), and there is no clone to call.
         if list_items_lack_clone(^m, p, row) {
             return fail_slot(^b, foundation.Span{start: 0, end: 0}, "a shared {type_name2(m, p, row_ty2(m, p, row))}, whose items have no clone")
         }
@@ -6722,6 +6739,25 @@ own3: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) -> Int {
     copy_value(^m, p, ^b, slot, foundation.Span{start: 0, end: 0})
 }
 
+// Moves `read`, the member at byte `offset` of `base`, out as a value of its
+// own: its bytes go to the new holder, `base` stops closing it and keeps a
+// zero in its place, which drop glue skips (ir_zero_drops).
+take_part: fn(m: ^Module, p: Program, b: ^Builder, base: Int, offset: Int, read: Int) -> Int {
+    row: b.f.slot_type[read]
+    close_disarm(^b, read)
+    // An aggregate still projects into the parent until CopyBytes;
+    // a scalar leaves the parent at the load itself.
+    taken: if m.types[row].kind == .Aggregate {
+        storage: temp2(m, ^b, row)
+        emit2(^b.f, Op2.StackAddress, storage, m.types[row].size, 8, -1, b.line)
+        ir_transfer_bytes(^b, storage, read, m.types[row].size)
+        storage
+    } else { ir_take_word_at(m, ^b, base, offset, row) }
+    zero_drops(^m, p, ^b, base, offset, row)
+    b.fresh[taken] = true
+    taken
+}
+
 // `x.f.move()` (or `x.f.g.move()`) of a variable that owns its value on every path here:
 // the member's bytes move to the new holder, and the variable's copy of them
 // is zeroed in place (ir_zero_drops), which its drop glue, a write of the
@@ -6739,22 +6775,9 @@ move_member: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundatio
             if m.types[row].drop.id == U32{0} || !zeroable(^m, p, row) { return -2 }
             base: expr2(^m, p, ^b, receiver)
             if failed2(b) || base < 0 { return -1 }
-            // An aggregate still projects into the parent until CopyBytes;
-            // a scalar leaves the parent at the load itself.
-            read: if m.types[row].kind == .Aggregate {
-                member_read(^m, ^b, base, member)
-            } else { ir_take_word_at(m, ^b, base, member.offset, row) }
+            read: member_read(^m, ^b, base, member)
             close_note(^m, p, ^b, read, base, PartStep{selector: -1, offset: member.offset})
-            close_disarm(^b, read)
-            ^taken: read
-            if m.types[row].kind == .Aggregate {
-                taken = temp2(m, ^b, row)
-                emit2(^b.f, Op2.StackAddress, taken, m.types[row].size, 8, -1, b.line)
-                ir_transfer_bytes(^b, taken, read, m.types[row].size)
-            }
-            zero_drops(^m, p, ^b, base, member.offset, row)
-            b.fresh[taken] = true
-            return taken
+            return take_part(^m, p, ^b, base, member.offset, read)
         }
         if write_param_member(^m, p, b, receiver, field.name) == .Val(member) {
             gap_key: gap_place_key(p, b, place) ?? return -2
@@ -7065,7 +7088,7 @@ zeroable: fn(m: ^Module, p: Program, row: Int) -> Bool {
     }
     if kind == .Pointer {
         drop: name2(m, m.types[row].drop)
-        return box_row2(m, row) || trait_row(m, row) || is_handle2(m, row) || drop == "jet_rt_native_shared_drop" || drop == "jet_rt_native_cell_drop" || drop == "jet_rt_native_sender_drop" || drop == "jet_rt_native_receiver_drop" || drop == "jet_rt_native_iter_drop" || drop == "jet_rt_native_task_drop" || name2(m, m.types[row].clone) == closure_share()
+        return box_row2(m, row) || trait_row(m, row) || is_handle2(m, row) || drop == "jet_rt_native_shared_drop" || drop == "jet_rt_native_cell_drop" || drop == "jet_rt_native_sender_drop" || drop == "jet_rt_native_receiver_drop" || drop == "jet_ir_iter_drop" || drop == "jet_rt_native_task_drop" || name2(m, m.types[row].clone) == closure_share()
     }
     if kind != .Aggregate || !foundation.type_is_none(atomic_scalar(m, p, row_ty2(m, p, row))) { return false }
     if enum_inline(m, p, row) || counted_entry(^m, p, row) != None { return true }
@@ -7181,7 +7204,7 @@ live_flag: fn(b: Builder, slot: Int) -> Int {
     ^index: b.bindings.len() - 1
     loop index >= 0 {
         binding: b.bindings[index]
-        if binding.slot == slot && binding.indirect < 0 && binding.owned { return binding.live }
+        if binding.slot == slot && binding.owned { return binding.live }
         index -= 1
     }
     -1
@@ -7310,7 +7333,7 @@ end_tested: fn(p: Program, m: ^Module, b: ^Builder, before: OwnSnapshot) {
         live_set(^b, lives[at], OwnState{owned: false})
         // Close checks its own armed word before the live-guarded drop.
         binding: b.bindings[index]
-        if binding.indirect < 0 && closes2(b, binding.slot) && !binding_is_alias(b, index) {
+        if closes2(b, binding.slot) && !binding_is_alias(b, index) {
             close_disarm(^b, binding.slot)
         }
     }
@@ -7666,6 +7689,8 @@ read_binding: fn(m: Module, b: ^Builder, binding: Binding) -> Int {
     if binding.indirect < 0 { return binding.slot }
     value: temp2(m, ^b, binding.indirect)
     emit2(^b.f, Op2.Load, value, binding.slot, 0, -1, b.line)
+    // Moving the value on, or a part of it, moves it out of the variable.
+    if closes2(b, binding.slot) { b.cell_reads[value] = binding.slot }
     value
 }
 
@@ -7925,14 +7950,16 @@ stop_trap: fn(p: Program, m: ^Module, b: ^Builder, at: Int) {
 // Whether user operation `at` has a slow path that can publish a numeric
 // stop (X64Select): an integer division (by zero), a fixed-width operation
 // that traps on overflow or on a shift count out of range, an exact Int
-// shift (a negative count).
+// shift (a negative count). An Int division or shift by a number written
+// right there, not zero or from 0 to 63, has none.
 op_can_stop: fn(m: Module, f: Function, at: Int) -> Bool {
     op: f.op[at]
     kind: m.types[f.slot_type[f.a[at]]].kind
     trap: kind == .Word && f.c[at] != OVERFLOW_WRAP
+    literal: kind == .Int && at > 0 && f.op[at - 1] == .Const && f.dst[at - 1] == f.b[at]
     if op == {
-        .Div | .Rem | .FloorDiv | .Mod -> kind == .Int || kind == .Word
-        .Shl | .Shr -> kind == .Int || trap
+        .Div | .Rem | .FloorDiv | .Mod -> kind == .Word || (kind == .Int && !(literal && f.a[at - 1] != 0))
+        .Shl | .Shr -> trap || (kind == .Int && !(literal && f.a[at - 1] >= 0 && f.a[at - 1] < 64))
         .Add | .Sub | .Mul | .Neg -> trap
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
@@ -8444,7 +8471,8 @@ list_buffer_alloc: fn(m: ^Module, p: Program, b: ^Builder, bytes: Int, element: 
 list_buffer_sized: fn(m: ^Module, p: Program, b: ^Builder, size: Int, element: Int) -> Int {
     word_row: list_alloc_row(^m, p, element)
     align: word_const(^m, ^b, 8)
-    runtime3(^m, ^b, if m.user_values { "jet_rt_alloc_value" } else { "jet_rt_alloc" }, [Int]{size, align}, word_row)
+    buffer: runtime3(^m, ^b, if m.user_values { "jet_rt_alloc_value" } else { "jet_rt_alloc" }, [Int]{size, align}, word_row)
+    list_buffer_note(^m, ^b, buffer, element)
 }
 
 // Writes `value` at byte `offset` of the storage at `base`: an aggregate's
@@ -9080,7 +9108,7 @@ copy_value: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation.
     }
     // A failed clone leaves the original owner responsible for Close; a
     // deep copy of independent table buffers keeps the source's Close armed.
-    if hands_close { close_handed(^m, p, ^b, slot, duplicate) }
+    if hands_close { copy_handed(^m, p, ^b, slot, duplicate, span) }
     duplicate
 }
 

@@ -1,0 +1,480 @@
+// Edited function bodies put into a graph that is already registered, so an
+// edit inside bodies costs its file and not the program. The graph keeps every
+// module, name, type and symbol number it has; the file is prepared as
+// registration prepares it, and only the edited functions' statements are
+// taken from the result.
+//
+// The new text goes behind the old one: a module's source becomes the old
+// text, a line break and the new text, and its segments say where each part
+// stands in the file. Everything registered before the edit keeps its
+// positions, and the new body has positions of its own.
+//
+// Whatever this file can't decide exactly is answered with a reason
+// (BodyEdit.whole): the caller registers from scratch.
+use {
+    entry: jet_parser.entry
+    footprint_mod: footprint
+    foundation: jet_foundation.common
+    items_mod: items
+    lexer: jet_lexer.shared
+    names_mod: jet_foundation.names
+    parser: jet_parser.shared
+    remap: jet_foundation.remap
+    terminators: jet_lexer.terminators
+    views: jet_foundation.views
+}
+
+// An edited function: its row in the module's items, its trait block's and
+// its own row there (-1 where it has none), and its name.
+BodyEdited: struct {
+    item: Int,
+    block: Int,
+    method: Int,
+    name: String,
+}
+
+BodyEdit: struct {
+    module_index: Int,
+    // The edited functions, in file order.
+    edited: [BodyEdited]{[BodyEdited]{}},
+    // Where the new text starts in the module's source.
+    base: Int{0},
+    // Why only a registration from scratch can take the edit; empty when the
+    // graph holds it.
+    whole: String{""},
+}
+
+// Where a function stands among a program's items.
+priv BodySite: struct {
+    item: Int,
+    block: Int{-1},
+    method: Int{-1},
+    function: foundation.Func,
+}
+
+priv body_holds: fn(function: foundation.Func, within: foundation.Span) -> Bool {
+    !function.compiler_generated && function.span.start <= within.start && function.span.end >= within.end
+}
+
+priv body_sites_in: fn(sites: ^[BodySite], item: Int, block: Int, methods: [foundation.Func], within: foundation.Span) {
+    loop (method, function) in methods {
+        if body_holds(function, within) { sites.push(BodySite{item: item, block: block, method: method, function: function.copy()}) }
+    }
+}
+
+// Every written function of `items` that holds `within`.
+priv body_sites: fn(items: [foundation.Item], within: foundation.Span) -> [BodySite] {
+    ^sites: [BodySite]{}
+    loop (index, item) in items {
+        if item == {
+            .Func(function) -> if body_holds(function, within) { sites.push(BodySite{item: index, function: function.copy()}) }
+            .Struct(definition) -> {
+                body_sites_in(^sites, index, -1, definition.methods, within)
+                loop (block, trait_impl) in definition.trait_impls { body_sites_in(^sites, index, block, trait_impl.methods, within) }
+            }
+            .Enum(definition) -> {
+                body_sites_in(^sites, index, -1, definition.methods, within)
+                loop (block, trait_impl) in definition.trait_impls { body_sites_in(^sites, index, block, trait_impl.methods, within) }
+            }
+            .Impl(definition) -> body_sites_in(^sites, index, -1, definition.methods, within)
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    sites
+}
+
+// The one written function of `items` at exactly `span`.
+priv body_site_at: fn(items: [foundation.Item], span: foundation.Span) -> BodySite? {
+    sites: body_sites(items, span)
+    if sites.len() != 1 || sites[0].function.span != span { return None }
+    Val(sites[0].copy())
+}
+
+// The offset of the `{` that opens the body of `function`; None when the
+// text between its signature and that brace is more than a failure contract.
+priv body_open: fn(bytes: [U8], function: foundation.Func) -> Int? {
+    if function.contract_at < function.span.start { return None }
+    ^at: function.contract_at
+    loop at < function.span.end {
+        byte: bytes[at]
+        if byte == U8{123} { return Val(at) }
+        // A quote, a marker or a comment: the brace may belong to it.
+        if byte == U8{34} || byte == U8{35} || byte == U8{47} { return None }
+        at += 1
+    }
+    None
+}
+
+// The range of `old` that `new` replaces: what is left between their common
+// start and their common end.
+priv body_change: fn(old: [U8], new: [U8]) -> foundation.Span {
+    shorter: if old.len() < new.len() { old.len() } else { new.len() }
+    ^start: 0
+    loop start < shorter && old[start] == new[start] { start += 1 }
+    ^tail: 0
+    loop tail < shorter - start && old[old.len() - 1 - tail] == new[new.len() - 1 - tail] { tail += 1 }
+    foundation.Span{start: start, end: old.len() - tail}
+}
+
+priv body_word_byte: fn(byte: U8) -> Bool {
+    (byte >= U8{48} && byte <= U8{57}) || (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
+}
+
+// Whether the text at `from..<to` could ask for more than its own
+// statements: a marker, or a generic type (`Store<Int>`), which registration
+// may have to make.
+priv body_reaches_out: fn(bytes: [U8], from: Int, to: Int) -> Bool {
+    loop at in from..<to {
+        if bytes[at] == U8{35} { return true }
+        if bytes[at] == U8{60} && at > 0 && body_word_byte(bytes[at - 1]) { return true }
+    }
+    false
+}
+
+// A report in one line: its code, its words & how far into the file it is.
+priv body_report: fn(report: foundation.Diagnostic, base: Int) -> String {
+    if report.span == .Val(span) { return "{report.code} at {span.start - base}, {report.what}" }
+    "{report.code}, {report.what}"
+}
+
+// `text`, the whole file, prepared as registration prepares it, with every
+// position moved by `base`; `bytes` holds the text at that place. None when
+// any step has something to report, which `reported` then names.
+priv body_prepare: fn(graph: shared3.RegistrationGraph, ast_names: ^names_mod.NameTable, row: shared3.RegistrationModule, bytes: [U8], base: Int, text: String, reported: ^String) -> foundation.Program? {
+    core: names_mod.module_is_core(row.module_identity)
+    source: text.bytes()
+    ^lexed: if core { terminators.lex_generated(source) } else { terminators.lex(source) }
+    if lexed.diagnostics.len() > 0 {
+        reported = body_report(lexed.diagnostics[0], base)
+        return None
+    }
+    ^resolved: names_mod.name_table_resolve(ast_names, lexed.tables.names)
+    names_mod.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexer.lexed_sweep_names(^lexed, resolved.remap)
+    if base > 0 {
+        loop index in 0..<lexed.tokens.len() { lexer.token_shift_spans(^lexed.tokens[index], base, ^lexed.tables.literals) }
+    }
+    parsed: entry.parse_lexed_with_source(lexed, bytes, parser.line_starts2(bytes))
+    if parsed.diagnostics.len() > 0 {
+        reported = body_report(parsed.diagnostics[0], base)
+        return None
+    }
+    ^merged: remap.ast_merge_late_names(^ast_names, parsed)
+    merged.program.tables.package_naming = row.program.tables.package_naming.copy()
+    ^input: shared3.RegistrationModuleInput{
+        package_identity: row.package_identity.copy(),
+        module_identity: row.module_identity,
+        module_name: row.module_name.copy(),
+        core_source_alias: row.core_source_alias.copy(),
+        module_path: row.module_path.copy(),
+        source_file: row.source_file.copy(),
+        source_segments: [shared3.SourceSegment]{},
+        source_origin: row.source_origin.copy(),
+        program: merged.program.move(),
+        foreign_handles: [shared3.RegistrationForeignHandleFacts]{},
+        declared_module: row.declared_module.copy(),
+        source: text.copy(),
+        check_casing: !core,
+    }
+    text_value: names_mod.module_text(graph.module_table, row.module_identity)
+    prepared: items_mod.registration_prepare_source(graph.interner, ^ast_names, ^input, text_value, [shared3.GenericModuleImport]{}, [shared3.BuildSetting]{}, graph.peer_groups[row.peer_group].members)
+    if prepared.diagnostics.len() > 0 {
+        reported = body_report(prepared.diagnostics[0], base)
+        return None
+    }
+    Val(input.program.move())
+}
+
+priv body_same: fn(left_tables: foundation.ASTTables, left: [foundation.StmtNode], right_tables: foundation.ASTTables, right: [foundation.StmtNode]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop index in 0..<left.len() {
+        if !views.ast_stmt_equal(left_tables, left[index], right_tables, right[index]) { return false }
+    }
+    true
+}
+
+priv body_put: fn(functions: ^[foundation.Func], method: Int, body: [foundation.StmtNode]) {
+    functions[method].body = body.copy()
+}
+
+priv body_put_rows: fn(functions: ^[shared3.RegistrationFunction], span: foundation.Span, body: [foundation.StmtNode]) {
+    loop index in 0..<functions.len() {
+        // A row without a body reads its item's.
+        if functions[index].declaration.span == span && functions[index].declaration.body.len() > 0 { functions[index].declaration.body = body.copy() }
+    }
+}
+
+// Puts `body` where `site` stands in `items`.
+priv body_put_item: fn(items: ^[foundation.Item], site: BodySite, body: [foundation.StmtNode]) {
+    if items[site.item].in_place() == {
+        .Func(function) -> function.body = body.copy()
+        .Struct(definition) -> if site.block >= 0 { body_put(^definition.trait_impls[site.block].methods, site.method, body) } else { body_put(^definition.methods, site.method, body) }
+        .Enum(definition) -> if site.block >= 0 { body_put(^definition.trait_impls[site.block].methods, site.method, body) } else { body_put(^definition.methods, site.method, body) }
+        .Impl(definition) -> body_put(^definition.methods, site.method, body)
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+    }
+}
+
+// Every written function of `items`, in file order.
+priv body_all: fn(items: [foundation.Item]) -> [BodySite] {
+    ^sites: [BodySite]{}
+    loop (index, item) in items {
+        if item == {
+            .Func(function) -> if !function.compiler_generated { sites.push(BodySite{item: index, function: function.copy()}) }
+            .Struct(definition) -> {
+                body_all_in(^sites, index, -1, definition.methods)
+                loop (block, trait_impl) in definition.trait_impls { body_all_in(^sites, index, block, trait_impl.methods) }
+            }
+            .Enum(definition) -> {
+                body_all_in(^sites, index, -1, definition.methods)
+                loop (block, trait_impl) in definition.trait_impls { body_all_in(^sites, index, block, trait_impl.methods) }
+            }
+            .Impl(definition) -> body_all_in(^sites, index, -1, definition.methods)
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    sites.sort_by(fn(left, right) { left.function.span.start <=> right.function.span.start })
+    sites
+}
+
+priv body_all_in: fn(sites: ^[BodySite], item: Int, block: Int, methods: [foundation.Func]) {
+    loop (method, function) in methods {
+        if !function.compiler_generated { sites.push(BodySite{item: item, block: block, method: method, function: function.copy()}) }
+    }
+}
+
+// One edited body: where the graph and the new file hold it, its brace there,
+// what of the old text the edit cut, and how far the text after it moved.
+priv BodyChange: struct {
+    site: BodySite,
+    after: BodySite,
+    open: Int,
+    cut: foundation.Span,
+    after_shift: Int,
+}
+
+// The segments of the old text, a line break and the new text: what each
+// change cut has no place, and the old text between the cuts moved. A segment's
+// line starts count from its own first byte, so the lines before it start at
+// negative offsets and a line keeps its number in the file.
+priv body_segments: fn(old: shared3.SourceSegment, changes: [BodyChange], base: Int, written: [U8], hash: String) -> [shared3.SourceSegment] {
+    lines: parser.line_starts2(written)
+    ^segments: [shared3.SourceSegment]{}
+    ^from: 0
+    ^shift: 0
+    loop change in changes {
+        if change.cut.start > from {
+            segments.push(shared3.SourceSegment{generated: foundation.Span{start: from, end: change.cut.start}, source_file: old.source_file.copy(), source_start: from + shift, line_starts: [loop line in lines { line - from - shift }], origin: old.origin, source_hash: hash.copy()})
+        }
+        from = change.cut.end
+        shift = change.after_shift
+    }
+    if from < old.generated.end {
+        segments.push(shared3.SourceSegment{generated: foundation.Span{start: from, end: old.generated.end}, source_file: old.source_file.copy(), source_start: from + shift, line_starts: [loop line in lines { line - from - shift }], origin: old.origin, source_hash: hash.copy()})
+    }
+    segments.push(shared3.SourceSegment{generated: foundation.Span{start: base, end: base + written.len()}, source_file: old.source_file.copy(), source_start: 0, line_starts: lines, origin: old.origin, source_hash: hash.copy()})
+    segments
+}
+
+// Whether `left` from `at` and `right` from `at + shift` hold the same bytes
+// up to `end` in `left`.
+priv body_same_text: fn(left: [U8], at: Int, end: Int, right: [U8], shift: Int) -> Bool {
+    if at + shift < 0 || end + shift > right.len() { return false }
+    loop index in at..<end { if left[index] != right[index + shift] { return false } }
+    true
+}
+
+// The fields each method of a prepared file touches, by position: what
+// registration infers from the bodies and a caller's check reads.
+priv body_touched: fn(graph: shared3.RegistrationGraph, program: foundation.Program) -> [footprint_mod.SolvedMethodFootprint] {
+    ^type_delta: [foundation.InternerDelta]{}
+    footprint_mod.solve_module(graph.interner, ^type_delta, graph.interner.names, program.tables, program.items).footprints
+}
+
+// Whether a row of `functions` stands at `span` with other touched fields
+// than `fields`.
+priv body_touched_other: fn(functions: [shared3.RegistrationFunction], span: foundation.Span, fields: [String]?) -> Bool {
+    functions.any(fn(function) { function.declaration.span == span && function.receiver_footprint != fields })
+}
+
+priv body_put_touched: fn(functions: ^[shared3.RegistrationFunction], span: foundation.Span, fields: [String]?) {
+    loop index in 0..<functions.len() {
+        if functions[index].declaration.span == span { functions[index].receiver_footprint = fields.copy() }
+    }
+}
+
+// Why the edit of the function at `span` changes which functions never
+// return, or "". That set is a fixed point over the whole program
+// (Divergence.jet). Where the function was outside it and, walked against it,
+// still is, the set stands: nothing in it rested on the old body.
+priv body_returns: fn(graph: shared3.RegistrationGraph, module_index: Int, span: foundation.Span) -> String {
+    loop (row, function) in graph.modules[module_index].functions {
+        if function.declaration.span != span || shared3.function_promises_never(function.declaration) { skip }
+        if function.declaration.diverges { return "a function that never returned is edited" }
+        ^type_delta: [foundation.InternerDelta]{}
+        if shared3.walk4(^type_delta, graph, module_index, row).diverges { return "the edited function no longer returns" }
+    }
+    ""
+}
+
+// Whether a rule or policy row of `program` stands on code inside the body of
+// the function at `span`. Such a row finds its code by position, and the
+// body gets new ones.
+priv body_marked: fn(program: foundation.Program, span: foundation.Span) -> Bool {
+    loop row in program.policy_declarations {
+        target: row.target ?? skip
+        if target.start > span.start && target.start < span.end { return true }
+    }
+    loop row in program.rule_facts {
+        target: row.target ?? skip
+        if target.start > span.start && target.start < span.end { return true }
+    }
+    false
+}
+
+priv body_whole: fn(module_index: Int, reason: String) -> BodyEdit { BodyEdit{module_index: module_index, whole: reason.copy()} }
+
+shared3: module {
+// Makes `written` the text of module `module_index` of a registered graph.
+// `source_hash` is the new text's, as its segments carry it.
+registration_body_edit: fn(graph: ^RegistrationGraph, module_index: Int, written: String, source_hash: String) -> BodyEdit {
+    if graph.modules[module_index].source_segments.len() != 1 || graph.modules[module_index].source_segments[0].generated.start != 0 || graph.modules[module_index].source_segments[0].source_start != 0 {
+        return body_whole(module_index, "the module's text comes from more than one place")
+    }
+    if graph.modules[module_index].program.has_scope_member { return body_whole(module_index, "the file has a text block a rule reads") }
+    // Inline C & assembly are read from the file at the declaration's position.
+    if graph.modules[module_index].foreign_functions.len() > 0 { return body_whole(module_index, "the file declares foreign functions") }
+    // The driver finds the lines such a policy covers in the file's own text.
+    if graph.modules[module_index].program.policy_declarations.any(fn(row) { row.key == .Checks && row.value == .Forbid }) { return body_whole(module_index, "the file forbids run-time checks") }
+    old: graph.modules[module_index].source_bytes.copy()
+    new: written.bytes()
+    if old.len() == 0 { return body_whole(module_index, "the module holds no text") }
+    if old.len() != graph.modules[module_index].source_segments[0].generated.end { return body_whole(module_index, "the module's text comes from more than one place") }
+    if old == new { return BodyEdit{module_index: module_index} }
+    base: old.len() + 1
+    ^text: old.copy()
+    text.push(U8{10})
+    text.extend(new.copy())
+    source: String.from_bytes(text) !! return body_whole(module_index, "the file is no text")
+    // Preparing a file writes names, which the graph's interner holds.
+    ^ast_names: replace(^graph.interner.names, names_mod.name_table_sized(2))
+    ^reported: ""
+    before_edit: body_prepare(graph, ^ast_names, graph.modules[module_index], old, 0, graph.modules[module_index].source, ^reported)
+    after_edit: body_prepare(graph, ^ast_names, graph.modules[module_index], text, base, written, ^reported)
+    graph.interner.names = ast_names.move()
+    before: before_edit ?? return body_whole(module_index, "the file it holds has a report: {reported}")
+    after: after_edit ?? return body_whole(module_index, "the file has a report: {reported}")
+    olds: body_all(before.items)
+    news: body_all(after.items)
+    if olds.len() != news.len() { return body_whole(module_index, "the edit adds or removes a function") }
+    // The two files agree function by function; what lies between two
+    // functions, and each head, is the same text.
+    ^changes: [BodyChange]{}
+    ^at: 0
+    ^shift: 0
+    loop (index, earlier) in olds {
+        later: news[index].copy()
+        span: earlier.function.span
+        moved: foundation.Span{start: later.function.span.start - base, end: later.function.span.end - base}
+        // The one function again: a second item made of the same text.
+        if index > 0 && olds[index - 1].function.span == span { return body_whole(module_index, "a function stands in the program twice") }
+        if span.start < at { return body_whole(module_index, "a function stands inside another") }
+        if moved.start != span.start + shift || !body_same_text(old, at, span.start, new, shift) { return body_whole(module_index, "the edit is not inside a function") }
+        if span.end + shift == moved.end && body_same_text(old, span.start, span.end, new, shift) {
+            at = span.end
+            skip
+        }
+        open: body_open(old, earlier.function) ?? return body_whole(module_index, "the function's body does not follow its signature")
+        if !body_same_text(old, span.start, open + 1, new, shift) || old[span.end - 1] != U8{125} || new[moved.end - 1] != U8{125} { return body_whole(module_index, "the edit is not inside the function's body") }
+        if earlier.function.name != later.function.name || earlier.function.body.len() == 0 || later.function.body.len() == 0 { return body_whole(module_index, "the edit changes what the function is") }
+        if body_marked(graph.modules[module_index].program, span) { return body_whole(module_index, "the function holds a marked block or statement") }
+        inner: body_change(old.slice(open, span.end), new.slice(open + shift, moved.end))
+        cut: foundation.Span{start: open + inner.start, end: open + inner.end}
+        after_shift: moved.end - span.end
+        if body_reaches_out(old, cut.start, cut.end) || body_reaches_out(new, cut.start + shift, cut.end + after_shift) {
+            return body_whole(module_index, "the edit has a marker or a generic type")
+        }
+        // A step this file does not repeat may have rewritten the function.
+        // Then its old text, prepared the same way, is not what the graph holds.
+        held: body_site_at(graph.modules[module_index].program.items, span) ?? return body_whole(module_index, "the function is not where the file has it")
+        if !body_same(before.tables, earlier.function.body, graph.modules[module_index].program.tables, held.function.body) {
+            return body_whole(module_index, "a later step rewrote the function")
+        }
+        if graph.modules[module_index].program.items[held.item] == .Impl(_) {
+            loop candidate in graph.modules[module_index].impls {
+                if candidate.target_module_identity == graph.modules[module_index].module_identity { skip }
+                loop method in candidate.methods {
+                    if method.declaration.span == span { return body_whole(module_index, "the method belongs to another module's type") }
+                }
+            }
+        }
+        changes.push(BodyChange{site: held, after: later, open: open + shift, cut: cut, after_shift: after_shift})
+        at = span.end
+        shift = after_shift
+    }
+    if old.len() + shift != new.len() || !body_same_text(old, at, old.len(), new, shift) { return body_whole(module_index, "the edit is not inside a function") }
+    // Core's methods carry no touched fields (Items.jet).
+    ^touched: [footprint_mod.SolvedMethodFootprint]{}
+    ^touches: [footprint_mod.SolvedMethodFootprint]{}
+    if !names_mod.module_is_core(graph.modules[module_index].module_identity) {
+        touched = body_touched(graph, before)
+        touches = body_touched(graph, after)
+    }
+    if touched.len() != touches.len() { return body_whole(module_index, "the edit changes the file's methods") }
+    loop method in touched {
+        if graph.modules[module_index].nominals.any(fn(nominal) { body_touched_other(nominal.methods, method.span, method.fields) }) || graph.modules[module_index].impls.any(fn(block) { body_touched_other(block.methods, method.span, method.fields) }) {
+            return body_whole(module_index, "a later step changed what a method touches")
+        }
+    }
+    // The module changes from here on. One reason is only known afterwards
+    // (body_returns); the graph is then of no use.
+    ^edited: [BodyEdited]{}
+    loop change in changes {
+        span: change.site.function.span
+        body: [loop statement in change.after.function.body { views.ast_copy_stmt(after.tables, after.tables, statement, ^graph.modules[module_index].program.tables) }]
+        body_put_item(^graph.modules[module_index].program.items, change.site, body)
+        declared: body_sites(graph.modules[module_index].declarations, span)
+        loop placed in declared {
+            if placed.function.span == span && placed.function.body.len() > 0 { body_put_item(^graph.modules[module_index].declarations, placed, body) }
+        }
+        body_put_rows(^graph.modules[module_index].functions, span, body)
+        loop index in 0..<graph.modules[module_index].impls.len() { body_put_rows(^graph.modules[module_index].impls[index].methods, span, body) }
+        loop index in 0..<graph.modules[module_index].nominals.len() { body_put_rows(^graph.modules[module_index].nominals[index].methods, span, body) }
+        // What the parser notes beside the tree, by position: the new body's.
+        inside: foundation.Span{start: change.open + base, end: change.after.function.span.end}
+        loop close in after.tables.call_closes {
+            if close.name_start >= inside.start && close.close_end <= inside.end { graph.modules[module_index].program.tables.call_closes.push(close.copy()) }
+        }
+        loop block in after.block_spans {
+            if block.start >= inside.start && block.end <= inside.end { graph.modules[module_index].program.block_spans.push(block) }
+        }
+        loop arm in after.else_arms {
+            if arm.table.start >= inside.start && arm.table.end <= inside.end { graph.modules[module_index].program.else_arms.push(arm.copy()) }
+        }
+        loop place in after.debug_sites {
+            if place.name_start >= inside.start && place.name_start < inside.end { graph.modules[module_index].program.debug_sites.push(place.copy()) }
+        }
+        loop fenced in after.fenced_statements {
+            if fenced.span.start >= inside.start && fenced.span.end <= inside.end { graph.modules[module_index].program.fenced_statements.push(fenced.copy()) }
+        }
+        edited.push(BodyEdited{item: change.site.item, block: change.site.block, method: change.site.method, name: names_mod.name_text(graph.interner.names, change.site.function.name)})
+    }
+    graph.modules[module_index].program.used_import_names = after.used_import_names.copy()
+    loop (at_method, method) in touched {
+        fields: touches[at_method].fields.copy()
+        if method.fields == fields { skip }
+        loop index in 0..<graph.modules[module_index].nominals.len() { body_put_touched(^graph.modules[module_index].nominals[index].methods, method.span, fields) }
+        loop index in 0..<graph.modules[module_index].impls.len() { body_put_touched(^graph.modules[module_index].impls[index].methods, method.span, fields) }
+    }
+    loop change in changes {
+        returns: body_returns(graph, module_index, change.site.function.span)
+        if returns != "" { return body_whole(module_index, returns) }
+    }
+    segment: graph.modules[module_index].source_segments[0].copy()
+    graph.modules[module_index].source_segments = body_segments(segment, changes, base, new, source_hash)
+    graph.modules[module_index].source = source
+    graph.modules[module_index].source_bytes = text.move()
+    graph.modules[module_index].text_start = base
+    BodyEdit{module_index: module_index, edited: edited, base: base}
+}
+}

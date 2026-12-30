@@ -11,7 +11,9 @@
 //   the generated string-asset block of Core/Text/Runtime/KernelUnicodeString.jet;
 //   Compiler/JetFoundation/Source/Names/IdentifierChars.jet: the identifier
 //     character classes and the rule's prose (IDENT_RULE_TEXT), and the
-//     identifier-rule block of Docs/Spec/spec.md written from that prose.
+//     identifier-rule block of Docs/Spec/spec.md written from that prose;
+//   Core/UI/FontData/Layout.bin: each scalar's bidirectional class and joining
+//     type, and the mirrored and bracket pairs, for core.ui.font.
 // Every input under Tests/Data/Unicode/Ucd is checked against
 // Tests/Data/Unicode/SHA256SUMS before it is read.
 // Usage (from the repository root):
@@ -43,6 +45,16 @@ INPUTS: [String]{
     "DerivedCoreProperties.txt",
     "PropList.txt",
 }
+
+LAYOUT_FILE: "Core/UI/FontData/Layout.bin"
+
+// The numbers core.ui.font knows the bidirectional classes and the joining
+// types by are their places here.
+BIDI_TAGS: [String]{"L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON", "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"}
+
+BIDI_NAMES: [String]{"Left_To_Right", "Right_To_Left", "Arabic_Letter", "European_Number", "European_Separator", "European_Terminator"}
+
+JOINING_TAGS: [String]{"U", "L", "R", "D", "C", "T"}
 
 HEADER: "// GENERATED FILE — do not hand-edit.\n// It stays committed: the compiler and every program build read it from the\n// checkout, and no build step runs this generator.\n// Source: Tools/Agent/UnicodeTables.jet against pinned Unicode 17.0.0 UCD.\n// Regenerate: jet Tools/Agent/UnicodeTables.jet\n// Every runtime lookup and Core text asset is emitted from this one run.\n"
 
@@ -127,7 +139,9 @@ Output: struct {
     bytes: [U8],
 }
 
-text_output: fn(path: String, text: String) -> Output { Output{path: path.copy(), bytes: text.bytes()} }
+text_output: fn(path: String, text: String) -> Output {
+    Output{path: path.copy(), bytes: text.bytes()}
+}
 
 Asset: struct {
     symbol: String,
@@ -216,7 +230,9 @@ hex_list: fn(text: String) -> [Int] TableError! {
     Ok(out)
 }
 
-decimal: fn(text: String) -> Int { Int.parse(text) !! panic("decimal: UCD field `{text}` is not an Int") }
+decimal: fn(text: String) -> Int {
+    Int.parse(text) !! panic("decimal: UCD field `{text}` is not an Int")
+}
 
 // The rows of a UCD property file: comments stripped, blank lines and rows
 // without a `;` field skipped.
@@ -1046,9 +1062,7 @@ subtract_spans: fn(included: [Span], excluded_list: [Span]) -> [Span] {
         loop ei < exc.len() && exc[ei].b < cur_a { ei += 1 }
         ^ej: ei
         loop ej < exc.len() && exc[ej].a <= cur_b {
-            if exc[ej].a > cur_a {
-                out.push(Span{a: cur_a, b: exc[ej].a - 1, label: 0})
-            }
+            if exc[ej].a > cur_a { out.push(Span{a: cur_a, b: exc[ej].a - 1, label: 0}) }
             cur_a = exc[ej].b + 1
             if cur_a > cur_b { break }
             ej += 1
@@ -1260,6 +1274,72 @@ identifier_chars_source: fn(ucd: Ucd, rule: String) -> String TableError! {
     Ok(lines.join("\n"))
 }
 
+// Big-endian: the counts of both tables (2 bytes each); for each range of one
+// value its first scalar (3 bytes) and joining type * 32 + bidirectional class;
+// for each mirrored scalar the scalar (4 bytes), its image (3 bytes) and
+// whether it opens (1) or closes (2) a pair of brackets.
+layout_data: fn(ucd: Ucd, sums: String) -[FS]> [U8] TableError! {
+    bidi: read_pinned("DerivedBidiClass.txt", sums)!
+    ^classes: [loop _ in 0..<(MAX_SCALAR + 1) { 0 }]
+    // The file names the class of unassigned scalars in its @missing lines.
+    ^missing: [String]{}
+    loop line in bidi.split("\n") {
+        named: line.partition("# @missing: ")
+        if named.sep != "" { missing.push(named.tail.copy()) }
+    }
+    loop row in prop_rows(missing.join("\n"))! {
+        tag: tag_index(BIDI_NAMES, row.fields[0])
+        if tag < 0 {
+            return Err(fail("DerivedBidiClass.txt: unknown default class {row.fields[0]}"))
+        }
+        loop cp in row.a..<(row.b + 1) { classes[cp] = tag }
+    }
+    loop row in prop_rows(bidi)! {
+        tag: tag_index(BIDI_TAGS, row.fields[0])
+        if tag < 0 { return Err(fail("DerivedBidiClass.txt: unknown class {row.fields[0]}")) }
+        loop cp in row.a..<(row.b + 1) { classes[cp] = tag }
+    }
+    // A mark or format character ArabicShaping.txt doesn't list is transparent.
+    ^joining: [loop _ in 0..<(MAX_SCALAR + 1) { 0 }]
+    transparent: tag_index(JOINING_TAGS, "T")
+    loop span in ucd.general_category {
+        if span.label != tag_index(GC_TAGS, "Mn") && span.label != tag_index(GC_TAGS, "Me") && span.label != tag_index(GC_TAGS, "Cf") {
+            skip
+        }
+        loop cp in span.a..<(span.b + 1) { joining[cp] = transparent }
+    }
+    loop row in prop_rows(read_pinned("ArabicShaping.txt", sums)!)! {
+        tag: tag_index(JOINING_TAGS, row.fields[1])
+        if tag < 0 { return Err(fail("ArabicShaping.txt: unknown joining type {row.fields[1]}")) }
+        joining[row.a] = tag
+    }
+    ^ranges: [Int]{}
+    ^last: -1
+    loop cp in 0..<(MAX_SCALAR + 1) {
+        value: joining[cp] * 32 + classes[cp]
+        if value != last { ranges.push(cp * 256 + value) }
+        last = value
+    }
+    ^sides: [Int:Int]{}
+    loop row in prop_rows(read_pinned("BidiBrackets.txt", sums)!)! {
+        sides[row.a] = if row.fields[1] == "o" { 1 } else { 2 }
+    }
+    mirrors: prop_rows(read_pinned("BidiMirroring.txt", sums)!)!
+    ^out: [U8]{}
+    push_be(^out, ranges.len(), 2)
+    push_be(^out, mirrors.len(), 2)
+    loop range in ranges { push_be(^out, range, 4) }
+    loop row in mirrors {
+        push_be(^out, row.a, 4)
+        push_be(^out, hex_value(row.fields[0])! * 256 + (sides.get(row.a) ?? 0), 4)
+    }
+    Ok(out)
+}
+
+push_be: fn(out: ^[U8], value: Int, width: Int) {
+    loop at in 0..<width { out.push(U8{(value >> ((width - 1 - at) * 8)) & 255}) }
+}
+
 generated: fn() -[FS]> [Output] TableError! {
     sums: files.read(SUMS_PATH) !! return Err(fail("cannot read {SUMS_PATH}: {err:Debug}"))
     ucd: read_ucd()!
@@ -1267,6 +1347,7 @@ generated: fn() -[FS]> [Output] TableError! {
     rule: identifier_rule(ucd)
     outputs.push(text_output(IDENT_CHARS_FILE, identifier_chars_source(ucd, rule)!))
     outputs.push(text_output(SPEC_FILE, spec_with_rule(rule)!))
+    outputs.push(Output{path: LAYOUT_FILE, bytes: layout_data(ucd, sums)!})
     assets: core_assets(ucd)!
     ^segmentation: [String]{}
     loop symbol in
@@ -1345,5 +1426,5 @@ run: fn() { print(tables_main(process.args()) !! process.fail(1, err.message)) }
 }
 
 #Test("the checked-in tables match the vendored inputs") {
-    assert_eq(tables_main([String]{"--check"}) !! err.message, "unicode-tables: 77 outputs are current")
+    assert_eq(tables_main([String]{"--check"}) !! err.message, "unicode-tables: 78 outputs are current")
 }

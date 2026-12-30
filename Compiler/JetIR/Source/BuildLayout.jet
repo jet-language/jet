@@ -47,7 +47,15 @@ layout_value_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
     false
 }
 
-// The statement: the handle, named after the binding, then the body.
+layout_constraint_type: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
+    if type_view2(m, p, untag2(m, p, ty)) == .Named(name) {
+        return name == "Constraint"
+    }
+    false
+}
+
+// The statement: the handle, named after the binding, then the body scoped to
+// that handle so foreign constraints cannot silently mutate another layout.
 layout_statement: fn(m: ^Module, p: Program, b: ^Builder, handle: foundation.TLocal, label: String, body: [Int], span: foundation.Span) {
     layout_ty: type_make2(^m, p, foundation.TypeView.Named{name: core_heads.CORE_LAYOUT})
     row: value_type2(^m, p, layout_ty) ?? {
@@ -61,7 +69,20 @@ layout_statement: fn(m: ^Module, p: Program, b: ^Builder, handle: foundation.TLo
     layout: runtime3(^m, ^b, "jet_rt_layout_new", [Int]{name}, row)
     b.fresh[layout] = true
     bind_local(^m, p, ^b, handle, layout, span)
+    bound: lookup_local(b, handle) ?? {
+        fail(^b, span, "missing bound layout handle")
+        return
+    }
+    handle_val: read_binding(m, ^b, bound)
+    word_row: word_row2(^m)
+    previous: runtime3(^m, ^b, "jet_rt_layout_enter", [Int]{handle_val}, word_row)
+    opened: tx_open(^b, TxFrame{stm: -1, snapshots: [TxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, layout_save: previous})
+    scope_open_meta(^b, b.transactions.len() - 1)
     stmts2(^m, p, ^b, body)
+    if failed2(b) { return }
+    scope_close(^m, ^b)
+    tx_close(^b, opened)
+    _: runtime3(^m, ^b, "jet_rt_layout_leave", [Int]{previous}, -1)
 }
 
 // A plain number in a layout expression: a constant LinExpr.

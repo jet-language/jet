@@ -169,6 +169,22 @@ x64_int_calls: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], at: In
     exact && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Int
 }
 
+// Whether instruction `at` calls only off its hot path, where that call
+// saves and loads back what lives across it: arithmetic, bits or a
+// comparison of Ints or words (a big Int's routine, a numeric stop), or an
+// Int's copy or drop (X64Select.jet ir_x64_int_route).
+x64_rare_calls: fn(m: shared3.Module, f: shared3.Function, at: Int) -> Bool {
+    op: f.op[at]
+    if op == {
+        .Drop | .Copy | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg -> {}
+        .Nop | .Const | .ConstText | .ConstBigInt | .Move | .DropList | .Close | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
+    }
+    if f.a[at] < 0 { return false }
+    kind: m.types[f.slot_type[f.a[at]]].kind
+    if kind == .Int { return true }
+    kind == .Word && op != .Drop && op != .Copy
+}
+
 // Whether Drop `at` is one of the operand drops an exact Int Add, Sub, Mul
 // or comparison right before it covers, which selects nothing itself
 // (X64Select.jet ir_x64_operand_drops, as it walks them; a comparison of
@@ -439,9 +455,9 @@ x64_leaf_open: fn(f: shared3.Function, masks: [Int], general: [Bool], starts: [I
 // that no instruction over their ranges writes (`masks`, ir_x64_scratches)
 // and no other slot holds: the slots of each callee-saved register together,
 // so the copies riding on it and the ranges sharing it stay together and the
-// leaf saves it no more, then each slot the scan sent home. A parameter
-// stays, as its import reads the argument registers in order. Bounded by
-// IR_X64_FILL_WORK.
+// leaf saves it no more, then each slot the scan sent home. A parameter goes
+// to r10 or r11 only, with the slots that share its register: its import
+// reads the argument registers in order. Bounded by IR_X64_FILL_WORK.
 x64_leaf_scratch: fn(f: shared3.Function, masks: [Int], general: [Bool], starts: [Int], ends: [Int], regs: ^[Int]) {
     count: starts.len()
     // Per instruction (from -1, a parameter's start): the registers slots
@@ -460,11 +476,16 @@ x64_leaf_scratch: fn(f: shared3.Function, masks: [Int], general: [Bool], starts:
         // A callee-saved register's slots move as one; each homed one alone.
         ^members: [Int]{}
         ^movable: true
+        ^imported: false
         loop slot in 0..<count {
             if regs[slot] != reg || starts[slot] > ends[slot] { skip }
-            if !general[slot] || slot < f.param_count || starts[slot] < 0 {
+            if !general[slot] || (slot >= f.param_count && starts[slot] < 0) {
                 movable = false
                 skip
+            }
+            if slot < f.param_count {
+                if reg < 0 { skip }
+                imported = true
             }
             members.push(slot)
         }
@@ -474,10 +495,12 @@ x64_leaf_scratch: fn(f: shared3.Function, masks: [Int], general: [Bool], starts:
             loop member in members { batches.push([Int]{member}) }
         }
         loop batch in batches {
-            ^barred: 0
+            ^barred: if imported { ~X64_HOME_SCRATCH } else { 0 }
             loop slot in batch {
                 work -= ends[slot] - starts[slot] + 1
-                loop at in starts[slot]..<(ends[slot] + 1) {
+                // A parameter is held from before the first instruction.
+                if starts[slot] < 0 { barred = barred | held[0] }
+                loop at in (if starts[slot] < 0 { 0 } else { starts[slot] })..<(ends[slot] + 1) {
                     barred = barred | masks[at] | held[at + 1]
                 }
             }
@@ -506,17 +529,22 @@ X64_CALL_SCRATCH: 0xfc7
 // for the address and r11 for a folded index.
 X64_MEMORY_SCRATCH: 0xc01
 
-// A quiet `#FFI(asm)` template's (ir_x64_asm_silent): every caller-saved
-// register but r8 and r9.
-X64_ASM_SCRATCH: 0xcc7
+// r10 and r11, which a memory access or a quiet value takes only for an
+// operand it finds in its frame home (ir_x64_tight).
+X64_HOME_SCRATCH: 0xc00
 
 // Per instruction of `f`, its scratch registers (ir_x64_scratch), and a
 // select's: an If with an Else whose arms hold only constants and word
 // arithmetic may run both and pick at its End (X64Select.jet
 // ir_x64_selectable), so its Else writes r10, which keeps the then arm's
-// value, and its End IR_X64_PICK_SCRATCH.
-x64_scratches: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], values: [Int]) -> [Int] {
-    ^masks: [loop at in 0..<f.op.len() { shared3.x64_scratch(m, f, consts, values, at) }]
+// value, and its End IR_X64_PICK_SCRATCH. With `held`, every slot that needs
+// a place has a register, so no instruction takes r10 or r11 for one that
+// lives in its home (ir_x64_tight).
+x64_scratches: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], values: [Int], held: Bool) -> [Int] {
+    ^masks: [loop at in 0..<f.op.len() {
+        mask: shared3.x64_scratch(m, f, consts, values, at)
+        if held && x64_tight(m, f, consts, at) { mask & ~X64_HOME_SCRATCH } else { mask }
+    }]
     loop at in 0..<f.op.len() {
         otherwise: f.b[at]
         if f.op[at] != .If || otherwise <= at || f.c[at] <= otherwise || f.c[at] >= f.op.len() {
@@ -538,6 +566,19 @@ x64_scratches: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], values
     masks
 }
 
+// Whether instruction `at` leaves r10 and r11 alone once its operands are in
+// registers: a memory access whose address is no constant, or a quiet value
+// (ir_x64_quiet) that is a move, a comparison or word arithmetic. An atomic,
+// an address and a select keep their masks.
+x64_tight: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], at: Int) -> Bool {
+    op: f.op[at]
+    if op == .Call {
+        return x64_asm_silent(m, f, at) && shared3.x64_asm_access_size(m, f, at) > 0 && !consts[f.args[f.b[at]]]
+    }
+    if op == .Load || op == .Store || op == .StreamStore { return f.a[at] >= 0 && !consts[f.a[at]] }
+    op == .Copy || op == .Move || op == .Add || op == .Sub || op == .Mul || op == .BitAnd || op == .BitOr || op == .BitXor || op == .Shl || op == .Shr || op == .Eq || op == .Ne || op == .Lt || op == .Le || op == .Gt || op == .Ge || op == .Neg || op == .Not
+}
+
 // Whether a select's arm may hold `op` (X64Select.jet ir_x64_select_safe).
 x64_arm_op: fn(op: shared3.Op2) -> Bool {
     op == .Nop || op == .Const || op == .Add || op == .Sub || op == .Mul || op == .BitAnd || op == .BitOr || op == .BitXor || op == .Div || op == .FloorDiv || op == .Mod || op == .Rem || op == .Shl || op == .Shr
@@ -545,7 +586,8 @@ x64_arm_op: fn(op: shared3.Op2) -> Bool {
 
 // Per instruction, its heat for the Float cost rule: the loops whose turns
 // run it (as for its spill weight), less one inside an If arm of its
-// innermost Loop, which may run on few of the Loop's turns; between 0 and 3.
+// innermost Loop, or after a way out of a Block there, which may run on few
+// of the Loop's turns; between 0 and 3.
 x64_heat: fn(hot: Int, armed: Bool) -> Int {
     level: if armed { hot - 1 } else { hot }
     if level <= 0 { return 0 }
@@ -568,8 +610,10 @@ x64_level_weight: fn(level: Int) -> Int {
 // the weight of the instructions before it, at that heat (ir_x64_heat) or
 // hotter, that may call and so clobber every xmm register (ir_x64_silent),
 // less the stop polls and traps, which keep them (X64Select.jet
-// ir_x64_call_out). Each costs a Float slot in an xmm register a store and
-// a load; a slot in its home pays one memory access per reference instead.
+// ir_x64_call_out), and the numbers' work, which calls for a big Int or a
+// stop only (ir_x64_rare_calls). Each costs a Float slot in an xmm register
+// a store and a load; a slot in its home pays one memory access per
+// reference instead.
 // The rule weighs both at the slot's hottest level only, so calls colder
 // than every use of the slot (a cold arm, the code after its loop) never
 // cost its hot loop a register.
@@ -579,7 +623,7 @@ x64_clobbers: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], values:
         ^sum: 0
         clobbers.push(0)
         loop at in 0..<f.op.len() {
-            keeps: heats[at] < level || shared3.x64_silent(m, f, consts, values, at) || (f.op[at] == .Call && shared3.x64_is_poll(m, f.a[at]))
+            keeps: heats[at] < level || shared3.x64_silent(m, f, consts, values, at) || (f.op[at] == .Call && shared3.x64_is_poll(m, f.a[at])) || x64_rare_calls(m, f, at)
             if !keeps { sum += x64_level_weight(heats[at]) }
             clobbers.push(sum)
         }
@@ -1819,10 +1863,13 @@ x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
 // A total doubled twice per turn of a Loop, across four calls per turn and
 // four more after the Loop. Straight in the Loop's body the calls cost more
 // moves than the total's six references there, and it lives in its home.
-// In an If arm, which may run on few turns, and after the Loop they are
-// colder than every use of it inside, so it keeps its xmm register.
+// In an If arm, which may run on few turns, after a way out of a Block in
+// the body (an early return read into the Loop), and after the Loop they are
+// colder than every use of it inside, so it keeps its xmm register; so are
+// the calls of four exact Int sums in the body, for big numbers only.
 #Test("A Float slot keeps its register over calls colder than its uses") {
-    loop cold in [false, true] {
+    loop shape in ["body", "arm", "block", "sums"] {
+        cold: shape != "body"
         ^m: shared3.module_new()
         float: shared3.scalar_type_row(^m, foundation.TYPE_ID_FLOAT)
         word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
@@ -1833,11 +1880,13 @@ x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         f.result = float
         total: shared3.slot2(^f, float, shared3.SlotKind.Local, shared3.intern_name(^m, "total"), 2)
         i: shared3.slot2(^f, word, shared3.SlotKind.Local, shared3.intern_name(^m, "i"), 2)
+        count: shared3.slot2(^f, shared3.scalar_type_row(^m, foundation.TYPE_ID_INT), shared3.SlotKind.Local, shared3.intern_name(^m, "count"), 2)
         n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
         one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0)
         done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
         ^_: shared3.emit2(^f, shared3.Op2.Const, total, 4607182418800017408, -1, -1, 2)
         ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 2)
+        ^_: shared3.emit2(^f, shared3.Op2.Const, count, 1, -1, -1, 2)
         ^_: shared3.emit2(^f, shared3.Op2.Const, n, 100, -1, -1, 2)
         ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 2)
         _: shared3.open2(^f, shared3.Op2.Block, 3)
@@ -1846,12 +1895,20 @@ x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
         ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 3)
         ^_: shared3.emit2(^f, shared3.Op2.Add, total, total, total, -1, 4)
         ^_: shared3.emit2(^f, shared3.Op2.Add, total, total, total, -1, 4)
-        if cold { ^_: shared3.open_if(^f, rare, 5) }
-        loop _ in 0..<4 {
-            none: shared3.args2(^f, [Int]{})
-            ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, tick, none, 0, 5)
+        if shape == "arm" { ^_: shared3.open_if(^f, rare, 5) }
+        if shape == "block" {
+            _: shared3.open2(^f, shared3.Op2.Block, 5)
+            ^_: shared3.open_if(^f, rare, 5)
+            ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 1, -1, -1, 5)
+            shared3.end2(^f, 5)
         }
-        if cold { shared3.end2(^f, 5) }
+        loop _ in 0..<4 {
+            if shape == "sums" { ^_: shared3.emit2(^f, shared3.Op2.Add, count, count, count, shared3.OVERFLOW_TRAP, 5) } else {
+                none: shared3.args2(^f, [Int]{})
+                ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, tick, none, 0, 5)
+            }
+        }
+        if shape == "arm" || shape == "block" { shared3.end2(^f, 5) }
         ^_: shared3.emit2(^f, shared3.Op2.Add, i, i, one, shared3.OVERFLOW_WRAP, 6)
         ^_: shared3.emit2(^f, shared3.Op2.Br, -1, 0, -1, -1, 6)
         shared3.end2(^f, 6)
@@ -1955,7 +2012,7 @@ IRX64Shape: struct {
 }
 
 x64_shape: fn(ty: Type2) -> IRX64Shape {
-    IRX64Shape{kind: ty.kind, size: ty.size, align: ty.align, signed: ty.signed, bits: ty.bits}
+    IRX64Shape{kind: ty.kind.copy(), size: ty.size, align: ty.align, signed: ty.signed, bits: ty.bits}
 }
 
 x64_class: fn(ty: IRX64Shape) -> IRX64Class {
@@ -2225,7 +2282,11 @@ x64_scratch: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) 
         .Call -> {
             if x64_tail_silent(m, f, at) { return X64_TAIL_SCRATCH }
             if x64_poll_silent(m, f, at) { return 0x1 }
-            if x64_asm_silent(m, f, at) { return X64_ASM_SCRATCH }
+            if x64_asm_silent(m, f, at) {
+                // One that is a memory access is selected as one.
+                if x64_asm_access_size(m, f, at) > 0 { return X64_MEMORY_SCRATCH }
+                return m.functions[f.a[at]].asm_writes
+            }
             X64_CALL_SCRATCH
         }
         .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Sqrt -> {
@@ -2341,6 +2402,19 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
                         else -> outer
                     },
                 )
+            }
+        }
+        // What follows a way out of a Block, to the Block's End, is the arm
+        // of the If that takes it not: `if a {leave} rest` is `if !a {rest}`.
+        // A way out past a Loop leaves that Loop, whose turns stay hot.
+        if has_float && (op == .Br || op == .BrIf) {
+            left_to: openers.len() - 1 - (if op == .Br { f.a[at] } else { f.b[at] })
+            ^inside: left_to >= 0
+            loop k in left_to..<openers.len() {
+                if inside && f.op[openers[k]] == .Loop { inside = false }
+            }
+            if inside {
+                loop k in left_to..<openers.len() { arms[k] = arms[k] + 1 }
             }
         }
         if op == .If { branches.push(at) }
@@ -2584,9 +2658,14 @@ x64_allocate_in: fn(m: Module, f: Function, fast_o0: Bool, scratch: ^IRX64AllocS
     regs: if {
         !has_general -> [loop _ in 0..<count { -1 }]
         leaf -> {
-            masks: x64_scratches(m, f, consts, values)
+            ^masks: x64_scratches(m, f, consts, values, false)
             spare: x64_leaf_open(f, masks, general, starts, ends)
             ^scanned: x64_scan(starts, ends, weights, general, spare, spare, X64_LEAF_WIDE, X64_LEAF_WIDE, fresh, partners, phis, aliases, X64_LEAF_REGISTERS, !fast_o0)
+            ^held: true
+            loop slot in 0..<count {
+                if general[slot] && scanned[slot] < 0 { held = false }
+            }
+            if held { masks = x64_scratches(m, f, consts, values, true) }
             x64_leaf_scratch(f, masks, general, starts, ends, ^scanned)
             scanned
         }

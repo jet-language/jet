@@ -23,7 +23,12 @@
 // `IterError` item that says which source and where. Permutations,
 // combinations and powersets are generators of core.math.combinatorics.
 
-use core.collections.set.[Rank]
+use {
+    builtin: jet_builtins
+    mem: core.mem
+    tasks_rt: jet.runtime.tasks
+    core.collections.set.[Rank]
+}
 
 /// Why a checked stream ended early. Items before it are valid output.
 ///
@@ -1078,6 +1083,51 @@ priv iter_is_empty: fn<T>(source: ^^Iter<T>) -> Bool {
     it.next() == None
 }
 
+// Renders each item as it is pulled, through the List `join`, so an item
+// reads the same on either and only one is held at a time.
+priv iter_join: fn<T>(source: ^^Iter<T>, separator: String) -> String {
+    ^it: source
+    first: it.next() ?? return ""
+    ^held: [T]{}
+    held.push(^^first)
+    ^out: held.join("")
+    loop {
+        item: it.next() ?? break
+        held.clear()
+        held.push(^^item)
+        out = "{out}{separator}{held.join("")}"
+    }
+    out
+}
+
+// The successes of a source of results in a list, or its first failure,
+// which ends the source there.
+priv iter_try_collect: fn<T, E>(source: ^^Iter<T E!>) -> [T] E! {
+    ^out: [T]{}
+    loop item in source { out.push(item!) }
+    out
+}
+
+priv iter_try_collect_option: fn<T>(source: ^^Iter<T?>) -> [T]? {
+    ^out: [T]{}
+    loop item in source { out.push(item ?? return None) }
+    Val(out)
+}
+
+// `try_map` over the mapped cursor: every success, or the first failure.
+priv iter_try_gather: fn<T, E>(source: ^^Iter<T E!>) -> Iter<T> E! {
+    rows: iter_try_collect<T, E>(source)!
+    rows.move().lazy()
+}
+
+priv iter_try_filter: fn<T, E>(source: ^^Iter<T>, test: fn(T) -> Bool E!) -> Iter<T> E! {
+    ^kept: [T]{}
+    loop item in source {
+        if test(item)! { kept.push(^^item) }
+    }
+    kept.move().lazy()
+}
+
 // Keep just the preceding key. A mapping computes each key once, including
 // the first one, and a descent drops the cursor without resuming it.
 priv ordered_cursor: fn<I: Iterator, T: Comparable, I.Item == T, I.Error == Never>(source: ^^I) -> Bool {
@@ -1236,19 +1286,271 @@ priv iter_average: fn<T: Numeric>(source: ^^Iter<T>) -> Float {
     if T == {
         Float -> floating / length
         F32 -> floating / length
-        else -> Float.from_int(whole) / length
+        else -> approx(whole) / length
     }
 }
 
+// Every `Iter<T>` is one heap block core.mem lays out (`__iter_make`): two code
+// addresses, then the cursor. The handle is the block's address, and dropping
+// one (JetIR BuildLazy.jet iter_handle_row), which retires the cursor and
+// frees the block, is the only thing the compiler does through that layout
+// itself. `next` and `manage` are code it builds for the cursor's type:
+//   next(cursor, slot): 1 with the next item moved into `slot`, 0 at the end;
+//   manage(cursor, what): ITER_RETIRE closes and drops the cursor, and the
+//   rest answer from the cursor's own member when it has one. ITER_EXTENT
+//   gives `__iter_extent`, the items left (-1 unknown), ITER_REPLAYS
+//   `__iter_replays`, whether the cursor can run again from its start, and
+//   ITER_REWIND runs `__iter_rewind`, which puts it there. A cursor without
+//   them has no known extent and gives its items once. A cursor whose item
+//   costs a box as an Option also has `__iter_fill`, which `next` calls to
+//   move the item straight into the slot. The compiler reads these members
+//   from Core's cursors only.
+priv ITER_RETIRE: I64{0}
+
+priv ITER_EXTENT: I64{1}
+
+priv ITER_REPLAYS: I64{2}
+
+priv ITER_REWIND: I64{3}
+
+// The Iter over `cursor`, whose code the compiler built.
+#Builtin.Role(.IterErase) priv __iter_erase: fn<T, C>(cursor: ^^C, next: I64, manage: I64) -> Iter<T> {
+    #Raw("the compiler built both for a cursor of this type") { mem.__iter_make<T, C>(^^cursor, next, manage) }
+}
+
+priv iter_ask: fn<T>(source: Iter<T>, what: I64) -> I64 {
+    #Raw("the block's code answers every `what` this module names") { mem.__iter_ask<T>(source, what) }
+}
+
+// How many items `source` has left, or -1 when only pulling it tells.
+priv __iter_extent_of: fn<T>(source: Iter<T>) -> I64 { iter_ask<T>(source, ITER_EXTENT) }
+
+priv iter_replays: fn<T>(source: Iter<T>) -> Bool { iter_ask<T>(source, ITER_REPLAYS) != I64{0} }
+
+// Puts a source that replays back at its start.
+priv iter_rewind: fn<T>(source: ^Iter<T>) {
+    mem.__iter_restart<T>(^source)
+    _: iter_ask<T>(source, ITER_REWIND)
+}
+
+// An item just pulled, until its pull hands it over: a stop between the two
+// ends it.
+priv PulledItem: struct<T> {
+    slot: *T,
+    held: Bool,
+
+    impl Close {
+        close: fn(^^self) {
+            if self.held { #Raw("the slot holds the item its pull moved in, which nobody took") { mem.__slot_drop<T>(self.slot) } }
+        }
+    }
+}
+
+// Moves the next item into `slot`, which holds none; false at the end.
+#Builtin.Role(.IterPull) priv __iter_pull: fn<T>(block: *U8, slot: *T) -> Bool {
+    pulled: #Raw("the caller lends a live Iter's block and a slot of its own that holds no value") { mem.__iter_advance<T>(block, slot) }
+    if !pulled { return false }
+    ^item: PulledItem<T>{slot: slot, held: true}
+    // Each item is one step of a compile-time run.
+    tasks_rt.comptime_work(I64{1})
+    item.held = false
+    true
+}
+
+#Builtin.Role(.IterToList) priv __iter_to_list: fn<T>(source: ^^Iter<T>) -> [T] {
+    ^items: [T]{}
+    loop item in source { items.push(^^item) }
+    items
+}
+
+// The items of a List the cursor took over. `storage` keeps its length, so
+// until the cursor holds it whoever does ends every item. The cursor moves
+// each item out once, at `at`; its Close ends the unread ones, in order, and
+// empties `storage`, whose own drop then only frees the buffer.
+priv ListCursor: struct<T> {
+    storage: [T],
+    items: *T,
+    count: I64,
+    at: I64,
+
+    __iter_fill: fn(^self, slot: *T) -> Bool {
+        if self.at >= self.count { return false }
+        at: self.at
+        self.at += I64{1}
+        #Raw("the slot holds no value, and item `at` moves out once") { mem.__slot_move<T>(self.items, at, slot) }
+        true
+    }
+
+    __iter_extent: fn(self) -> I64 { self.count - self.at }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.at >= self.count { return None }
+            at: self.at
+            self.at += I64{1}
+            item: #Raw("item `at` moves out once") { mem.__slot_take<T>(self.items, at) }
+            Val(item)
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) {
+            #Raw("the items before `at` moved out, and the rest end once here") { mem.__list_end<T>(self.storage, self.at) }
+        }
+    }
+}
+
+// The same List where its items copy and none holds a value with a Close or an
+// Atomic: a `cycle()` keeps them all, and each of its passes gives copies.
+priv ReplayListCursor: struct<T> {
+    list: ListCursor<T>,
+    // The next item of a cycle's pass; -1 outside a cycle.
+    pass: I64,
+
+    __iter_fill: fn(^self, slot: *T) -> Bool {
+        if self.pass < I64{0} { return self.list.__iter_fill(slot) }
+        item: self.next() ?? return false
+        #Raw("the slot holds no value") { mem.__slot_put<T>(slot, ^^item) }
+        true
+    }
+
+    __iter_extent: fn(self) -> I64 { self.list.__iter_extent() }
+
+    __iter_replays: fn(self) -> Bool { self.list.at == I64{0} }
+
+    __iter_rewind: fn(^self) { self.pass = I64{0} }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.pass < I64{0} { return self.list.next() }
+            if self.pass >= self.list.count { return None }
+            item: #Raw("a cycled List keeps every item") { mem.__slot_copy<T>(self.list.items, self.pass) }
+            self.pass += I64{1}
+            Val(item)
+        }
+    }
+}
+
+// `xs.lazy()`: the Iter over a List the caller gave up, whose `count` items
+// are at `items`.
+#Builtin.Role(.IterFromList) priv __iter_from_list: fn<T>(storage: ^^[T], items: *T, count: I64) -> Iter<T> {
+    ListCursor<T>{storage: storage, items: items, count: count, at: I64{0}}.__iter()
+}
+
+// `xs.lazy()` where a `cycle()` can copy the items (ReplayListCursor).
+#Builtin.Role(.IterFromCopies) priv __iter_from_copies: fn<T>(storage: ^^[T], items: *T, count: I64) -> Iter<T> {
+    ReplayListCursor<T>{list: ListCursor<T>{storage: storage, items: items, count: count, at: I64{0}}, pass: I64{-1}}.__iter()
+}
+
+priv IndexCursor: struct {
+    count: Int,
+    at: Int,
+
+    __iter_extent: fn(self) -> I64 { I64{if self.count > self.at { self.count - self.at } else { 0 }} }
+
+    __iter_replays: fn(self) -> Bool { self.at == 0 }
+
+    __iter_rewind: fn(^self) { self.at = 0 }
+
+    impl Iterator {
+        Item: Int,
+
+        next: fn(^self) -> Int? {
+            if self.at >= self.count { return None }
+            at: self.at
+            self.at += 1
+            Val(at)
+        }
+    }
+}
+
+// `xs.indexes()`, over the length of `xs`.
+#Builtin.Role(.IterIndexes) priv __iter_indexes: fn(count: Int) -> Iter<Int> { IndexCursor{count: count, at: 0}.__iter() }
+
+// `cycle()`: the source pipeline runs again from its start whenever it ends,
+// so every adapter in it, a map's callback included, runs once per source
+// item per pass and no item is kept between passes. A pass that gives none
+// (an empty source, a filter that keeps nothing) ends the cycle.
+priv CycleSource: struct<T> {
+    source: Iter<T>,
+    // Whether the running pass gave an item.
+    gave: Bool,
+
+    // Whether another pass starts after one that ended.
+    priv again: fn(^self) -> Bool {
+        if !self.gave { return false }
+        self.gave = false
+        iter_rewind<T>(^self.source)
+        true
+    }
+
+    __iter_fill: fn(^self, slot: *T) -> Bool {
+        loop {
+            pulled: #Raw("the source is live, and the slot holds no value until a pull fills it") { __iter_pull<T>(mem.__iter_block<T>(self.source), slot) }
+            if pulled {
+                self.gave = true
+                return true
+            }
+            if !self.again() { return false }
+        }
+    }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            loop {
+                if self.source.next() == .Val(item) {
+                    self.gave = true
+                    return Val(item)
+                }
+                if !self.again() { return None }
+            }
+        }
+    }
+}
+
+// A source runs again only when it is a List's Iter from `lazy()` or an index
+// count, unread, under adapters that keep no item from one pass to the next.
+// Any other (a generator, a user Iterator, lines, a channel, a nested Iter)
+// gives its items once, and cycling it is a stop, never a silent buffer.
+#Builtin.Role(.IterCycle) priv __iter_cycle: fn<T>(source: ^^Iter<T>) -> Iter<T> {
+    if !iter_replays<T>(source) { panic("cycle() needs a source it can run again") }
+    ^unread: source
+    iter_rewind<T>(^unread)
+    CycleSource<T>{source: unread, gave: false}.__iter()
+}
+
 // A positional view of an erased Iter. Only a demand for the next output
-// consumes the gap before it. The erasure boundary borrows the source and
-// the single position word for progress and replay; the cursor owns both.
+// consumes the gap before it.
 priv IterSlice: struct<T> {
     source: Iter<T>,
     offset: Int,
     stride: Int,
     limit: Int,
     emitted: I64,
+
+    __iter_extent: fn(self) -> I64 {
+        if self.limit >= 0 && Int{self.emitted} == self.limit { return I64{0} }
+        length: Int{__iter_extent_of<T>(self.source)}
+        if length < 0 { return I64{-1} }
+        gap: if self.emitted == I64{0} { self.offset } else { self.stride - 1 }
+        if length <= gap { return I64{0} }
+        rest: (length - gap - 1) /% self.stride + 1
+        left: self.limit - Int{self.emitted}
+        I64{if self.limit >= 0 && left < rest { left } else { rest }}
+    }
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.emitted = I64{0}
+        iter_rewind<T>(^self.source)
+    }
 
     impl Iterator {
         Item: T,
@@ -1283,25 +1585,33 @@ priv split_pieces: fn(text: String, separator: String, limit: Int) -> [String] {
 }
 
 priv take_source: fn<T>(source: ^^Iter<T>, count: Int) -> IterSlice<T> {
+    if count < 0 { panic("sequence count must be nonnegative") }
     IterSlice<T>{source: source, offset: 0, stride: 1, limit: count, emitted: I64{0}}
 }
 
 priv skip_source: fn<T>(source: ^^Iter<T>, count: Int) -> IterSlice<T> {
+    if count < 0 { panic("sequence count must be nonnegative") }
     IterSlice<T>{source: source, offset: count, stride: 1, limit: -1, emitted: I64{0}}
 }
 
 priv step_by_source: fn<T>(source: ^^Iter<T>, step: Int) -> IterSlice<T> {
+    if step <= 0 { panic("step_by requires a positive step") }
     IterSlice<T>{source: source, offset: 0, stride: step, limit: -1, emitted: I64{0}}
 }
 
-// The same positional view as a slice, with a one-to-one extent. Replay
-// resets the counter in place; even a partially read input starts at zero.
+// Each item beside its position, which a replay starts again from zero.
 priv IndexedSource: struct<T> {
     source: Iter<T>,
-    offset: Int,
-    stride: Int,
-    limit: Int,
     emitted: I64,
+
+    __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.emitted = I64{0}
+        iter_rewind<T>(^self.source)
+    }
 
     impl Iterator {
         Item: {idx: Int, item: T},
@@ -1316,7 +1626,7 @@ priv IndexedSource: struct<T> {
 }
 
 priv indexed_source: fn<T>(source: ^^Iter<T>) -> IndexedSource<T> {
-    IndexedSource<T>{source: source, offset: 0, stride: 1, limit: -1, emitted: I64{0}}
+    IndexedSource<T>{source: source, emitted: I64{0}}
 }
 
 // The positions alone: each item ends as its position is given.
@@ -1415,13 +1725,19 @@ priv windows_source: fn<T>(source: ^^Iter<T>, count: Int) -> WindowSource<T> {
     WindowSource<T>{source: source, held: [T]{}, needed: width, done: false}
 }
 
-// Predicate, filter, mapping, dedup and intersperse cursors keep one
-// resettable I64 phase word (`state`), zeroed by `cycle()` on each pass
-// restart while lending their upstream for replay and progress metadata.
+// The cursors with a `state` word keep their phase in it: zero before the
+// first pull, and again when a `cycle()` starts another pass.
 priv TakeWhileSource: struct<T> {
     source: Iter<T>,
     predicate: fn(T) -> Bool,
     state: I64,
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.state = I64{0}
+        iter_rewind<T>(^self.source)
+    }
 
     impl Iterator {
         Item: T,
@@ -1450,6 +1766,13 @@ priv SkipWhileSource: struct<T> {
     predicate: fn(T) -> Bool,
     state: I64,
 
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.state = I64{0}
+        iter_rewind<T>(^self.source)
+    }
+
     impl Iterator {
         Item: T,
 
@@ -1476,7 +1799,10 @@ priv skip_while_source: fn<T>(source: ^^Iter<T>, predicate: ^^fn(T) -> Bool) -> 
 priv FilterSource: struct<T> {
     source: Iter<T>,
     predicate: fn(T) -> Bool,
-    state: I64,
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) { iter_rewind<T>(^self.source) }
 
     impl Iterator {
         Item: T,
@@ -1491,13 +1817,18 @@ priv FilterSource: struct<T> {
 }
 
 priv filter_source: fn<T>(source: ^^Iter<T>, predicate: ^^fn(T) -> Bool) -> FilterSource<T> {
-    FilterSource<T>{source: source, predicate: predicate, state: I64{0}}
+    FilterSource<T>{source: source, predicate: predicate}
 }
 
 priv MapSource: struct<T, U> {
     source: Iter<T>,
     map_fn: fn(T) -> U,
-    state: I64,
+
+    __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) { iter_rewind<T>(^self.source) }
 
     impl Iterator {
         Item: U,
@@ -1510,7 +1841,33 @@ priv MapSource: struct<T, U> {
 }
 
 priv map_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(T) -> U) -> MapSource<T, U> {
-    MapSource<T, U>{source: source, map_fn: map_fn, state: I64{0}}
+    MapSource<T, U>{source: source, map_fn: map_fn}
+}
+
+// `map` whose callback takes each item (`fn(item: ^^T)`): the item moves in,
+// so the callback alone ends it.
+priv MapOwnedSource: struct<T, U> {
+    source: Iter<T>,
+    map_fn: fn(^^T) -> U,
+
+    __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) { iter_rewind<T>(^self.source) }
+
+    impl Iterator {
+        Item: U,
+
+        next: fn(^self) -> U? {
+            item: self.source.next() ?? return None
+            Val((self.map_fn)(^^item))
+        }
+    }
+}
+
+priv map_owned_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(^^T) -> U) -> MapOwnedSource<T, U> {
+    MapOwnedSource<T, U>{source: source, map_fn: map_fn}
 }
 
 priv FilterMapOptionSource: struct<T, U> {
@@ -1564,6 +1921,13 @@ priv DedupSource: struct<T: Equatable> {
     last: T?,
     state: I64,
 
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.state = I64{0}
+        iter_rewind<T>(^self.source)
+    }
+
     impl Iterator {
         Item: T,
 
@@ -1588,11 +1952,81 @@ priv dedup_source: fn<T: Equatable>(source: ^^Iter<T>) -> DedupSource<T> {
     DedupSource<T>{source: source, last: None, state: I64{0}}
 }
 
+// Keeps the last key, never an item.
+priv DedupBySource: struct<T, K: Equatable> {
+    source: Iter<T>,
+    key: fn(T) -> K,
+    last: K?,
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            loop {
+                item: self.source.next() ?? return None
+                key: (self.key)(item)
+                same: if self.last == .Val(prev) { prev == key } else { false }
+                if !same {
+                    self.last = Val(key.move())
+                    return Val(item)
+                }
+            }
+        }
+    }
+}
+
+priv dedup_by_source: fn<T, K: Equatable>(source: ^^Iter<T>, key: ^^fn(T) -> K) -> DedupBySource<T, K> {
+    DedupBySource<T, K>{source: source, key: key, last: None}
+}
+
+priv iter_take_rows: fn<T>(slot: ^[T]) -> [T] {
+    held: slot.move()
+    slot = [T]{}
+    held.move()
+}
+
+// Holds the open chunk; the item that starts the next one closes it.
+priv ChunkWhileSource: struct<T> {
+    source: Iter<T>,
+    same: fn(T, T) -> Bool,
+    open: [T],
+
+    impl Iterator {
+        Item: [T],
+
+        next: fn(^self) -> [T]? {
+            loop {
+                item: self.source.next() ?? {
+                    if self.open.len() == 0 { return None }
+                    return Val(iter_take_rows<T>(^self.open))
+                }
+                if self.open.len() > 0 && !(self.same)(self.open[self.open.len() - 1], item) {
+                    chunk: iter_take_rows<T>(^self.open)
+                    self.open.push(^^item)
+                    return Val(chunk)
+                }
+                self.open.push(^^item)
+            }
+        }
+    }
+}
+
+priv chunk_while_source: fn<T>(source: ^^Iter<T>, same: ^^fn(T, T) -> Bool) -> ChunkWhileSource<T> {
+    ChunkWhileSource<T>{source: source, same: same, open: [T]{}}
+}
+
 priv IntersperseSource: struct<T> {
     source: Iter<T>,
     separator: T,
     pending: T?,
     state: I64,
+
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.state = I64{0}
+        iter_rewind<T>(^self.source)
+    }
 
     impl Iterator {
         Item: T,
@@ -1622,6 +2056,13 @@ priv IntersperseWithSource: struct<T> {
     pending: T?,
     state: I64,
 
+    __iter_replays: fn(self) -> Bool { iter_replays<T>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.state = I64{0}
+        iter_rewind<T>(^self.source)
+    }
+
     impl Iterator {
         Item: T,
 
@@ -1649,6 +2090,13 @@ priv IntersperseWithUnitSource: struct {
     factory: fn(),
     pending: Int,
     state: I64,
+
+    __iter_replays: fn(self) -> Bool { iter_replays<()>(self.source) }
+
+    __iter_rewind: fn(^self) {
+        self.state = I64{0}
+        iter_rewind<()>(^self.source)
+    }
 
     impl Iterator {
         Item: (),
@@ -1699,10 +2147,86 @@ priv flat_map_source: fn<T, U>(source: ^^Iter<T>, map_fn: ^^fn(T) -> [U]) -> Fla
     FlatMapSource<T, U>{source: source, map_fn: map_fn, current: [U]{}}
 }
 
+priv FlattenSource: struct<T> {
+    source: Iter<[T]>,
+    current: [T],
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            loop {
+                if self.current.len() > 0 { return self.current.pop() }
+                ^row: self.source.next() ?? return None
+                row.reverse()
+                self.current = row.move()
+            }
+        }
+    }
+}
+
+priv flatten_source: fn<T>(source: ^^Iter<[T]>) -> FlattenSource<T> {
+    FlattenSource<T>{source: source, current: [T]{}}
+}
+
+// `flatten` over items that are Iters. `current` holds the one open child,
+// which ends before the next is pulled.
+priv FlattenItersSource: struct<T> {
+    source: Iter<Iter<T>>,
+    current: [Iter<T>],
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            loop {
+                if self.current.len() > 0 {
+                    if self.current[0].next() == .Val(item) { return Val(item) }
+                    _ended: self.current.pop() ?? return None
+                }
+                child: self.source.next() ?? return None
+                self.current.push(^^child)
+            }
+        }
+    }
+}
+
+priv flatten_iters_source: fn<T>(source: ^^Iter<Iter<T>>) -> FlattenItersSource<T> {
+    FlattenItersSource<T>{source: source, current: [Iter<T>]{}}
+}
+
+// `flatten` over items with an Iterator `next` of their own: the same walk,
+// and an ended child also closes before the next is pulled.
+priv FlattenCursorSource: struct<I: Iterator, I.Error == Never> {
+    source: Iter<I>,
+    current: [I],
+
+    impl Iterator {
+        Item: I.Item,
+
+        next: fn(^self) -> I.Item? {
+            loop {
+                if self.current.len() > 0 {
+                    if self.current[0].next() == .Val(item) { return Val(item) }
+                    _ended: self.current.pop() ?? return None
+                }
+                child: self.source.next() ?? return None
+                self.current.push(^^child)
+            }
+        }
+    }
+}
+
+priv flatten_cursor_source: fn<I: Iterator, I.Error == Never>(source: ^^Iter<I>) -> FlattenCursorSource<I> {
+    FlattenCursorSource<I>{source: source, current: [I]{}}
+}
+
 priv ScanSource: struct<T, S> {
     source: Iter<T>,
     acc: S,
     step: fn(S, T) -> S,
+
+    __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
 
     impl Iterator {
         Item: S,
@@ -1724,6 +2248,8 @@ priv ScanUnitSource: struct<T> {
     source: Iter<T>,
     step: fn((), T),
 
+    __iter_extent: fn(self) -> I64 { __iter_extent_of<T>(self.source) }
+
     impl Iterator {
         Item: (),
 
@@ -1739,16 +2265,23 @@ priv scan_unit_source: fn<T>(source: ^^Iter<T>, _seed: (), step: ^^fn((), T)) ->
     ScanUnitSource<T>{source: source, step: step}
 }
 
+// The items a counted cursor has left (RepeatSource says what the words mean).
+priv counted_extent: fn<T>(source: Iter<T>, ahead: I64, rest: I64) -> I64 {
+    if ahead < I64{0} { return rest }
+    length: __iter_extent_of<T>(source)
+    if length <= I64{0} { return length }
+    total: if ahead == I64{0} { rest } else { length + rest }
+    if total < I64{0} { I64{0} } else { total }
+}
+
 // `repeat(n)` (whole rounds) and `cycle(n)` (items) over an erased Iter. The
 // first pass hands each item on as it is pulled and keeps a copy only when
 // a later output replays it. Once the source ends it is dropped and the
 // copies replay. A negative count is zero; a zero count never pulls.
 //
-// A counted cursor keeps its progress extent current in two words the
-// erasure boundary lends with its `source` (JetIR ir_counted_extent,
-// runtime iter_counted_remaining). `extent_ahead` says how the source's
-// rest counts: -1 not at all, the total being `extent_rest` (-1 when
-// unknown); 0 only whether it is empty, the total then being `extent_rest`;
+// A counted cursor keeps its progress extent current in two words that
+// counted_extent reads. `extent_ahead` says how the source's rest counts:
+// -1 not at all, the total being `extent_rest` (-1 when unknown); 0 only whether it is empty, the total then being `extent_rest`;
 // 1 item for item, the total being the source's rest plus `extent_rest`.
 // A count past I64 reports no total; it still counts in full.
 priv RepeatSource: struct<T> {
@@ -1762,6 +2295,8 @@ priv RepeatSource: struct<T> {
     rounds: Bool,
     extent_ahead: I64,
     extent_rest: I64,
+
+    __iter_extent: fn(self) -> I64 { counted_extent<T>(self.source, self.extent_ahead, self.extent_rest) }
 
     // A cycle that has given an item gives its count less the items given,
     // whatever its source has left; a repeat's extent never moves.
@@ -1835,6 +2370,8 @@ priv DropLastSource: struct<T> {
     oldest: Int,
     extent_ahead: I64,
     extent_rest: I64,
+
+    __iter_extent: fn(self) -> I64 { counted_extent<T>(self.source, self.extent_ahead, self.extent_rest) }
 
     impl Iterator {
         Item: T,
@@ -2034,6 +2571,149 @@ priv list_source: fn<T>(source: ^^[T]) -> ListSource<T> {
     ^pending: source
     pending.reverse()
     ListSource<T>{pending: pending}
+}
+
+// The pieces of a text split. `at` is the byte where the next piece starts.
+// An empty separator gives an empty piece, one per character, then an empty
+// one: `at` is -1 before the first, and `raw` holds the bytes that show where
+// a character ends. Any other separator leaves `raw` empty.
+priv SplitCursor: struct {
+    text: String,
+    separator: String,
+    raw: [U8],
+    size: Int,
+    at: Int,
+    spent: Bool,
+
+    // The next piece, while one is left.
+    priv cut: fn(^self) -> String {
+        start: self.at
+        if self.separator.is_empty() {
+            if start < 0 {
+                self.at = 0
+                return ""
+            }
+            if start == self.size {
+                self.spent = true
+                return ""
+            }
+            ^end: start + 1
+            loop end < self.size && (self.raw[end] & U8{192}) == U8{128} { end += 1 }
+            self.at = end
+            return self.text.byte_slice(start..<end)
+        }
+        piece: self.text.byte_slice(start..<self.size).before(self.separator)
+        end: start + piece.count_bytes()
+        if end == self.size { self.spent = true } else { self.at = end + self.separator.count_bytes() }
+        piece
+    }
+
+    __iter_fill: fn(^self, slot: *String) -> Bool {
+        if self.spent { return false }
+        #Raw("the slot holds no value") { mem.__slot_put<String>(slot, self.cut()) }
+        true
+    }
+
+    impl Iterator {
+        Item: String,
+
+        next: fn(^self) -> String? {
+            if self.spent { return None }
+            Val(self.cut())
+        }
+    }
+}
+
+// `text.split(separator)` where no loop walks the pieces in place.
+#Builtin.Role(.StringSplit) priv __string_split: fn(text: String, separator: String) -> Iter<String> {
+    whole: separator.is_empty()
+    SplitCursor{
+        text: text.copy(),
+        separator: separator.copy(),
+        raw: if whole { text.bytes() } else { [U8]{} },
+        size: text.count_bytes(),
+        at: if whole { -1 } else { 0 },
+        spent: false
+    }.__iter()
+}
+
+// `text.rsplit(separator)`: the matches are the rightmost ones that do not
+// overlap, which differ from split's for a separator that overlaps itself.
+// The pieces come out in the text's order, so all of them are cut first.
+#Builtin.Role(.StringRsplit) priv __string_rsplit: fn(text: String, separator: String) -> Iter<String> {
+    if separator.is_empty() { return __string_split(text, separator) }
+    raw: text.bytes()
+    mark: separator.bytes()
+    ^pieces: [String]{}
+    ^end: raw.len()
+    ^at: end - mark.len()
+    loop at >= 0 {
+        ^same: 0
+        loop same < mark.len() && raw[at + same] == mark[same] { same += 1 }
+        if same == mark.len() {
+            pieces.push(text.byte_slice(at + same..<end))
+            end = at
+            at -= mark.len()
+        } else { at -= 1 }
+    }
+    pieces.push(text.byte_slice(0..<end))
+    pieces.reverse()
+    pieces.move().lazy()
+}
+
+#Test("a split Iter gives every piece once, an empty separator every character between two empty pieces") {
+    assert_eq(__string_split("a,,b,", ",").to_list(), ["a", "", "b", ""])
+    assert_eq(__string_split("", ",").to_list(), [""])
+    assert_eq(__string_split("plain", ",").to_list(), ["plain"])
+    assert_eq(__string_split("ababa", "aba").to_list(), ["", "ba"])
+    assert_eq(__string_split("aé中", "").to_list(), ["", "a", "é", "中", ""])
+    assert_eq(__string_split("", "").to_list(), ["", ""])
+    ^walked: __string_split("a--b", "--")
+    assert_eq(walked.next(), Val("a"))
+    assert_eq(walked.next(), Val("b"))
+    assert_eq(walked.next(), None)
+    assert_eq(walked.next(), None)
+}
+
+#Test("a reverse split keeps the rightmost matches and the text's order") {
+    assert_eq(__string_rsplit("a,,b,", ",").to_list(), ["a", "", "b", ""])
+    assert_eq(__string_rsplit("ababa", "aba").to_list(), ["ab", ""])
+    assert_eq(__string_rsplit("", ",").to_list(), [""])
+    assert_eq(__string_rsplit("é中é", "é").to_list(), ["", "中", ""])
+    assert_eq(__string_rsplit("ab", "").to_list(), ["", "a", "b", ""])
+}
+
+// The stream a generator returns. `state` is the runtime's record of its
+// producer task (JetRuntime Generator.jet), which this cursor owns: closing it
+// cancels the producer and waits out its cleanup. `item` is the state's slot
+// for the value handed over and `held` the word that says it holds one.
+priv StreamSource: struct<T> {
+    state: I64,
+    held: *I64,
+    item: *T,
+
+    __iter_fill: fn(^self, slot: *T) -> Bool {
+        tasks_rt.generator_pull(self.state)
+        #Raw("both words are the live state's, the producer waits for the next pull while a value is held, and the slot holds none") { mem.__held_move<T>(self.held, self.item, slot) }
+    }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            tasks_rt.generator_pull(self.state)
+            #Raw("both words are the live state's, and the producer waits for the next pull while a value is held") { mem.__held_take<T>(self.held, self.item) }
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) { tasks_rt.generator_release(self.state) }
+    }
+}
+
+// The value a generator call gives, over the state its lowering made.
+#Builtin.Role(.StreamSource) priv __stream_source: fn<T>(state: I64, held: *I64, item: *T) -> Iter<T> {
+    StreamSource<T>{state: state, held: held, item: item}.__iter()
 }
 
 // An already erased column is the full positional view of its input.

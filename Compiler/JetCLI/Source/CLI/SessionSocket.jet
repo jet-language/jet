@@ -7,6 +7,8 @@ use {
     cli_files: core.files
     cli_sys: core.sys
     linux: jet_backend.linux
+    linux_x64_syscalls: jet_backend.linux_x64_syscalls
+    loader: jet_backend.loader
     compiler_service: jet_foundation.compiler_service
 }
 use sha256: jet_foundation.sha256
@@ -124,6 +126,7 @@ session_chmod: fn(path: String, mode: Int) -> Bool {
         return false
     }
     // chmod(2) with a NUL-terminated path in a live mapped buffer.
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_CHMOD, buf, mode, 0, 0, 0)
     res: Int{linux.os_chmod_i64(I64{buf}, I64{mode})}
     ^_: linux.os_unmap(buf, 4096)
     res == 0
@@ -142,6 +145,7 @@ session_unlink: fn(path: String) -> Bool {
         return false
     }
     // unlink(2) with a NUL-terminated path in a live mapped buffer.
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_UNLINK, buf, 0, 0, 0, 0)
     res: Int{linux.os_unlink_i64(I64{buf})}
     ^_: linux.os_unmap(buf, 4096)
     res == 0
@@ -164,6 +168,7 @@ session_try_lock_file: fn(path: String) -> Int {
     flags: SESSION_O_RDWR | SESSION_O_CREAT | SESSION_O_NOFOLLOW | SESSION_O_CLOEXEC
     // openat(2) with O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped
     // memory.
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, buf, flags, 0o600, 0)
     fd: Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{buf}, I64{flags}, I64{0o600})}
     ^_: linux.os_unmap(buf, 4096)
     if fd < 0 { return -2 }
@@ -281,6 +286,7 @@ session_open_dir: fn(dir: String) -> Int {
     flags: SESSION_O_PATH | SESSION_O_DIRECTORY | SESSION_O_NOFOLLOW | SESSION_O_CLOEXEC
     // openat(2) with O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC on a NUL-terminated
     // path in mapped memory.
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, buf, flags, 0, 0)
     fd: Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{buf}, I64{flags}, I64{0})}
     ^_: linux.os_unmap(buf, 4096)
     if fd < 0 { return -1 }
@@ -314,6 +320,7 @@ session_unix_listen: fn(socket_path: String) -> Int {
     address: session_address(socket_path) ?? return -1
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_NONBLOCK | SESSION_SOCK_CLOEXEC
     // socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0).
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0)
     fd: Int{linux.os_socket_i64(I64{SESSION_AF_UNIX}, I64{sock_type}, I64{0})}
     if fd < 0 {
         shared5.session_close_fd(address.dir_fd)
@@ -423,6 +430,7 @@ session_chdir: fn(path: String) -> Bool {
         return false
     }
     // chdir(2) with a NUL-terminated path in a live mapped buffer.
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_CHDIR, buf, 0, 0, 0, 0)
     res: Int{linux.os_chdir_i64(I64{buf})}
     ^_: linux.os_unmap(buf, 4096)
     res == 0
@@ -445,6 +453,7 @@ session_unix_connect: fn(socket_path: String) -> Int {
     address: session_address(socket_path) ?? return -1
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_CLOEXEC
     // socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0).
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0)
     fd: Int{linux.os_socket_i64(I64{SESSION_AF_UNIX}, I64{sock_type}, I64{0})}
     if fd < 0 {
         session_close_fd(address.dir_fd)
@@ -467,6 +476,7 @@ session_unix_connect: fn(socket_path: String) -> Int {
         return -1
     }
     ^res: -linux.OS_EINTR
+    loader.loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_CONNECT, fd, buf, addrlen, 0, 0)
     loop res == -linux.OS_EINTR {
         // connect(2) AF_UNIX sockaddr_un in live mapped memory.
         res = Int{linux.os_connect_i64(I64{fd}, I64{buf}, I64{addrlen})}

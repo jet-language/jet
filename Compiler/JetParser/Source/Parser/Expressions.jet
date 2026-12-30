@@ -73,14 +73,18 @@ compare_direction: fn(kind: Int) -> Int {
 }
 
 expression_comparison_boundary: fn(kind: Int) -> Bool {
-    is_relational(kind) || kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_COMPARE || kind == lexer.TOKEN_DOT_DOT || kind == lexer.TOKEN_DOT_DOT_LT
+    expression_comparison_token(kind) || kind == lexer.TOKEN_DOT_DOT || kind == lexer.TOKEN_DOT_DOT_LT
 }
 
 expression_comparison_token: fn(kind: Int) -> Bool {
-    is_relational(kind) || kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_COMPARE
+    is_relational(kind) || non_chainable_comparison(kind)
 }
 
-// A comparison after `==`, `!=` or `<=>`, or an equality after a relational
+non_chainable_comparison: fn(kind: Int) -> Bool {
+    kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_COMPARE
+}
+
+// A comparison after `==`, `!=` or `<=>`, or any of these after a relational
 // chain, is fatal.
 report_chained_comparison: fn(state: ^shared.State) {
     span: shared.current2(^state).span
@@ -345,8 +349,8 @@ parse_operator_level: fn(state: ^shared.State, minimum: Int, depth: Int, allow_s
                 turn: shared.current2(^state)
                 shared.add_fatal_code(^state, "E0333", turn.span, "this comparison chain changes direction", "a chain like `0 <= sev < 10` reads in one direction; mixing `<` and `>` in one chain is almost always a mistake and has no single meaning", "split it into two comparisons joined with `&&`")
             }
-            // `==` and `!=` never extend a relational chain.
-            if shared.current_kind(^state) == lexer.TOKEN_EQ_EQ || shared.current_kind(^state) == lexer.TOKEN_NOT_EQ {
+            // Equality and three-way comparisons never extend a chain.
+            if non_chainable_comparison(shared.current_kind(^state)) {
                 report_chained_comparison(^state)
             }
             chain_span: shared.cover(left.span, end)
@@ -374,7 +378,7 @@ parse_operator_level: fn(state: ^shared.State, minimum: Int, depth: Int, allow_s
             check_mixed_logic(^state, right)
         }
         // `==`, `!=` and `<=>` never chain: any comparison after one is E0003.
-        if (operator == lexer.TOKEN_EQ_EQ || operator == lexer.TOKEN_NOT_EQ || operator == lexer.TOKEN_COMPARE) && expression_comparison_token(shared.current_kind(^state)) {
+        if non_chainable_comparison(operator) && expression_comparison_token(shared.current_kind(^state)) {
             report_chained_comparison(^state)
         }
         ^right_value: right.expr.copy()

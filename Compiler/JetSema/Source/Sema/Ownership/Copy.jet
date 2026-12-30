@@ -13,6 +13,7 @@ use {
     names_mod: jet_foundation.names
     runtime_handles: jet_foundation.runtime_handles
     threads_mod: jet_foundation.threads
+    type_constraints: jet_foundation.type_constraints
     type_i_ds: jet_foundation.type_i_ds
     types_mod: jet_foundation.types
 }
@@ -116,6 +117,8 @@ Walk: struct {
     // whether a copy of a type copies that parameter's values
     // (sema_copy_generic_reach); empty for every other walk.
     noncopy_param: String,
+    // The associated types of type parameters (`I.Item`) the walk met.
+    paths: [String],
 }
 
 WalkRow: struct {
@@ -340,7 +343,19 @@ generic_param_facts: fn(type_delta: [foundation.InternerDelta], ty: foundation.T
             return Val(type_facts_known(false, !resource, false, false, resource, true))
         }
     }
-    None
+    // An associated type of a parameter (`I.Item`) stands for a type the call
+    // settles, as the parameter itself does. A longer path than the calls
+    // answer (GenericCrossings.jet) stays unknown.
+    if !shared3.ownership_head_is_generic_path(graph.interner, type_delta, ty, params) { return None }
+    path: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+    if type_constraints.projection_depth(path) > shared3.PROJECTION_CALL_DEPTH { return None }
+    ^resource: false
+    loop param in params {
+        loop text in param.constraints {
+            if type_constraints.parse_type_constraint(text) == .Val(constraint) && constraint == .ProjectionBound(target, bound) && target == path && bound == "Close" { resource = true }
+        }
+    }
+    Val(type_facts_known(false, !resource, false, false, resource, true))
 }
 
 named_facts: fn(type_delta: ^[foundation.InternerDelta],
@@ -945,6 +960,7 @@ walk3: fn() -> Walk {
         pending: [Int]{-1},
         scc: [SccMember]{},
         noncopy_param: "",
+        paths: [String]{},
     }
 }
 
@@ -1124,14 +1140,16 @@ nominal_has_impl: fn(type_delta: ^[foundation.InternerDelta],
 ) -> {known: Bool, value: Bool} {
     if nominal.source == .SourceAST(item) {
         loop block in registration_item_trait_blocks(item) {
-            if graph_name_text(graph, block.trait_name) == trait_name || graph_name_text(graph, block.trait_name).ends_with(".{trait_name}") {
+            if type_builtin_trait_is(^type_delta, graph, nominal.symbol.module_identity, graph_name_text(graph, block.trait_name), trait_name) {
                 return {known: true, value: true}
             }
         }
     }
     if graph.impl_traits_indexed {
-        if registration_impl_trait_name_slot(graph, trait_name) == .Val(found) {
-            loop impl_row in graph.impl_trait_name_buckets[found] {
+        if registration_owned_trait_slot(graph, trait_name) == .Val(found) {
+            loop impl_row in graph.impl_trait_buckets[found] {
+                written: graph.modules[impl_row.module_index].impls[impl_row.row].trait_name ?? skip
+                if !type_builtin_trait_is(^type_delta, graph, graph.modules[impl_row.module_index].module_identity, written, trait_name) { skip }
                 target_matches: type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal) ?? skip
                 if target_matches { return {known: true, value: true} }
             }
@@ -1140,14 +1158,8 @@ nominal_has_impl: fn(type_delta: ^[foundation.InternerDelta],
     }
     loop graph_module in graph.modules {
         loop implementation in graph_module.impls {
-            ^trait_matches: false
-            if implementation.trait_name == .Val(implementation_trait) {
-                if implementation_trait == trait_name { trait_matches = true }
-            }
-            if implementation.trait_symbol == .Val(trait_symbol) {
-                if trait_symbol.name == trait_name { trait_matches = true }
-            }
-            if !trait_matches { skip }
+            written: implementation.trait_name ?? skip
+            if !type_builtin_trait_is(^type_delta, graph, implementation.source_module_identity, written, trait_name) { skip }
             target_matches: type_graph_impl_matches_nominal(^type_delta, graph, implementation, nominal) ?? skip
             if target_matches { return {known: true, value: true} }
         }
@@ -1157,9 +1169,9 @@ nominal_has_impl: fn(type_delta: ^[foundation.InternerDelta],
 
 // Whether `param` is bounded by the trait named `bound_name`. A bound is a
 // registered trait id, so only a graph carries one.
-generic_bound: fn(param: foundation.TGenericParam, bound_name: String, graph: RegistrationGraph) -> Bool {
+generic_bound: fn(param: foundation.TGenericParam, bound_name: String, _graph: RegistrationGraph) -> Bool {
     loop bound in param.bounds {
-        if foundation.symbol_key_names(types_mod.symbol_table_key(graph.symbols, bound), bound_name) { return true }
+        if types_mod.symbol_owned_trait_name(bound) == bound_name { return true }
     }
     false
 }
@@ -1174,8 +1186,14 @@ type_facts: fn(type_delta: ^[foundation.InternerDelta],
 ) -> TypeFacts {
     kind: foundation.types_kind(graph.interner, type_delta, ty)
     if generic_params.len() > 0 && (kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Never) && generic_param_facts(type_delta, ty, generic_params, graph) == .Val(facts) {
-        if walk.noncopy_param != "" && ownership_head_is(graph.interner, type_delta, ty, walk.noncopy_param) {
-            return type_facts_known(false, false, false, false, false, true)
+        if walk.noncopy_param != "" {
+            if ownership_head_is(graph.interner, type_delta, ty, walk.noncopy_param) {
+                return type_facts_known(false, false, false, false, false, true)
+            }
+            if ownership_head_is_generic_path(graph.interner, type_delta, ty, generic_params) {
+                path: type_i_ds.types_a_name_text(graph.interner, type_delta, ty)
+                if !walk.paths.contains(path) { walk.paths.push(path) }
+            }
         }
         return facts
     }
@@ -1396,8 +1414,9 @@ classify: fn(type_delta: ^[foundation.InternerDelta],
 // The type parameters whose values a copy of `ty` copies: each one that,
 // standing for a type that never copies, makes `ty` refuse its copy. A
 // `Shared<T>` copy shares its `T`, so it reaches none; `[T]` and a struct
-// that stores a `T` reach `T`. Each call to the generic code decides with
-// its type argument (GenericDuties.jet).
+// that stores a `T` reach `T`. An associated type (`I.Item`) is reached under
+// its path. Each call to the generic code decides with its type argument
+// (GenericDuties.jet).
 generic_reach: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, generic_params: [foundation.TGenericParam]) -> [CrossingGenericReach] {
     graph: program.registration_graph
     if generic_params.len() == 0 || !ownership_type_mentions_generic(graph.interner, type_delta, ty, generic_params) {
@@ -1405,14 +1424,26 @@ generic_reach: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID
     }
     caller: type_module_row(graph, environment.module_identity)
     head: if foundation.types_kind(graph.interner, type_delta, ty) == foundation.TypeKind.Named { type_i_ds.types_a_name_text(graph.interner, type_delta, ty) } else { "" }
-    [loop param in generic_params {
+    ^names: [loop param in generic_params {
         if !ownership_type_mentions_generic_named(graph.interner, type_delta, ty, generic_params, param.name) { skip }
-        ^walk: walk3()
-        walk.noncopy_param = param.name.copy()
-        facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
-        if !facts.complete || facts.cloneable { skip }
-        CrossingGenericReach{param: param.name.copy(), whole: head == param.name}
+        param.name.copy()
     }]
+    ^reaches: [CrossingGenericReach]{}
+    ^cursor: 0
+    loop cursor < names.len() {
+        name: names[cursor].copy()
+        cursor += 1
+        ^walk: walk3()
+        walk.noncopy_param = name.copy()
+        facts: type_facts(^type_delta, ty, graph, program.copy_facts, caller, generic_params, ^walk)
+        // Every walk meets every path, so the parameters' walks list them.
+        loop path in walk.paths.move() {
+            if !names.contains(path) { names.push(path) }
+        }
+        if !facts.complete || facts.cloneable { skip }
+        reaches.push(CrossingGenericReach{param: name.copy(), whole: head == name})
+    }
+    reaches
 }
 
 // sema_copy_hidden_fact for a copy of a `ty` value that is no view.

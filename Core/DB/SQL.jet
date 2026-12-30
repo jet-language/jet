@@ -26,6 +26,7 @@ use {
     core.grammar.sink.[GrammarSink]
     sql_text: core.text.runtime.kernel_unicode_string
     sql_math: core.math
+    record: __core_db_record
     sql_fixed: core.prelude.runtime.kernel_fixed_arithmetic
 }
 
@@ -472,32 +473,26 @@ JetSQLResultRow: struct {
 }
 
 /// Whether cell text `left` stands in `operator` to literal `right`, compared
-/// as the literal's type when the cell parses as it.
+/// numerically for two numbers and as the literal's type otherwise.
 ///
 /// ```jet
 /// compare_sql_cell("10", ">", "9") // => true
 /// compare_sql_cell("ada", "=", "'ada'") // => true
 /// ```
 compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool {
-    literal: JetSQLValue.literal(right)
-    ^value: JetSQLValue?{None}
-    if literal == {
-        .Int(_) -> {
-            if internal.parse_i64(left) == .Val(number) { value = Val(.Int(number)) }
+    __cell_matches(.Text(left.copy()), operator, JetSQLValue.literal(right))
+}
+
+priv __cell_matches: fn(cell: JetSQLValue, operator: String, literal: JetSQLValue) -> Bool {
+    if cell == .Text(left) {
+        if literal == .Int(_) || literal == .Float(_) {
+            if internal.numeric_cell(left) == .Val(number) { return internal.sql_compare(number, operator, literal) }
         }
-        .Float(_) -> {
-            if internal.parse_float(left) == .Val(number) { value = Val(.Float(number)) }
+        if literal == .Bool(_) && (left == "true" || left == "false") {
+            return internal.sql_compare(.Bool(left == "true"), operator, literal)
         }
-        .Bool(_) -> {
-            if left == {
-                "true" -> value = Val(.Bool(true))
-                "false" -> value = Val(.Bool(false))
-                else -> {}
-            }
-        }
-        .Null | .Text(_) -> {}
     }
-    internal.sql_compare(value ?? JetSQLValue.Text(left.copy()), operator, literal)
+    internal.sql_compare(cell, operator, literal)
 }
 
 // The analytics row queries of `core.data` and CSV check every field a query
@@ -505,6 +500,25 @@ compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool {
 priv __validate_query_fields: fn(query: JetSQLQuery, fields: [String], label: String) Err! {
     names: Set.from(fields)
     internal.validate_sql_query_schema(query, fn(field: String) { names.has(field) }, label)!
+}
+
+// Give each analytics cell one storage class before sorting. Choosing
+// between text and numbers for each pair separately makes 2 < 10 < 1a < 2.
+priv __cell_key: fn(cell: ^^JetSQLValue) -> JetSQLValue {
+    if cell == .Text(text) && internal.numeric_cell(text) == .Val(number) { return number }
+    cell
+}
+
+// Sort positions so the retained cells are never moved. Descending SQL
+// reverses the input-position tie break along with the value comparison.
+priv __cell_positions: fn(keys: [JetSQLValue], descending: Bool) -> [Int] {
+    ^positions: [loop index in 0..<keys.len() { index }]
+    positions.sort_by(fn(left: Int, right: Int) {
+        ^order: internal.sql_compare_values(keys[left], keys[right])
+        if order == Ordering.Equal { order = left <=> right }
+        if descending { internal.reverse_order(order) } else { order }
+    })
+    positions
 }
 
 // The ORDER BY column number of a query, counted from one, or None when it
@@ -708,6 +722,12 @@ priv internal: module {
         false
     }
 
+    numeric_cell: fn(text: String) -> JetSQLValue? {
+        if parse_i64(text) == .Val(number) { return Val(.Int(number)) }
+        if parse_float(text) == .Val(number) { return Val(.Float(number)) }
+        None
+    }
+
     value_number: fn(value: JetSQLValue) -> Float? {
         if value == {
             .Int(number) -> Val(approx(number))
@@ -773,23 +793,39 @@ priv internal: module {
         Ok()
     }
 
+    // SQLite stores a numeric NaN as NULL. The spelling "NaN" in a
+    // text cell remains text under NUMERIC affinity.
+    sql_missing: fn(value: JetSQLValue) -> Bool {
+        if value == .Float(number) { return sql_math.is_nan(number) }
+        value == .Null
+    }
+
     sql_compare_values: fn(left: JetSQLValue, right: JetSQLValue) -> Ordering {
-        if left == .Null {
-            if right == .Null { return Ordering.Equal }
+        if sql_missing(left) {
+            if sql_missing(right) { return Ordering.Equal }
             return Ordering.Less
         }
-        if right == .Null { return Ordering.Greater }
-        if value_number(left) == .Val(a) {
-            if value_number(right) == .Val(b) { return float_compare(a, b) }
+        if sql_missing(right) { return Ordering.Greater }
+        if left == .Int(a) {
+            if right == .Int(b) { return a <=> b }
+            if right == .Float(b) { return record.int_float_compare(Int{a}, b) <=> 0 }
+            return Ordering.Less
         }
+        if left == .Float(a) {
+            if right == .Int(b) { return 0 <=> record.int_float_compare(Int{b}, a) }
+            if right == .Float(b) { return float_compare(a, b) }
+            return Ordering.Less
+        }
+        if right == .Int(_) || right == .Float(_) { return Ordering.Greater }
         if left == .Bool(a) {
             if right == .Bool(b) { return a <=> b }
         }
+        if left == .Text(a) && right == .Text(b) { return a <=> b }
         value_text(left) <=> value_text(right)
     }
 
     sql_compare: fn(left: JetSQLValue, operator: String, right: JetSQLValue) -> Bool {
-        if left == .Null || right == .Null { return false }
+        if sql_missing(left) || sql_missing(right) { return false }
         order: sql_compare_values(left, right)
         if operator == {
             "=" -> order == Ordering.Equal
@@ -902,6 +938,7 @@ priv internal: module {
         trimmed: sql_text.trim(text)  // #4303: compare view without copying.
         if trimmed != text { return None }
         value: Float.parse(text) !! return None
+        if !sql_math.is_finite(value) { return None }
         Val(value)
     }
 
@@ -975,7 +1012,7 @@ priv internal: module {
         order_column_error(query, None)
     }
 
-    // NaN compares Equal here, NOT Float's total sort policy.
+    // NULL and NaN have already been ordered. The two zeros compare equal.
     float_compare: fn(left: Float, right: Float) -> Ordering {
         if left < right { return Ordering.Less }
         if left > right { return Ordering.Greater }
