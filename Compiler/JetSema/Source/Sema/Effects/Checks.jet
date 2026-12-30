@@ -4472,8 +4472,8 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                     effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, param.ty, IMPLICIT_KIND_CLOSE, foundation.Span{start: 0, end: 0}, true, false)
                 }
             }
-            loop stmt_offset in 0..<function.tree.stmts.len() {
-                statement: body_mod.stmt_at(function.tree, stmt_offset)
+            // Every statement kind with an implicit hook lives in `wide_stmts`.
+            loop statement in function.tree.wide_stmts {
                 if statement == {
                     .ForIn(_, _, _, _, _, _, method_kind, _, _, _, _, span) -> {
                         if method_kind == .Val(mk) {
@@ -4497,65 +4497,106 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
                         }
                     }
                     .Let(local, _, _, span) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, local.ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        if local.ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, local.ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        }
                     }
                     .Assign(_, _, value_id, _, span) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, value_id), IMPLICIT_KIND_CLOSE, span, true, false)
+                        val_ty: effect_expr_type_or_none(function.tree, value_id)
+                        if val_ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        }
                     }
                     .TupleDestructure(temp, _, _, _, span) | .StructDestructure(temp, _, _, _, span) | .ListDestructure(temp, _, _, _, _, span) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, temp.ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        if temp.ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, temp.ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        }
                     }
                     .RefutableBind(_, init_id, _, span) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, init_id), IMPLICIT_KIND_CLOSE, span, true, false)
+                        init_ty: effect_expr_type_or_none(function.tree, init_id)
+                        if init_ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, init_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        }
                     }
                     .Contract(_) | .ContractScope(_, _, _, _, _) | .TaskGroup(_, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .If(_, _, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .Impure(_, _) | .Region(_, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .DeferClose(_, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
                 }
             }
             loop node_offset in 0..<function.tree.nodes.len() {
-                node_id: function.tree.nodes[node_offset].id
+                node_ty: effect_expr_type_or_none(function.tree, function.tree.nodes[node_offset].id)
                 span: function.tree.nodes[node_offset].span
-                kind: body_mod.kind_at(function.tree, node_offset)
-                if kind == {
+                if function.tree.nodes[node_offset].kind == {
                     .StrLit(parts) -> {
                         loop part in parts {
                             if part == .Interpolation(val_id, is_debug) {
-                                effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, val_id), if is_debug { IMPLICIT_KIND_DEBUG } else { IMPLICIT_KIND_DISPLAY }, span, true, false)
+                                val_ty: effect_expr_type_or_none(function.tree, val_id)
+                                if val_ty.id > U32{16} {
+                                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, if is_debug { IMPLICIT_KIND_DEBUG } else { IMPLICIT_KIND_DISPLAY }, span, true, false)
+                                }
                             }
                         }
                     }
                     .Print(val_id) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, val_id), IMPLICIT_KIND_DISPLAY, span, true, false)
-                    }
-                    .HandleMethod(_, op, _) -> {
-                        if op == .IteratorIter(next) || op == .IteratorFlatten(next) {
-                            if shared3.effect_node_index(calls.node_by_key, next) == .Val(t) {
-                                effect_node_add_implicit(^nodes, owner, t, span, false, 0)
-                            }
+                        val_ty: effect_expr_type_or_none(function.tree, val_id)
+                        if val_ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_DISPLAY, span, true, false)
                         }
                     }
                     .Close(val_id) | .Drop(val_id) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, val_id), IMPLICIT_KIND_CLOSE, span, true, false)
-                    }
-                    .MethodCall(receiver, method, _, _) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, node_id), IMPLICIT_KIND_CLOSE, span, true, false)
-                        if method.name == "clear" || method.name == "remove" || method.name == "pop" || method.name == "truncate" || method.name == "discard" || method.name == "retain" || method.name == "drain" || method.name == "splice" {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, receiver), IMPLICIT_KIND_CLOSE, span, true, false)
-                        }
-                    }
-                    .BuiltinMethod(receiver, op, _) -> {
-                        if op == .Clear || op == .RemoveList(_, _) || op == .Pop || op == .ListReplace || op == .DequePopFront || op == .DequePopBack || op == .DequeDelete || op == .LRURemove || op == .LRUPut || op == .SortedSetRemove || op == .BagRemove {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, receiver), IMPLICIT_KIND_CLOSE, span, true, false)
+                        val_ty: effect_expr_type_or_none(function.tree, val_id)
+                        if val_ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, val_ty, IMPLICIT_KIND_CLOSE, span, true, false)
                         }
                     }
                     .ClosureMethod(receiver, op, _) -> {
                         if op == .Retain || op == .TryRetain || op == .Drain || op == .TryDrain || op == .ExtractIf || op == .TryExtractIf || op == .Splice || op == .TrySplice {
-                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, receiver), IMPLICIT_KIND_CLOSE, span, true, false)
+                            recv_ty: effect_expr_type_or_none(function.tree, receiver)
+                            if recv_ty.id > U32{16} {
+                                effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                            }
                         }
                     }
-                    .StructLit(_) | .EnumCtor(_, _, _) | .EnumLit(_, _, _) | .Tuple(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) | .Present(_) | .Ok(_) | .Err(_) | .Call(_, _, _) | .StaticCall(_, _, _, _, _) | .IndirectCall(_, _, _, _) | .AllocNew(_, _) | .ExplicitCopy(_) | .Clone(_, _) -> {
-                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, effect_expr_type_or_none(function.tree, node_id), IMPLICIT_KIND_CLOSE, span, true, false)
+                    .StructLit(_) | .Tuple(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) | .Present(_) | .Ok(_) | .Err(_) | .ExplicitCopy(_) | .Clone(_, _) -> {
+                        if node_ty.id > U32{16} {
+                            effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                        }
                     }
-                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+                    .Wide(slot) -> {
+                        if function.tree.wide_nodes[slot] == {
+                            .HandleMethod(_, op, _) -> {
+                                if op == .IteratorIter(next) || op == .IteratorFlatten(next) {
+                                    if shared3.effect_node_index(calls.node_by_key, next) == .Val(t) {
+                                        effect_node_add_implicit(^nodes, owner, t, span, false, 0)
+                                    }
+                                }
+                            }
+                            .MethodCall(receiver, method, _, _) -> {
+                                if node_ty.id > U32{16} {
+                                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                }
+                                if method.name == "clear" || method.name == "remove" || method.name == "pop" || method.name == "truncate" || method.name == "discard" || method.name == "retain" || method.name == "drain" || method.name == "splice" {
+                                    recv_ty: effect_expr_type_or_none(function.tree, receiver)
+                                    if recv_ty.id > U32{16} {
+                                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                    }
+                                }
+                            }
+                            .BuiltinMethod(receiver, op, _) -> {
+                                if op == .Clear || op == .RemoveList(_, _) || op == .Pop || op == .ListReplace || op == .DequePopFront || op == .DequePopBack || op == .DequeDelete || op == .LRURemove || op == .LRUPut || op == .SortedSetRemove || op == .BagRemove {
+                                    recv_ty: effect_expr_type_or_none(function.tree, receiver)
+                                    if recv_ty.id > U32{16} {
+                                        effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, recv_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                    }
+                                }
+                            }
+                            .EnumCtor(_, _, _) | .EnumLit(_, _, _) | .Call(_, _, _) | .StaticCall(_, _, _, _, _) | .IndirectCall(_, _, _, _) | .AllocNew(_, _) -> {
+                                if node_ty.id > U32{16} {
+                                    effect_record_implicit_type_cached(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^inert, ^seen_t, ^seen_n, owner, graph_module, node_ty, IMPLICIT_KIND_CLOSE, span, true, false)
+                                }
+                            }
+                            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Print(_) | .Close(_) | .Drop(_) | .ClosureMethod(_, _, _) | .StructLit(_) | .Tuple(_) | .List(_, _) | .ListLit(_) | .ListSpread(_) | .Map(_) | .MapLit(_) | .Present(_) | .Ok(_) | .Err(_) | .ExplicitCopy(_) | .Clone(_, _) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .JSONLit(_, _, _) | .PoolSlot(_, _, _, _, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+                        }
+                    }
+                    .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .Range(_, _, _) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .ConditionNotify(_, _) | .JSONLit(_, _, _) | .MaterializeView(_) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OptField(_, _, _) | .OptionLift2(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
                 }
             }
         }
@@ -19994,7 +20035,9 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     // state too, so it opens the same checks: they fail closed.
     ^input_paths: [[[[Int]]]]{}
     if any_storage_globals || any_erased_state {
+        effect_trace_step(trace_sink, "sema.effects.nodes.storage", "sema.effects.nodes.implicit")
         effect_collect_implicit_calls(type_table, type_delta, modules, registration_modules, inputs, function_nodes, ^nodes, calls)
+        effect_trace_step(trace_sink, "sema.effects.nodes.implicit", "sema.effects.nodes.storage_touches")
         state_extra_callers: effect_state_extra_callers(nodes, table)
         startup: effect_startup_writers(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers)
         raw_words: effect_concurrent_storage_words(nodes, startup, inputs, ^diagnostics)
@@ -20007,6 +20050,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
         } else {
             effect_storage_and_touches(modules, inputs, function_nodes, nodes, calls, callers, state_extra_callers, raw_words, ^solved_touches, ^solved_unknown, ^diagnostics, threads)
         }
+        effect_trace_step(trace_sink, "sema.effects.nodes.storage_touches", "sema.effects.nodes.storage")
     }
     // No function a runtime entry reaches may make a comptime input.
     if any_comptime_inputs {

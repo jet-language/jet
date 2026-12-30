@@ -56,7 +56,7 @@ JET_INC_SEMA_VERSION: 6
 
 JET_INC_COMPTIME_MAGIC: "JTCTVAL1"
 
-JET_INC_COMPTIME_VERSION: 6
+JET_INC_COMPTIME_VERSION: 7
 
 JET_INC_CHECK_MAGIC: "JTCHK1"
 
@@ -115,6 +115,78 @@ priv jet_inc_read_files_parts: fn(paths: [String], bounds: [Int], at: Int) -[FS.
         done.extend(^^rest)
     }
     done
+}
+
+// Parallel SHA-256 hashing of module sources for incremental cache keys.
+priv jet_inc_hash_sources_range: fn(modules: [shared3_mod.RegistrationModule], flags: [Bool], start: Int, end: Int) -> [String] {
+    ^out: [String]{}
+    loop at in start..<end {
+        out.push(if flags[at] { sha256.hex2(modules[at].source) } else { "" })
+    }
+    out
+}
+
+priv jet_inc_hash_sources_parts: fn(modules: [shared3_mod.RegistrationModule], flags: [Bool], bounds: [Int], at: Int) -> [String] {
+    if at > bounds.len() - 2 { return [String]{} }
+    if at == bounds.len() - 2 { return jet_inc_hash_sources_range(modules, flags, bounds[at], bounds[at + 1]) }
+    ^done: [String]{}
+    jet_inc_hash_threads: #Task(.Group) {
+        head: #Task jet_inc_hash_sources_range(modules, flags, bounds[at], bounds[at + 1])
+        rest: jet_inc_hash_sources_parts(modules, flags, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv jet_inc_hash_sources: fn(modules: [shared3_mod.RegistrationModule], flags: [Bool], compiler_threads: threads.CompilerThreads) -> [String] {
+    ^weights: [Int]{}
+    ^total: 0
+    loop at in 0..<modules.len() {
+        w: if flags[at] { modules[at].source.len() + 1 } else { 0 }
+        weights.push(w)
+        total += w
+    }
+    workers: threads.compiler_threads_admit(compiler_threads, modules.len(), total, 32768, 0, 0)
+    if workers <= 1 { return jet_inc_hash_sources_range(modules, flags, 0, modules.len()) }
+    jet_inc_hash_sources_parts(modules, flags, threads.compiler_threads_partition(weights, workers), 0)
+}
+
+// Parallel disk read + comptime envelope decode.
+priv jet_inc_read_ct_blobs_range: fn(paths: [String], start: Int, end: Int) -[FS.Read]> [JetIncComptimeBlob?] {
+    ^out: [JetIncComptimeBlob?]{}
+    loop at in start..<end {
+        if paths[at] == "" {
+            out.push(None)
+            skip
+        }
+        raw: jet_inc_read_file(paths[at]) ?? {
+            out.push(None)
+            skip
+        }
+        out.push(jet_inc_comptime_read_envelope(raw))
+    }
+    out
+}
+
+priv jet_inc_read_ct_blobs_parts: fn(paths: [String], bounds: [Int], at: Int) -[FS.Read]> [JetIncComptimeBlob?] {
+    if at > bounds.len() - 2 { return [JetIncComptimeBlob?]{} }
+    if at == bounds.len() - 2 { return jet_inc_read_ct_blobs_range(paths, bounds[at], bounds[at + 1]) }
+    ^done: [JetIncComptimeBlob?]{}
+    jet_inc_ct_read_threads: #Task(.Group) {
+        head: #Task jet_inc_read_ct_blobs_range(paths, bounds[at], bounds[at + 1])
+        rest: jet_inc_read_ct_blobs_parts(paths, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv jet_inc_read_ct_blobs: fn(paths: [String], compiler_threads: threads.CompilerThreads) -[FS.Read, State.Read, State.Replace]> [JetIncComptimeBlob?] {
+    workers: threads.compiler_threads_admit(compiler_threads, paths.len(), paths.len(), JET_INC_READS_PER_THREAD, 0, 0)
+    if workers <= 1 { return jet_inc_read_ct_blobs_range(paths, 0, paths.len()) }
+    weights: [loop path in paths { if path == "" { 0 } else { 1 } }]
+    jet_inc_read_ct_blobs_parts(paths, threads.compiler_threads_partition(weights, workers), 0)
 }
 
 // Atomically writes `bytes` to `path` via a unique sibling temporary file and
@@ -3207,6 +3279,74 @@ priv jet_inc_constant_free: fn(graph: shared3_mod.RegistrationGraph, values: [sh
     clean
 }
 
+priv JetIncSemaDecoded: struct {
+    bodies: shared3_mod.CoreBodies?,
+    lacks_values: Bool,
+    value_hit: Bool,
+}
+
+priv jet_inc_load_sema_range: fn(cache_dir: String, paths: [String], module_keys: [String], target_plain: Bool, context: String, reads_context: String, values_context: String, limits_text: String, index: JetIncRowIndex, mod_texts: [String], sources: [String], start: Int, end: Int) -[FS.Read]> [JetIncSemaDecoded] {
+    ^out: [JetIncSemaDecoded]{}
+    loop idx in start..<end {
+        if paths[idx] == "" {
+            out.push(JetIncSemaDecoded{bodies: None, lacks_values: false, value_hit: false})
+            skip
+        }
+        file: jet_inc_read_file(paths[idx])
+        ^loaded_opt: shared3_mod.CoreBodies?{None}
+        ^lacks_values: false
+        ^value_hit: false
+        if !target_plain && file != None {
+            value_key: jet_inc_entry_values_key(file, module_keys[idx], values_context, limits_text, index, mod_texts, sources)
+            if value_key != "" {
+                val_file: jet_inc_read_file(jet_inc_entry_path(cache_dir, "sema", value_key))
+                if val_file.move() == .Val(val_raw) {
+                    if core_bodies.read3(^^val_raw) == .Val(bodies) {
+                        if bodies.head.context == context {
+                            loaded_opt = Val(bodies)
+                            value_hit = true
+                        }
+                    }
+                }
+            }
+        }
+        if loaded_opt == None && file.move() == .Val(raw) {
+            if target_plain {
+                loaded_opt = jet_inc_target_open(module_keys[idx], raw, context)
+            } else if core_bodies.read3(^^raw) == .Val(bodies) {
+                if bodies.head.context == context || bodies.head.context == reads_context {
+                    loaded_opt = Val(bodies)
+                } else if bodies.head.context.starts_with(values_context) {
+                    loaded_opt = Val(bodies)
+                    lacks_values = true
+                }
+            }
+        }
+        out.push(JetIncSemaDecoded{bodies: loaded_opt.move(), lacks_values: lacks_values, value_hit: value_hit})
+    }
+    out
+}
+
+priv jet_inc_load_sema_parts: fn(cache_dir: String, paths: [String], module_keys: [String], target_plain: Bool, context: String, reads_context: String, values_context: String, limits_text: String, index: JetIncRowIndex, mod_texts: [String], sources: [String], bounds: [Int], at: Int) -[FS.Read]> [JetIncSemaDecoded] {
+    if at > bounds.len() - 2 { return [JetIncSemaDecoded]{} }
+    if at == bounds.len() - 2 { return jet_inc_load_sema_range(cache_dir, paths, module_keys, target_plain, context, reads_context, values_context, limits_text, index, mod_texts, sources, bounds[at], bounds[at + 1]) }
+    ^done: [JetIncSemaDecoded]{}
+    jet_inc_sema_load_threads: #Task(.Group) {
+        head: #Task jet_inc_load_sema_range(cache_dir, paths, module_keys, target_plain, context, reads_context, values_context, limits_text, index, mod_texts, sources, bounds[at], bounds[at + 1])
+        rest: jet_inc_load_sema_parts(cache_dir, paths, module_keys, target_plain, context, reads_context, values_context, limits_text, index, mod_texts, sources, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv jet_inc_load_sema: fn(cache_dir: String, paths: [String], module_keys: [String], target_plain: Bool, context: String, reads_context: String, values_context: String, limits_text: String, index: JetIncRowIndex, mod_texts: [String], sources: [String], compiler_threads: threads.CompilerThreads) -[FS.Read, State.Read, State.Replace]> [JetIncSemaDecoded] {
+    workers: threads.compiler_threads_admit(compiler_threads, paths.len(), paths.len(), JET_INC_READS_PER_THREAD, 0, 0)
+    if workers <= 1 { return jet_inc_load_sema_range(cache_dir, paths, module_keys, target_plain, context, reads_context, values_context, limits_text, index, mod_texts, sources, 0, paths.len()) }
+    weights: [loop path in paths { if path == "" { 0 } else { 1 } }]
+    jet_inc_load_sema_parts(cache_dir, paths, module_keys, target_plain, context, reads_context, values_context, limits_text, index, mod_texts, sources, threads.compiler_threads_partition(weights, workers), 0)
+}
+
 // Prepares Layer 1B for `graph` before `jet_driver_finalize_program`:
 // computes per-module `SigHash` (including landed comptime values) and
 // transitive dependency keys in O(N log N + E log E), loads cached user-module
@@ -3266,7 +3406,8 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     }
     targets: jet_inc_build_dep_graph(graph, is_core)
     closures: jet_inc_closure_digests(targets, mod_texts, sig_hashes)
-    sources: [loop (idx, row) in graph.modules { if is_core[idx] { "" } else { sha256.hex2(row.source) } }]
+    hash_flags: [loop flag in is_core { !flag }]
+    sources: jet_inc_hash_sources(graph.modules, hash_flags, request.compiler_threads)
     ^closures_mut: closures.move()
     ^reflects: [Bool]{}
     if target_plain {
@@ -3351,50 +3492,24 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         paths.push(jet_inc_entry_path(cache_dir, "sema", key))
         module_keys.push(key)
     }
-    ^files: jet_inc_read_files(paths, request.compiler_threads)
-    // A module's entry names the modules whose code its values ran.
+    // Read and decode cached sema packets (including value-keyed entries) in
+    // one parallel zero-copy pass so raw file buffers drop on each worker.
     index: jet_inc_row_index(mod_texts)
-    ^value_paths: [String]{}
-    loop (idx, file) in files {
-        value_key: if target_plain { "" } else { jet_inc_entry_values_key(file, module_keys[idx], values_context, limits_text, index, mod_texts, sources) }
-        value_paths.push(if value_key == "" { "" } else { jet_inc_entry_path(cache_dir, "sema", value_key) })
-    }
-    files.reverse()
-    ^value_files: jet_inc_read_files(value_paths, request.compiler_threads)
-    value_files.reverse()
+    ^decoded_sema: jet_inc_load_sema(cache_dir, paths, module_keys, target_plain, context, reads_context, values_context, limits_text, index, mod_texts, sources, request.compiler_threads)
+    decoded_sema.reverse()
     ^partial: [Bool]{}
     loop idx in 0..<count {
         if target_plain { partial.push(false) }
-        file: files.pop() ?? break
-        value_file: value_files.pop() ?? break
+        dec: decoded_sema.pop() ?? break
         if paths[idx] == "" {
             held.push(false)
             capture.push(false)
             inc_bodies.push(None)
             skip
         }
-        ^loaded_opt: shared3_mod.CoreBodies?{None}
-        ^lacks_values: false
-        if value_file == .Val(raw) {
-            if core_bodies.read3(raw) == .Val(bodies) {
-                if bodies.head.context == context {
-                    loaded_opt = Val(bodies)
-                    value_hits += 1
-                }
-            }
-        }
-        if loaded_opt == None && file == .Val(raw) {
-            if target_plain {
-                loaded_opt = jet_inc_target_open(module_keys[idx], raw, context)
-            } else if core_bodies.read3(raw) == .Val(bodies) {
-                if bodies.head.context == context || bodies.head.context == reads_context {
-                    loaded_opt = Val(bodies)
-                } else if bodies.head.context.starts_with(values_context) {
-                    loaded_opt = Val(bodies)
-                    lacks_values = true
-                }
-            }
-        }
+        ^loaded_opt: dec.bodies.move()
+        ^lacks_values: dec.lacks_values
+        if dec.value_hit { value_hits += 1 }
         if target_plain && loaded_opt == None && functions[idx].len() > 0 {
             loaded_opt = jet_inc_load_functions(cache_dir, functions[idx], context)
             if loaded_opt != None {
@@ -3792,23 +3907,32 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     // must invalidate downstream comptime caches), and for eligible unbound
     // Core modules (covered transitively by `unbound_core_digest`).
     ^is_core: [Bool]{}
-    ^src_hashes: [String]{}
+    ^ct_hash_flags: [Bool]{}
     ^mod_texts: [String]{}
     loop (idx, row) in graph.modules {
         if shared3_mod.core_body_module(row) {
             is_core.push(true)
             if allow_core_ct && eligible_counts[idx] > 0 {
-                src_hashes.push(sha256.hex2(row.source))
+                ct_hash_flags.push(true)
                 mod_texts.push("{names_mod.module_text(graph.module_table, row.module_identity)}")
             } else {
-                src_hashes.push("")
+                ct_hash_flags.push(false)
                 mod_texts.push("")
             }
             skip
         }
         is_core.push(false)
-        src_hashes.push("{sha256.hex2(row.source)}|{jet_inc_module_facts(graph, row)}")
+        ct_hash_flags.push(true)
         mod_texts.push("{names_mod.module_text(graph.module_table, row.module_identity)}")
+    }
+    raw_hashes: jet_inc_hash_sources(graph.modules, ct_hash_flags, request.compiler_threads)
+    ^src_hashes: [String]{}
+    loop (idx, row) in graph.modules {
+        if is_core[idx] {
+            src_hashes.push(raw_hashes[idx].copy())
+        } else {
+            src_hashes.push("{raw_hashes[idx]}|{jet_inc_module_facts(graph, row)}")
+        }
     }
     targets: jet_inc_build_dep_graph(graph, is_core)
     closures: jet_inc_closure_digests(targets, mod_texts, src_hashes)
@@ -3858,15 +3982,16 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         module_keys.push("{key}")
         paths.push(jet_inc_entry_path(request.incremental_dir, "comptime", key))
     }
-    ^files: jet_inc_read_files(paths, request.compiler_threads)
-    files.reverse()
+    ^blobs: jet_inc_read_ct_blobs(paths, request.compiler_threads)
+    blobs.reverse()
     ^verified_inputs: [String:Bool]{}
+    ^sent_inputs: [String:Bool]{}
     ^mod_text_rows: [String:Int]{}
     loop (at, text) in mod_texts {
         if text != "" { mod_text_rows[text.copy()] = at }
     }
     loop idx in 0..<count {
-        file: files.pop() ?? break
+        blob_opt: blobs.pop() ?? break
         if paths[idx] == "" {
             capture.push(false)
             hit_modules.push(false)
@@ -3874,41 +3999,43 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         }
         mod_id: graph.modules[idx].module_identity
         ^loaded_hit: false
-        if file == .Val(raw) {
-            if jet_inc_comptime_read_envelope(raw) == .Val(env) {
-                // A store another tree filled names that tree's files, which say nothing of this one's.
-                if (env.root == "" || env.root == root) && jet_inc_comptime_inputs_match(request, env.inputs, ^verified_inputs) {
-                    if jet_inc_comptime_decode_blob(^^env, mod_id, ^graph.interner) == .Val(decoded) {
-                        ^all_match: decoded.values.len() == eligible_counts[idx]
-                        if all_match {
-                            loop val_row in decoded.values {
-                                if names_mod.name_find(eligible_keys, "{idx}|{val_row.key}|{val_row.destination_key}") == None {
-                                    all_match = false
-                                    break
-                                }
+        if blob_opt.move() == .Val(env) {
+            // A store another tree filled names that tree's files, which say nothing of this one's.
+            if (env.root == "" || env.root == root) && jet_inc_comptime_inputs_match(request, env.inputs, ^verified_inputs) {
+                if jet_inc_comptime_decode_blob(^^env, mod_id, ^graph.interner) == .Val(decoded) {
+                    ^all_match: decoded.values.len() == eligible_counts[idx]
+                    if all_match {
+                        loop val_row in decoded.values {
+                            if names_mod.name_find(eligible_keys, "{idx}|{val_row.key}|{val_row.destination_key}") == None {
+                                all_match = false
+                                break
                             }
                         }
-                        if all_match {
-                            if request.comptime_input_log == .Val(host_log) {
-                                loop rec in decoded.inputs {
+                    }
+                    if all_match {
+                        if request.comptime_input_log == .Val(host_log) {
+                            loop rec in decoded.inputs {
+                                send_key: "{rec.path}|{rec.file}|{rec.sha256}|{rec.glob}"
+                                if sent_inputs.get(send_key) == None {
+                                    sent_inputs[send_key] = true
                                     host_log.send(ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
                                 }
                             }
-                            graph.comptime_ran.extend(decoded.ran.move())
-                            // A value taken from the store is not checked
-                            // again, so its places are noted here.
-                            loop place_mod in decoded.places {
-                                if mod_text_rows.get(place_mod) == .Val(at) {
-                                    loop segment in graph.modules[at].source_segments { ^_: names_mod.name_intern(^graph.interner.places, segment.source_file) }
-                                }
-                            }
-                            if decoded.pool_pins.len() > 0 {
-                                pool_pins.extend(decoded.pool_pins.move())
-                            }
-                            values.extend(decoded.values.move())
-                            module_inputs[idx] = decoded.inputs.move()
-                            loaded_hit = true
                         }
+                        graph.comptime_ran.extend(decoded.ran.move())
+                        // A value taken from the store is not checked
+                        // again, so its places are noted here.
+                        loop place_mod in decoded.places {
+                            if mod_text_rows.get(place_mod) == .Val(at) {
+                                loop segment in graph.modules[at].source_segments { ^_: names_mod.name_intern(^graph.interner.places, segment.source_file) }
+                            }
+                        }
+                        if decoded.pool_pins.len() > 0 {
+                            pool_pins.extend(decoded.pool_pins.move())
+                        }
+                        values.extend(decoded.values.move())
+                        module_inputs[idx] = decoded.inputs.move()
+                        loaded_hit = true
                     }
                 }
             }
