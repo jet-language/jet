@@ -795,14 +795,14 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
 }
 
 // Finishes releasing a region once it is closed and no live user allocations
-// remain in it: tells the sentry, clears the page map, drops its carrier,
-// frees its record and unmaps its pages.
+// remain in it: clears the page map, drops its carrier, frees its record and
+// unmaps its pages. Kept quiet (no sentry mutex/alloc) because `jet_rt_free`
+// can reach it through `alloc_region_live_dec`.
 alloc_region_finish_release: fn(record: I64) {
     base: sync_load(record)
     units: sync_load(wrapping(record + I64{8}))
     carrier: sync_load(wrapping(record + I64{16}))
     sync_store(wrapping(record + I64{32}), I64{0})
-    jet_rt_sentry_unmap(base, units)
     ^_: alloc_page_set(base, units, I64{0})
     alloc_user_drop(carrier)
     alloc_reservation_record_free(record, ALLOC_REGION_RECORD_BYTES)
@@ -893,6 +893,7 @@ alloc_region_live_dec: fn(record: I64) {
         state = prev
     }
     if (state == I64{0}) {
+        jet_rt_sentry_unmap(sync_load(record), sync_load(wrapping(record + I64{8})))
         alloc_region_finish_release(record)
         return
     }
