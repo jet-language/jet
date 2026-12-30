@@ -14199,29 +14199,36 @@ effect_check_trait_bounds_range: fn(type_table: foundation.Interner, modules: [s
     out
 }
 
-effect_check_trait_bounds_spawn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], source_indices: [EffectSourceIndex], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], part: Int, workers: Int, diagnostics: ^[foundation.Diagnostic]) Err! {
-    from: part * inputs.len() /% workers
-    to: (part + 1) * inputs.len() /% workers
-    if part + 1 >= workers {
+effect_check_trait_bounds_spawn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], source_indices: [EffectSourceIndex], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], part: Int, bounds: [Int], diagnostics: ^[foundation.Diagnostic]) Err! {
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
         diagnostics.extend(effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, from, to))
         return
     }
     sema_effect_trait_bound_checks: #Task(.Group) {
         head: #Task effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, from, to)
         ^rest: [foundation.Diagnostic]{}
-        effect_check_trait_bounds_spawn(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, part + 1, workers, ^rest)!
+        effect_check_trait_bounds_spawn(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, part + 1, bounds, ^rest)!
         diagnostics.extend(threads_mod.compiler_threads_joined(head))
         diagnostics.extend(^^rest)
     }
 }
 
 effect_check_trait_bounds_parallel: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], source_indices: [EffectSourceIndex], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], threads: threads_mod.CompilerThreads, diagnostics: ^[foundation.Diagnostic]) Err! {
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
+    ^weights: [Int]{}
+    ^work: 0
+    loop input in inputs {
+        weight: 1 + modules[input.module_index].functions.len()
+        weights.push(weight)
+        work += weight
+    }
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, 512, 0, 0)
     if workers <= 1 {
         diagnostics.extend(effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, 0, inputs.len()))
         return
     }
-    effect_check_trait_bounds_spawn(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, 0, workers, ^diagnostics)!
+    effect_check_trait_bounds_spawn(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, 0, threads_mod.compiler_threads_partition(weights, workers), ^diagnostics)!
 }
 
 EffectModulePassPart: struct {
@@ -19942,8 +19949,9 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     ^pure_nodes: [Int]{}
     ^pure_rows: [[String]]{}
     effect_prepare_dispatch_diagnostics(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved)
-    effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes")
+    effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes.parallel")
     early_bodies: effect_run_node_checks_parallel(type_table, ^type_delta, modules, registration_modules, inputs, function_nodes, nodes, calls, solved, secret_reach, library_reach, dispatch_reach, threads, closed, ^diagnostics, ^pure_nodes, ^pure_rows)!
+    effect_trace_step(trace_sink, "sema.effects.nodes.parallel", "sema.effects.nodes.judge")
     ^any_storage_globals: false
     ^any_erased_state: false
     ^any_comptime_inputs: false
@@ -19961,6 +19969,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     judge_effects(^modules, nodes, calls, solved)
     effect_check_wait_under_lock(type_table, type_delta, ^modules, inputs, calls, solved)
     effect_check_compiler_hooks(type_table, type_delta, table, modules, inputs, nodes, calls, solved, ^diagnostics)
+    effect_trace_step(trace_sink, "sema.effects.nodes.judge", "sema.effects.nodes.storage")
     // Each function's touch set, stamped into its facts below; empty rows
     // when no function touches a module variable. Its unknown-touch level
     // (sema_effect_solve_touches_unknown), likewise 0 for every function
@@ -20011,10 +20020,11 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
             effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, foreign_diagnostics)
         }
     }
+    effect_trace_step(trace_sink, "sema.effects.nodes.storage", "sema.effects.nodes.trait_bounds")
     effect_check_trait_bounds_parallel(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, threads, ^diagnostics)!
     // Every call path's stack, by the frame model; FnBody keeps each frame
     // bound and each entry's path bound.
-    effect_trace_step(trace_sink, "sema.effects.nodes", "sema.effects.stack")
+    effect_trace_step(trace_sink, "sema.effects.nodes.trait_bounds", "sema.effects.stack")
     bodies: early_bodies.move() ?? effect_stack_rows(type_table, type_delta, modules, inputs, function_nodes, nodes, calls, threads, closed)!
     frames: effect_stack_frames(nodes, bodies, closed: closed)
     ^stack: effect_stack_walk(nodes)
