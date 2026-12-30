@@ -4852,15 +4852,16 @@ priv effect_collect_implicit_range: fn(type_table: foundation.Interner, type_del
     EffectImplicitWorkerOut{edges: out_edges.move(), hooks: out_hooks.move(), applied: applied.move()}
 }
 
-priv effect_collect_implicit_parts: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, start_input: Int, ways: Int, out: ^[EffectImplicitWorkerOut]) {
-    end_input: start_input + (inputs.len() - start_input + ways - 1) /% ways
-    if ways <= 1 || end_input >= inputs.len() {
-        out.push(effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, start_input, inputs.len()))
+priv effect_collect_implicit_parts: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, bounds: [Int], part: Int, workers: Int, out: ^[EffectImplicitWorkerOut]) {
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 1 >= workers {
+        out.push(effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, from, to))
         return
     }
     sema_effect_implicit_group: #Task(.Group) {
-        head: #Task effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, start_input, end_input)
-        effect_collect_implicit_parts(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, end_input, ways - 1, ^out)
+        head: #Task effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, from, to)
+        effect_collect_implicit_parts(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, bounds, part + 1, workers, ^out)
         out.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -4875,10 +4876,22 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
     ^inert: [Int:[Int]]{}
     ^seen_t: [U32:Bool]{}
     ^seen_n: [Int:Bool]{}
-    ways: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 8, 0, 0)
+    ^weights: [Int]{}
+    weights.try_reserve(inputs.len()) !! ()
+    ^total_work: 0
+    loop input in inputs {
+        ^weight: 1
+        loop function in modules[input.module_index].functions {
+            weight += function.tree.nodes.len()
+        }
+        weights.push(weight)
+        total_work += weight
+    }
+    ways: threads_mod.compiler_threads_admit(threads, inputs.len(), total_work, 2048, 0, 0)
     ^parts: [EffectImplicitWorkerOut]{}
     if ways > 1 {
-        effect_collect_implicit_parts(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, 0, ways, ^parts)
+        bounds: threads_mod.compiler_threads_partition(weights, ways)
+        effect_collect_implicit_parts(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, bounds, 0, ways, ^parts)
     } else {
         parts.push(effect_collect_implicit_range(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, 0, inputs.len()))
     }

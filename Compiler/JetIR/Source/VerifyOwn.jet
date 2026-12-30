@@ -723,9 +723,22 @@ priv RowFindings: struct {
 // `live` (empty: every row) leaves out the rows it does not mark.
 priv verify_own_module_read: fn(m: shared3.Module, pass: String, threads: threads_mod.CompilerThreads, live: [Bool], kept: ^function_store.KeptFunctions) -> [shared3.Finding] {
     ^out: [shared3.Finding]{}
-    context: shared3.context3(m)
     keeps: kept.start != ""
-    rows: if keeps { function_store.kept_rows(m, m.functions, threads) } else { function_store.KeptRows{} }
+    ^context_box: [Context3]{}
+    ^rows_box: [function_store.KeptRows]{}
+    if keeps && threads_mod.compiler_threads_limit(threads) >= 2 {
+        beside: threads_mod.compiler_threads_beside(threads, 1)
+        verify_own_prep_group: #Task(.Group) {
+            ctx_task: #Task shared3.context3_parallel(m, beside)
+            rows_box.push(function_store.kept_rows(m, m.functions, beside))
+            context_box.push(threads_mod.compiler_threads_joined(ctx_task))
+        }
+    } else {
+        context_box.push(shared3.context3_parallel(m, threads))
+        rows_box.push(if keeps { function_store.kept_rows(m, m.functions, threads) } else { function_store.KeptRows{} })
+    }
+    context: threads_mod.compiler_threads_taken(^context_box)
+    rows: threads_mod.compiler_threads_taken(^rows_box)
     ^weights: [Int]{}
     weights.try_reserve(m.functions.len()) !! ()
     ^total: 0
@@ -4198,25 +4211,30 @@ BRANCH_SKEW: "own.branch_skew"
 
 GLUE_CALL: "own.glue_call"
 
-// Builds module-wide ownership context: owned types, stop-poll keys, sentry
-// scope symbols, in-place initializer/view/free names, retain/copy/close
-// helpers, struct member drop masks, and interprocedural consuming-parameter
-// signatures.
-context3: fn(m: Module) -> Context3 {
-    ^owned_types: [Bool]{}
-    ^type_kinds: [TypeKind2]{}
-    ^int_clone_types: [Bool]{}
-    ^clone_shares: [Bool]{}
-    ^option_inline_types: [Bool]{}
-    ^is_aggregate: [Bool]{}
-    loop ty in m.types {
-        owned_types.push(ty.drop.id != U32{0})
-        type_kinds.push(ty.kind.copy())
-        int_clone_types.push(ty.kind == .Int || name_is(m, ty.clone, "jet_rt_int_clone"))
-        clone_shares.push(clone_shares_name(m, ty.clone))
-        option_inline_types.push(ty.option_word)
-        is_aggregate.push(ty.kind == .Aggregate)
-    }
+priv VerifyOwnFnFacts: struct {
+    stop_call_polls: [Bool],
+    copy_functions: [Bool],
+    table_copy_functions: [Bool],
+    close_functions: [Bool],
+    unique_functions: [Bool],
+    param_consumed_start: [Int],
+    param_consumed: [Bool],
+}
+
+priv VerifyOwnNameFacts: struct {
+    init_into_names: [Bool],
+    frame_into_names: [Bool],
+    immortal_into_names: [Bool],
+    clone_into_names: [Bool],
+    borrow_return_names: [Bool],
+    free_arg0_names: [Bool],
+    is_raw_free_names: [Bool],
+    panic_stop_names: [Bool],
+    alloc_names: [Bool],
+    stop_owned_names: [Bool],
+}
+
+priv verify_own_fn_facts: fn(m: Module, owned_types: [Bool]) -> VerifyOwnFnFacts {
     ^stop_call_polls: [Bool]{}
     ^copy_functions: [Bool]{}
     ^table_copy_functions: [Bool]{}
@@ -4224,12 +4242,15 @@ context3: fn(m: Module) -> Context3 {
     ^unique_functions: [Bool]{}
     ^param_consumed_start: [Int]{}
     ^param_consumed: [Bool]{}
+    fcount: m.functions.len()
+    stop_call_polls.try_reserve(fcount) !! ()
+    copy_functions.try_reserve(fcount) !! ()
+    table_copy_functions.try_reserve(fcount) !! ()
+    close_functions.try_reserve(fcount) !! ()
+    unique_functions.try_reserve(fcount) !! ()
+    param_consumed_start.try_reserve(fcount + 1) !! ()
     loop f in m.functions {
         key: name2(m, f.key)
-        // Call-site stop polls (`jet_ir_stop_poll#asm`, `jet_ir_stop_trap#asm`)
-        // fire when the immediately preceding call stopped before producing its
-        // return value. Loop-turn polls (`jet_ir_stop_turn#asm`) do not excuse
-        // any prior call result.
         stop_call_polls.push(key == STOP_POLL_KEY || key == STOP_TRAP_KEY)
         table_copy: name_is(m, f.name, "__table_slots_copy")
         copy_functions.push(table_copy || verify_own_is_copy_helper(key))
@@ -4242,14 +4263,18 @@ context3: fn(m: Module) -> Context3 {
         }
     }
     param_consumed_start.push(param_consumed.len())
-    sentry_enter_name: interned_name(m, "jet_rt_sentry_scope_enter") ?? -1
-    sentry_leave_name: interned_name(m, "jet_rt_sentry_scope_leave") ?? -1
-    sentry_park_name: interned_name(m, "jet_rt_sentry_park") ?? -1
-    block_unique_name: interned_name(m, "jet_rt_block_unique") ?? -1
-    closure_retain_name: interned_name(m, "jet_rt_native_closure_retain") ?? -1
-    atomic_int_init_name: interned_name(m, "jet_rt_atomic_int_init") ?? -1
-    host_route_name: interned_name(m, "jet_comptime_host") ?? -1
-    host_route_into_name: interned_name(m, "jet_comptime_host_into") ?? -1
+    VerifyOwnFnFacts{
+        stop_call_polls: stop_call_polls,
+        copy_functions: copy_functions,
+        table_copy_functions: table_copy_functions,
+        close_functions: close_functions,
+        unique_functions: unique_functions,
+        param_consumed_start: param_consumed_start,
+        param_consumed: param_consumed,
+    }
+}
+
+priv verify_own_name_facts: fn(m: Module) -> VerifyOwnNameFacts {
     name_total: names.name_count(m.names)
     ^init_into_names: [Bool]{}
     ^frame_into_names: [Bool]{}
@@ -4261,6 +4286,16 @@ context3: fn(m: Module) -> Context3 {
     ^panic_stop_names: [Bool]{}
     ^alloc_names: [Bool]{}
     ^stop_owned_names: [Bool]{}
+    init_into_names.try_reserve(name_total) !! ()
+    frame_into_names.try_reserve(name_total) !! ()
+    immortal_into_names.try_reserve(name_total) !! ()
+    clone_into_names.try_reserve(name_total) !! ()
+    borrow_return_names.try_reserve(name_total) !! ()
+    free_arg0_names.try_reserve(name_total) !! ()
+    is_raw_free_names.try_reserve(name_total) !! ()
+    panic_stop_names.try_reserve(name_total) !! ()
+    alloc_names.try_reserve(name_total) !! ()
+    stop_owned_names.try_reserve(name_total) !! ()
     loop id in 0..<name_total {
         text: name_at(m, id)
         is_frame: text.ends_with("_frame_into")
@@ -4276,12 +4311,67 @@ context3: fn(m: Module) -> Context3 {
         alloc_names.push(text.starts_with("jet_rt_alloc"))
         stop_owned_names.push(verify_own_is_stop_owned(text))
     }
-    // A runtime event ending in "_drop" can borrow every argument. The
-    // type row identifies the actual destructor, including generated names.
     loop ty in m.types {
         if ty.drop.id != U32{0} { free_arg0_names[Int{ty.drop.id}] = true }
     }
-    // Precompute pure struct/tuple member-drop masks for destructuring (V15).
+    VerifyOwnNameFacts{
+        init_into_names: init_into_names,
+        frame_into_names: frame_into_names,
+        immortal_into_names: immortal_into_names,
+        clone_into_names: clone_into_names,
+        borrow_return_names: borrow_return_names,
+        free_arg0_names: free_arg0_names,
+        is_raw_free_names: is_raw_free_names,
+        panic_stop_names: panic_stop_names,
+        alloc_names: alloc_names,
+        stop_owned_names: stop_owned_names,
+    }
+}
+
+context3_parallel: fn(m: Module, threads: threads_mod.CompilerThreads) -> Context3 {
+    ^owned_types: [Bool]{}
+    ^type_kinds: [TypeKind2]{}
+    ^int_clone_types: [Bool]{}
+    ^clone_shares: [Bool]{}
+    ^option_inline_types: [Bool]{}
+    ^is_aggregate: [Bool]{}
+    tcount: m.types.len()
+    owned_types.try_reserve(tcount) !! ()
+    type_kinds.try_reserve(tcount) !! ()
+    int_clone_types.try_reserve(tcount) !! ()
+    clone_shares.try_reserve(tcount) !! ()
+    option_inline_types.try_reserve(tcount) !! ()
+    is_aggregate.try_reserve(tcount) !! ()
+    loop ty in m.types {
+        owned_types.push(ty.drop.id != U32{0})
+        type_kinds.push(ty.kind.copy())
+        int_clone_types.push(ty.kind == .Int || name_is(m, ty.clone, "jet_rt_int_clone"))
+        clone_shares.push(clone_shares_name(m, ty.clone))
+        option_inline_types.push(ty.option_word)
+        is_aggregate.push(ty.kind == .Aggregate)
+    }
+    ^fn_box: [VerifyOwnFnFacts]{}
+    ^name_box: [VerifyOwnNameFacts]{}
+    if threads_mod.compiler_threads_limit(threads) >= 2 && m.functions.len() >= 1024 {
+        verify_own_ctx_group: #Task(.Group) {
+            fn_task: #Task verify_own_fn_facts(m, owned_types)
+            name_box.push(verify_own_name_facts(m))
+            fn_box.push(threads_mod.compiler_threads_joined(fn_task))
+        }
+    } else {
+        fn_box.push(verify_own_fn_facts(m, owned_types))
+        name_box.push(verify_own_name_facts(m))
+    }
+    fn_facts: threads_mod.compiler_threads_taken(^fn_box)
+    name_facts: threads_mod.compiler_threads_taken(^name_box)
+    sentry_enter_name: interned_name(m, "jet_rt_sentry_scope_enter") ?? -1
+    sentry_leave_name: interned_name(m, "jet_rt_sentry_scope_leave") ?? -1
+    sentry_park_name: interned_name(m, "jet_rt_sentry_park") ?? -1
+    block_unique_name: interned_name(m, "jet_rt_block_unique") ?? -1
+    closure_retain_name: interned_name(m, "jet_rt_native_closure_retain") ?? -1
+    atomic_int_init_name: interned_name(m, "jet_rt_atomic_int_init") ?? -1
+    host_route_name: interned_name(m, "jet_comptime_host") ?? -1
+    host_route_into_name: interned_name(m, "jet_comptime_host_into") ?? -1
     ^struct_drop_start: [Int]{}
     ^struct_drop_offsets: [Int]{}
     ^struct_drop_masks: [Int]{}
@@ -4291,11 +4381,10 @@ context3: fn(m: Module) -> Context3 {
         ty: m.types[r]
         if owned_types[r] && ty.kind == .Aggregate {
             drop_key: name2(m, ty.drop)
-            // The active enum variant alone owns the overlapping offsets.
             if drop_key.starts_with("#drop<") && !drop_key.starts_with("#drop<enum:") {
                 g_id: named_function(m, ty.drop) ?? -1
                 if g_id >= 0 && g_id < m.functions.len() {
-                    mask = verify_own_collect_struct_drop(m, m.functions[g_id], is_raw_free_names, ^struct_drop_offsets)
+                    mask = verify_own_collect_struct_drop(m, m.functions[g_id], name_facts.is_raw_free_names, ^struct_drop_offsets)
                 }
             }
         }
@@ -4309,9 +4398,9 @@ context3: fn(m: Module) -> Context3 {
         clone_shares: clone_shares,
         option_inline_types: option_inline_types,
         is_aggregate: is_aggregate,
-        stop_call_polls: stop_call_polls,
-        param_consumed_start: param_consumed_start,
-        param_consumed: param_consumed,
+        stop_call_polls: fn_facts.stop_call_polls.move(),
+        param_consumed_start: fn_facts.param_consumed_start.move(),
+        param_consumed: fn_facts.param_consumed.move(),
         sentry_enter_name: sentry_enter_name,
         sentry_leave_name: sentry_leave_name,
         sentry_park_name: sentry_park_name,
@@ -4324,24 +4413,32 @@ context3: fn(m: Module) -> Context3 {
         atomic_int_init_name: atomic_int_init_name,
         host_route_name: host_route_name,
         host_route_into_name: host_route_into_name,
-        init_into_names: init_into_names,
-        frame_into_names: frame_into_names,
-        immortal_into_names: immortal_into_names,
-        clone_into_names: clone_into_names,
-        borrow_return_names: borrow_return_names,
-        free_arg0_names: free_arg0_names,
-        is_raw_free_names: is_raw_free_names,
-        panic_stop_names: panic_stop_names,
-        alloc_names: alloc_names,
-        stop_owned_names: stop_owned_names,
-        copy_functions: copy_functions,
-        table_copy_functions: table_copy_functions,
-        close_functions: close_functions,
-        unique_functions: unique_functions,
+        init_into_names: name_facts.init_into_names.move(),
+        frame_into_names: name_facts.frame_into_names.move(),
+        immortal_into_names: name_facts.immortal_into_names.move(),
+        clone_into_names: name_facts.clone_into_names.move(),
+        borrow_return_names: name_facts.borrow_return_names.move(),
+        free_arg0_names: name_facts.free_arg0_names.move(),
+        is_raw_free_names: name_facts.is_raw_free_names.move(),
+        panic_stop_names: name_facts.panic_stop_names.move(),
+        alloc_names: name_facts.alloc_names.move(),
+        stop_owned_names: name_facts.stop_owned_names.move(),
+        copy_functions: fn_facts.copy_functions.move(),
+        table_copy_functions: fn_facts.table_copy_functions.move(),
+        close_functions: fn_facts.close_functions.move(),
+        unique_functions: fn_facts.unique_functions.move(),
         struct_drop_start: struct_drop_start,
         struct_drop_offsets: struct_drop_offsets,
         struct_drop_masks: struct_drop_masks,
     }
+}
+
+// Builds module-wide ownership context: owned types, stop-poll keys, sentry
+// scope symbols, in-place initializer/view/free names, retain/copy/close
+// helpers, struct member drop masks, and interprocedural consuming-parameter
+// signatures.
+context3: fn(m: Module) -> Context3 {
+    context3_parallel(m, threads_mod.compiler_threads_single())
 }
 
 // Verifies ownership and drop-once invariants for every function in `m`, or

@@ -309,6 +309,7 @@ ownership_state_restore: fn(state: ^shared3.OwnershipState, saved: ^^shared3.Own
     state.uninit = saved.uninit.move()
     state.freeze_sites = saved.freeze_sites.move()
     state.id_slots = saved.id_slots.move()
+    state.key_ids = saved.key_ids.move()
     state.key_facts = saved.key_facts.move()
     state.declaration_previous = saved.declaration_previous.move()
     state.active_rows = saved.active_rows.move()
@@ -344,6 +345,7 @@ ownership_state_restore_path: fn(state: ^shared3.OwnershipState, saved: shared3.
     state.uninit = saved.uninit.copy()
     state.freeze_sites = saved.freeze_sites.copy()
     state.id_slots = saved.id_slots.copy()
+    state.key_ids = saved.key_ids.copy()
     state.key_facts = saved.key_facts.copy()
     // copy: the restored path takes its own declaration_previous, while `saved` is the caller's
     // saved state (a read parameter), restored again on every remaining path.
@@ -514,10 +516,30 @@ ownership_types_cloneable: fn(type_table: foundation.Interner, type_delta: ^[fou
 // ────────────────────────────────────────────────────────────────────────────
 // Scope/declaration/reference facts
 
+priv OWNERSHIP_ID_MAP_THRESHOLD: 24
+
+priv ownership_find_slot: fn(state: shared3.OwnershipState, raw: U32) -> Int {
+    if state.id_slots.len() > 0 {
+        return state.id_slots.get(raw) ?? -1
+    }
+    loop slot in 0..<state.key_ids.len() {
+        if state.key_ids[slot] == raw { return slot }
+    }
+    -1
+}
+
 ownership_key_slot: fn(state: ^shared3.OwnershipState, id: foundation.SymbolID) -> Int {
-    if state.id_slots.get(id.id) == .Val(slot) { return slot }
+    found: ownership_find_slot(state, id.id)
+    if found >= 0 { return found }
     slot: state.key_facts.len()
-    state.id_slots[id.id] = slot
+    state.key_ids.push(id.id)
+    if state.id_slots.len() > 0 {
+        state.id_slots[id.id] = slot
+    } else if state.key_ids.len() > OWNERSHIP_ID_MAP_THRESHOLD {
+        loop i in 0..<state.key_ids.len() {
+            state.id_slots[state.key_ids[i]] = i
+        }
+    }
     state.key_facts.push(shared3.OwnershipKeyFacts{first: -1, last: -1, references: 0, writes: 0})
     slot
 }
@@ -537,7 +559,8 @@ ownership_mark_dirty: fn(state: ^shared3.OwnershipState, row: Int) {
 // The counts the full recount gives `row`: the first row of an id holds
 // every reference to the id, any later row of the same id none.
 ownership_canonical_counts: fn(state: shared3.OwnershipState, row: Int) -> shared3.OwnershipKeyFacts {
-    slot: state.id_slots.get(state.declarations[row].id.id) ?? return shared3.OwnershipKeyFacts{first: -1, last: -1, references: 0, writes: 0}
+    slot: ownership_find_slot(state, state.declarations[row].id.id)
+    if slot < 0 { return shared3.OwnershipKeyFacts{first: -1, last: -1, references: 0, writes: 0} }
     facts: state.key_facts[slot]
     if facts.first != row {
         return shared3.OwnershipKeyFacts{first: facts.first, last: facts.last, references: 0, writes: 0}
@@ -571,7 +594,8 @@ ownership_truncate_declarations: fn(state: ^shared3.OwnershipState, count: Int) 
         row: state.declarations.len() - 1
         fact: state.declarations.pop() ?? return
         previous: state.declaration_previous.pop() ?? -1
-        slot: state.id_slots.get(fact.id.id) ?? skip
+        slot: ownership_find_slot(state, fact.id.id)
+        if slot < 0 { skip }
         state.key_facts[slot].last = previous
         if state.key_facts[slot].first == row { state.key_facts[slot].first = -1 }
     }
@@ -593,7 +617,8 @@ ownership_truncate_references: fn(state: ^shared3.OwnershipState, count: Int) {
         if state.anchors.slots.get(reference.anchor) == .Val(anchor_slot) {
             ^_: state.anchors.rows[anchor_slot].pop()
         }
-        slot: state.id_slots.get(reference.def_id.id) ?? skip
+        slot: ownership_find_slot(state, reference.def_id.id)
+        if slot < 0 { skip }
         state.key_facts[slot].references -= 1
         if reference.kind == foundation.AccessConvention.Write { state.key_facts[slot].writes -= 1 }
     }
@@ -2902,7 +2927,8 @@ priv ownership_check_closure_write_views_into: fn(type_table: foundation.Interne
 
 // The writes noted so far to the binding `id`.
 ownership_root_writes: fn(state: shared3.OwnershipState, id: foundation.SymbolID) -> Int {
-    slot: state.id_slots.get(id.id) ?? return 0
+    slot: ownership_find_slot(state, id.id)
+    if slot < 0 { return 0 }
     state.key_facts[slot].writes
 }
 
@@ -6083,7 +6109,8 @@ ownership_fork_join_close: fn(state: ^shared3.OwnershipState, fork: shared3.Owne
 // A declaration of a path joins under an id neither the fork (the rows of
 // `index` before `limit`) nor an earlier joined row has.
 ownership_join_declaration: fn(index: shared3.OwnershipState, limit: Int, ids: ^[U32:Bool], joined: ^[shared3.OwnershipBindingFact], fact: shared3.OwnershipBindingFact) {
-    if index.id_slots.get(fact.id.id) == .Val(slot) {
+    slot: ownership_find_slot(index, fact.id.id)
+    if slot >= 0 {
         first: index.key_facts[slot].first
         if first >= 0 && first < limit {
             return
@@ -6946,9 +6973,11 @@ OwnershipState: struct {
     close_owners: [OwnershipCloseOwner],
     // Only the parameter symbol of this exact consuming Close body is exempt.
     close_receiver_id: foundation.SymbolID,
-    // Indices over declarations and references: `id_slots` maps a binding
-    // symbol's id to its row in `key_facts`; previous rows link equal ids.
+    // Indices over declarations and references: `key_ids` (flat for small bodies,
+    // spilling lazily into `id_slots` above OWNERSHIP_ID_MAP_THRESHOLD) maps a
+    // binding symbol's id to its row in `key_facts`; previous rows link equal ids.
     id_slots: [U32:Int],
+    key_ids: [U32]{[U32]{}},
     key_facts: [OwnershipKeyFacts],
     declaration_previous: [Int],
     // Scope buckets may hold stale rows; readers check the declaration itself.
@@ -7283,6 +7312,7 @@ ownership_state_snapshot: fn(source: OwnershipState) -> OwnershipState {
     }
     snapshot.close_receiver_id = source.close_receiver_id
     snapshot.id_slots = source.id_slots.copy()
+    snapshot.key_ids = source.key_ids.copy()
     snapshot.key_facts = source.key_facts.copy()
     snapshot.declaration_previous = source.declaration_previous.copy()
     snapshot.active_rows = source.active_rows.copy()
@@ -7470,12 +7500,14 @@ ownership_enter_scope: fn(state: ^OwnershipState) { state.scope_depth += 1 }
 
 // The first (or last) declaration row of `id`, -1 for none.
 ownership_first_row: fn(state: OwnershipState, id: foundation.SymbolID) -> Int {
-    slot: state.id_slots.get(id.id) ?? return -1
+    slot: ownership_find_slot(state, id.id)
+    if slot < 0 { return -1 }
     state.key_facts[slot].first
 }
 
 ownership_last_row: fn(state: OwnershipState, id: foundation.SymbolID) -> Int {
-    slot: state.id_slots.get(id.id) ?? return -1
+    slot: ownership_find_slot(state, id.id)
+    if slot < 0 { return -1 }
     state.key_facts[slot].last
 }
 
@@ -12231,7 +12263,8 @@ ownership_fork_apply: fn(state: ^OwnershipState, path: ^^OwnershipPath) {
     state.loans = path.loans.move()
     state.views = path.views.move()
     loop (key_row, id) in path.frozen.ids {
-        slot: state.id_slots.get(id.id) ?? skip
+        slot: ownership_find_slot(state, id.id)
+        if slot < 0 { skip }
         row: state.key_facts[slot].last
         if row < 0 { skip }
         ownership_note_undo(^state, row)
@@ -12572,7 +12605,8 @@ ownership_check_lvalue_write_as: fn(type_delta: ^[foundation.InternerDelta], tab
 
 // The freeze site of the last declaration row of `id`.
 ownership_frozen_for_key: fn(state: OwnershipState, id: foundation.SymbolID) -> OwnershipFreezeSite? {
-    slot: state.id_slots.get(id.id) ?? return None
+    slot: ownership_find_slot(state, id.id)
+    if slot < 0 { return None }
     row: state.key_facts[slot].last
     if row < 0 { return None }
     state.declarations[row].frozen_site.copy()
