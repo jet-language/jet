@@ -4202,16 +4202,89 @@ jet_inc_comptime_drain_item: fn(plan: ^IncComptimePlan, graph: shared3_mod.Regis
 // A module's constant may be made from another module's, so its entry rests on
 // all that one read too: every captured module takes over the inputs of the
 // modules it imports, directly or not, and the mark that a read is in none.
+// Deduplicates inputs into a global table and groups identical seed-module sets
+// so each distinct dependency wave runs at most one reachability pass instead
+// of O(modules^2 * inputs).
 priv jet_inc_comptime_inherit_inputs: fn(plan: ^IncComptimePlan) {
     plan.module_tainted = jet_inc_importers(foundation.compiler_take_rows<Bool>(^plan.module_tainted), plan.targets)
-    own: [loop rows in plan.module_inputs { rows.len() }]
-    loop (low, count) in own {
-        if count == 0 { skip }
-        loop (upper, reached) in jet_inc_importers([loop row in 0..<own.len() { row == low }], plan.targets) {
-            if !reached || upper == low || !plan.capture[upper] { skip }
-            loop at in 0..<count {
-                row: ComptimeInputRecord{path: "{plan.module_inputs[low][at].path}", file: "{plan.module_inputs[low][at].file}", sha256: "{plan.module_inputs[low][at].sha256}", glob: "{plan.module_inputs[low][at].glob}"}
-                plan.module_inputs[upper].push(row)
+    n: plan.module_inputs.len()
+    ^any_capture: false
+    loop mr in 0..<n {
+        if plan.capture[mr] && !plan.module_tainted[mr] {
+            any_capture = true
+            break
+        }
+    }
+    if !any_capture { return }
+    // 1. Collect unique ComptimeInputRecord rows across all modules, and record
+    //    which modules already hold each unique record id.
+    ^rec_ids: [String:Int]{}
+    ^unique_recs: [ComptimeInputRecord]{}
+    ^uid_holders: [[Int]]{}
+    ^mod_uids: [[Int]]{}
+    loop mr in 0..<n {
+        ^seen_here: [Int:Bool]{}
+        ^here: [Int]{}
+        loop rec in plan.module_inputs[mr] {
+            k: "{rec.file}\n{rec.glob}\n{rec.path}\n{rec.sha256}"
+            uid: if rec_ids.get(k) == .Val(known) {
+                known
+            } else {
+                next_id: unique_recs.len()
+                rec_ids[k] = next_id
+                unique_recs.push(ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"})
+                uid_holders.push([Int]{})
+                next_id
+            }
+            if seen_here.get(uid) == None {
+                seen_here[uid] = true
+                here.push(uid)
+                uid_holders[uid].push(mr)
+            }
+        }
+        mod_uids.push(^^here)
+    }
+    if unique_recs.len() == 0 { return }
+    // 2. Group unique records that have the exact same holder-module list so
+    //    shared file sets (e.g., Core sources) share one reachability pass.
+    ^group_ids: [String:Int]{}
+    ^group_holders: [[Int]]{}
+    ^group_uids: [[Int]]{}
+    loop uid in 0..<unique_recs.len() {
+        ^parts: [String]{}
+        loop h in uid_holders[uid] { parts.push("{h}") }
+        gkey: parts.join(",")
+        if group_ids.get(gkey) == .Val(gid) {
+            group_uids[gid].push(uid)
+        } else {
+            gid: group_holders.len()
+            group_ids[gkey] = gid
+            group_holders.push(uid_holders[uid].copy())
+            group_uids.push([Int]{uid})
+        }
+    }
+    // 3. Propagate each group once to captured untainted importers, deduplicating
+    //    per target module.
+    ^mod_has: [[Int:Bool]]{}
+    loop mr in 0..<n {
+        ^mset: [Int:Bool]{}
+        if plan.capture[mr] && !plan.module_tainted[mr] {
+            loop uid in mod_uids[mr] { mset[uid] = true }
+        }
+        mod_has.push(^^mset)
+    }
+    loop gid in 0..<group_holders.len() {
+        ^seed: [loop _ in 0..<n { false }]
+        loop h in group_holders[gid] { seed[h] = true }
+        reached: jet_inc_importers(^^seed, plan.targets)
+        loop upper in 0..<n {
+            if !reached[upper] || !plan.capture[upper] || plan.module_tainted[upper] { skip }
+            loop uid in group_uids[gid] {
+                if mod_has[upper].get(uid) == None {
+                    mod_has[upper][uid] = true
+                    rec: unique_recs[uid]
+                    plan.module_inputs[upper].push(ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"})
+                }
             }
         }
     }

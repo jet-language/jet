@@ -4136,7 +4136,7 @@ priv effect_record_implicit_type_cached: fn(
     param_hooks: ^[[EffectImplicitParamHook]],
     applied: ^[EffectImplicitApplied],
     any_hooks: ^Bool,
-    inert: ^[Int:Bool],
+    cached: ^[Int:[Int]],
     seen_t: ^[U32:Bool],
     seen_n: ^[Int:Bool],
     owner: Int,
@@ -4150,13 +4150,31 @@ priv effect_record_implicit_type_cached: fn(
     if foundation.type_is_none(ty) || ty.id <= U32{16} { return }
     can_cache: !record_hooks || nodes[owner].type_params.len() == 0
     cache_key: if can_cache { (kind << 56) | (graph_module << 32) | Int{ty.id} } else { -1 }
-    if can_cache && inert.has_key(cache_key) { return }
+    if can_cache && cached.get(cache_key) == .Val(targets) {
+        loop target in targets {
+            effect_node_add_implicit(^nodes, owner, target, span, in_callee, kind)
+        }
+        return
+    }
     seen_t.clear()
     seen_n.clear()
+    before_implicits: if nodes[owner].rare == .Val(r) { r.implicit_calls.len() } else { 0 }
+    before_applied: applied.len()
+    before_hooks: param_hooks[owner].len()
     ^hit_any: false
     effect_record_implicit_type(type_table, type_delta, modules, registration_modules, ^nominal_index, calls, methods, ^nodes, ^param_hooks, ^applied, ^any_hooks, ^hit_any, owner, graph_module, ty, kind, span, record_hooks, in_callee, ^seen_t, ^seen_n)
-    if can_cache && !hit_any {
-        inert[cache_key] = true
+    if can_cache {
+        if !hit_any {
+            cached[cache_key] = [Int]{}
+        } else if before_implicits == 0 && applied.len() == before_applied && param_hooks[owner].len() == before_hooks {
+            if nodes[owner].rare == .Val(r) {
+                ^targets: [Int]{}
+                loop row in r.implicit_calls {
+                    if !targets.contains(row.target_node) { targets.push(row.target_node) }
+                }
+                cached[cache_key] = targets.move()
+            }
+        }
     }
 }
 
@@ -4458,7 +4476,7 @@ effect_collect_implicit_calls: fn(type_table: foundation.Interner, type_delta: [
     ^param_hooks: [loop _ in nodes { [EffectImplicitParamHook]{} }]
     ^applied: [EffectImplicitApplied]{}
     ^any_hooks: false
-    ^inert: [Int:Bool]{}
+    ^inert: [Int:[Int]]{}
     ^seen_t: [U32:Bool]{}
     ^seen_n: [Int:Bool]{}
     loop input_index in 0..<inputs.len() {
