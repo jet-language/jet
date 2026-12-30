@@ -9229,7 +9229,24 @@ priv finalize_waves: fn(
     if request.core_bound_keys.len() > 0 || request.core_excluded_keys.len() > 0 {
         core_demand.core_bound_counters(demand_graph, bodies.modules, functions, request.core_bound_keys, request.core_excluded_keys, request.core_excluded_reasons, request.trace_sink)
     }
-    finalize.program3(^td, demand_graph, ^trail, stage, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^^bodies)!
+    ^rechecked: finalize.failure_recheck(^td, demand_graph, ^trail, stage, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+    if rechecked.rechecked {
+        ^post_graph: rechecked.graph.move()
+        ^post_landing: shared4.Landing{staging: replace(^carried_staging, [shared4.ComptimeStaging]{})}
+        loop {
+            held_functions: functions.len()
+            ^dirtied: false
+            post_graph = shared4.land_body_comptime(post_graph, ^trail, ^bodies, true, stage, ^values, ^functions, ^trace, request, host_hooks, ^post_landing, ^core_cache, ^dirtied, ^landed_diagnostics)!
+            if !dirtied && functions.len() == held_functions { break }
+            if dirtied {
+                post_graph = finalize_generated(^td, ^^post_graph, ^trail, values, host_hooks, ^core_cache, request, ^bodies)!
+            }
+            post_graph = finalize.demand2(^td, post_graph, ^trail, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+        }
+        carried_staging = post_landing.staging.move()
+        rechecked.graph = post_graph.move()
+    }
+    finalize.program_after_recheck(^td, ^^rechecked, stage, values, functions, request.compiler_threads, request.trace_sink, ^^bodies)!
 }
 
 // What the finalize fixed point runs after one landing.

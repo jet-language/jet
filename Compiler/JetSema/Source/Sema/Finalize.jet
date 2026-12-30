@@ -3,6 +3,7 @@
 use foundation: jet_foundation.common
 use {
     body_remap: jet_foundation.body_remap
+    core_seal_mod: core_seal
     diagnostic_mod: jet_foundation.diagnostic
     edition
     items: jet_foundation.items
@@ -413,12 +414,28 @@ demand2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrati
 // whole-program pass after them. The graph moves in and comes back beside
 // the result (SemaFinalized.graph), with its edits on `trail`. `values` and
 // `comptime_functions` are the ones the bodies were checked against.
-program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^^shared3.Bodies) -> shared3.Finalized Err! {
+FailureRecheckState: struct {
+    graph: shared3.RegistrationGraph,
+    inferred_infallible: [String],
+    seal_failure: core_seal_mod.Failure,
+    unions: shared3.Projected,
+    infallible: [String],
+    diagnostics: [foundation.Diagnostic],
+    complete: Bool,
+    stood_in: Int,
+    rerun: String,
+    rechecked: Bool,
+    fn_diag_count: Int,
+}
+
+// Runs the failure solve and post-failure body recheck over `bodies`, leaving
+// `bodies` unstamped so the driver may land any newly eligible body comptime
+// sites before `program_after_recheck` runs side checks and effect solving.
+failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> FailureRecheckState Err! {
     ^after_body_graph: owned.move()
-    held: bodies.move()
     if trace_sink != None {
         ^replayed: 0
-        loop row in held.modules {
+        loop row in bodies.modules {
             replayed += row.incremental_top_level
             if row.checked_run + row.incremental_run > 0 {
                 trace_sink.progress("counters.sema.entry_checked", row.checked_run, -1)
@@ -426,44 +443,23 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
             }
         }
         trace_sink.progress("counters.sema.top_level_replayed", replayed, -1)
-        shared3.counters(after_body_graph, held.core_tally, trace_sink)
-        shared3.core_text_counters(after_body_graph, held.modules, host_hooks, ^core_cache, trace_sink)
+        shared3.counters(after_body_graph, bodies.core_tally, trace_sink)
+        shared3.core_text_counters(after_body_graph, bodies.modules, host_hooks, ^core_cache, trace_sink)
     }
-    // A run bound to the Core image checked `stood_in` Core functions as
-    // stand-ins (CoreDemand.jet); `rerun` is why this finalization must run
-    // again without them, else "": its demand named one where a stand-in
-    // will not do, or a pass below read what a stand-in leaves out.
-    ^demand_tally: held.core_tally.move()
-    ^stood_in: demand_tally.names.stood_in.len()
-    ^rerun: replace(^demand_tally.names.rerun, "")
-    ^modules: held.modules.move()
-    checked_types: held.checked_types.move()
-    ^carried_for_recheck: held.carried.move()
-    if carried_for_recheck.len() > 0 { carried_for_recheck[0].wave_state = held.wave_state.move() }
-    ^complete: held.complete
+    ^stood_in: bodies.core_tally.names.stood_in.len()
+    ^rerun: replace(^bodies.core_tally.names.rerun, "")
+    shared3.sema_lend_wave_state(^bodies)
+    ^complete: bodies.complete
     ^diagnostics: stage.diagnostics.copy()
     if !shared3.comptime_function_diagnostics(comptime_functions, ^diagnostics) { complete = false }
-    // Every body the program reaches is checked (a Core body no check
-    // demanded stays unchecked and has no caller), so the failure solve finds
-    // the functions writing `Err!` that can never fail. The solve and the union
-    // read each module's failure facts on the compiler threads, one part of
-    // the modules each.
     if trace_sink == .Val(sink) { sink.begin("sema.failure", "", -1, -1) }
-    failure_bounds: shared3.failure_module_bounds(modules, threads)
-    inferred_infallible: shared3.failure_solve(^type_delta, after_body_graph, modules, failure_bounds)
-    // The Core library's check summarizes Core's failure rows before the
-    // projections below change any declaration they read.
-    seal_failure: if after_body_graph.core_seal { shared3.failure3(^type_delta, after_body_graph, modules) } else { shared3.failure_none() }
-    // The same rows settle the
-    // failure union of every function writing `Err!`. Each inferred contract,
-    // and the `T Never!` plain return of each infallible one (#3708 T1), is
-    // projected onto the graph, so every later check and lowering read that
-    // one contract.
+    failure_bounds: shared3.failure_module_bounds(bodies.modules, threads)
+    inferred_infallible: shared3.failure_solve(^type_delta, after_body_graph, bodies.modules, failure_bounds)
+    seal_failure: if after_body_graph.core_seal { shared3.failure3(^type_delta, after_body_graph, bodies.modules) } else { shared3.failure_none() }
     union_start: diagnostics.len()
-    unions: shared3.infer(^type_delta, ^after_body_graph, modules, failure_bounds, ^diagnostics, ^trail)
+    unions: shared3.infer(^type_delta, ^after_body_graph, bodies.modules, failure_bounds, ^diagnostics, ^trail)
     if diagnostics.len() > union_start {
         complete = false
-        // A union report may name what a stand-in's union row summarizes.
         if stood_in > 0 && rerun == "" { rerun = "reports" }
     }
     infallible: shared3.failure_project_infallible(^type_delta, ^after_body_graph, inferred_infallible, ^trail)
@@ -471,12 +467,10 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     after_body_graph.failure_solved = true
     if trace_sink == .Val(sink) { sink.end("sema.failure", inferred_infallible.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.recheck", "", -1, -1) }
-    // One body pass: only the modules a union contract changes, or whose
-    // failure obligations name a callee the solve left fallible, are checked
-    // again; the `T Never!` projections are reconciled onto the checked bodies.
-    recheck: shared3.failure_recheck_modules(after_body_graph, modules, unions, infallible)
-    ^final_graph: if {
-        recheck.len() > 0 -> {
+    recheck: shared3.failure_recheck_modules(after_body_graph, bodies.modules, unions, infallible)
+    rechecked_any: recheck.len() > 0
+    final_graph: if {
+        rechecked_any -> {
             loop r in recheck {
                 if r >= 0 && r < after_body_graph.inc_held_modules.len() {
                     after_body_graph.inc_held_modules[r] = false
@@ -486,13 +480,10 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
                 }
             }
             ^rechecked: [shared3.GraphModuleResult]{}
-            // The projected contracts change the rows the graph pass facts read,
-            // while the comptime body publication, landed constants and checked-type
-            // index stay identical.
             ^recheck_facts: [shared3.PassFacts]{}
-            if carried_for_recheck.len() > 0 {
-                prev: replace(^carried_for_recheck[0], shared3.pass_facts_new())
-                carried_for_recheck.clear()
+            if bodies.carried.len() > 0 {
+                prev: replace(^bodies.carried[0], shared3.pass_facts_new())
+                bodies.carried.clear()
                 ^recheck_seed: shared3.pass_facts_new()
                 recheck_seed.graph_facts_valid = false
                 recheck_seed.wave_state = prev.wave_state.move()
@@ -507,46 +498,72 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
                 recheck_facts.push(^^recheck_seed)
             }
             seal: after_body_graph.core_seal
-            after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
-            carried_for_recheck = recheck_facts.move()
-            // One rechecked result per `recheck` row, in order: each moves
-            // into its module's slot with zero copies.
+            after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, bodies.checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
+            bodies.carried = recheck_facts.move()
             loop row in 0..<rechecked.len() {
                 ^checked: replace(^rechecked[row], shared3.graph_module_result_empty())
-                // The incremental store keeps the checks of the first pass:
-                // these read contracts the solve above projected from the
-                // whole program, which no module's key holds, and would hide
-                // from that solve the failures it infers them from.
-                if !seal { checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^modules[recheck[row]].core_bodies) }
-                ^_: replace(^modules[recheck[row]], ^^checked)
+                if !seal { checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^bodies.modules[recheck[row]].core_bodies) }
+                ^_: replace(^bodies.modules[recheck[row]], ^^checked)
             }
             rechecked.clear()
-            // A callback that takes its callee's carrier only now may name
-            // Core bodies its first check did not (`filter_map` over a user's
-            // `Err!` function), so the demand reads the rechecked modules
-            // from their start. It checks nothing when they name none.
             loop r in recheck {
-                if r < demand_tally.read_functions.len() { demand_tally.read_functions[r] = 0 }
-                if r < demand_tally.read_facts.len() { demand_tally.read_facts[r] = 0 }
+                if r < bodies.core_tally.read_functions.len() { bodies.core_tally.read_functions[r] = 0 }
+                if r < bodies.core_tally.read_facts.len() { bodies.core_tally.read_facts[r] = 0 }
             }
-            demanded_graph: shared3.waves2(^type_delta, ^^after_recheck_graph, ^trail, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^demand_tally, ^carried_for_recheck, ^modules)!
-            stood_in = demand_tally.names.stood_in.len()
-            if rerun == "" { rerun = replace(^demand_tally.names.rerun, "") }
+            demanded_graph: shared3.waves2(^type_delta, ^^after_recheck_graph, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.core_tally, ^bodies.carried, ^bodies.modules)!
+            stood_in = bodies.core_tally.names.stood_in.len()
+            if rerun == "" { rerun = replace(^bodies.core_tally.names.rerun, "") }
             demanded_graph.move()
         }
         else -> after_body_graph.move()
     }
-    // Only the caller index survives the last owner wave. Release the
-    // published values, checked types and demand rows before side checks.
-    ^effect_prepared: shared3.effect_prepared_empty()
-    if carried_for_recheck.len() > 0 {
-        effect_prepared.body_calls = replace(^carried_for_recheck[0].wave_state.body_calls, [Int:shared3.EffectModuleCalls]{})
-        carried_for_recheck.clear()
+    if trace_sink == .Val(sink) { sink.end("sema.recheck", bodies.modules.len()) }
+    shared3.sema_take_wave_state(^bodies)
+    bodies.complete = complete
+    FailureRecheckState{
+        graph: final_graph.move(),
+        inferred_infallible: inferred_infallible.move(),
+        seal_failure: seal_failure.move(),
+        unions: unions.move(),
+        infallible: infallible.move(),
+        diagnostics: diagnostics.move(),
+        complete: complete,
+        stood_in: stood_in,
+        rerun: rerun.move(),
+        rechecked: rechecked_any,
+        fn_diag_count: comptime_functions.len(),
     }
-    ^_: checked_types.move()
-    ^_: demand_tally.move()
+}
+
+// Whole-program passes after `failure_recheck` and any post-recheck unstamped
+// body comptime landing: reconcile, side checks, effect solving, and publish.
+program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^FailureRecheckState, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^^shared3.Bodies) -> shared3.Finalized Err! {
+    state: state_in.move()
+    ^final_graph: state.graph.move()
+    inferred_infallible: state.inferred_infallible.move()
+    seal_failure: state.seal_failure.move()
+    unions: state.unions.move()
+    infallible: state.infallible.move()
+    ^diagnostics: state.diagnostics.move()
+    ^complete: state.complete
+    if comptime_functions.len() > state.fn_diag_count {
+        if !shared3.comptime_function_diagnostics(comptime_functions[state.fn_diag_count..<comptime_functions.len()], ^diagnostics) {
+            complete = false
+        }
+    }
+    ^held: bodies.move()
+    ^modules: held.modules.move()
+    stood_in: if held.core_tally.names.stood_in.len() > state.stood_in { held.core_tally.names.stood_in.len() } else { state.stood_in }
+    ^rerun: state.rerun.move()
+    if rerun == "" { rerun = replace(^held.core_tally.names.rerun, "") }
+    ^effect_prepared: shared3.effect_prepared_empty()
+    if held.wave_state.body_calls.len() > 0 {
+        effect_prepared.body_calls = replace(^held.wave_state.body_calls, [Int:shared3.EffectModuleCalls]{})
+    } else if held.carried.len() > 0 {
+        effect_prepared.body_calls = replace(^held.carried[0].wave_state.body_calls, [Int:shared3.EffectModuleCalls]{})
+        held.carried.clear()
+    }
     if trace_sink == .Val(sink) {
-        sink.end("sema.recheck", modules.len())
         sink.begin("sema.reconcile", "", -1, -1)
     }
     shared3.failure_reconcile_infallible(^final_graph.interner, ^modules, infallible, final_graph.symbols)
@@ -984,6 +1001,12 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     }
     if trace_sink == .Val(sink) { sink.end("sema.publish", result.modules.len()) }
     shared3.Finalized{result: result.move(), graph: final_graph.move()}
+}
+
+program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^^shared3.Bodies) -> shared3.Finalized Err! {
+    ^held: bodies.move()
+    state: failure_recheck(^type_delta, owned, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^held)!
+    program_after_recheck(^type_delta, ^^state, stage, values, comptime_functions, threads, trace_sink, ^^held)!
 }
 
 // Project imports and estimate the work of the side passes on the same
