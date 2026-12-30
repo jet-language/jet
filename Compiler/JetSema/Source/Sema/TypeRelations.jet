@@ -833,6 +833,33 @@ priv type_known_heads: fn() -> names_mod.NameTable {
 
 PROCESS_HANDLE_NAMES: #run process_handle_names()
 
+COMPILER_OWNED_NAMES: #run compiler_owned_names()
+
+priv compiler_owned_names: fn() -> names_mod.NameTable {
+    ^names: shared3.name_membership_index(spellings.TYPE_NAMES)
+    loop name in runtime_handles.IR_HOST_VALUE_NAMES {
+        if name != runtime_handles.IR_MARKER_ARG_VALUE && name != runtime_handles.IR_PRELUDE_MARKER_RECORD {
+            ^_: names_mod.name_intern(^names, name)
+        }
+    }
+    loop name in [String]{"ReflectionKind", "Maturity", "ExactnessKind", "ParamZone", "ParamAccess", "CallingConvention", "ContributionKind", "CommentKind", "DeclarationKind", "CaptureMode", "UnitScaleProvenanceKind"} {
+        ^_: names_mod.name_intern(^names, name)
+    }
+    loop row in foundation.CORE_ENUM_PAYLOAD_ROWS {
+        ^_: names_mod.name_intern(^names, row.enum_name)
+    }
+    loop (index, row) in foundation.CORE_ENUM_CASE_ROWS {
+        if foundation.CORE_ENUM_CASE_PAYLOADS[index].len() > 0 && row.kind == .Enum(_) {
+            ^_: names_mod.name_intern(^names, row.name)
+        }
+    }
+    ^_: names_mod.name_intern(^names, core_heads.CORE_DYN)
+    loop name in TYPE_NAMEABLE_HANDLES { ^_: names_mod.name_intern(^names, name) }
+    loop name in TYPE_NAMEABLE_RECORDS { ^_: names_mod.name_intern(^names, name) }
+    loop name in TYPE_COMPILER_CARRIERS { ^_: names_mod.name_intern(^names, name) }
+    names
+}
+
 priv process_handle_names: fn() -> names_mod.NameTable {
     ^names: shared3.name_membership_index([String]{"ProcessPlan", "ProcessStdin", "ProcessStdoutStream", "ProcessStderrStream", "ProcessLines", "TerminalPolicy", "TerminalSize", "TerminalSession"})
     loop row in builtin_carriers.BUILTIN_CARRIERS { ^_: names_mod.name_intern(^names, row.name) }
@@ -3429,13 +3456,7 @@ type_core_path_import: fn(name: String) -> TypeCoreImport? {
 // (TYPE_NAMEABLE_HANDLES, TYPE_NAMEABLE_RECORDS) and the carriers
 // the checker types itself (SEMA_TYPE_COMPILER_CARRIERS).
 type_compiler_owned_name: fn(name: String) -> Bool {
-    if runtime_handles.ir_host_value_name(name) {
-        return name != runtime_handles.IR_MARKER_ARG_VALUE && name != runtime_handles.IR_PRELUDE_MARKER_RECORD
-    }
-    if spellings.TYPE_NAMES.contains(name) || fact_enum_variants(name) != None || core_modules.core_enum_payload_variants(name) != None {
-        return true
-    }
-    data_is_dyn_name(name) || TYPE_NAMEABLE_HANDLES.contains(name) || TYPE_NAMEABLE_RECORDS.contains(name) || TYPE_COMPILER_CARRIERS.contains(name)
+    !name.is_empty() && names_mod.name_find(COMPILER_OWNED_NAMES, name) != None
 }
 
 // Whether `ty`, a parameter type an argument is checked against, spells a

@@ -596,8 +596,8 @@ priv stream_declare: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Com
     if true {
         inputs: shared.guard_read()
         prog: inputs.value.program_shared.guard_read()
-        checked: shared3.check_declaration_module(inputs.value.prep_environment, prog.value.program, work.module_index, work.source_position, values, false)
         held: shared3.inc_bodies_held(prog.value.program.registration_graph, prog.value.program.registration_graph.modules[work.module_index])
+        checked: shared3.check_declaration_module(inputs.value.prep_environment, prog.value.program, work.module_index, work.source_position, values, false, skip_view_jobs: held)
         stream_attach_declaration(^work, ^^checked, held)
     }
     stream_publish_declaration(queue, start, ^^work)
@@ -1211,18 +1211,35 @@ check_body_stream_scan_range: fn(environment: shared3.ScopeEnvironment, program:
     ^out: [StreamModuleScan]{}
     loop pos in from..<to {
         module_index_value: selected[pos]
-        ^weights: [Int]{}
-        module_jobs: check_module_jobs(program, module_index_value, ^weights)
-        ^method_bytes: 0
         scope_rows: shared3.check_registered_module_scope_rows(environment, program, module_index_value)
         module_rows: scope_rows.rows
         core_held: scope_rows.core_held
         // Method-only modules must participate in worker admission too.
         // A held file is charged separately and has no parallel body jobs.
         held: kind == shared3.WaveKind.Modules && (core_held || shared3.inc_bodies_held(program.registration_graph, program.registration_graph.modules[module_index_value]))
+        if held {
+            out.push(
+                StreamModuleScan{
+                    module_index: module_index_value,
+                    jobs: [shared3.BodyJob]{},
+                    tops: 0,
+                    rows: module_rows,
+                    body_work: 0,
+                    sizes: [BodySize]{},
+                    nodes: 0,
+                    job_count: 0,
+                    has_work: false,
+                    can_finish: kind == shared3.WaveKind.Modules && !core_held,
+                },
+            )
+            skip
+        }
+        ^weights: [Int]{}
+        module_jobs: check_module_jobs(program, module_index_value, ^weights)
+        ^method_bytes: 0
         source: program.registration_graph.modules[module_index_value]
         ^sizes: [loop job in module_jobs { body_job_size(source, job) }]
-        wave_methods: if held { 0 } else { check_registered_wave_method_jobs(^type_delta, environment, program, module_index_value, ^method_bytes, ^sizes) }
+        wave_methods: check_registered_wave_method_jobs(^type_delta, environment, program, module_index_value, ^method_bytes, ^sizes)
         // A one-job wave admits just the caller; it has no queue to order.
         if selected.len() > 1 || sizes.len() > 1 { body_count_nodes(source.program.tables, ^sizes) }
         ^nodes: 0

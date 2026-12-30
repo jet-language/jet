@@ -867,7 +867,9 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         // the row copied the whole statement, its nested bodies included.
         check.context.lambda_statement_tails[tail_frame_depth].start_index = index + 1
         if !reachable {
-            local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "before", false)
+            if program.registration_graph.retain_programs || program.registration_graph.mode == .Snapshot {
+                local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "before", false)
+            }
             if !stmt_check_unreachable_statement(^type_delta, tables, statements[index], index, statements, return_type, program, environment, ^check, loop_depth) {
                 complete = false
             }
@@ -879,11 +881,15 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             index += 1
             skip
         }
-        ownership_release_dead_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, statements[index])
-        if !stmt_is_non_stopping_gap_move(program.registration_graph.interner.names, check.context, tables, check.tables_own, statements[index]) {
+        if check.state.views.len() > 0 || check.state.loans.len() > 0 {
+            ownership_release_dead_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, statements[index])
+        }
+        if !check.state.denies_panic && check.state.moved.len() > 0 && !stmt_is_non_stopping_gap_move(program.registration_graph.interner.names, check.context, tables, check.tables_own, statements[index]) {
             ownership_check_unbacked_gaps(^check.state, check.scopes, ^check.diagnostics)
         }
-        local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "before", true)
+        if program.registration_graph.retain_programs || program.registration_graph.mode == .Snapshot {
+            local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "before", true)
+        }
         if check.context.eval_walk.rows.len() > 0 {
             visit2(^type_delta, tables, stmt_span(tables, check.tables_own, statements[index]), true, program, environment, ^check)
         }
@@ -928,7 +934,9 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                     }
                     .None -> complete = false
                 }
-                local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "after", reachable)
+                if program.registration_graph.retain_programs || program.registration_graph.mode == .Snapshot {
+                    local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "after", reachable)
+                }
                 stmt_note_silent_incomplete(tables, statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
                 index += 1
                 skip
@@ -1867,10 +1875,12 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         if output.len() > output_start && stmt_checked_never(output[output.len() - 1]) {
             reachable = false
         }
-        if !stmt_is_non_stopping_gap_move(program.registration_graph.interner.names, check.context, tables, check.tables_own, statements[index]) {
+        if !check.state.denies_panic && check.state.moved.len() > 0 && !stmt_is_non_stopping_gap_move(program.registration_graph.interner.names, check.context, tables, check.tables_own, statements[index]) {
             ownership_check_unbacked_gaps(^check.state, check.scopes, ^check.diagnostics)
         }
-        local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "after", reachable)
+        if program.registration_graph.retain_programs || program.registration_graph.mode == .Snapshot {
+            local_obligation_record_stmt(program.registration_graph.interner, type_delta, tables, ^check, statements[index], "after", reachable)
+        }
         stmt_note_silent_incomplete(tables, statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
         index += 1
     }
