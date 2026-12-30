@@ -1,7 +1,9 @@
 // Linux x86-64 futex synchronization. All state words are aligned I64s;
 // futex observes their low 32 bits, while the atomic leaves publish all 64.
-// Mutex: 0 unlocked, 1 locked/uncontended, 2 locked/contended. Condvar: a
-// wrapping sequence. ParkSlot: one consumable notification, one parker.
+// Mutex: 0 unlocked, 1 locked/uncontended, 2 locked/contended. Condvar: low
+// 32 bits are a wrapping sequence, high 32 bits count sleeping waiters (futex
+// and fiber lot both observe the low 32 bits only). ParkSlot: one consumable
+// notification, one parker.
 // A wait on a fiber (Fiber.jet) parks the fiber, not its carrier thread:
 // sync_wait goes to the fiber parking lot and sync_wake wakes the lot's
 // waiters on the word before the futex's; a plain thread waits on the futex.
@@ -303,6 +305,18 @@ sync_mutex_lock: fn(address: I64) {
     if (sync_cas(address, I64{0}, I64{1}) == I64{0}) {
         return
     }
+    if (sync_sole == I64{0} && jet_rt_host_parallel() != I64{0}) {
+        ^spins: I64{0}
+        loop spins < (I64{64}) {
+            #Raw("x86 pause only hints that this thread is waiting in a spin loop") {
+                os_spin_pause()
+            }
+            if (sync_load(address) == I64{0} && sync_cas(address, I64{0}, I64{1}) == I64{0}) {
+                return
+            }
+            spins += I64{1}
+        }
+    }
     loop {
         if (sync_swap(address, I64{2}) == I64{0}) {
             return
@@ -526,38 +540,46 @@ priv sync_sole_publish: fn(pid: I64, drained: Bool) {
 
 // Caller holds mutex, checks its predicate in a loop, and keeps the same
 // absolute deadline across repetitions. Mutex is held again on return.
+// Low 32 bits of `sequence` hold the wrapping epoch; high 32 bits count live
+// waiters so notify skips the wake syscall when no waiter is parked.
 sync_cond_wait: fn(sequence: I64, mutex: I64, deadline_ns: I64) -> Bool {
-    before: sync_load(sequence)
+    before: sync_load_u32(sequence)
+    ^_: sync_add_u32(wrapping(sequence + I64{4}), I64{1})
     sync_mutex_unlock(mutex)
     result: sync_wait(sequence, before, deadline_ns)
+    ^_: sync_add_u32(wrapping(sequence + I64{4}), I64{4294967295})
     sync_mutex_lock(mutex)
     result != I64{-110}
 }
 
 sync_cond_notify_one: fn(sequence: I64) {
-    ^_: sync_add(sequence, I64{1})
-    sync_wake(sequence, I64{1})
+    ^_: sync_add_u32(sequence, I64{1})
+    if (sync_load_u32(wrapping(sequence + I64{4})) != I64{0}) {
+        sync_wake(sequence, I64{1})
+    }
 }
 
 sync_cond_notify_all: fn(sequence: I64) {
-    ^_: sync_add(sequence, I64{1})
-    sync_wake(sequence, I64{2147483647})
+    ^_: sync_add_u32(sequence, I64{1})
+    if (sync_load_u32(wrapping(sequence + I64{4})) != I64{0}) {
+        sync_wake(sequence, I64{2147483647})
+    }
 }
 
 // The sequence bump of sync_cond_notify_all from a section sync_sole_enter
-// may have elided (`sole`). Locked, it is the whole notify, and the answer
-// is false. Elided, the bump is plain and no futex is woken: no other thread
-// can wait, since a thread that ends elision waits for this section to close
-// before any Jet code runs on it. Fibers parked on this thread can, so the
-// answer is whether the lot counts a waiter (read plainly, as this thread's
-// own fibers wrote it); the caller then wakes them with
-// sync_cond_wake_fibers once the section has closed.
+// may have elided (`sole`), while the caller holds the paired mutex. When the
+// waiter count in the high 32 bits is zero, no thread or fiber is parked on
+// `sequence` (every waiter increments it under the mutex before unlocking),
+// so neither an atomic sequence bump nor a wake is needed.
 priv sync_cond_notify_all_in: fn(sequence: I64, sole: Bool) -> Bool {
+    if (sync_load_u32(wrapping(sequence + I64{4})) == I64{0}) {
+        return false
+    }
     if !sole {
         sync_cond_notify_all(sequence)
         return false
     }
-    ^_: sync_sole_add(sequence, I64{1}, true)
+    sync_store_u32(sequence, wrapping(sync_load_u32(sequence) + I64{1}))
     lot: sync_lot_load()
     lot != I64{0} && sync_load(lot) != I64{0}
 }

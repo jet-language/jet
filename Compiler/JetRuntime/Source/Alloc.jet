@@ -1507,7 +1507,12 @@ priv alloc_slab_take: fn(root: I64, head: I64, slot: I64, tcb: I64) -> I64 {
         if (slab == I64{0}) { return I64{0} }
         // Head cells 8..64 select rows 0..7 and slots 2^5..2^12.
         index: wrapping((wrapping(head - root) >> I64{3}) - I64{1})
-        limit: if (tcb == I64{0}) { I64{1} } else { I64{32} }
+        limit: if {
+            (tcb == I64{0}) -> I64{1}
+            (index <= I64{3}) -> I64{128}
+            (index <= I64{5}) -> I64{64}
+            else -> I64{32}
+        }
         list: os_load_i64(wrapping(slab + I64{16}))
         ^free: list
         ^carve: os_load_i64(wrapping(slab + I64{48}))
@@ -3402,7 +3407,7 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
                 if (base != I64{0} && os_load_i64(wrapping(alloc_root + I64{200})) == I64{0} && (os_load_i64(wrapping(alloc_root + ALLOC_PAGE_MAP)) == I64{0} || alloc_page_region(pointer) == I64{0})) {
                     row: wrapping(base + ALLOC_CACHE_ROWS + (index << I64{4}))
                     count: os_load_i64(wrapping(row + I64{8}))
-                    if (count < I64{64}) {
+                    if (count < I64{256}) {
                         block: wrapping(pointer - I64{16})
                         os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
                         os_store_i64(row, block)
@@ -3487,7 +3492,7 @@ alloc_give: fn(pointer: I64, size: I64, align: I64) {
                             if (offset < ALLOC_ROW_NONE) {
                                 row: wrapping(wrapping(base + ALLOC_CACHE_ROWS) + offset)
                                 count: os_load_i64(wrapping(row + I64{8}))
-                                if (count < I64{64}) {
+                                if (count < I64{256}) {
                                     block: wrapping(pointer - I64{16})
                                     os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
                                     os_store_i64(row, block)
@@ -3617,7 +3622,7 @@ priv free_bytes: fn(pointer: I64, size: I64) {
                     if (offset < ALLOC_ROW_NONE) {
                         row: wrapping(wrapping(base + ALLOC_CACHE_ROWS) + offset)
                         count: os_load_i64(wrapping(row + I64{8}))
-                        if (count < I64{64}) {
+                        if (count < I64{256}) {
                             block: wrapping(pointer - I64{16})
                             os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
                             os_store_i64(row, block)
@@ -3647,10 +3652,10 @@ priv alloc_free_validated: fn(pointer: I64, size: I64, align: I64) {
     }
     row: alloc_cache_row(slot)
     if (row != I64{0}) {
-        // A row holding 64 blocks first returns its 32 most recently pushed
+        // A row holding 256 blocks first returns its 128 most recently pushed
         // ones to their slabs, then takes this block.
         #Raw("the word at pointer - 8 names the exclusive block; even a shifted live header left the slab word at block start intact") {
-            if (os_load_i64(wrapping(row + I64{8})) >= I64{64}) { alloc_cache_drain(thread_base(), alloc_row(slot), I64{32}) }
+            if (os_load_i64(wrapping(row + I64{8})) >= I64{256}) { alloc_cache_drain(thread_base(), alloc_row(slot), I64{128}) }
             block: os_load_i64(wrapping(pointer - I64{8}))
             os_store_i64(wrapping(block + I64{8}), os_load_i64(row))
             os_store_i64(row, block)
