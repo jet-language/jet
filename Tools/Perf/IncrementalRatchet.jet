@@ -1,0 +1,663 @@
+#!/usr/bin/env jet
+// Absolute incremental compilation ratchet (#6966): guards both hard
+// absolute latency ceilings (no relative-percent drift accumulation) and
+// soundness/fail-closed parity against clean builds.
+// Usage (from repository root):
+//   JET=/path/to/jet jet Tools/Perf/IncrementalRatchet.jet [--check | --ratchet] [--soundness-only | --b40 | --cli | --all]
+use {
+    files: core.files
+    process: core.process
+    roots: "Roots"
+    term: core.term
+    time: core.time
+}
+
+RATCHET_PATH: "Tools/Perf/incremental-ratchet.tsv"
+
+EXPECTED_HEADER: "metric\tabs_ceiling_ms\tlast_measured_ms\tnotes"
+
+Row: struct {
+    metric: String,
+    ceiling_ms: Int,
+    last_measured_ms: Int,
+    notes: String,
+}
+
+RunTiming: struct {
+    ok: Bool,
+    code: Int,
+    wall_ms: Int,
+    internal_ms: Int,
+    stdout: String,
+    stderr: String,
+    devworld_hit: Bool,
+    devworld_reason: Int,
+    devpatch_in_place: Bool,
+    devpatch_shifted: Int,
+    build_hit: Bool,
+}
+
+fail: fn(message: String) -[IO]> Int {
+    term.eprint("incremental ratchet: {message}")
+    1
+}
+
+parse_int: fn(text: String) -> Int? {
+    if Int.parse(text.trim()) == {
+        .Ok(value) -> Val(value)
+        .Err(_) -> None
+    }
+}
+
+split_lines: fn(text: String) -> [String] {
+    bytes: text.bytes()
+    ^lines: [String]{}
+    ^start: 0
+    loop index in 0..<bytes.len() {
+        if bytes[index] == U8{10} {
+            lines.push(String.from_bytes_lossy(bytes[start..<index]))
+            start = index + 1
+        }
+    }
+    if start < bytes.len() {
+        lines.push(String.from_bytes_lossy(bytes[start..<bytes.len()]))
+    }
+    lines
+}
+
+split_tabs: fn(line: String) -> [String] {
+    bytes: line.bytes()
+    ^cols: [String]{}
+    ^start: 0
+    loop index in 0..<bytes.len() {
+        if bytes[index] == U8{9} {
+            cols.push(String.from_bytes_lossy(bytes[start..<index]))
+            start = index + 1
+        }
+    }
+    cols.push(String.from_bytes_lossy(bytes[start..<bytes.len()]))
+    cols
+}
+
+ParseResult: struct {
+    rows: [Row],
+    error: String,
+}
+
+parse_ratchet: fn(text: String) -> ParseResult {
+    lines: split_lines(text)
+    ^header_seen: false
+    ^rows: [Row]{}
+    loop raw in lines {
+        line: raw.trim_end().copy()
+        if line == "" || line.starts_with("#") { skip }
+        if !header_seen {
+            if line != EXPECTED_HEADER {
+                return ParseResult{rows: [Row]{}, error: "schema drifted: expected `{EXPECTED_HEADER}`, got `{line}`"}
+            }
+            header_seen = true
+            skip
+        }
+        cols: split_tabs(line)
+        if cols.len() < 4 {
+            return ParseResult{rows: [Row]{}, error: "malformed ratchet row: `{line}`"}
+        }
+        ceiling: parse_int(cols[1]) ?? return ParseResult{rows: [Row]{}, error: "invalid ceiling in `{line}`"}
+        last: parse_int(cols[2]) ?? return ParseResult{rows: [Row]{}, error: "invalid last_measured in `{line}`"}
+        rows.push(Row{metric: cols[0].copy(), ceiling_ms: ceiling, last_measured_ms: last, notes: cols[3].copy()})
+    }
+    if !header_seen { return ParseResult{rows: [Row]{}, error: "missing header row"} }
+    ParseResult{rows: rows, error: ""}
+}
+
+row_ceiling: fn(rows: [Row], metric: String) -> Int? {
+    loop row in rows {
+        if row.metric == metric { return Val(row.ceiling_ms) }
+    }
+    None
+}
+
+// Monotonic ratchet update: lowers a ceiling only when `measured_ms + margin_ms`
+// is strictly below the existing ceiling; never raises any ceiling.
+ratchet_apply: fn(rows: ^[Row], metric: String, measured_ms: Int, margin_ms: Int) {
+    loop i in 0..<rows.len() {
+        if rows[i].metric == metric {
+            rows[i].last_measured_ms = measured_ms
+            if metric != "soundness_traps_passed" {
+                candidate: measured_ms + margin_ms
+                if candidate < rows[i].ceiling_ms {
+                    rows[i].ceiling_ms = candidate
+                }
+            }
+            return
+        }
+    }
+}
+
+format_ratchet: fn(rows: [Row]) -> String {
+    ^out: "# Absolute incremental compilation ratchet (#6966).\n# Every ceiling is an absolute maximum in milliseconds (never relative % drift).\n# Ceilings only move downward via `jet Tools/Perf/IncrementalRatchet.jet --ratchet`.\n{EXPECTED_HEADER}\n"
+    loop row in rows {
+        out = "{out}{row.metric}\t{row.ceiling_ms}\t{row.last_measured_ms}\t{row.notes}\n"
+    }
+    out
+}
+
+// Scans a Chrome-trace JSON file for the maximum `ts + dur` (microseconds -> ms)
+// and key incremental counter markers without needing full JSON decoding.
+trace_max_ms: fn(trace_text: String) -> Int {
+    bytes: trace_text.bytes()
+    n: bytes.len()
+    ^max_us: 0
+    ^i: 0
+    loop i + 6 < n {
+        if bytes[i] == U8{34} && bytes[i + 1] == U8{116} && bytes[i + 2] == U8{115} && bytes[i + 3] == U8{34} && bytes[i + 4] == U8{58} {
+            ^j: i + 5
+            loop j < n && (bytes[j] == U8{32} || bytes[j] == U8{9}) { j += 1 }
+            ^ts: 0
+            ^digits: 0
+            loop j < n && bytes[j] >= U8{48} && bytes[j] <= U8{57} {
+                ts = ts * 10 + (Int{bytes[j]} - 48)
+                digits += 1
+                j += 1
+            }
+            if digits > 0 {
+                // Check for a nearby `"dur":` field within the same event object.
+                ^dur: 0
+                ^k: j
+                limit: if j + 64 < n { j + 64 } else { n }
+                loop k + 6 < limit && bytes[k] != U8{125} {
+                    if bytes[k] == U8{34} && bytes[k + 1] == U8{100} && bytes[k + 2] == U8{117} && bytes[k + 3] == U8{114} && bytes[k + 4] == U8{34} && bytes[k + 5] == U8{58} {
+                        ^m: k + 6
+                        loop m < n && (bytes[m] == U8{32} || bytes[m] == U8{9}) { m += 1 }
+                        loop m < n && bytes[m] >= U8{48} && bytes[m] <= U8{57} {
+                            dur = dur * 10 + (Int{bytes[m]} - 48)
+                            m += 1
+                        }
+                        break
+                    }
+                    k += 1
+                }
+                end_us: ts + dur
+                if end_us > max_us { max_us = end_us }
+            }
+            i = j
+            skip
+        }
+        i += 1
+    }
+    max_us /% 1000
+}
+
+trace_counter_value: fn(trace_text: String, name: String) -> Int {
+    needle: "\"name\":\"{name}\""
+    bytes: trace_text.bytes()
+    nbytes: needle.bytes()
+    n: bytes.len()
+    m: nbytes.len()
+    ^found: 0
+    ^i: 0
+    loop i + m <= n {
+        ^match_ok: true
+        loop k in 0..<m {
+            if bytes[i + k] != nbytes[k] {
+                match_ok = false
+                break
+            }
+        }
+        if match_ok {
+            ^j: i + m
+            limit: if j + 160 < n { j + 160 } else { n }
+            loop j + 8 < limit && bytes[j] != U8{125} {
+                if bytes[j] == U8{34} && bytes[j + 1] == U8{118} && bytes[j + 2] == U8{97} && bytes[j + 3] == U8{108} && bytes[j + 4] == U8{117} && bytes[j + 5] == U8{101} && bytes[j + 6] == U8{34} && bytes[j + 7] == U8{58} {
+                    ^p: j + 8
+                    ^val: 0
+                    loop p < n && bytes[p] >= U8{48} && bytes[p] <= U8{57} {
+                        val = val * 10 + (Int{bytes[p]} - 48)
+                        p += 1
+                    }
+                    found = val
+                    break
+                }
+                j += 1
+            }
+            i += m
+            skip
+        }
+        i += 1
+    }
+    found
+}
+
+run_jet_build: fn(jet: String, workdir: String, args: [String], trace_path: String, dev_world: Bool) -[Exec, FS, Time]> RunTiming {
+    files.remove(trace_path).drop("old trace")
+    ^argv: [String]{jet.copy()}
+    loop a in args { argv.push(a.copy()) }
+    ^cmd: process.cmd(argv).cwd(workdir).env("JET_TRACE_FILE", trace_path.copy())
+    if dev_world {
+        cmd = cmd.env("JET_INCREMENTAL_DEV_WORLD", "1")
+    }
+    sw: time.start()
+    res: cmd.run() !! return RunTiming{ok: false, code: 127, wall_ms: 0, internal_ms: 0, stdout: "", stderr: "spawn failed: {err:Debug}", devworld_hit: false, devworld_reason: 0, devpatch_in_place: false, devpatch_shifted: 0, build_hit: false}
+    wall_ms: time.duration_as_ms(time.elapsed(sw))
+    trace_text: files.read(trace_path) !! ""
+    internal_ms: trace_max_ms(trace_text)
+    combined: process.combined_output(res)
+    RunTiming{
+        ok: res.code == 0 && res.signal == None,
+        code: res.code,
+        wall_ms: wall_ms,
+        internal_ms: internal_ms,
+        stdout: res.output.copy(),
+        stderr: combined,
+        devworld_hit: trace_counter_value(trace_text, "devworld.hit") >= 1,
+        devworld_reason: trace_counter_value(trace_text, "devworld.fallback_reason"),
+        devpatch_in_place: trace_counter_value(trace_text, "devpatch.in_place") >= 1,
+        devpatch_shifted: trace_counter_value(trace_text, "devpatch.line_shifted"),
+        build_hit: trace_counter_value(trace_text, "inc.build_hit") >= 1,
+    }
+}
+
+run_bin: fn(path: String) -[Exec]> {ok: Bool, out: String} {
+    res: process.cmd([String]{path.copy()}).run() !! return {ok: false, out: ""}
+    {ok: res.code == 0 && res.signal == None, out: res.output.copy()}
+}
+
+check_ceiling: fn(rows: [Row], metric: String, measured_ms: Int, failures: ^Int) -[IO]> () {
+    ceiling: row_ceiling(rows, metric) ?? {
+        term.eprint("incremental ratchet: missing metric `{metric}` in {RATCHET_PATH}")
+        failures += 1
+        return
+    }
+    status: if measured_ms <= ceiling { "PASS" } else { "FAIL" }
+    print("  [{status}] {metric}: measured={measured_ms}ms <= ceiling={ceiling}ms")
+    if measured_ms > ceiling {
+        term.eprint("incremental ratchet: REGRESSION on `{metric}` ({measured_ms}ms > absolute ceiling {ceiling}ms)")
+        failures += 1
+    }
+}
+
+// Runs the 4 #6966 soundness & fail-closed traps in an isolated scratch directory.
+// Returns the number of traps passed (must equal 4).
+run_soundness_traps: fn(jet: String, scratch: String) -[Exec, FS, IO, Time]> Int {
+    base: "{scratch}/soundness"
+    files.rmtree(base).drop("clean soundness scratch")
+    files.create_dir_all(base) !! {
+        term.eprint("incremental ratchet: cannot create {base}")
+        return 0
+    }
+    ^passed: 0
+
+    // Trap 1: OwnerMovedWhileViewed — body-only edit in low.jet changes `xs[0] = 5`
+    // to `xs.push(5)` while unchanged run.jet passes a view `^xs[0..2]`.
+    t1: "{base}/trap1"
+    files.create_dir_all("{t1}/Source") !! return passed
+    files.write("{t1}/package.jet", "name: \"trap1\"\nversion: \"0.1.0\"\nedition: \"2026\"\n") !! return passed
+    files.write("{t1}/Source/low.jet", "bump: fn(xs: ^[Int]) {{\n    xs[0] = 5\n}}\n") !! return passed
+    files.write("{t1}/Source/run.jet", "use low\nrun: fn() {{\n    ^xs: [Int]{{1, 2, 3}}\n    v: xs[0..<2]\n    low.bump(^xs)\n    print(v[0])\n}}\n") !! return passed
+    ^_: run_jet_build(jet, t1, [String]{"build", ".", "--profile", "debug", "--incremental-dir", "{t1}/inc", "--threads", "4", "--output-dir", "{t1}/out", "--output-name", "app"}, "{t1}/t1a.trace", true)
+    files.write("{t1}/Source/low.jet", "bump: fn(xs: ^[Int]) {{\n    xs.push(5)\n}}\n") !! return passed
+    inc1: run_jet_build(jet, t1, [String]{"build", ".", "--profile", "debug", "--incremental-dir", "{t1}/inc", "--threads", "4", "--output-dir", "{t1}/out", "--output-name", "app"}, "{t1}/t1b.trace", true)
+    files.rmtree("{t1}/.jet").drop("clean t1")
+    clean1: run_jet_build(jet, t1, [String]{"build", ".", "--profile", "debug", "--threads", "4", "--output-dir", "{t1}/out-clean", "--output-name", "app"}, "{t1}/t1c.trace", false)
+    if !inc1.ok && !clean1.ok && inc1.stderr == clean1.stderr && inc1.stderr.contains("OwnerMovedWhileViewed") {
+        print("  [PASS] trap1 OwnerMovedWhileViewed exact parity")
+        passed += 1
+    } else {
+        term.eprint("  [FAIL] trap1 OwnerMovedWhileViewed mismatch (inc_ok={inc1.ok} clean_ok={clean1.ok})")
+    }
+
+    // Trap 2: CallbackReadsContext — named C callback gains `_: context.thread`.
+    t2: "{base}/trap2"
+    files.create_dir_all("{t2}/Source") !! return passed
+    files.write("{t2}/package.jet", "name: \"trap2\"\nversion: \"0.1.0\"\nedition: \"2026\"\nauthority: {{\n    allow: [FFI(\"cb\"), IO],\n}}\n") !! return passed
+    files.write("{t2}/Source/helper.jet", "named_cb: fn(x: I32) -> I32 {{\n    x + I32{{1}}\n}}\n") !! return passed
+    files.write("{t2}/Source/run.jet", "use helper\nuse cb: c.cb\n#Import c.cb: module {{\n    call: fn(cb: fn(I32) -[]> I32, x: I32) -> I32 = \"call\"\n}}\nrun: fn() {{\n    print(cb.call(helper.named_cb, I32{{41}}))\n}}\n") !! return passed
+    ^_: run_jet_build(jet, t2, [String]{"check", ".", "--incremental-dir", "{t2}/inc", "--threads", "4"}, "{t2}/t2a.trace", true)
+    files.write("{t2}/Source/helper.jet", "named_cb: fn(x: I32) -> I32 {{\n    _: context.thread\n    x + I32{{1}}\n}}\n") !! return passed
+    inc2: run_jet_build(jet, t2, [String]{"check", ".", "--incremental-dir", "{t2}/inc", "--threads", "4"}, "{t2}/t2b.trace", true)
+    files.rmtree("{t2}/.jet").drop("clean t2")
+    clean2: run_jet_build(jet, t2, [String]{"check", ".", "--threads", "4"}, "{t2}/t2c.trace", false)
+    if !inc2.ok && !clean2.ok && inc2.stderr == clean2.stderr && (inc2.stderr.contains("CallbackReadsContext") || inc2.stderr.contains("CallbackEffectBoundExceeded")) {
+        print("  [PASS] trap2 CallbackReadsContext exact parity")
+        passed += 1
+    } else {
+        term.eprint("  [FAIL] trap2 CallbackReadsContext mismatch (inc_ok={inc2.ok} clean_ok={clean2.ok})\n  inc2: {inc2.stderr}\n  clean2: {clean2.stderr}")
+    }
+
+    // Trap 3: Effect escalation — callee adds `print(...)` (IO) under a pure caller.
+    t3: "{base}/trap3"
+    files.create_dir_all("{t3}/Source") !! return passed
+    files.write("{t3}/package.jet", "name: \"trap3\"\nversion: \"0.1.0\"\nedition: \"2026\"\n") !! return passed
+    files.write("{t3}/Source/eff.jet", "helper: fn(x: Int) -> Int {{\n    x + 1\n}}\n") !! return passed
+    files.write("{t3}/Source/run.jet", "use eff\n#Pure\npure_user: fn(x: Int) -> Int {{\n    eff.helper(x)\n}}\nrun: fn() {{\n    print(pure_user(1))\n}}\n") !! return passed
+    ^_: run_jet_build(jet, t3, [String]{"build", ".", "--profile", "debug", "--incremental-dir", "{t3}/inc", "--threads", "4", "--output-dir", "{t3}/out", "--output-name", "app"}, "{t3}/t3a.trace", true)
+    files.write("{t3}/Source/eff.jet", "helper: fn(x: Int) -> Int {{\n    print(\"side\")\n    x + 1\n}}\n") !! return passed
+    inc3: run_jet_build(jet, t3, [String]{"build", ".", "--profile", "debug", "--incremental-dir", "{t3}/inc", "--threads", "4", "--output-dir", "{t3}/out", "--output-name", "app"}, "{t3}/t3b.trace", true)
+    files.rmtree("{t3}/.jet").drop("clean t3")
+    clean3: run_jet_build(jet, t3, [String]{"build", ".", "--profile", "debug", "--threads", "4", "--output-dir", "{t3}/out-clean", "--output-name", "app"}, "{t3}/t3c.trace", false)
+    if !inc3.ok && !clean3.ok && inc3.stderr == clean3.stderr {
+        print("  [PASS] trap3 effect escalation exact parity")
+        passed += 1
+    } else {
+        term.eprint("  [FAIL] trap3 effect escalation mismatch (inc_ok={inc3.ok} clean_ok={clean3.ok})")
+    }
+
+    // Trap 4: Signature change + new function addition -> clean output parity.
+    t4: "{base}/trap4"
+    files.create_dir_all("{t4}/Source") !! return passed
+    files.write("{t4}/package.jet", "name: \"trap4\"\nversion: \"0.1.0\"\nedition: \"2026\"\n") !! return passed
+    files.write("{t4}/Source/math2.jet", "calc: fn(a: Int) -> Int {{\n    a * 2\n}}\n") !! return passed
+    files.write("{t4}/Source/run.jet", "use math2\nrun: fn() {{\n    print(math2.calc(10))\n}}\n") !! return passed
+    ^_: run_jet_build(jet, t4, [String]{"build", ".", "--profile", "debug", "--incremental-dir", "{t4}/inc", "--threads", "4", "--output-dir", "{t4}/out", "--output-name", "app"}, "{t4}/t4a.trace", true)
+    files.write("{t4}/Source/math2.jet", "extra: fn(b: Int) -> Int {{\n    b + 7\n}}\ncalc: fn(a: Int, b: Int) -> Int {{\n    a * 2 + extra(b)\n}}\n") !! return passed
+    files.write("{t4}/Source/run.jet", "use math2\nrun: fn() {{\n    print(math2.calc(10, 5))\n}}\n") !! return passed
+    inc4: run_jet_build(jet, t4, [String]{"build", ".", "--profile", "debug", "--incremental-dir", "{t4}/inc", "--threads", "4", "--output-dir", "{t4}/out", "--output-name", "app"}, "{t4}/t4b.trace", true)
+    files.rmtree("{t4}/.jet").drop("clean t4")
+    clean4: run_jet_build(jet, t4, [String]{"build", ".", "--profile", "debug", "--threads", "4", "--output-dir", "{t4}/out-clean", "--output-name", "app"}, "{t4}/t4c.trace", false)
+    r_inc: run_bin("{t4}/out/app")
+    r_clean: run_bin("{t4}/out-clean/app")
+    if inc4.ok && clean4.ok && r_inc.ok && r_clean.ok && r_inc.out == r_clean.out && r_inc.out.trim() == "32" {
+        print("  [PASS] trap4 signature + new fn parity (out=32)")
+        passed += 1
+    } else {
+        term.eprint("  [FAIL] trap4 signature + new fn mismatch (inc_ok={inc4.ok} clean_ok={clean4.ok} out=`{r_inc.out.trim()}`)")
+    }
+
+    files.rmtree(base).drop("cleanup soundness")
+    passed
+}
+
+// Runs the b40 326.3k LOC incremental speed + parity ratchet if the corpus exists.
+run_b40_ratchet: fn(jet: String, b40_src: String, scratch: String, rows: ^[Row], do_ratchet: Bool, failures: ^Int) -[Exec, FS, IO, Time]> () {
+    work: "{scratch}/b40-work"
+    files.rmtree(work).drop("clean b40 work")
+    copied: process.cmd([String]{"cp", "-a", b40_src.copy(), work.copy()}).run() !! {
+        term.eprint("incremental ratchet: failed to copy b40 corpus")
+        failures += 1
+        return
+    }
+    if copied.code != 0 {
+        term.eprint("incremental ratchet: cp b40 failed")
+        failures += 1
+        return
+    }
+    files.rmtree("{work}/.jet").drop("clean b40 .jet")
+    out_dir: "{scratch}/b40-out"
+    files.rmtree(out_dir).drop("clean b40 out")
+    files.create_dir_all(out_dir) !! {
+        failures += 1
+        return
+    }
+    main_file: "{work}/Source/Mod00.jet"
+    orig: files.read(main_file) !! {
+        term.eprint("incremental ratchet: missing {main_file}")
+        failures += 1
+        return
+    }
+    inc_dir: "{scratch}/b40-inc"
+    files.rmtree(inc_dir).drop("clean b40 inc")
+    base_run: run_jet_build(jet, work, [String]{"build", ".", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "b40"}, "{scratch}/b40-clean.trace", true)
+    if !base_run.ok {
+        term.eprint("incremental ratchet: b40 baseline build failed")
+        failures += 1
+        return
+    }
+
+    // Edit 1: 1-line body edit in Mod00.jet.
+    edited1: orig.replace("(left * weight + right) % 1000003", "(left * weight + right + 1) % 1000003")
+    files.write(main_file, edited1) !! { failures += 1; return }
+    e1: run_jet_build(jet, work, [String]{"build", ".", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "b40"}, "{scratch}/b40-e1.trace", true)
+    if !e1.ok || !e1.devworld_hit {
+        term.eprint("incremental ratchet: b40 edit1 failed or missed DevWorld (ok={e1.ok} hit={e1.devworld_hit})")
+        failures += 1
+    } else {
+        check_ceiling(rows, "b40_edit1_internal_ms", e1.internal_ms, ^failures)
+        if do_ratchet { ratchet_apply(^rows, "b40_edit1_internal_ms", e1.internal_ms, 250) }
+    }
+
+    // Edit 2: prepend 2 comment lines AND change body so both in-place patch & DWARF line shifts run.
+    body2: orig.replace("(left * weight + right) % 1000003", "(left * weight + right + 2) % 1000003")
+    edited2: "// ratchet shift 1\n// ratchet shift 2\n{body2}"
+    files.write(main_file, edited2) !! { failures += 1; return }
+    e2: run_jet_build(jet, work, [String]{"build", ".", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "b40"}, "{scratch}/b40-e2.trace", true)
+    if !e2.ok || !e2.devworld_hit || !e2.devpatch_in_place {
+        term.eprint("incremental ratchet: b40 edit2 failed or missed DevPatch (ok={e2.ok} hit={e2.devworld_hit} reason={e2.devworld_reason} patch={e2.devpatch_in_place} shifted={e2.devpatch_shifted})")
+        failures += 1
+    } else {
+        check_ceiling(rows, "b40_edit2_shifted_internal_ms", e2.internal_ms, ^failures)
+        if do_ratchet { ratchet_apply(^rows, "b40_edit2_shifted_internal_ms", e2.internal_ms, 250) }
+    }
+
+    // Unchanged hit.
+    unch: run_jet_build(jet, work, [String]{"build", ".", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "b40"}, "{scratch}/b40-unch.trace", true)
+    if !unch.ok || !unch.build_hit {
+        term.eprint("incremental ratchet: b40 unchanged failed or missed build_hit (ok={unch.ok} hit={unch.build_hit})")
+        failures += 1
+    } else {
+        check_ceiling(rows, "b40_unchanged_internal_ms", unch.internal_ms, ^failures)
+        if do_ratchet { ratchet_apply(^rows, "b40_unchanged_internal_ms", unch.internal_ms, 150) }
+    }
+
+    // Clean parity check against the edited2 binary.
+    inc_out: run_bin("{out_dir}/b40")
+    files.rmtree("{work}/.jet").drop("clean b40 parity")
+    cln: run_jet_build(jet, work, [String]{"build", ".", "--profile", "debug", "--threads", "20", "--output-dir", "{out_dir}-clean", "--output-name", "b40"}, "{scratch}/b40-parity.trace", false)
+    cln_out: run_bin("{out_dir}-clean/b40")
+    if !cln.ok || !inc_out.ok || !cln_out.ok || inc_out.out != cln_out.out {
+        term.eprint("incremental ratchet: b40 clean parity mismatch")
+        failures += 1
+    } else {
+        print("  [PASS] b40 clean output parity")
+    }
+    files.rmtree(work).drop("rm b40 work")
+    files.rmtree(out_dir).drop("rm b40 out")
+    files.rmtree("{out_dir}-clean").drop("rm b40 clean out")
+}
+
+// Runs the 1.11M LOC Compiler/JetCLI incremental speed ratchet with safe edit restore.
+run_cli_ratchet: fn(jet: String, repo: String, scratch: String, rows: ^[Row], do_ratchet: Bool, failures: ^Int) -[Exec, FS, IO, Time]> () {
+    target_rel: "Compiler/JetCLI/run.jet"
+    target: "{repo}/{target_rel}"
+    status: process.cmd([String]{"git", "-C", repo.copy(), "status", "--porcelain", "--", target_rel.copy()}).run() !! {
+        term.eprint("incremental ratchet: git status failed")
+        failures += 1
+        return
+    }
+    if status.output.trim() != "" {
+        term.eprint("incremental ratchet: refusing to probe dirty `{target_rel}`")
+        failures += 1
+        return
+    }
+    orig: files.read(target) !! {
+        term.eprint("incremental ratchet: cannot read {target}")
+        failures += 1
+        return
+    }
+    out_dir: "{scratch}/cli-out"
+    files.rmtree(out_dir).drop("clean cli out")
+    files.create_dir_all(out_dir) !! { failures += 1; return }
+    files.rmtree("{repo}/Compiler/.jet").drop("clean compiler .jet")
+    files.rmtree("{repo}/Compiler/JetCLI/.jet").drop("clean jetcli .jet")
+
+    inc_dir: "{scratch}/cli-inc"
+    files.rmtree(inc_dir).drop("clean cli inc")
+    base_run: run_jet_build(jet, repo, [String]{"build", "Compiler/JetCLI", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "jet-inc"}, "{scratch}/cli-clean.trace", true)
+    if !base_run.ok {
+        term.eprint("incremental ratchet: JetCLI clean baseline build failed")
+        failures += 1
+        return
+    }
+
+    // Edit 1: 1-line body edit in Compiler/JetCLI/run.jet.
+    probe1: orig.replace("    ^words: [String]{{sys.executable()}}", "    _: 1\n    ^words: [String]{{sys.executable()}}")
+    files.write(target, probe1) !! { failures += 1; return }
+    e1: run_jet_build(jet, repo, [String]{"build", "Compiler/JetCLI", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "jet-inc"}, "{scratch}/cli-e1.trace", true)
+
+    // Edit 2: second body edit in Compiler/JetCLI/run.jet.
+    probe2: orig.replace("    ^words: [String]{{sys.executable()}}", "    _: 2\n    ^words: [String]{{sys.executable()}}")
+    files.write(target, probe2) !! {
+        files.write(target, orig).drop("restore target")
+        failures += 1
+        return
+    }
+    e2: run_jet_build(jet, repo, [String]{"build", "Compiler/JetCLI", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "jet-inc"}, "{scratch}/cli-e2.trace", true)
+
+    // Unchanged hit (still on probe 2 before restoring).
+    unch: run_jet_build(jet, repo, [String]{"build", "Compiler/JetCLI", "--profile", "debug", "--incremental-dir", inc_dir.copy(), "--threads", "20", "--output-dir", out_dir.copy(), "--output-name", "jet-inc"}, "{scratch}/cli-unch.trace", true)
+
+    // Always restore original file immediately.
+    files.write(target, orig) !! {
+        term.eprint("incremental ratchet: CRITICAL failed to restore {target}")
+        failures += 1
+    }
+    files.rmtree("{repo}/Compiler/.jet").drop("clean compiler .jet")
+    files.rmtree("{repo}/Compiler/JetCLI/.jet").drop("clean jetcli .jet")
+    files.rmtree(out_dir).drop("clean cli out")
+
+    if !e1.ok || !e1.devworld_hit {
+        term.eprint("incremental ratchet: JetCLI edit1 failed or missed DevWorld (ok={e1.ok} hit={e1.devworld_hit} reason={e1.devworld_reason})")
+        failures += 1
+    } else {
+        check_ceiling(rows, "cli_edit1_wall_ms", e1.wall_ms, ^failures)
+        if do_ratchet { ratchet_apply(^rows, "cli_edit1_wall_ms", e1.wall_ms, 200) }
+    }
+    if !e2.ok || !e2.devworld_hit || !e2.devpatch_in_place {
+        term.eprint("incremental ratchet: JetCLI edit2 failed or missed DevPatch (ok={e2.ok} hit={e2.devworld_hit} patch={e2.devpatch_in_place})")
+        failures += 1
+    } else {
+        check_ceiling(rows, "cli_edit2_wall_ms", e2.wall_ms, ^failures)
+        check_ceiling(rows, "cli_edit2_internal_ms", e2.internal_ms, ^failures)
+        if do_ratchet {
+            ratchet_apply(^rows, "cli_edit2_wall_ms", e2.wall_ms, 200)
+            ratchet_apply(^rows, "cli_edit2_internal_ms", e2.internal_ms, 200)
+        }
+    }
+    if !unch.ok || !unch.build_hit {
+        term.eprint("incremental ratchet: JetCLI unchanged failed or missed build_hit (ok={unch.ok} hit={unch.build_hit})")
+        failures += 1
+    } else {
+        check_ceiling(rows, "cli_unchanged_wall_ms", unch.wall_ms, ^failures)
+        if do_ratchet { ratchet_apply(^rows, "cli_unchanged_wall_ms", unch.wall_ms, 200) }
+    }
+}
+
+check_all: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
+    ^do_ratchet: false
+    ^run_soundness: true
+    ^run_b40: false
+    ^run_cli: false
+    ^explicit_mode: false
+    loop arg in args {
+        if arg == {
+            "--ratchet" -> do_ratchet = true
+            "--check" -> do_ratchet = false
+            "--soundness-only" -> {
+                explicit_mode = true
+                run_soundness = true
+                run_b40 = false
+                run_cli = false
+            }
+            "--b40" -> {
+                explicit_mode = true
+                run_b40 = true
+            }
+            "--cli" -> {
+                explicit_mode = true
+                run_cli = true
+            }
+            "--all" -> {
+                explicit_mode = true
+                run_soundness = true
+                run_b40 = true
+                run_cli = true
+            }
+            else -> return fail("unknown flag `{arg}` (expected --check, --ratchet, --soundness-only, --b40, --cli, --all)")
+        }
+    }
+    if !explicit_mode {
+        run_b40 = true
+        run_cli = true
+    }
+    repo: files.cwd() !! return fail("cannot read working directory: {err:Debug}")
+    ratchet_file: "{repo}/{RATCHET_PATH}"
+    text: files.read(ratchet_file) !! return fail("missing {RATCHET_PATH}: {err:Debug}")
+    parsed: parse_ratchet(text)
+    if parsed.error != "" { return fail(parsed.error) }
+    ^rows: parsed.rows.move()
+    jet: process.env_nonempty("JET") ?? (process.which("jet") ?? "jet")
+    env_scratch: process.env_nonempty("JET_SCRATCH_ROOT") ?? ""
+    pid: process.current_pid()
+    ^scratch: "/dev/shm/jet-1000/inc-ratchet-{pid}"
+    if env_scratch != "" && files.create_dir_all("{env_scratch}/inc-ratchet-{pid}") == .Ok(_) {
+        scratch = "{env_scratch}/inc-ratchet-{pid}"
+    } else {
+        files.create_dir_all(scratch) !! return fail("cannot create scratch dir {scratch}")
+    }
+
+    ^failures: 0
+    if run_soundness {
+        print("incremental ratchet: running #6966 soundness traps...")
+        passed: run_soundness_traps(jet, scratch)
+        expected_traps: row_ceiling(rows, "soundness_traps_passed") ?? 4
+        if passed != expected_traps {
+            term.eprint("incremental ratchet: soundness traps failed ({passed}/{expected_traps})")
+            failures += 1
+        }
+    }
+    if run_b40 {
+        b40_src: process.env_nonempty("JET_B40_SRC") ?? "/dev/shm/jet-1000/bench300k-40mod-src"
+        if files.is_dir(b40_src) {
+            print("incremental ratchet: running 326.3k LOC b40 speed + parity suite...")
+            run_b40_ratchet(jet, b40_src, scratch, ^rows, do_ratchet, ^failures)
+        } else {
+            print("incremental ratchet: skipping b40 (set JET_B40_SRC; `{b40_src}` not present)")
+        }
+    }
+    if run_cli {
+        print("incremental ratchet: running 1.11M LOC Compiler/JetCLI speed suite...")
+        run_cli_ratchet(jet, repo, scratch, ^rows, do_ratchet, ^failures)
+    }
+
+    files.rmtree(scratch).drop("cleanup scratch")
+    if failures != 0 {
+        return fail("FAILED with {failures} regression/soundness error(s)")
+    }
+    if do_ratchet {
+        files.write(ratchet_file, format_ratchet(rows)) !! return fail("failed to write {RATCHET_PATH}")
+        print("incremental ratchet: PASS (ratchet ceilings updated monotonically)")
+    } else {
+        print("incremental ratchet: PASS")
+    }
+    0
+}
+
+run: fn() {
+    args: process.args()
+    code: check_all(args)
+    if code != 0 { process.exit(code) }
+}
+
+#Test("absolute ratchet parses, refuses drift, and only lowers ceilings") {
+    sample: "# comment\n{EXPECTED_HEADER}\ncli_edit1_wall_ms\t5000\t4870\tnote\nsoundness_traps_passed\t4\t4\ttraps\n"
+    parsed: parse_ratchet(sample)
+    assert_eq(parsed.error, "")
+    ^rows: parsed.rows.move()
+    assert_eq(rows.len(), 2)
+    assert_eq(row_ceiling(rows, "cli_edit1_wall_ms") ?? -1, 5000)
+    // A slower run never raises the ceiling.
+    ratchet_apply(^rows, "cli_edit1_wall_ms", 4950, 200)
+    assert_eq(row_ceiling(rows, "cli_edit1_wall_ms") ?? -1, 5000)
+    // A meaningfully faster run lowers the ceiling monotonically.
+    ratchet_apply(^rows, "cli_edit1_wall_ms", 4100, 200)
+    assert_eq(row_ceiling(rows, "cli_edit1_wall_ms") ?? -1, 4300)
+    // Soundness trap count is never lowered.
+    ratchet_apply(^rows, "soundness_traps_passed", 4, 200)
+    assert_eq(row_ceiling(rows, "soundness_traps_passed") ?? -1, 4)
+}
+
+#Test("trace scanner extracts max ts+dur in milliseconds and counter hits") {
+    trace: "[{{\"ph\":\"X\",\"ts\":100000,\"dur\":50000}},{{\"name\":\"devworld.hit\",\"ph\":\"C\",\"ts\":200,\"args\":{{\"value\":1}}}},{{\"ph\":\"X\",\"ts\":4200000,\"dur\":95000}}]"
+    assert_eq(trace_max_ms(trace), 4295)
+    assert_eq(trace_counter_value(trace, "devworld.hit"), 1)
+    assert_eq(trace_counter_value(trace, "devpatch.in_place"), 0)
+}
