@@ -2,7 +2,10 @@
 // value breaks, `yield` and generator returns, the loop-value frame, and the
 // check of a `loop` statement and its step.
 use foundation: jet_foundation.common
-use overlay: jet_foundation.overlay
+use {
+    overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
+}
 
 stmt_tree_loop_body_has_break: fn(statements: [shared3.TStmt], label: String?, allow_unlabeled: Bool) -> Bool {
     loop statement in statements {
@@ -139,14 +142,16 @@ stmt_tree_block_can_fall_through: fn(statements: [TStmt]) -> Bool {
 stmt_stream_element_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
     resolved: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(resolved) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, resolved) == {
-        .Apply(name, args) -> {
-            if name == "Stream" && args.len() == 1 { return args[0] }
+    if foundation.types_kind(type_table, type_delta, resolved) == {
+        .Apply -> {
+            if foundation.types_child_count(type_table, type_delta, resolved) == 1 && type_i_ds.types_a_name_text(type_table, type_delta, resolved) == "Stream" {
+                return type_i_ds.types_child_type(type_table, type_delta, resolved, 0)
+            }
         }
-        .Result(ok, _) -> {
-            return stmt_stream_element_type(type_table, type_delta, ok)
+        .Result -> {
+            return stmt_stream_element_type(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, resolved))
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Fn | .Named | .Never | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
     }
     foundation.type_none()
 }
@@ -260,7 +265,7 @@ stmt_check_loop_step: fn(type_delta: ^[foundation.InternerDelta], tables: founda
             expr_view: foundation.ast_over_stmt_expr(tables, check.tables_own, step)
             expr: expr_view.expr
             value: check_expression(^type_delta, tables, expr, foundation.type_none(), program, environment, ^check) ?? return None
-            if foundation.types_view(program.registration_graph.interner, type_delta, value.ty) != (foundation.TypeView.Named{name: "Unit"}) { return None }
+            if value.ty != foundation.TYPE_ID_UNIT { return None }
             Val(TStmt.ExprStmt{value: value, span: overlay.ast_over_expr_span(tables, check.tables_own, expr)})
         }
         .Val | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> None

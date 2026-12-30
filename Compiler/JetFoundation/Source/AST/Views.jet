@@ -1092,9 +1092,15 @@ ast_copy_expr: fn(src: common.ASTTables, own: common.ASTTables, node: common.Exp
             common.ast_add_expr_ident(^dst, c0, c1, c2)
         }
         .Call -> {
-            v: common.ast_over_expr_call(src, own, node)
-            c0: ast_copy_call(src, own, v.call, ^dst)
-            c1: v.id
+            owned_here: own.expr_tag.len() > 0 && node.id >= own.expr_base && Int{node.id - own.expr_base} < own.expr_tag.len()
+            c0: if owned_here {
+                row: Int{node.id - own.expr_base}
+                ast_copy_call(src, own, own.calls[Int{own.expr_a[row]}], ^dst)
+            } else {
+                row: Int{node.id - src.expr_base}
+                ast_copy_call(src, own, src.calls[Int{src.expr_a[row]}], ^dst)
+            }
+            c1: if owned_here { common.ast_expr_id(own, node) } else { common.ast_expr_id(src, node) }
             common.ast_add_expr_call(^dst, c0, c1)
         }
         .Unary -> {
@@ -1106,13 +1112,25 @@ ast_copy_expr: fn(src: common.ASTTables, own: common.ASTTables, node: common.Exp
             ast_add_expr_unary(^dst, c0, c1, c2, c3)
         }
         .Binary -> {
-            v: common.ast_over_expr_binary(src, own, node)
-            c0: v.op
-            c1: ast_copy_expr(src, own, v.left, ^dst)
-            c2: ast_copy_expr(src, own, v.right, ^dst)
-            c3: v.span
-            c4: v.id
-            ast_add_expr_binary(^dst, c0, c1, c2, c3, c4)
+            if own.expr_tag.len() > 0 && node.id >= own.expr_base && Int{node.id - own.expr_base} < own.expr_tag.len() {
+                row: Int{node.id - own.expr_base}
+                base: Int{own.expr_a[row]}
+                c0: common.ast_dec_bin_op(own.extra[base + 0])
+                c1: ast_copy_expr(src, own, common.ExprNode{id: own.extra[base + 1]}, ^dst)
+                c2: ast_copy_expr(src, own, common.ExprNode{id: own.extra[base + 2]}, ^dst)
+                c3: common.Span{start: Int{own.expr_span_start[row]}, end: Int{own.expr_span_end[row]}}
+                c4: own.expr_fact_id[row]
+                ast_add_expr_binary(^dst, c0, c1, c2, c3, c4)
+            } else {
+                row: Int{node.id - src.expr_base}
+                base: Int{src.expr_a[row]}
+                c0: common.ast_dec_bin_op(src.extra[base + 0])
+                c1: ast_copy_expr(src, own, common.ExprNode{id: src.extra[base + 1]}, ^dst)
+                c2: ast_copy_expr(src, own, common.ExprNode{id: src.extra[base + 2]}, ^dst)
+                c3: common.Span{start: Int{src.expr_span_start[row]}, end: Int{src.expr_span_end[row]}}
+                c4: src.expr_fact_id[row]
+                ast_add_expr_binary(^dst, c0, c1, c2, c3, c4)
+            }
         }
         .CompareChain -> {
             v: common.ast_over_expr_compare_chain(src, own, node)
@@ -1755,9 +1773,9 @@ ast_expr_equal: fn(t1: common.ASTTables, a: common.ExprNode, t2: common.ASTTable
             true
         }
         .Call -> {
-            va: common.ast_expr_call(t1, a)
-            vb: common.ast_expr_call(t2, b)
-            if !(ast_equal_call(t1, va.call, t2, vb.call)) { return false }
+            ra: Int{a.id - t1.expr_base}
+            rb: Int{b.id - t2.expr_base}
+            if !(ast_equal_call(t1, t1.calls[Int{t1.expr_a[ra]}], t2, t2.calls[Int{t2.expr_a[rb]}])) { return false }
             true
         }
         .Unary -> {
@@ -1769,12 +1787,14 @@ ast_expr_equal: fn(t1: common.ASTTables, a: common.ExprNode, t2: common.ASTTable
             true
         }
         .Binary -> {
-            va: common.ast_expr_binary(t1, a)
-            vb: common.ast_expr_binary(t2, b)
-            if !(va.op == vb.op) { return false }
-            if !(ast_expr_equal(t1, va.left, t2, vb.left)) { return false }
-            if !(ast_expr_equal(t1, va.right, t2, vb.right)) { return false }
-            if !(va.span == vb.span) { return false }
+            ra: Int{a.id - t1.expr_base}
+            rb: Int{b.id - t2.expr_base}
+            ba: Int{t1.expr_a[ra]}
+            bb: Int{t2.expr_a[rb]}
+            if t1.extra[ba + 0] != t2.extra[bb + 0] { return false }
+            if !(ast_expr_equal(t1, common.ExprNode{id: t1.extra[ba + 1]}, t2, common.ExprNode{id: t2.extra[bb + 1]})) { return false }
+            if !(ast_expr_equal(t1, common.ExprNode{id: t1.extra[ba + 2]}, t2, common.ExprNode{id: t2.extra[bb + 2]})) { return false }
+            if t1.expr_span_start[ra] != t2.expr_span_start[rb] || t1.expr_span_end[ra] != t2.expr_span_end[rb] { return false }
             true
         }
         .CompareChain -> {
@@ -2965,9 +2985,12 @@ ast_copy_call_arg: fn(src: common.ASTTables, own: common.ASTTables, arg: common.
 }
 
 ast_copy_call: fn(src: common.ASTTables, own: common.ASTTables, call: common.Call, dst: ^common.ASTTables) -> common.Call {
-    ^out: call.copy()
-    out.args = [loop arg in call.args { ast_copy_call_arg(src, own, arg, ^dst) }]
-    out
+    common.Call{
+        name: call.name,
+        name_span: call.name_span,
+        type_args: call.type_args.copy(),
+        args: [loop arg in call.args { ast_copy_call_arg(src, own, arg, ^dst) }],
+    }
 }
 
 ast_copy_expr_field: fn(src: common.ASTTables, own: common.ASTTables, field: common.ExprField, dst: ^common.ASTTables) -> common.ExprField {

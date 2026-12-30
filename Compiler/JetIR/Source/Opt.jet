@@ -3509,6 +3509,190 @@ compact_facts: fn(f: ^Function, facts: ^Facts) {
     }
 }
 
+priv DropListExpanded: struct {
+    id: Int,
+    op: [Op2],
+    dst: [Int],
+    a: [Int],
+    b: [Int],
+    c: [Int],
+    code_line: [Int],
+    has_meta: Bool,
+    unsafe_ranges: [Int],
+    borrow_moves: [Int],
+    owned_loads: [Int],
+    transfer_copies: [Int],
+    prefill_copies: [Int],
+    borrow_copies: [Int],
+    retire_stores: [Int],
+    call_move_masks: [Int],
+}
+
+priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded]) {
+    ^grown: 0
+    ^top: -1
+    old_n: f.op.len()
+    loop at in 0..<old_n {
+        if f.op[at] != .DropList { skip }
+        if top < 0 { top = at }
+        grown += f.c[at] - 1
+    }
+    if top < 0 { return }
+    new_n: old_n + grown
+    has_meta: opt_has_own_meta(f)
+    ^op: [Op2]{}
+    ^dst: [Int]{}
+    ^a: [Int]{}
+    ^b: [Int]{}
+    ^c: [Int]{}
+    ^code_line: [Int]{}
+    op.try_reserve(new_n) !! ()
+    dst.try_reserve(new_n) !! ()
+    a.try_reserve(new_n) !! ()
+    b.try_reserve(new_n) !! ()
+    c.try_reserve(new_n) !! ()
+    code_line.try_reserve(new_n) !! ()
+    ^moved: [Int]{}
+    if has_meta { moved.try_reserve(old_n + 1) !! () }
+    ^open: [I64]{}
+    loop at in 0..<old_n {
+        if has_meta { moved.push(op.len()) }
+        kind: f.op[at]
+        line: f.code_line[at]
+        if kind == .DropList {
+            first: f.b[at]
+            count: f.c[at]
+            loop k in 0..<count {
+                op.push(.Drop)
+                dst.push(-1)
+                a.push(f.args[first + k])
+                b.push(-1)
+                c.push(-1)
+                code_line.push(line)
+            }
+            skip
+        }
+        to: op.len()
+        op.push(kind.copy())
+        dst.push(f.dst[at])
+        a.push(f.a[at])
+        b.push(f.b[at])
+        c.push(f.c[at])
+        code_line.push(line)
+        if kind == .Block || kind == .Loop {
+            open.push(I64{to})
+        } else if kind == .If {
+            b[to] = -1
+            open.push(I64{to})
+        } else if kind == .Else {
+            b[Int{open[open.len() - 1]}] = to
+        } else if kind == .End {
+            opener: Int{construct_closed(^open)}
+            a[to] = opener
+            if op[opener] == .If {
+                c[opener] = to
+                if b[opener] >= 0 { a[b[opener]] = to }
+            } else {
+                a[opener] = to
+            }
+        }
+    }
+    ^unsafe_ranges: [Int]{}
+    ^borrow_moves: [Int]{}
+    ^owned_loads: [Int]{}
+    ^transfer_copies: [Int]{}
+    ^prefill_copies: [Int]{}
+    ^borrow_copies: [Int]{}
+    ^retire_stores: [Int]{}
+    ^call_move_masks: [Int]{}
+    if has_meta {
+        kept: op.len()
+        moved.push(kept)
+        if f.unsafe_ranges.len() > 0 {
+            ^i: 0
+            loop i + 1 < f.unsafe_ranges.len() {
+                s: f.unsafe_ranges[i]
+                e: f.unsafe_ranges[i + 1]
+                ns: if s <= 0 { 0 } else if s >= old_n { kept } else { moved[s] }
+                ne: if e <= 0 { 0 } else if e >= old_n { kept } else { moved[e] }
+                if ns < ne {
+                    unsafe_ranges.push(ns)
+                    unsafe_ranges.push(ne)
+                }
+                i += 2
+            }
+        }
+        borrow_moves = opt_remap_own_indices(f.borrow_moves, moved, old_n)
+        owned_loads = opt_remap_own_indices(f.owned_loads, moved, old_n)
+        transfer_copies = opt_remap_own_indices(f.transfer_copies, moved, old_n)
+        prefill_copies = opt_remap_own_indices(f.prefill_copies, moved, old_n)
+        borrow_copies = opt_remap_own_indices(f.borrow_copies, moved, old_n)
+        retire_stores = opt_remap_own_indices(f.retire_stores, moved, old_n)
+        if f.call_move_masks.len() > 0 {
+            ^i: 0
+            loop i + 1 < f.call_move_masks.len() {
+                idx: f.call_move_masks[i]
+                mask: f.call_move_masks[i + 1]
+                if idx >= 0 && idx < old_n && moved[idx] < moved[idx + 1] {
+                    call_move_masks.push(moved[idx])
+                    call_move_masks.push(mask)
+                }
+                i += 2
+            }
+        }
+    }
+    out.push(DropListExpanded{
+        id: id,
+        op: op.move(),
+        dst: dst.move(),
+        a: a.move(),
+        b: b.move(),
+        c: c.move(),
+        code_line: code_line.move(),
+        has_meta: has_meta,
+        unsafe_ranges: unsafe_ranges.move(),
+        borrow_moves: borrow_moves.move(),
+        owned_loads: owned_loads.move(),
+        transfer_copies: transfer_copies.move(),
+        prefill_copies: prefill_copies.move(),
+        borrow_copies: borrow_copies.move(),
+        retire_stores: retire_stores.move(),
+        call_move_masks: call_move_masks.move(),
+    })
+}
+
+priv drop_lists_range: fn(functions: [Function], start: Int, end: Int) -> [DropListExpanded] {
+    ^out: [DropListExpanded]{}
+    loop id in start..<end {
+        drop_lists_expand_into(functions[id], id, ^out)
+    }
+    out
+}
+
+priv drop_lists_parts: fn(functions: [Function], bounds: [Int], at: Int, workers: Int, out: ^[[DropListExpanded]]) {
+    if at >= workers { return }
+    if at == workers - 1 {
+        out.push(drop_lists_range(functions, bounds[at], bounds[at + 1]))
+        return
+    }
+    ir_opt_drop_lists_group: #Task(.Group) {
+        head: #Task drop_lists_range(functions, bounds[at], bounds[at + 1])
+        drop_lists_parts(functions, bounds, at + 1, workers, ^out)
+        out.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv drop_lists_release: fn(parts: ^^[[DropListExpanded]]) {
+    ^rows: parts.move()
+    if rows.len() <= 1 { return }
+    head_part: rows.pop() ?? return
+    ir_opt_drop_lists_release: #Task(.Group) {
+        head: #Task ^^head_part { head_part.len() }
+        drop_lists_release(^^rows)
+        _: threads_mod.compiler_threads_joined(head)
+    }
+}
+
 // Every DropList of `m` as the Drops it stands for (ir_drop_lists_expand),
 // each body on its own; a module without them (IRModule.drop_lists) stays as
 // it is. Whatever reads bodies after the ownership check calls it first: no
@@ -3516,10 +3700,47 @@ compact_facts: fn(f: ^Function, facts: ^Facts) {
 drop_lists_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerThreads) {
     if !m.drop_lists { return }
     m.drop_lists = false
-    work: BodyWork{facts: false, versions: false, lint: false, drop: false, licm: false, strength: false, strip_mine: false, expand: true, serial: false, poll: -1, trap: -1, turn: -1, stop_keys: [Bool]{}, safe_routes: [Int]{}, routes: licm_routes_none()}
-    ^report: report2(options.level)
-    ^found: [Finding]{}
-    module_bodies(^m, work, options, context_none(), "", threads, ^report, ^found)
+    count: m.functions.len()
+    if count == 0 { return }
+    ^weights: [Int]{}
+    ^total: 0
+    weights.try_reserve(count) !! ()
+    loop id in 0..<count {
+        w: 1 + m.functions[id].op.len()
+        weights.push(w)
+        total += w
+    }
+    workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
+    if workers <= 1 {
+        loop id in 0..<count { drop_lists_expand(^m.functions[id]) }
+        return
+    }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [[DropListExpanded]]{}
+    parts.try_reserve(workers) !! ()
+    drop_lists_parts(m.functions, bounds, 0, workers, ^parts)
+    loop p in 0..<parts.len() {
+        loop k in 0..<parts[p].len() {
+            id: parts[p][k].id
+            swap(^m.functions[id].op, ^parts[p][k].op)
+            swap(^m.functions[id].dst, ^parts[p][k].dst)
+            swap(^m.functions[id].a, ^parts[p][k].a)
+            swap(^m.functions[id].b, ^parts[p][k].b)
+            swap(^m.functions[id].c, ^parts[p][k].c)
+            swap(^m.functions[id].code_line, ^parts[p][k].code_line)
+            if parts[p][k].has_meta {
+                swap(^m.functions[id].unsafe_ranges, ^parts[p][k].unsafe_ranges)
+                swap(^m.functions[id].borrow_moves, ^parts[p][k].borrow_moves)
+                swap(^m.functions[id].owned_loads, ^parts[p][k].owned_loads)
+                swap(^m.functions[id].transfer_copies, ^parts[p][k].transfer_copies)
+                swap(^m.functions[id].prefill_copies, ^parts[p][k].prefill_copies)
+                swap(^m.functions[id].borrow_copies, ^parts[p][k].borrow_copies)
+                swap(^m.functions[id].retire_stores, ^parts[p][k].retire_stores)
+                swap(^m.functions[id].call_move_masks, ^parts[p][k].call_move_masks)
+            }
+        }
+    }
+    drop_lists_release(^^parts)
 }
 
 // Each DropList of `f` as single Drops in its place, in its order and on its

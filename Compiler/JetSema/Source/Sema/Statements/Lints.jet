@@ -9,6 +9,7 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     foundation: jet_foundation.common
     names: jet_foundation.names
+    type_i_ds: jet_foundation.type_i_ds
     walk_mod: jet_foundation.walk
 }
 
@@ -164,7 +165,7 @@ stmt_empty_start_a: fn(type_table: foundation.Interner, type_delta: [foundation.
 // failure contract (`T E!`) don't count.
 stmt_empty_start_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tagged: foundation.TypeID) -> foundation.TypeID {
     ty: shared3.expr_unwrap_tag(type_table, type_delta, tagged)
-    if foundation.types_view(type_table, type_delta, ty) == .Result(ok, _) { return shared3.expr_unwrap_tag(type_table, type_delta, ok) }
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Result { return shared3.expr_unwrap_tag(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) }
     ty
 }
 
@@ -172,14 +173,15 @@ stmt_empty_start_success: fn(type_table: foundation.Interner, type_delta: [found
 // binding's type when it fits the start's shape. Origin tags don't count.
 stmt_empty_start_whole: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], tagged: foundation.TypeID, kind: String, span: foundation.Span, what: String) -> EmptyStartUse? {
     ty: shared3.expr_unwrap_tag(type_table, type_delta, tagged)
+    ty_kind: foundation.types_kind(type_table, type_delta, ty)
     if kind == "none" {
-        if foundation.types_view(type_table, type_delta, ty) == .Option(_) { return Val(EmptyStartUse{ty: ty, span: span, what: what.copy()}) }
+        if ty_kind == foundation.TypeKind.Option { return Val(EmptyStartUse{ty: ty, span: span, what: what.copy()}) }
         return Val(EmptyStartUse{ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: ty}), span: span, what: what.copy()})
     }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .List(_) -> if kind == "list" { Val(EmptyStartUse{ty: ty, span: span, what: what.copy()}) } else { None }
-        .Map(_, _, _) -> Val(EmptyStartUse{ty: ty, span: span, what: what.copy()})
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    if ty_kind == {
+        .List -> if kind == "list" { Val(EmptyStartUse{ty: ty, span: span, what: what.copy()}) } else { None }
+        .Map -> Val(EmptyStartUse{ty: ty, span: span, what: what.copy()})
+        .Int | .Float | .Bool | .String | .Char | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> None
     }
 }
 
@@ -187,8 +189,8 @@ stmt_empty_start_whole: fn(type_table: foundation.Interner, type_delta: ^[founda
 stmt_empty_start_param_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], callee: String, position: Int, scopes: shared3.ScopeTable) -> foundation.TypeID {
     index: shared3.scope_resolve_index(scopes, callee) ?? return foundation.type_none()
     callee_ty: scopes.bindings[index].symbol.ty
-    if !foundation.type_is_none(callee_ty) && foundation.types_view(type_table, type_delta, callee_ty) == .Fn(params, _, _, _, _, _) && position < params.len() {
-        return params[position]
+    if !foundation.type_is_none(callee_ty) && foundation.types_kind(type_table, type_delta, callee_ty) == foundation.TypeKind.Fn && position < foundation.types_child_count(type_table, type_delta, callee_ty) {
+        return type_i_ds.types_child_type(type_table, type_delta, callee_ty, position)
     }
     foundation.type_none()
 }
@@ -372,11 +374,11 @@ stmt_empty_start_expr_use: fn(type_table: foundation.Interner, type_delta: ^[fou
 // The typed start a use implies, as source: `[Int]{}`, `[Int:Bool]{}`,
 // `Int?{None}`.
 stmt_empty_start_text: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .List(element) -> "[{foundation.type_name(foundation.types_syntax(type_table, type_delta, element))}]{{}}"
-        .Map(key, _, value) -> "[{foundation.type_name(foundation.types_syntax(type_table, type_delta, key))}:{foundation.type_name(foundation.types_syntax(type_table, type_delta, value))}]{{}}"
-        .Option(inner) -> "{foundation.type_name(foundation.types_syntax(type_table, type_delta, inner))}?{{None}}"
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .List -> "[{foundation.type_name(foundation.types_syntax(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)))}]{{}}"
+        .Map -> "[{foundation.type_name(foundation.types_syntax(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)))}:{foundation.type_name(foundation.types_syntax(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty)))}]{{}}"
+        .Option -> "{foundation.type_name(foundation.types_syntax(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)))}?{{None}}"
+        .Int | .Float | .Bool | .String | .Char | .Shared | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))
     }
 }
 

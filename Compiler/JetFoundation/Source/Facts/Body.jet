@@ -63,11 +63,57 @@ rows_fitted: fn<T>(rows: ^^[T]) -> [T] {
 // row before it does. Otherwise the rows are searched.
 node_index: fn(tree: common.Tree, id: Int) -> Int {
     count: tree.nodes.len()
+    if count == 0 { panic("body tree has no node {id}") }
+    // `expr_types` has 16-byte rows vs 72-byte `NodeRow`s (4.5x denser in cache)
+    // and mirrors `nodes` row-for-row in every checked body.
+    if tree.expr_types.len() == count {
+        ^low: 0
+        ^high: count
+        last_idx: count - 1
+        last_id: tree.expr_types[last_idx].id
+        if last_id >= id {
+            guess: last_idx - (last_id - id)
+            if guess >= 0 && guess < count {
+                g_id: tree.expr_types[guess].id
+                if g_id == id {
+                    if (guess == 0 || tree.expr_types[guess - 1].id < id) && tree.nodes[guess].id == id { return guess }
+                    high = guess
+                } else if g_id < id {
+                    low = guess + 1
+                } else {
+                    high = guess
+                }
+            }
+        }
+        if low < high {
+            first_id: tree.expr_types[low].id
+            if id >= first_id {
+                guess2: low + (id - first_id)
+                if guess2 >= low && guess2 < high {
+                    g_id2: tree.expr_types[guess2].id
+                    if g_id2 == id {
+                        if (guess2 == 0 || tree.expr_types[guess2 - 1].id < id) && tree.nodes[guess2].id == id { return guess2 }
+                        high = guess2
+                    } else if g_id2 < id {
+                        low = guess2 + 1
+                    } else {
+                        high = guess2
+                    }
+                }
+            }
+        }
+        loop low < high {
+            middle: (low + high) >> 1
+            if tree.expr_types[middle].id < id { low = middle + 1 } else { high = middle }
+        }
+        if low < count && tree.expr_types[low].id == id && tree.nodes[low].id == id { return low }
+    }
     ^low: 0
     ^high: count
-    if count > 0 {
-        last_idx: count - 1
-        guess: last_idx - (tree.nodes[last_idx].id - id)
+    last_idx: count - 1
+    last_id: tree.nodes[last_idx].id
+    if last_id >= id {
+        guess: last_idx - (last_id - id)
         if guess >= 0 && guess < count {
             g_id: tree.nodes[guess].id
             if g_id == id {
@@ -77,6 +123,23 @@ node_index: fn(tree: common.Tree, id: Int) -> Int {
                 low = guess + 1
             } else {
                 high = guess
+            }
+        }
+    }
+    if low < high {
+        first_id: tree.nodes[low].id
+        if id >= first_id {
+            guess2: low + (id - first_id)
+            if guess2 >= low && guess2 < high {
+                g_id2: tree.nodes[guess2].id
+                if g_id2 == id {
+                    if guess2 == 0 || tree.nodes[guess2 - 1].id < id { return guess2 }
+                    high = guess2
+                } else if g_id2 < id {
+                    low = guess2 + 1
+                } else {
+                    high = guess2
+                }
             }
         }
     }
@@ -225,86 +288,107 @@ StmtRow: enum {
     Wide(slot: Int),
 }
 
-// Take narrow payloads directly out of the owned value. All remaining
+priv body_kind_is_wide: fn(kind: common.NodeKind) -> Bool {
+    if kind == {
+        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) -> true
+        .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .RequireStop(_, _, _) -> true
+        .CompareChain(_, _, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> true
+        .Lambda(_) | .RawAddressOf(_) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) -> true
+        .PoolSlot(_, _, _, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .OrFallback(_, _, _) -> true
+        .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) -> true
+        .HandleMethod(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> true
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> false
+        .DistinctCtor(_) | .TraitBox(_, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) -> false
+        .List(_, _) | .Map(_) | .Borrow(_, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) -> false
+        .ConditionNotify(_, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .DecodeUnder(_, _) -> false
+        .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) -> false
+        .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> false
+    }
+}
+
+// Take narrow payloads directly out of the owned value by consuming `kind`,
+// avoiding `NodeKind` drop dispatch on every narrow return. All remaining
 // cases (wide records, indirect enums and target-dependent layouts) move
 // intact into a single side column, not one list per rare variant.
 priv body_pack_kind: fn(wide: ^[common.NodeKind], kind: ^^common.NodeKind, reuse: Int) -> NodeKind2 {
-    if kind == {
-        .IntLit(value, width) -> { return NodeKind2.IntLit{value: value, width: width.move()} }
-        .FloatLit(value) -> { return NodeKind2.FloatLit{value: value} }
-        .BoolLit(value) -> { return NodeKind2.BoolLit{value: value} }
-        .CharLit(value) -> { return NodeKind2.CharLit{value: value} }
-        .StrLit(parts) -> { return NodeKind2.StrLit{parts: parts.move()} }
-        .Unit -> { return NodeKind2.Unit }
-        .InlineBlock(body) -> { return NodeKind2.InlineBlock{body: body.move()} }
-        .Uninit -> { return NodeKind2.Uninit }
-        .ConstRef(symbol) -> { return NodeKind2.ConstRef{symbol: symbol} }
-        .NumberParam(param) -> { return NodeKind2.NumberParam{param: param} }
-        .CopyPhase(owner, preparation, build, runtime) -> { return NodeKind2.CopyPhase{owner: owner, preparation: preparation, build: build, runtime: runtime} }
-        .DistinctCtor(argument) -> { return NodeKind2.DistinctCtor{argument: argument} }
-        .TraitBox(value, target) -> { return NodeKind2.TraitBox{value: value, target: target} }
-        .Print(value) -> { return NodeKind2.Print{value: value} }
-        .Drop(value) -> { return NodeKind2.Drop{value: value} }
-        .Close(value) -> { return NodeKind2.Close{value: value} }
-        .Move(value) -> { return NodeKind2.Move{value: value} }
-        .Binary(op, overflow, line, lhs, rhs) -> { return NodeKind2.Binary{op: op, overflow: overflow, line: line, lhs: lhs, rhs: rhs} }
-        .Unary(op, operand) -> { return NodeKind2.Unary{op: op, operand: operand} }
-        .StructLit(fields) -> { return NodeKind2.StructLit{fields: fields.move()} }
-        .Range(start, end, exclusive) -> { return NodeKind2.Range{start: start, end: end, exclusive: exclusive} }
-        .Tuple(values) -> { return NodeKind2.Tuple{values: values.move()} }
-        .List(values, trait_coercion) -> { return NodeKind2.List{values: values.move(), trait_coercion: trait_coercion} }
-        .Map(entries) -> { return NodeKind2.Map{entries: entries.move()} }
-        .Borrow(place, access) -> { return NodeKind2.Borrow{place: place, access: access} }
-        .Deref(value) -> { return NodeKind2.Deref{value: value} }
-        .PtrFromAddr(address, element) -> { return NodeKind2.PtrFromAddr{address: address, element: element} }
-        .LayoutLiteral(value) -> { return NodeKind2.LayoutLiteral{value: value} }
-        .LayoutCompare(op, lhs, rhs) -> { return NodeKind2.LayoutCompare{op: op, lhs: lhs, rhs: rhs} }
-        .SharedGuardValue(guard) -> { return NodeKind2.SharedGuardValue{guard: guard} }
-        .SharedGuardMap(guard, path, editable) -> { return NodeKind2.SharedGuardMap{guard: guard, path: path.move(), editable: editable} }
-        .ConditionNotify(condition, all) -> { return NodeKind2.ConditionNotify{condition: condition, all: all} }
-        .JSONLit(variant, arg, clone_arg) -> { return NodeKind2.JSONLit{variant: variant.move(), arg: arg.move(), clone_arg: clone_arg} }
-        .ListLit(values) -> { return NodeKind2.ListLit{values: values.move()} }
-        .ListSpread(parts) -> { return NodeKind2.ListSpread{parts: parts.move()} }
-        .MapLit(entries) -> { return NodeKind2.MapLit{entries: entries.move()} }
-        .Clone(value, fact) -> { return NodeKind2.Clone{value: value, fact: fact} }
-        .ExplicitCopy(value) -> { return NodeKind2.ExplicitCopy{value: value} }
-        .MaterializeView(value) -> { return NodeKind2.MaterializeView{value: value} }
-        .DecodeUnder(segment, inner) -> { return NodeKind2.DecodeUnder{segment: segment, inner: inner} }
-        .RawOf(value) -> { return NodeKind2.RawOf{value: value} }
-        .InvariantViolation(construct, span) -> { return NodeKind2.InvariantViolation{construct: construct.move(), span: span} }
-        .DistinctRaw(value) -> { return NodeKind2.DistinctRaw{value: value} }
-        .Present(value) -> { return NodeKind2.Present{value: value} }
-        .Absent -> { return NodeKind2.Absent }
-        .Ok(value) -> { return NodeKind2.Ok{value: value} }
-        .Err(value) -> { return NodeKind2.Err{value: value} }
-        .OptField(base, member, flatten) -> { return NodeKind2.OptField{base: base, member: member.move(), flatten: flatten} }
-        .OptionLift2(function, left, right) -> { return NodeKind2.OptionLift2{function: function, left: left, right: right} }
-        .ClosureMethod(receiver, operation, args) -> { return NodeKind2.ClosureMethod{receiver: receiver, operation: operation, args: args.move()} }
-        .TaskGroupAll(tasks) -> { return NodeKind2.TaskGroupAll{tasks: tasks} }
-        .TaskGroupRace(tasks) -> { return NodeKind2.TaskGroupRace{tasks: tasks} }
-        .TaskGroupAny(tasks) -> { return NodeKind2.TaskGroupAny{tasks: tasks} }
-        .SelectStart -> { return NodeKind2.SelectStart }
-        .SelectRecv(builder, channel_id) -> { return NodeKind2.SelectRecv{builder: builder, channel: channel_id} }
-        .SelectAfter(builder, duration, value) -> { return NodeKind2.SelectAfter{builder: builder, duration: duration, value: value.move()} }
-        .SelectWait(builder, nonblocking) -> { return NodeKind2.SelectWait{builder: builder, nonblocking: nonblocking} }
-        .Never(reason, line) -> { return NodeKind2.Never{reason: reason.move(), line: line} }
-        .TypeTest(subject, target) -> { return NodeKind2.TypeTest{subject: subject, target: target} }
-        .TypePath(ty) -> { return NodeKind2.TypePath{ty: ty} }
-        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) -> {}
-        .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .RequireStop(_, _, _) -> {}
-        .CompareChain(_, _, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> {}
-        .Lambda(_) | .RawAddressOf(_) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) -> {}
-        .PoolSlot(_, _, _, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .OrFallback(_, _, _) -> {}
-        .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) -> {}
-        .HandleMethod(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> {}
+    if body_kind_is_wide(kind) {
+        if reuse >= 0 {
+            wide[reuse] = kind.move()
+            return NodeKind2.Wide{slot: reuse}
+        }
+        slot: wide.len()
+        wide.push(^^kind)
+        return NodeKind2.Wide{slot: slot}
     }
-    if reuse >= 0 {
-        wide[reuse] = kind.move()
-        return NodeKind2.Wide{slot: reuse}
+    if kind.move() == {
+        .IntLit(value, width) -> NodeKind2.IntLit{value: value, width: width}
+        .FloatLit(value) -> NodeKind2.FloatLit{value: value}
+        .BoolLit(value) -> NodeKind2.BoolLit{value: value}
+        .CharLit(value) -> NodeKind2.CharLit{value: value}
+        .StrLit(parts) -> NodeKind2.StrLit{parts: parts}
+        .Unit -> NodeKind2.Unit
+        .InlineBlock(body) -> NodeKind2.InlineBlock{body: body}
+        .Uninit -> NodeKind2.Uninit
+        .ConstRef(symbol) -> NodeKind2.ConstRef{symbol: symbol}
+        .NumberParam(param) -> NodeKind2.NumberParam{param: param}
+        .CopyPhase(owner, preparation, build, runtime) -> NodeKind2.CopyPhase{owner: owner, preparation: preparation, build: build, runtime: runtime}
+        .DistinctCtor(argument) -> NodeKind2.DistinctCtor{argument: argument}
+        .TraitBox(value, target) -> NodeKind2.TraitBox{value: value, target: target}
+        .Print(value) -> NodeKind2.Print{value: value}
+        .Drop(value) -> NodeKind2.Drop{value: value}
+        .Close(value) -> NodeKind2.Close{value: value}
+        .Move(value) -> NodeKind2.Move{value: value}
+        .Binary(op, overflow, line, lhs, rhs) -> NodeKind2.Binary{op: op, overflow: overflow, line: line, lhs: lhs, rhs: rhs}
+        .Unary(op, operand) -> NodeKind2.Unary{op: op, operand: operand}
+        .StructLit(fields) -> NodeKind2.StructLit{fields: fields}
+        .Range(start, end, exclusive) -> NodeKind2.Range{start: start, end: end, exclusive: exclusive}
+        .Tuple(values) -> NodeKind2.Tuple{values: values}
+        .List(values, trait_coercion) -> NodeKind2.List{values: values, trait_coercion: trait_coercion}
+        .Map(entries) -> NodeKind2.Map{entries: entries}
+        .Borrow(place, access) -> NodeKind2.Borrow{place: place, access: access}
+        .Deref(value) -> NodeKind2.Deref{value: value}
+        .PtrFromAddr(address, element) -> NodeKind2.PtrFromAddr{address: address, element: element}
+        .LayoutLiteral(value) -> NodeKind2.LayoutLiteral{value: value}
+        .LayoutCompare(op, lhs, rhs) -> NodeKind2.LayoutCompare{op: op, lhs: lhs, rhs: rhs}
+        .SharedGuardValue(guard) -> NodeKind2.SharedGuardValue{guard: guard}
+        .SharedGuardMap(guard, path, editable) -> NodeKind2.SharedGuardMap{guard: guard, path: path, editable: editable}
+        .ConditionNotify(condition, all) -> NodeKind2.ConditionNotify{condition: condition, all: all}
+        .JSONLit(variant, arg, clone_arg) -> NodeKind2.JSONLit{variant: variant, arg: arg, clone_arg: clone_arg}
+        .ListLit(values) -> NodeKind2.ListLit{values: values}
+        .ListSpread(parts) -> NodeKind2.ListSpread{parts: parts}
+        .MapLit(entries) -> NodeKind2.MapLit{entries: entries}
+        .Clone(value, fact) -> NodeKind2.Clone{value: value, fact: fact}
+        .ExplicitCopy(value) -> NodeKind2.ExplicitCopy{value: value}
+        .MaterializeView(value) -> NodeKind2.MaterializeView{value: value}
+        .DecodeUnder(segment, inner) -> NodeKind2.DecodeUnder{segment: segment, inner: inner}
+        .RawOf(value) -> NodeKind2.RawOf{value: value}
+        .InvariantViolation(construct, span) -> NodeKind2.InvariantViolation{construct: construct, span: span}
+        .DistinctRaw(value) -> NodeKind2.DistinctRaw{value: value}
+        .Present(value) -> NodeKind2.Present{value: value}
+        .Absent -> NodeKind2.Absent
+        .Ok(value) -> NodeKind2.Ok{value: value}
+        .Err(value) -> NodeKind2.Err{value: value}
+        .OptField(base, member, flatten) -> NodeKind2.OptField{base: base, member: member, flatten: flatten}
+        .OptionLift2(function, left, right) -> NodeKind2.OptionLift2{function: function, left: left, right: right}
+        .ClosureMethod(receiver, operation, args) -> NodeKind2.ClosureMethod{receiver: receiver, operation: operation, args: args}
+        .TaskGroupAll(tasks) -> NodeKind2.TaskGroupAll{tasks: tasks}
+        .TaskGroupRace(tasks) -> NodeKind2.TaskGroupRace{tasks: tasks}
+        .TaskGroupAny(tasks) -> NodeKind2.TaskGroupAny{tasks: tasks}
+        .SelectStart -> NodeKind2.SelectStart
+        .SelectRecv(builder, channel_id) -> NodeKind2.SelectRecv{builder: builder, channel: channel_id}
+        .SelectAfter(builder, duration, value) -> NodeKind2.SelectAfter{builder: builder, duration: duration, value: value}
+        .SelectWait(builder, nonblocking) -> NodeKind2.SelectWait{builder: builder, nonblocking: nonblocking}
+        .Never(reason, line) -> NodeKind2.Never{reason: reason, line: line}
+        .TypeTest(subject, target) -> NodeKind2.TypeTest{subject: subject, target: target}
+        .TypePath(ty) -> NodeKind2.TypePath{ty: ty}
+        .Local(_) | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) -> panic("wide node kind already handled")
+        .DistinctConvert(_, _, _, _, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .RequireStop(_, _, _) -> panic("wide node kind already handled")
+        .CompareChain(_, _, _) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) -> panic("wide node kind already handled")
+        .Lambda(_) | .RawAddressOf(_) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) -> panic("wide node kind already handled")
+        .PoolSlot(_, _, _, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .OrFallback(_, _, _) -> panic("wide node kind already handled")
+        .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) -> panic("wide node kind already handled")
+        .HandleMethod(_, _, _) | .CoreClosureCall(_) | .FnValue(_) -> panic("wide node kind already handled")
     }
-    slot: wide.len()
-    wide.push(^^kind)
-    NodeKind2.Wide{slot: slot}
 }
 
 priv body_unpack_kind: fn(kind: ^^NodeKind2) -> common.NodeKind {
@@ -373,38 +457,53 @@ priv body_unpack_kind: fn(kind: ^^NodeKind2) -> common.NodeKind {
     }
 }
 
-priv body_pack_stmt: fn(wide: ^[common.StmtKind], stmt: ^^common.StmtKind, reuse: Int) -> StmtRow {
+priv body_stmt_is_wide: fn(stmt: common.StmtKind) -> Bool {
     if stmt == {
-        .ExprStmt(value, span) -> { return StmtRow.ExprStmt{value: value, span: span} }
-        .Return(value, span) -> { return StmtRow.Return{value: value.move(), span: span} }
-        .DeferClose(close, resource, span) -> { return StmtRow.DeferClose{close: close, resource: resource, span: span} }
-        .Loop(label, body, span) -> { return StmtRow.Loop{label: label.move(), body: body.move(), span: span} }
-        .While(label, condition, body, span) -> { return StmtRow.While{label: label.move(), condition: condition, body: body.move(), span: span} }
-        .Break(label, span) -> { return StmtRow.Break{label: label.move(), span: span} }
-        .BreakValue(label, value, span) -> { return StmtRow.BreakValue{label: label.move(), value: value, span: span} }
-        .Continue(label, span) -> { return StmtRow.Continue{label: label.move(), span: span} }
-        .Match(subject, arms, exhaustive, span) -> { return StmtRow.Match{subject: subject, arms: arms.move(), exhaustive: exhaustive, span: span} }
-        .Inline(body, span) -> { return StmtRow.Inline{body: body.move(), span: span} }
-        .DebugOnly(body, span) -> { return StmtRow.DebugOnly{body: body.move(), span: span} }
-        .DeepCheck(body, span) -> { return StmtRow.DeepCheck{body: body.move(), span: span} }
-        .Impure(body, span) -> { return StmtRow.Impure{body: body.move(), span: span} }
-        .Region(body, span) -> { return StmtRow.Region{body: body.move(), span: span} }
-        .Live(body, span) -> { return StmtRow.Live{body: body.move(), span: span} }
-        .Shield(body, span) -> { return StmtRow.Shield{body: body.move(), span: span} }
-        .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) -> {}
-        .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) -> {}
-        .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) -> {}
-        .TaskGroup(_, _, _, _) | .If(_, _, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> {}
-        .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) -> {}
-        .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
+        .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> false
+        .Match(_, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .Impure(_, _) | .Region(_, _) | .Live(_, _) | .Shield(_, _) -> false
+        .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) -> true
+        .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) -> true
+        .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) -> true
+        .TaskGroup(_, _, _, _) | .If(_, _, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> true
+        .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) -> true
+        .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> true
     }
-    if reuse >= 0 {
-        wide[reuse] = stmt.move()
-        return StmtRow.Wide{slot: reuse}
+}
+
+priv body_pack_stmt: fn(wide: ^[common.StmtKind], stmt: ^^common.StmtKind, reuse: Int) -> StmtRow {
+    if body_stmt_is_wide(stmt) {
+        if reuse >= 0 {
+            wide[reuse] = stmt.move()
+            return StmtRow.Wide{slot: reuse}
+        }
+        slot: wide.len()
+        wide.push(^^stmt)
+        return StmtRow.Wide{slot: slot}
     }
-    slot: wide.len()
-    wide.push(^^stmt)
-    StmtRow.Wide{slot: slot}
+    if stmt.move() == {
+        .ExprStmt(value, span) -> StmtRow.ExprStmt{value: value, span: span}
+        .Return(value, span) -> StmtRow.Return{value: value, span: span}
+        .DeferClose(close, resource, span) -> StmtRow.DeferClose{close: close, resource: resource, span: span}
+        .Loop(label, body, span) -> StmtRow.Loop{label: label, body: body, span: span}
+        .While(label, condition, body, span) -> StmtRow.While{label: label, condition: condition, body: body, span: span}
+        .Break(label, span) -> StmtRow.Break{label: label, span: span}
+        .BreakValue(label, value, span) -> StmtRow.BreakValue{label: label, value: value, span: span}
+        .Continue(label, span) -> StmtRow.Continue{label: label, span: span}
+        .Match(subject, arms, exhaustive, span) -> StmtRow.Match{subject: subject, arms: arms, exhaustive: exhaustive, span: span}
+        .Inline(body, span) -> StmtRow.Inline{body: body, span: span}
+        .DebugOnly(body, span) -> StmtRow.DebugOnly{body: body, span: span}
+        .DeepCheck(body, span) -> StmtRow.DeepCheck{body: body, span: span}
+        .Impure(body, span) -> StmtRow.Impure{body: body, span: span}
+        .Region(body, span) -> StmtRow.Region{body: body, span: span}
+        .Live(body, span) -> StmtRow.Live{body: body, span: span}
+        .Shield(body, span) -> StmtRow.Shield{body: body, span: span}
+        .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) -> panic("wide stmt kind already handled")
+        .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) -> panic("wide stmt kind already handled")
+        .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) -> panic("wide stmt kind already handled")
+        .TaskGroup(_, _, _, _) | .If(_, _, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) -> panic("wide stmt kind already handled")
+        .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) -> panic("wide stmt kind already handled")
+        .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> panic("wide stmt kind already handled")
+    }
 }
 
 priv body_unpack_stmt: fn(stmt: ^^StmtRow) -> common.StmtKind {
@@ -558,7 +657,8 @@ set_kind: fn(tree: ^common.Tree, row: Int, kind: ^^common.NodeKind) {
     next: body_pack_kind(^tree.wide_nodes, ^^kind, reuse)
     // Width-changing edits are exceptional. Keep the side column dense
     // without charging every row for a back pointer.
-    if reuse >= 0 && !(next == .Wide(_)) {
+    if reuse >= 0 {
+        if next == .Wide(_) { return }
         last: tree.wide_nodes.pop() ?? panic("missing wide node")
         end: tree.wide_nodes.len()
         if reuse != end {
@@ -579,7 +679,8 @@ set_kind: fn(tree: ^common.Tree, row: Int, kind: ^^common.NodeKind) {
 set_stmt: fn(tree: ^common.Tree, row: Int, stmt: ^^common.StmtKind) {
     reuse: if tree.stmts[row] == .Wide(slot) { slot } else { -1 }
     next: body_pack_stmt(^tree.wide_stmts, ^^stmt, reuse)
-    if reuse >= 0 && !(next == .Wide(_)) {
+    if reuse >= 0 {
+        if next == .Wide(_) { return }
         last: tree.wide_stmts.pop() ?? panic("missing wide statement")
         end: tree.wide_stmts.len()
         if reuse != end {

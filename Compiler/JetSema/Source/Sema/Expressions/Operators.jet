@@ -12,6 +12,7 @@ use {
     names: jet_foundation.names
     overlay: jet_foundation.overlay
     owned_traits: jet_foundation.owned_traits
+    type_i_ds: jet_foundation.type_i_ds
     types: jet_foundation.types
 }
 
@@ -524,11 +525,12 @@ expr_check_operator: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
     // A hook declared `-> T Never!` yields its success value: the uninhabited
     // failure is erased exactly as the automatic propagation of any other
     // `Never!` call (`TTryConvert.Never`), so `rhs * self` is a plain `T`.
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, value.ty)) == .Result(_, error) && expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == (foundation.TYPE_ID_NEVER) {
+    unwrapped_op: expr_unwrap_tag(program.registration_graph.interner, type_delta, value.ty)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_op) == foundation.TypeKind.Result && expr_unwrap_tag(program.registration_graph.interner, type_delta, type_i_ds.types_b_type(program.registration_graph.interner, type_delta, unwrapped_op)) == foundation.TYPE_ID_NEVER {
         value = expression_propagated(program.registration_graph.interner, type_delta, value, foundation.TTryConvert.Never, span) ?? return None
     }
     if op == foundation.BinOp.Compare {
-        return expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+        return expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
     }
     if op == foundation.BinOp.Eq || op == foundation.BinOp.Ne {
         if resolved.candidate.method.name == "compare" {
@@ -544,7 +546,7 @@ expr_check_operator: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
         ordering_test: expr_operator_ordering_test(program.registration_graph.interner, ^check.context, ^type_delta, op, value, span, line)
         return expr_expected_owned(^type_delta, ordering_test, expected, environment, program, ^check.diagnostics)
     }
-    expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
 expr_operator_row_name: fn(name: String) -> String {
@@ -572,8 +574,8 @@ expr_registration_operator_candidates: fn(type_delta: ^[foundation.InternerDelta
         trait_ops: call_trait_method_candidates(^type_delta, graph, receiver_type, method, [foundation.TypeID]{}, caller_module, caller_package, environment.generic_params, span, ^diagnostics)
         resolved_rhs: type_resolve_declared_with_generics(^type_delta, graph, rhs_type, caller_module, environment.generic_params)
         loop trait_cand in trait_ops.move() {
-            if foundation.types_view(graph.interner, type_delta, trait_cand.signature) == .Fn(sig_params, _, _, _, _, _) && sig_params.len() == 2 {
-                if type_assignable_in_graph_with_generics(^type_delta, graph, sig_params[1], resolved_rhs, caller_module, environment.generic_params) ?? false {
+            if foundation.types_kind(graph.interner, type_delta, trait_cand.signature) == foundation.TypeKind.Fn && foundation.types_child_count(graph.interner, type_delta, trait_cand.signature) == 2 {
+                if type_assignable_in_graph_with_generics(^type_delta, graph, type_i_ds.types_child_type(graph.interner, type_delta, trait_cand.signature, 1), resolved_rhs, caller_module, environment.generic_params) ?? false {
                     candidates.push(ExprOperatorResolution{candidate: trait_cand, receiver_is_left: true, derived: false})
                 }
             }

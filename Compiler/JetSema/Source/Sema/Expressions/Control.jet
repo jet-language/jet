@@ -8,6 +8,7 @@ use {
     expressions: jet_foundation.expressions
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -53,19 +54,14 @@ expression_bare_absent_arm: fn(ast_names: names_mod.NameTable, tables: foundatio
 expression_expects_optional: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], expected: foundation.TypeID) -> Bool {
     required: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(required) { return false }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, required)) == {
-        .Option(_) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, required)) == foundation.TypeKind.Option
 }
 
 // The optional type a bare `None` arm adopts from its checked sibling arm.
 expression_absent_sibling: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], sibling: foundation.TypeID) -> foundation.TypeID {
     if foundation.type_is_none(sibling) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, sibling)) == {
-        .Option(_) -> sibling
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
-    }
+    if foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, sibling)) == foundation.TypeKind.Option { return sibling }
+    foundation.type_none()
 }
 
 // Classify before expression checking turns an uncontextual Err call into
@@ -79,11 +75,13 @@ expression_uncontextual_err_arm: fn(type_table: foundation.Interner, type_delta:
         }
         .Err -> true
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, value)
-            call: call_view.call
             named_id: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})
             carrier: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: foundation.TYPE_ID_UNIT, err: named_id})
-            shared3.expression_contextual_result_call(type_table, type_delta, ast_names, call, carrier, scopes) == (Val(false))
+            if overlay.ast_over_owns_expr(own, value) {
+                shared3.expression_contextual_result_call(type_table, type_delta, ast_names, own.calls[Int{own.expr_a[Int{value.id - own.expr_base}]}], carrier, scopes) == (Val(false))
+            } else {
+                shared3.expression_contextual_result_call(type_table, type_delta, ast_names, tables.calls[Int{tables.expr_a[Int{value.id - tables.expr_base}]}], carrier, scopes) == (Val(false))
+            }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -93,10 +91,8 @@ expression_uncontextual_err_arm: fn(type_table: foundation.Interner, type_delta:
 // values do not establish a failure domain.
 expression_err_sibling: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], sibling: foundation.TypeID) -> foundation.TypeID {
     if foundation.type_is_none(sibling) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, sibling)) == {
-        .Result(_, _) -> sibling
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
-    }
+    if foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, sibling)) == foundation.TypeKind.Result { return sibling }
+    foundation.type_none()
 }
 
 expression_default_err_struct: fn(tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> Bool {
@@ -121,7 +117,8 @@ expression_default_err_struct: fn(tables: foundation.ASTTables, own: foundation.
 expression_err_payload_is_err: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     ^probe_diagnostics: [foundation.Diagnostic]{}
     probed: shared3.probe_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return false
-    foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty)) == foundation.TypeView.Named{name: "Err"}
+    unwrapped: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty)
+    foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, unwrapped) == "Err"
 }
 
 expression_default_err_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
@@ -173,10 +170,13 @@ expression_try_union_conversion: fn(type_delta: ^[foundation.InternerDelta], tar
 // that member. None when the target has no `Err` member or the failure has
 // no route into `Err`.
 failure_open_union_conversion: fn(type_delta: ^[foundation.InternerDelta], target: foundation.TypeID, source: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: shared3.ScopeTable) -> foundation.TTryConvert? {
-    if foundation.types_view(program.registration_graph.interner, type_delta, target) == .Union(members) {
-        tags: [loop member in members { foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, member)) }]
-        loop member in members {
-            if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, member)) != (foundation.TypeView.Named{name: "Err"}) { skip }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, target) == foundation.TypeKind.Union {
+        member_count: foundation.types_child_count(program.registration_graph.interner, type_delta, target)
+        tags: [loop i in 0..<member_count { foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, target, i))) }]
+        loop i in 0..<member_count {
+            member: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, target, i)
+            unwrapped_member: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, member)
+            if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_member) != foundation.TypeKind.Named || type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, unwrapped_member) != "Err" { skip }
             open_member: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
             key: shared3.failure_declared_conversion(^type_delta, source, open_member, environment, program, scopes) ?? shared3.prelude_error_conversion_key(^type_delta, source, open_member, environment, program) ?? return None
             return Val(foundation.TTryConvert.TypedIntoUnion{fn_name: key, source: source, target: open_member, enum_name: "__JetUnion_{tags.join("_")}", tag: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, member))})
@@ -195,18 +195,20 @@ expression_failure_carrier_position: fn(type_table: foundation.Interner, type_de
     required_error: expression_result_error(type_table, type_delta, required)
     if foundation.type_is_none(required_error) { return false }
     if required_error != (foundation.TYPE_ID_NEVER) { return true }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, offered)) == {
-        .Result(_, offered_error) -> shared3.expr_unwrap_tag(type_table, type_delta, offered_error) == foundation.TYPE_ID_NEVER
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    unwrapped_offered: shared3.expr_unwrap_tag(type_table, type_delta, offered)
+    if foundation.types_kind(type_table, type_delta, unwrapped_offered) == foundation.TypeKind.Result {
+        return shared3.expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped_offered)) == foundation.TYPE_ID_NEVER
     }
+    false
 }
 
 // The failure domain of a `T E!` carrier, or None when the type is not one.
 expression_result_error: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Result(_, error) -> return shared3.expr_unwrap_tag(type_table, type_delta, error)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        return shared3.expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped))
     }
+    foundation.type_none()
 }
 
 // A pattern that inspects the Result carrier itself.
@@ -285,8 +287,8 @@ failure_conversion_name_part: fn(name: String) -> String {
 failure_conversion_takes_instance: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], routine: foundation.TypeID) -> Bool {
     if !foundation.type_is_none(routine) {
         function_type: foundation.TypeID{id: routine.id}
-        if foundation.types_view(type_table, type_delta, function_type) == .Fn(params, _, _, _, _, _) {
-            return params.len() == 1 && foundation.types_view(type_table, type_delta, params[0]) == .Apply(_, _)
+        if foundation.types_kind(type_table, type_delta, function_type) == foundation.TypeKind.Fn {
+            return foundation.types_child_count(type_table, type_delta, function_type) == 1 && foundation.types_kind(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, function_type, 0)) == foundation.TypeKind.Apply
         }
     }
     false
@@ -311,12 +313,17 @@ failure_dependency_conversion: fn(type_delta: ^[foundation.InternerDelta], name:
                     // The generated name uses the written leaves, not the
                     // lifted or re-exported names visible at the call site.
                     if !shared3.is_error_conversion_function(graph.interner.names, function.declaration) { skip }
-                    if foundation.types_view(graph.interner, type_delta, function.signature) == .Fn(params, ret, _, _, _, _) && params.len() == 1 && foundation.types_view(graph.interner, type_delta, ret) == .Result(ok, err) {
-                        if err != (foundation.TYPE_ID_NEVER) { skip }
-                        input: shared3.type_resolve_declared(^type_delta, graph, params[0], module_row.module_identity)
-                        output: shared3.type_resolve_declared(^type_delta, graph, ok, module_row.module_identity)
-                        if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, input), foundation.types_syntax(graph.interner, type_delta, from_ty)) { skip }
-                        if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, output), foundation.types_syntax(graph.interner, type_delta, to_ty)) { skip }
+                    if foundation.types_kind(graph.interner, type_delta, function.signature) == foundation.TypeKind.Fn && foundation.types_child_count(graph.interner, type_delta, function.signature) == 1 {
+                        ret: type_i_ds.types_a_type(graph.interner, type_delta, function.signature)
+                        if foundation.types_kind(graph.interner, type_delta, ret) == foundation.TypeKind.Result {
+                            ok: type_i_ds.types_a_type(graph.interner, type_delta, ret)
+                            err: type_i_ds.types_b_type(graph.interner, type_delta, ret)
+                            if err != (foundation.TYPE_ID_NEVER) { skip }
+                            input: shared3.type_resolve_declared(^type_delta, graph, type_i_ds.types_child_type(graph.interner, type_delta, function.signature, 0), module_row.module_identity)
+                            output: shared3.type_resolve_declared(^type_delta, graph, ok, module_row.module_identity)
+                            if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, input), foundation.types_syntax(graph.interner, type_delta, from_ty)) { skip }
+                            if !foundation.type_identity_equal(foundation.types_syntax(graph.interner, type_delta, output), foundation.types_syntax(graph.interner, type_delta, to_ty)) { skip }
+                        } else { skip }
                     } else { skip }
                 }
                 return Val(types.symbol_table_key(graph.symbols, function.symbol.id))
@@ -375,11 +382,10 @@ failure_call_provenance: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             return failure_call_provenance(^type_delta, tables, own, Val(inner), environment, program, scopes)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, source)
-            call: call_view.call.move()
+            call_name: if overlay.ast_over_owns_expr(own, source) { own.calls[Int{own.expr_a[Int{source.id - own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{source.id - tables.expr_base}]}].name }
             ^definition: fallback.copy()
             ^contract: "inferred failure contract"
-            if shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, call.name)) == .Val(index) {
+            if shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, call_name)) == .Val(index) {
                 symbol: scopes.bindings[index].symbol
                 definition = failure_definition_location(environment, program, symbol) ?? fallback
                 if shared3.scope_resolve_declaration(environment, program, symbol.id) == .Val(item) {
@@ -389,7 +395,7 @@ failure_call_provenance: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                     }
                 }
             }
-            return FailureProvenance{callee: foundation.ast_over_name_text(program.registration_graph.interner.names, own, call.name), definition: definition, contract: contract}
+            return FailureProvenance{callee: foundation.ast_over_name_text(program.registration_graph.interner.names, own, call_name), definition: definition, contract: contract}
         }
         .MethodCall -> {
             method_call_view: foundation.ast_over_expr_method_call(tables, own, source)
@@ -410,9 +416,8 @@ failure_callee: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
             failure_callee(^type_delta, tables, own, Val(inner), environment, program, scopes)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, source)
-            call: call_view.call.move()
-            index: shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, call.name)) ?? return None
+            call_name: if overlay.ast_over_owns_expr(own, source) { own.calls[Int{own.expr_a[Int{source.id - own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{source.id - tables.expr_base}]}].name }
+            index: shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, call_name)) ?? return None
             symbol: scopes.bindings[index].symbol
             if symbol.kind != types.SymbolKind.Function { return None }
             inferable: failure_callee_inferable(^type_delta, environment, program, symbol.id) ?? return None
@@ -524,8 +529,9 @@ failure_function_inferable: fn(type_table: foundation.Interner, type_delta: ^[fo
 failure_written_return_fails: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     written: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(written) { return false }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, written)) == .Result(_, error) {
-        return shared3.expr_unwrap_tag(type_table, type_delta, error) != (foundation.TYPE_ID_NEVER)
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, written)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        return shared3.expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped)) != (foundation.TYPE_ID_NEVER)
     }
     false
 }
@@ -632,7 +638,8 @@ failure_domain_mismatch: fn(type_delta: [foundation.InternerDelta], tables: foun
 // decode) or an anonymous union of them, which no written conversion can name.
 failure_unnamed_domain: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], domain: foundation.TypeID) -> Bool {
     unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, domain)
-    foundation.types_view(type_table, type_delta, unwrapped) == .List(_) || foundation.types_view(type_table, type_delta, unwrapped) == .Union(_)
+    kind: foundation.types_kind(type_table, type_delta, unwrapped)
+    kind == foundation.TypeKind.List || kind == foundation.TypeKind.Union
 }
 
 failure_no_default_conversion: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], error: foundation.TypeID, span: foundation.Span, implicit: Bool) -> foundation.Diagnostic {
@@ -642,8 +649,9 @@ failure_no_default_conversion: fn(type_table: foundation.Interner, type_delta: [
     listed: failure_unnamed_domain(type_table, type_delta, error)
     // An impl of a generic type names the type bare, so `Unsent<Int>` is
     // converted by `impl Err.From(Unsent)`.
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, error)) == .Apply(head, _) {
-        return failure_no_default_conversion_with(name, shared3.error_conversion_leaf(head), listed, span, implicit)
+    unwrapped_err: shared3.expr_unwrap_tag(type_table, type_delta, error)
+    if foundation.types_kind(type_table, type_delta, unwrapped_err) == foundation.TypeKind.Apply {
+        return failure_no_default_conversion_with(name, shared3.error_conversion_leaf(type_i_ds.types_a_name_text(type_table, type_delta, unwrapped_err)), listed, span, implicit)
     }
     failure_no_default_conversion_with(name, name, listed, span, implicit)
 }
@@ -674,7 +682,9 @@ failure_parent_error: fn(type_delta: [foundation.InternerDelta], type_table: fou
     if parent == .Result(_, error) { return error }
     if !foundation.type_is_none(scopes.return_type) {
         return_type: scopes.return_type
-        if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, return_type)) == .Result(_, error) {
+        unwrapped_ret: shared3.expr_unwrap_tag(type_table, type_delta, return_type)
+        if foundation.types_kind(type_table, type_delta, unwrapped_ret) == foundation.TypeKind.Result {
+            error: type_i_ds.types_b_type(type_table, type_delta, unwrapped_ret)
             if shared3.expr_unwrap_tag(type_table, type_delta, error) == (foundation.TYPE_ID_NEVER) { return error }
         }
     }
@@ -699,10 +709,10 @@ expression_propagation_taken: fn(context: ^shared3.CheckContext, conversion: fou
 
 // A conversion already carried by the AST is validated, never re-derived.
 expression_try_declared_conversion: fn(type_delta: ^[foundation.InternerDelta], inner: shared3.TExpr, conversion: foundation.TryConvert, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.TTryConvert? {
-    source_error: if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, inner.ty)) == {
-        .Result(_, err) -> Val(err)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
-    }
+    unwrapped_inner: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, inner.ty)
+    source_error: if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_inner) == foundation.TypeKind.Result {
+        Val(type_i_ds.types_b_type(program.registration_graph.interner, type_delta, unwrapped_inner))
+    } else { None }
     source: source_error ?? foundation.TYPE_ID_UNIT
     ^target_error: foundation.Type?{None}
     if check.scopes.failure_carrier == .Val(parent) {
@@ -719,7 +729,7 @@ expression_try_declared_conversion: fn(type_delta: ^[foundation.InternerDelta], 
             return Val(foundation.TTryConvert.Never)
         }
         .DefaultErr -> {
-            if source != foundation.TYPE_ID_STRING || foundation.types_view(program.registration_graph.interner, type_delta, target) != (foundation.TypeView.Named{name: "Err"}) {
+            if source != foundation.TYPE_ID_STRING || foundation.types_kind(program.registration_graph.interner, type_delta, target) != foundation.TypeKind.Named || type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, target) != "Err" {
                 check.diagnostics.push(shared3.error2("E2402", span, "the default error conversion is not valid for this failure domain", "the built-in conversion accepts String and returns Err", "use a declared conversion for the source error type"))
                 return None
             }
@@ -741,10 +751,10 @@ expression_try_declared_conversion: fn(type_delta: ^[foundation.InternerDelta], 
             }
             check.context.name_references.push(shared3.name_reference(span, symbol, Val(types.SymbolKind.Function)))
             // A conversion routine cannot fail: `fn(Source) -> Target Never!`.
-            valid_signature: if foundation.types_view(program.registration_graph.interner, type_delta, symbol.ty) == {
-                .Fn(params, ret, _, _, _, _) -> params.len() == 1 && shared3.call_identity_equal(program.registration_graph.interner, type_delta, params[0], source) && !foundation.type_is_none(ret) && foundation.types_syntax(program.registration_graph.interner, type_delta, ret) == foundation.Type.Result{ok: foundation.types_syntax(program.registration_graph.interner, type_delta, target), err: foundation.Type.Never}
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-            }
+            valid_signature: if foundation.types_kind(program.registration_graph.interner, type_delta, symbol.ty) == foundation.TypeKind.Fn {
+                ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, symbol.ty)
+                foundation.types_child_count(program.registration_graph.interner, type_delta, symbol.ty) == 1 && shared3.call_identity_equal(program.registration_graph.interner, type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, symbol.ty, 0), source) && !foundation.type_is_none(ret) && foundation.types_syntax(program.registration_graph.interner, type_delta, ret) == foundation.Type.Result{ok: foundation.types_syntax(program.registration_graph.interner, type_delta, target), err: foundation.Type.Never}
+            } else { false }
             if !valid_signature {
                 check.diagnostics.push(shared3.error2("E2402", span, "`{fn_name}` has the wrong error-conversion signature", "a conversion consumes the source error and returns the enclosing error", "declare `fn(Source) Target` for this conversion"))
                 return None
@@ -752,14 +762,14 @@ expression_try_declared_conversion: fn(type_delta: ^[foundation.InternerDelta], 
             return Val(foundation.TTryConvert.Typed{fn_name: shared3.binding_key(program.registration_graph.symbols, check.scopes.bindings[symbol_index]), source: source, target: target})
         }
         .WidenUnion(enum_name, union_tag) -> {
-            members: if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, target)) == {
-                .Union(values) -> values
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                    check.diagnostics.push(shared3.error2("E2402", span, "the union error conversion needs a union return carrier", "widening adds one source error member to an enclosing error union", "return a declared error union or use a typed conversion"))
-                    return None
-                }
+            unwrapped_target: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, target)
+            if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_target) != foundation.TypeKind.Union {
+                check.diagnostics.push(shared3.error2("E2402", span, "the union error conversion needs a union return carrier", "widening adds one source error member to an enclosing error union", "return a declared error union or use a typed conversion"))
+                return None
             }
-            found: loop member in members {
+            member_count: foundation.types_child_count(program.registration_graph.interner, type_delta, unwrapped_target)
+            found: loop i in 0..<member_count {
+                member: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, unwrapped_target, i)
                 if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, member), foundation.types_syntax(program.registration_graph.interner, type_delta, source)) {
                     break true
                 }
@@ -782,7 +792,8 @@ expression_record_propagated_views: fn(type_delta: ^[foundation.InternerDelta], 
     type_table: program.registration_graph.interner
     if foundation.type_is_none(carrier_ty) { return }
     ^error_ty: foundation.type_none()
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, carrier_ty)) == .Result(_, carried_error) { error_ty = carried_error }
+    unwrapped_carrier: shared3.expr_unwrap_tag(type_table, type_delta, carrier_ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped_carrier) == foundation.TypeKind.Result { error_ty = type_i_ds.types_b_type(type_table, type_delta, unwrapped_carrier) }
     if foundation.type_is_none(error_ty) { return }
     // The carrier the propagation itself chose, read without adopting one.
     ^outer_error: foundation.type_none()
@@ -810,7 +821,9 @@ expression_record_propagated_views: fn(type_delta: ^[foundation.InternerDelta], 
 // Whether `?` on the optional `ty` returns `None` early from this body: the
 // body returns the same optional (sema_expression_propagation_conversion).
 expression_question_returns_none: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, scopes: shared3.ScopeTable) -> Bool {
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == .Option(value) {
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Option {
+        value: type_i_ds.types_a_type(type_table, type_delta, unwrapped)
         if scopes.failure_carrier == .Val(parent) {
             if parent == .Optional(target_value) { return foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, value), foundation.types_syntax(type_table, type_delta, target_value)) }
         }
@@ -821,7 +834,8 @@ expression_question_returns_none: fn(type_table: foundation.Interner, type_delta
 // Whether `ty` is a `T E!` carrier that can actually fail: a `Never!`
 // failure slot cannot, so its value is handled as the optional it holds.
 expression_can_fail: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, err) { return err != (foundation.TYPE_ID_NEVER) }
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result { return type_i_ds.types_b_type(type_table, type_delta, unwrapped) != (foundation.TYPE_ID_NEVER) }
     false
 }
 
@@ -830,8 +844,11 @@ expression_can_fail: fn(type_table: foundation.Interner, type_delta: [foundation
 expression_try_returns_optional: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     returned: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(returned) { return false }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, returned)) == .Option(_) { return true }
-    if foundation.types_view(type_table, type_delta, returned) == .Result(ok, _) { return foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ok)) == .Option(_) }
+    if foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, returned)) == foundation.TypeKind.Option { return true }
+    if foundation.types_kind(type_table, type_delta, returned) == foundation.TypeKind.Result {
+        ok: type_i_ds.types_a_type(type_table, type_delta, returned)
+        return foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ok)) == foundation.TypeKind.Option
+    }
     false
 }
 
@@ -1011,7 +1028,7 @@ or_fallback_route_end: fn(fallback: foundation.OrFallback, span: foundation.Span
 // cloneable value (an Int, a String) is copied. A fallback that is itself an
 // allocator view, or one that leaves, copies nothing.
 or_fallback_view_copy: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundation.TypeID, result_ty: foundation.TypeID, route: shared3.TOrFallback, operator: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.Diagnostic? {
-    stored_view: if foundation.types_view(program.registration_graph.interner, type_delta, subject_ty) == .Result(ok, _) { ok } else { return None }
+    stored_view: if foundation.types_kind(program.registration_graph.interner, type_delta, subject_ty) == foundation.TypeKind.Result { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, subject_ty) } else { return None }
     if !shared3.ownership_is_allocator_view(program.registration_graph.interner, type_delta, stored_view) || !shared3.ownership_is_allocator_view(program.registration_graph.interner, type_delta, result_ty) { return None }
     fallback_ty: if route == .Value(value) { value.ty } else { return None }
     fallback_span: if route == .Value(value) { value.span } else { return None }
@@ -1073,17 +1090,20 @@ or_fallback_empty_discard: fn(tables: foundation.ASTTables, fallback: foundation
 // (`log(err)`), where the recovered call's payload is a value. The tail is
 // probed, so its own checks run once, when it is checked.
 or_fallback_statement_tail: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, tail: foundation.ExprNode, payload: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
-    if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)) == (foundation.TypeView.Named{name: "Unit"}) || payload == (foundation.TYPE_ID_NEVER) { return false }
+    if shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, payload) == foundation.TYPE_ID_UNIT || payload == (foundation.TYPE_ID_NEVER) { return false }
     ^probe_diagnostics: [foundation.Diagnostic]{}
     probed: shared3.probe_expression(^type_delta, tables, tail, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return false
-    foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty)) == foundation.TypeView.Named{name: "Unit"}
+    shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty) == foundation.TYPE_ID_UNIT
 }
 
 // What a recovery's tail call is called in a report: `log`, `.save`, or
 // "this expression".
 or_fallback_tail_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, tail: foundation.ExprNode) -> String {
     if foundation.ast_over_expr_kind(tables, own, tail) == .Paren { return or_fallback_tail_name(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, tail).value) }
-    if foundation.ast_over_expr_kind(tables, own, tail) == .Call { return "`{foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_call(tables, own, tail).call.name)}`" }
+    if foundation.ast_over_expr_kind(tables, own, tail) == .Call {
+        call_name: if overlay.ast_over_owns_expr(own, tail) { own.calls[Int{own.expr_a[Int{tail.id - own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{tail.id - tables.expr_base}]}].name }
+        return "`{foundation.ast_over_name_text(ast_names, own, call_name)}`"
+    }
     if foundation.ast_over_expr_kind(tables, own, tail) == .MethodCall { return "`.{foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_method_call(tables, own, tail).method)}`" }
     "this expression"
 }
@@ -1106,7 +1126,8 @@ expression_or_fallback_route: fn(type_delta: ^[foundation.InternerDelta], tables
     outer_loop_depth: check.scopes.loop_depth
     shared3.scope_enter(^check.scopes, ^check.state, "or.fallback@{span.start}")
     ^ambient_err: foundation.TLocal?{None}
-    if foundation.types_view(program.registration_graph.interner, type_delta, subject_ty) == .Result(_, error_type) {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, subject_ty) == foundation.TypeKind.Result {
+        error_type: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, subject_ty)
         // The report is declared in this fallback's own frame with none of
         // `declare`'s redefinition checks and no single-use duty, so a nested
         // fallible `??` shadows an enclosing `err` (as the refutable fallback's
@@ -1137,7 +1158,7 @@ expression_or_fallback_route: fn(type_delta: ^[foundation.InternerDelta], tables
     check.context.fallback_err_denial = shared3.fallback_err_denial_for(program.registration_graph.interner, type_delta, subject_ty)
     // Ok(None) shares the mixed carrier's `??` fallback but carries no report;
     // a written `!!` on `T? E!` recovers only the failure.
-    if operator == "??" && foundation.types_view(program.registration_graph.interner, type_delta, subject_ty) == .Result(ok, _) && foundation.types_view(program.registration_graph.interner, type_delta, ok) == .Option(_) {
+    if operator == "??" && foundation.types_kind(program.registration_graph.interner, type_delta, subject_ty) == foundation.TypeKind.Result && foundation.types_kind(program.registration_graph.interner, type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, subject_ty)) == foundation.TypeKind.Option {
         check.context.fallback_err_denial = Val("E0408")
     }
     if fallback == {
@@ -1216,8 +1237,8 @@ expression_or_fallback_route: fn(type_delta: ^[foundation.InternerDelta], tables
                     return None
                 }
                 checked_tail: tail_value ?? return None
-                gives_value: foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)) == foundation.TypeView.Named{name: "Unit"} || payload == (foundation.TYPE_ID_NEVER)
-                if !statement_end && !gives_value && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_tail.ty)) == (foundation.TypeView.Named{name: "Unit"}) {
+                gives_value: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, payload) == foundation.TYPE_ID_UNIT || payload == (foundation.TYPE_ID_NEVER)
+                if !statement_end && !gives_value && shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_tail.ty) == foundation.TYPE_ID_UNIT {
                     shown: shared3.type_show_with_article(program.registration_graph.interner, type_delta, payload)
                     check.diagnostics.push(shared3.error2("E0116", overlay.ast_over_expr_span(tables, check.tables_own, tail), "{or_fallback_tail_name(program.registration_graph.interner.names, tables, check.tables_own, tail)} doesn't hand back a value", "this recovery's value is used, so its block ends with {shown} or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with {shown}, leave with `return`, `break` or `skip`, or write the recovery as its own statement line when its value is not needed"))
                     shared3.scope_leave(^check.scopes, ^check.state)
@@ -1265,7 +1286,7 @@ expression_or_fallback_route: fn(type_delta: ^[foundation.InternerDelta], tables
                     fallback_tree = Val(shared3.TOrFallback.Return{value: None})
                 }
                 .Val(returned_expr) -> {
-                    if !shared3.stmt_return_is_carrier(program.registration_graph.interner, type_delta, return_type) && foundation.types_view(program.registration_graph.interner, type_delta, shared3.stmt_return_success_type(program.registration_graph.interner, type_delta, return_type)) == (foundation.TypeView.Named{name: "Unit"}) {
+                    if !shared3.stmt_return_is_carrier(program.registration_graph.interner, type_delta, return_type) && shared3.stmt_return_success_type(program.registration_graph.interner, type_delta, return_type) == foundation.TYPE_ID_UNIT {
                         check.diagnostics.push(shared3.error2("E0405", return_span, "`?? return` can't return a value here", "this function returns nothing, so `return` can't carry a value", "drop the value, or add a return type before `->`"))
                         return None
                     }
@@ -1565,10 +1586,12 @@ expression_pattern_binding_sources: fn(type_delta: ^[foundation.InternerDelta], 
         }
         .Present(binding, _, inner, _) | .Ok(binding, _, inner, _) | .Err(binding, _, inner, _) -> {
             if inner == .Val(nested) {
-                ty: if foundation.types_view(program.registration_graph.interner, type_delta, shared3.pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)) == {
-                    .Option(payload) -> payload
-                    .Result(ok, err) -> if shape == .Err(_, _, _, _) { err } else { ok }
-                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> subject_ty
+                unwrapped_subj: shared3.pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)
+                subj_kind: foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_subj)
+                ty: if {
+                    subj_kind == foundation.TypeKind.Option -> type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_subj)
+                    subj_kind == foundation.TypeKind.Result -> if shape == .Err(_, _, _, _) { type_i_ds.types_b_type(program.registration_graph.interner, type_delta, unwrapped_subj) } else { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_subj) }
+                    else -> subject_ty
                 }
                 expression_pattern_binding_sources(^type_delta, nested.shape, ty, source, name, program, environment, ^check, ^sources)
             } else if binding == name { sources.push(source) }
@@ -1634,11 +1657,8 @@ expression_pattern_slot_sources: fn(type_delta: ^[foundation.InternerDelta], slo
 // is not owned here, so that part cannot be taken apart. One report per
 // subject, however many arms bind such a payload.
 expression_reject_read_write_view_payload: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^shared3.BodyCheck, subject: foundation.ExprNode, subject_ty: foundation.TypeID, payload_ty: foundation.TypeID) {
-    if foundation.types_view(type_table, type_delta, shared3.pattern_unwrap_tags(type_table, type_delta, payload_ty)) == .Apply(view_name, _) {
-        if view_name != "ViewMut" {
-            return
-        }
-    } else {
+    unwrapped_payload: shared3.pattern_unwrap_tags(type_table, type_delta, payload_ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped_payload) != foundation.TypeKind.Apply || type_i_ds.types_a_name_text(type_table, type_delta, unwrapped_payload) != "ViewMut" {
         return
     }
     root: shared3.ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, subject, check.scopes) ?? return
@@ -1737,10 +1757,13 @@ expression_check_pattern_condition: fn(type_delta: ^[foundation.InternerDelta], 
         }
         facts.push(updated)
     }
-    ^tested: checked.pattern.copy()
+    subj: replace(^checked.subject, checked_subject)
+    coverage_subject: shared3.TExpr{ty: subj.ty, kind: shared3.TExprKind.Flat{index: -1}, span: subj.span}
+    ^tested: checked.pattern.move()
     tested.bindings = facts
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.PatternMatches{subject: checked.subject.copy(), pattern: tested.copy()}, span)
-    tree: shared3.TIfCond.IfLet{pattern: tested, subj: replace(^checked.subject, checked_subject)}
+    coverage_pattern: shared3.TPattern{shape: tested.shape.copy(), bindings: [foundation.TPatternBindingFact]{}, enum_type: tested.enum_type.copy(), position: tested.position, mutable: tested.mutable, boxed: tested.boxed}
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.PatternMatches{subject: coverage_subject, pattern: coverage_pattern}, span)
+    tree: shared3.TIfCond.IfLet{pattern: tested, subj: subj}
     shared3.ConditionCheck{checked: Val(value), pattern_tree: Val(tree), bindings: bindings}
 }
 
@@ -1828,9 +1851,23 @@ expression_check_condition_inner: fn(type_delta: ^[foundation.InternerDelta], ta
                 right_check.bindings.reverse()
                 loop right_check.bindings.len() > 0 { bindings.push(right_check.bindings.pop() ?? break) }
                 right_checked: replace(^right_check.checked, None) ?? return expression_condition_failed(^^bindings)
-                left_tree: replace(^left_check.pattern_tree, None) ?? shared3.TIfCond.Plain{value: left_checked.copy()}
-                right_tree: replace(^right_check.pattern_tree, None) ?? shared3.TIfCond.Plain{value: right_checked.copy()}
-                value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.Binary{op: foundation.BinOp.And, overflow: false, line: 0, lhs: left_checked, rhs: right_checked}, span)
+                ^left_tree: shared3.TIfCond.Plain{value: shared3.TExpr{ty: foundation.TYPE_ID_BOOL, kind: shared3.TExprKind.Flat{index: -1}, span: span}}
+                ^left_cov: shared3.TExpr{ty: left_checked.ty, kind: shared3.TExprKind.Flat{index: -1}, span: left_checked.span}
+                if replace(^left_check.pattern_tree, None) == .Val(lt) {
+                    left_tree = lt
+                    left_cov = left_checked
+                } else {
+                    left_tree = shared3.TIfCond.Plain{value: left_checked}
+                }
+                ^right_tree: shared3.TIfCond.Plain{value: shared3.TExpr{ty: foundation.TYPE_ID_BOOL, kind: shared3.TExprKind.Flat{index: -1}, span: span}}
+                ^right_cov: shared3.TExpr{ty: right_checked.ty, kind: shared3.TExprKind.Flat{index: -1}, span: right_checked.span}
+                if replace(^right_check.pattern_tree, None) == .Val(rt) {
+                    right_tree = rt
+                    right_cov = right_checked
+                } else {
+                    right_tree = shared3.TIfCond.Plain{value: right_checked}
+                }
+                value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.Binary{op: foundation.BinOp.And, overflow: false, line: 0, lhs: left_cov, rhs: right_cov}, span)
                 return shared3.ConditionCheck{checked: Val(value), pattern_tree: Val(shared3.TIfCond.And{left: left_tree, right: right_tree}), bindings: bindings}
             }
         }
@@ -1903,7 +1940,8 @@ expression_or_side_type: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     probe: views.ast_add_expr_if(^check.tables_own, side, [foundation.StmtNode]{}, then_value, [foundation.StmtNode]{}, else_value, side_span, foundation.AST_NODE_GENERATED)
     ^discarded: [foundation.Diagnostic]{}
     probed: shared3.probe_expression(^type_delta, tables, probe, foundation.type_none(), program, environment, ^check, ^discarded) ?? return foundation.type_none()
-    if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty)) == .Option(payload) { return payload }
+    unwrapped_probed: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_probed) == foundation.TypeKind.Option { return type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_probed) }
     foundation.type_none()
 }
 
@@ -2400,7 +2438,7 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     if foundation.type_is_none(else_expected ?? foundation.type_none()) && !foundation.type_is_none(first_ty) {
         if (shared3.expr_expects_decimal(program.registration_graph.interner, type_delta, first_ty) || first_ty == foundation.TYPE_ID_FLOAT32) && shared3.expr_decimal_literal_operand(tables, check.tables_own, else_value, true) {
             else_expected = Val(first_ty)
-        } else if foundation.types_view(program.registration_graph.interner, type_delta, first_ty) == .IntN(_, _) && shared3.expr_integer_literal_expr(tables, check.tables_own, else_value) {
+        } else if foundation.types_kind(program.registration_graph.interner, type_delta, first_ty) == foundation.TypeKind.IntN && shared3.expr_integer_literal_expr(tables, check.tables_own, else_value) {
             else_expected = Val(first_ty)
         }
     }
@@ -2675,15 +2713,13 @@ expression_type_table: fn(type_delta: ^[foundation.InternerDelta], tables: found
 expression_if_carrier: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], expected: foundation.TypeID, then_ty: foundation.TypeID, else_ty: foundation.TypeID) -> foundation.TypeID {
     carrier: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(carrier) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, carrier) == {
-        .Result(ok, _) -> {
-            then_fits: foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, then_ty), foundation.types_syntax(type_table, type_delta, carrier)) || foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, then_ty), foundation.types_syntax(type_table, type_delta, ok))
-            else_fits: foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, else_ty), foundation.types_syntax(type_table, type_delta, carrier)) || foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, else_ty), foundation.types_syntax(type_table, type_delta, ok))
-            if then_fits && else_fits { return carrier }
-            foundation.type_none()
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
+    if foundation.types_kind(type_table, type_delta, carrier) == foundation.TypeKind.Result {
+        ok: type_i_ds.types_a_type(type_table, type_delta, carrier)
+        then_fits: foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, then_ty), foundation.types_syntax(type_table, type_delta, carrier)) || foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, then_ty), foundation.types_syntax(type_table, type_delta, ok))
+        else_fits: foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, else_ty), foundation.types_syntax(type_table, type_delta, carrier)) || foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, else_ty), foundation.types_syntax(type_table, type_delta, ok))
+        if then_fits && else_fits { return carrier }
     }
+    foundation.type_none()
 }
 
 expression_lift_into_carrier: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^shared3.TExpr, carrier: foundation.TypeID) -> shared3.TExpr {
@@ -2874,11 +2910,12 @@ expression_panic_locals: fn(_type_table: foundation.Interner, _type_delta: ^[fou
 }
 
 expression_failure_carrier: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TFailureCarrier {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Result(ok, err) -> foundation.TFailureCarrier.Result{success: ok, error: err}
-        .Option(value) -> foundation.TFailureCarrier.Optional{value: value}
-        .Never -> foundation.TFailureCarrier.Diverges{value: ty}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.TFailureCarrier.Infallible
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if {
+        kind == foundation.TypeKind.Result -> foundation.TFailureCarrier.Result{success: type_i_ds.types_a_type(type_table, type_delta, ty), error: type_i_ds.types_b_type(type_table, type_delta, ty)}
+        kind == foundation.TypeKind.Option -> foundation.TFailureCarrier.Optional{value: type_i_ds.types_a_type(type_table, type_delta, ty)}
+        kind == foundation.TypeKind.Never -> foundation.TFailureCarrier.Diverges{value: ty}
+        else -> foundation.TFailureCarrier.Infallible
     }
 }
 
@@ -2888,16 +2925,14 @@ expression_present: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     if !foundation.type_is_none(expected) {
         expected_ty: foundation.TypeID{id: expected.id}
         normalized: expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty)
-        if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == {
-            .Option(inner) -> {
-                expected_inner = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, inner))
-                result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, normalized))
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                option_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_UNIT})
-                check.diagnostics.push(type_mismatch(^type_delta, normalized, option_id, span, program))
-                return None
-            }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, normalized) == foundation.TypeKind.Option {
+            inner: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, normalized)
+            expected_inner = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, inner))
+            result_ty = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, normalized))
+        } else {
+            option_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_UNIT})
+            check.diagnostics.push(type_mismatch(^type_delta, normalized, option_id, span, program))
+            return None
         }
     }
     expected_inner_id: if expected_inner == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
@@ -2929,13 +2964,11 @@ expression_absent: fn(type_delta: [foundation.InternerDelta], type_table: founda
         return None
     }
     normalized: expr_unwrap_tag(type_table, type_delta, required)
-    if foundation.types_view(type_table, type_delta, normalized) == {
-        .Option(_) -> Val(node2(type_table, ^context, normalized, foundation.NodeKind.Absent, span))
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            diagnostics.push(error2("E0308", span, "bare `None` needs a known optional type here", "`None` only fits where a `T?` is expected", "write the optional type on the value, `T?{{None}}`, or use `None` where a `T?` is already expected"))
-            None
-        }
+    if foundation.types_kind(type_table, type_delta, normalized) == foundation.TypeKind.Option {
+        return Val(node2(type_table, ^context, normalized, foundation.NodeKind.Absent, span))
     }
+    diagnostics.push(error2("E0308", span, "bare `None` needs a known optional type here", "`None` only fits where a `T?` is expected", "write the optional type on the value, `T?{{None}}`, or use `None` where a `T?` is already expected"))
+    None
 }
 
 // Result constructors stay calls in the parsed AST so a user declaration can
@@ -2949,14 +2982,15 @@ expression_contextual_result_call: fn(type_table: foundation.Interner, type_delt
         if !scope_binding_is_compiler_builtin(scopes.bindings[index], "Err") { return None }
     }
     result_expected: expr_unwrap_tag(type_table, type_delta, foundation.type_or(expected, foundation.TYPE_ID_NEVER))
+    is_result_expected: foundation.types_kind(type_table, type_delta, result_expected) == foundation.TypeKind.Result
     if call.name == names_mod.NAME_OK && call.args.len() == 0 {
-        if foundation.types_view(type_table, type_delta, result_expected) == .Result(ok, _) && foundation.types_view(type_table, type_delta, ok) == (foundation.TypeView.Named{name: "Unit"}) { return Val(true) }
+        if is_result_expected && type_i_ds.types_a_type(type_table, type_delta, result_expected) == foundation.TYPE_ID_UNIT { return Val(true) }
         return None
     }
     if call.args.len() != 1 || call.args[0].label != None { return None }
     // Outside a Result slot, `Err(...)` builds the Prelude error value
     // through the existing default-error constructor rather than a carrier.
-    if call.name == names_mod.NAME_ERR && !(foundation.types_view(type_table, type_delta, result_expected) == .Result(_, _)) { return None }
+    if call.name == names_mod.NAME_ERR && !is_result_expected { return None }
     Val(call.name == names_mod.NAME_OK)
 }
 
@@ -2995,10 +3029,8 @@ expression_result_call_payload: fn(ast_names: names_mod.NameTable, tables: found
 // the expected success type is `()`. Reports the written argument and
 // checks it for its own errors; returns whether it reported.
 expression_unit_success_with_argument: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
-    unit_success: if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, foundation.type_or(expected, foundation.TYPE_ID_NEVER))) == {
-        .Result(ok, _) -> foundation.types_view(program.registration_graph.interner, type_delta, ok) == foundation.TypeView.Named{name: "Unit"}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    unwrapped_expected: expr_unwrap_tag(program.registration_graph.interner, type_delta, foundation.type_or(expected, foundation.TYPE_ID_NEVER))
+    unit_success: foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_expected) == foundation.TypeKind.Result && type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_expected) == foundation.TYPE_ID_UNIT
     if !unit_success { return false }
     ^_: check_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check)
     check.diagnostics.push(error2("E0104", span, "`Ok` takes no argument when the success type is `()`", "a unit success carries no value", "write `Ok()`"))
@@ -3011,15 +3043,12 @@ expression_result_payload: fn(type_delta: ^[foundation.InternerDelta], tables: f
     if !foundation.type_is_none(expected) {
         expected_ty: foundation.TypeID{id: expected.id}
         normalized: expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty)
-        if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == {
-            .Result(ok, err) -> {
-                expected_ok = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, ok))
-                expected_err = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, err))
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                check.diagnostics.push(result_payload_misplaced(success, span))
-                return None
-            }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, normalized) == foundation.TypeKind.Result {
+            expected_ok = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, normalized)))
+            expected_err = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_b_type(program.registration_graph.interner, type_delta, normalized)))
+        } else {
+            check.diagnostics.push(result_payload_misplaced(success, span))
+            return None
         }
     } else {
         check.diagnostics.push(result_payload_misplaced(success, span))
@@ -3071,11 +3100,12 @@ expression_result_payload: fn(type_delta: ^[foundation.InternerDelta], tables: f
 
 // The success payload a propagated `Result` or `Option` carrier yields.
 expression_carrier_payload: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Result(ok, _) -> return ok
-        .Option(value) -> return value
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    kind: foundation.types_kind(type_table, type_delta, unwrapped)
+    if kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Option {
+        return type_i_ds.types_a_type(type_table, type_delta, unwrapped)
     }
+    foundation.type_none()
 }
 
 // A call root that may acquire the automatic propagation `Try`. Contextual
@@ -3085,10 +3115,9 @@ expression_carrier_payload: fn(type_table: foundation.Interner, type_delta: [fou
 expression_propagating_call: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: ScopeTable) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, expr)
-            call: call_view.call
-            if call.name != names_mod.NAME_OK && call.name != names_mod.NAME_ERR { return true }
-            index: scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, call.name)) ?? return false
+            call_name: if overlay.ast_over_owns_expr(own, expr) { own.calls[Int{own.expr_a[Int{expr.id - own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{expr.id - tables.expr_base}]}].name }
+            if call_name != names_mod.NAME_OK && call_name != names_mod.NAME_ERR { return true }
+            index: scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, call_name)) ?? return false
             !scope_binding_is_compiler_builtin(scopes.bindings[index], "Err")
         }
         .MethodCall -> true
@@ -3122,14 +3151,18 @@ expression_carrier_success_enum: fn(type_delta: ^[foundation.InternerDelta], tab
     }
     if !expression_propagating_call(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes) { return foundation.type_none() }
     if carrier == .Val(checked) {
-        if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty)) == .Result(ok, error) {
+        unwrapped_checked: expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_checked) == foundation.TypeKind.Result {
+            ok: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_checked)
+            error: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, unwrapped_checked)
             if failure_callee(^type_delta, tables, check.tables_own, Val(subject), environment, program, check.scopes) == .Val(callee) {
                 if !callee.inferable && expr_unwrap_tag(program.registration_graph.interner, type_delta, error) != (foundation.TYPE_ID_NEVER) {
                     return foundation.type_none()
                 }
             }
             success: expr_unwrap_tag(program.registration_graph.interner, type_delta, ok)
-            if foundation.types_view(program.registration_graph.interner, type_delta, success) == .Named(_) || foundation.types_view(program.registration_graph.interner, type_delta, success) == .Apply(_, _) { return success }
+            success_kind: foundation.types_kind(program.registration_graph.interner, type_delta, success)
+            if success_kind == foundation.TypeKind.Named || success_kind == foundation.TypeKind.Apply { return success }
         }
     }
     foundation.type_none()
@@ -3171,10 +3204,13 @@ expression_call_expected_owned: fn(type_delta: ^[foundation.InternerDelta], valu
     // `x ?? core.math.__numeric_stop(...)` is.
     if expr_never_success(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, value.ty)) { return Val(value) }
     if check.context.failure_success_view && !foundation.type_is_none(expected) && !expression_failure_carrier_position(program.registration_graph.interner, type_delta, expected, value.ty) {
-        if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, value.ty)) == .Result(success, _) {
+        unwrapped_val: expr_unwrap_tag(program.registration_graph.interner, type_delta, value.ty)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_val) == foundation.TypeKind.Result {
+            success: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_val)
             ^required: expr_expected_type(^type_delta, expected, environment, program)
-            if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, required)) == .Result(required_success, _) {
-                required = required_success
+            unwrapped_req: expr_unwrap_tag(program.registration_graph.interner, type_delta, required)
+            if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_req) == foundation.TypeKind.Result {
+                required = type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_req)
             }
             offered: expr_expected_type(^type_delta, success, environment, program)
             compatible: expr_expected_assignable(^type_delta, required, offered, environment, program) ?? return None
@@ -3209,9 +3245,11 @@ failure_declared_conversion_name: fn(source_leaf: String, target_leaf: String) -
 // (`NetError | TaskFailure`) by each member's.
 failure_conversion_leaf: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
     normalized: expr_unwrap_tag(type_table, type_delta, ty)
-    if foundation.types_view(type_table, type_delta, normalized) == .Named(name) { return error_conversion_leaf(name) }
-    if foundation.types_view(type_table, type_delta, normalized) == .Union(members) {
-        names: [loop member in members { failure_conversion_leaf(type_table, type_delta, member) }]
+    norm_kind: foundation.types_kind(type_table, type_delta, normalized)
+    if norm_kind == foundation.TypeKind.Named { return error_conversion_leaf(type_i_ds.types_a_name_text(type_table, type_delta, normalized)) }
+    if norm_kind == foundation.TypeKind.Union {
+        member_count: foundation.types_child_count(type_table, type_delta, normalized)
+        names: [loop i in 0..<member_count { failure_conversion_leaf(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, normalized, i)) }]
         return names.join(" | ")
     }
     foundation.type_name(foundation.types_syntax(type_table, type_delta, normalized))
@@ -3226,8 +3264,9 @@ failure_conversion_leaf: fn(type_table: foundation.Interner, type_delta: [founda
 // parameters), which only the file declaring that type builds.
 failure_declared_conversion: fn(type_delta: ^[foundation.InternerDelta], source: foundation.TypeID, target: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable) -> String? {
     ^head: String?{None}
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, source)) == .Apply(applied, _) {
-        head = Val(error_conversion_leaf(applied))
+    unwrapped_source: expr_unwrap_tag(program.registration_graph.interner, type_delta, source)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_source) == foundation.TypeKind.Apply {
+        head = Val(error_conversion_leaf(type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, unwrapped_source)))
     }
     instance: head != None
     name: failure_declared_conversion_name(head ?? failure_conversion_leaf(program.registration_graph.interner, type_delta, source), failure_conversion_leaf(program.registration_graph.interner, type_delta, target))
@@ -3279,9 +3318,8 @@ failure_source_declares_failure: fn(type_delta: ^[foundation.InternerDelta], tab
             failure_source_declares_failure(^type_delta, tables, own, Val(inner), environment, program, scopes)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, source)
-            call: call_view.call.move()
-            index: scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, call.name)) ?? return true
+            call_name: if overlay.ast_over_owns_expr(own, source) { own.calls[Int{own.expr_a[Int{source.id - own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{source.id - tables.expr_base}]}].name }
+            index: scope_resolve_index(scopes, foundation.ast_over_name_text(program.registration_graph.interner.names, own, call_name)) ?? return true
             symbol: scopes.bindings[index].symbol
             if symbol.kind != types.SymbolKind.Function { return true }
             site: scope_declaration_site(environment, program, symbol.id) ?? return true
@@ -3379,151 +3417,152 @@ failure_no_carrier: fn(type_table: foundation.Interner, type_delta: [foundation.
 // explicit `?` and automatic call propagation. `implicit` selects wording only.
 expression_propagation_conversion: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, operand_ty: foundation.TypeID, source_expr: foundation.ExprNode?, checked_callee: FailureCallee?, span: foundation.Span, implicit: Bool, environment: ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, context: ^CheckContext, diagnostics: ^[foundation.Diagnostic]) -> foundation.TTryConvert? {
     operand: expr_unwrap_tag(program.registration_graph.interner, type_delta, operand_ty)
-    if foundation.types_view(program.registration_graph.interner, type_delta, operand) == {
-        .Result(_, error) -> {
-            // `Never` is uninhabited whatever the caller's rail. A callee the
-            // bundle failure solve projected onto `T Never!` still propagated
-            // the default `Err` in its first body check, which precedes that
-            // projection; a spawned task body records it so a recheck keeps
-            // the task element it was first checked with.
-            if expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == (foundation.TYPE_ID_NEVER) {
-                if context.taskgroups.in_spawn && failure_callee_inferred_never(failure_callee_of(^type_delta, tables, own, source_expr, checked_callee, environment, program, scopes), program) {
-                    context.task_body_propagates = true
-                }
-                return Val(foundation.TTryConvert.Never)
+    op_kind: foundation.types_kind(program.registration_graph.interner, type_delta, operand)
+    if op_kind == foundation.TypeKind.Result {
+        error: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, operand)
+        // `Never` is uninhabited whatever the caller's rail. A callee the
+        // bundle failure solve projected onto `T Never!` still propagated
+        // the default `Err` in its first body check, which precedes that
+        // projection; a spawned task body records it so a recheck keeps
+        // the task element it was first checked with.
+        if expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == (foundation.TYPE_ID_NEVER) {
+            if context.taskgroups.in_spawn && failure_callee_inferred_never(failure_callee_of(^type_delta, tables, own, source_expr, checked_callee, environment, program, scopes), program) {
+                context.task_body_propagates = true
             }
-            callee: failure_callee_of(^type_delta, tables, own, source_expr, checked_callee, environment, program, scopes)
-            if failure_callee_is_generator(callee, program) { return Val(foundation.TTryConvert.Never) }
-            // A failure that can leave a deep check or `#Defer` body is
-            // reported there; an unannotated callee's report waits for the
-            // bundle failure solve, which drops it when the callee can't fail.
-            if body_propagates(context, scopes, span, ^diagnostics) {
-                return failure_defer_obligation(callee, ^diagnostics)
-            }
-            failure_record_edge(callee, ^context)
-            // A call E2702 already reports can only fail: its implicit
-            // propagation is not a second error (sema_crypto_misused_call).
-            if implicit && crypto_misused_call(tables, own, source_expr, diagnostics) {
-                return Val(foundation.TTryConvert.NoConversion)
-            }
-            // A callback whose expected return row is a plain value has no
-            // failure route of its own: an unannotated callee's failure is an
-            // obligation the bundle failure solve settles, as in a named
-            // `T Never!` body, never the callback's inferred carrier. A
-            // callback that infers its carrier (a `filter`, `map` or `sort_by`
-            // callback, an unconstrained lambda) defers the callee the same
-            // way before the solve, so the call takes the callee's inferred
-            // effect as a direct call does; the owner keeps the callee as an
-            // edge and a union edge. A callee the solve leaves fallible gives
-            // the callback its carrier when the module is checked again
-            // (sema_failure_recheck_modules).
-            if context.failure_inference && context.inferred_failure_carrier == None && scopes.failure_carrier == None && callee == .Val(found) && found.inferable {
-                deferred_open: !context.callback_return_closed && !failure_solved(program)
-                if context.callback_return_closed || deferred_open {
-                    if deferred_open {
-                        failure_union_record_propagation(type_delta, program.registration_graph.interner, callee, error, ^context)
-                    }
-                    diagnostics.push(failure_no_carrier(program.registration_graph.interner, type_delta, error, span, implicit))
-                    return failure_defer_obligation(callee, ^diagnostics)
-                }
-            }
-            target: failure_parent_error(type_delta, program.registration_graph.interner, error, scopes, ^context)
-            if foundation.type_is_none(target) {
-                // A spawned task body's failure leaves through its function,
-                // so one that writes no contract takes the `Err!` repair.
-                if context.unwritten_failure_at >= 0 {
-                    culprit: failure_call_provenance(^type_delta, tables, own, source_expr, environment, program, scopes).callee
-                    diagnostics.push(failure_unwritten_contract(span, "`{culprit}`", failure_conversion_leaf(program.registration_graph.interner, type_delta, error), context))
-                    return failure_defer_obligation(callee, ^diagnostics)
+            return Val(foundation.TTryConvert.Never)
+        }
+        callee: failure_callee_of(^type_delta, tables, own, source_expr, checked_callee, environment, program, scopes)
+        if failure_callee_is_generator(callee, program) { return Val(foundation.TTryConvert.Never) }
+        // A failure that can leave a deep check or `#Defer` body is
+        // reported there; an unannotated callee's report waits for the
+        // bundle failure solve, which drops it when the callee can't fail.
+        if body_propagates(context, scopes, span, ^diagnostics) {
+            return failure_defer_obligation(callee, ^diagnostics)
+        }
+        failure_record_edge(callee, ^context)
+        // A call E2702 already reports can only fail: its implicit
+        // propagation is not a second error (sema_crypto_misused_call).
+        if implicit && crypto_misused_call(tables, own, source_expr, diagnostics) {
+            return Val(foundation.TTryConvert.NoConversion)
+        }
+        // A callback whose expected return row is a plain value has no
+        // failure route of its own: an unannotated callee's failure is an
+        // obligation the bundle failure solve settles, as in a named
+        // `T Never!` body, never the callback's inferred carrier. A
+        // callback that infers its carrier (a `filter`, `map` or `sort_by`
+        // callback, an unconstrained lambda) defers the callee the same
+        // way before the solve, so the call takes the callee's inferred
+        // effect as a direct call does; the owner keeps the callee as an
+        // edge and a union edge. A callee the solve leaves fallible gives
+        // the callback its carrier when the module is checked again
+        // (sema_failure_recheck_modules).
+        if context.failure_inference && context.inferred_failure_carrier == None && scopes.failure_carrier == None && callee == .Val(found) && found.inferable {
+            deferred_open: !context.callback_return_closed && !failure_solved(program)
+            if context.callback_return_closed || deferred_open {
+                if deferred_open {
+                    failure_union_record_propagation(type_delta, program.registration_graph.interner, callee, error, ^context)
                 }
                 diagnostics.push(failure_no_carrier(program.registration_graph.interner, type_delta, error, span, implicit))
                 return failure_defer_obligation(callee, ^diagnostics)
             }
-            // A callback with no return row takes the carrier of its first
-            // propagated call whose callee declares a failure route.
-            if context.callback_return_open && foundation.type_is_none(context.callback_return_row) && scopes.failure_carrier == None && failure_source_declares_failure(^type_delta, tables, own, source_expr, environment, program, scopes) {
-                context.callback_return_row = expr_unwrap_tag(program.registration_graph.interner, type_delta, operand_ty)
-            }
-            normalized_target: expr_unwrap_tag(program.registration_graph.interner, type_delta, target)
-            if foundation.types_view(program.registration_graph.interner, type_delta, normalized_target) == (foundation.TypeView.Named{name: "Err"}) {
-                failure_union_record_propagation(type_delta, program.registration_graph.interner, callee, error, ^context)
-            }
-            // `Never!` proves no failure route remains, even when a
-            // conversion happens to be declared.
-            if normalized_target == (foundation.TYPE_ID_NEVER) {
-                diagnostics.push(failure_domain_mismatch(type_delta, tables, own, source_expr, span, error, target, environment, program, scopes, context))
+        }
+        target: failure_parent_error(type_delta, program.registration_graph.interner, error, scopes, ^context)
+        if foundation.type_is_none(target) {
+            // A spawned task body's failure leaves through its function,
+            // so one that writes no contract takes the `Err!` repair.
+            if context.unwritten_failure_at >= 0 {
+                culprit: failure_call_provenance(^type_delta, tables, own, source_expr, environment, program, scopes).callee
+                diagnostics.push(failure_unwritten_contract(span, "`{culprit}`", failure_conversion_leaf(program.registration_graph.interner, type_delta, error), context))
                 return failure_defer_obligation(callee, ^diagnostics)
             }
-            // A callee may publish its failure by the declared spelling
-            // (`NetError`) while the caller's contract carries the canonical
-            // identity; both name one nominal type in this module.
-            error_expected: expr_expected_type(^type_delta, error, environment, program)
-            target_expected: expr_expected_type(^type_delta, target, environment, program)
-            if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error), foundation.types_syntax(program.registration_graph.interner, type_delta, target)) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error_expected), foundation.types_syntax(program.registration_graph.interner, type_delta, target_expected)) {
-                return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
-            }
-            if foundation.types_view(program.registration_graph.interner, type_delta, normalized_target) == (foundation.TypeView.Named{name: "Err"}) && expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == foundation.TYPE_ID_STRING {
-                return expression_propagation_taken(^context, foundation.TTryConvert.DefaultErr)
-            }
-            widened: expression_try_union_conversion(^type_delta, normalized_target, error, environment, program)
-            if widened == .Val(widening) {
-                return expression_propagation_taken(^context, widening)
-            }
-            if failure_declared_conversion(^type_delta, error, target, environment, program, scopes) == .Val(key) {
-                return expression_propagation_taken(^context, foundation.TTryConvert.Typed{fn_name: key, source: error, target: target})
-            }
-            if prelude_error_conversion_key(^type_delta, error, target, environment, program) == .Val(key) {
-                return expression_propagation_taken(^context, foundation.TTryConvert.Typed{fn_name: key, source: error, target: target})
-            }
-            opened: failure_open_union_conversion(^type_delta, normalized_target, error, environment, program, scopes)
-            if opened == .Val(conversion) {
-                return expression_propagation_taken(^context, conversion)
-            }
-            if foundation.types_view(program.registration_graph.interner, type_delta, normalized_target) == (foundation.TypeView.Named{name: "Err"}) {
-                diagnostics.push(failure_no_default_conversion(program.registration_graph.interner, type_delta, error, span, implicit))
-                // #6281 c176: the union solve projects an inferable body that
-                // records this typed failure onto a typed contract and checks
-                // it again, which replaces this report. The success value stays
-                // typed so the statements that read it still record their own
-                // failures and Core calls; otherwise the projected contract
-                // misses them (E2404 on the recheck, or an unchecked Core body
-                // at ir.build).
-                if context.failure_union_inferable {
-                    last: diagnostics.len() - 1
-                    detail: diagnostics[last].detail.copy() ?? ""
-                    diagnostics[last].detail = Val("{failure_union_pending_mark()}\n{detail}")
-                    return Val(foundation.TTryConvert.NoConversion)
-                }
-                return None
-            }
-            // D9: a `_` hole domain already has its one E0119 at the
-            // signature; keep the success value typed and report nothing more.
-            if foundation.types_view(program.registration_graph.interner, type_delta, normalized_target) == (foundation.TypeView.Named{name: "_"}) {
-                return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
-            }
+            diagnostics.push(failure_no_carrier(program.registration_graph.interner, type_delta, error, span, implicit))
+            return failure_defer_obligation(callee, ^diagnostics)
+        }
+        // A callback with no return row takes the carrier of its first
+        // propagated call whose callee declares a failure route.
+        if context.callback_return_open && foundation.type_is_none(context.callback_return_row) && scopes.failure_carrier == None && failure_source_declares_failure(^type_delta, tables, own, source_expr, environment, program, scopes) {
+            context.callback_return_row = expr_unwrap_tag(program.registration_graph.interner, type_delta, operand_ty)
+        }
+        normalized_target: expr_unwrap_tag(program.registration_graph.interner, type_delta, target)
+        target_is_named: foundation.types_kind(program.registration_graph.interner, type_delta, normalized_target) == foundation.TypeKind.Named
+        target_is_err: target_is_named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, normalized_target) == "Err"
+        if target_is_err {
+            failure_union_record_propagation(type_delta, program.registration_graph.interner, callee, error, ^context)
+        }
+        // `Never!` proves no failure route remains, even when a
+        // conversion happens to be declared.
+        if normalized_target == (foundation.TYPE_ID_NEVER) {
             diagnostics.push(failure_domain_mismatch(type_delta, tables, own, source_expr, span, error, target, environment, program, scopes, context))
             return failure_defer_obligation(callee, ^diagnostics)
         }
-        .Option(value) -> {
-            if body_propagates(context, scopes, span, ^diagnostics) { return None }
-            if scopes.failure_carrier == .Val(parent) {
-                if parent == .Optional(target_value) {
-                    if value == target_value {
-                        return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
-                    }
+        // A callee may publish its failure by the declared spelling
+        // (`NetError`) while the caller's contract carries the canonical
+        // identity; both name one nominal type in this module.
+        error_expected: expr_expected_type(^type_delta, error, environment, program)
+        target_expected: expr_expected_type(^type_delta, target, environment, program)
+        if foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error), foundation.types_syntax(program.registration_graph.interner, type_delta, target)) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, error_expected), foundation.types_syntax(program.registration_graph.interner, type_delta, target_expected)) {
+            return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
+        }
+        if target_is_err && expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == foundation.TYPE_ID_STRING {
+            return expression_propagation_taken(^context, foundation.TTryConvert.DefaultErr)
+        }
+        widened: expression_try_union_conversion(^type_delta, normalized_target, error, environment, program)
+        if widened == .Val(widening) {
+            return expression_propagation_taken(^context, widening)
+        }
+        if failure_declared_conversion(^type_delta, error, target, environment, program, scopes) == .Val(key) {
+            return expression_propagation_taken(^context, foundation.TTryConvert.Typed{fn_name: key, source: error, target: target})
+        }
+        if prelude_error_conversion_key(^type_delta, error, target, environment, program) == .Val(key) {
+            return expression_propagation_taken(^context, foundation.TTryConvert.Typed{fn_name: key, source: error, target: target})
+        }
+        opened: failure_open_union_conversion(^type_delta, normalized_target, error, environment, program, scopes)
+        if opened == .Val(conversion) {
+            return expression_propagation_taken(^context, conversion)
+        }
+        if target_is_err {
+            diagnostics.push(failure_no_default_conversion(program.registration_graph.interner, type_delta, error, span, implicit))
+            // #6281 c176: the union solve projects an inferable body that
+            // records this typed failure onto a typed contract and checks
+            // it again, which replaces this report. The success value stays
+            // typed so the statements that read it still record their own
+            // failures and Core calls; otherwise the projected contract
+            // misses them (E2404 on the recheck, or an unchecked Core body
+            // at ir.build).
+            if context.failure_union_inferable {
+                last: diagnostics.len() - 1
+                detail: diagnostics[last].detail.copy() ?? ""
+                diagnostics[last].detail = Val("{failure_union_pending_mark()}\n{detail}")
+                return Val(foundation.TTryConvert.NoConversion)
+            }
+            return None
+        }
+        // D9: a `_` hole domain already has its one E0119 at the
+        // signature; keep the success value typed and report nothing more.
+        if target_is_named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, normalized_target) == "_" {
+            return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
+        }
+        diagnostics.push(failure_domain_mismatch(type_delta, tables, own, source_expr, span, error, target, environment, program, scopes, context))
+        return failure_defer_obligation(callee, ^diagnostics)
+    }
+    if op_kind == foundation.TypeKind.Option {
+        value: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, operand)
+        if body_propagates(context, scopes, span, ^diagnostics) { return None }
+        if scopes.failure_carrier == .Val(parent) {
+            if parent == .Optional(target_value) {
+                if value == target_value {
+                    return expression_propagation_taken(^context, foundation.TTryConvert.NoConversion)
                 }
             }
-            operand_shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, operand_ty))
-            diagnostics.push(error2("E0403", span, "`?` on `{operand_shown}` needs a function that returns the same optional type", "propagation passes `None` back to the caller", "declare `{operand_shown}` as the optional return type, or handle it with `??`"))
-            return None
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            // A written `?` or `!` on a plain value is reported by
-            // sema_expression_try; only the `!` rail's propagation gets here.
-            diagnostics.push(expression_mark_on_plain(program.registration_graph.interner, type_delta, "!", operand_ty, span))
-            return None
-        }
+        operand_shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, operand_ty))
+        diagnostics.push(error2("E0403", span, "`?` on `{operand_shown}` needs a function that returns the same optional type", "propagation passes `None` back to the caller", "declare `{operand_shown}` as the optional return type, or handle it with `??`"))
+        return None
     }
+    // A written `?` or `!` on a plain value is reported by
+    // sema_expression_try; only the `!` rail's propagation gets here.
+    diagnostics.push(expression_mark_on_plain(program.registration_graph.interner, type_delta, "!", operand_ty, span))
+    None
 }
 
 // The success payload of a propagated carrier, wrapped in the shared Try node.
@@ -3571,14 +3610,10 @@ expression_auto_propagate: fn(type_delta: ^[foundation.InternerDelta], tables: f
 // definition_module) spell their carriers out and keep the Result; parsed
 // source-expanded bodies (definition_module != "") propagate normally.
 expression_auto_propagates: fn(type_delta: [foundation.InternerDelta], type_table: foundation.Interner, ty: foundation.TypeID, expected: foundation.TypeID, context: CheckContext, source_expanded: Bool) -> Bool {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Result(_, _) -> {}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) != foundation.TypeKind.Result { return false }
     if context.compiler_generated && !source_expanded {
-        if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, generated_error) {
-            if expr_unwrap_tag(type_table, type_delta, generated_error) != (foundation.TYPE_ID_NEVER) { return false }
-        }
+        if expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped)) != (foundation.TYPE_ID_NEVER) { return false }
     }
     !expression_failure_carrier_position(type_table, type_delta, expected, ty)
 }
@@ -3646,7 +3681,7 @@ expression_try: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         probed: expr_probe_type(^type_delta, tables, value, true, program, environment, ^check)
         if !foundation.type_is_none(probed) {
             probed_ty: probed
-            if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, probed_ty)) == .Option(_) { marked = false }
+            if foundation.types_kind(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, probed_ty)) == foundation.TypeKind.Option { marked = false }
         }
     }
     if marked {
@@ -3663,7 +3698,7 @@ expression_try: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     inner: check_expression_carrier(^type_delta, tables, value, try_expected, program, environment, ^check) ?? return None
     try_reason: if is_option { "early exit through `?`" } else { "early exit through `!`" }
     ownership_check_borrowed_gaps_exit(check.state, try_reason, span, check.scopes, ^check.diagnostics)
-    if !is_option && try_id != foundation.AST_NODE_GENERATED && foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, inner.ty)) == .Option(_) {
+    if !is_option && try_id != foundation.AST_NODE_GENERATED && foundation.types_kind(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, inner.ty)) == foundation.TypeKind.Option {
         expression_bang_on_optional(type_delta, tables, "!", inner.ty, span, value, span.end, program, environment, ^check)
         return None
     }
@@ -3743,22 +3778,24 @@ expression_or_fallback: fn(type_delta: ^[foundation.InternerDelta], tables: foun
 // its route may then end like an `if` arm, in a statement or an empty block.
 expression_or_fallback_checked: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owned: ^^TExpr, value: foundation.ExprNode, fallback: foundation.OrFallback, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, fallible_spelled: Bool, option_spelled: Bool, discarded: Bool) -> TExpr? {
     ^subject: owned
+    subject_kind: foundation.types_kind(program.registration_graph.interner, type_delta, subject.ty)
+    subject_is_result: subject_kind == foundation.TypeKind.Result
+    subject_is_option: subject_kind == foundation.TypeKind.Option
+    subject_ok: if subject_is_result { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, subject.ty) } else { foundation.type_none() }
+    subject_ok_is_option: subject_is_result && foundation.types_kind(program.registration_graph.interner, type_delta, subject_ok) == foundation.TypeKind.Option
     // `??` belongs to an optional value. A `T Never!` value cannot fail and is
     // handled as the `T` it holds (spec "The two rails never share a mark"), so
     // `??` on one whose `T` is not optional has no absent case to fall back from.
-    if option_spelled && !expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == .Result(held, _) {
-        if !(foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, held)) == .Option(_)) {
-            check.diagnostics.push(or_fallback_on_plain(program.registration_graph.interner, type_delta, "??", held, span))
+    if option_spelled && !expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && subject_is_result {
+        if foundation.types_kind(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, subject_ok)) != foundation.TypeKind.Option {
+            check.diagnostics.push(or_fallback_on_plain(program.registration_graph.interner, type_delta, "??", subject_ok, span))
             return None
         }
     }
-    payload_ty: if foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == {
-        .Result(ok, _) -> if foundation.types_view(program.registration_graph.interner, type_delta, ok) == {
-            .Option(inner) -> Val(inner)
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> Val(ok)
-        }
-        .Option(inner) -> Val(inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    payload_ty: if {
+        subject_is_result -> if subject_ok_is_option { Val(type_i_ds.types_a_type(program.registration_graph.interner, type_delta, subject_ok)) } else { Val(subject_ok) }
+        subject_is_option -> Val(type_i_ds.types_a_type(program.registration_graph.interner, type_delta, subject.ty))
+        else -> None
     }
     ^payload: payload_ty ?? {
         operator: if fallible_spelled { "!!" } else { "??" }
@@ -3770,12 +3807,12 @@ expression_or_fallback_checked: fn(type_delta: ^[foundation.InternerDelta], tabl
     // `??` handles the absence. A `T? Never!` cannot fail and keeps the
     // two-route handling below, as the `T?` it holds.
     ^failure_only: false
-    if fallible_spelled && expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == .Result(ok, _) && foundation.types_view(program.registration_graph.interner, type_delta, ok) == .Option(_) {
+    if fallible_spelled && expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) && subject_ok_is_option {
         failure_only = true
-        payload = ok
+        payload = subject_ok
     }
     // `!!` recovers a `T E!` failure; a plain optional takes `??`.
-    if fallible_spelled && foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == .Option(_) {
+    if fallible_spelled && subject_is_option {
         expression_bang_on_optional(type_delta, tables, "!!", subject.ty, span, value, or_fallback_route_end(fallback, span), program, environment, ^check)
         return None
     }
@@ -3784,7 +3821,7 @@ expression_or_fallback_checked: fn(type_delta: ^[foundation.InternerDelta], tabl
     // would change what the line does: its report names both operators and
     // carries no edit.
     if option_spelled && expression_can_fail(program.registration_graph.interner, type_delta, subject.ty) {
-        if foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == .Result(ok, _) && foundation.types_view(program.registration_graph.interner, type_delta, ok) == .Option(_) {
+        if subject_ok_is_option {
             check.diagnostics.push(error2("E0403", span, "`??` only works on an optional value, not the fallible {type_show(program.registration_graph.interner, type_delta, subject.ty)}", "`??` handles an absent value and `!!` a failure; a `T? E!` can be either, and `!!` keeps the absent case", "recover the failure with `!!` and then the absent case with `??`: `(call() !! fallback) ?? fallback`"))
         } else {
             expression_question_on_fallible(tables, "??", "the fallible {type_show(program.registration_graph.interner, type_delta, subject.ty)}", span, value, program, environment, ^check)
@@ -3869,21 +3906,21 @@ expression_or_fallback_checked: fn(type_delta: ^[foundation.InternerDelta], tabl
     // `Val(fallback)`), then the remaining Option route. A Never fallback
     // leaves both routes and is kept as it is. Only one route runs, so the
     // fallback is still evaluated at most once.
-    if !failure_only && foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == .Result(ok, _) && foundation.types_view(program.registration_graph.interner, type_delta, ok) == .Option(_) {
+    if !failure_only && subject_ok_is_option {
         failure_route: if route_value == {
             .Value(fallback_value) -> if fallback_value.ty == (foundation.TYPE_ID_NEVER) { route_value.copy() } else {
                 row: arena_adopt(program.registration_graph.interner, ^check.context, fallback_value)
-                TOrFallback.Value{value: node2(program.registration_graph.interner, ^check.context, ok, foundation.NodeKind.Present{value: row}, fallback_value.span)}
+                TOrFallback.Value{value: node2(program.registration_graph.interner, ^check.context, subject_ok, foundation.NodeKind.Present{value: row}, fallback_value.span)}
             }
             .Return(_) | .Panic(_, _) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> route_value.copy()
         }
         subject_row: arena_adopt(program.registration_graph.interner, ^check.context, subject)
         flat_failure_route: body_flat_or_fallback(program.registration_graph.interner, type_delta, failure_route, ^check.context.arena)
-        subject = node2(program.registration_graph.interner, ^check.context, ok, foundation.NodeKind.OrFallback{value: subject_row, fallback: flat_failure_route, ambient_err: replace(^checked_route.ambient_err, None)}, span)
+        subject = node2(program.registration_graph.interner, ^check.context, subject_ok, foundation.NodeKind.OrFallback{value: subject_row, fallback: flat_failure_route, ambient_err: replace(^checked_route.ambient_err, None)}, span)
     }
     // The absent success is still there after a failure-only recovery: where
     // a plain `T` is wanted, say so instead of a bare type mismatch.
-    if failure_only && !foundation.type_is_none(expected) && foundation.types_view(program.registration_graph.interner, type_delta, checked_route.payload) == .Option(_) {
+    if failure_only && !foundation.type_is_none(expected) && foundation.types_kind(program.registration_graph.interner, type_delta, checked_route.payload) == foundation.TypeKind.Option {
         wanted: foundation.TypeID{id: expected.id}
         if !(expr_expected_assignable(^type_delta, wanted, checked_route.payload, environment, program) ?? return None) {
             check.diagnostics.push(error2("E0405", span, "`!!` recovers only the failure of {type_show(program.registration_graph.interner, type_delta, subject.ty)}: the result is still {type_show(program.registration_graph.interner, type_delta, checked_route.payload)}, but {type_show(program.registration_graph.interner, type_delta, wanted)} is expected here", "on a `T? E!` value, `!!` handles the failed case and keeps the absent one, so the recovery can still be `None`", "add `?? fallback` for the absent case: `(call() !! fallback) ?? fallback`"))
@@ -4214,7 +4251,7 @@ expression_flow_optional_payload: fn(type_table: foundation.Interner, type_delta
         return foundation.type_none()
     }
     if foundation.type_is_none(binding.symbol.ty) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, binding.symbol.ty) == .Option(inner) { return inner }
+    if foundation.types_kind(type_table, type_delta, binding.symbol.ty) == foundation.TypeKind.Option { return type_i_ds.types_a_type(type_table, type_delta, binding.symbol.ty) }
     foundation.type_none()
 }
 
@@ -4253,7 +4290,10 @@ expression_check_condition: fn(type_delta: ^[foundation.InternerDelta], tables: 
 // `#Linear` duty exactly as a plain binding of the same value does.
 expression_declare_condition_bindings: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, bindings: [ConditionBinding], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, track: Bool) {
     loop binding in bindings {
-        extracted_view_mut: if !binding.window && !foundation.type_is_none(binding.symbol.ty) { if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, binding.symbol.ty)) == .Apply(view_name, _) { view_name == "ViewMut" } else { false } } else { false }
+        extracted_view_mut: if !binding.window && !foundation.type_is_none(binding.symbol.ty) {
+            unwrapped_bind_ty: expr_unwrap_tag(program.registration_graph.interner, type_delta, binding.symbol.ty)
+            foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_bind_ty) == foundation.TypeKind.Apply && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, unwrapped_bind_ty) == "ViewMut"
+        } else { false }
         access: if binding.window || extracted_view_mut { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
         // Resolved before the binding can shadow its subject's root name.
         in_place: !binding.window && !extracted_view_mut && ((binding.lent && copy_site_holds_resource(^type_delta, binding.symbol.ty, program, environment, check)) || expression_sources_read_in_place(program.registration_graph.interner.names, tables, check.tables_own, binding.sources, check.scopes))

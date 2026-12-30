@@ -19,6 +19,7 @@ use {
     names: jet_foundation.names
     overlay: jet_foundation.overlay
     plugin_interfaces
+    type_i_ds: jet_foundation.type_i_ds
     types_mod: jet_foundation.types
     views: jet_foundation.views
 }
@@ -505,10 +506,10 @@ fact_reflection_field_type: fn(type_table: foundation.Interner, type_delta: ^[fo
 // The type of `$fact` read over an aggregate reflection record.
 fact_reflected_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], base: foundation.TypeID, read: fact_reads.FactRead) -> foundation.TypeID {
     ^owner: ""
-    if foundation.types_view(type_table, type_delta, base) == {
+    if foundation.types_kind(type_table, type_delta, base) == {
         .Never -> owner = "Never"
-        .Named(name) -> owner = name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
+        .Named -> owner = type_i_ds.types_a_name_text(type_table, type_delta, base)
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> return foundation.type_none()
     }
     if owner == "TypeInfo" && read == fact_reads.FactRead.States { return shared3.fact_list_of(type_table, ^type_delta, "StateInfo") }
     if (owner == "TypeInfo" || owner == "FieldInfo") && read == fact_reads.FactRead.Dimension {
@@ -525,8 +526,8 @@ fact_reflected_type: fn(type_table: foundation.Interner, type_delta: ^[foundatio
     if owner == "TypeInfo" || owner == "FunctionInfo" || owner == "MethodInfo" || owner == "FactInfo" || owner == "FactValue" {
         detail: fact_reads.fact_read_detail_field(read) ?? return foundation.type_none()
         detail_ty: fact_reflection_field_type(type_table, ^type_delta, "FactValue", detail)
-    if !foundation.type_is_none(detail_ty) && foundation.types_view(type_table, type_delta, detail_ty) == .Option(inner) {
-            return inner
+    if !foundation.type_is_none(detail_ty) && foundation.types_kind(type_table, type_delta, detail_ty) == foundation.TypeKind.Option {
+            return type_i_ds.types_a_type(type_table, type_delta, detail_ty)
         }
     }
     foundation.type_none()
@@ -1000,7 +1001,7 @@ fact_type_param_read: fn(type_delta: ^[foundation.InternerDelta], read: fact_rea
     if shared3.comptime_bound_reflection(name, ^check) == .Val(info) {
         resolved: fact_type_info_read(program.registration_graph.interner, ^type_delta, read, info) ?? return None
         folded: fact_read_node(program.registration_graph.interner, ^type_delta, resolved, span)
-        return Val(FactReadCheck{handled: true, value: shared3.expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)})
+        return Val(FactReadCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^folded, expected, environment, program, ^check.diagnostics)})
     }
     if shared3.comptime_unreflected(name, span, ^check) { return Val(fact_read_failed()) }
     if !check.context.generic_site || !shared3.type_name_is_generic(environment.generic_params, name) {
@@ -1008,7 +1009,7 @@ fact_type_param_read: fn(type_delta: ^[foundation.InternerDelta], read: fact_rea
     }
     check.context.generic_reflections.push(foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: name.copy()}))
     typed: shared3.node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.TraitConst{owner: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: name.copy()}), trait_name: body_mod.TYPE_REFLECTION_TRAIT, name: ""}, span)
-    Val(FactReadCheck{handled: true, value: shared3.expr_expected(^type_delta, typed, expected, environment, program, ^check.diagnostics)})
+    Val(FactReadCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^typed, expected, environment, program, ^check.diagnostics)})
 }
 
 // One subject named by a bare identifier that is not a local: a type, a
@@ -1164,7 +1165,7 @@ fact_uses_check: fn(type_delta: ^[foundation.InternerDelta], name: String, symbo
     listed: foundation.TComptimeValue.List{values: uses}
     shared3.place_note_every_file(program.registration_graph.interner, ^type_delta)
     folded: shared3.tree_node(program.registration_graph.interner, type_delta, uses_list_ty, shared3.TExprKind.CtLit{value: listed}, span)
-    FactReadCheck{handled: true, value: shared3.expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)}
+    FactReadCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^folded, expected, environment, program, ^check.diagnostics)}
 }
 
 // The marker declaration a `uses` subject names: the marker struct a bare
@@ -1417,10 +1418,11 @@ compiler_enum_variants: fn(enum_name: String) -> [String]? {
 // The registered compiler-owned `Ordering`/`RemoveBy` nominals keep this menu.
 fact_enum_menu: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables) -> [String]? {
     ^name: ""
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)) == {
+    unwrapped_enum: expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_enum) == {
         .Never -> name = "Never"
-        .Named(value) -> name = value
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+        .Named -> name = type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, unwrapped_enum)
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> return None
     }
     ^found: fact_enum_variants(name)
     if found == None { found = compiler_enum_variants(name) }
@@ -1584,7 +1586,7 @@ fact_enum_literal: fn(type_delta: ^[foundation.InternerDelta], enum_name: String
         return fact_read_failed()
     }
     value: tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.EnumLit{enum_type: enum_name.copy(), variant: variant.copy(), payload: TEnumPayload.Unit}, span)
-    FactReadCheck{handled: true, value: expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
+    FactReadCheck{handled: true, value: expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)}
 }
 
 fact_struct_field: fn(value: foundation.TComptimeValue, name: String) -> foundation.TComptimeValue? {
@@ -1674,10 +1676,10 @@ place_note_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
 // constant path to its value.
 fact_reflection_field: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, base: TExpr, member: String, span: foundation.Span, context: CheckContext) -> TExpr? {
     ^owner_name: ""
-    if foundation.types_view(type_table, type_delta, base.ty) == {
+    if foundation.types_kind(type_table, type_delta, base.ty) == {
         .Never -> owner_name = "Never"
-        .Named(name) -> owner_name = name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
+        .Named -> owner_name = type_i_ds.types_a_name_text(type_table, type_delta, base.ty)
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> return None
     }
     if !fact_constant_path(base, context) { return None }
     field_ty: fact_reflection_field_type(type_table, ^type_delta, owner_name, member)
@@ -1853,7 +1855,7 @@ fact_build_read: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     if fact_build_setting_key(path) == .Val(key) {
         resolved: fact_build_setting(^type_delta, key, span, environment, program, ^diagnostics) ?? return fact_read_failed()
         prepared: fact_prepared_expr(type_delta, resolved.value, resolved.ty, span, environment, program, ^context) ?? return fact_read_failed()
-        return FactReadCheck{handled: true, value: expr_expected(^type_delta, prepared, expected, environment, program, ^diagnostics)}
+        return FactReadCheck{handled: true, value: expr_expected_owned(^type_delta, ^^prepared, expected, environment, program, ^diagnostics)}
     }
     // Snapshot: a lone program's check has no build facts to read.
     if program.registration_graph.mode == .Snapshot { return fact_read_unhandled() }
@@ -1866,11 +1868,11 @@ fact_build_read: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         } ?? return fact_read_unhandled()
         text: if path == "#package.name" { package.name.copy() } else { package.version.copy() }
         prepared: fact_prepared_expr(type_delta, foundation.TComptimeValue.String{value: text}, foundation.TYPE_ID_STRING, span, environment, program, ^context) ?? return fact_read_failed()
-        return FactReadCheck{handled: true, value: expr_expected(^type_delta, prepared, expected, environment, program, ^diagnostics)}
+        return FactReadCheck{handled: true, value: expr_expected_owned(^type_delta, ^^prepared, expected, environment, program, ^diagnostics)}
     }
     resolved: fact_build_value(program.registration_graph.interner, ^type_delta, path, graph.build_facts, graph.target_machine) ?? return fact_read_unhandled()
     prepared: fact_prepared_expr(type_delta, resolved.value, resolved.ty, span, environment, program, ^context) ?? return fact_read_failed()
-    FactReadCheck{handled: true, value: expr_expected(^type_delta, prepared, expected, environment, program, ^diagnostics)}
+    FactReadCheck{handled: true, value: expr_expected_owned(^type_delta, ^^prepared, expected, environment, program, ^diagnostics)}
 }
 
 // A prepared value as a checked expression: scalars keep their literal forms,
@@ -1878,7 +1880,10 @@ fact_build_read: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
 fact_prepared_expr: fn(type_delta: [foundation.InternerDelta], value: foundation.TComptimeValue, ty: foundation.TypeID, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) -> TExpr? {
     if value == .Int(number) {
         ^width: foundation.TIntegerWidth?{None}
-        if foundation.types_view(program.registration_graph.interner, type_delta, expr_numeric_base(program.registration_graph.interner, type_delta, ty)) == .IntN(signed, bits) {
+        num_base: expr_numeric_base(program.registration_graph.interner, type_delta, ty)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, num_base) == foundation.TypeKind.IntN {
+            signed: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, num_base).id != U32{0}
+            bits: Int{type_i_ds.types_b_type(program.registration_graph.interner, type_delta, num_base).id}
             width = Val(foundation.TIntegerWidth{signed: signed, bits: bits})
         }
         return expr_int_literal_tree(type_delta, number, ty, width, span, environment, program)
@@ -2254,7 +2259,7 @@ fact_read_check: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
                 return fact_read_no_value(member, span, ^check.diagnostics)
             }
             folded: fact_read_node(program.registration_graph.interner, ^type_delta, resolved, span)
-            return FactReadCheck{handled: true, value: expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)}
+            return FactReadCheck{handled: true, value: expr_expected_owned(^type_delta, ^^folded, expected, environment, program, ^check.diagnostics)}
         }
     }
     // `module.Marker.reflect().uses` names a marker struct of another module.
@@ -2269,7 +2274,7 @@ fact_read_check: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         if fact_expr_path(program.registration_graph.interner.names, tables, check.tables_own, base) == .Val(path) {
             if fact_subject_value(^type_delta, read, path, None, program, environment, ^check) == .Val(resolved) {
                 folded: fact_read_node(program.registration_graph.interner, ^type_delta, resolved, span)
-                return FactReadCheck{handled: true, value: expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)}
+                return FactReadCheck{handled: true, value: expr_expected_owned(^type_delta, ^^folded, expected, environment, program, ^check.diagnostics)}
             }
         }
     }

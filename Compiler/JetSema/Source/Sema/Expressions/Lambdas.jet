@@ -19,6 +19,55 @@ use {
     walk: jet_foundation.walk
 }
 
+// Zero-alloc name comparisons against the compilation NameTable + overlay delta.
+lambda_name_is: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, name: names_mod.Name, text: String) -> Bool {
+    row: Int{name.id}
+    if own.delta_names.len() > 0 && row >= own.delta_name_base {
+        local_row: row - own.delta_name_base + 1
+        return local_row < own.delta_names[0].texts.len() && own.delta_names[0].texts[local_row] == text
+    }
+    row < ast_names.texts.len() && ast_names.texts[row] == text
+}
+
+priv lambda_same_name: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, a: names_mod.Name, b: names_mod.Name) -> Bool {
+    if a.id == b.id { return true }
+    if own.delta_names.len() == 0 { return false }
+    ra: Int{a.id}
+    rb: Int{b.id}
+    if ra < own.delta_name_base && rb < own.delta_name_base { return false }
+    foundation.ast_over_name_text(ast_names, own, a) == foundation.ast_over_name_text(ast_names, own, b)
+}
+
+priv lambda_name_matches: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, name: names_mod.Name, target: names_mod.Name, target_text: String) -> Bool {
+    if name.id == target.id { return true }
+    if own.delta_names.len() == 0 { return false }
+    if Int{name.id} < own.delta_name_base && Int{target.id} < own.delta_name_base { return false }
+    lambda_name_is(ast_names, own, name, target_text)
+}
+
+priv lambda_type_cannot_hold_guard: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if ty == foundation.TYPE_ID_UNIT { return true }
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN | .Never | .Measure -> true
+        .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity -> false
+    }
+}
+
+priv lambda_scope_resolve_name_at: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, scopes: shared3.ScopeTable, name: names_mod.Name, span: foundation.Span) -> Int? {
+    row: Int{name.id}
+    if own.delta_names.len() > 0 && row >= own.delta_name_base {
+        local_row: row - own.delta_name_base + 1
+        if local_row < own.delta_names[0].texts.len() {
+            return shared3.scope_resolve_index_at(scopes, own.delta_names[0].texts[local_row], span)
+        }
+        return None
+    }
+    if row < ast_names.texts.len() {
+        return shared3.scope_resolve_index_at(scopes, ast_names.texts[row], span)
+    }
+    None
+}
+
 // The frame of the binding `name` that a use at `use_span` inside the lambda
 // entered at `frame` reads: the latest-declared one that is either the
 // lambda's own (frame `frame` or deeper) or visible from the lambda's frame.
@@ -59,10 +108,25 @@ expression_lambda_frame_encloses: fn(ancestor: Int, frame: Int, scopes: shared3.
 
 expression_lambda_lvalue_use_outer: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: foundation.LValue, frame: Int, params: [String], scopes: ^shared3.ScopeTable) -> Bool {
     return if target == {
-        .Local(name, name_span) -> expression_lambda_name_uses_outer(foundation.ast_over_name_text(ast_names, own, name), name_span, frame, scopes)
+        .Local(name, name_span) -> expression_lambda_ast_name_uses_outer(ast_names, own, name, name_span, frame, scopes)
         .Index(base, index, _, _) -> expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, base, frame, params, ^scopes) || expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, index, frame, params, ^scopes)
         .Field(base, _, _) -> expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, base, frame, params, ^scopes)
     }
+}
+
+priv expression_lambda_ast_name_uses_outer: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, name: names_mod.Name, span: foundation.Span, frame: Int, scopes: shared3.ScopeTable) -> Bool {
+    row: Int{name.id}
+    if own.delta_names.len() > 0 && row >= own.delta_name_base {
+        local_row: row - own.delta_name_base + 1
+        if local_row < own.delta_names[0].texts.len() {
+            return expression_lambda_name_uses_outer(own.delta_names[0].texts[local_row], span, frame, scopes)
+        }
+        return false
+    }
+    if row < ast_names.texts.len() {
+        return expression_lambda_name_uses_outer(ast_names.texts[row], span, frame, scopes)
+    }
+    false
 }
 
 // Whether the name `name` read at `span` inside the lambda at `frame` names a
@@ -222,7 +286,7 @@ expression_lambda_uses_outer: fn(type_table: foundation.Interner, type_delta: ^[
         }
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, expr)
-            expression_lambda_name_uses_outer(foundation.ast_over_name_text(ast_names, own, ident_view.name), ident_view.span, frame, scopes)
+            expression_lambda_ast_name_uses_outer(ast_names, own, ident_view.name, ident_view.span, frame, scopes)
         }
         .Paren -> {
             paren_view: foundation.ast_over_expr_paren(tables, own, expr)
@@ -387,14 +451,26 @@ expression_lambda_uses_outer: fn(type_table: foundation.Interner, type_delta: ^[
             false
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, expr)
-            call: call_view.call
-            ^index: 0
-            loop index < call.args.len() {
-                if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, frame, params, ^scopes) {
-                    return true
+            if overlay.ast_over_owns_expr(own, expr) {
+                row: Int{expr.id - own.expr_base}
+                call: own.calls[Int{own.expr_a[row]}]
+                ^index: 0
+                loop index < call.args.len() {
+                    if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, frame, params, ^scopes) {
+                        return true
+                    }
+                    index += 1
                 }
-                index += 1
+            } else {
+                row: Int{expr.id - tables.expr_base}
+                call: tables.calls[Int{tables.expr_a[row]}]
+                ^index: 0
+                loop index < call.args.len() {
+                    if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, frame, params, ^scopes) {
+                        return true
+                    }
+                    index += 1
+                }
             }
             false
         }
@@ -466,11 +542,11 @@ expression_lambda_uses_outer: fn(type_table: foundation.Interner, type_delta: ^[
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, condition, frame, params, ^scopes) || expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, then_body.copy(), frame, params, ^scopes) {
+            if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, condition, frame, params, ^scopes) || expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, then_body, frame, params, ^scopes) {
                 return true
             }
             if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, then_value, frame, params, ^scopes) { return true }
-            if expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), frame, params, ^scopes) {
+            if expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_body, frame, params, ^scopes) {
                 return true
             }
             expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, else_value, frame, params, ^scopes)
@@ -545,6 +621,17 @@ expression_lambda_uses_outer: fn(type_table: foundation.Interner, type_delta: ^[
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> false
     }
+}
+
+priv expression_lambda_view_statements_use_outer: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: View<foundation.StmtNode>, frame: Int, params: [String], scopes: ^shared3.ScopeTable) -> Bool {
+    ^index: 0
+    loop index < statements.len() {
+        if expression_lambda_statement_use_outer(type_table, ^type_delta, ast_names, tables, own, statements[index], frame, params, ^scopes) {
+            return true
+        }
+        index += 1
+    }
+    false
 }
 
 expression_lambda_statements_use_outer: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], frame: Int, params: [String], scopes: ^shared3.ScopeTable) -> Bool {
@@ -627,7 +714,7 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                     }
                 }
             }
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .Switch -> {
             switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
@@ -642,8 +729,8 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                 }
                 index += 1
             }
-            if else_body != None {
-                return expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), frame, params, ^scopes)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_stmts, frame, params, ^scopes)
             }
             false
         }
@@ -676,8 +763,7 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                     }
                 }
                 .Switched(marker) -> {
-                    marker_name: foundation.ast_over_name_text(ast_names, own, marker.name)
-                    if marker_name == marker_names.MARKER_PRE || marker_name == marker_names.MARKER_POST {
+                    if lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_PRE) || lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_POST) {
                         loop arg in marker.args {
                             if arg == .Expr(value) && expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, value, frame, params, ^scopes) { return true }
                         }
@@ -685,12 +771,12 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                 }
                 .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
             }
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .Defer -> {
             defer_view: foundation.ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .TaskGroup -> {
             task_group_view: foundation.ast_over_stmt_task_group(tables, own, statement)
@@ -702,12 +788,12 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
             if args.stack == .Val(stack) {
                 if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, stack, frame, params, ^scopes) { return true }
             }
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .AuthorityScope -> {
             authority_scope_view: foundation.ast_over_stmt_authority_scope(tables, own, statement)
             body: authority_scope_view.body
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .ComptimeIf -> {
             comptime_if_view: foundation.ast_over_stmt_comptime_if(tables, own, statement)
@@ -715,11 +801,11 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
             if expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, condition, frame, params, ^scopes) { return true }
-            if expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, then_body.copy(), frame, params, ^scopes) {
+            if expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, then_body, frame, params, ^scopes) {
                 return true
             }
-            if else_body != None {
-                return expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), frame, params, ^scopes)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_stmts, frame, params, ^scopes)
             }
             false
         }
@@ -736,15 +822,15 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                 }
                 index += 1
             }
-            if else_body != None {
-                return expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), frame, params, ^scopes)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, else_stmts, frame, params, ^scopes)
             }
             false
         }
         .ComptimeBlock -> {
             comptime_block_view: foundation.ast_over_stmt_comptime_block(tables, own, statement)
             body: comptime_block_view.body
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .Emit -> {
             yield_view: foundation.ast_over_stmt_emit(tables, own, statement)
@@ -762,7 +848,7 @@ expression_lambda_statement_use_outer: fn(type_table: foundation.Interner, type_
                 }
                 index += 1
             }
-            expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
+            expression_lambda_view_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body, frame, params, ^scopes)
         }
         .DeferClose -> {
             defer_close_view: foundation.ast_over_stmt_defer_close(tables, own, statement)
@@ -823,7 +909,7 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
             assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
             target: foundation.ast_over_lvalue(tables, own, assign_view.place)
             value: assign_view.value
-            if target == .Local(target_name, _) && foundation.ast_over_name_text(ast_names, own, target_name) == name { return true }
+            if target == .Local(target_name, _) && lambda_name_is(ast_names, own, target_name, name) { return true }
             return shared3.expression_lambda_bound_expr_use(ast_names, tables, own, value, name)
         }
         .Return -> {
@@ -865,7 +951,7 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
                     if step != None && expression_lambda_bound_statement_use(ast_names, tables, own, step, name) { return true }
                 }
             }
-            return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_use(ast_names, tables, own, body, name)
         }
         .Marked -> {
             marked_view: foundation.ast_over_stmt_marked(tables, own, statement)
@@ -880,8 +966,7 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
                     if shared3.expression_lambda_bound_expr_use(ast_names, tables, own, reason, name) { return true }
                 }
                 .Switched(marker) -> {
-                    marker_name: foundation.ast_over_name_text(ast_names, own, marker.name)
-                    if marker_name == marker_names.MARKER_PRE || marker_name == marker_names.MARKER_POST {
+                    if lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_PRE) || lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_POST) {
                         loop arg in marker.args {
                             if arg == .Expr(value) && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, value, name) { return true }
                         }
@@ -889,22 +974,22 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
                 }
                 .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
             }
-            return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_use(ast_names, tables, own, body, name)
         }
         .Defer -> {
             defer_view: foundation.ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_use(ast_names, tables, own, body, name)
         }
         .TaskGroup -> {
             task_group_view: foundation.ast_over_stmt_task_group(tables, own, statement)
             body: task_group_view.body
-            return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_use(ast_names, tables, own, body, name)
         }
         .ComptimeBlock -> {
             comptime_block_view: foundation.ast_over_stmt_comptime_block(tables, own, statement)
             body: comptime_block_view.body
-            return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_use(ast_names, tables, own, body, name)
         }
         .Switch -> {
             switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
@@ -915,8 +1000,8 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
             loop arm in arms {
                 if shared3.expression_lambda_bound_statements_use(ast_names, tables, own, arm.body, name) { return true }
             }
-            if else_body != None {
-                return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, else_body.copy(), name)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_bound_view_statements_use(ast_names, tables, own, else_stmts, name)
             }
         }
         .ComptimeIf -> {
@@ -924,11 +1009,11 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
             condition: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            if shared3.expression_lambda_bound_expr_use(ast_names, tables, own, condition, name) || shared3.expression_lambda_bound_statements_use(ast_names, tables, own, then_body.copy(), name) {
+            if shared3.expression_lambda_bound_expr_use(ast_names, tables, own, condition, name) || expression_lambda_bound_view_statements_use(ast_names, tables, own, then_body, name) {
                 return true
             }
-            if else_body != None {
-                return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, else_body.copy(), name)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_bound_view_statements_use(ast_names, tables, own, else_stmts, name)
             }
         }
         .ComptimeSwitch -> {
@@ -940,8 +1025,8 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
             loop arm in arms {
                 if shared3.expression_lambda_bound_statements_use(ast_names, tables, own, arm.body, name) { return true }
             }
-            if else_body != None {
-                return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, else_body.copy(), name)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_bound_view_statements_use(ast_names, tables, own, else_stmts, name)
             }
         }
         .ScopeMember -> {
@@ -951,7 +1036,7 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
             loop argument in args {
                 if shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument, name) { return true }
             }
-            return shared3.expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_use(ast_names, tables, own, body, name)
         }
         .Emit -> {
             yield_view: foundation.ast_over_stmt_emit(tables, own, statement)
@@ -968,12 +1053,34 @@ expression_lambda_bound_statement_use: fn(ast_names: names_mod.NameTable, tables
     false
 }
 
+expression_lambda_bound_view_statements_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: View<foundation.StmtNode>, name: String) -> Bool {
+    loop statement in statements {
+        if expression_lambda_bound_statement_use(ast_names, tables, own, statement, name) { return true }
+    }
+    false
+}
+
+priv expression_lambda_bound_direct_callee_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, target: names_mod.Name, name: String) -> Bool {
+    ^cur: expr
+    loop {
+        if foundation.ast_over_expr_kind(tables, own, cur) == {
+            .Ident -> {
+                ident_view: foundation.ast_over_expr_ident(tables, own, cur)
+                return lambda_name_matches(ast_names, own, ident_view.name, target, name)
+            }
+            .Paren -> {
+                cur = foundation.ast_over_expr_paren(tables, own, cur).value
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> return false
+        }
+    }
+}
+
 expression_lambda_bound_direct_callee: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, name: String) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, expr)
-            value: ident_view.name
-            foundation.ast_over_name_text(ast_names, own, value) == name
+            lambda_name_is(ast_names, own, ident_view.name, name)
         }
         .Paren -> {
             paren_view: foundation.ast_over_expr_paren(tables, own, expr)
@@ -993,6 +1100,10 @@ expression_lambda_bound_direct_callee: fn(ast_names: names_mod.NameTable, tables
 // handed (sema_writer_bound_unlent_reads).
 expression_lambda_bound_forwarded_argument: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, argument: foundation.CallArg, name: String, forward: Bool) -> Bool {
     forward && argument.mark == None && !argument.spread && expression_lambda_bound_direct_callee(ast_names, tables, own, argument.expr, name)
+}
+
+priv expression_lambda_bound_forwarded_argument_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, argument: foundation.CallArg, target: names_mod.Name, name: String) -> Bool {
+    argument.mark == None && !argument.spread && expression_lambda_bound_direct_callee_id(ast_names, tables, own, argument.expr, target, name)
 }
 
 // One statement's uses of the bound lambda `name`, counted over the shared
@@ -1015,84 +1126,91 @@ expression_lambda_bound_scan_empty: fn() -> LambdaBoundScan {
     LambdaBoundScan{mentions: 0, direct: 0, called: false, nested: false}
 }
 
-expression_lambda_bound_scan_node: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, name: String, forward: Bool, scan: ^LambdaBoundScan, value: foundation.ExprNode) {
+priv expression_lambda_bound_scan_call_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, call: foundation.Call, target: names_mod.Name, name: String, forward: Bool, scan: ^LambdaBoundScan) {
+    if lambda_name_matches(ast_names, own, call.name, target, name) { scan.called = true }
+    if forward {
+        loop argument in call.args {
+            if expression_lambda_bound_forwarded_argument_id(ast_names, tables, own, argument, target, name) { scan.direct += 1 }
+        }
+    }
+}
+
+priv expression_lambda_bound_scan_node_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: names_mod.Name, name: String, forward: Bool, scan: ^LambdaBoundScan, value: foundation.ExprNode) {
     if foundation.ast_over_expr_kind(tables, own, value) == {
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, value)
-            if foundation.ast_over_name_text(ast_names, own, ident_view.name) == name { scan.mentions += 1 }
+            if lambda_name_matches(ast_names, own, ident_view.name, target, name) { scan.mentions += 1 }
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, value)
-            if foundation.ast_over_name_text(ast_names, own, call_view.call.name) == name { scan.called = true }
-            loop argument in call_view.call.args {
-                if expression_lambda_bound_forwarded_argument(ast_names, tables, own, argument, name, forward) { scan.direct += 1 }
+            if overlay.ast_over_owns_expr(own, value) {
+                row: Int{value.id - own.expr_base}
+                expression_lambda_bound_scan_call_id(ast_names, tables, own, own.calls[Int{own.expr_a[row]}], target, name, forward, ^scan)
+            } else {
+                row: Int{value.id - tables.expr_base}
+                expression_lambda_bound_scan_call_id(ast_names, tables, own, tables.calls[Int{tables.expr_a[row]}], target, name, forward, ^scan)
             }
         }
         .CallValue -> {
             call_value_view: foundation.ast_over_expr_call_value(tables, own, value)
-            if expression_lambda_bound_direct_callee(ast_names, tables, own, call_value_view.callee, name) { scan.direct += 1 }
-            loop argument in call_value_view.args {
-                if expression_lambda_bound_forwarded_argument(ast_names, tables, own, argument, name, forward) { scan.direct += 1 }
+            if expression_lambda_bound_direct_callee_id(ast_names, tables, own, call_value_view.callee, target, name) { scan.direct += 1 }
+            if forward {
+                loop argument in call_value_view.args {
+                    if expression_lambda_bound_forwarded_argument_id(ast_names, tables, own, argument, target, name) { scan.direct += 1 }
+                }
             }
         }
         // `name.reflect()` reads the closure's ClosureInfo while compiling;
         // like a direct call, it lets no value of the closure out.
         .MethodCall -> {
             method_call_view: foundation.ast_over_expr_method_call(tables, own, value)
-            if method_call_view.args.len() == 0 && foundation.ast_over_name_text(ast_names, own, method_call_view.method) == "reflect" && expression_lambda_bound_direct_callee(ast_names, tables, own, method_call_view.receiver, name) {
+            if method_call_view.args.len() == 0 && expression_lambda_bound_direct_callee_id(ast_names, tables, own, method_call_view.receiver, target, name) && lambda_name_is(ast_names, own, method_call_view.method, "reflect") {
                 scan.direct += 1
             }
-            loop argument in method_call_view.args {
-                if expression_lambda_bound_forwarded_argument(ast_names, tables, own, argument, name, forward) { scan.direct += 1 }
+            if forward {
+                loop argument in method_call_view.args {
+                    if expression_lambda_bound_forwarded_argument_id(ast_names, tables, own, argument, target, name) { scan.direct += 1 }
+                }
             }
         }
         .OptMethodCall -> {
             opt_method_call_view: foundation.ast_over_expr_opt_method_call(tables, own, value)
-            if opt_method_call_view.args.len() == 0 && foundation.ast_over_name_text(ast_names, own, opt_method_call_view.method) == "reflect" && expression_lambda_bound_direct_callee(ast_names, tables, own, opt_method_call_view.receiver, name) {
+            if opt_method_call_view.args.len() == 0 && expression_lambda_bound_direct_callee_id(ast_names, tables, own, opt_method_call_view.receiver, target, name) && lambda_name_is(ast_names, own, opt_method_call_view.method, "reflect") {
                 scan.direct += 1
             }
-            loop argument in opt_method_call_view.args {
-                if expression_lambda_bound_forwarded_argument(ast_names, tables, own, argument, name, forward) { scan.direct += 1 }
+            if forward {
+                loop argument in opt_method_call_view.args {
+                    if expression_lambda_bound_forwarded_argument_id(ast_names, tables, own, argument, target, name) { scan.direct += 1 }
+                }
             }
         }
         .Lambda -> {
-            if expression_lambda_bound_nested_mentions(ast_names, tables, own, value, name) { scan.nested = true }
+            if expression_lambda_bound_nested_mentions_id(ast_names, tables, own, value, target, name) { scan.nested = true }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
-// Whether the nested lambda `value` names `name` anywhere: in its `^^name`
-// capture list, or in its body, a call to it included.
-expression_lambda_bound_nested_mentions: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, name: String) -> Bool {
+priv expression_lambda_bound_nested_mentions_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, target: names_mod.Name, name: String) -> Bool {
     lambda_view: foundation.ast_over_expr_lambda(tables, own, value)
     loop capture in lambda_view.lambda.take_names {
-        if foundation.ast_over_name_text(ast_names, own, capture.name) == name { return true }
+        if lambda_name_matches(ast_names, own, capture.name, target, name) { return true }
     }
     ^inner: expression_lambda_bound_scan_empty()
+    ^visit_exprs: [foundation.ExprNode]{}
     if lambda_view.lambda.body == {
         .Expr(body_value) -> {
-            ^visit_exprs_1604: [foundation.ExprNode]{}
-            walk.ast_visit_expr(tables, own, body_value, fn(^visit_exprs_1604, node: foundation.ExprNode) { visit_exprs_1604.push(node) })
-            loop node in visit_exprs_1604 { expression_lambda_bound_scan_node(ast_names, tables, own, name, false, ^inner, node) }
+            walk.ast_visit_expr(tables, own, body_value, fn(^visit_exprs, node: foundation.ExprNode) { visit_exprs.push(node) })
+            loop node in visit_exprs { expression_lambda_bound_scan_node_id(ast_names, tables, own, target, name, false, ^inner, node) }
         }
         .Block(body) -> {
             loop statement in body {
-                ^visit_exprs_1607: [foundation.ExprNode]{}
-                walk.ast_visit_statement(tables, own, statement, fn(^visit_exprs_1607, node: foundation.ExprNode) { visit_exprs_1607.push(node) }, true)
-                loop node in visit_exprs_1607 { expression_lambda_bound_scan_node(ast_names, tables, own, name, false, ^inner, node) }
+                visit_exprs.clear()
+                walk.ast_visit_statement(tables, own, statement, fn(^visit_exprs, node: foundation.ExprNode) { visit_exprs.push(node) }, true)
+                loop node in visit_exprs { expression_lambda_bound_scan_node_id(ast_names, tables, own, target, name, false, ^inner, node) }
             }
         }
     }
     inner.mentions > 0 || inner.called || inner.nested
-}
-
-expression_lambda_bound_statement_scan: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, name: String, forward: Bool) -> LambdaBoundScan {
-    ^scan: expression_lambda_bound_scan_empty()
-    ^visit_exprs_1616: [foundation.ExprNode]{}
-    walk.ast_visit_statement(tables, own, statement, fn(^visit_exprs_1616, value: foundation.ExprNode) { visit_exprs_1616.push(value) }, true)
-    loop value in visit_exprs_1616 { expression_lambda_bound_scan_node(ast_names, tables, own, name, forward, ^scan, value) }
-    scan
 }
 
 LambdaBoundTailUse: struct {
@@ -1100,12 +1218,15 @@ LambdaBoundTailUse: struct {
     saw_use: Bool,
 }
 
-expression_lambda_bound_tail_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], start_index: Int, name: String, forward: Bool) -> LambdaBoundTailUse {
+expression_lambda_bound_tail_use_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], start_index: Int, target: names_mod.Name, name: String, forward: Bool, visit_exprs: ^[foundation.ExprNode]) -> LambdaBoundTailUse {
     if start_index >= statements.len() { return LambdaBoundTailUse{non_direct: false, saw_use: false} }
     ^saw_use: false
     ^index: start_index
     loop index < statements.len() {
-        scan: expression_lambda_bound_statement_scan(ast_names, tables, own, statements[index], name, forward)
+        ^scan: expression_lambda_bound_scan_empty()
+        visit_exprs.clear()
+        walk.ast_visit_statement(tables, own, statements[index], fn(^visit_exprs, value: foundation.ExprNode) { visit_exprs.push(value) }, true)
+        loop value in visit_exprs { expression_lambda_bound_scan_node_id(ast_names, tables, own, target, name, forward, ^scan, value) }
         if scan.nested || scan.mentions > scan.direct {
             return LambdaBoundTailUse{non_direct: true, saw_use: true}
         }
@@ -1115,15 +1236,27 @@ expression_lambda_bound_tail_use: fn(ast_names: names_mod.NameTable, tables: fou
     LambdaBoundTailUse{non_direct: false, saw_use: saw_use}
 }
 
+expression_lambda_bound_trailing_use_id: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, trailing: foundation.ExprNode, target: names_mod.Name, name: String, forward: Bool, visit_exprs: ^[foundation.ExprNode]) -> LambdaBoundTailUse {
+    ^scan: expression_lambda_bound_scan_empty()
+    visit_exprs.clear()
+    walk.ast_visit_expr(tables, own, trailing, fn(^visit_exprs, value: foundation.ExprNode) { visit_exprs.push(value) })
+    loop value in visit_exprs { expression_lambda_bound_scan_node_id(ast_names, tables, own, target, name, forward, ^scan, value) }
+    non_direct: scan.nested || scan.mentions > scan.direct
+    LambdaBoundTailUse{non_direct: non_direct, saw_use: non_direct || scan.called || scan.direct > 0}
+}
+
+expression_lambda_bound_tail_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], start_index: Int, name: String, forward: Bool) -> LambdaBoundTailUse {
+    target: names_mod.name_find(ast_names, name) ?? names_mod.Name{id: U32{4294967295}}
+    ^visit_exprs: [foundation.ExprNode]{}
+    expression_lambda_bound_tail_use_id(ast_names, tables, own, statements, start_index, target, name, forward, ^visit_exprs)
+}
+
 // A body's trailing value (its last line, checked after its statements)
 // read as one more statement of its tail.
 expression_lambda_bound_trailing_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, trailing: foundation.ExprNode, name: String, forward: Bool) -> LambdaBoundTailUse {
-    ^scan: expression_lambda_bound_scan_empty()
-    ^visit_exprs_1644: [foundation.ExprNode]{}
-    walk.ast_visit_expr(tables, own, trailing, fn(^visit_exprs_1644, value: foundation.ExprNode) { visit_exprs_1644.push(value) })
-    loop value in visit_exprs_1644 { expression_lambda_bound_scan_node(ast_names, tables, own, name, forward, ^scan, value) }
-    non_direct: scan.nested || scan.mentions > scan.direct
-    LambdaBoundTailUse{non_direct: non_direct, saw_use: non_direct || scan.called || scan.direct > 0}
+    target: names_mod.name_find(ast_names, name) ?? names_mod.Name{id: U32{4294967295}}
+    ^visit_exprs: [foundation.ExprNode]{}
+    expression_lambda_bound_trailing_use_id(ast_names, tables, own, trailing, target, name, forward, ^visit_exprs)
 }
 
 expression_lambda_bound_expr_mut_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, name: String) -> Bool {
@@ -1138,13 +1271,24 @@ expression_lambda_bound_expr_mut_use: fn(ast_names: names_mod.NameTable, tables:
             return expression_lambda_bound_expr_mut_use(ast_names, tables, own, value, name)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, expr)
-            call: call_view.call
-            loop argument in call.args {
-                if argument.convention == foundation.AccessConvention.Write && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) {
-                    return true
+            if overlay.ast_over_owns_expr(own, expr) {
+                row: Int{expr.id - own.expr_base}
+                call: own.calls[Int{own.expr_a[row]}]
+                loop argument in call.args {
+                    if argument.convention == foundation.AccessConvention.Write && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) {
+                        return true
+                    }
+                    if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument.expr, name) { return true }
                 }
-                if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument.expr, name) { return true }
+            } else {
+                row: Int{expr.id - tables.expr_base}
+                call: tables.calls[Int{tables.expr_a[row]}]
+                loop argument in call.args {
+                    if argument.convention == foundation.AccessConvention.Write && shared3.expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) {
+                        return true
+                    }
+                    if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument.expr, name) { return true }
+                }
             }
         }
         .CallValue -> {
@@ -1261,7 +1405,7 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
             assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
             target: foundation.ast_over_lvalue(tables, own, assign_view.place)
             value: assign_view.value
-            if target == .Local(target_name, _) && foundation.ast_over_name_text(ast_names, own, target_name) == name { return true }
+            if target == .Local(target_name, _) && lambda_name_is(ast_names, own, target_name, name) { return true }
             if target == .Index(base, index, _, _) && (shared3.expression_lambda_bound_expr_use(ast_names, tables, own, base, name) || shared3.expression_lambda_bound_expr_use(ast_names, tables, own, index, name)) {
                 return true
             }
@@ -1334,7 +1478,7 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
                     }
                 }
             }
-            return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, body, name)
         }
         .Marked -> {
             marked_view: foundation.ast_over_stmt_marked(tables, own, statement)
@@ -1349,8 +1493,7 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
                     if expression_lambda_bound_expr_mut_use(ast_names, tables, own, reason, name) { return true }
                 }
                 .Switched(marker) -> {
-                    marker_name: foundation.ast_over_name_text(ast_names, own, marker.name)
-                    if marker_name == marker_names.MARKER_PRE || marker_name == marker_names.MARKER_POST {
+                    if lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_PRE) || lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_POST) {
                         loop arg in marker.args {
                             if arg == .Expr(value) && expression_lambda_bound_expr_mut_use(ast_names, tables, own, value, name) { return true }
                         }
@@ -1358,22 +1501,22 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
                 }
                 .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
             }
-            return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, body, name)
         }
         .Defer -> {
             defer_view: foundation.ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, body, name)
         }
         .TaskGroup -> {
             task_group_view: foundation.ast_over_stmt_task_group(tables, own, statement)
             body: task_group_view.body
-            return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, body, name)
         }
         .ComptimeBlock -> {
             comptime_block_view: foundation.ast_over_stmt_comptime_block(tables, own, statement)
             body: comptime_block_view.body
-            return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, body, name)
         }
         .Switch -> {
             switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
@@ -1384,8 +1527,8 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
             loop arm in arms {
                 if expression_lambda_bound_statements_mut_use(ast_names, tables, own, arm.body, name) { return true }
             }
-            if else_body != None {
-                return expression_lambda_bound_statements_mut_use(ast_names, tables, own, else_body.copy(), name)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, else_stmts, name)
             }
         }
         .ComptimeIf -> {
@@ -1393,11 +1536,11 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
             condition: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            if expression_lambda_bound_expr_mut_use(ast_names, tables, own, condition, name) || expression_lambda_bound_statements_mut_use(ast_names, tables, own, then_body.copy(), name) {
+            if expression_lambda_bound_expr_mut_use(ast_names, tables, own, condition, name) || expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, then_body, name) {
                 return true
             }
-            if else_body != None {
-                return expression_lambda_bound_statements_mut_use(ast_names, tables, own, else_body.copy(), name)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, else_stmts, name)
             }
         }
         .ComptimeSwitch -> {
@@ -1409,8 +1552,8 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
             loop arm in arms {
                 if expression_lambda_bound_statements_mut_use(ast_names, tables, own, arm.body, name) { return true }
             }
-            if else_body != None {
-                return expression_lambda_bound_statements_mut_use(ast_names, tables, own, else_body.copy(), name)
+            if else_body == .Val(else_stmts) {
+                return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, else_stmts, name)
             }
         }
         .ScopeMember -> {
@@ -1420,9 +1563,16 @@ expression_lambda_bound_statement_mut_use: fn(ast_names: names_mod.NameTable, ta
             loop argument in args {
                 if expression_lambda_bound_expr_mut_use(ast_names, tables, own, argument, name) { return true }
             }
-            return expression_lambda_bound_statements_mut_use(ast_names, tables, own, body.copy(), name)
+            return expression_lambda_bound_view_statements_mut_use(ast_names, tables, own, body, name)
         }
         .AuthorityScope -> {}
+    }
+    false
+}
+
+priv expression_lambda_bound_view_statements_mut_use: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: View<foundation.StmtNode>, name: String) -> Bool {
+    loop statement in statements {
+        if expression_lambda_bound_statement_mut_use(ast_names, tables, own, statement, name) { return true }
     }
     false
 }
@@ -1434,42 +1584,282 @@ expression_lambda_bound_statements_mut_use: fn(ast_names: names_mod.NameTable, t
     false
 }
 
+priv expression_lambda_bound_record_name: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, name: names_mod.Name, shadowed: [names_mod.Name], out: ^[names_mod.Name]) {
+    loop s in shadowed {
+        if lambda_same_name(ast_names, own, s, name) { return }
+    }
+    loop existing in out {
+        if lambda_same_name(ast_names, own, existing, name) { return }
+    }
+    out.push(name)
+}
+
+priv expression_lambda_bound_collect_opt_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode?, shadowed: ^[names_mod.Name], out: ^[names_mod.Name]) {
+    if value == .Val(actual) {
+        expression_lambda_bound_collect_expr(ast_names, tables, own, actual, ^shadowed, ^out)
+    }
+}
+
+priv expression_lambda_bound_collect_view_stmts: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: View<foundation.StmtNode>, shadowed: ^[names_mod.Name], out: ^[names_mod.Name]) {
+    loop statement in statements {
+        expression_lambda_bound_collect_stmt(ast_names, tables, own, statement, ^shadowed, ^out)
+    }
+}
+
+priv expression_lambda_bound_collect_stmts: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], shadowed: ^[names_mod.Name], out: ^[names_mod.Name]) {
+    loop statement in statements {
+        expression_lambda_bound_collect_stmt(ast_names, tables, own, statement, ^shadowed, ^out)
+    }
+}
+
+priv expression_lambda_bound_collect_stmt: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, shadowed: ^[names_mod.Name], out: ^[names_mod.Name]) {
+    if foundation.ast_over_stmt_kind(tables, own, statement) == {
+        .Expr -> {
+            expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_stmt_expr(tables, own, statement).expr, ^shadowed, ^out)
+        }
+        .Val -> {
+            expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_stmt_val(tables, own, statement).binding.init, ^shadowed, ^out)
+        }
+        .Assign -> {
+            assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
+            target: foundation.ast_over_lvalue(tables, own, assign_view.place)
+            if target == .Local(target_name, _) {
+                expression_lambda_bound_record_name(ast_names, own, target_name, shadowed, ^out)
+            }
+            expression_lambda_bound_collect_expr(ast_names, tables, own, assign_view.value, ^shadowed, ^out)
+        }
+        .Return -> {
+            expression_lambda_bound_collect_opt_expr(ast_names, tables, own, foundation.ast_over_stmt_return(tables, own, statement).value, ^shadowed, ^out)
+        }
+        .Jump -> {
+            expression_lambda_bound_collect_opt_expr(ast_names, tables, own, foundation.ast_over_stmt_jump(tables, own, statement).value, ^shadowed, ^out)
+        }
+        .Loop -> {
+            loop_view: foundation.ast_over_stmt_loop(tables, own, statement)
+            if loop_view.head == {
+                .Forever -> {}
+                .While(condition) -> { expression_lambda_bound_collect_expr(ast_names, tables, own, condition, ^shadowed, ^out) }
+                .For(_, _, _, kind, _) -> {
+                    if kind == {
+                        .Range(start, end, step, _) -> {
+                            expression_lambda_bound_collect_expr(ast_names, tables, own, start, ^shadowed, ^out)
+                            expression_lambda_bound_collect_expr(ast_names, tables, own, end, ^shadowed, ^out)
+                            expression_lambda_bound_collect_opt_expr(ast_names, tables, own, step, ^shadowed, ^out)
+                        }
+                        .In(collection, step, _) | .InMut(collection, step, _) -> {
+                            expression_lambda_bound_collect_expr(ast_names, tables, own, collection, ^shadowed, ^out)
+                            expression_lambda_bound_collect_opt_expr(ast_names, tables, own, step, ^shadowed, ^out)
+                        }
+                    }
+                }
+                .Counted(init, condition, step) -> {
+                    expression_lambda_bound_collect_expr(ast_names, tables, own, init.init, ^shadowed, ^out)
+                    expression_lambda_bound_collect_expr(ast_names, tables, own, condition, ^shadowed, ^out)
+                    if step == .Val(step_stmt) { expression_lambda_bound_collect_stmt(ast_names, tables, own, step_stmt, ^shadowed, ^out) }
+                }
+            }
+            expression_lambda_bound_collect_view_stmts(ast_names, tables, own, loop_view.body, ^shadowed, ^out)
+        }
+        .Marked -> {
+            marked_view: foundation.ast_over_stmt_marked(tables, own, statement)
+            if marked_view.kind == {
+                .ContextBlock(fields) -> {
+                    loop field in fields { expression_lambda_bound_collect_expr(ast_names, tables, own, field.value, ^shadowed, ^out) }
+                }
+                .AssumeDet(_, reason) -> { expression_lambda_bound_collect_expr(ast_names, tables, own, reason, ^shadowed, ^out) }
+                .Switched(marker) -> {
+                    if lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_PRE) || lambda_name_is(ast_names, own, marker.name, marker_names.MARKER_POST) {
+                        loop arg in marker.args {
+                            if arg == .Expr(value) { expression_lambda_bound_collect_expr(ast_names, tables, own, value, ^shadowed, ^out) }
+                        }
+                    }
+                }
+                .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Live | .Transact(_) -> {}
+            }
+            expression_lambda_bound_collect_view_stmts(ast_names, tables, own, marked_view.body, ^shadowed, ^out)
+        }
+        .Defer -> { expression_lambda_bound_collect_view_stmts(ast_names, tables, own, foundation.ast_over_stmt_defer(tables, own, statement).body, ^shadowed, ^out) }
+        .TaskGroup -> { expression_lambda_bound_collect_view_stmts(ast_names, tables, own, foundation.ast_over_stmt_task_group(tables, own, statement).body, ^shadowed, ^out) }
+        .ComptimeBlock -> { expression_lambda_bound_collect_view_stmts(ast_names, tables, own, foundation.ast_over_stmt_comptime_block(tables, own, statement).body, ^shadowed, ^out) }
+        .Switch -> {
+            switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, switch_view.subject, ^shadowed, ^out)
+            loop arm in switch_view.arms { expression_lambda_bound_collect_stmts(ast_names, tables, own, arm.body, ^shadowed, ^out) }
+            if switch_view.else_body == .Val(else_stmts) { expression_lambda_bound_collect_view_stmts(ast_names, tables, own, else_stmts, ^shadowed, ^out) }
+        }
+        .ComptimeIf -> {
+            comptime_if_view: foundation.ast_over_stmt_comptime_if(tables, own, statement)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, comptime_if_view.cond, ^shadowed, ^out)
+            expression_lambda_bound_collect_view_stmts(ast_names, tables, own, comptime_if_view.then_body, ^shadowed, ^out)
+            if comptime_if_view.else_body == .Val(else_stmts) { expression_lambda_bound_collect_view_stmts(ast_names, tables, own, else_stmts, ^shadowed, ^out) }
+        }
+        .ComptimeSwitch -> {
+            comptime_switch_view: foundation.ast_over_stmt_comptime_switch(tables, own, statement)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, comptime_switch_view.subject, ^shadowed, ^out)
+            loop arm in comptime_switch_view.arms { expression_lambda_bound_collect_stmts(ast_names, tables, own, arm.body, ^shadowed, ^out) }
+            if comptime_switch_view.else_body == .Val(else_stmts) { expression_lambda_bound_collect_view_stmts(ast_names, tables, own, else_stmts, ^shadowed, ^out) }
+        }
+        .ScopeMember -> {
+            scope_member_view: foundation.ast_over_stmt_scope_member(tables, own, statement)
+            loop argument in scope_member_view.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument, ^shadowed, ^out) }
+            expression_lambda_bound_collect_view_stmts(ast_names, tables, own, scope_member_view.body, ^shadowed, ^out)
+        }
+        .Emit -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_stmt_emit(tables, own, statement).value, ^shadowed, ^out) }
+        .DeferClose -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_stmt_defer_close(tables, own, statement).close, ^shadowed, ^out) }
+        .AuthorityScope -> {}
+    }
+}
+
+priv expression_lambda_bound_collect_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, shadowed: ^[names_mod.Name], out: ^[names_mod.Name]) {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
+        .Ident -> {
+            expression_lambda_bound_record_name(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name, shadowed, ^out)
+        }
+        .Call -> {
+            if overlay.ast_over_owns_expr(own, expr) {
+                row: Int{expr.id - own.expr_base}
+                call: own.calls[Int{own.expr_a[row]}]
+                expression_lambda_bound_record_name(ast_names, own, call.name, shadowed, ^out)
+                loop argument in call.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
+            } else {
+                row: Int{expr.id - tables.expr_base}
+                call: tables.calls[Int{tables.expr_a[row]}]
+                expression_lambda_bound_record_name(ast_names, own, call.name, shadowed, ^out)
+                loop argument in call.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
+            }
+        }
+        .CallValue -> {
+            call_value_view: foundation.ast_over_expr_call_value(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, call_value_view.callee, ^shadowed, ^out)
+            loop argument in call_value_view.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
+        }
+        .MethodCall -> {
+            method_call_view: foundation.ast_over_expr_method_call(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, method_call_view.receiver, ^shadowed, ^out)
+            loop argument in method_call_view.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
+        }
+        .OptMethodCall -> {
+            opt_method_call_view: foundation.ast_over_expr_opt_method_call(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, opt_method_call_view.receiver, ^shadowed, ^out)
+            loop argument in opt_method_call_view.args { expression_lambda_bound_collect_expr(ast_names, tables, own, argument.expr, ^shadowed, ^out) }
+        }
+        .Binary -> {
+            binary_view: foundation.ast_over_expr_binary(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, binary_view.left, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, binary_view.right, ^shadowed, ^out)
+        }
+        .Unary -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_unary(tables, own, expr).operand, ^shadowed, ^out) }
+        .Deref -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_deref(tables, own, expr).value, ^shadowed, ^out) }
+        .RawOf -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_raw_of(tables, own, expr).value, ^shadowed, ^out) }
+        .Copy -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_copy(tables, own, expr).value, ^shadowed, ^out) }
+        .Place -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_place(tables, own, expr).value, ^shadowed, ^out) }
+        .Tainted -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_tainted(tables, own, expr).value, ^shadowed, ^out) }
+        .Present -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_present(tables, own, expr).value, ^shadowed, ^out) }
+        .Ok -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_ok(tables, own, expr).value, ^shadowed, ^out) }
+        .Err -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_err(tables, own, expr).value, ^shadowed, ^out) }
+        .Paren -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value, ^shadowed, ^out) }
+        .Index -> {
+            index_view: foundation.ast_over_expr_index(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, index_view.base, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, index_view.index, ^shadowed, ^out)
+        }
+        .Slice -> {
+            slice_view: foundation.ast_over_expr_slice(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, slice_view.base, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, slice_view.start, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, slice_view.end, ^shadowed, ^out)
+            expression_lambda_bound_collect_opt_expr(ast_names, tables, own, slice_view.range, ^shadowed, ^out)
+        }
+        .Range -> {
+            range_view: foundation.ast_over_expr_range(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, range_view.start, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, range_view.end, ^shadowed, ^out)
+        }
+        .Field -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_field(tables, own, expr).base, ^shadowed, ^out) }
+        .OptField -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_opt_field(tables, own, expr).base, ^shadowed, ^out) }
+        .ListLit -> {
+            loop item in foundation.ast_over_expr_list_lit(tables, own, expr).elements { expression_lambda_bound_collect_expr(ast_names, tables, own, item, ^shadowed, ^out) }
+        }
+        .Spread -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_spread(tables, own, expr).value, ^shadowed, ^out) }
+        .MemberSpread -> { expression_lambda_bound_collect_expr(ast_names, tables, own, foundation.ast_over_expr_member_spread(tables, own, expr).base, ^shadowed, ^out) }
+        .MapLit -> {
+            loop entry in foundation.ast_over_expr_map_lit(tables, own, expr).entries {
+                expression_lambda_bound_collect_expr(ast_names, tables, own, entry.key, ^shadowed, ^out)
+                expression_lambda_bound_collect_expr(ast_names, tables, own, entry.value, ^shadowed, ^out)
+            }
+        }
+        .If -> {
+            if_view: foundation.ast_over_expr_if(tables, own, expr)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, if_view.cond, ^shadowed, ^out)
+            expression_lambda_bound_collect_view_stmts(ast_names, tables, own, if_view.then_body, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, if_view.then_value, ^shadowed, ^out)
+            expression_lambda_bound_collect_view_stmts(ast_names, tables, own, if_view.else_body, ^shadowed, ^out)
+            expression_lambda_bound_collect_expr(ast_names, tables, own, if_view.else_value, ^shadowed, ^out)
+        }
+        .Lambda -> {
+            inner: foundation.ast_over_expr_lambda(tables, own, expr).lambda
+            saved_shadowed: shadowed.len()
+            loop parameter in inner.params { shadowed.push(parameter.name) }
+            loop capture in inner.take_names { expression_lambda_bound_record_name(ast_names, own, capture.name, shadowed, ^out) }
+            if inner.body == .Expr(value) { expression_lambda_bound_collect_expr(ast_names, tables, own, value, ^shadowed, ^out) }
+            if inner.body == .Block(body) { expression_lambda_bound_collect_stmts(ast_names, tables, own, body, ^shadowed, ^out) }
+            loop shadowed.len() > saved_shadowed { _: shadowed.pop() }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .CompareChain | .UnitLit | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .TupleLit | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+    }
+}
+
+priv expression_lambda_bound_collect_body_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, lambda: foundation.Lambda) -> [names_mod.Name] {
+    ^shadowed: [names_mod.Name]{}
+    loop parameter in lambda.params { shadowed.push(parameter.name) }
+    ^out: [names_mod.Name]{}
+    if lambda.body == .Expr(value) {
+        expression_lambda_bound_collect_expr(ast_names, tables, own, value, ^shadowed, ^out)
+    }
+    if lambda.body == .Block(body) {
+        expression_lambda_bound_collect_stmts(ast_names, tables, own, body, ^shadowed, ^out)
+    }
+    out
+}
+
 // S47/M2: a direct-call-only bound lambda borrows the changeable locals it writes, so
 // every write lands on the owner. Without a written local, copyable captures
 // are copied at closure creation (the escaping route). `written` names the
 // locals the checked body is known to write beyond its visible assignments.
 expression_lambda_bound_capture_escapes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, lambda: foundation.Lambda, written: [String], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool? {
-    parameter_names: [loop parameter in lambda.params { parameter.name }]
+    ast_names: program.registration_graph.interner.names
+    mentioned: expression_lambda_bound_collect_body_names(ast_names, tables, check.tables_own, lambda)
     ^used_indexes: [Int]{}
-    ^mutated_flags: [Bool]{}
-    ^writes_local: false
-    ^index: 0
-    loop index < check.scopes.bindings.len() {
-        candidate: check.scopes.bindings[index]
-        index += 1
+    loop m_name in mentioned {
+        active_index: lambda_scope_resolve_name_at(ast_names, check.tables_own, check.scopes, m_name, lambda.span) ?? skip
+        candidate: check.scopes.bindings[active_index]
         if candidate.frame < 0 { skip }
         // A module the body reads through its name is no value to capture.
         if candidate.symbol.kind == types.SymbolKind.Import || candidate.symbol.kind == types.SymbolKind.Module { skip }
-        active_index: shared3.scope_resolve_index_at(check.scopes, candidate.symbol.name, lambda.span) ?? skip
-        if check.scopes.bindings[active_index].symbol.id != candidate.symbol.id { skip }
-        ^skip_parameter: false
-        loop parameter_name in parameter_names {
-            if candidate.symbol.name == shared3.name_text2(program, check.context, parameter_name) { skip_parameter = true }
+        if !used_indexes.contains(active_index) { used_indexes.push(active_index) }
+    }
+    // Keep ascending binding-table order, matching a linear bindings scan.
+    loop i in 1..<used_indexes.len() {
+        key_idx: used_indexes[i]
+        ^j: i
+        loop j > 0 && used_indexes[j - 1] > key_idx {
+            used_indexes[j] = used_indexes[j - 1]
+            j -= 1
         }
-        if skip_parameter { skip }
-        ^used: false
+        used_indexes[j] = key_idx
+    }
+    ^mutated_flags: [Bool]{}
+    ^writes_local: false
+    loop active_index in used_indexes {
+        candidate: check.scopes.bindings[active_index]
         ^mutated: false
         if lambda.body == .Expr(value) {
-            used = shared3.expression_lambda_bound_expr_use(program.registration_graph.interner.names, tables, check.tables_own, value, candidate.symbol.name)
-            mutated = expression_lambda_bound_expr_mut_use(program.registration_graph.interner.names, tables, check.tables_own, value, candidate.symbol.name)
+            mutated = expression_lambda_bound_expr_mut_use(ast_names, tables, check.tables_own, value, candidate.symbol.name)
         }
         if lambda.body == .Block(body) {
-            used = shared3.expression_lambda_bound_statements_use(program.registration_graph.interner.names, tables, check.tables_own, body, candidate.symbol.name)
-            mutated = expression_lambda_bound_statements_mut_use(program.registration_graph.interner.names, tables, check.tables_own, body, candidate.symbol.name)
+            mutated = expression_lambda_bound_statements_mut_use(ast_names, tables, check.tables_own, body, candidate.symbol.name)
         }
         if !mutated && written.contains(candidate.symbol.name) { mutated = true }
-        if !used { skip }
-        used_indexes.push(index - 1)
         mutated_flags.push(mutated)
         // A name the header lists is changed in place, a `Shared` one too
         // (its handle is reassigned): the lambda borrows it.
@@ -1477,7 +1867,7 @@ expression_lambda_bound_capture_escapes: fn(type_delta: ^[foundation.InternerDel
         candidate_sv: shared3.binding_flag(candidate, shared3.BINDING_FLAG_STRING_VIEW)
         if mutated && candidate.mutable && !candidate_sv && !foundation.type_is_none(candidate.symbol.ty) {
             capture_ty: candidate.symbol.ty
-            shared: foundation.types_view(program.registration_graph.interner, type_delta, capture_ty) == .Shared(_)
+            shared: foundation.types_kind(program.registration_graph.interner, type_delta, capture_ty) == foundation.TypeKind.Shared
             if listed || (!shared && !expression_lambda_is_view_type(program.registration_graph.interner, type_delta, capture_ty, candidate_sv)) {
                 writes_local = true
             }
@@ -1494,7 +1884,7 @@ expression_lambda_bound_capture_escapes: fn(type_delta: ^[foundation.InternerDel
     loop used_index in used_indexes {
         guard_row: shared3.scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, used_index)
         guard_ty_id: guard_row.symbol.ty
-        if foundation.type_is_none(guard_ty_id) { skip }
+        if foundation.type_is_none(guard_ty_id) || lambda_type_cannot_hold_guard(program.registration_graph.interner, type_delta, guard_ty_id) { skip }
         ^seen: [String]{}
         if shared3.stmt_contains_shared_guard(^type_delta, guard_ty_id, program, environment, check, ^seen) {
             return Val(false)
@@ -1512,7 +1902,7 @@ expression_lambda_bound_capture_escapes: fn(type_delta: ^[foundation.InternerDel
         if expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty_id, cand_sv) {
             return Val(false)
         }
-        shared_capture: foundation.types_view(program.registration_graph.interner, type_delta, capture_ty_id) == .Shared(_)
+        shared_capture: foundation.types_kind(program.registration_graph.interner, type_delta, capture_ty_id) == foundation.TypeKind.Shared
         if mutated && candidate.mutable && (!shared_capture || expression_lambda_header_lists(program, check.context, lambda, candidate.symbol.name)) { skip }
         facts: shared3.classify(^type_delta, capture_ty_id, shared3.Intent.Clone, environment, program, check.context.generic_params, cand_sv)
         if !facts.complete { return None }
@@ -1532,26 +1922,16 @@ expression_lambda_header_lists: fn(program: shared3.ProgramTables, context: shar
 // Whether the lambda `lambda`, about to be bound, reads an outer local that
 // holds a guard (`SharedGuard<T>`, a Shared or a local Cell one).
 expression_lambda_bound_holds_guard: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, lambda: foundation.Lambda, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
-    parameter_names: [loop parameter in lambda.params { shared3.name_text2(program, check.context, parameter.name) }]
-    ^index: 0
-    loop index < check.scopes.bindings.len() {
-        candidate: check.scopes.bindings[index]
-        index += 1
-        if candidate.frame < 0 { skip }
-        if candidate.symbol.kind == types.SymbolKind.Function || foundation.type_is_none(candidate.symbol.ty) || parameter_names.contains(candidate.symbol.name) { skip }
-        active_index: shared3.scope_resolve_index_at(check.scopes, candidate.symbol.name, lambda.span) ?? skip
-        if check.scopes.bindings[active_index].symbol.id != candidate.symbol.id { skip }
-        ^used: false
-        if lambda.body == .Expr(value) {
-            used = shared3.expression_lambda_bound_expr_use(program.registration_graph.interner.names, tables, check.tables_own, value, candidate.symbol.name)
-        }
-        if lambda.body == .Block(body) {
-            used = shared3.expression_lambda_bound_statements_use(program.registration_graph.interner.names, tables, check.tables_own, body, candidate.symbol.name)
-        }
-        if !used { skip }
-        row: shared3.scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, index - 1)
+    ast_names: program.registration_graph.interner.names
+    mentioned: expression_lambda_bound_collect_body_names(ast_names, tables, check.tables_own, lambda)
+    loop m_name in mentioned {
+        active_index: lambda_scope_resolve_name_at(ast_names, check.tables_own, check.scopes, m_name, lambda.span) ?? skip
+        candidate: check.scopes.bindings[active_index]
+        if candidate.frame < 0 || candidate.symbol.kind == types.SymbolKind.Function || foundation.type_is_none(candidate.symbol.ty) { skip }
+        if lambda_type_cannot_hold_guard(program.registration_graph.interner, type_delta, candidate.symbol.ty) { skip }
+        row: shared3.scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, active_index)
         guard_ty_id: row.symbol.ty
-        if foundation.type_is_none(guard_ty_id) { skip }
+        if foundation.type_is_none(guard_ty_id) || lambda_type_cannot_hold_guard(program.registration_graph.interner, type_delta, guard_ty_id) { skip }
         ^seen: [String]{}
         if shared3.stmt_contains_shared_guard(^type_delta, guard_ty_id, program, environment, check, ^seen) {
             return true
@@ -2179,10 +2559,11 @@ expression_lambda_refused_crossing: fn(type_delta: [foundation.InternerDelta], t
 
 expression_lambda_is_view_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, string_view: Bool) -> Bool {
     if string_view { return true }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> return name == "View" || name == "ViewMut" || name == "ViewIter"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Apply {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+        return name == "View" || name == "ViewMut" || name == "ViewIter"
     }
+    false
 }
 
 priv expression_lambda_type_holds_view: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names_mod.ModuleID, ty: foundation.TypeID, string_view: Bool) -> Bool {
@@ -2328,7 +2709,7 @@ expression_lambda_tail_is_unit: fn(type_delta: ^[foundation.InternerDelta], tabl
     shared3.ownership_fork_close(^check.state, fork)
     shared3.check_context_rollback(^check.context, ^^context_mark)
     shared3.scope_rollback(^check.scopes, scope_mark)
-    if checked == .Val(typed) { return foundation.types_view(program.registration_graph.interner, type_delta, typed.ty) == foundation.TypeView.Named{name: "Unit"} }
+    if checked == .Val(typed) { return typed.ty == foundation.TYPE_ID_UNIT }
     false
 }
 
@@ -2438,15 +2819,14 @@ expression_lambda_merge_context_facts: fn(source: ^shared3.CheckContext, target:
 }
 
 expression_lambda_type_is_result: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == .Result(_, _) { return true }
-    false
+    foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Result
 }
 
 // A body whose last line never produces a value (an `if` whose every arm
 // returns) hands back what its `return`s gave: that row is the callback's
 // type, not `Never`, so a task joins to the value it returned.
 expression_lambda_diverging_tail: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tail: foundation.TypeID, returned: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, tail) == .Never && !foundation.type_is_none(returned) && !(foundation.types_view(type_table, type_delta, returned) == .Result(_, _)) { return foundation.TypeID{id: returned.id} }
+    if tail == foundation.TYPE_ID_NEVER && !foundation.type_is_none(returned) && foundation.types_kind(type_table, type_delta, returned) != foundation.TypeKind.Result { return foundation.TypeID{id: returned.id} }
     foundation.TypeID{id: tail.id}
 }
 
@@ -2456,10 +2836,10 @@ expression_lambda_expects_http_handler: fn(type_delta: ^[foundation.InternerDelt
     wanted: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(wanted) { return false }
     hoisted_val_3: shared3.call_resolved_type(^type_delta, wanted, environment, program)
-    if foundation.types_view(program.registration_graph.interner, type_delta, hoisted_val_3) == {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, hoisted_val_3) == {
         .Never -> core_modules.core_identity_is("Never", "core.http.server", "HTTPHandler")
-        .Named(name) -> core_modules.core_identity_is(name, "core.http.server", "HTTPHandler")
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Named -> core_modules.core_identity_is(type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, hoisted_val_3), "core.http.server", "HTTPHandler")
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
@@ -2484,15 +2864,17 @@ expression_lambda_http_handler: fn(type_delta: ^[foundation.InternerDelta], tabl
     // to the handler the slot expects.
     built: shared3.call_core_check_source_owned(^type_delta, tables, target, "HTTPHandler", [foundation.TypeID]{}, source_args, span, foundation.type_none(), program, environment, ^check) ?? return None
     if !expression_lambda_never_rail(program.registration_graph.interner, type_delta, built.ty) {
-        return shared3.expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)
+        return shared3.expr_expected_owned(^type_delta, ^^built, expected, environment, program, ^check.diagnostics)
     }
     handler_value: shared3.expression_propagated(program.registration_graph.interner, type_delta, built, foundation.TTryConvert.NoConversion, span) ?? return None
-    shared3.expr_expected(^type_delta, handler_value, expected, environment, program, ^check.diagnostics)
+    shared3.expr_expected_owned(^type_delta, ^^handler_value, expected, environment, program, ^check.diagnostics)
 }
 
 expression_lambda_never_rail: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, error) {
-        return shared3.expr_unwrap_tag(type_table, type_delta, error) == (foundation.TYPE_ID_NEVER)
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        error: type_i_ds.types_b_type(type_table, type_delta, unwrapped)
+        return shared3.expr_unwrap_tag(type_table, type_delta, error) == foundation.TYPE_ID_NEVER
     }
     false
 }
@@ -2692,7 +3074,7 @@ expression_lambda_return_fits: fn(type_delta: ^[foundation.InternerDelta], requi
 // match whose arms build it (`if f() == { .Ok(b) -> Ok(b) … }`); any other
 // value is the success row it is lifted into.
 expression_lambda_uses_expected_ret: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, expected_ret: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
-    (!foundation.type_is_none(expected_ret) && foundation.types_view(program.registration_graph.interner, type_delta, expected_ret) == .Result(_, _)) && (shared3.stmt_is_written_carrier(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, expected_ret, check.scopes) || shared3.stmt_return_expr_is_carrier(^type_delta, tables, value, expected_ret, program, environment, check))
+    (!foundation.type_is_none(expected_ret) && foundation.types_kind(program.registration_graph.interner, type_delta, expected_ret) == foundation.TypeKind.Result) && (shared3.stmt_is_written_carrier(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, expected_ret, check.scopes) || shared3.stmt_return_expr_is_carrier(^type_delta, tables, value, expected_ret, program, environment, check))
 }
 
 // The record a lambda with no written result ends its body in, such as
@@ -2960,7 +3342,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
         }
         if !foundation.type_is_none(expected) && convention == foundation.AccessConvention.Read { shared3.scope_mark_lent_parameter(^check.scopes, shared3.name_text2(program, check.context, parameter.name), lender) }
         param_conventions.push(convention)
-        if check.context.lambda_lending_views && foundation.types_view(program.registration_graph.interner, type_delta, parameter_type) == .Apply(view_name, view_args) && view_name == "ViewMut" && view_args.len() == 1 {
+        if check.context.lambda_lending_views && foundation.types_kind(program.registration_graph.interner, type_delta, parameter_type) == foundation.TypeKind.Apply && foundation.types_child_count(program.registration_graph.interner, type_delta, parameter_type) == 1 && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, parameter_type) == "ViewMut" {
             shared3.ownership_declare_binding(^lambda_state, parameter_symbol, true)
             // copy: the parameter keeps its name; the place read owns one.
             parameter_read: foundation.ast_add_expr_ident(^check.tables_own, parameter.name, parameter.name_span, foundation.AST_NODE_GENERATED)
@@ -3186,7 +3568,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                     // An earlier `return` gave an open callback its type; the
                     // last line hands back the same type, or never produces a
                     // value (an `if` whose every arm returns).
-                    if !inline_loop && !foundation.type_is_none(lambda_context.callback_return_row) && !(foundation.types_view(program.registration_graph.interner, type_delta, lambda_context.callback_return_row) == .Result(_, _)) && !(foundation.types_view(program.registration_graph.interner, type_delta, checked_tail.ty) == .Never) && !shared3.type_assignable(program.registration_graph.interner, type_delta, lambda_context.callback_return_row, checked_tail.ty) {
+                    if !inline_loop && !foundation.type_is_none(lambda_context.callback_return_row) && foundation.types_kind(program.registration_graph.interner, type_delta, lambda_context.callback_return_row) != foundation.TypeKind.Result && checked_tail.ty != foundation.TYPE_ID_NEVER && !shared3.type_assignable(program.registration_graph.interner, type_delta, lambda_context.callback_return_row, checked_tail.ty) {
                         row: lambda_context.callback_return_row
                         check.diagnostics.push(shared3.callback_return_mismatch(program.registration_graph.interner, type_delta, row, checked_tail.ty, overlay.ast_over_expr_span(tables, check.tables_own, tail)))
                         return None
@@ -3538,7 +3920,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                         // direct `Group` parameter (E1110). A lambda's span ends
                         // where its expression body's span ends (a call's span is
                         // its name).
-                        escapes && !task_body && foundation.types_view(program.registration_graph.interner, type_delta, capture_ty) == (foundation.TypeView.Named{name: "Group"}) -> {
+                        escapes && !task_body && foundation.types_kind(program.registration_graph.interner, type_delta, capture_ty) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, capture_ty) == "Group" -> {
                             escape_span: if overlay.ast_over_lambda_single_expr_span(tables, check.tables_own, lambda.body) == .Val(body_span) { foundation.Span{start: lambda.span.start, end: body_span.end} } else { lambda.span }
                             check.diagnostics.push(shared3.error2("E1110", escape_span, "`{binding.symbol.name}` is a `Group` and cannot escape in a lambda", "a task group is a scoped spawn authority that may flow only through a direct function or method parameter", "move this work to a function or method that takes `{binding.symbol.name}: Group` and call it directly"))
                         }
@@ -3608,7 +3990,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                         explicit_move -> {
                             shared3.expression_lambda_append_name(^lambda_work.meta.moved_captures, binding.symbol.name)
                         }
-                        scoped_task && !explicit_move && !expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, capture_ty)) == .Shared(_) -> {
+                        scoped_task && !explicit_move && !expression_lambda_name_contains(lambda_work.meta.mut_captures, binding.symbol.name) && foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, capture_ty)) == foundation.TypeKind.Shared -> {
                             left_captures.push(captures.len() - 1)
                         }
                         else -> {
@@ -3757,14 +4139,15 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
         written_ret_id: if expected_ret == .Val(written3) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written3) } else { foundation.TYPE_ID_UNIT }
         !expression_lambda_type_is_result(program.registration_graph.interner, type_delta, written_ret_id)
     } else { false })
-    if plain_result && lambda_work.meta.fallible_propagation && foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) == .Result(success, _) {
-        fit_ty = success
+    if plain_result && lambda_work.meta.fallible_propagation && foundation.types_kind(program.registration_graph.interner, type_delta, ret_ty) == foundation.TypeKind.Result {
+        fit_ty = type_i_ds.types_a_type(program.registration_graph.interner, type_delta, ret_ty)
     }
     expected_ret_id5: if expected_ret == .Val(written4) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written4) } else { foundation.type_none() }
     if expected_ret != None && !expression_lambda_return_fits(^type_delta, foundation.type_or(expected_ret_id5, fit_ty), fit_ty, program, environment, check) {
         // The inferred carrier cannot fit a plain expected return: the failure
         // has no route out of this callback (E0403).
-        if lambda_work.meta.fallible_propagation && foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) == .Result(_, inferred_error) {
+        if lambda_work.meta.fallible_propagation && foundation.types_kind(program.registration_graph.interner, type_delta, ret_ty) == foundation.TypeKind.Result {
+            inferred_error: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, ret_ty)
             body_span: overlay.ast_over_lambda_single_expr_span(tables, check.tables_own, lambda.body) ?? lambda.span
             check.diagnostics.push(shared3.failure_no_carrier(program.registration_graph.interner, type_delta, inferred_error, body_span, true))
             return None
@@ -3778,18 +4161,16 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
     // Never instead of acquiring the default Err at the call site. A `task`
     // body is never called through a binding: its value is the task's `T`, and
     // `join` adds the one `TaskFailure` rail.
-    if foundation.type_is_none(expected) && !inline_loop && !task_body && !lambda_work.meta.fallible_propagation && foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) != (foundation.TypeView.Named{name: "Unit"}) {
-        has_carrier: if foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) == {
-            .Result(_, _) | .Option(_) | .Never -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-        }
+    if foundation.type_is_none(expected) && !inline_loop && !task_body && !lambda_work.meta.fallible_propagation && ret_ty != foundation.TYPE_ID_UNIT {
+        ret_kind: foundation.types_kind(program.registration_graph.interner, type_delta, ret_ty)
+        has_carrier: ret_kind == foundation.TypeKind.Result || ret_kind == foundation.TypeKind.Option || ret_kind == foundation.TypeKind.Never
         if !has_carrier {
             ret_ty = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: ret_ty, err: foundation.TYPE_ID_NEVER})
             lambda_work.meta.fallible_carrier = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, ret_ty))
         }
     }
     ^ret_slot: foundation.Type?{None}
-    if foundation.types_view(program.registration_graph.interner, type_delta, ret_ty) != (foundation.TypeView.Named{name: "Unit"}) { ret_slot = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, ret_ty)) }
+    if ret_ty != foundation.TYPE_ID_UNIT { ret_slot = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, ret_ty)) }
     // Replaced, not moved: the open `#Defer` above reads `lambda_context` when
     // this function ends, so its fields stay filled.
     lambda_return_provenance: replace(^lambda_context.return_view_provenance, None)
@@ -3912,7 +4293,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
         effect_scope: effect_scope.scope_descriptor("a lambda in {check.context.function_name}", "", false, written_row),
     }
     result: shared3.tree_node(program.registration_graph.interner, type_delta, fn_ty, shared3.TExprKind.Lambda{value: lambda_value}, lambda.span)
-    checked_opt: if arity_reported || ((host_callback || open_result) && (slot_result_open || failure_open)) { Val(result) } else { shared3.expr_expected(^type_delta, result, expected, environment, program, ^check.diagnostics) }
+    checked_opt: if arity_reported || ((host_callback || open_result) && (slot_result_open || failure_open)) { Val(result) } else { shared3.expr_expected_owned(^type_delta, ^^result, expected, environment, program, ^check.diagnostics) }
     if checked_opt == .None {
         shared3.ownership_note_lambda_body(^check.state, ^^lambda_state)
         return None
@@ -4019,9 +4400,12 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
 // takes the callback's carrier. A `Never` value stops before it returns
 // anything.
 expression_lambda_lift_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^shared3.TExpr, carrier: foundation.TypeID) -> shared3.TExpr {
-    if foundation.types_view(type_table, type_delta, carrier) == .Result(carrier_ok, _) {
-        if foundation.types_view(type_table, type_delta, value.ty) == .Result(value_ok, value_err) {
-            if foundation.types_view(type_table, type_delta, value_err) == (foundation.TypeView.Named{name: "Err"}) && foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, value_ok), foundation.types_syntax(type_table, type_delta, carrier_ok)) {
+    if foundation.types_kind(type_table, type_delta, carrier) == foundation.TypeKind.Result {
+        carrier_ok: type_i_ds.types_a_type(type_table, type_delta, carrier)
+        if foundation.types_kind(type_table, type_delta, value.ty) == foundation.TypeKind.Result {
+            value_ok: type_i_ds.types_a_type(type_table, type_delta, value.ty)
+            value_err: type_i_ds.types_b_type(type_table, type_delta, value.ty)
+            if foundation.types_kind(type_table, type_delta, value_err) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(type_table, type_delta, value_err) == "Err" && foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, value_ok), foundation.types_syntax(type_table, type_delta, carrier_ok)) {
                 ^rehomed: value
                 shared3.expr_retype(type_table, type_delta, ^rehomed, carrier)
                 return rehomed
@@ -4182,14 +4566,23 @@ expression_lambda_bound_expr_use: fn(ast_names: names_mod.NameTable, tables: fou
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, expr)
             value: ident_view.name
-            return foundation.ast_over_name_text(ast_names, own, value) == name
+            return lambda_name_is(ast_names, own, value, name)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, expr)
-            call: call_view.call
-            if foundation.ast_over_name_text(ast_names, own, call.name) == name { return true }
-            loop argument in call.args {
-                if expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) { return true }
+            if overlay.ast_over_owns_expr(own, expr) {
+                row: Int{expr.id - own.expr_base}
+                call: own.calls[Int{own.expr_a[row]}]
+                if lambda_name_is(ast_names, own, call.name, name) { return true }
+                loop argument in call.args {
+                    if expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) { return true }
+                }
+            } else {
+                row: Int{expr.id - tables.expr_base}
+                call: tables.calls[Int{tables.expr_a[row]}]
+                if lambda_name_is(ast_names, own, call.name, name) { return true }
+                loop argument in call.args {
+                    if expression_lambda_bound_expr_use(ast_names, tables, own, argument.expr, name) { return true }
+                }
             }
         }
         .CallValue -> {
@@ -4341,10 +4734,10 @@ expression_lambda_bound_expr_use: fn(ast_names: names_mod.NameTable, tables: fou
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            if expression_lambda_bound_expr_use(ast_names, tables, own, condition, name) || expression_lambda_bound_statements_use(ast_names, tables, own, then_body.copy(), name) || expression_lambda_bound_expr_use(ast_names, tables, own, then_value, name) {
+            if expression_lambda_bound_expr_use(ast_names, tables, own, condition, name) || expression_lambda_bound_view_statements_use(ast_names, tables, own, then_body, name) || expression_lambda_bound_expr_use(ast_names, tables, own, then_value, name) {
                 return true
             }
-            if expression_lambda_bound_statements_use(ast_names, tables, own, else_body.copy(), name) || expression_lambda_bound_expr_use(ast_names, tables, own, else_value, name) {
+            if expression_lambda_bound_view_statements_use(ast_names, tables, own, else_body, name) || expression_lambda_bound_expr_use(ast_names, tables, own, else_value, name) {
                 return true
             }
         }
@@ -4353,11 +4746,11 @@ expression_lambda_bound_expr_use: fn(ast_names: names_mod.NameTable, tables: fou
             inner: lambda_view.lambda
             ^shadowed: false
             loop parameter in inner.params {
-                if foundation.ast_over_name_text(ast_names, own, parameter.name) == name { shadowed = true }
+                if lambda_name_is(ast_names, own, parameter.name, name) { shadowed = true }
             }
             if !shadowed {
                 loop capture in inner.take_names {
-                    if foundation.ast_over_name_text(ast_names, own, capture.name) == name { return true }
+                    if lambda_name_is(ast_names, own, capture.name, name) { return true }
                 }
                 if inner.body == .Expr(value) {
                     if expression_lambda_bound_expr_use(ast_names, tables, own, value, name) { return true }
@@ -4383,8 +4776,7 @@ expression_lambda_bound_statements_use: fn(ast_names: names_mod.NameTable, table
 // Non-call uses escape immediately; direct-call-only uses use the native
 // capture classification rather than assuming capture-free identity.
 expression_lambda_bound_escapes: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, binding: foundation.Binding, statements: [foundation.StmtNode], start_index: Int, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool? {
-    is_lambda: if foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda { true } else { false }
-    if !is_lambda { return None }
+    if foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) != .Lambda { return None }
     // A lambda that changes a captured name, or reads a guard it borrows in
     // place, may be lent by its name to a call
     // (sema_expression_lambda_bound_forwarded_argument), as the same lambda
@@ -4394,8 +4786,10 @@ expression_lambda_bound_escapes: fn(type_delta: ^[foundation.InternerDelta], tab
     bound_lambda: bound_view.lambda
     forward: bound_lambda.write_names.len() > 0 || expression_lambda_bound_holds_guard(^type_delta, tables, bound_lambda, program, environment, ^check)
     name: name_text2(program, check.context, binding.name)
+    ast_names: program.registration_graph.interner.names
+    ^visit_exprs: [foundation.ExprNode]{}
     ^saw_use: false
-    first_tail: expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, statements, start_index, name, forward)
+    first_tail: expression_lambda_bound_tail_use_id(ast_names, tables, check.tables_own, statements, start_index, binding.name, name, forward, ^visit_exprs)
     if first_tail.saw_use { saw_use = true }
     if first_tail.non_direct { return Val(true) }
     // The binding is in scope through the rest of its body, that body's
@@ -4414,12 +4808,12 @@ expression_lambda_bound_escapes: fn(type_delta: ^[foundation.InternerDelta], tab
         body_id: check.context.lambda_statement_tails[at].body_id
         if at < last_tail {
             tail_start: check.context.lambda_statement_tails[at].start_index
-            next_tail: expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, check.tail_store.bodies[body_id].statements, tail_start, name, forward)
+            next_tail: expression_lambda_bound_tail_use_id(ast_names, tables, check.tables_own, check.tail_store.bodies[body_id].statements, tail_start, binding.name, name, forward, ^visit_exprs)
             if next_tail.saw_use { saw_use = true }
             if next_tail.non_direct { return Val(true) }
         }
         if check.tail_store.bodies[body_id].trailing == .Val(trailing) {
-            trailing_use: expression_lambda_bound_trailing_use(program.registration_graph.interner.names, tables, check.tables_own, trailing, name, forward)
+            trailing_use: expression_lambda_bound_trailing_use_id(ast_names, tables, check.tables_own, trailing, binding.name, name, forward, ^visit_exprs)
             if trailing_use.saw_use { saw_use = true }
             if trailing_use.non_direct { return Val(true) }
         }
@@ -4430,18 +4824,13 @@ expression_lambda_bound_escapes: fn(type_delta: ^[foundation.InternerDelta], tab
         // keeping a copy whose writes the owner never sees. Any other unused
         // binding stays stored, since the scan of its uses is no proof that
         // nothing calls it.
-        if name.starts_with("_") && foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
-            ownership_note_direct_call_lambda(^check.state, foundation.ast_over_expr_lambda(tables, check.tables_own, binding.init).lambda.span)
+        if name.starts_with("_") {
+            ownership_note_direct_call_lambda(^check.state, bound_lambda.span)
         }
         return Val(true)
     }
-    if foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
-        lambda_view: foundation.ast_over_expr_lambda(tables, check.tables_own, binding.init)
-        lambda: lambda_view.lambda
-        ownership_note_direct_call_lambda(^check.state, lambda.span)
-        return expression_lambda_bound_capture_escapes(^type_delta, tables, lambda, [String]{}, program, environment, ^check)
-    }
-    None
+    ownership_note_direct_call_lambda(^check.state, bound_lambda.span)
+    expression_lambda_bound_capture_escapes(^type_delta, tables, bound_lambda, [String]{}, program, environment, ^check)
 }
 
 expression_lambda_append_name: fn(names: ^[String], name: String) {
@@ -4478,7 +4867,7 @@ expression_lambda: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     slot: expression_optional_fn_slot(^type_delta, expected, program, environment, check)
     if !foundation.type_is_none(slot) {
         value: expression_lambda_with_host(^type_delta, tables, lambda, slot, program, environment, ^check, false, false, false, false, false) ?? return None
-        return expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+        return expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
     }
     expression_lambda_with_host(^type_delta, tables, lambda, expected, program, environment, ^check, false, false, false, false, false)
 }
@@ -4489,9 +4878,11 @@ expression_optional_fn_slot: fn(type_delta: ^[foundation.InternerDelta], expecte
     wanted: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(wanted) { return foundation.type_none() }
     hoisted_val: call_resolved_type(^type_delta, wanted, environment, program)
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, hoisted_val)) == .Option(inner) {
+    unwrapped_slot: expr_unwrap_tag(program.registration_graph.interner, type_delta, hoisted_val)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_slot) == foundation.TypeKind.Option {
+        inner: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped_slot)
         slot: call_resolved_type(^type_delta, inner, environment, program)
-        if foundation.types_view(program.registration_graph.interner, type_delta, slot) == .Fn(_, _, _, _, _, _) { return slot }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, slot) == foundation.TypeKind.Fn { return slot }
     }
     foundation.type_none()
 }
@@ -4503,7 +4894,7 @@ expression_optional_fn_slot: fn(type_delta: ^[foundation.InternerDelta], expecte
 expression_lambda_collection_callback: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     previous_lambda_escapes: check.context.lambda_escapes
     check.context.lambda_escapes = Val(false)
-    open_result: if (!foundation.type_is_none(expected) && foundation.types_view(program.registration_graph.interner, type_delta, expected) == .Fn(_, ret, _, _, _, _)) && foundation.type_is_none(ret) { true } else { false }
+    open_result: !foundation.type_is_none(expected) && foundation.types_kind(program.registration_graph.interner, type_delta, expected) == foundation.TypeKind.Fn && foundation.type_is_none(type_i_ds.types_a_type(program.registration_graph.interner, type_delta, expected))
     // `.member` shorthand is the ordinary unary lambda.
     shorthand: expr_subject_shorthand(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, expr, expected, ^check)
     shorthanded: shorthand != None

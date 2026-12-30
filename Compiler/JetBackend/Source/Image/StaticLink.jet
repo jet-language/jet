@@ -176,6 +176,19 @@ LINK_NAME_ZONE_SPANS: [U8]{U8{46}, U8{106}, U8{101}, U8{116}, U8{46}, U8{122}, U
 
 LINK_NAME_DEBUG: [U8]{U8{46}, U8{100}, U8{101}, U8{98}, U8{117}, U8{103}, U8{95}}
 
+LINK_NAME_TEXT_COLD: [U8]{U8{46}, U8{116}, U8{101}, U8{120}, U8{116}, U8{46}, U8{99}, U8{111}, U8{108}, U8{100}}
+
+LINK_NAME_TEXT_COLD_DOT: [U8]{U8{46}, U8{116}, U8{101}, U8{120}, U8{116}, U8{46}, U8{99}, U8{111}, U8{108}, U8{100}, U8{46}}
+
+// Whether section `s` is an explicit cold-code section (`.text.cold` or
+// `.text.cold.*`), placed in the cold executable segment (LinkLayout.cold_start).
+link_is_cold_section: fn(c: common.LinkContext, s: Int) -> Bool {
+    obj: common.link_obj_of(c, s)
+    b: c.obj_buffer[obj]
+    name: common.link_sec_name(c, obj, s)
+    link_name_has_bytes(c.bufs, b, name, LINK_NAME_TEXT_COLD, true) || link_name_has_bytes(c.bufs, b, name, LINK_NAME_TEXT_COLD_DOT, false)
+}
+
 link_name_has_bytes: fn(bufs: [[U8]], b: Int, at: Int, prefix: [U8], whole: Bool) -> Bool {
     row: bufs[b]
     plen: prefix.len()
@@ -1452,7 +1465,22 @@ priv link_scan_relocs_parts: fn(c: common.LinkContext, linker: [Bool], obj: Int,
 // that records no zone maps none of their pages. Nothing is cold when no
 // input has spans.
 link_heat: fn(c: ^common.LinkContext, entries: [Int], kept: [Int]) {
+    ^has_cold_sec: false
+    loop (row, class) in c.live_class {
+        if class == common.LINK_TEXT && link_is_cold_section(c, c.live_secs[row]) {
+            has_cold_sec = true
+            break
+        }
+    }
+    if c.zone_spans.len() == 0 && !has_cold_sec {
+        return
+    }
     if c.zone_spans.len() == 0 {
+        ^cold: [Bool]{}
+        loop (row, class) in c.live_class {
+            cold.push(class == common.LINK_TEXT && link_is_cold_section(c, c.live_secs[row]))
+        }
+        c.cold = cold
         return
     }
     ^hot: [Bool]{}
@@ -1492,7 +1520,9 @@ link_heat: fn(c: ^common.LinkContext, entries: [Int], kept: [Int]) {
         }
     }
     ^cold: [Bool]{}
-    loop (row, class) in c.live_class { cold.push(class == common.LINK_TEXT && !hot[row]) }
+    loop (row, class) in c.live_class {
+        cold.push(class == common.LINK_TEXT && (!hot[row] || (has_cold_sec && link_is_cold_section(c, c.live_secs[row]))))
+    }
     c.cold = cold
 }
 
@@ -2585,8 +2615,13 @@ link_write_code: fn(c: ^common.LinkContext, image: ^[U8], l: common.LinkLayout, 
     shoff: common.link_debug_le(image, 40, 8)
     loop k in 1..<common.link_debug_le(image, 60, 2) {
         header: shoff + 64 * k
-        if common.link_debug_le(image, header + 4, 4) == common.LINK_SHT_PROGBITS && common.link_debug_le(image, header + 16, 8) == l.text_start {
-            common.link_put64(^image, header + 24, at)
+        if common.link_debug_le(image, header + 4, 4) == common.LINK_SHT_PROGBITS {
+            sh_addr: common.link_debug_le(image, header + 16, 8)
+            if sh_addr == l.text_start {
+                common.link_put64(^image, header + 24, at)
+            } else if l.cold_start != 0 && sh_addr == l.cold_start {
+                common.link_put64(^image, header + 24, at + l.cold_start - l.text_start)
+            }
         }
     }
 }
@@ -3098,7 +3133,8 @@ link_build_symtab: fn(c: common.LinkContext, class_headers: [Int], threads: thre
 link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, pieces: ^common.LinkPieces, side: Bool, threads: threads_mod.CompilerThreads) -> [String] {
     ^headers: [common.LinkSectionHeader]{}
     ^class_headers: [Int]{}
-    loop _ in 0..<common.LINK_CLASSES { class_headers.push(-1) }
+    // Index common.LINK_CLASSES holds the `.text.cold` section header index when split.
+    loop _ in 0..<(common.LINK_CLASSES + 1) { class_headers.push(-1) }
     if side {
         headers.push(common.LinkSectionHeader{name: ".note.gnu.build-id", kind: LINK_SHT_NOTE, flags: 2, addr: l.note_at, offset: common.LINK_EHDR_SIZE, size: LINK_BUILD_ID_NOTE_SIZE, link: 0, info: 0, align: 4, entry_size: 0})
     }
@@ -3114,8 +3150,19 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
             extent = if l.has_rw { [Int]{l.bss_start, l.mem_end} } else { [Int]{0, 0} }
         }
         if extent[1] > extent[0] {
-            class_headers[class] = headers.len() + 1
-            headers.push(common.LinkSectionHeader{name: names[class].copy(), kind: if side { common.LINK_SHT_NOBITS } else { kinds[class] }, flags: flags[class], addr: extent[0], offset: link_file_offset(c, l, class, extent[0]), size: extent[1] - extent[0], link: 0, info: 0, align: if class == common.LINK_TEXT { 16 } else { 8 }, entry_size: 0})
+            if class == common.LINK_TEXT && l.cold_start != 0 {
+                if l.hot_end > l.text_start {
+                    class_headers[class] = headers.len() + 1
+                    headers.push(common.LinkSectionHeader{name: ".text", kind: if side { common.LINK_SHT_NOBITS } else { kinds[class] }, flags: flags[class], addr: l.text_start, offset: link_file_offset(c, l, class, l.text_start), size: l.hot_end - l.text_start, link: 0, info: 0, align: 16, entry_size: 0})
+                }
+                if l.text_end > l.cold_start {
+                    class_headers[common.LINK_CLASSES] = headers.len() + 1
+                    headers.push(common.LinkSectionHeader{name: ".text.cold", kind: if side { common.LINK_SHT_NOBITS } else { kinds[class] }, flags: flags[class], addr: l.cold_start, offset: link_file_offset(c, l, class, l.cold_start), size: l.text_end - l.cold_start, link: 0, info: 0, align: 16, entry_size: 0})
+                }
+            } else {
+                class_headers[class] = headers.len() + 1
+                headers.push(common.LinkSectionHeader{name: names[class].copy(), kind: if side { common.LINK_SHT_NOBITS } else { kinds[class] }, flags: flags[class], addr: extent[0], offset: link_file_offset(c, l, class, extent[0]), size: extent[1] - extent[0], link: 0, info: 0, align: if class == common.LINK_TEXT { 16 } else { 8 }, entry_size: 0})
+            }
         }
         // The GOT follows the read-only-after-relocation data.
         if class == common.LINK_RELRO && c.got_keys.len() > 0 {
@@ -5541,6 +5588,9 @@ link_symbol_header: fn(c: LinkContext, class_headers: [Int], s: Int) -> Int {
     if row < 0 { return -1 }
     class: c.live_class[row]
     if class < 0 { return -1 }
+    if class == LINK_TEXT && class_headers.len() > LINK_CLASSES && class_headers[LINK_CLASSES] >= 0 && row < c.cold.len() && c.cold[row] {
+        return class_headers[LINK_CLASSES]
+    }
     class_headers[class]
 }
 

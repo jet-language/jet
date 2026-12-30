@@ -644,7 +644,7 @@ scope_drop_position: fn(index: ^ScopeNameIndex) {
     saved: shared3.scope_snapshot(table)
     ^delta: [foundation.InternerDelta]{}
     light: shared3.scope_light_copy(foundation.interner(), ^delta, table)
-    assert_eq(light.root_buckets[7], 20)
+    assert_eq(light.root_buckets[7], (7 << 32) | 20)
     snapshot: shared3.scope_snapshot(light)
     assert_eq(snapshot.root_buckets, light.root_buckets)
     assert_eq(shared3.scope_resolve_index(snapshot, "n0", 7), Val(20))
@@ -792,41 +792,50 @@ priv scope_resolve_lowering_hashed: fn(table: shared3.ScopeTable, name: String, 
 // the root, the reverse visibility walk always selects the last one, even
 // before its declaration. Mixed frames still need the guarded walk.
 priv scope_project_root: fn(table: shared3.ScopeTable, positions: ScopeNameIndex) -> [Int] {
+    if positions.buckets.len() == 0 { return [Int]{} }
     mask: positions.buckets.len() - 1
     ^rows: [loop _ in positions.buckets { -1 }]
     loop row in positions.names {
-        ^bucket: row.hash & mask
+        hash_tag: row.hash & 0x3fffffff
+        ^bucket: hash_tag & mask
         loop rows[bucket] != -1 { bucket = (bucket + 1) & mask }
         ^index: row.last
         loop index >= 0 && table.bindings[index].frame == 0 {
             index = positions.previous[index - positions.offset]
         }
-        rows[bucket] = if index < 0 { row.last } else { -2 - row.first }
+        rows[bucket] = if index < 0 { (hash_tag << 32) | row.last } else { -2 - ((hash_tag << 32) | row.first) }
     }
     rows.move()
 }
 
 // With no use position, every declaration in a visible frame is eligible.
 scope_resolve_at_in_positions: fn(table: shared3.ScopeTable, name: String, use_start: Int?, known_hash: Int{-1}) -> Int? {
+    if table.name_index.names.len() == 0 && table.root_buckets.len() == 0 && table.base_binding_count == 0 {
+        return if table.lookup_counters.tx == None { None } else { scope_counted(table, 0, None) }
+    }
     hash: if known_hash >= 0 { known_hash } else { names_mod.name_text_hash(name) }
-    local_slot: shared3.scope_name_slot_hashed(table, name, hash)
+    local_slot: if table.name_index.names.len() > 0 { shared3.scope_name_slot_hashed(table, name, hash) } else { None }
     if table.lookup_counters.tx == None {
         if local_slot == .Val(ls) {
             found: scope_resolve_in_positions(table, table.name_index, ls, use_start)
             if found != None { return found }
         }
         if table.root_buckets.len() > 0 && table.current >= 0 && table.frames[0].parent < 0 {
-            mask: table.root_buckets.len() - 1
-            ^bucket: hash & mask
+            mask: I64{table.root_buckets.len() - 1}
+            h: I64{hash & 0x3fffffff}
+            ^bucket: h & mask
             loop {
-                entry: table.root_buckets[bucket]
-                if entry == -1 { return None }
-                row: if entry >= 0 { entry } else { -2 - entry }
-                if table.bindings[row].symbol.name == name {
-                    if entry >= 0 && table.bindings[row].frame == 0 { return Val(row) }
-                    break
+                entry: I64{table.root_buckets[Int{bucket}]}
+                if entry == I64{-1} { return None }
+                packed: if entry >= I64{0} { entry } else { I64{-2} - entry }
+                if (packed >> I64{32}) == h {
+                    row: Int{packed & I64{0xffffffff}}
+                    if table.bindings[row].symbol.name == name {
+                        if entry >= I64{0} && table.bindings[row].frame == 0 { return Val(row) }
+                        break
+                    }
                 }
-                bucket = (bucket + 1) & mask
+                bucket = (bucket + I64{1}) & mask
             }
         }
         if table.base_binding_count > 0 && table.base_table == .Val(shared_base) {
@@ -4159,7 +4168,7 @@ scope_push_binding: fn(table: ^ScopeTable, binding: ^^ScopeBinding) {
 }
 
 scope_name_slot_in: fn(table: ScopeTable, index: ScopeNameIndex, name: String, hash: Int) -> Int? {
-    if index.buckets.len() == 0 { return None }
+    if index.names.len() == 0 || index.buckets.len() == 0 { return None }
     ^id: index.buckets[hash & (index.buckets.len() - 1)]
     loop id >= 0 {
         if index.names[id].hash == hash && table.bindings[index.names[id].first].symbol.name == name { return Val(id) }

@@ -15,13 +15,12 @@ expr_fixed_holds: fn(type_table: foundation.Interner, type_delta: [foundation.In
     if foundation.types_kind(type_table, type_delta, destination) != .IntN || foundation.types_kind(type_table, type_delta, source) != .IntN {
         return false
     }
-    if foundation.types_view(type_table, type_delta, destination) == .IntN(destination_signed, destination_bits) {
-        if foundation.types_view(type_table, type_delta, source) == .IntN(source_signed, source_bits) {
-            if destination_signed == source_signed { return destination_bits >= source_bits }
-            return destination_signed && destination_bits > source_bits
-        }
-    }
-    false
+    destination_signed: type_i_ds.types_a_type(type_table, type_delta, destination).id != U32{0}
+    destination_bits: Int{type_i_ds.types_b_type(type_table, type_delta, destination).id}
+    source_signed: type_i_ds.types_a_type(type_table, type_delta, source).id != U32{0}
+    source_bits: Int{type_i_ds.types_b_type(type_table, type_delta, source).id}
+    if destination_signed == source_signed { return destination_bits >= source_bits }
+    destination_signed && destination_bits > source_bits
 }
 
 // The outcome an overflow word gives the narrowing conversion it wraps.
@@ -78,12 +77,21 @@ expr_integer_range_for_type: fn(type_table: foundation.Interner, type_delta: [fo
         cur = type_i_ds.types_a_type(type_table, type_delta, cur)
     }
     kind: foundation.types_kind(type_table, type_delta, cur)
-    if kind != .IntN && kind != .InlineRange { return None }
-    if foundation.types_view(type_table, type_delta, cur) == {
-        .IntN(signed, bits) -> return Val(expr_integer_range(signed, bits))
-        .InlineRange(_, lo, hi) -> return Val(IntegerRange{lo: lo, hi: hi})
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+    if kind == .IntN {
+        signed: type_i_ds.types_a_type(type_table, type_delta, cur).id != U32{0}
+        bits: Int{type_i_ds.types_b_type(type_table, type_delta, cur).id}
+        return Val(expr_integer_range(signed, bits))
     }
+    if kind == .InlineRange {
+        side: Int{foundation.types_side(type_table, type_delta, cur)}
+        bounds: if type_delta.len() > 0 && side > type_delta[0].base.ranges {
+            type_delta[0].ranges.rows[side - type_delta[0].base.ranges - 1]
+        } else {
+            type_table.ranges.rows[side - 1]
+        }
+        return Val(IntegerRange{lo: bounds.lo, hi: bounds.hi})
+    }
+    None
 }
 
 expr_numeric_widening_to: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], source: foundation.TypeID, target: foundation.TypeID) -> Bool? {
@@ -111,8 +119,9 @@ expr_numeric_widening_to: fn(type_table: foundation.Interner, type_delta: [found
     if foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, source_base), foundation.types_syntax(type_table, type_delta, target_base)) && expr_is_numeric(type_table, type_delta, source_base) {
         return Val(false)
     }
-    if foundation.types_view(type_table, type_delta, source_base) == {
-        .IntN(_, _) -> {
+    source_base_kind: foundation.types_kind(type_table, type_delta, source_base)
+    if source_base_kind == {
+        .IntN -> {
             if target_base == foundation.TYPE_ID_INT { return Val(false) }
         }
         // `Int` holds every 64-bit signed value, so only `I64` holds all of
@@ -120,7 +129,9 @@ expr_numeric_widening_to: fn(type_table: foundation.Interner, type_delta: [found
         // whole-number literal still adopts a width it fits
         // (`sema_expr_numeric_value_widening`).
         .Int -> {
-            if foundation.types_view(type_table, type_delta, target_base) == .IntN(signed, bits) {
+            if foundation.types_kind(type_table, type_delta, target_base) == .IntN {
+                signed: type_i_ds.types_a_type(type_table, type_delta, target_base).id != U32{0}
+                bits: Int{type_i_ds.types_b_type(type_table, type_delta, target_base).id}
                 if signed && bits >= 64 { return Val(true) }
                 return None
             }
@@ -128,7 +139,7 @@ expr_numeric_widening_to: fn(type_table: foundation.Interner, type_delta: [found
         .Float32 -> {
             if target_base == foundation.TYPE_ID_FLOAT { return Val(false) }
         }
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
     }
     if source_base == foundation.TYPE_ID_INT && (target_base == foundation.TYPE_ID_FLOAT || target_base == foundation.TYPE_ID_FLOAT32) {
         return Val(true)
@@ -136,12 +147,9 @@ expr_numeric_widening_to: fn(type_table: foundation.Interner, type_delta: [found
     if expr_is_integer(type_table, type_delta, source_base) && (target_base == foundation.TYPE_ID_FLOAT || target_base == foundation.TYPE_ID_FLOAT32) {
         ^bits: 64
         ^signed: true
-        if foundation.types_view(type_table, type_delta, source_base) == {
-            .IntN(source_signed, source_bits) -> {
-                bits = source_bits
-                signed = source_signed
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        if source_base_kind == .IntN {
+            signed = type_i_ds.types_a_type(type_table, type_delta, source_base).id != U32{0}
+            bits = Int{type_i_ds.types_b_type(type_table, type_delta, source_base).id}
         }
         precision: if target_base == foundation.TYPE_ID_FLOAT32 { 24 } else { 53 }
         exact: if signed { bits <= precision + 1 } else { bits <= precision }
@@ -166,21 +174,19 @@ expr_numeric_join_values: fn(type_table: foundation.Interner, type_delta: [found
     left_literal: expr_integer_literal_value(left)
     right_literal: expr_integer_literal_value(right)
     if left_literal != None {
-        if foundation.types_view(type_table, type_delta, right.ty) == {
-            .IntN(signed, bits) -> {
-                if expr_integer_fits(left_literal, signed, bits) { return right.ty }
-                return foundation.TYPE_ID_INT
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        if foundation.types_kind(type_table, type_delta, right.ty) == .IntN {
+            signed: type_i_ds.types_a_type(type_table, type_delta, right.ty).id != U32{0}
+            bits: Int{type_i_ds.types_b_type(type_table, type_delta, right.ty).id}
+            if expr_integer_fits(left_literal, signed, bits) { return right.ty }
+            return foundation.TYPE_ID_INT
         }
     }
     if right_literal != None {
-        if foundation.types_view(type_table, type_delta, left.ty) == {
-            .IntN(signed, bits) -> {
-                if expr_integer_fits(right_literal, signed, bits) { return left.ty }
-                return foundation.TYPE_ID_INT
-            }
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        if foundation.types_kind(type_table, type_delta, left.ty) == .IntN {
+            signed: type_i_ds.types_a_type(type_table, type_delta, left.ty).id != U32{0}
+            bits: Int{type_i_ds.types_b_type(type_table, type_delta, left.ty).id}
+            if expr_integer_fits(right_literal, signed, bits) { return left.ty }
+            return foundation.TYPE_ID_INT
         }
     }
     expr_numeric_join(type_table, type_delta, left.ty, right.ty)
@@ -193,53 +199,56 @@ expr_numeric_value_widening: fn(type_table: foundation.Interner, type_delta: [fo
     widening: expr_numeric_widening_to(type_table, type_delta, value.ty, target)
     if widening != None { return widening }
     literal: expr_integer_literal_value(value) ?? return None
-    if foundation.types_view(type_table, type_delta, target) == .IntN(signed, bits) && expr_integer_fits(literal, signed, bits) {
-        return Val(true)
+    if foundation.types_kind(type_table, type_delta, target) == .IntN {
+        signed: type_i_ds.types_a_type(type_table, type_delta, target).id != U32{0}
+        bits: Int{type_i_ds.types_b_type(type_table, type_delta, target).id}
+        if expr_integer_fits(literal, signed, bits) { return Val(true) }
     }
     None
 }
 
 expr_numeric_rust_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
     base: expr_numeric_base(type_table, type_delta, ty)
-    if foundation.types_view(type_table, type_delta, base) == {
+    if foundation.types_kind(type_table, type_delta, base) == {
         .Int -> return Val("i64")
         .Float -> return Val("f64")
         .Float32 -> return Val("f32")
-        .IntN(signed, bits) -> {
+        .IntN -> {
+            signed: type_i_ds.types_a_type(type_table, type_delta, base).id != U32{0}
+            bits: Int{type_i_ds.types_b_type(type_table, type_delta, base).id}
             prefix: if signed { "i" } else { "u" }
             if bits == 8 || bits == 16 || bits == 32 || bits == 64 { return Val("{prefix}{bits}") }
         }
-        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> {}
     }
     None
 }
 
 expr_numeric_host_kind: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Int? {
     base: expr_numeric_base(type_table, type_delta, ty)
-    if foundation.types_view(type_table, type_delta, base) == {
-        .IntN(signed, bits) -> {
-            if {
-                signed -> {
-                    if bits == {
-                        8 -> return Val(0)
-                        16 -> return Val(1)
-                        32 -> return Val(2)
-                        64 -> return Val(3)
-                        else -> {}
-                    }
+    if foundation.types_kind(type_table, type_delta, base) == .IntN {
+        signed: type_i_ds.types_a_type(type_table, type_delta, base).id != U32{0}
+        bits: Int{type_i_ds.types_b_type(type_table, type_delta, base).id}
+        if {
+            signed -> {
+                if bits == {
+                    8 -> return Val(0)
+                    16 -> return Val(1)
+                    32 -> return Val(2)
+                    64 -> return Val(3)
+                    else -> {}
                 }
-                else -> {
-                    if bits == {
-                        8 -> return Val(4)
-                        16 -> return Val(5)
-                        32 -> return Val(6)
-                        64 -> return Val(7)
-                        else -> {}
-                    }
+            }
+            else -> {
+                if bits == {
+                    8 -> return Val(4)
+                    16 -> return Val(5)
+                    32 -> return Val(6)
+                    64 -> return Val(7)
+                    else -> {}
                 }
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
 }
@@ -299,7 +308,7 @@ expr_numeric_conversion: fn(type_table: foundation.Interner, type_delta: [founda
     destination: expr_numeric_base(type_table, type_delta, target)
     // A transparent fact tag (`#Raw Int`) has its inner type's identity; the
     // operand still takes the plain numeric type the operator computes in.
-    tagged: foundation.types_view(type_table, type_delta, value.ty) == .Tagged(_, _)
+    tagged: foundation.types_kind(type_table, type_delta, value.ty) == .Tagged
     if foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, value.ty), foundation.types_syntax(type_table, type_delta, target)) && !tagged { return Val(value) }
     if foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, source), foundation.types_syntax(type_table, type_delta, destination)) {
         return Val(TExpr{ty: target, kind: value.kind.copy(), span: span})
@@ -307,14 +316,11 @@ expr_numeric_conversion: fn(type_table: foundation.Interner, type_delta: [founda
     ^operation: foundation.TNumericOp?{None}
     if destination == foundation.TYPE_ID_FLOAT || destination == foundation.TYPE_ID_FLOAT32 {
         if expr_is_integer(type_table, type_delta, source) {
-            source_signed: if foundation.types_view(type_table, type_delta, source) == .IntN(signed, _) { signed } else { true }
+            source_signed: if foundation.types_kind(type_table, type_delta, source) == .IntN { type_i_ds.types_a_type(type_table, type_delta, source).id != U32{0} } else { true }
             operation = Val(foundation.TNumericOp.CheckedIntToFloat{source_signed: source_signed, target_f32: destination == foundation.TYPE_ID_FLOAT32, line: line})
         }
     }
-    destination_is_fixed: if foundation.types_view(type_table, type_delta, destination) == {
-        .IntN(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    destination_is_fixed: foundation.types_kind(type_table, type_delta, destination) == .IntN
     if destination_is_fixed && source == foundation.TYPE_ID_INT {
         host_kind: expr_numeric_host_kind(type_table, type_delta, destination) ?? return None
         operation = Val(foundation.TNumericOp.CheckedIntToFixed{host_kind: host_kind, line: line})
@@ -322,7 +328,7 @@ expr_numeric_conversion: fn(type_table: foundation.Interner, type_delta: [founda
     // A fixed-width source the destination can't hold every value of is
     // range-checked where it converts, and stops with E3010 when it doesn't
     // fit, exactly as a conversion from Int does.
-    if destination_is_fixed && operation == None && foundation.types_view(type_table, type_delta, source) == .IntN(_, _) && !expr_fixed_holds(type_table, type_delta, destination, source) {
+    if destination_is_fixed && operation == None && foundation.types_kind(type_table, type_delta, source) == .IntN && !expr_fixed_holds(type_table, type_delta, destination, source) {
         operation = Val(foundation.TNumericOp.FixedNarrow{outcome: checked_mod.TNarrowOutcome.Stop, line: line})
     }
     if operation == None {

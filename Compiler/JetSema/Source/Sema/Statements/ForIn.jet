@@ -12,17 +12,14 @@ use {
     marker_hooks: jet_foundation.marker_hooks
     names_mod: jet_foundation.names
     runtime_handles: jet_foundation.runtime_handles
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
     views: jet_foundation.views
 }
 
 stmt_range_integer_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Int -> true
-        .InlineRange(_, _, _) -> true
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    ty == foundation.TYPE_ID_INT || foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.InlineRange
 }
 
 // A number written in the source, with an optional leading minus.
@@ -56,11 +53,10 @@ PairTypes: struct {
 }
 
 stmt_for_in_named_type_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Never -> return Val("Never")
-        .Named(name) -> return Val(name)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
-    }
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == foundation.TypeKind.Never { return Val("Never") }
+    if kind == foundation.TypeKind.Named { return Val(type_i_ds.types_a_name_text(type_table, type_delta, ty)) }
+    None
 }
 
 stmt_for_in_type_is_named: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, name: String) -> Bool {
@@ -226,12 +222,13 @@ stmt_for_in_step_fact: fn(type_delta: ^[foundation.InternerDelta], tables: found
 // The `Item` of a reader step `fn(^self) -> Item? E!`, or None for any other
 // signature.
 stmt_for_in_reader_item: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], signature: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, signature) == .Fn(params, ret, _, _, _, _) {
-        if params.len() != 1 { return foundation.type_none() }
+    if foundation.types_kind(type_table, type_delta, signature) == foundation.TypeKind.Fn {
+        if foundation.types_child_count(type_table, type_delta, signature) != 1 { return foundation.type_none() }
+        ret: type_i_ds.types_a_type(type_table, type_delta, signature)
         if !foundation.type_is_none(ret) {
-            returned: ret
-            if foundation.types_view(type_table, type_delta, returned) == .Result(ok, _) {
-                if foundation.types_view(type_table, type_delta, ok) == .Option(item) { return item }
+            if foundation.types_kind(type_table, type_delta, ret) == foundation.TypeKind.Result {
+                ok: type_i_ds.types_a_type(type_table, type_delta, ret)
+                if foundation.types_kind(type_table, type_delta, ok) == foundation.TypeKind.Option { return type_i_ds.types_a_type(type_table, type_delta, ok) }
             }
         }
     }
@@ -258,7 +255,7 @@ stmt_for_in_collection_root: fn(ast_names: names_mod.NameTable, tables: foundati
 }
 
 stmt_for_in_resource_item: fn(type_delta: ^[foundation.InternerDelta], item_type: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
-    if shared3.scope_type_is_copy(^type_delta, item_type, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, item_type) == .String { return false }
+    if shared3.scope_type_is_copy(^type_delta, item_type, environment, program) || item_type == foundation.TYPE_ID_STRING { return false }
     facts: shared3.classify(^type_delta, item_type, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
     facts.complete && facts.holds_resource
 }
@@ -999,9 +996,11 @@ stmt_index_root_with_expr: fn(type_table: foundation.Interner, type_delta: ^[fou
             false
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, value)
-            call: call_view.call
-            stmt_index_root_with_args(type_table, ^type_delta, ast_names, tables, own, call.args, root, index_var)
+            if overlay.ast_over_owns_expr(own, value) {
+                stmt_index_root_with_args(type_table, ^type_delta, ast_names, tables, own, own.calls[Int{own.expr_a[Int{value.id - own.expr_base}]}].args, root, index_var)
+            } else {
+                stmt_index_root_with_args(type_table, ^type_delta, ast_names, tables, own, tables.calls[Int{tables.expr_a[Int{value.id - tables.expr_base}]}].args, root, index_var)
+            }
         }
         .CallValue -> {
             call_value_view: foundation.ast_over_expr_call_value(tables, own, value)
@@ -1130,11 +1129,13 @@ stmt_index_root_with_expr: fn(type_table: foundation.Interner, type_delta: ^[fou
 // when the name could not be declared (reported here) or is untyped (the
 // loop is incomplete either way).
 stmt_for_in_mut_collection_supported: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .List(_) | .FixedList(_, _) -> true
-        .Apply(name, args) -> name == "ViewMut" && args.len() == 1
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    kind: foundation.types_kind(type_table, type_delta, unwrapped)
+    if kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList { return true }
+    if kind == foundation.TypeKind.Apply {
+        return foundation.types_child_count(type_table, type_delta, unwrapped) == 1 && type_i_ds.types_a_name_text(type_table, type_delta, unwrapped) == "ViewMut"
     }
+    false
 }
 
 stmt_for_in_mut_exclusivity_error: fn(root_name: String, item_name: String, span: foundation.Span) -> foundation.Diagnostic {
@@ -1222,26 +1223,30 @@ IterableFact: struct {
 // Whether `ty` holds a `#Linear` carrier (`Task<T>`) at any depth, so a
 // walk over it has to own its items.
 stmt_for_in_type_requires_owned_iteration: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> {
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if {
+        kind == foundation.TypeKind.Apply -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
             if name == "ViewMut" { return false }
             if builtin_carriers.builtin_carrier_declares(name, marker_hooks.MarkerHook.Linear) { return true }
-            loop arg in args {
-                if stmt_for_in_type_requires_owned_iteration(type_table, type_delta, arg) { return true }
+            arg_count: foundation.types_child_count(type_table, type_delta, ty)
+            loop i in 0..<arg_count {
+                if stmt_for_in_type_requires_owned_iteration(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, i)) { return true }
             }
             return false
         }
-        .List(inner) | .FixedList(inner, _) -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, inner)
-        .Tuple(fields) -> {
-            loop field in fields {
-                if stmt_for_in_type_requires_owned_iteration(type_table, type_delta, field.ty) { return true }
+        kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList || kind == foundation.TypeKind.Option || kind == foundation.TypeKind.Shared -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        kind == foundation.TypeKind.Tuple -> {
+            child_count: foundation.types_child_count(type_table, type_delta, ty)
+            ^index: 1
+            loop index < child_count {
+                if stmt_for_in_type_requires_owned_iteration(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, index)) { return true }
+                index += 2
             }
             return false
         }
-        .Option(inner) | .Shared(inner) -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, inner)
-        .Result(ok, err) -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, ok) || stmt_for_in_type_requires_owned_iteration(type_table, type_delta, err)
-        .Map(key, _, value) -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, key) || stmt_for_in_type_requires_owned_iteration(type_table, type_delta, value)
-        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+        kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Map -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) || stmt_for_in_type_requires_owned_iteration(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, ty))
+        else -> return false
     }
 }
 
@@ -1257,11 +1262,8 @@ IteratorFacts: struct {
 
 iterator_facts: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, ty: foundation.TypeID) -> IteratorFacts? {
     graph: program.registration_graph
-    nominal_shape: if foundation.types_view(graph.interner, type_delta, ty) == {
-        .Named(_) | .Apply(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    if !nominal_shape { return None }
+    ty_kind: foundation.types_kind(graph.interner, type_delta, ty)
+    if ty_kind != foundation.TypeKind.Named && ty_kind != foundation.TypeKind.Apply { return None }
     row: type_resolve_nominal_row_at(^type_delta, graph, ty, scope_caller_row(environment, graph)) ?? return None
     iterator_facts_at(^type_delta, graph, environment, ty, Val(row))
 }
@@ -1279,11 +1281,8 @@ stmt_for_in_iterator_fact: fn(type_delta: ^[foundation.InternerDelta], tables: f
 // `span`.
 stmt_for_in_iterable_fact: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, collection_type: foundation.TypeID, span: foundation.Span, loop_span: foundation.Span, failure_mark: foundation.Span?) -> IterableFact? {
     graph: program.registration_graph
-    nominal_shape: if foundation.types_view(graph.interner, type_delta, collection_type) == {
-        .Named(_) | .Apply(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    if !nominal_shape { return None }
+    coll_kind: foundation.types_kind(graph.interner, type_delta, collection_type)
+    if coll_kind != foundation.TypeKind.Named && coll_kind != foundation.TypeKind.Apply { return None }
     // Impls key their target by the declaring nominal's identity, so a
     // source type and its `Iter` resolve to that nominal first (a Core
     // type written by its bare name, `HTTPBodyChunks`, included).
@@ -1295,8 +1294,9 @@ stmt_for_in_iterable_fact: fn(type_delta: ^[foundation.InternerDelta], tables: f
         loop param in graph.modules[row.module_index].nominals[row.row].generic_params {
             owner_param_names.push("{param.name}")
         }
-    } else if foundation.types_view(graph.interner, type_delta, collection_type) == .Apply(handle_name, handle_args) {
-        if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
+    } else if coll_kind == foundation.TypeKind.Apply && foundation.types_child_count(graph.interner, type_delta, collection_type) == 1 {
+        handle_name: type_i_ds.types_a_name_text(graph.interner, type_delta, collection_type)
+        if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(handle_name) {
             collection_identity = stmt_for_in_handle_identity(^type_delta, graph, handle_name) ?? return None
             owner_param_names.push("T")
         }
@@ -1310,16 +1310,15 @@ stmt_for_in_iterable_fact: fn(type_delta: ^[foundation.InternerDelta], tables: f
     }
     if foundation.type_is_none(iter_type_id) { return None }
     iter_type_id = qualify_type(^type_delta, graph, iter_type_id, graph.modules[iterable.module_index].module_identity)
-    if foundation.types_view(graph.interner, type_delta, collection_type) == .Apply(_, coll_args) {
-        if owner_param_names.len() == coll_args.len() && owner_param_names.len() > 0 {
+    if coll_kind == foundation.TypeKind.Apply {
+        coll_arg_count: foundation.types_child_count(graph.interner, type_delta, collection_type)
+        if owner_param_names.len() == coll_arg_count && owner_param_names.len() > 0 {
+            coll_args: [loop i in 0..<coll_arg_count { type_i_ds.types_child_type(graph.interner, type_delta, collection_type, i) }]
             iter_type_id = projection_substitute_type(^type_delta, graph, caller, iter_type_id, owner_param_names, coll_args, environment.generic_params)
         }
     }
-    iter_shape: if foundation.types_view(graph.interner, type_delta, iter_type_id) == {
-        .Named(_) | .Apply(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-    if !iter_shape { return None }
+    iter_kind: foundation.types_kind(graph.interner, type_delta, iter_type_id)
+    if iter_kind != foundation.TypeKind.Named && iter_kind != foundation.TypeKind.Apply { return None }
     iter_row: type_resolve_nominal_row_at(^type_delta, graph, iter_type_id, iterable.module_index)
     iterator: iterator_facts_at(^type_delta, graph, environment, iter_type_id, iter_row) ?? return None
     iter_key: stmt_for_in_method_key(iterable, "iter") ?? return None
@@ -1339,7 +1338,9 @@ stmt_for_in_reader_fact: fn(type_delta: ^[foundation.InternerDelta], program: Pr
         if !name_is(program, check.context, method.declaration.name, "next") { skip }
         ^item: stmt_for_in_reader_item(program.registration_graph.interner, type_delta, method.signature)
         if foundation.type_is_none(item) { skip }
-        if foundation.types_view(program.registration_graph.interner, type_delta, collection_type) == .Apply(_, args) {
+        if foundation.types_kind(program.registration_graph.interner, type_delta, collection_type) == foundation.TypeKind.Apply {
+            arg_count: foundation.types_child_count(program.registration_graph.interner, type_delta, collection_type)
+            args: [loop i in 0..<arg_count { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, collection_type, i) }]
             names: [loop param in graph.modules[row.module_index].nominals[row.row].generic_params { param.name.copy() }]
             item = inference_substitute_type(program.registration_graph.interner, ^type_delta, item, names, args)
         }
@@ -1463,10 +1464,8 @@ stmt_for_in_can_consume_collection: fn(ast_names: names_mod.NameTable, tables: f
 }
 
 stmt_for_in_is_list: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .List(_) | .FixedList(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    kind: foundation.types_kind(type_table, type_delta, collection_type)
+    kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList
 }
 
 // A bare name this frame owns outright. A read or write parameter and a live
@@ -1595,10 +1594,8 @@ stmt_for_in_root_walk_paused: fn(check: BodyCheck, root: String) -> Bool {
 // not one-pass lazy iterators).
 stmt_for_in_type_supports_copy: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
     if foundation.type_is_none(collection_type) { return false }
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_type)) == {
-        .List(_) | .FixedList(_, _) | .Map(_, _, _) | .String -> true
-        .Int | .Float | .Bool | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
-    }
+    kind: foundation.types_kind(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_type))
+    kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList || kind == foundation.TypeKind.Map || kind == foundation.TypeKind.String
 }
 
 // Exact source spelling for simple walked places (`xs`, `bag.items`, `rows[0]`,
@@ -1910,10 +1907,8 @@ stmt_for_in_write_view: fn(type_table: foundation.Interner, type_delta: [foundat
 }
 
 stmt_for_in_stable_list: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_type)) == {
-        .List(_) | .FixedList(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    kind: foundation.types_kind(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_type))
+    kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList
 }
 
 // E0507: a change to a collection an active loop is reading. `operation` is
@@ -1946,19 +1941,24 @@ expr_place_root_ident: fn(ast_names: names_mod.NameTable, tables: foundation.AST
 
 // The indexed-write gate: a Slots, ViewMut, Map, List, or fixed list slot.
 stmt_index_write_is_collection: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Map(_, _, _) | .List(_) | .FixedList(_, _) -> true
-        .Apply(name, _) -> foundation.builtin_type_is(name, "Slots") || name == "ViewMut"
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    kind: foundation.types_kind(type_table, type_delta, unwrapped)
+    if kind == foundation.TypeKind.Map || kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList { return true }
+    if kind == foundation.TypeKind.Apply {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, unwrapped)
+        return foundation.builtin_type_is(name, "Slots") || name == "ViewMut"
     }
+    false
 }
 
 // E1108: the element name of a `[S]` whose struct is
 // `#Layout(columnar)`; v1 supports only the core read surface on it.
 columnar_list_element: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, ty: foundation.TypeID) -> String? {
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)) == .List(inner) {
-        if foundation.types_view(program.registration_graph.interner, type_delta, inner) == .Named(element) && stmt_for_in_columnar(^type_delta, program, environment, check, inner) {
-            return Val(element)
+    unwrapped: expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped) == foundation.TypeKind.List {
+        inner: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, inner) == foundation.TypeKind.Named && stmt_for_in_columnar(^type_delta, program, environment, check, inner) {
+            return Val(type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, inner))
         }
     }
     None
@@ -1966,11 +1966,14 @@ columnar_list_element: fn(type_delta: ^[foundation.InternerDelta], program: Prog
 
 // Only the exact shape `….len()` (no args) ends a range.
 stmt_range_end_len_root: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, end: foundation.ExprNode) -> String? {
-    if foundation.ast_over_expr_kind(tables, own, end) == .MethodCall && foundation.ast_over_expr_method_call(tables, own, end).method == (names_mod.Name{id: U32{359}}) && foundation.ast_over_expr_method_call(tables, own, end).args.len() == 0 {
-        receiver: foundation.ast_over_expr_method_call(tables, own, end).receiver
-        collection: stmt_for_in_collection_root(ast_names, tables, own, receiver)
-        if collection != None { return collection }
-        return stmt_for_in_expr_root_ident(ast_names, tables, own, receiver)
+    if foundation.ast_over_expr_kind(tables, own, end) == .MethodCall {
+        mc: foundation.ast_over_expr_method_call(tables, own, end)
+        if mc.method == (names_mod.Name{id: U32{359}}) && mc.args.len() == 0 {
+            receiver: mc.receiver
+            collection: stmt_for_in_collection_root(ast_names, tables, own, receiver)
+            if collection != None { return collection }
+            return stmt_for_in_expr_root_ident(ast_names, tables, own, receiver)
+        }
     }
     None
 }
@@ -1984,37 +1987,31 @@ stmt_index_root_with_stmts: fn(type_table: foundation.Interner, type_delta: ^[fo
 }
 
 stmt_for_in_consumes_collection: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID, item_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .List(_) | .FixedList(_, _) -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, item_type)
-        .Apply(_, _) -> return collections.sema_collection_is_iter(type_table, type_delta, collection_type)
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    kind: foundation.types_kind(type_table, type_delta, collection_type)
+    if kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList { return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, item_type) }
+    if kind == foundation.TypeKind.Apply { return collections.sema_collection_is_iter(type_table, type_delta, collection_type) }
+    false
 }
 
 stmt_for_in_by_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID, item_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .List(_) | .FixedList(_, _) -> return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, item_type)
-        // An owned native iterator (`Iter<T>`, a generator's `Stream<T>`)
-        // hands its items over; a ViewIter lends them.
-        .Apply(_, _) -> return collections.sema_collection_kind(type_table, type_delta, collection_type) == .Val(.Iter(_))
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    kind: foundation.types_kind(type_table, type_delta, collection_type)
+    if kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList { return stmt_for_in_type_requires_owned_iteration(type_table, type_delta, item_type) }
+    // An owned native iterator (`Iter<T>`, a generator's `Stream<T>`)
+    // hands its items over; a ViewIter lends them.
+    if kind == foundation.TypeKind.Apply { return collections.sema_collection_kind(type_table, type_delta, collection_type) == .Val(.Iter(_)) }
+    false
 }
 
 stmt_for_in_columnar_list_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .List(_) | .FixedList(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    kind: foundation.types_kind(type_table, type_delta, collection_type)
+    kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList
 }
 
 stmt_for_in_is_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .InlineRange(_, _, _) -> return true
-        .Never -> return false
-        .Named(name) -> return name == "Range"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    kind: foundation.types_kind(type_table, type_delta, collection_type)
+    if kind == foundation.TypeKind.InlineRange { return true }
+    if kind == foundation.TypeKind.Named { return type_i_ds.types_a_name_text(type_table, type_delta, collection_type) == "Range" }
+    false
 }
 
 stmt_for_in_range_zero: fn(type_table: foundation.Interner, context: ^CheckContext, span: foundation.Span) -> TExpr {
@@ -2050,7 +2047,8 @@ stmt_for_in_check_mut_place: fn(type_table: foundation.Interner, type_delta: [fo
         check.diagnostics.push(error2("E0109", overlay.ast_over_expr_span(tables, check.tables_own, collection_expr), "`loop ^{item_name} in ...` requires a mutable list (`[T]`, `[T#N]`, or `ViewMut<T>`), not `{foundation.type_name(foundation.types_syntax(type_table, type_delta, collection_ty))}`", "in-place mutable element iteration updates each element directly inside contiguous list storage", "iterate over a changeable `[T]`, `[T#N]`, or `ViewMut<T>`, or drop `^` for read-only iteration"))
         return false
     }
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_ty)) == .Apply(name, _) && name == "ViewMut" {
+    unwrapped_coll_ty: expr_unwrap_tag(type_table, type_delta, collection_ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped_coll_ty) == foundation.TypeKind.Apply && type_i_ds.types_a_name_text(type_table, type_delta, unwrapped_coll_ty) == "ViewMut" {
         return true
     }
     root_name: stmt_for_in_expr_root_ident(ast_names, tables, check.tables_own, collection_expr) ?? {
@@ -2152,7 +2150,7 @@ stmt_for_in_decl_loop_local: fn(type_delta: ^[foundation.InternerDelta], name: S
 
 // `loop (k, v) in table.move()`: the loop takes the map, so its entries are owned.
 stmt_for_in_takes_map: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode, collection_type: foundation.TypeID) -> Bool {
-    if !(foundation.types_view(type_table, type_delta, collection_type) == .Map(_, _, _)) { return false }
+    if foundation.types_kind(type_table, type_delta, collection_type) != foundation.TypeKind.Map { return false }
     collection: unparen(tables, own, expression)
     if foundation.ast_over_expr_kind(tables, own, collection) == {
         .Place -> {
@@ -2175,11 +2173,7 @@ stmt_for_in_takes_map: fn(type_table: foundation.Interner, type_delta: [foundati
 // Each ViewMut item is lent for one iteration; the descriptor may not escape,
 // and its source still participates in the ordinary view ledger.
 stmt_for_in_lend_view_item: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, local: foundation.TLocal?, ty: foundation.TypeID, collection: foundation.ExprNode, check: ^BodyCheck) {
-    if foundation.types_view(type_table, type_delta, ty) == .Apply(lend_name, item_args) && lend_name == "ViewMut" {
-        if item_args.len() != 1 {
-            return
-        }
-    } else {
+    if foundation.types_kind(type_table, type_delta, ty) != foundation.TypeKind.Apply || foundation.types_child_count(type_table, type_delta, ty) != 1 || type_i_ds.types_a_name_text(type_table, type_delta, ty) != "ViewMut" {
         return
     }
     variable: local.copy() ?? return
@@ -2210,11 +2204,7 @@ stmt_for_in_lend_view_item: fn(type_table: foundation.Interner, type_delta: [fou
 // slot `[]`; a list's whole-value views (a declared `from` contract) cover
 // each element.
 stmt_for_in_hold_view_item: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, local: foundation.TLocal?, ty: foundation.TypeID, collection: foundation.ExprNode, collection_type: foundation.TypeID, check: ^BodyCheck) {
-    if foundation.types_view(type_table, type_delta, ty) == .Apply(hold_name, item_args) && hold_name == "View" {
-        if item_args.len() != 1 {
-            return
-        }
-    } else {
+    if foundation.types_kind(type_table, type_delta, ty) != foundation.TypeKind.Apply || foundation.types_child_count(type_table, type_delta, ty) != 1 || type_i_ds.types_a_name_text(type_table, type_delta, ty) != "View" {
         return
     }
     variable: local.copy() ?? return
@@ -2233,16 +2223,19 @@ stmt_for_in_hold_view_item: fn(type_table: foundation.Interner, type_delta: [fou
 }
 
 stmt_for_in_pair_types: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID, item_type: foundation.TypeID) -> PairTypes? {
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .List(_) | .FixedList(_, _) -> return Val(PairTypes{first: foundation.TYPE_ID_INT, second: item_type})
-        // copy: `key` and `value` are payloads of read parameter `collection_type`, which keeps the originals; the new SemaForInPairTypes's fields own `key` and `value`
-        .Map(key, _, value) -> return Val(PairTypes{first: key.copy(), second: value.copy()})
-        .Apply(name, args) -> {
-            if (name == "View" || name == "ViewMut" || name == "ComputeViewMut") && args.len() == 1 {
-                return Val(PairTypes{first: foundation.TYPE_ID_INT, second: args[0]})
+    kind: foundation.types_kind(type_table, type_delta, collection_type)
+    if {
+        kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList -> return Val(PairTypes{first: foundation.TYPE_ID_INT, second: item_type})
+        kind == foundation.TypeKind.Map -> return Val(PairTypes{first: type_i_ds.types_a_type(type_table, type_delta, collection_type), second: type_i_ds.types_b_type(type_table, type_delta, collection_type)})
+        kind == foundation.TypeKind.Apply -> {
+            if foundation.types_child_count(type_table, type_delta, collection_type) == 1 {
+                name: type_i_ds.types_a_name_text(type_table, type_delta, collection_type)
+                if name == "View" || name == "ViewMut" || name == "ComputeViewMut" {
+                    return Val(PairTypes{first: foundation.TYPE_ID_INT, second: type_i_ds.types_child_type(type_table, type_delta, collection_type, 0)})
+                }
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        else -> {}
     }
     None
 }
@@ -2251,10 +2244,12 @@ stmt_for_in_pair_types: fn(type_table: foundation.Interner, type_delta: [foundat
 // is a member of the source's named-tuple items (E0182). A map's entries
 // keep their key-value pair.
 stmt_for_in_index_names_member: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID, item_type: foundation.TypeID, first: String, second: foundation.NamedSpan?) -> Bool {
-    if second == None || foundation.types_view(type_table, type_delta, collection_type) == .Map(_, _, _) { return false }
-    if foundation.types_view(type_table, type_delta, item_type) == .Tuple(fields) {
-        loop field in fields {
-            if field.name == first { return true }
+    if second == None || foundation.types_kind(type_table, type_delta, collection_type) == foundation.TypeKind.Map { return false }
+    if foundation.types_kind(type_table, type_delta, item_type) == foundation.TypeKind.Tuple {
+        if foundation.types_view(type_table, type_delta, item_type) == .Tuple(fields) {
+            loop field in fields {
+                if field.name == first { return true }
+            }
         }
     }
     false
@@ -2284,19 +2279,22 @@ stmt_for_in_item_type: fn(type_table: foundation.Interner, type_delta: ^[foundat
         }
         .None -> {}
     }
-    if foundation.types_view(type_table, type_delta, collection_type) == {
-        .List(inner) | .FixedList(inner, _) -> return inner
-        // copy: `key` and `value` are payloads of read parameter `collection_type`, which keeps the originals; the new TypeTupleField's fields own `key` and `value`
-        .Map(key, _, value) -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "key", ty: key.copy()}, foundation.TypeIDTupleField{name: "value", ty: value.copy()}}})
-        .Apply(name, args) -> {
+    coll_kind: foundation.types_kind(type_table, type_delta, collection_type)
+    if {
+        coll_kind == foundation.TypeKind.List || coll_kind == foundation.TypeKind.FixedList -> return type_i_ds.types_a_type(type_table, type_delta, collection_type)
+        coll_kind == foundation.TypeKind.Map -> return foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "key", ty: type_i_ds.types_a_type(type_table, type_delta, collection_type)}, foundation.TypeIDTupleField{name: "value", ty: type_i_ds.types_b_type(type_table, type_delta, collection_type)}}})
+        coll_kind == foundation.TypeKind.Apply -> {
             if collections.sema_collection_is_iter(type_table, type_delta, collection_type) {
                 return collections.sema_collection_iter_element(type_table, type_delta, collection_type)
             }
-            if (name == "View" || name == "ViewMut" || name == "ComputeViewMut") && args.len() == 1 {
-                return args[0]
+            if foundation.types_child_count(type_table, type_delta, collection_type) == 1 {
+                name: type_i_ds.types_a_name_text(type_table, type_delta, collection_type)
+                if name == "View" || name == "ViewMut" || name == "ComputeViewMut" {
+                    return type_i_ds.types_child_type(type_table, type_delta, collection_type, 0)
+                }
             }
         }
-        .Named(_) | .Never -> {
+        coll_kind == foundation.TypeKind.Named || coll_kind == foundation.TypeKind.Never -> {
             name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, collection_type))
             if name == {
                 "FileLines" | "StdinLines" | "ProcessLines" -> return foundation.TYPE_ID_STRING
@@ -2304,8 +2302,8 @@ stmt_for_in_item_type: fn(type_table: foundation.Interner, type_delta: ^[foundat
                 else -> {}
             }
         }
-        .InlineRange(_, _, _) -> return foundation.TYPE_ID_INT
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        coll_kind == foundation.TypeKind.InlineRange -> return foundation.TYPE_ID_INT
+        else -> {}
     }
     foundation.type_none()
 }

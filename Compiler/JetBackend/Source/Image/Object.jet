@@ -348,6 +348,10 @@ X64ObjectTextRows: struct {
     sections: [common.X64ObjectSection],
     text: [common.X64ObjectPiece],
     relas: [common.X64ObjectRela],
+    cold_text: [common.X64ObjectPiece]{[common.X64ObjectPiece]{}},
+    cold_relas: [common.X64ObjectRela]{[common.X64ObjectRela]{}},
+    cold_runtime_at: [Int]{[Int]{}},
+    cold_runtime_local: [Int]{[Int]{}},
     rela_ends: [Int],
     aligns: [Int],
     runtime_at: [Int],
@@ -371,17 +375,17 @@ X64ObjectTextRows: struct {
 // symbol of its section (empty otherwise), per function id + 1 the row in
 // RUNTIME_PROVIDER_HOOKS of the hook it exports (-1: none), and every place
 // is 0.
-x64_object_text_parts: fn(functions: [emission.X64CompiledFunction], offsets: [Int], sizes: [Int], function_rows: [Int], exported: [Bool], extended: Bool, data_offsets: [Int], function_symbols: [Int], data_symbols: [Int], provider_hooks: [Int], runtime_symbols: [String], bounds: [Int], codes: ^[[[U8]]]) -> [X64ObjectTextRows] {
+x64_object_text_parts: fn(functions: [emission.X64CompiledFunction], offsets: [Int], sizes: [Int], cold_offsets: [Int], cold_sizes: [Int], function_rows: [Int], exported: [Bool], extended: Bool, data_offsets: [Int], function_symbols: [Int], data_symbols: [Int], provider_hooks: [Int], runtime_symbols: [String], bounds: [Int], codes: ^[[[U8]]]) -> [X64ObjectTextRows] {
     ^done: [X64ObjectTextRows]{}
     head: codes.pop() ?? return done
     part: codes.len()
     if part == 0 {
-        done.push(x64_object_text_part(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[0], bounds[1], head))
+        done.push(x64_object_text_part(functions, offsets, sizes, cold_offsets, cold_sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[0], bounds[1], head))
         return done
     }
     x64_object_text_threads: #Task(.Group) {
-        building: #Task ^^head { x64_object_text_part(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[part], bounds[part + 1], head) }
-        done = x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds, ^codes)
+        building: #Task ^^head { x64_object_text_part(functions, offsets, sizes, cold_offsets, cold_sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[part], bounds[part + 1], head) }
+        done = x64_object_text_parts(functions, offsets, sizes, cold_offsets, cold_sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds, ^codes)
         done.push(threads_mod.compiler_threads_joined(building))
     }
     done
@@ -420,6 +424,10 @@ x64_object_text_finalize_one: fn(item: ^^X64ObjectTextFinalize) -> X64ObjectText
         symbol: globals[rows.runtime_local[at_index]]
         rows.relas[at].symbol = symbol
     }
+    loop (at_index, at) in rows.cold_runtime_at {
+        symbol: globals[rows.cold_runtime_local[at_index]]
+        rows.cold_relas[at].symbol = symbol
+    }
     x64_object_symbol_rebase(^rows.symtab, owned.strtab_base)
     // Own-section numbers depend only on the function's global row.
     // Encode and assemble each pair here, after resolving runtime imports,
@@ -441,16 +449,21 @@ x64_object_text_finalize_one: fn(item: ^^X64ObjectTextFinalize) -> X64ObjectText
     rows
 }
 
-// One thread: the `.text` pieces, `.rela.text` entries and private function
-// symbols of its function range `start..<end`. Own sections and the direct
-// linker take the original code buffers; patch direct calls relative to the
-// function base. Only the file path coalesces a part into a single buffer.
-x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [Int], sizes: [Int], function_rows: [Int], exported: [Bool], extended: Bool, data_offsets: [Int], function_symbols: [Int], data_symbols: [Int], provider_hooks: [Int], runtime_symbols: [String], start: Int, end: Int, codes_in: ^^[[U8]]) -> X64ObjectTextRows {
+// One thread: the `.text` (and when split, `.text.cold`) pieces, relocation
+// entries and private function symbols of its function range `start..<end`.
+// Own sections and the direct linker take the original code buffers; patch
+// direct calls relative to the function base. Only the file path coalesces a
+// part into a single buffer.
+x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [Int], sizes: [Int], cold_offsets: [Int], cold_sizes: [Int], function_rows: [Int], exported: [Bool], extended: Bool, data_offsets: [Int], function_symbols: [Int], data_symbols: [Int], provider_hooks: [Int], runtime_symbols: [String], start: Int, end: Int, codes_in: ^^[[U8]]) -> X64ObjectTextRows {
     // Popped in function order.
     ^codes: codes_in.move()
     codes.reverse()
     ^text: [common.X64ObjectPiece]{}
     ^relas: [common.X64ObjectRela]{}
+    ^cold_text: [common.X64ObjectPiece]{}
+    ^cold_relas: [common.X64ObjectRela]{}
+    ^cold_runtime_at: [Int]{}
+    ^cold_runtime_local: [Int]{}
     ^rela_ends: [Int]{}
     ^aligns: [Int]{}
     ^runtime_at: [Int]{}
@@ -469,8 +482,9 @@ x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [In
         loop _ in 0..<runtime_symbols.len() { rt_local_of.push(-1) }
     }
     own: function_symbols.len() > 0
+    has_cold: !own && cold_offsets.len() > 0
     piecewise: codes.len() > 0
-    symtab.try_reserve((end - start) * ELF64_SYMBOL_SIZE) !! ()
+    symtab.try_reserve((end - start) * (if has_cold { 2 } else { 1 }) * ELF64_SYMBOL_SIZE) !! ()
     if extended { xindex.try_reserve(4 * (end - start)) !! () }
     if own {
         rela_ends.try_reserve(end - start) !! ()
@@ -487,26 +501,95 @@ x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [In
         part_len: offsets[end - 1] + sizes[end - 1] - part_base
         if part_len > 0 { merged_text.try_reserve(part_len) !! () }
     }
+    ^merged_cold: [U8]{}
+    ^cold_part_base: -1
+    if !piecewise && has_cold && start < end {
+        ^cold_part_end: 0
+        loop index in start..<end {
+            if cold_offsets[index] >= 0 && cold_sizes[index] > 0 {
+                if cold_part_base < 0 { cold_part_base = cold_offsets[index] }
+                cold_part_end = cold_offsets[index] + cold_sizes[index]
+            }
+        }
+        if cold_part_base >= 0 && cold_part_end > cold_part_base {
+            merged_cold.try_reserve(cold_part_end - cold_part_base) !! ()
+        }
+    }
     loop index in start..<end {
         offset: offsets[index]
+        hot_sz: sizes[index]
+        cold_off: if has_cold { cold_offsets[index] } else { -1 }
+        cold_sz: if has_cold { cold_sizes[index] } else { 0 }
+        split_fn: cold_off >= 0 && cold_sz > 0
         want: offset - part_base
+        cold_want: if split_fn && !piecewise { cold_off - cold_part_base } else { 0 }
         if !piecewise {
             loop merged_text.len() < want { merged_text.push(U8{0xcc}) }
-            x64_object_append_bytes(^merged_text, functions[index].code)
+            if split_fn {
+                if hot_sz <= 128 {
+                    loop k in 0..<hot_sz { merged_text.push(functions[index].code[k]) }
+                } else {
+                    merged_text.extend(functions[index].code[0..<hot_sz])
+                }
+                loop merged_cold.len() < cold_want { merged_cold.push(U8{0xcc}) }
+                full_len: functions[index].code.len()
+                if full_len - hot_sz <= 128 {
+                    loop k in hot_sz..<full_len { merged_cold.push(functions[index].code[k]) }
+                } else {
+                    merged_cold.extend(functions[index].code[hot_sz..<full_len])
+                }
+            } else {
+                x64_object_append_bytes(^merged_text, functions[index].code)
+            }
         }
         ^code: if piecewise { threads_mod.compiler_threads_taken(^codes) } else { [U8]{} }
+        ^cold_code: [U8]{}
+        if piecewise && split_fn {
+            cold_code = x64_object_bytes(code, hot_sz, code.len())
+            code = x64_object_bytes(code, 0, hot_sz)
+        }
+        // Emit cross-boundary hot<->cold PC32 relocations for split functions.
+        if split_fn {
+            edges: functions[index].cold_edges
+            ^ek: 0
+            loop ek + 1 < edges.len() {
+                site: edges[ek]
+                target: edges[ek + 1]
+                ek += 2
+                if site < hot_sz {
+                    if piecewise {
+                        loop z in 0..<4 { code[site + z] = U8{0} }
+                    } else {
+                        loop z in 0..<4 { merged_text[want + site + z] = U8{0} }
+                    }
+                    relas.push(common.X64ObjectRela{at: offset + site, symbol: ELF64_OBJECT_SYMBOL_FIRST_OWN, kind: common.ELF64_R_X86_64_PC32, addend: cold_off + (target - hot_sz) - 4})
+                } else {
+                    csite: site - hot_sz
+                    if piecewise {
+                        loop z in 0..<4 { cold_code[csite + z] = U8{0} }
+                    } else {
+                        loop z in 0..<4 { merged_cold[cold_want + csite + z] = U8{0} }
+                    }
+                    cold_relas.push(common.X64ObjectRela{at: cold_off + csite, symbol: ELF64_OBJECT_SYMBOL_TEXT, kind: common.ELF64_R_X86_64_PC32, addend: offset + target - 4})
+                }
+            }
+        }
         reloc_count: functions[index].relocs.len()
         loop r in 0..<reloc_count {
             reloc_at: functions[index].relocs[r].at
             reloc_kind: functions[index].relocs[r].kind
             reloc_target: functions[index].relocs[r].target
-            at: offset + reloc_at
+            in_cold: split_fn && reloc_at >= hot_sz
+            at: if in_cold { cold_off + (reloc_at - hot_sz) } else { offset + reloc_at }
             if {
                 reloc_kind == emission.X64_RELOC_FUNCTION -> {
                     row: if reloc_target >= -1 && reloc_target + 1 < function_rows.len() { function_rows[reloc_target + 1] } else { -1 }
                     if {
                         row < 0 -> {
                             errors.push("{functions[index].name}: call to function {reloc_target}, which is not in the object")
+                        }
+                        in_cold -> {
+                            cold_relas.push(common.X64ObjectRela{at: at, symbol: ELF64_OBJECT_SYMBOL_TEXT, kind: common.ELF64_R_X86_64_PC32, addend: offsets[row] - 4})
                         }
                         own && provider_hooks[reloc_target + 1] >= 0 -> {
                             x64_object_import(^imports, ^import_names, ^import_of, ^runtime_at, ^runtime_local, ^relas, at, RUNTIME_PROVIDER_HOOKS[provider_hooks[reloc_target + 1]], ELF64_R_X86_64_PLT32)
@@ -527,6 +610,9 @@ x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [In
                         reloc_target < 0 || reloc_target >= data_offsets.len() -> {
                             errors.push("{functions[index].name}: data {reloc_target} is not in the module")
                         }
+                        in_cold -> {
+                            cold_relas.push(common.X64ObjectRela{at: at, symbol: data_symbols[reloc_target], kind: common.ELF64_R_X86_64_PC32, addend: data_offsets[reloc_target] - 4})
+                        }
                         else -> {
                             relas.push(common.X64ObjectRela{at: at, symbol: data_symbols[reloc_target], kind: common.ELF64_R_X86_64_PC32, addend: data_offsets[reloc_target] - 4})
                         }
@@ -534,19 +620,24 @@ x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [In
                 }
                 else -> {
                     elf_kind: if reloc_kind == emission.X64_RELOC_RUNTIME { ELF64_R_X86_64_PLT32 } else { common.ELF64_R_X86_64_PC32 }
-                    if {
+                    local_id: if {
                         reloc_target >= 0 && reloc_target < rt_local_of.len() && functions[index].relocs[r].symbol == "" -> {
                             ^cached: rt_local_of[reloc_target]
                             if cached < 0 {
                                 cached = x64_object_import_local(^imports, ^import_names, ^import_of, runtime_symbols[reloc_target])
                                 rt_local_of[reloc_target] = cached
                             }
-                            x64_object_import_rela(^runtime_at, ^runtime_local, ^relas, at, cached, elf_kind)
+                            cached
                         }
                         else -> {
                             sym: emission.x64_reloc_symbol(functions[index].relocs[r], runtime_symbols)
-                            x64_object_import(^imports, ^import_names, ^import_of, ^runtime_at, ^runtime_local, ^relas, at, sym, elf_kind)
+                            x64_object_import_local(^imports, ^import_names, ^import_of, sym)
                         }
+                    }
+                    if in_cold {
+                        x64_object_import_rela(^cold_runtime_at, ^cold_runtime_local, ^cold_relas, at, local_id, elf_kind)
+                    } else {
+                        x64_object_import_rela(^runtime_at, ^runtime_local, ^relas, at, local_id, elf_kind)
                     }
                 }
             }
@@ -555,14 +646,24 @@ x64_object_text_part: fn(functions: [emission.X64CompiledFunction], offsets: [In
             name_at: if functions[index].name == "" { 0 } else { 1 + common.elf64_string(^strtab, functions[index].name) }
             x64_object_symbol_put(^symtab, ^xindex, extended, name_at, 2, x64_object_function_section(own, index), offset, sizes[index])
         }
+        if split_fn {
+            cold_name_at: if functions[index].name == "" { 0 } else { 1 + common.elf64_string(^strtab, "{functions[index].name}.cold") }
+            x64_object_symbol_put(^symtab, ^xindex, extended, cold_name_at, 2, ELF64_OBJECT_FIRST_OWN, cold_off, cold_sz)
+        }
         if own {
             rela_ends.push(relas.len())
             aligns.push(functions[index].align)
         }
-        if piecewise { text.push(common.X64ObjectPiece{at: offset, bytes: code.move()}) }
+        if piecewise {
+            text.push(common.X64ObjectPiece{at: offset, bytes: code.move()})
+            if split_fn { cold_text.push(common.X64ObjectPiece{at: cold_off, bytes: cold_code.move()}) }
+        }
     }
-    if !piecewise && start < end { text.push(common.X64ObjectPiece{at: part_base, bytes: merged_text.move()}) }
-    X64ObjectTextRows{first_function: start, sections: [common.X64ObjectSection]{}, text: text.move(), relas: relas.move(), rela_ends: rela_ends.move(), aligns: aligns.move(), runtime_at: runtime_at.move(), runtime_local: runtime_local.move(), imports: imports.move(), symtab: symtab.move(), strtab: strtab.move(), xindex: xindex.move(), errors: errors.move()}
+    if !piecewise && start < end {
+        text.push(common.X64ObjectPiece{at: part_base, bytes: merged_text.move()})
+        if cold_part_base >= 0 { cold_text.push(common.X64ObjectPiece{at: cold_part_base, bytes: merged_cold.move()}) }
+    }
+    X64ObjectTextRows{first_function: start, sections: [common.X64ObjectSection]{}, text: text.move(), relas: relas.move(), cold_text: cold_text.move(), cold_relas: cold_relas.move(), cold_runtime_at: cold_runtime_at.move(), cold_runtime_local: cold_runtime_local.move(), rela_ends: rela_ends.move(), aligns: aligns.move(), runtime_at: runtime_at.move(), runtime_local: runtime_local.move(), imports: imports.move(), symtab: symtab.move(), strtab: strtab.move(), xindex: xindex.move(), errors: errors.move()}
 }
 
 // The `.rela.text` entry of a runtime import at `at`, a call (PLT32) or a
@@ -982,16 +1083,162 @@ priv X64ObjectBuilt: struct {
     zone_spans: [U8],
 }
 
+// Builds `.eh_frame` and DWARF sections; when `.text.cold` is active, expands
+// each split function into its hot entry (in `.text`) and a companion cold
+// entry (in `.text.cold`) with standalone `hot_cfi`/`cold_cfi` and shifted
+// lines/allocs/calls so Dwarf.jet stays completely unmodified.
+priv x64_object_dwarf_sections: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [Int], cold_offsets: [Int], cold_sizes: [Int], text_size: Int, dwarf_symbols: common.X64DwarfSymbols, threads: threads_mod.CompilerThreads, debug_info: Bool) -> common.X64DwarfSections {
+    if cold_offsets.len() == 0 {
+        return common.x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+    }
+    n: functions.len()
+    ^split_count: 0
+    loop sz in cold_sizes {
+        if sz > 0 { split_count += 1 }
+    }
+    total: n + split_count
+    ^d_offsets: [Int]{}
+    d_offsets.try_reserve(total) !! ()
+    ^d_sizes: [Int]{}
+    d_sizes.try_reserve(total) !! ()
+    ^d_fn_syms: [Int]{}
+    d_fn_syms.try_reserve(total) !! ()
+    ^d_debug: [emission.X64FunctionDebug]{}
+    d_debug.try_reserve(total) !! ()
+    ^d_funcs: [emission.X64CompiledFunction]{}
+    ^d_sources: [emission.X64FunctionSource]{}
+    if debug_info {
+        d_funcs.try_reserve(total) !! ()
+        d_sources = program.functions.copy()
+        d_sources.try_reserve(split_count) !! ()
+    }
+    loop i in 0..<n {
+        d_offsets.push(offsets[i])
+        d_sizes.push(sizes[i])
+        d_fn_syms.push(ELF64_OBJECT_SYMBOL_TEXT)
+        if debug_info {
+            d_funcs.push(emission.X64CompiledFunction{id: functions[i].id, name: functions[i].name.copy(), code: [U8]{}, relocs: [emission.X64Reloc]{}, align: 1})
+        }
+        if cold_sizes[i] <= 0 {
+            if debug_info {
+                d_debug.push(debug_value[i].copy())
+            } else {
+                d_debug.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: debug_value[i].body, cfi: debug_value[i].cfi.copy(), ranges: [emission.X64VariableRange]{}, finished: debug_value[i].finished.copy()})
+            }
+            skip
+        }
+        cut: sizes[i]
+        hot_cfi: if functions[i].hot_cfi.len() > 0 { functions[i].hot_cfi.copy() } else { debug_value[i].cfi.copy() }
+        if !debug_info {
+            d_debug.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: debug_value[i].body, cfi: hot_cfi.move(), ranges: [emission.X64VariableRange]{}})
+            skip
+        }
+        orig: debug_value[i]
+        ^hot_lines: [emission.X64LineRow]{}
+        loop row in orig.lines {
+            if row.at < cut { hot_lines.push(row) }
+        }
+        ^hot_allocs: [emission.X64AllocSite]{}
+        loop site in orig.allocs {
+            if site.at <= cut { hot_allocs.push(site) }
+        }
+        ^hot_calls: [emission.X64CallSite]{}
+        loop site in orig.calls {
+            if site.at <= cut { hot_calls.push(site.copy()) }
+        }
+        ^hot_ranges: [emission.X64VariableRange]{}
+        loop r in orig.ranges {
+            if r.start < cut {
+                end_at: if r.end > cut { cut } else { r.end }
+                if end_at > r.start {
+                    hot_ranges.push(emission.X64VariableRange{variable: r.variable, start: r.start, end: end_at, location: r.location})
+                }
+            }
+        }
+        ^hot_inlines: [emission.X64InlineRange]{}
+        loop r in orig.inlines {
+            if r.start < cut {
+                end_at: if r.end > cut { cut } else { r.end }
+                if end_at > r.start {
+                    hot_inlines.push(emission.X64InlineRange{site: r.site, start: r.start, end: end_at})
+                }
+            }
+        }
+        d_debug.push(emission.X64FunctionDebug{lines: hot_lines.move(), body: orig.body, cfi: hot_cfi.move(), ranges: hot_ranges.move(), stack: orig.stack, dynamic: orig.dynamic, inlines: hot_inlines.move(), allocs: hot_allocs.move(), calls: hot_calls.move()})
+    }
+    loop i in 0..<n {
+        if cold_sizes[i] <= 0 { skip }
+        cut: sizes[i]
+        d_offsets.push(cold_offsets[i])
+        d_sizes.push(cold_sizes[i])
+        d_fn_syms.push(ELF64_OBJECT_SYMBOL_FIRST_OWN)
+        if !debug_info {
+            d_debug.push(emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: -1, cfi: functions[i].cold_cfi.copy(), ranges: [emission.X64VariableRange]{}})
+            skip
+        }
+        orig: debug_value[i]
+        ^cold_lines: [emission.X64LineRow]{}
+        loop row in orig.lines {
+            if row.at >= cut {
+                cold_lines.push(emission.X64LineRow{at: row.at - cut, line: row.line, column: row.column, call: row.call})
+            }
+        }
+        ^cold_allocs: [emission.X64AllocSite]{}
+        loop site in orig.allocs {
+            if site.at > cut {
+                cold_allocs.push(emission.X64AllocSite{at: site.at - cut, ty: site.ty})
+            }
+        }
+        ^cold_calls: [emission.X64CallSite]{}
+        loop site in orig.calls {
+            if site.at > cut {
+                cold_calls.push(emission.X64CallSite{at: site.at - cut, line: site.line, column: site.column, arguments: site.arguments.copy()})
+            }
+        }
+        src_id: d_sources.len()
+        fn_id: functions[i].id.value
+        cold_src: if fn_id >= 0 && fn_id < program.functions.len() {
+            base_src: program.functions[fn_id]
+            if base_src.file >= 0 {
+                emission.X64FunctionSource{name: "{base_src.name}.cold", file: base_src.file, line: base_src.line, variables: [emission.X64DebugVariable]{}}
+            } else {
+                cname: if base_src.name != "" { "{base_src.name}.cold" } else { "{functions[i].name}.cold" }
+                emission.X64FunctionSource{name: cname, file: -1, line: 0, variables: [emission.X64DebugVariable]{}}
+            }
+        } else {
+            emission.X64FunctionSource{name: "{functions[i].name}.cold", file: -1, line: 0, variables: [emission.X64DebugVariable]{}}
+        }
+        d_sources.push(cold_src)
+        d_funcs.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: src_id}, name: "{functions[i].name}.cold", code: [U8]{}, relocs: [emission.X64Reloc]{}, align: 1})
+        d_debug.push(emission.X64FunctionDebug{lines: cold_lines.move(), body: -1, cfi: functions[i].cold_cfi.copy(), ranges: [emission.X64VariableRange]{}, stack: orig.stack, dynamic: orig.dynamic, inlines: [emission.X64InlineRange]{}, allocs: cold_allocs.move(), calls: cold_calls.move()})
+    }
+    d_symbols: common.X64DwarfSymbols{
+        text: dwarf_symbols.text,
+        abbrev: dwarf_symbols.abbrev,
+        line: dwarf_symbols.line,
+        loclists: dwarf_symbols.loclists,
+        addr: dwarf_symbols.addr,
+        rnglists: dwarf_symbols.rnglists,
+        functions: d_fn_syms.move(),
+    }
+    d_program: if debug_info {
+        emission.X64ObjectModule{data: [emission.X64Data]{}, debug: program.debug.copy(), functions: d_sources.move()}
+    } else {
+        emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: [emission.X64FunctionSource]{}}
+    }
+    common.x64_dwarf_sections(d_program, d_funcs, d_debug, d_offsets, d_sizes, text_size, d_symbols, threads, debug_info)
+}
+
 // The debug sections, and with `zones` the zone spans, each on a task beside
 // the layout. The rows are parameters on purpose: a task borrows what its
 // function was lent and copies what it owns, so tasks started from
 // x64_object_functions_threads itself copy the whole program first.
-priv x64_object_build_beside: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], codes: ^[[U8]], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, own_sections: Bool, guard_sections: [[Int]], offsets: [Int], sizes: [Int], weights: [Int], function_rows: [Int], exported: [Bool], provider_hooks: [Int], data_rows: [Int], function_symbols: [Int], direct: Bool, debug_value: [emission.X64FunctionDebug], text_size: Int, dwarf_symbols: common.X64DwarfSymbols, debug_info: Bool, zones: Bool) -> X64ObjectBuilt {
+priv x64_object_build_beside: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], codes: ^[[U8]], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, own_sections: Bool, guard_sections: [[Int]], offsets: [Int], sizes: [Int], cold_offsets: [Int], cold_sizes: [Int], weights: [Int], function_rows: [Int], exported: [Bool], provider_hooks: [Int], data_rows: [Int], function_symbols: [Int], direct: Bool, debug_value: [emission.X64FunctionDebug], text_size: Int, dwarf_symbols: common.X64DwarfSymbols, debug_info: Bool, zones: Bool) -> X64ObjectBuilt {
     ^built: [X64ObjectBuilt]{}
     x64_object_dwarf_thread: #Task(.Group) {
         zoning: #Task { if zones { x64_object_zone_spans(functions, offsets, false) } else { [U8]{} } }
-        dwarfing: #Task common.x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
-        laid: x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct)
+        dwarfing: #Task x64_object_dwarf_sections(program, functions, debug_value, offsets, sizes, cold_offsets, cold_sizes, text_size, dwarf_symbols, threads, debug_info)
+        laid: x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, cold_offsets, cold_sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct)
         dwarf: threads_mod.compiler_threads_joined(dwarfing)
         built.push(X64ObjectBuilt{dwarf: dwarf.move(), laid: laid.move(), zone_spans: threads_mod.compiler_threads_joined(zoning)})
     }
@@ -1004,7 +1251,7 @@ priv x64_object_build_beside: fn(program: emission.X64ObjectModule, functions: [
 // RUNTIME_PROVIDER_HOOKS of the hook it exports, -1 for none, in
 // `provider_hooks`), kept their `sizes` and `.text` `weights` and took their
 // `codes` out of them; `.text` on the threads `threads` admits.
-x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], codes: ^[[U8]], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, own_sections: Bool, guard_sections: [[Int]], offsets: [Int], sizes: [Int], weights: [Int], function_rows: [Int], exported: [Bool], provider_hooks: [Int], data_rows: [Int], function_symbols: [Int], direct: Bool{false}) -> X64ObjectLaid {
+x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], codes: ^[[U8]], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, own_sections: Bool, guard_sections: [[Int]], offsets: [Int], sizes: [Int], cold_offsets: [Int], cold_sizes: [Int], weights: [Int], function_rows: [Int], exported: [Bool], provider_hooks: [Int], data_rows: [Int], function_symbols: [Int], direct: Bool{false}) -> X64ObjectLaid {
     // Whether a section index reaches SHN_LORESERVE (extended numbering).
     ^extended: false
     if own_sections {
@@ -1099,6 +1346,7 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
         {name: "", info: 3, section: ELF64_OBJECT_DEBUG_ADDR, value: 0, size: 0},
         {name: "", info: 3, section: ELF64_OBJECT_DEBUG_RNGLISTS, value: 0, size: 0},
     }
+    has_cold: !own_sections && cold_offsets.len() > 0
     if own_sections {
         loop index in 0..<functions.len() {
             symbols.push(X64ObjectSymbol{name: "", info: 3, section: ELF64_OBJECT_FIRST_OWN + 2 * index, value: 0, size: 0})
@@ -1106,10 +1354,15 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
         loop index in 0..<program.data.len() {
             symbols.push(X64ObjectSymbol{name: "", info: 3, section: ELF64_OBJECT_FIRST_OWN + 2 * (functions.len() + index), value: 0, size: 0})
         }
+    } else if has_cold {
+        // Section symbol for `.text.cold` at ELF64_OBJECT_SYMBOL_FIRST_OWN (9),
+        // targeting section ELF64_OBJECT_FIRST_OWN (23).
+        symbols.push(X64ObjectSymbol{name: "", info: 3, section: ELF64_OBJECT_FIRST_OWN, value: 0, size: 0})
     }
     ^private: 0
-    loop function in functions {
+    loop (index, function) in functions {
         if !exported[function.id.value + 1] { private += 1 }
+        if has_cold && cold_sizes[index] > 0 { private += 1 }
     }
     first_global: symbols.len() + private
     ^tail: [X64ObjectSymbol]{}
@@ -1171,7 +1424,7 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
         !direct && !own_sections && workers > 1 && rodata_size + data_size >= 65536 -> {
             x64_object_lay_data_group: #Task(.Group) {
                 fill_data: #Task x64_object_fill_data_sections(program.data, data_order, rodata_size, data_size)
-                built = x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
+                built = x64_object_text_parts(functions, offsets, sizes, cold_offsets, cold_sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
                 filled: threads_mod.compiler_threads_joined(fill_data)
                 data = filled.data.move()
                 rodata = filled.rodata.move()
@@ -1183,12 +1436,14 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
                 data = filled.data.move()
                 rodata = filled.rodata.move()
             }
-            built = x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
+            built = x64_object_text_parts(functions, offsets, sizes, cold_offsets, cold_sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, program.runtime_symbols, bounds, ^part_codes)
         }
     }
     // Keep the relocation rows in function order until a file is requested.
     ^text: [common.X64ObjectPiece]{}
     ^rela_text: [common.X64ObjectRela]{}
+    ^cold_text: [common.X64ObjectPiece]{}
+    ^rela_cold: [common.X64ObjectRela]{}
     // With own sections: from ELF64_OBJECT_FIRST_OWN, per function its
     // section and that section's relocations, then the same per data object.
     ^own: [common.X64ObjectSection]{}
@@ -1244,8 +1499,13 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
     ^finalized: x64_object_text_finalize_items(pending_finalize)
     if !own_sections && finalized.len() > 1 {
         ^rela_total: 0
-        loop part in finalized { rela_total += part.relas.len() }
+        ^cold_rela_total: 0
+        loop part in finalized {
+            rela_total += part.relas.len()
+            cold_rela_total += part.cold_relas.len()
+        }
         rela_text.try_reserve(rela_total) !! ()
+        if cold_rela_total > 0 { rela_cold.try_reserve(cold_rela_total) !! () }
     }
     finalized.reverse()
     loop finalized.len() > 0 {
@@ -1269,11 +1529,23 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
             } else {
                 rela_text.extend(rows.relas.move())
             }
+            if has_cold {
+                cold_text.extend(rows.cold_text.move())
+                if rela_cold.len() == 0 && finalized.len() == 0 {
+                    rela_cold = rows.cold_relas.move()
+                } else {
+                    rela_cold.extend(rows.cold_relas.move())
+                }
+            }
             skip
         }
         own.extend(rows.sections.move())
     }
     if errors.len() > 0 { return X64ObjectLaid{errors: errors.move()} }
+    if has_cold {
+        own.push(common.X64ObjectSection{name: ".text.cold", kind: 1, flags: 6, bytes: [U8]{}, pieces: cold_text.move(), fill: 0xcc, link: 0, info: 0, align: 16, entry_size: 0})
+        own.push(common.X64ObjectSection{name: ".rela.text.cold", kind: 4, flags: 0x40, bytes: [U8]{}, relas: rela_cold.move(), link: ELF64_OBJECT_SYMTAB, info: ELF64_OBJECT_FIRST_OWN, align: 8, entry_size: common.ELF64_RELA_SIZE})
+    }
     if own_sections {
         ^rela_from: 0
         loop (index, object) in program.data {
@@ -1535,8 +1807,8 @@ x64_object_file_assembled: fn(dwarf: ^^common.X64DwarfSections, text: ^^[common.
         rela_addr_sec,
         {name: ".debug_rnglists", kind: 1, flags: 0, bytes: [U8]{}, pieces: dwarf.rnglists.move(), link: 0, info: 0, align: 1, entry_size: 0},
     }
-    if !direct { x64_object_encode_sections(^sections, workers) }
     if own.len() > 0 { sections.extend(own) }
+    if !direct { x64_object_encode_sections(^sections, workers) }
     // Lifecycle priority is carried by the section name; equal priorities use
     // lexical export symbols, never declaration order. A guarded hook has
     // one SHF_INFO_LINK array section per guard, its sh_info that guard's
@@ -1771,21 +2043,52 @@ x64_object_functions_threads: fn(program: ^^emission.X64ObjectModule, compiled: 
     }
     // Each function's place in `.text`: on its alignment, in function order;
     // with own sections the start of its own. `.text` takes the largest.
-    // Its offset, size, and `.text` weight live in one columnar table.
+    // When any function in a program object has a cold split (`cold_at > 0`),
+    // hot bytes [0..<cold_at) stay in `.text` and cold bytes [cold_at..) go
+    // into `.text.cold` (section ELF64_OBJECT_FIRST_OWN, symbol 9).
+    ^has_cold: false
+    if !own_sections {
+        loop function in functions {
+            if function.cold_at > 0 && function.cold_at < function.code.len() {
+                has_cold = true
+                break
+            }
+        }
+    }
     ^layout: Rows<X64FunctionLayout>{}
+    ^cold_offsets: [Int]{}
+    ^cold_sizes: [Int]{}
+    if has_cold {
+        cold_offsets.try_reserve(functions.len()) !! ()
+        cold_sizes.try_reserve(functions.len()) !! ()
+    }
     ^text_size: 0
+    ^cold_text_size: 0
     ^text_align: link_mod.X64_FUNCTION_ALIGN
     ^weight: 0
     loop function in functions {
         function_weight: x64_object_text_weight(function)
         weight += function_weight
-        size: function.code.len()
+        full_size: function.code.len()
+        split_here: has_cold && function.cold_at > 0 && function.cold_at < full_size
+        size: if split_here { function.cold_at } else { full_size }
+        cold_sz: if split_here { full_size - function.cold_at } else { 0 }
         if function.align > text_align { text_align = function.align }
         ^offset: 0
         if !own_sections {
             loop text_size % function.align != 0 { text_size += 1 }
             offset = text_size
             text_size += size
+        }
+        if has_cold {
+            if split_here {
+                cold_offsets.push(cold_text_size)
+                cold_sizes.push(cold_sz)
+                cold_text_size += cold_sz
+            } else {
+                cold_offsets.push(-1)
+                cold_sizes.push(0)
+            }
         }
         ^_: layout.add(X64FunctionLayout{offset: offset, size: size, weight: function_weight})
     }
@@ -1796,6 +2099,9 @@ x64_object_functions_threads: fn(program: ^^emission.X64ObjectModule, compiled: 
     // checks: every distance inside `.text` is below its length.
     if !encoder.x64_fits_i32(text_size) {
         return X64ExecutableResult{bytes: [U8]{}, errors: [String]{".text is {text_size} bytes; calls between its functions are rel32, which reaches at most 2147483647 bytes"}}
+    }
+    if !encoder.x64_fits_i32(cold_text_size) {
+        return X64ExecutableResult{bytes: [U8]{}, errors: [String]{".text.cold is {cold_text_size} bytes; branches are rel32, which reaches at most 2147483647 bytes"}}
     }
     // The direct linker already fills gaps and copies pieces into the image.
     // Read zone displacements before transferring those buffers to layout.
@@ -1826,10 +2132,10 @@ x64_object_functions_threads: fn(program: ^^emission.X64ObjectModule, compiled: 
     }
     built: if threads_mod.compiler_threads_admit(threads, functions.len(), weight, X64_OBJECT_MIN_WEIGHT_PER_THREAD, 0, 0) <= 1 {
         spans: if take_codes { [U8]{} } else { x64_object_zone_spans(functions, offsets, false) }
-        dwarf: x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
-        X64ObjectBuilt{dwarf: dwarf.move(), laid: x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct), zone_spans: spans.move()}
+        dwarf: x64_object_dwarf_sections(program, functions, debug_value, offsets, sizes, cold_offsets, cold_sizes, text_size, dwarf_symbols, threads, debug_info)
+        X64ObjectBuilt{dwarf: dwarf.move(), laid: x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, cold_offsets, cold_sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct), zone_spans: spans.move()}
     } else {
-        x64_object_build_beside(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct, debug_value, text_size, dwarf_symbols, debug_info, !take_codes)
+        x64_object_build_beside(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, cold_offsets, cold_sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols, direct, debug_value, text_size, dwarf_symbols, debug_info, !take_codes)
     }
     if !take_codes { zone_spans = built.zone_spans.move() }
     laid: built.laid.move()

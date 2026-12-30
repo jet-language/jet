@@ -183,16 +183,21 @@ priv MergeNames: struct {
 
 priv merge_name_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: Int) -> MergeNames {
     ^run: MergeNames{}
-    run.texts.try_reserve(end - start) !! ()
-    run.ends.try_reserve(end - start) !! ()
-    run.hashes.try_reserve(end - start) !! ()
+    count: end - start
+    run.texts.try_reserve(count) !! ()
+    run.ends.try_reserve(count) !! ()
+    run.hashes.try_reserve(count) !! ()
+    run.bytes.try_reserve(count * 8) !! ()
     loop row in start..<end {
         part: g.name_part[row]
         local: g.name_local[row]
         // Local zero is always mapped directly to merged zero.
         lo: parts[part].names.ends[local - 1]
         hi: parts[part].names.ends[local]
-        run.bytes.extend(parts[part].names.bytes[lo..<hi])
+        if hi > lo {
+            run.bytes.try_reserve(hi - lo) !! ()
+            loop bi in lo..<hi { run.bytes.push(parts[part].names.bytes[bi]) }
+        }
         run.ends.push(run.bytes.len())
         run.texts.push(parts[part].names.texts[local].copy())
         run.hashes.push(parts[part].names.hashes[local])
@@ -226,27 +231,36 @@ merge_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module], g: Merge, roots: 
     // `n + 1`, which the rewritten functions already hold (ir_merge_name).
     if parts.len() > 1 && g.name_part.len() >= MERGE_MIN_ROWS_FOR_THREADS {
         count: g.name_part.len()
+        name_workers: if parts.len() > 4 { 4 } else { parts.len() }
         out.names = names_mod.name_table_sized(count + 2)
         out.names.texts.try_reserve(count) !! ()
         out.names.ends.try_reserve(count) !! ()
         out.names.hashes.try_reserve(count) !! ()
-        merge_name_runs(parts, g, parts.len(), parts.len(), ^out.names)
+        merge_name_runs(parts, g, name_workers, name_workers, ^out.names)
         names_mod.name_table_grow(^out.names)
     } else {
+        if g.name_part.len() > 0 {
+            out.names = names_mod.name_table_sized(g.name_part.len() * 2 + 2)
+        }
         loop (row, part) in g.name_part {
             local: g.name_local[row]
             _: names_mod.name_intern_hashed(^out.names, parts[part].names.texts[local], parts[part].names.hashes[local])
         }
     }
-    out.types.try_reserve(g.type_part.len()) !! ()
-    out.type_key.try_reserve(g.type_part.len()) !! ()
-    out.type_next_key.try_reserve(g.type_part.len()) !! ()
+    type_count: g.type_part.len()
+    out.types.try_reserve(type_count) !! ()
+    out.type_key.try_reserve(type_count) !! ()
+    out.type_next_key.try_reserve(type_count) !! ()
+    if type_count > 0 {
+        out.type_rows_keys = names_mod.name_table_sized(type_count * 2 + 2)
+        out.type_rows.try_reserve(type_count + 1) !! ()
+    }
     loop (row, part) in g.type_part {
         local: g.type_local[row]
         ^ty_row: parts[part].types[local].copy()
         ty_row.ty = foundation.type_id_remap(ty_row.ty, part_remaps[part])
-        ty_row.drop = merge_named(^out, parts[part], ty_row.drop)
-        ty_row.clone = merge_named(^out, parts[part], ty_row.clone)
+        ty_row.drop = merge_named_in(^out, g, parts[part], part, ty_row.drop)
+        ty_row.clone = merge_named_in(^out, g, parts[part], part, ty_row.clone)
         out.types.push(ty_row)
         src_key_id: names_mod.name_index(parts[part].type_key[local])
         key_name: names_mod.name_intern_hashed(^out.type_rows_keys, parts[part].type_rows_keys.texts[src_key_id], parts[part].type_rows_keys.hashes[src_key_id])
@@ -265,25 +279,34 @@ merge_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module], g: Merge, roots: 
     // depends on which part built what. Each struct's members are also one
     // line each as the emission log prints them (X64Module.jet
     // ir_x64_log_fields), in merged row order.
-    // By merged struct row, the part whose field ranges it takes.
-    ^field_range_part: [Int:Int]{}
+    // Flat dense tables per merged type row replace repeated hash map lookups
+    // across all build parts (20x work at T20).
+    ^seen_bits: [U8]{}
+    ^field_range_part: [Int]{}
+    seen_bits.try_reserve(type_count) !! ()
+    field_range_part.try_reserve(type_count) !! ()
+    loop _ in 0..<type_count {
+        seen_bits.push(U8{0})
+        field_range_part.push(-1)
+    }
     loop part in 0..<parts.len() {
         // What each part lowered that a one-lineage layout rests on, all of
         // it: the build checks every mark (BuildLineage.jet ir_lineage_refuted),
         // and the layouts its compile-time code read (ir_lineage_reflect_row).
         out.pool_marks.extend(foundation.compiler_take_rows<shared3.PoolMark>(^parts[part].pool_marks))
         out.pool_pins.extend(foundation.compiler_take_rows<shared3.PoolMark>(^parts[part].pool_pins))
-        // The part's member lists the merged rows take, by list.
-        ^wanted: [Int:Int]{}
+        // The part's member lists the merged rows take, sorted by list index
+        // for deterministic member/name order without scanning empty lists.
+        ^wanted_pairs: [{list: Int, row: Int}]{}
         loop (local, list) in parts[part].debug_members {
             row: merge_reached_type(g, part, local)
-            if row < 0 || out.debug_members.get(row) != None { skip }
-            out.debug_members[row] = -1
-            wanted[list] = row
+            if row < 0 || (seen_bits[row] & U8{1}) != U8{0} { skip }
+            seen_bits[row] = seen_bits[row] | U8{1}
+            wanted_pairs.push({list: list, row: row})
         }
-        loop list in 0..<parts[part].member_start.len() {
-            row: wanted.get(list) ?? skip
-            out.debug_members[row] = merge_members(^out, g, parts[part], part, list)
+        if wanted_pairs.len() > 1 { wanted_pairs.sort_by(fn(item) { item.list }) }
+        loop pair in wanted_pairs {
+            out.debug_members[pair.row] = merge_members(^out, g, parts[part], part, pair.list)
         }
         // Each merged struct row's field ranges (BuildTypes.jet
         // ir_struct_row_laid), from the first part that holds any: the parts
@@ -292,53 +315,70 @@ merge_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module], g: Merge, roots: 
         loop fr_entry in parts[part].field_ranges {
             row: merge_reached_type(g, part, fr_entry.row)
             if row < 0 { skip }
-            from: field_range_part.get(row) ?? part
-            if from != part { skip }
+            from: field_range_part[row]
+            if from >= 0 && from != part { skip }
             field_range_part[row] = part
             out.field_ranges.push(shared3.PredicateFieldRange{row: row, offset: fr_entry.offset, lo: fr_entry.lo, hi: fr_entry.hi, inline: fr_entry.inline})
         }
         loop (local, element) in parts[part].list_elements {
             row: merge_reached_type(g, part, local)
+            if row < 0 || (seen_bits[row] & U8{2}) != U8{0} { skip }
             reached: merge_reached_type(g, part, element)
-            if row < 0 || reached < 0 || out.list_elements.get(row) != None { skip }
+            if reached < 0 { skip }
+            seen_bits[row] = seen_bits[row] | U8{2}
             out.list_elements[row] = reached
         }
         loop (local, count) in parts[part].fixed_counts {
             row: merge_reached_type(g, part, local)
-            if row < 0 || out.fixed_counts.get(row) != None { skip }
+            if row < 0 || (seen_bits[row] & U8{4}) != U8{0} { skip }
+            seen_bits[row] = seen_bits[row] | U8{4}
             out.fixed_counts[row] = count
         }
         loop (local, held) in parts[part].alloc_held {
             row: merge_reached_type(g, part, local)
+            if row < 0 || (seen_bits[row] & U8{8}) != U8{0} { skip }
             reached: merge_reached_type(g, part, held)
-            if row < 0 || reached < 0 || out.alloc_held.get(row) != None { skip }
+            if reached < 0 { skip }
+            seen_bits[row] = seen_bits[row] | U8{8}
             out.alloc_held[row] = reached
         }
         loop id in 1..<names_mod.name_count(parts[part].c_abi_returns) {
             _: names_mod.name_intern_hashed(^out.c_abi_returns, parts[part].c_abi_returns.texts[id], parts[part].c_abi_returns.hashes[id])
         }
-        // The part's variant lists the merged rows take, by list.
-        ^shaped: [Int:Int]{}
+        // The part's variant lists the merged rows take, sorted by list index.
+        ^shaped_pairs: [{list: Int, row: Int}]{}
         loop (local, list) in parts[part].debug_variants {
             row: merge_reached_type(g, part, local)
-            if row < 0 || out.debug_variants.get(row) != None { skip }
-            out.debug_variants[row] = -1
-            shaped[list] = row
+            if row < 0 || (seen_bits[row] & U8{16}) != U8{0} { skip }
+            seen_bits[row] = seen_bits[row] | U8{16}
+            shaped_pairs.push({list: list, row: row})
         }
-        loop (list, found) in parts[part].variant_lists {
-            row: shaped.get(list) ?? skip
+        if shaped_pairs.len() > 1 { shaped_pairs.sort_by(fn(item) { item.list }) }
+        loop pair in shaped_pairs {
+            found: parts[part].variant_lists[pair.list]
             first: out.variants.len()
             loop at in found.first..<(found.first + found.count) {
                 variant: parts[part].variants[at]
                 members: merge_members(^out, g, parts[part], part, variant.members)
-                name: merge_named(^out, parts[part], variant.name)
+                name: merge_named_in(^out, g, parts[part], part, variant.name)
                 out.variants.push(shared3.DebugVariant{name: name, selector: variant.selector, members: members, end: variant.end})
             }
-            out.debug_variants[row] = out.variant_lists.len()
+            out.debug_variants[pair.row] = out.variant_lists.len()
             out.variant_lists.push(shared3.DebugVariants{selector: found.selector.copy(), first: first, count: found.count})
         }
     }
-    out.data_start.try_reserve(g.data_part.len()) !! ()
+    data_count: g.data_part.len()
+    if data_count > 0 {
+        ^total_data_bytes: 0
+        loop (row, part) in g.data_part {
+            total_data_bytes += parts[part].data_len[g.data_local[row]]
+        }
+        out.data_start.try_reserve(data_count) !! ()
+        out.data_len.try_reserve(data_count) !! ()
+        out.reloc_start.try_reserve(data_count) !! ()
+        out.reloc_count.try_reserve(data_count) !! ()
+        out.data_bytes.try_reserve(total_data_bytes) !! ()
+    }
     loop (row, part) in g.data_part {
         local: g.data_local[row]
         _: shared3.data_add_from(^out, parts[part], local)
@@ -353,29 +393,59 @@ merge_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module], g: Merge, roots: 
             }
         }
     }
+    ^data_text_live: 0
     loop group in 0..<g.data_texts {
-        row: g.data_ids[group]
-        if row >= 0 { names_mod.name_column_set_hashed(^out.data_rows_keys, ^out.data_rows, g.data_keys[group], g.data_hashes[group], row) }
+        if g.data_ids[group] >= 0 { data_text_live += 1 }
+    }
+    if data_text_live > 0 {
+        out.data_rows_keys = names_mod.name_column_table(data_text_live)
+        out.data_rows = names_mod.name_column(data_text_live)
+        loop group in 0..<g.data_texts {
+            row: g.data_ids[group]
+            if row >= 0 { names_mod.name_column_set_hashed(^out.data_rows_keys, ^out.data_rows, g.data_keys[group], g.data_hashes[group], row) }
+        }
     }
     // A constant's static object (and a storage, memo or Shared site cell)
     // keeps its key: the runtime library finds its lifecycle guards and the
     // Core library its cells by it (m.constant_rows).
+    ^const_live: 0
     loop group in g.data_texts..<g.data_keys.len() {
-        row: g.data_ids[group]
-        if row >= 0 {
-            names_mod.name_column_set_hashed(^out.constant_rows_keys, ^out.constant_rows, g.data_keys[group], g.data_hashes[group], row)
+        if g.data_ids[group] >= 0 { const_live += 1 }
+    }
+    if const_live > 0 {
+        out.constant_rows_keys = names_mod.name_column_table(const_live)
+        out.constant_rows = names_mod.name_column(const_live)
+        loop group in g.data_texts..<g.data_keys.len() {
+            row: g.data_ids[group]
+            if row >= 0 {
+                names_mod.name_column_set_hashed(^out.constant_rows_keys, ^out.constant_rows, g.data_keys[group], g.data_hashes[group], row)
+            }
         }
     }
     // A host literal's key names its function and a slot of its body, so the
     // parts that built one function hold the one value under it.
     loop part in 0..<parts.len() {
-        loop key in parts[part].host_literals_keys.texts {
-            row: names_mod.name_column_get(parts[part].host_literals_keys, parts[part].host_literals, key) ?? skip
-            if names_mod.name_column_get(out.host_literals_keys, out.host_literals, key) != None { skip }
-            names_mod.name_column_set(^out.host_literals_keys, ^out.host_literals, key, out.host_literal_values.len())
+        count: parts[part].host_literals.len()
+        if count <= 1 && (count == 0 || parts[part].host_literals[0] < 0) { skip }
+        loop id in 0..<count {
+            row: parts[part].host_literals[id]
+            if row < 0 { skip }
+            key: parts[part].host_literals_keys.texts[id]
+            hash: parts[part].host_literals_keys.hashes[id]
+            if names_mod.name_column_get_hashed(out.host_literals_keys, out.host_literals, key, hash) != None { skip }
+            names_mod.name_column_set_hashed(^out.host_literals_keys, ^out.host_literals, key, hash, out.host_literal_values.len())
             out.host_literal_values.push(parts[part].host_literal_values[row].copy())
         }
     }
+}
+
+// Name `name` of `from` as a name of `out`, reusing the walked id when known.
+priv merge_named_in: fn(out: ^shared3.Module, g: Merge, from: shared3.Module, part: Int, name: names_mod.Name) -> names_mod.Name {
+    if name.id == U32{0} { return names_mod.name_empty() }
+    idx: Int{name.id}
+    mapped: g.sides[part].name_new[idx]
+    if mapped >= 0 { return names_mod.Name{id: U32{mapped}} }
+    names_mod.name_intern_hashed(^out.names, from.names.texts[idx], from.names.hashes[idx])
 }
 
 // Name `name` of `from` as a name of `out`.
@@ -397,7 +467,7 @@ merge_members: fn(out: ^shared3.Module, g: Merge, from: shared3.Module, part: In
     loop at in start..<(start + count) {
         ^member: from.members[at].copy()
         member.ty = merge_reached_type(g, part, member.ty)
-        member.name = merge_named(^out, from, member.name)
+        member.name = merge_named_in(^out, g, from, part, member.name)
         out.members.push(member)
     }
     id
@@ -672,15 +742,15 @@ MergeGroups: struct {
 }
 
 merge_grouped: fn(runs: ^^[[MergeKeyEntry]], later: ^^[[MergeKeyEntry]], counts: ^^[Int]) -> MergeGroups {
-    leading: runs.move()
-    trailing: later.move()
+    ^leading: runs.move()
+    ^trailing: later.move()
     ^grouped: [[Int]]{}
     loop count in counts.move() { grouped.push(merge_unset(count)) }
     ^keys: [String]{}
     ^hashes: [Int]{}
-    merge_group(leading, ^grouped, ^keys, ^hashes)
+    merge_group(^leading, ^grouped, ^keys, ^hashes)
     texts: keys.len()
-    merge_group(trailing, ^grouped, ^keys, ^hashes)
+    merge_group(^trailing, ^grouped, ^keys, ^hashes)
     MergeGroups{groups: grouped, keys: keys, hashes: hashes, texts: texts}
 }
 
@@ -691,14 +761,17 @@ merge_unset: fn(count: Int) -> [Int] {
     rows
 }
 
-priv merge_group_rehash: fn(slots: ^[Int], keys_len: Int, base: Int, hashes: [Int], mask: ^Int) {
+priv merge_group_rehash: fn(slots: ^[I64], keys_len: Int, base: Int, hashes: [Int], mask: ^I64) {
     new_cap: slots.len() * 2
-    new_mask: new_cap - 1
-    ^next: [loop _ in 0..<new_cap { 0 }]
+    new_mask: I64{new_cap - 1}
+    ^next: [I64]{}
+    next.try_reserve(new_cap) !! ()
+    loop _ in 0..<new_cap { next.push(I64{0}) }
     loop g in base..<keys_len {
-        ^slot: hashes[g] & new_mask
-        loop next[slot] != 0 { slot = (slot + 1) & new_mask }
-        next[slot] = g + 1
+        h: I64{hashes[g] & 0x3fffffff}
+        ^slot: h & new_mask
+        loop next[Int{slot}] != I64{0} { slot = (slot + I64{1}) & new_mask }
+        next[Int{slot}] = (h << I64{32}) | I64{g + 1}
     }
     slots = next.move()
     mask = new_mask
@@ -709,7 +782,7 @@ priv merge_group_rehash: fn(slots: ^[Int], keys_len: Int, base: Int, hashes: [In
 // precomputed NameTable hashes in O(N) with zero sorting and zero re-hashing.
 // Final merged row order is decided by the reachability walk (`ir_merge_scan`),
 // never by group numbers.
-merge_group: fn(runs: [[MergeKeyEntry]], groups: ^[[Int]], keys: ^[String], hashes: ^[Int]) {
+merge_group: fn(runs: ^[[MergeKeyEntry]], groups: ^[[Int]], keys: ^[String], hashes: ^[Int]) {
     nparts: runs.len()
     ^max_run: 0
     ^total: 0
@@ -720,42 +793,51 @@ merge_group: fn(runs: [[MergeKeyEntry]], groups: ^[[Int]], keys: ^[String], hash
     }
     if total == 0 { return }
     base: keys.len()
-    keys.try_reserve(base + max_run) !! ()
-    hashes.try_reserve(base + max_run) !! ()
+    est_keys: if nparts > 1 { max_run * 2 } else { max_run }
+    keys.try_reserve(est_keys) !! ()
+    hashes.try_reserve(est_keys) !! ()
+    want_cap: if nparts > 1 { max_run * 4 } else { max_run * 2 }
     ^cap: 16
-    loop cap < max_run * 2 { cap *= 2 }
-    ^mask: cap - 1
-    ^slots: [loop _ in 0..<cap { 0 }]
+    loop cap < want_cap { cap *= 2 }
+    ^mask: I64{cap - 1}
+    ^slots: [I64]{}
+    slots.try_reserve(cap) !! ()
+    loop _ in 0..<cap { slots.push(I64{0}) }
     ^used: 0
     loop part in 0..<nparts {
-        loop entry in runs[part] {
-            hash: entry.hash
-            ^slot: hash & mask
+        rlen: runs[part].len()
+        loop idx in 0..<rlen {
+            hash: runs[part][idx].hash
+            h: I64{hash & 0x3fffffff}
+            ^slot: h & mask
             ^found: -1
             loop {
-                stored: slots[slot]
-                if stored == 0 {
+                stored: slots[Int{slot}]
+                if stored == I64{0} {
                     found = keys.len()
-                    keys.push(entry.key.copy())
+                    keys.push(replace(^runs[part][idx].key, ""))
                     hashes.push(hash)
-                    slots[slot] = found + 1
+                    slots[Int{slot}] = (h << I64{32}) | I64{found + 1}
                     used += 1
                     if used * 2 >= slots.len() {
                         merge_group_rehash(^slots, keys.len(), base, hashes, ^mask)
                     }
                     break
                 }
-                existing: stored - 1
-                if hashes[existing] == hash && keys[existing] == entry.key {
-                    found = existing
-                    break
+                if (stored >> I64{32}) == h {
+                    existing: Int{(stored & I64{0xffffffff}) - I64{1}}
+                    if keys[existing] == runs[part][idx].key {
+                        found = existing
+                        break
+                    }
                 }
-                slot = (slot + 1) & mask
+                slot = (slot + I64{1}) & mask
             }
-            if groups[part][entry.local] >= 0 {
-                panic("build part {part} row {entry.local} has two sharing keys")
+            local: runs[part][idx].local
+            if groups[part][local] >= 0 {
+                panic("build part {part} row {local} has two sharing keys")
             }
-            groups[part][entry.local] = found
+            groups[part][local] = found
         }
     }
 }

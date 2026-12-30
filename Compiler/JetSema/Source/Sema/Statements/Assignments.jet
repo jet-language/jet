@@ -14,6 +14,7 @@ use {
     overlay: jet_foundation.overlay
     owned_traits: jet_foundation.owned_traits
     syntax_registry: jet_foundation.syntax_registry
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -259,7 +260,7 @@ stmt_tree_expr_touches_shared: fn(type_delta: [foundation.InternerDelta], value:
             if call == {
                 .Method(receiver, _, _) -> {
                     // A guard or a capture goes through the STM as a plain access does.
-                    if foundation.types_view(program.registration_graph.interner, type_delta, receiver.ty) == .Shared(_) { return true }
+                    if foundation.types_kind(program.registration_graph.interner, type_delta, receiver.ty) == foundation.TypeKind.Shared { return true }
                 }
                 .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .NumericBounds(_, _) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .ContextRead(_) | .ContextGet(_, _, _) | .DebugTrace(_) | .EffectCall(_, _, _, _, _, _, _) -> {}
             }
@@ -453,7 +454,7 @@ stmt_row_touches_shared: fn(type_delta: [foundation.InternerDelta], program: sha
                     // A guard or a capture goes through the STM as a plain access does.
                     row_index: receiver - tree.node_base
                     row_tid: tree.expr_types[row_index].ty
-                    is_shared: if row_tid.id != 0 { foundation.types_kind(program.registration_graph.interner, type_delta, row_tid) == foundation.TypeKind.Shared } else { foundation.types_view(program.registration_graph.interner, type_delta, check.context.arena.arena_syntax[row_index]) == .Shared(_) }
+                    is_shared: if row_tid.id != 0 { foundation.types_kind(program.registration_graph.interner, type_delta, row_tid) == foundation.TypeKind.Shared } else { foundation.types_kind(program.registration_graph.interner, type_delta, check.context.arena.arena_syntax[row_index]) == foundation.TypeKind.Shared }
                     if is_shared { return true }
                 }
                 .OptionProbe(_, _) | .TupleIndex(_, _) | .SwitchSubjectValue | .YieldSend(_) | .NumericBounds(_, _) | .ComptimeInput(_, _, _) | .MemoStats(_, _) | .ContextRead(_) | .ContextGet(_, _, _) | .DebugTrace(_) | .EffectCall(_, _, _, _, _, _, _) -> {}
@@ -961,7 +962,8 @@ stmt_place_writes_through_view: fn(type_table: foundation.Interner, type_delta: 
 
 priv stmt_view_base: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, base: shared3.TExpr) -> Bool {
     if !foundation.type_is_none(shared3.pin_target(type_table, type_delta, base.ty)) { return true }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, base.ty)) == .Apply(name, _) && name == "ViewMut" { return true }
+    unwrapped_base: shared3.expr_unwrap_tag(type_table, type_delta, base.ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped_base) == foundation.TypeKind.Apply && type_i_ds.types_a_name_text(type_table, type_delta, unwrapped_base) == "ViewMut" { return true }
     stmt_place_writes_through_view(type_table, type_delta, tree, base)
 }
 
@@ -976,8 +978,9 @@ stmt_place_writes_through_raw_ptr: fn(type_table: foundation.Interner, type_delt
         if kind == .Field(base, _) { return stmt_place_writes_through_raw_ptr(type_table, type_delta, tree, stmt_place_row(tree, base)) }
         if kind == .Deref(pointer) { tree.expr_types[pointer - tree.node_base].ty } else { return false }
     } else if place.kind == .Deref(pointer) { pointer.ty } else { return false }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, pointer_ty)) == .Apply(name, args) {
-        return name == "Ptr" && args.len() == 1
+    unwrapped_ptr: shared3.expr_unwrap_tag(type_table, type_delta, pointer_ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped_ptr) == foundation.TypeKind.Apply {
+        return foundation.types_child_count(type_table, type_delta, unwrapped_ptr) == 1 && type_i_ds.types_a_name_text(type_table, type_delta, unwrapped_ptr) == "Ptr"
     }
     false
 }
@@ -1338,19 +1341,14 @@ priv stmt_pure_row: fn(tree: foundation.Tree, index: Int) -> Bool {
 stmt_compound_nested_hook: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.BinOp, base: foundation.ExprNode, field_ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     trait_name: shared3.expr_operator_trait(op) ?? return false
     if !owned_traits.owned_trait_arithmetic(trait_name) { return false }
-    if foundation.types_view(program.registration_graph.interner, type_delta, field_ty) == {
-        .Int | .Float | .IntN(_, _) | .Float32 -> return false
-        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
+    field_kind: foundation.types_kind(program.registration_graph.interner, type_delta, field_ty)
+    if field_kind == foundation.TypeKind.Int || field_kind == foundation.TypeKind.Float || field_kind == foundation.TypeKind.IntN || field_kind == foundation.TypeKind.Float32 { return false }
     if !shared3.implements(^type_delta, environment, program, field_ty, trait_name) {
         return false
     }
     if foundation.ast_over_expr_kind(tables, check.tables_own, base) == {
         .Ident -> false
-        .Index -> if foundation.types_view(program.registration_graph.interner, type_delta, field_ty) == {
-            .Named(_) | .Never | .Apply(_, _) -> true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-        }
+        .Index -> field_kind == foundation.TypeKind.Named || field_kind == foundation.TypeKind.Never || field_kind == foundation.TypeKind.Apply
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> true
     }
 }
@@ -1414,10 +1412,8 @@ stmt_compound_field_hook_value: fn(type_table: foundation.Interner, type_delta: 
 }
 
 stmt_compound_nominal: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(_) | .Never | .Apply(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Never || kind == foundation.TypeKind.Apply
 }
 
 stmt_compound_hooked_place: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
@@ -1604,7 +1600,7 @@ stmt_numeric_slot_value_owned: fn(type_delta: ^[foundation.InternerDelta], value
     if stmt_numeric_slot_widens(program.registration_graph.interner, type_delta, value, required) {
         return stmt_widen_numeric_slot(program.registration_graph.interner, type_delta, value, required, environment, ^check.diagnostics)
     }
-    expr_expected_owned(^type_delta, ^^value, required, environment, program, ^check.diagnostics)
+    expr_expected(^type_delta, value, required, environment, program, ^check.diagnostics)
 }
 
 stmt_transaction_lvalue_root: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: foundation.LValue) -> String? {

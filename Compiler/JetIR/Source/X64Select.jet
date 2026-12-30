@@ -4465,6 +4465,10 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
     ^tail_pads: [Int]{}
     ^tail_froms: [Int]{}
     ^tail_nexts: [Int]{}
+    // Shared per-function `call jet_rt_cleanup_leave; jmp exit` trampoline:
+    // pads ending in `jet_rt_cleanup_leave(token); return` load `token` into
+    // `rdi` and jump here, collapsing duplicate cleanup_leave call sites.
+    ^leave_exit: -1
     pads: replace(^e.pads, [])
     loop (nth, pad) in pads {
         ^label: exit
@@ -4555,7 +4559,21 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                         e.end_tail.push(-1)
                     }
                     e.fused = -1
-                    stop: if share >= 0 { share } else { pad.end }
+                    // Detect a bare-return cleanup pad ending in `jet_rt_cleanup_leave(token); return`
+                    // so every pad in this function shares one `leave_exit` trampoline.
+                    ^shared_leave: -1
+                    if share < 0 && token >= 0 && f.op[pad.end - 1] == .Return && f.a[pad.end - 1] < 0 {
+                        ^lv: pad.end - 2
+                        loop lv > pad.at + 1 && f.op[lv] == .Nop { lv -= 1 }
+                        if lv > pad.at + 1 && f.op[lv] == .CallRuntime && f.dst[lv] < 0 && shared3.code_line_call(f.code_line[lv]) == 0 {
+                            shared_leave = lv
+                        }
+                    }
+                    stop: if {
+                        share >= 0 -> share
+                        shared_leave >= 0 -> shared_leave
+                        else -> pad.end
+                    }
                     ^offsets: [Int]{}
                     shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(f.code_line[pad.at]))
                     loop at in (pad.at + 1)..<stop {
@@ -4575,6 +4593,19 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                             }
                         }
                         x64_jump_to(^e, share_label)
+                    } else if shared_leave >= 0 {
+                        e.code.at = -1
+                        shared3.x64_debug_line(^lines, e.code.bytes.len(), shared3.code_line_source(f.code_line[shared_leave]))
+                        x64_load2(^e, m, f, al, token, encoder.X64_RDI)
+                        if leave_exit < 0 {
+                            leave_exit = e.code.bytes.len()
+                            if e.streams { encoder.x64_sfence(^e.code) }
+                            call_at: encoder.x64_call_rel32(^e.code)
+                            e.relocs.push(emission.x64_reloc_runtime(call_at, "jet_rt_cleanup_leave"))
+                            x64_jump_to(^e, exit)
+                        } else {
+                            x64_jump_to(^e, leave_exit)
+                        }
                     } else {
                         last: f.op[pad.end - 1]
                         resume: e.end_of[pad.at]
@@ -6178,6 +6209,8 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
     ^moved: based
     ^saved_marks: saves
     ^grow_marks: [Int]{grow.start, grow.pushed, grow.based, grow.returned, grow.resumed, grow.left}
+    ^cold_at: 0
+    ^cold_edges: [Int]{}
     if fast_o0 {
         loop site in e.zone_sites {
             at_site: site - 1
@@ -6201,7 +6234,26 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
                 head_ends.push(e.loop_ends[closed])
             }
         }
-        relax: x64_relax.x64_relax(^e.code.bytes, e.branches, e.zone_sites, heads, head_ends)
+        // Pin every branch crossing `ret + 1` so hot<->cold branches stay
+        // rel32 (never shortened to rel8 or fused) and can be split into
+        // `.text.cold` by Object.jet. Functions with perf zone sites stay
+        // unsplit so zone stubs remain reachable in the same section.
+        split_cold: e.zone_sites.len() == 0 && e.code.bytes.len() > ret + 1
+        raw_cold_at: ret + 1
+        ^pinned: e.zone_sites.copy()
+        ^cross_sites: [Int]{}
+        ^cross_targets: [Int]{}
+        if split_cold {
+            loop site in e.branches {
+                target: site + 4 + x64_relax.x64_rel32_at(e.code.bytes, site)
+                if (site < raw_cold_at) != (target < raw_cold_at) {
+                    pinned.push(site)
+                    cross_sites.push(site)
+                    cross_targets.push(target)
+                }
+            }
+        }
+        relax: x64_relax.x64_relax(^e.code.bytes, e.branches, pinned, heads, head_ends)
         align = relax.align
         loop site in e.zone_sites {
             at_site: x64_relax.x64_relaxed_at(relax, site - 1)
@@ -6233,6 +6285,16 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
         saved_marks = [loop mark in saved_marks { x64_relax.x64_relaxed_at(relax, mark) }]
         if grow.start >= 0 {
             grow_marks = [loop offset in grow_marks { x64_relax.x64_relaxed_at(relax, offset) }]
+        }
+        if split_cold && ret_at + 1 < e.code.bytes.len() {
+            cold_at = ret_at + 1
+            if cross_sites.len() > 0 {
+                cold_edges.try_reserve(2 * cross_sites.len()) !! ()
+                loop k in 0..<cross_sites.len() {
+                    cold_edges.push(x64_relax.x64_relaxed_at(relax, cross_sites[k]))
+                    cold_edges.push(x64_relax.x64_relaxed_at(relax, cross_targets[k]))
+                }
+            }
         }
     }
     // An allocating call returns to the end of its rel32 field.
@@ -6272,6 +6334,65 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
     // After `pop rbp` the CFA is rsp + 8 at the `ret`; the zone stubs and
     // slow paths after it keep the body's frame.
     backend.cfa_advance(^cfi, cfa_at, ret_at)
+    ^hot_cfi: [U8]{}
+    ^cold_cfi: [U8]{}
+    if cold_at > 0 {
+        // Standalone hot FDE covers [0, cold_at) ending at `ret` with no
+        // unmatched remember_state.
+        hot_cfi = cfi.copy()
+        dwarf.cfa_def_cfa(^hot_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+        backend.cfa_same_value(^hot_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+        loop reg in al.saved { backend.cfa_same_value(^hot_cfi, backend.x64_dwarf_register(reg)) }
+        // Standalone cold FDE covers [cold_at, code.len()) starting at offset 0:
+        // body steady-state frame (CFA = rbp + 16 + saved regs) for exit/pads/colds,
+        // switching to the grow frame at grow_marks[0] when present.
+        if grow.start < 0 || grow_marks[0] > cold_at {
+            dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP), 16)
+            backend.cfa_offset(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP), 2)
+            loop (order, reg) in al.saved {
+                backend.cfa_offset(^cold_cfi, backend.x64_dwarf_register(reg), 3 + order)
+            }
+            if grow.start >= 0 {
+                marks: grow_marks.copy()
+                backend.cfa_advance(^cold_cfi, cold_at, marks[0])
+                dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+                backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+                loop reg in al.saved { backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(reg)) }
+                backend.cfa_advance(^cold_cfi, marks[0], marks[1])
+                backend.cfa_def_cfa_offset(^cold_cfi, 16)
+                backend.cfa_offset(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP), 2)
+                backend.cfa_advance(^cold_cfi, marks[1], marks[2])
+                dwarf.cfa_def_cfa_register(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+                backend.cfa_advance(^cold_cfi, marks[2], marks[3])
+                dwarf.cfa_remember_state(^cold_cfi)
+                dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+                backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+                backend.cfa_advance(^cold_cfi, marks[3], marks[4])
+                dwarf.cfa_restore_state(^cold_cfi)
+                backend.cfa_advance(^cold_cfi, marks[4], marks[5])
+                dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+                backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+            }
+        } else {
+            // Cold half starts directly with x64_stack_grow (CIE initial state
+            // is already CFA = rsp + 8 with callee-saved regs untouched).
+            marks: grow_marks.copy()
+            backend.cfa_advance(^cold_cfi, marks[0], marks[1])
+            backend.cfa_def_cfa_offset(^cold_cfi, 16)
+            backend.cfa_offset(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP), 2)
+            backend.cfa_advance(^cold_cfi, marks[1], marks[2])
+            dwarf.cfa_def_cfa_register(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+            backend.cfa_advance(^cold_cfi, marks[2], marks[3])
+            dwarf.cfa_remember_state(^cold_cfi)
+            dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+            backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+            backend.cfa_advance(^cold_cfi, marks[3], marks[4])
+            dwarf.cfa_restore_state(^cold_cfi)
+            backend.cfa_advance(^cold_cfi, marks[4], marks[5])
+            dwarf.cfa_def_cfa(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
+            backend.cfa_same_value(^cold_cfi, backend.x64_dwarf_register(encoder.X64_RBP))
+        }
+    }
     dwarf.cfa_remember_state(^cfi)
     dwarf.cfa_def_cfa(^cfi, backend.x64_dwarf_register(encoder.X64_RSP), 8)
     backend.cfa_same_value(^cfi, backend.x64_dwarf_register(encoder.X64_RBP))
@@ -6352,7 +6473,7 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
         patch.g_start = replace(^positions, [Int]{})
     }
     shared3.IRX64FunctionResult{
-        function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: e.code.bytes.move(), relocs: e.relocs.move(), align: align, zones: zones, zone_ends: zone_ends},
+        function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name, code: e.code.bytes.move(), relocs: e.relocs.move(), align: align, zones: zones, zone_ends: zone_ends, cold_at: cold_at, cold_edges: cold_edges.move(), hot_cfi: hot_cfi.move(), cold_cfi: cold_cfi.move()},
         debug: emission.X64FunctionDebug{lines: lines.move(), body: body_at, cfi: cfi.move(), ranges: ranges.move(), stack: stack, dynamic: e.dynamic, inlines: inlines.move(), allocs: allocs, calls: e.calls.move()},
         variables: variables.move(),
         errors: e.errors.move(),

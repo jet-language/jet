@@ -9,6 +9,7 @@ use {
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
     statements_mod: jet_foundation.statements
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -1846,14 +1847,11 @@ stmt_refutable_contextual_pattern: fn(type_table: foundation.Interner, type_delt
             slots: variant_view.bindings
             span: variant_view.span
             if variant == (names_mod.Name{id: U32{366}}) && slots.len() == 1 {
-                if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, subject_ty)) == {
-                    .Option(_) -> {
-                        binding: shared3.pattern_normalize_contextual_binding(ast_names, context, slots[0], span)
-                        bound_name: shared3.check_intern_name(ast_names, ^context, binding.name)
-                        shared3.sync_own_names_from_context(^own, context)
-                        return views.ast_add_pattern_present(^own, bound_name, binding.span, None, span)
-                    }
-                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                if foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, subject_ty)) == foundation.TypeKind.Option {
+                    binding: shared3.pattern_normalize_contextual_binding(ast_names, context, slots[0], span)
+                    bound_name: shared3.check_intern_name(ast_names, ^context, binding.name)
+                    shared3.sync_own_names_from_context(^own, context)
+                    return views.ast_add_pattern_present(^own, bound_name, binding.span, None, span)
                 }
             }
         }
@@ -1877,17 +1875,15 @@ stmt_refutable_capture_payload: fn(type_table: foundation.Interner, type_delta: 
     if pattern.shape == {
         .Ok(_, _, inner, _) -> {
             if inner != None { return foundation.type_none() }
-            if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, subject_ty)) == {
-                .Result(ok, _) -> return ok
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
-            }
+            unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, subject_ty)
+            if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result { return type_i_ds.types_a_type(type_table, type_delta, unwrapped) }
+            return foundation.type_none()
         }
         .Present(_, _, inner, _) -> {
             if inner != None { return foundation.type_none() }
-            if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, subject_ty)) == {
-                .Option(payload) -> return payload
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return foundation.type_none()
-            }
+            unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, subject_ty)
+            if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Option { return type_i_ds.types_a_type(type_table, type_delta, unwrapped) }
+            return foundation.type_none()
         }
         .Variant(_, _, _, _) | .Absent(_) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _) | .List(_, _, _) | .Map(_, _, _) | .Text(_, _) | .Binary(_, _) -> return foundation.type_none()
     }
@@ -1918,18 +1914,16 @@ stmt_check_refutable_fallback: fn(type_delta: ^[foundation.InternerDelta], table
     shared3.scope_enter(^check.scopes, ^check.state, "refutable.fallback@{span.start}")
     carrier: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, subject_ty)
     ^result: FallbackCheck{or_fallback: None, statements: [shared3.TStmt]{}, complete: false, ambient_err: None}
-    if foundation.types_view(program.registration_graph.interner, type_delta, carrier) == {
-        .Result(_, error_ty) -> {
-            owner: shared3.scope_local_owner_key(check.scopes)
-            local_module: shared3.scope_environment_module_text(environment, program)
-            key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, "err")
-            symbol: types.Symbol{id: shared3.symbol_id_of(program, ^check.context, key), kind: types.SymbolKind.Local, name: "err", module_identity: environment.module_identity, owner: Val(owner), span: span, ty: error_ty, visibility: 0}
-            frame: check.scopes.current
-            shared3.scope_push_binding(^check.scopes, shared3.ScopeBinding{frame: frame, symbol: symbol.copy(), own_key: key.copy(), mutable: false, access: foundation.AccessConvention.Read})
-            shared3.ownership_declare_ambient_binding(^check.state, symbol)
-            result.ambient_err = Val(checked_mod.symbol_local("err", span, symbol.id, error_ty))
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    if foundation.types_kind(program.registration_graph.interner, type_delta, carrier) == foundation.TypeKind.Result {
+        error_ty: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, carrier)
+        owner: shared3.scope_local_owner_key(check.scopes)
+        local_module: shared3.scope_environment_module_text(environment, program)
+        key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, "err")
+        symbol: types.Symbol{id: shared3.symbol_id_of(program, ^check.context, key), kind: types.SymbolKind.Local, name: "err", module_identity: environment.module_identity, owner: Val(owner), span: span, ty: error_ty, visibility: 0}
+        frame: check.scopes.current
+        shared3.scope_push_binding(^check.scopes, shared3.ScopeBinding{frame: frame, symbol: symbol.copy(), own_key: key.copy(), mutable: false, access: foundation.AccessConvention.Read})
+        shared3.ownership_declare_ambient_binding(^check.state, symbol)
+        result.ambient_err = Val(checked_mod.symbol_local("err", span, symbol.id, error_ty))
     }
 
     // copy: `enclosing_err_denial` restores context.fallback_err_denial after this fallback

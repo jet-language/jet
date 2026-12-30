@@ -16,6 +16,8 @@ use {
     marker_args: jet_foundation.marker_args
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
+    type_nodes: jet_foundation.type_nodes
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -796,15 +798,16 @@ call_try_core_math_abs: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         type_name_value = "F32"
         result_ty = foundation.TYPE_ID_FLOAT32
     }
-    if foundation.types_view(program.registration_graph.interner, type_delta, probed.ty) == (foundation.TypeView.IntN{signed: true, bits: 64}) {
+    probed_kind: foundation.types_kind(program.registration_graph.interner, type_delta, probed.ty)
+    if probed.ty == foundation.TYPE_ID_I64 || (probed_kind == .IntN && type_i_ds.types_a_type(program.registration_graph.interner, type_delta, probed.ty).id != U32{0} && type_i_ds.types_b_type(program.registration_graph.interner, type_delta, probed.ty).id == U32{64}) {
         type_name_value = "I64"
         result_ty = foundation.TYPE_ID_I64
     }
-    if foundation.types_view(program.registration_graph.interner, type_delta, probed.ty) == (foundation.TypeView.Named{name: "Complex"}) { type_name_value = "Complex" }
+    if probed_kind == .Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, probed.ty) == "Complex" { type_name_value = "Complex" }
     if type_name_value == "" { return unhandled }
     value: check_expression(^type_delta, tables, args[0].expr, foundation.type_none(), program, environment, ^check) ?? return SpecialCheck{handled: true, value: None}
     magnitude: tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.MathBuiltin{type_name: type_name_value, function: "abs", args: [TExpr]{value}}, span)
-    SpecialCheck{handled: true, value: expr_expected(^type_delta, magnitude, expected, environment, program, ^check.diagnostics)}
+    SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, ^^magnitude, expected, environment, program, ^check.diagnostics)}
 }
 
 // `("core.math", "is_nan" | "is_inf" | "is_finite")`:
@@ -1060,7 +1063,10 @@ call_core_math_exact_crossing: fn(type_delta: ^[foundation.InternerDelta], table
             ^probe_diagnostics: [foundation.Diagnostic]{}
             probed: probe_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check, ^probe_diagnostics)
             if probed == .Val(value) {
-                crosses = foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == foundation.TypeView.Named{name: core_heads.CORE_FRACTION} || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == foundation.TypeView.Named{name: core_heads.CORE_DECIMAL}
+                if foundation.types_kind(program.registration_graph.interner, type_delta, value.ty) == .Named {
+                    probed_name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, value.ty)
+                    crosses = probed_name == core_heads.CORE_FRACTION || probed_name == core_heads.CORE_DECIMAL
+                }
             }
         }
         exact.push(crosses)
@@ -1402,7 +1408,7 @@ call_core_global_shared: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     check.context.call_facts[before].detail = call_site_detail_of(detail)
     initializer: call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return None
     value: node2(program.registration_graph.interner, ^check.context, published, foundation.NodeKind.GlobalShared{initializer: initializer, lifetime: lifetime}, span)
-    expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
 // The shared global's initializer is read from this module's own items: a
@@ -1435,17 +1441,14 @@ call_core_shared_initializer_shape: fn(function: foundation.Func) -> Bool {
 // The call of a shared-value initializer returning `Never!` keeps its `Never`
 // carrier; the published value is its success type.
 call_core_shared_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Shared(_) -> ty.copy()
-        .Result(ok, err) -> {
-            if err != (foundation.TYPE_ID_NEVER) { return foundation.type_none() }
-            if foundation.types_view(type_table, type_delta, ok) == {
-                .Shared(_) -> ok.copy()
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .Shared { return ty }
+    if kind == .Result {
+        if type_i_ds.types_b_type(type_table, type_delta, ty) != (foundation.TYPE_ID_NEVER) { return foundation.type_none() }
+        ok: type_i_ds.types_a_type(type_table, type_delta, ty)
+        if foundation.types_kind(type_table, type_delta, ok) == .Shared { return ok }
     }
+    foundation.type_none()
 }
 
 call_core_check_source_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: CallDirectTarget, qualified_name: String, type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
@@ -1528,24 +1531,22 @@ builtin_core_files_handle: fn(leaf: String) -> Bool {
 }
 
 builtin_handle_owner: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(_) | .Apply(_, _) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
-            if core_modules.core_source_owns_type(name) { return None }
-            leaf: core_modules.core_module_type_leaf(name)
-            if foundation.builtin_type_is(name, leaf, "core.files") && builtin_core_files_handle(leaf) {
-                return Val(leaf)
-            }
-            loop owner in
-                ([String]{"Sender", "Receiver", "StdinHandle", "Stdout", "Stderr", "JSONLReader", "JSONLWriter", "CSVReader", "CSVWriter", "XMLReader", "XMLWriter", "Reader", "Cursor", "Path"}) {
-                // The built-in `Path` has no declaring module: a canonical
-                // `<module>.Path` is a different record (`core.files.path`).
-                if name == owner || (owner != "Path" && foundation.builtin_type_is(name, owner)) {
-                    return Val(owner)
-                }
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .Named || kind == .Apply || kind == .Never {
+        name: if kind == .Never { "Never" } else { type_i_ds.types_a_name_text(type_table, type_delta, ty) }
+        if core_modules.core_source_owns_type(name) { return None }
+        leaf: core_modules.core_module_type_leaf(name)
+        if foundation.builtin_type_is(name, leaf, "core.files") && builtin_core_files_handle(leaf) {
+            return Val(leaf)
+        }
+        loop owner in
+            ([String]{"Sender", "Receiver", "StdinHandle", "Stdout", "Stderr", "JSONLReader", "JSONLWriter", "CSVReader", "CSVWriter", "XMLReader", "XMLWriter", "Reader", "Cursor", "Path"}) {
+            // The built-in `Path` has no declaring module: a canonical
+            // `<module>.Path` is a different record (`core.files.path`).
+            if name == owner || (owner != "Path" && foundation.builtin_type_is(name, owner)) {
+                return Val(owner)
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
 }
@@ -1606,20 +1607,21 @@ handle_effect_fact: fn(type_delta: ^[foundation.InternerDelta], program: Program
 }
 
 handle_fixed_list_assignable: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
-    if foundation.types_view(program.registration_graph.interner, type_delta, required) == {
-        .List(element) -> if foundation.types_view(program.registration_graph.interner, type_delta, offered) == {
-            .FixedList(fixed_element, _) -> call_type_assignable(^type_delta, element, fixed_element, program, environment, check) ?? false
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-        }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    if foundation.types_kind(program.registration_graph.interner, type_delta, required) == .List && foundation.types_kind(program.registration_graph.interner, type_delta, offered) == .FixedList {
+        element: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, required)
+        fixed_element: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, offered)
+        return call_type_assignable(^type_delta, element, fixed_element, program, environment, check) ?? false
     }
+    false
 }
 
 handle_integer_width: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .IntN(signed, bits) -> return !signed && (bits == 8 || bits == 16 || bits == 32)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+    if foundation.types_kind(type_table, type_delta, ty) == .IntN {
+        signed: type_i_ds.types_a_type(type_table, type_delta, ty).id != U32{0}
+        bits: Int{type_i_ds.types_b_type(type_table, type_delta, ty).id}
+        return !signed && (bits == 8 || bits == 16 || bits == 32)
     }
+    false
 }
 
 // A `Reader`/`Cursor` byte-shift argument that does not fit its fixed parameter
@@ -1663,7 +1665,7 @@ handle_checked_args: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
             return None
         }
         if shift_argument == index {
-            if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .IntN(_, _) {
+            if foundation.types_kind(program.registration_graph.interner, type_delta, checked.ty) == .IntN {
                 // U64 and the signed widths stay explicit (E0112 at the call).
                 if !handle_integer_width(program.registration_graph.interner, type_delta, checked.ty) {
                     check.diagnostics.push(handle_argument_mismatch(^type_delta, callee, required, checked.ty, checked_args[index].span, program))
@@ -1801,13 +1803,12 @@ DataQueryCallback: struct {
 }
 
 data_fn_has_empty_effect_bound: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Fn(_, _, bound, _, _, _) -> {
-            if bound == .Val(row) { return row.len() == 0 }
-            return false
+    if foundation.types_kind(type_table, type_delta, ty) == .Fn {
+        if type_nodes.types_call_metadata(type_table, type_delta, ty, type_nodes.TypeFnPart.Effects).effect_bound == .Val(row) {
+            return row.len() == 0
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
+    false
 }
 
 // `infer_query_callback`: a one-row query reducer callback whose result is
@@ -1817,18 +1818,15 @@ data_infer_query_callback: fn(type_delta: ^[foundation.InternerDelta], tables: f
     required: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: [foundation.TypeID]{row}, ret: foundation.type_none(), effect_bound: Val([foundation.EffectRowEntry]{}), param_contract: None, call_metadata: None, return_view_provenance: None})
     checked: expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check) ?? return DataQueryCallback{value: None, result: foundation.type_none()}
     callback_span: overlay.ast_over_expr_span(tables, check.tables_own, argument.expr)
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == {
-        .Fn(params, ret, _, _, _, _) -> {
-            if params.len() != 1 || params[0] != row {
-                check.diagnostics.push(error2("E0112", callback_span, "`{call_name}` wants a callback over {type_show(program.registration_graph.interner, type_delta, row)} for argument 1", "a query callback receives exactly one row", "write `row -> …`"))
-            }
-            return DataQueryCallback{value: Val(checked), result: ret}
+    if foundation.types_kind(program.registration_graph.interner, type_delta, checked.ty) == .Fn {
+        if foundation.types_child_count(program.registration_graph.interner, type_delta, checked.ty) != 1 || type_i_ds.types_child_type(program.registration_graph.interner, type_delta, checked.ty, 0) != row {
+            check.diagnostics.push(error2("E0112", callback_span, "`{call_name}` wants a callback over {type_show(program.registration_graph.interner, type_delta, row)} for argument 1", "a query callback receives exactly one row", "write `row -> …`"))
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            check.diagnostics.push(error2("E0112", callback_span, "`{call_name}` wants a callback for argument 1, but this is {type_show(program.registration_graph.interner, type_delta, checked.ty)}", "query reducers take one callback over the row", "pass a lambda such as `row -> row.field`"))
-            return DataQueryCallback{value: None, result: foundation.type_none()}
-        }
+        cb_res: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, checked.ty)
+        return DataQueryCallback{value: Val(checked), result: cb_res}
     }
+    check.diagnostics.push(error2("E0112", callback_span, "`{call_name}` wants a callback for argument 1, but this is {type_show(program.registration_graph.interner, type_delta, checked.ty)}", "query reducers take one callback over the row", "pass a lambda such as `row -> row.field`"))
+    DataQueryCallback{value: None, result: foundation.type_none()}
 }
 
 data_query_push_argument: fn(argument: foundation.CallArg, value: TExpr?, source_args: ^[foundation.CallArg], argument_types: ^[foundation.TypeID], typed: ^[TExpr]) -> Bool {
@@ -1842,10 +1840,8 @@ data_query_push_argument: fn(argument: foundation.CallArg, value: TExpr?, source
 data_group_sum_numeric: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: foundation.TypeID) -> Bool {
     found: foundation.TypeID{id: value.id}
     if foundation.type_is_none(found) { return false }
-    if foundation.types_view(type_table, type_delta, found) == {
-        .Int | .IntN(_, _) | .Float | .Float32 -> return true
-        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    kind: foundation.types_kind(type_table, type_delta, found)
+    kind == .Int || kind == .IntN || kind == .Float || kind == .Float32
 }
 
 // `DataGroupedQuery.sum` numeric-domain role dispatch.
@@ -1924,26 +1920,23 @@ data_role_record: fn(type_delta: ^[foundation.InternerDelta], receiver_type: Str
 data_event_time_callback: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, method: String, element: foundation.TypeID, argument: foundation.CallArg, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> DataQueryCallback {
     required: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: [foundation.TypeID]{element}, ret: foundation.type_none(), effect_bound: Val([foundation.EffectRowEntry]{}), param_contract: None, call_metadata: None, return_view_provenance: None})
     checked: expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check) ?? return DataQueryCallback{value: None, result: foundation.type_none()}
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == {
-        .Fn(params, ret, _, _, _, _) -> {
-            if params.len() == 1 && params[0] == element && data_fn_has_empty_effect_bound(program.registration_graph.interner, type_delta, checked.ty) {
-                return DataQueryCallback{value: Val(checked), result: ret}
-            }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, checked.ty) == .Fn {
+        if foundation.types_child_count(program.registration_graph.interner, type_delta, checked.ty) == 1 && type_i_ds.types_child_type(program.registration_graph.interner, type_delta, checked.ty, 0) == element && data_fn_has_empty_effect_bound(program.registration_graph.interner, type_delta, checked.ty) {
+            cb_res: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, checked.ty)
+        return DataQueryCallback{value: Val(checked), result: cb_res}
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     check.diagnostics.push(error2("E0112", overlay.ast_over_expr_span(tables, check.tables_own, argument.expr), "`{method}` wants a callback `fn({type_show(program.registration_graph.interner, type_delta, element)}) -> …` without effects, but this is {type_show(program.registration_graph.interner, type_delta, checked.ty)}", "the stream calls it once for each element as the stream is pulled", "pass a lambda over one element, such as `fn(event: {type_show(program.registration_graph.interner, type_delta, element)}) {{ event.timestamp }}`"))
     DataQueryCallback{value: None, result: foundation.type_none()}
 }
 
 data_event_time_is_datetime: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(name) -> {
-            leaf: core_modules.core_module_type_leaf(name)
-            return CORE_TIME_DSL_TYPES.contains(leaf) && (name == leaf || foundation.core_identity_in_module(name, "core.time"))
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
+    if foundation.types_kind(type_table, type_delta, ty) == .Named {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+        leaf: core_modules.core_module_type_leaf(name)
+        return CORE_TIME_DSL_TYPES.contains(leaf) && (name == leaf || foundation.core_identity_in_module(name, "core.time"))
     }
+    false
 }
 
 // `stream.with_event_time(f)` on the builtin pull stream is
@@ -1992,12 +1985,15 @@ data_try_event_time_method: fn(type_delta: ^[foundation.InternerDelta], tables: 
 }
 
 data_group_sum_role: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: foundation.TypeID) -> String {
-    if foundation.types_view(type_table, type_delta, value) == {
-        .Float -> "GroupSumFloat"
-        .Float32 -> "GroupSumF32"
-        .IntN(signed, bits) -> if signed { "GroupSumI{bits}" } else { "GroupSumU{bits}" }
-        .Int | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> "GroupSumInt"
+    kind: foundation.types_kind(type_table, type_delta, value)
+    if kind == .Float { return "GroupSumFloat" }
+    if kind == .Float32 { return "GroupSumF32" }
+    if kind == .IntN {
+        signed: type_i_ds.types_a_type(type_table, type_delta, value).id != U32{0}
+        bits: Int{type_i_ds.types_b_type(type_table, type_delta, value).id}
+        return if signed { "GroupSumI{bits}" } else { "GroupSumU{bits}" }
     }
+    "GroupSumInt"
 }
 
 // (`[T].query(sql)`): an in-memory row list runs one checked SQL query into the
@@ -2047,13 +2043,18 @@ data_check_list_query: fn(type_delta: ^[foundation.InternerDelta], tables: found
 
 call_try_data_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], type_args: [foundation.TypeID], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     resolved_ty: call_resolved_type(^type_delta, receiver_value.ty, environment, program)
-    if foundation.types_view(program.registration_graph.interner, type_delta, resolved_ty) == .Apply(name, parameters) {
+    resolved_kind: foundation.types_kind(program.registration_graph.interner, type_delta, resolved_ty)
+    if resolved_kind == .Apply && (method == "sum" || method == "with_event_time") {
+        name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, resolved_ty)
+        pcount: foundation.types_child_count(program.registration_graph.interner, type_delta, resolved_ty)
+        parameters: [loop pi in 0..<pcount { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, resolved_ty, pi) }]
         query: data_try_query_method(^type_delta, tables, receiver, receiver_value, name, parameters, method, args, type_args, span, expected, program, environment, ^check)
         if query.handled { return query }
         stage: data_try_event_time_method(^type_delta, tables, receiver, receiver_value, name, parameters, method, args, type_args, span, expected, program, environment, ^check)
         if stage.handled { return stage }
     }
-    if method == "query" && foundation.types_view(program.registration_graph.interner, type_delta, resolved_ty) == .List(row) {
+    if method == "query" && resolved_kind == .List {
+        row: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, resolved_ty)
         return data_check_list_query(^type_delta, tables, receiver, receiver_value, row, args, span, expected, program, environment, ^check)
     }
     try_method(^type_delta, tables, receiver, receiver_value, resolved_ty, method, args, type_args, span, expected, program, environment, ^check)
@@ -2139,22 +2140,25 @@ call_try_data_query: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
     ^query_source: String?{None}
     ^query_type_args: [foundation.Type]{}
     first_expected: first.ty
-    if foundation.types_view(program.registration_graph.interner, type_delta, first.ty) == {
-        .List(element) -> { row = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, element)) }
-        .Apply(name, parameters) -> {
-            if {
-                data_nominal_is(name, "DataTracked") && parameters.len() == 2 -> {
-                    row = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, parameters[0]))
-                    query_source = Val("QueryTracked")
-                    query_type_args = [foundation.Type]{foundation.types_syntax(program.registration_graph.interner, type_delta, parameters[0]), foundation.types_syntax(program.registration_graph.interner, type_delta, parameters[1])}
-                }
-                data_nominal_is(name, "DataStream") && parameters.len() == 1 -> {
-                    row = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, parameters[0]))
-                    query_source = Val("QueryStream")
-                }
+    first_kind: foundation.types_kind(program.registration_graph.interner, type_delta, first.ty)
+    if first_kind == .List {
+        row = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, first.ty)))
+    } else if first_kind == .Apply {
+        name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, first.ty)
+        pcount: foundation.types_child_count(program.registration_graph.interner, type_delta, first.ty)
+        if {
+            data_nominal_is(name, "DataTracked") && pcount == 2 -> {
+                p0: foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, first.ty, 0))
+                p1: foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, first.ty, 1))
+                row = Val(p0.copy())
+                query_source = Val("QueryTracked")
+                query_type_args = [foundation.Type]{p0, p1}
+            }
+            data_nominal_is(name, "DataStream") && pcount == 1 -> {
+                row = Val(foundation.types_syntax(program.registration_graph.interner, type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, first.ty, 0)))
+                query_source = Val("QueryStream")
             }
         }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     row_type: row ?? {
         check.diagnostics.push(error2("E0112", args[0].span, "`data.query` needs `[Row]`, `DataTracked<Row, Key>`, or `DataStream<Row>`, not `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, first.ty))}`", "a query keeps one typed row shape", "pass a typed row list, tracked source, or stream"))

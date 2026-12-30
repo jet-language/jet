@@ -5,6 +5,7 @@ use {
     body_mod: jet_foundation.body
     names: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -153,7 +154,7 @@ stmt_view_facts_of_type: fn(type_table: foundation.Interner, type_delta: [founda
     loop fact in facts {
         if shared3.stmt_failure_slot(fact.slot) { failure = true }
     }
-    if !failure || foundation.type_is_none(ty) || foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, _) { return facts }
+    if !failure || foundation.type_is_none(ty) || foundation.types_kind(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == foundation.TypeKind.Result { return facts }
     shared3.stmt_success_rail_facts(facts)
 }
 
@@ -1081,10 +1082,13 @@ stmt_root_is_view: fn(type_table: foundation.Interner, type_delta: [foundation.I
 // `View<T>`, `ViewMut<T>` and `ViewIter<T>`, or an optional one of them.
 stmt_binding_type_is_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ty) { return false }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> name == "View" || name == "ViewMut" || name == "ViewIter"
-        .Option(inner) -> stmt_binding_type_is_view(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Apply -> {
+            name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+            name == "View" || name == "ViewMut" || name == "ViewIter"
+        }
+        .Option -> stmt_binding_type_is_view(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Result | .Fn | .Named | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure | .Never -> false
     }
 }
 
@@ -1125,10 +1129,8 @@ stmt_ident_is_collection: fn(type_table: foundation.Interner, type_delta: [found
     index: shared3.scope_resolve_index(scopes, shared3.check_name_text(ast_names, context, name)) ?? return false
     ty: scopes.bindings[index].symbol.ty
     if !foundation.type_is_none(ty) {
-        if foundation.types_view(type_table, type_delta, ty) == {
-            .List(_) | .FixedList(_, _) | .Map(_, _, _) -> return true
-            .Apply(_, _) | .Option(_) | .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return false
-        }
+        kind: foundation.types_kind(type_table, type_delta, ty)
+        return kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList || kind == foundation.TypeKind.Map
     }
     false
 }
@@ -1179,7 +1181,7 @@ stmt_type_may_hold_view: fn(type_delta: ^[foundation.InternerDelta], program: Pr
 
 stmt_type_may_hold_view_walked: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, module_identity: names.ModuleID, ty: foundation.TypeID) -> Bool {
     if stmt_view_access(program.registration_graph.interner, type_delta, ty) != None { return true }
-    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Named("_") { return true }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, ty) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty) == "_" { return true }
     // Snapshot: a lone program registers no type to look inside, so any named type may hold a view.
     if program.registration_graph.mode == .Snapshot { return true }
     ^seen: [U32:Bool]{}
@@ -1196,15 +1198,13 @@ stmt_move_direct: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
 
 stmt_view_access: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.AccessConvention? {
     if pin_type(type_table, type_delta, ty) { return Val(foundation.AccessConvention.Write) }
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> {
-            if name == {
-                "View" -> return Val(foundation.AccessConvention.Read)
-                "ViewMut" -> return Val(foundation.AccessConvention.Write)
-                else -> {}
-            }
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Apply {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+        if name == {
+            "View" -> return Val(foundation.AccessConvention.Read)
+            "ViewMut" -> return Val(foundation.AccessConvention.Write)
+            else -> {}
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     None
 }
@@ -1564,10 +1564,10 @@ stmt_record_call_view_return: fn(type_table: foundation.Interner, type_delta: [f
 }
 
 stmt_string_view_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> name == "View" && args.len() == 1 && types.type_is_string_view_element(foundation.types_syntax(type_table, type_delta, args[0]))
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    if foundation.types_kind(type_table, type_delta, ty) == foundation.TypeKind.Apply {
+        return foundation.types_child_count(type_table, type_delta, ty) == 1 && type_i_ds.types_a_name_text(type_table, type_delta, ty) == "View" && types.type_is_string_view_element(foundation.types_syntax(type_table, type_delta, type_i_ds.types_child_type(type_table, type_delta, ty, 0)))
     }
+    false
 }
 
 // A view the failure rail carries out (`Err(Bad{v: window})`) proves its
@@ -1747,10 +1747,8 @@ stmt_whole_list_window: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     }
     ty: place_type(^type_delta, tables, check.tables_own, value, environment, program, ^check.scopes)
     if foundation.type_is_none(ty) { return None }
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, ty)) == {
-        .List(_) | .FixedList(_, _) -> {}
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
-    }
+    list_kind: foundation.types_kind(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, ty))
+    if list_kind != foundation.TypeKind.List && list_kind != foundation.TypeKind.FixedList { return None }
     span: overlay.ast_over_expr_span(tables, check.tables_own, value)
     length: foundation.ast_add_expr_method_call(^check.tables_own, value, names.Name{id: U32{359}}, span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, foundation.AST_NODE_GENERATED)
     // The slice keeps its bounds both as `start`/`end` and inside its range,

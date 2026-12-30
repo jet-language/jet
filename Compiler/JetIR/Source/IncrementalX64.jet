@@ -143,7 +143,7 @@ priv x64_get_count: fn(bytes: [U8], cur: ^IRX64Cursor, min_stride: Int) -> Int {
 
 priv x64_put_bytes: fn(buf: ^IRX64Buf, data: [U8]) {
     x64_put_uvarint(^buf, data.len())
-    loop b in data { buf.bytes.push(b) }
+    if data.len() > 0 { buf.bytes.extend(data[0..<data.len()]) }
 }
 
 priv x64_get_bytes: fn(bytes: [U8], cur: ^IRX64Cursor) -> [U8] {
@@ -152,9 +152,21 @@ priv x64_get_bytes: fn(bytes: [U8], cur: ^IRX64Cursor) -> [U8] {
     ^out: [U8]{}
     out.try_reserve(n) !! ()
     end: cur.at + n
-    loop i in cur.at..<end { out.push(bytes[i]) }
+    out.extend(bytes[cur.at..<end])
     cur.at = end
     out
+}
+
+priv x64_put_name_ref: fn(buf: ^IRX64Buf, m: shared3.Module, name: names_mod.Name) {
+    idx: Int{name.id}
+    if idx >= 0 && idx < m.names.ends.len() {
+        start: names_mod.name_start(m.names, idx)
+        end: m.names.ends[idx]
+        x64_put_uvarint(^buf, end - start)
+        if end > start { buf.bytes.extend(m.names.bytes[start..<end]) }
+    } else {
+        x64_put_uvarint(^buf, 0)
+    }
 }
 
 priv x64_put_str: fn(buf: ^IRX64Buf, text: String) {
@@ -328,31 +340,48 @@ priv X64IncHash: struct {
     b: I64{I64{7809847782465536322}},
 }
 
-priv x64_hmix: fn(h: ^X64IncHash, word: Int) {
-    v: I64{word}
+priv x64_hmix_i64: fn(h: ^X64IncHash, v: I64) {
     a: wrapping((h.a ~ v) * I64{-7046029254386353131})
     h.a = a ~ ((a >> I64{29}) & I64{34359738367})
     b: wrapping((h.b ~ v) * I64{-4417276706812531889})
     h.b = b ~ ((b >> I64{32}) & I64{4294967295})
 }
 
+priv x64_hmix: fn(h: ^X64IncHash, word: Int) {
+    x64_hmix_i64(^h, I64{word})
+}
+
 priv x64_hmix_bool: fn(h: ^X64IncHash, flag: Bool) {
-    x64_hmix(^h, if flag { 1 } else { 0 })
+    x64_hmix_i64(^h, if flag { I64{1} } else { I64{0} })
 }
 
 priv x64_hmix_bytes: fn(h: ^X64IncHash, bytes: [U8], start: Int, end: Int) {
-    x64_hmix(^h, end - start)
+    x64_hmix_i64(^h, I64{end - start})
     ^at: start
+    ^ha: h.a
+    ^hb: h.b
     loop at + 8 <= end {
-        w: I64{bytes[at]} | (I64{bytes[at + 1]} << I64{8}) | (I64{bytes[at + 2]} << I64{16}) | (I64{bytes[at + 3]} << I64{24}) | (I64{bytes[at + 4]} << I64{32}) | (I64{bytes[at + 5]} << I64{40}) | (I64{bytes[at + 6]} << I64{48})
-        x64_hmix(^h, Int{w})
-        x64_hmix(^h, Int{bytes[at + 7]})
+        w: I64{bytes[at]} | (I64{bytes[at + 1]} << I64{8}) | (I64{bytes[at + 2]} << I64{16}) | (I64{bytes[at + 3]} << I64{24}) | (I64{bytes[at + 4]} << I64{32}) | (I64{bytes[at + 5]} << I64{40}) | (I64{bytes[at + 6]} << I64{48}) | (I64{bytes[at + 7]} << I64{56})
+        a: wrapping((ha ~ w) * I64{-7046029254386353131})
+        ha = a ~ ((a >> I64{29}) & I64{34359738367})
+        b: wrapping((hb ~ w) * I64{-4417276706812531889})
+        hb = b ~ ((b >> I64{32}) & I64{4294967295})
         at += 8
     }
-    loop at < end {
-        x64_hmix(^h, Int{bytes[at]})
-        at += 1
+    if at < end {
+        ^tail: I64{0}
+        ^pos: end
+        loop pos > at {
+            pos -= 1
+            tail = (tail << I64{8}) | I64{bytes[pos]}
+        }
+        a: wrapping((ha ~ tail) * I64{-7046029254386353131})
+        ha = a ~ ((a >> I64{29}) & I64{34359738367})
+        b: wrapping((hb ~ tail) * I64{-4417276706812531889})
+        hb = b ~ ((b >> I64{32}) & I64{4294967295})
     }
+    h.a = ha
+    h.b = hb
 }
 
 priv x64_hmix_str: fn(h: ^X64IncHash, text: String) {
@@ -366,16 +395,27 @@ priv x64_hmix_ints: fn(h: ^X64IncHash, values: [Int]) {
 }
 
 priv x64_hmix_name: fn(h: ^X64IncHash, m: shared3.Module, idx: Int) {
-    if idx >= 0 && idx < m.names.texts.len() {
-        x64_hmix_str(^h, m.names.texts[idx])
+    if idx >= 0 && idx < m.names.ends.len() {
+        start: names_mod.name_start(m.names, idx)
+        x64_hmix_bytes(^h, m.names.bytes, start, m.names.ends[idx])
+    } else {
+        x64_hmix(^h, 0)
+    }
+}
+
+priv x64_hmix_name_ref: fn(h: ^X64IncHash, m: shared3.Module, name: names_mod.Name) {
+    idx: Int{name.id}
+    if idx >= 0 && idx < m.names.ends.len() {
+        start: names_mod.name_start(m.names, idx)
+        x64_hmix_bytes(^h, m.names.bytes, start, m.names.ends[idx])
     } else {
         x64_hmix(^h, 0)
     }
 }
 
 priv x64_hmix_pair: fn(h: ^X64IncHash, a: I64, b: I64) {
-    x64_hmix(^h, Int{a})
-    x64_hmix(^h, Int{b})
+    x64_hmix_i64(^h, a)
+    x64_hmix_i64(^h, b)
 }
 
 priv x64_hfinish_hex: fn(h: X64IncHash) -> String {
@@ -385,17 +425,18 @@ priv x64_hfinish_hex: fn(h: X64IncHash) -> String {
     ^b: h.b ~ ((h.b >> I64{33}) & I64{2147483647})
     b = wrapping(b * I64{-49064778989728563})
     b ~= (b >> I64{33}) & I64{2147483647}
-    digits: "0123456789abcdef".bytes()
     ^out: [U8]{}
     out.try_reserve(32) !! ()
     ^ua: U64{a & I64{4611686018427387903}} | (U64{(a >> I64{62}) & I64{3}} << U64{62})
     loop _ in 0..<16 {
-        out.push(digits[Int{(ua >> U64{60}) & U64{15}}])
+        nibble: Int{(ua >> U64{60}) & U64{15}}
+        out.push(U8{if nibble < 10 { 48 + nibble } else { 87 + nibble }})
         ua = ua << U64{4}
     }
     ^ub: U64{b & I64{4611686018427387903}} | (U64{(b >> I64{62}) & I64{3}} << U64{62})
     loop _ in 0..<16 {
-        out.push(digits[Int{(ub >> U64{60}) & U64{15}}])
+        nibble: Int{(ub >> U64{60}) & U64{15}}
+        out.push(U8{if nibble < 10 { 48 + nibble } else { 87 + nibble }})
         ub = ub << U64{4}
     }
     String.from_bytes(out) !! ""
@@ -403,7 +444,7 @@ priv x64_hfinish_hex: fn(h: X64IncHash) -> String {
 
 // Per-module precomputed content digests for types, data rows, callee
 // signatures, runtime C-ABI return flags, and module header flags.
-priv IRX64IncModuleDigests: struct {
+IRX64IncModuleDigests: struct {
     header_a: I64,
     header_b: I64,
     type_a: [I64],
@@ -416,7 +457,7 @@ priv IRX64IncModuleDigests: struct {
     c_abi_return: [Bool],
 }
 
-priv IRX64IncKeyScratch: struct {
+IRX64IncKeyScratch: struct {
     epoch: Int{0},
     type_epoch: [Int]{[Int]{}},
     type_ord: [Int]{[Int]{}},
@@ -424,7 +465,7 @@ priv IRX64IncKeyScratch: struct {
     data_ord: [Int]{[Int]{}},
 }
 
-priv x64_inc_scratch_new: fn(type_count: Int, data_count: Int) -> IRX64IncKeyScratch {
+x64_inc_scratch_new: fn(type_count: Int, data_count: Int) -> IRX64IncKeyScratch {
     IRX64IncKeyScratch{
         epoch: 0,
         type_epoch: [loop _ in 0..<type_count { 0 }],
@@ -434,12 +475,130 @@ priv x64_inc_scratch_new: fn(type_count: Int, data_count: Int) -> IRX64IncKeyScr
     }
 }
 
-priv IRX64IncCalleeChunk: struct {
+priv IRX64IncPairChunk: struct {
     a: [I64],
     b: [I64],
 }
 
-priv x64_inc_precompute_callees_range: fn(m: shared3.Module, type_a: [I64], type_b: [I64], poll: Int, trap: Int, turn: Int, start: Int, end: Int) -> IRX64IncCalleeChunk {
+priv IRX64IncTypeChunk: struct {
+    a: [I64],
+    b: [I64],
+    held: [Int],
+}
+
+priv x64_inc_precompute_types_range: fn(m: shared3.Module, start: Int, end: Int) -> IRX64IncTypeChunk {
+    n: end - start
+    ^ta: [I64]{}
+    ^tb: [I64]{}
+    ^theld: [Int]{}
+    ta.try_reserve(n) !! ()
+    tb.try_reserve(n) !! ()
+    theld.try_reserve(n) !! ()
+    loop tr in start..<end {
+        t: m.types[tr]
+        ^th: X64IncHash{}
+        x64_hmix(^th, x64_type_kind_tag(t.kind))
+        x64_hmix(^th, t.size)
+        x64_hmix(^th, t.align)
+        x64_hmix(^th, x64_class_tag(t.class))
+        x64_hmix_bool(^th, t.signed)
+        x64_hmix(^th, t.bits)
+        x64_hmix_name_ref(^th, m, t.drop)
+        x64_hmix_name_ref(^th, m, t.clone)
+        x64_hmix_bool(^th, t.option_word)
+        x64_hmix_bool(^th, t.option_null)
+        x64_hmix_str(^th, shared3.module_row_identity(m, tr))
+        held: m.alloc_held.get(tr) ?? -1
+        x64_hmix_bool(^th, held >= 0)
+        ta.push(th.a)
+        tb.push(th.b)
+        theld.push(held)
+    }
+    IRX64IncTypeChunk{a: ta.move(), b: tb.move(), held: theld.move()}
+}
+
+priv x64_inc_precompute_types_parts: fn(m: shared3.Module, start: Int, end: Int, workers: Int) -> IRX64IncTypeChunk {
+    if workers <= 1 || end - start < 256 {
+        return x64_inc_precompute_types_range(m, start, end)
+    }
+    left: workers /% 2
+    mid: start + (end - start) * left /% workers
+    ^out_a: [I64]{}
+    ^out_b: [I64]{}
+    ^out_held: [Int]{}
+    pre_types_group: #Task(.Group) {
+        head: #Task x64_inc_precompute_types_parts(m, start, mid, left)
+        tail: x64_inc_precompute_types_parts(m, mid, end, workers - left)
+        first: threads_mod.compiler_threads_joined(head)
+        n: end - start
+        out_a.try_reserve(n) !! ()
+        out_b.try_reserve(n) !! ()
+        out_held.try_reserve(n) !! ()
+        out_a.extend(first.a.move())
+        out_a.extend(tail.a.move())
+        out_b.extend(first.b.move())
+        out_b.extend(tail.b.move())
+        out_held.extend(first.held.move())
+        out_held.extend(tail.held.move())
+    }
+    IRX64IncTypeChunk{a: out_a.move(), b: out_b.move(), held: out_held.move()}
+}
+
+priv x64_inc_precompute_data_range: fn(m: shared3.Module, start: Int, end: Int) -> IRX64IncPairChunk {
+    n: end - start
+    ^da: [I64]{}
+    ^db: [I64]{}
+    da.try_reserve(n) !! ()
+    db.try_reserve(n) !! ()
+    loop d in start..<end {
+        ^dh: X64IncHash{}
+        dstart: m.data_start[d]
+        length: m.data_len[d]
+        x64_hmix(^dh, length)
+        dend: dstart + length
+        if dstart >= 0 && dend <= m.data_bytes.len() && dend >= dstart {
+            x64_hmix_bytes(^dh, m.data_bytes, dstart, dend)
+        }
+        if m.core_cells.get(d) == .Val(cell_name) {
+            x64_hmix_bool(^dh, true)
+            x64_hmix_name_ref(^dh, m, cell_name)
+        } else {
+            x64_hmix_bool(^dh, false)
+        }
+        has_relocs: d < m.reloc_start.len() && m.reloc_start[d] >= 0
+        x64_hmix_bool(^dh, has_relocs)
+        if has_relocs && d < m.reloc_count.len() {
+            x64_hmix(^dh, m.reloc_count[d])
+        }
+        da.push(dh.a)
+        db.push(dh.b)
+    }
+    IRX64IncPairChunk{a: da.move(), b: db.move()}
+}
+
+priv x64_inc_precompute_data_parts: fn(m: shared3.Module, start: Int, end: Int, workers: Int) -> IRX64IncPairChunk {
+    if workers <= 1 || end - start < 256 {
+        return x64_inc_precompute_data_range(m, start, end)
+    }
+    left: workers /% 2
+    mid: start + (end - start) * left /% workers
+    ^out_a: [I64]{}
+    ^out_b: [I64]{}
+    pre_data_group: #Task(.Group) {
+        head: #Task x64_inc_precompute_data_parts(m, start, mid, left)
+        tail: x64_inc_precompute_data_parts(m, mid, end, workers - left)
+        first: threads_mod.compiler_threads_joined(head)
+        out_a.try_reserve(end - start) !! ()
+        out_b.try_reserve(end - start) !! ()
+        out_a.extend(first.a.move())
+        out_a.extend(tail.a.move())
+        out_b.extend(first.b.move())
+        out_b.extend(tail.b.move())
+    }
+    IRX64IncPairChunk{a: out_a.move(), b: out_b.move()}
+}
+
+priv x64_inc_precompute_callees_range: fn(m: shared3.Module, type_a: [I64], type_b: [I64], poll: Int, trap: Int, turn: Int, start: Int, end: Int) -> IRX64IncPairChunk {
     tcount: type_a.len()
     ^ca: [I64]{}
     ^cb: [I64]{}
@@ -448,9 +607,9 @@ priv x64_inc_precompute_callees_range: fn(m: shared3.Module, type_a: [I64], type
     loop r in start..<end {
         cf: m.functions[r]
         ^ch: X64IncHash{}
-        x64_hmix_str(^ch, shared3.name2(m, cf.key))
-        x64_hmix_str(^ch, shared3.name2(m, cf.symbol))
-        x64_hmix_str(^ch, shared3.name2(m, cf.name))
+        x64_hmix_name_ref(^ch, m, cf.key)
+        x64_hmix_name_ref(^ch, m, cf.symbol)
+        x64_hmix_name_ref(^ch, m, cf.name)
         x64_hmix_bool(^ch, r == poll)
         x64_hmix_bool(^ch, r == trap)
         x64_hmix_bool(^ch, r == turn)
@@ -481,10 +640,10 @@ priv x64_inc_precompute_callees_range: fn(m: shared3.Module, type_a: [I64], type
         ca.push(ch.a)
         cb.push(ch.b)
     }
-    IRX64IncCalleeChunk{a: ca.move(), b: cb.move()}
+    IRX64IncPairChunk{a: ca.move(), b: cb.move()}
 }
 
-priv x64_inc_precompute_callees_parts: fn(m: shared3.Module, type_a: [I64], type_b: [I64], poll: Int, trap: Int, turn: Int, start: Int, end: Int, workers: Int) -> IRX64IncCalleeChunk {
+priv x64_inc_precompute_callees_parts: fn(m: shared3.Module, type_a: [I64], type_b: [I64], poll: Int, trap: Int, turn: Int, start: Int, end: Int, workers: Int) -> IRX64IncPairChunk {
     if workers <= 1 || end - start < 512 {
         return x64_inc_precompute_callees_range(m, type_a, type_b, poll, trap, turn, start, end)
     }
@@ -503,10 +662,10 @@ priv x64_inc_precompute_callees_parts: fn(m: shared3.Module, type_a: [I64], type
         out_b.extend(first.b.move())
         out_b.extend(tail.b.move())
     }
-    IRX64IncCalleeChunk{a: out_a.move(), b: out_b.move()}
+    IRX64IncPairChunk{a: out_a.move(), b: out_b.move()}
 }
 
-priv x64_inc_precompute_module: fn(m: shared3.Module, config: IRX64IncrementalConfig, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, workers: Int{1}) -> IRX64IncModuleDigests {
+x64_inc_precompute_module: fn(m: shared3.Module, config: IRX64IncrementalConfig, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int, workers: Int{1}) -> IRX64IncModuleDigests {
     // 1. Module/config header digest.
     ^hh: X64IncHash{}
     x64_hmix_str(^hh, X64_INC_MAGIC)
@@ -535,84 +694,40 @@ priv x64_inc_precompute_module: fn(m: shared3.Module, config: IRX64IncrementalCo
     x64_hmix_bool(^hh, zone_frame >= 0)
 
     // 2. Per-type layout digests (including drop/clone symbols, identity, alloc_held).
-    tcount: m.types.len()
-    ^type_a: [I64]{}
-    ^type_b: [I64]{}
-    ^type_held: [Int]{}
-    type_a.try_reserve(tcount) !! ()
-    type_b.try_reserve(tcount) !! ()
-    type_held.try_reserve(tcount) !! ()
-    loop tr in 0..<tcount {
-        t: m.types[tr]
-        ^th: X64IncHash{}
-        x64_hmix(^th, x64_type_kind_tag(t.kind))
-        x64_hmix(^th, t.size)
-        x64_hmix(^th, t.align)
-        x64_hmix(^th, x64_class_tag(t.class))
-        x64_hmix_bool(^th, t.signed)
-        x64_hmix(^th, t.bits)
-        x64_hmix_str(^th, shared3.name2(m, t.drop))
-        x64_hmix_str(^th, shared3.name2(m, t.clone))
-        x64_hmix_bool(^th, t.option_word)
-        x64_hmix_bool(^th, t.option_null)
-        x64_hmix_str(^th, shared3.module_row_identity(m, tr))
-        held: m.alloc_held.get(tr) ?? -1
-        x64_hmix_bool(^th, held >= 0)
-        type_a.push(th.a)
-        type_b.push(th.b)
-        type_held.push(held)
-    }
+    types: x64_inc_precompute_types_parts(m, 0, m.types.len(), workers)
 
     // 3. Per-data-row digests (bytes + core_cell + reloc count).
-    dcount: m.data_len.len()
-    ^data_a: [I64]{}
-    ^data_b: [I64]{}
-    data_a.try_reserve(dcount) !! ()
-    data_b.try_reserve(dcount) !! ()
-    loop d in 0..<dcount {
-        ^dh: X64IncHash{}
-        start: m.data_start[d]
-        length: m.data_len[d]
-        x64_hmix(^dh, length)
-        end: start + length
-        if start >= 0 && end <= m.data_bytes.len() && end >= start {
-            x64_hmix_bytes(^dh, m.data_bytes, start, end)
-        }
-        if m.core_cells.get(d) == .Val(cell_name) {
-            x64_hmix_bool(^dh, true)
-            x64_hmix_str(^dh, shared3.name2(m, cell_name))
-        } else {
-            x64_hmix_bool(^dh, false)
-        }
-        has_relocs: d < m.reloc_start.len() && m.reloc_start[d] >= 0
-        x64_hmix_bool(^dh, has_relocs)
-        if has_relocs && d < m.reloc_count.len() {
-            x64_hmix(^dh, m.reloc_count[d])
-        }
-        data_a.push(dh.a)
-        data_b.push(dh.b)
-    }
+    data: x64_inc_precompute_data_parts(m, 0, m.data_len.len(), workers)
 
     // 4. Per-callee signature digests (parallelized for large modules).
-    fcount: m.functions.len()
-    callees: x64_inc_precompute_callees_parts(m, type_a, type_b, poll, trap, turn, 0, fcount, workers)
+    callees: x64_inc_precompute_callees_parts(m, types.a, types.b, poll, trap, turn, 0, m.functions.len(), workers)
 
     // 5. Runtime symbol C-ABI return flags per name id.
     ncount: m.names.texts.len()
     ^c_abi_return: [Bool]{}
     c_abi_return.try_reserve(ncount) !! ()
-    loop i in 0..<ncount {
-        c_abi_return.push(names_mod.name_find(m.c_abi_returns, m.names.texts[i]) != None)
+    if m.c_abi_returns.texts.len() < ncount {
+        loop _ in 0..<ncount { c_abi_return.push(false) }
+        loop ci in 0..<m.c_abi_returns.texts.len() {
+            if names_mod.name_find_hashed(m.names, m.c_abi_returns.texts[ci], m.c_abi_returns.hashes[ci]) == .Val(found) {
+                idx: names_mod.name_index(found)
+                if idx >= 0 && idx < ncount { c_abi_return[idx] = true }
+            }
+        }
+    } else {
+        loop i in 0..<ncount {
+            c_abi_return.push(names_mod.name_find_hashed(m.c_abi_returns, m.names.texts[i], m.names.hashes[i]) != None)
+        }
     }
 
     IRX64IncModuleDigests{
         header_a: hh.a,
         header_b: hh.b,
-        type_a: type_a.move(),
-        type_b: type_b.move(),
-        type_held: type_held.move(),
-        data_a: data_a.move(),
-        data_b: data_b.move(),
+        type_a: types.a.move(),
+        type_b: types.b.move(),
+        type_held: types.held.move(),
+        data_a: data.a.move(),
+        data_b: data.b.move(),
         callee_a: callees.a.move(),
         callee_b: callees.b.move(),
         c_abi_return: c_abi_return.move(),
@@ -647,7 +762,7 @@ priv x64_inc_fast_data: fn(pre: IRX64IncModuleDigests, scratch: ^IRX64IncKeyScra
     ord
 }
 
-priv x64_inc_function_key_fast: fn(m: shared3.Module, pre: IRX64IncModuleDigests, scratch: ^IRX64IncKeyScratch, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int) -> IRX64IncKey {
+x64_inc_function_key_fast: fn(m: shared3.Module, pre: IRX64IncModuleDigests, scratch: ^IRX64IncKeyScratch, row: Int, poll: Int, trap: Int, turn: Int, zone_plot: Int, zone_frame: Int) -> IRX64IncKey {
     f: m.functions[row]
     scratch.epoch += 1
     ^h: X64IncHash{a: pre.header_a, b: pre.header_b}
@@ -657,11 +772,11 @@ priv x64_inc_function_key_fast: fn(m: shared3.Module, pre: IRX64IncModuleDigests
     x64_hmix_bool(^h, row == trap)
     x64_hmix_bool(^h, row == turn)
     // Function header & metadata.
-    x64_hmix_str(^h, shared3.name2(m, f.name))
-    x64_hmix_str(^h, shared3.name2(m, f.key))
-    x64_hmix_str(^h, shared3.name2(m, f.symbol))
-    x64_hmix_str(^h, shared3.name2(m, f.source_file))
-    x64_hmix_str(^h, shared3.name2(m, f.host_symbol))
+    x64_hmix_name_ref(^h, m, f.name)
+    x64_hmix_name_ref(^h, m, f.key)
+    x64_hmix_name_ref(^h, m, f.symbol)
+    x64_hmix_name_ref(^h, m, f.source_file)
+    x64_hmix_name_ref(^h, m, f.host_symbol)
     x64_hmix(^h, f.line)
     x64_hmix(^h, f.param_count)
     x64_hmix_bool(^h, f.cold)
@@ -706,7 +821,7 @@ priv x64_inc_function_key_fast: fn(m: shared3.Module, pre: IRX64IncModuleDigests
         base: shared3.INLINE_SITE_WORDS * site
         inlined_fn: f.inline_sites[base]
         if inlined_fn >= 0 && inlined_fn < m.functions.len() {
-            x64_hmix_str(^h, shared3.name2(m, m.functions[inlined_fn].key))
+            x64_hmix_name_ref(^h, m, m.functions[inlined_fn].key)
         } else {
             x64_hmix(^h, 0)
         }
@@ -875,6 +990,7 @@ x64_inc_encode: fn(m: shared3.Module, fast: shared3.IRX64FastModule, compiled: s
     ^type_map: [Int:Int]{}
     loop (ord, trow) in key.type_rows { type_map[trow] = ord }
     ^buf: x64_buf_new()
+    buf.bytes.try_reserve(compiled.function.code.len() + 128) !! ()
     x64_put_str(^buf, X64_INC_MAGIC)
     x64_put_int(^buf, X64_INC_VERSION)
     // Machine code, alignment, and patchable zone sites.
@@ -903,7 +1019,7 @@ x64_inc_encode: fn(m: shared3.Module, fast: shared3.IRX64FastModule, compiled: s
         x64_put_int(^buf, reloc.kind)
         if reloc.kind == emission.X64_RELOC_FUNCTION {
             if reloc.target < 0 || reloc.target >= m.functions.len() { return None }
-            x64_put_str(^buf, shared3.name2(m, m.functions[reloc.target].key))
+            x64_put_name_ref(^buf, m, m.functions[reloc.target].key)
         } else if reloc.kind == emission.X64_RELOC_DATA {
             if reloc.target >= shared3.X64_LOCAL_DATA {
                 x64_put_bool(^buf, true)
@@ -914,9 +1030,13 @@ x64_inc_encode: fn(m: shared3.Module, fast: shared3.IRX64FastModule, compiled: s
                 x64_put_int(^buf, ord)
             }
         } else if reloc.kind == emission.X64_RELOC_RUNTIME || reloc.kind == emission.X64_RELOC_RUNTIME_DATA {
-            sym: if reloc.symbol != "" { "{reloc.symbol}" } else if reloc.target >= 0 && reloc.target < fast.runtime_symbols.len() { "{fast.runtime_symbols[reloc.target]}" } else { "" }
-            if sym == "" { return None }
-            x64_put_str(^buf, sym)
+            if reloc.symbol != "" {
+                x64_put_str(^buf, reloc.symbol)
+            } else if reloc.target >= 0 && reloc.target < fast.runtime_symbols.len() && fast.runtime_symbols[reloc.target] != "" {
+                x64_put_str(^buf, fast.runtime_symbols[reloc.target])
+            } else {
+                return None
+            }
         } else {
             return None
         }

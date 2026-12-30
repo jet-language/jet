@@ -6,6 +6,7 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     names: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views_mod: jet_foundation.views
@@ -14,20 +15,12 @@ use {
 stmt_return_types_are_carriers: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], actual: foundation.TypeID, required: foundation.TypeID) -> Bool {
     normalized_actual: shared3.expr_unwrap_tag(type_table, type_delta, actual)
     normalized_required: shared3.expr_unwrap_tag(type_table, type_delta, required)
-    if foundation.types_view(type_table, type_delta, normalized_required) == {
-        .Result(_, _) -> {
-            if foundation.types_view(type_table, type_delta, normalized_actual) == {
-                .Result(_, _) -> return true
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-            }
-        }
-        .Option(_) -> {
-            if foundation.types_view(type_table, type_delta, normalized_actual) == {
-                .Option(_) -> return true
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    req_kind: foundation.types_kind(type_table, type_delta, normalized_required)
+    if req_kind == foundation.TypeKind.Result {
+        return foundation.types_kind(type_table, type_delta, normalized_actual) == foundation.TypeKind.Result
+    }
+    if req_kind == foundation.TypeKind.Option {
+        return foundation.types_kind(type_table, type_delta, normalized_actual) == foundation.TypeKind.Option
     }
     false
 }
@@ -220,9 +213,8 @@ stmt_returns_module_call: fn(tables: foundation.ASTTables, value: foundation.Exp
             stmt_returns_module_call(tables, inner, program, environment, check)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, check.tables_own, value)
-            call: call_view.call
-            symbol: shared3.scope_resolve(check.scopes, shared3.name_text2(program, check.context, call.name)) ?? return false
+            call_name: if overlay.ast_over_owns_expr(check.tables_own, value) { check.tables_own.calls[Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{value.id - tables.expr_base}]}].name }
+            symbol: shared3.scope_resolve(check.scopes, shared3.name_text2(program, check.context, call_name)) ?? return false
             symbol.kind == types.SymbolKind.Function && symbol.module_identity == environment.module_identity
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
@@ -269,21 +261,24 @@ stmt_record_returned_value_views: fn(type_delta: ^[foundation.InternerDelta], ta
     one_value_window: stmt_is_one_value_window(checked, check.context.arena.tree)
     ^recorded_value: value
     ^recorded_ty: checked.ty
-    if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Result(ok_ty, _) && (stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) || shared3.stmt_view_access(program.registration_graph.interner, type_delta, ok_ty) != None) {
-        if shared3.stmt_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context) == .Val(ok_carrier) && !ok_carrier.failure {
-            recorded_value = ok_carrier.value.copy()
-            recorded_ty = ok_ty
-        } else if stmt_checked_ok(checked, check.context.arena.tree) || foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Place || one_value_window {
-            recorded_ty = ok_ty
-        } else {
-            known: shared3.stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
-            if !foundation.type_is_none(known) && shared3.stmt_view_access(program.registration_graph.interner, type_delta, known) != None { recorded_ty = ok_ty }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, checked.ty) == foundation.TypeKind.Result {
+        ok_ty: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, checked.ty)
+        if stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) || shared3.stmt_view_access(program.registration_graph.interner, type_delta, ok_ty) != None {
+            if shared3.stmt_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context) == .Val(ok_carrier) && !ok_carrier.failure {
+                recorded_value = ok_carrier.value.copy()
+                recorded_ty = ok_ty
+            } else if stmt_checked_ok(checked, check.context.arena.tree) || foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Place || one_value_window {
+                recorded_ty = ok_ty
+            } else {
+                known: shared3.stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
+                if !foundation.type_is_none(known) && shared3.stmt_view_access(program.registration_graph.interner, type_delta, known) != None { recorded_ty = ok_ty }
+            }
         }
     }
     ^failure_exit: false
     if shared3.stmt_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context) == .Val(carrier) && carrier.failure {
-        result_ty: if !foundation.type_is_none(checked.ty) && foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Result(_, _) { checked.ty } else { return_type }
-        if !foundation.type_is_none(result_ty) && foundation.types_view(program.registration_graph.interner, type_delta, result_ty) == .Result(_, failure_ty) && shared3.stmt_type_may_hold_view(^type_delta, program, environment.module_identity, failure_ty) {
+        result_ty: if !foundation.type_is_none(checked.ty) && foundation.types_kind(program.registration_graph.interner, type_delta, checked.ty) == foundation.TypeKind.Result { checked.ty } else { return_type }
+        if !foundation.type_is_none(result_ty) && foundation.types_kind(program.registration_graph.interner, type_delta, result_ty) == foundation.TypeKind.Result && shared3.stmt_type_may_hold_view(^type_delta, program, environment.module_identity, type_i_ds.types_b_type(program.registration_graph.interner, type_delta, result_ty)) {
             recorded_value = value
             recorded_ty = result_ty
         } else if stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) {
@@ -358,15 +353,15 @@ stmt_report_ownerless_view_return: fn(type_table: foundation.Interner, type_delt
 stmt_return_type_is_result: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     declared: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(declared) { return false }
-    foundation.types_view(type_table, type_delta, declared) == .Result(_, _)
+    foundation.types_kind(type_table, type_delta, declared) == foundation.TypeKind.Result
 }
 
 // The declared success type is `View<T>`.
 stmt_return_is_view_boundary: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     declared: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(declared) { return false }
-    success: if foundation.types_view(type_table, type_delta, declared) == .Result(ok, _) { ok } else { declared }
-    if foundation.types_view(type_table, type_delta, success) == .Apply(name, _) { return name == "View" }
+    success: if foundation.types_kind(type_table, type_delta, declared) == foundation.TypeKind.Result { type_i_ds.types_a_type(type_table, type_delta, declared) } else { declared }
+    if foundation.types_kind(type_table, type_delta, success) == foundation.TypeKind.Apply { return type_i_ds.types_a_name_text(type_table, type_delta, success) == "View" }
     false
 }
 
@@ -375,9 +370,10 @@ stmt_return_is_view_boundary: fn(type_table: foundation.Interner, type_delta: [f
 stmt_return_success_is_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     declared: foundation.TypeID{id: return_type.id}
     if foundation.type_is_none(declared) { return false }
-    success: if foundation.types_view(type_table, type_delta, declared) == .Result(ok, _) { ok } else { declared }
+    success: if foundation.types_kind(type_table, type_delta, declared) == foundation.TypeKind.Result { type_i_ds.types_a_type(type_table, type_delta, declared) } else { declared }
     if shared3.pin_type(type_table, type_delta, success) { return true }
-    if foundation.types_view(type_table, type_delta, success) == .Apply(name, _) {
+    if foundation.types_kind(type_table, type_delta, success) == foundation.TypeKind.Apply {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, success)
         return name == "View" || name == "ViewMut"
     }
     false
@@ -386,7 +382,7 @@ stmt_return_success_is_view: fn(type_table: foundation.Interner, type_delta: [fo
 // With a written return type, a value that does not fit it is E0113 about the
 // value itself, replacing the generic E0108 at the value.
 stmt_value_return_mismatch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, return_type: foundation.TypeID, diagnostic_start: Int, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
-    if foundation.types_view(program.registration_graph.interner, type_delta, shared3.stmt_return_success_type(program.registration_graph.interner, type_delta, return_type)) == (foundation.TypeView.Named{name: "Unit"}) {
+    if shared3.stmt_return_success_type(program.registration_graph.interner, type_delta, return_type) == foundation.TYPE_ID_UNIT {
         return
     }
     value_span: overlay.ast_over_expr_span(tables, check.tables_own, value)
@@ -437,7 +433,7 @@ stmt_return_probed_carrier: fn(type_delta: ^[foundation.InternerDelta], tables: 
         if !(foundation.ast_over_expr_kind(tables, check.tables_own, stmt_return_unparen(tables, check.tables_own, value)) == .Call) || stmt_return_types_are_carriers(program.registration_graph.interner, type_delta, known, required) {
             return false
         }
-    } else if !stmt_return_probe_shape(tables, check.tables_own, value, foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, required)) == .Option(_)) {
+    } else if !stmt_return_probe_shape(tables, check.tables_own, value, foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, required)) == foundation.TypeKind.Option) {
         return false
     }
     ^probe_diagnostics: [foundation.Diagnostic]{}
@@ -510,11 +506,14 @@ stmt_check_return_value_typed: fn(type_delta: ^[foundation.InternerDelta], table
     normalized: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, required)
     payload_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, payload)
     span: overlay.ast_over_expr_span(tables, check.tables_own, value)
-    if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == {
-        .Result(_, _) -> return Val(shared3.node2(program.registration_graph.interner, ^check.context, required, foundation.NodeKind.Ok{value: payload_row}, span))
-        .Option(_) -> return Val(shared3.node2(program.registration_graph.interner, ^check.context, required, foundation.NodeKind.Present{value: payload_row}, span))
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return Val(payload)
+    norm_kind: foundation.types_kind(program.registration_graph.interner, type_delta, normalized)
+    if norm_kind == foundation.TypeKind.Result {
+        return Val(shared3.node2(program.registration_graph.interner, ^check.context, required, foundation.NodeKind.Ok{value: payload_row}, span))
     }
+    if norm_kind == foundation.TypeKind.Option {
+        return Val(shared3.node2(program.registration_graph.interner, ^check.context, required, foundation.NodeKind.Present{value: payload_row}, span))
+    }
+    Val(payload)
 }
 
 // A returned call whose own success type widens losslessly into a numeric
@@ -527,7 +526,7 @@ stmt_return_call_widening: fn(type_delta: ^[foundation.InternerDelta], tables: f
     probe: shared3.probe_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return foundation.type_none()
     ^own: probe.ty.copy()
     unwrapped: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, probe.ty)
-    if foundation.types_view(program.registration_graph.interner, type_delta, unwrapped) == .Result(ok, _) { own = ok }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped) == foundation.TypeKind.Result { own = type_i_ds.types_a_type(program.registration_graph.interner, type_delta, unwrapped) }
     if !shared3.expr_is_numeric(program.registration_graph.interner, type_delta, own) || foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, own), foundation.types_syntax(program.registration_graph.interner, type_delta, success)) { return foundation.type_none() }
     if shared3.expr_numeric_widening_to(program.registration_graph.interner, type_delta, own, success) != (Val(false)) { return foundation.type_none() }
     own
@@ -600,10 +599,11 @@ stmt_return_numeric_source: fn(type_delta: ^[foundation.InternerDelta], tables: 
 
 // A Result whose failure is reachable.
 stmt_type_is_fallible_result: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Result(_, error) -> shared3.expr_unwrap_tag(type_table, type_delta, error) != foundation.TYPE_ID_NEVER
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        return shared3.expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped)) != foundation.TYPE_ID_NEVER
     }
+    false
 }
 
 stmt_is_call_tree: fn(value: shared3.TExpr) -> Bool {
@@ -619,17 +619,15 @@ stmt_is_call_tree: fn(value: shared3.TExpr) -> Bool {
 stmt_discard_args_effectful: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], args: [shared3.TCallArg]) -> Bool {
     loop arg in args {
         if arg.mut_borrow { return true }
-        if foundation.types_view(type_table, type_delta, arg.value.ty) == {
-            .Fn(_, _, _, _, _, _) -> return true
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-        }
+        if foundation.types_kind(type_table, type_delta, arg.value.ty) == foundation.TypeKind.Fn { return true }
     }
     false
 }
 
 stmt_mark_discarded_call: fn(type_delta: [foundation.InternerDelta], program: shared3.ProgramTables, check: ^shared3.BodyCheck, call: shared3.TExpr, fact_start: Int, propagated: Bool) {
-    infallible: if !propagated { true } else if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, call.ty)) == .Result(_, error) {
-        shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == foundation.TYPE_ID_NEVER
+    unwrapped_call_ty: if propagated { shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, call.ty) } else { foundation.type_none() }
+    infallible: if !propagated { true } else if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_call_ty) == foundation.TypeKind.Result {
+        shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, type_i_ds.types_b_type(program.registration_graph.interner, type_delta, unwrapped_call_ty)) == foundation.TYPE_ID_NEVER
     } else { return }
     callee: if call.kind == {
         .Call(callee, _, args) -> if stmt_discard_args_effectful(program.registration_graph.interner, type_delta, args) { foundation.SymbolID?{None} } else { shared3.symbol_find2(program, shared3.program_decl_key(program, callee)) }
@@ -666,19 +664,17 @@ stmt_return_required_type: fn(return_type: foundation.TypeID) -> foundation.Type
 stmt_return_success_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> foundation.TypeID {
     required: stmt_return_required_type(return_type)
     normalized: expr_unwrap_tag(type_table, type_delta, required)
-    if foundation.types_view(type_table, type_delta, normalized) == {
-        .Result(ok, _) -> return ok
-        .Option(value) -> return value
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return normalized
+    kind: foundation.types_kind(type_table, type_delta, normalized)
+    if kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Option {
+        return type_i_ds.types_a_type(type_table, type_delta, normalized)
     }
+    normalized
 }
 
 stmt_return_is_carrier: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     normalized: expr_unwrap_tag(type_table, type_delta, stmt_return_required_type(return_type))
-    if foundation.types_view(type_table, type_delta, normalized) == {
-        .Result(_, _) | .Option(_) -> return true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
-    }
+    kind: foundation.types_kind(type_table, type_delta, normalized)
+    kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Option
 }
 
 stmt_return_known_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, environment: ScopeEnvironment, scopes: ScopeTable) -> foundation.TypeID {
@@ -710,14 +706,12 @@ stmt_return_known_type: fn(type_table: foundation.Interner, type_delta: ^[founda
             return scope_binding_type(type_table, ^type_delta, environment, scopes, index)
         }
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, value)
-            call: call_view.call
-            index: scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, call.name)) ?? return foundation.type_none()
+            call_name: if overlay.ast_over_owns_expr(own, value) { own.calls[Int{own.expr_a[Int{value.id - own.expr_base}]}].name } else { tables.calls[Int{tables.expr_a[Int{value.id - tables.expr_base}]}].name }
+            index: scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, call_name)) ?? return foundation.type_none()
             symbol_type: scope_binding_type(type_table, ^type_delta, environment, scopes, index)
             if foundation.type_is_none(symbol_type) { return foundation.type_none() }
-            if foundation.types_view(type_table, type_delta, symbol_type) == {
-                .Fn(_, ret, _, _, _, _) -> return ret
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            if foundation.types_kind(type_table, type_delta, symbol_type) == foundation.TypeKind.Fn {
+                return type_i_ds.types_a_type(type_table, type_delta, symbol_type)
             }
         }
         .CallValue -> {
@@ -725,9 +719,8 @@ stmt_return_known_type: fn(type_table: foundation.Interner, type_delta: ^[founda
             callee: call_value_view.callee
             callee_ty: stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, callee, environment, scopes)
             if foundation.type_is_none(callee_ty) { return foundation.type_none() }
-            if foundation.types_view(type_table, type_delta, callee_ty) == {
-                .Fn(_, ret, _, _, _, _) -> return ret
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+            if foundation.types_kind(type_table, type_delta, callee_ty) == foundation.TypeKind.Fn {
+                return type_i_ds.types_a_type(type_table, type_delta, callee_ty)
             }
         }
         // `Matrix<M, K> * Matrix<K, N>` is the fallible `Matrix<M, N>` product.
@@ -776,7 +769,7 @@ stmt_return_expr_is_carrier: fn(type_delta: ^[foundation.InternerDelta], tables:
         // (the table lifts into the carrier, so it is this body's own failure
         // source); a table of plain arms and calls takes the payload route,
         // where each call propagates.
-        .If -> return foundation.types_view(program.registration_graph.interner, type_delta, normalized) == .Option(_) || (stmt_return_if_builds_carrier(^type_delta, tables, value, return_type, program, environment, check) && stmt_return_if_arms_fit_carrier(^type_delta, tables, value, return_type, program, environment, check))
+        .If -> return foundation.types_kind(program.registration_graph.interner, type_delta, normalized) == foundation.TypeKind.Option || (stmt_return_if_builds_carrier(^type_delta, tables, value, return_type, program, environment, check) && stmt_return_if_arms_fit_carrier(^type_delta, tables, value, return_type, program, environment, check))
         // A typed literal names its own type, so one written with the
         // carrier's head (`T?{None}`) is the carrier itself, not a payload.
         .TypedLit -> {
@@ -807,73 +800,88 @@ stmt_return_expr_is_carrier: fn(type_delta: ^[foundation.InternerDelta], tables:
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
-    if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == {
-        .Result(_, error) -> {
-            // Under `Never!` no failure exists to build, so `Err(...)` is the
-            // default error value itself (an error conversion's result).
-            failure_reachable: expr_unwrap_tag(program.registration_graph.interner, type_delta, error) != foundation.TYPE_ID_NEVER
-            if foundation.ast_over_expr_kind(tables, check.tables_own, value) == {
-                .Ok -> return true
-                .Err -> return failure_reachable
-                .EnumLit -> {
-                    enum_lit_view: foundation.ast_over_expr_enum_lit(tables, check.tables_own, value)
-                    owner: enum_lit_view.type_name
-                    variant: enum_lit_view.variant
-                    args: enum_lit_view.args
-                    dot: enum_lit_view.leading_dot
-                    if owner == names.name_empty() && dot && args.len() == 1 && args[0] == .Positional(_) {
-                        if variant == names.NAME_OK { return true }
-                        if variant == names.NAME_ERR { return failure_reachable }
-                    }
+    norm_kind: foundation.types_kind(program.registration_graph.interner, type_delta, normalized)
+    if norm_kind == foundation.TypeKind.Result {
+        error: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, normalized)
+        // Under `Never!` no failure exists to build, so `Err(...)` is the
+        // default error value itself (an error conversion's result).
+        failure_reachable: expr_unwrap_tag(program.registration_graph.interner, type_delta, error) != foundation.TYPE_ID_NEVER
+        if foundation.ast_over_expr_kind(tables, check.tables_own, value) == {
+            .Ok -> return true
+            .Err -> return failure_reachable
+            .EnumLit -> {
+                enum_lit_view: foundation.ast_over_expr_enum_lit(tables, check.tables_own, value)
+                owner: enum_lit_view.type_name
+                variant: enum_lit_view.variant
+                args: enum_lit_view.args
+                dot: enum_lit_view.leading_dot
+                if owner == names.name_empty() && dot && args.len() == 1 && args[0] == .Positional(_) {
+                    if variant == names.NAME_OK { return true }
+                    if variant == names.NAME_ERR { return failure_reachable }
                 }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
-            // Every direct call but an unshadowed `Ok`/`Err` checks against the
-            // success slot, so its failure propagates through the transparent
-            // carrier and the payload is lifted into this carrier. Such a
-            // returned call is never this body's own failure source, and a
-            // `T Never!` callee meets a fallible slot.
-            if foundation.ast_over_expr_kind(tables, check.tables_own, value) == {
-                .Call -> {
-                    call_view: foundation.ast_over_expr_call(tables, check.tables_own, value)
-                    call: call_view.call
-                    if (call.name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, call, required, check.scopes) != None {
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+        }
+        // Every direct call but an unshadowed `Ok`/`Err` checks against the
+        // success slot, so its failure propagates through the transparent
+        // carrier and the payload is lifted into this carrier. Such a
+        // returned call is never this body's own failure source, and a
+        // `T Never!` callee meets a fallible slot.
+        if foundation.ast_over_expr_kind(tables, check.tables_own, value) == {
+            .Call -> {
+                if overlay.ast_over_owns_expr(check.tables_own, value) {
+                    call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
+                    call_name: check.tables_own.calls[call_idx].name
+                    if (call_name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, check.tables_own.calls[call_idx], required, check.scopes) != None {
                         return true
                     }
-                    if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, call, required, check.scopes) {
+                    if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, check.tables_own.calls[call_idx], required, check.scopes) {
                         return true
                     }
-                    if call.name != names.NAME_OK && call.name != names.NAME_ERR { return false }
-                    if scope_resolve_index(check.scopes, name_text2(program, check.context, call.name)) == .Val(index) {
+                    if call_name != names.NAME_OK && call_name != names.NAME_ERR { return false }
+                    if scope_resolve_index(check.scopes, name_text2(program, check.context, call_name)) == .Val(index) {
+                        if !scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") {
+                            return false
+                        }
+                    }
+                } else {
+                    call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
+                    call_name: tables.calls[call_idx].name
+                    if (call_name == names.NAME_OK || failure_reachable) && expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables.calls[call_idx], required, check.scopes) != None {
+                        return true
+                    }
+                    if failure_reachable && call_default_err_candidate(program.registration_graph.interner.names, tables.calls[call_idx], required, check.scopes) {
+                        return true
+                    }
+                    if call_name != names.NAME_OK && call_name != names.NAME_ERR { return false }
+                    if scope_resolve_index(check.scopes, name_text2(program, check.context, call_name)) == .Val(index) {
                         if !scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") {
                             return false
                         }
                     }
                 }
-                .MethodCall | .CallValue -> return false
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
+            .MethodCall | .CallValue -> return false
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
-        .Option(_) -> {
-            if foundation.ast_over_expr_kind(tables, check.tables_own, value) == {
-                // An optional chain always yields the `T?` carrier itself.
-                .Present | .Absent | .OptField | .OptMethodCall -> return true
-                .EnumLit -> {
-                    enum_lit_view: foundation.ast_over_expr_enum_lit(tables, check.tables_own, value)
-                    owner: enum_lit_view.type_name
-                    variant: enum_lit_view.variant
-                    args: enum_lit_view.args
-                    if owner == names.name_empty() {
-                        if variant == names.NAME_KW_NONE && args.len() == 0 { return true }
-                        if variant == names.NAME_VAL && args.len() == 1 && args[0] == .Positional(_) {
-                            return true
-                        }
+    } else if norm_kind == foundation.TypeKind.Option {
+        if foundation.ast_over_expr_kind(tables, check.tables_own, value) == {
+            // An optional chain always yields the `T?` carrier itself.
+            .Present | .Absent | .OptField | .OptMethodCall -> return true
+            .EnumLit -> {
+                enum_lit_view: foundation.ast_over_expr_enum_lit(tables, check.tables_own, value)
+                owner: enum_lit_view.type_name
+                variant: enum_lit_view.variant
+                args: enum_lit_view.args
+                if owner == names.name_empty() {
+                    if variant == names.NAME_KW_NONE && args.len() == 0 { return true }
+                    if variant == names.NAME_VAL && args.len() == 1 && args[0] == .Positional(_) {
+                        return true
                     }
                 }
-                .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .MethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .MethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     known_type: stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
     if foundation.type_is_none(known_type) { return false }
@@ -881,8 +889,12 @@ stmt_return_expr_is_carrier: fn(type_delta: ^[foundation.InternerDelta], tables:
     // A call root propagates its failure so a `T? E!` callee (`T? Never!`
     // included) meets a `T?` slot with its own `T?` success, inferred against
     // the slot.
-    if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == .Option(_) && expression_propagating_call(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes) && foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, known_type)) == .Result(ok, _) {
-        return foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, ok)) == .Option(_)
+    if norm_kind == foundation.TypeKind.Option && expression_propagating_call(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes) {
+        known_unwrapped: expr_unwrap_tag(program.registration_graph.interner, type_delta, known_type)
+        if foundation.types_kind(program.registration_graph.interner, type_delta, known_unwrapped) == foundation.TypeKind.Result {
+            ok: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, known_unwrapped)
+            return foundation.types_kind(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, ok)) == foundation.TypeKind.Option
+        }
     }
     false
 }
@@ -929,7 +941,7 @@ stmt_check_returned_value: fn(type_delta: ^[foundation.InternerDelta], tables: f
         if stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) {
             declared: foundation.TypeID{id: return_type.id}
             if foundation.type_is_none(declared) { return None }
-            success: if foundation.types_view(program.registration_graph.interner, type_delta, declared) == .Result(ok, _) { ok } else { declared }
+            success: if foundation.types_kind(program.registration_graph.interner, type_delta, declared) == foundation.TypeKind.Result { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, declared) } else { declared }
             access: stmt_view_access(program.registration_graph.interner, type_delta, success) ?? foundation.AccessConvention.Read
             ^provenance: replace(^check.context.return_view_provenance, None) ?? foundation.ViewProvenanceMap{entries: [foundation.ViewProvenanceEntry]{}}
             ^_: ownership_record_view_returns_go(program.registration_graph.interner, type_delta, check.state, [OwnershipPlace]{}, access, [String]{}, check.context.return_view_receiver_id, check.context.return_view_parameter_ids, check.scopes, ^provenance, overlay.ast_over_expr_span(tables, check.tables_own, value), ^check.diagnostics)
@@ -967,9 +979,18 @@ stmt_check_returned_value: fn(type_delta: ^[foundation.InternerDelta], tables: f
             ok_value: ok_view.value
             ^ok_checked: stmt_check_ok_view_payload(^type_delta, tables, ok_value, return_type, program, environment, ^check)
             if ok_checked.handled { return replace(^ok_checked.value, None) }
-        } else if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Call && foundation.ast_over_expr_call(tables, check.tables_own, value).call.name == names.NAME_OK && foundation.ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
-            ^ok_checked: stmt_check_ok_view_payload(^type_delta, tables, foundation.ast_over_expr_call(tables, check.tables_own, value).call.args[0].expr, return_type, program, environment, ^check)
-            if ok_checked.handled { return replace(^ok_checked.value, None) }
+        } else if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Call {
+            ok_arg: if overlay.ast_over_owns_expr(check.tables_own, value) {
+                call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
+                if check.tables_own.calls[call_idx].name == names.NAME_OK && check.tables_own.calls[call_idx].args.len() == 1 { Val(check.tables_own.calls[call_idx].args[0].expr) } else { None }
+            } else {
+                call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
+                if tables.calls[call_idx].name == names.NAME_OK && tables.calls[call_idx].args.len() == 1 { Val(tables.calls[call_idx].args[0].expr) } else { None }
+            }
+            if ok_arg == .Val(arg_expr) {
+                ^ok_checked: stmt_check_ok_view_payload(^type_delta, tables, arg_expr, return_type, program, environment, ^check)
+                if ok_checked.handled { return replace(^ok_checked.value, None) }
+            }
         }
     }
     diagnostics_before: check.diagnostics.len()
@@ -1037,7 +1058,10 @@ stmt_never_contract_returns_err: fn(type_delta: ^[foundation.InternerDelta], tab
     ^denied: false
     // A success slot that holds the default error (`-> Err Never!`, `Err?`)
     // takes `Err(…)` as its value, not as a failure.
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, contract)) == .Result(success, error) {
+    contract_unwrapped: expr_unwrap_tag(program.registration_graph.interner, type_delta, contract)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, contract_unwrapped) == foundation.TypeKind.Result {
+        success: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, contract_unwrapped)
+        error: type_i_ds.types_b_type(program.registration_graph.interner, type_delta, contract_unwrapped)
         named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
         denied = expr_unwrap_tag(program.registration_graph.interner, type_delta, error) == (foundation.TYPE_ID_NEVER) && expr_expected_assignable(^type_delta, success, named_id, environment, program) != (Val(true))
     }
@@ -1051,16 +1075,22 @@ stmt_never_contract_returns_err: fn(type_delta: ^[foundation.InternerDelta], tab
         failure = stmt_denied_err_failure(^type_delta, tables, payload, program, environment, ^check)
     }
     if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Call {
-        call_view: foundation.ast_over_expr_call(tables, check.tables_own, value)
-        call: call_view.call
-        if call.name != names.NAME_ERR || call.args.len() != 1 || call.args[0].label != None { return false }
-        if scope_resolve_index(check.scopes, name_text2(program, check.context, call.name)) == .Val(index) {
+        err_arg: if overlay.ast_over_owns_expr(check.tables_own, value) {
+            call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
+            if check.tables_own.calls[call_idx].name != names.NAME_ERR || check.tables_own.calls[call_idx].args.len() != 1 || check.tables_own.calls[call_idx].args[0].label != None { return false }
+            check.tables_own.calls[call_idx].args[0].expr
+        } else {
+            call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
+            if tables.calls[call_idx].name != names.NAME_ERR || tables.calls[call_idx].args.len() != 1 || tables.calls[call_idx].args[0].label != None { return false }
+            tables.calls[call_idx].args[0].expr
+        }
+        if scope_resolve_index(check.scopes, name_text2(program, check.context, names.NAME_ERR)) == .Val(index) {
             if !scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") {
                 return false
             }
         }
         found = true
-        failure = stmt_denied_err_failure(^type_delta, tables, call.args[0].expr, program, environment, ^check)
+        failure = stmt_denied_err_failure(^type_delta, tables, err_arg, program, environment, ^check)
     }
     if !found { return false }
     if check.context.unwritten_failure_at >= 0 {
@@ -1092,12 +1122,19 @@ stmt_return_err_infers_failure: fn(type_delta: ^[foundation.InternerDelta], tabl
     if {
         kind == .Err -> { payload = Val(foundation.ast_over_expr_err(tables, check.tables_own, value).value) }
         kind == .Call -> {
-            call: foundation.ast_over_expr_call(tables, check.tables_own, value).call
-            if call.name != names.NAME_ERR || call.args.len() != 1 || call.args[0].label != None { return }
-            if scope_resolve_index(check.scopes, name_text2(program, check.context, call.name)) == .Val(index) {
+            err_arg: if overlay.ast_over_owns_expr(check.tables_own, value) {
+                call_idx: Int{check.tables_own.expr_a[Int{value.id - check.tables_own.expr_base}]}
+                if check.tables_own.calls[call_idx].name != names.NAME_ERR || check.tables_own.calls[call_idx].args.len() != 1 || check.tables_own.calls[call_idx].args[0].label != None { return }
+                check.tables_own.calls[call_idx].args[0].expr
+            } else {
+                call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
+                if tables.calls[call_idx].name != names.NAME_ERR || tables.calls[call_idx].args.len() != 1 || tables.calls[call_idx].args[0].label != None { return }
+                tables.calls[call_idx].args[0].expr
+            }
+            if scope_resolve_index(check.scopes, name_text2(program, check.context, names.NAME_ERR)) == .Val(index) {
                 if !scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") { return }
             }
-            payload = Val(call.args[0].expr)
+            payload = Val(err_arg)
         }
         else -> return
     }
@@ -1124,7 +1161,8 @@ stmt_check_open_callback_return: fn(type_delta: ^[foundation.InternerDelta], tab
         row: check.context.callback_return_row
         // A Result row is a propagated call's carrier; a plain row is the
         // value an earlier `return` handed back.
-        if foundation.types_view(program.registration_graph.interner, type_delta, row) == .Result(success, _) {
+        if foundation.types_kind(program.registration_graph.interner, type_delta, row) == foundation.TypeKind.Result {
+            success: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, row)
             if !type_assignable(program.registration_graph.interner, type_delta, success, checked.ty) {
                 check.diagnostics.push(return_value_mismatch(program.registration_graph.interner, ^type_delta, stmt_return_owner(check.context), row, None, checked.ty, overlay.ast_over_expr_span(tables, check.tables_own, value)))
             }
@@ -1146,13 +1184,10 @@ callback_return_mismatch: fn(type_table: foundation.Interner, type_delta: [found
 stmt_return_allows_empty: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], return_type: foundation.TypeID) -> Bool {
     if foundation.type_is_none(return_type) { return true }
     normalized: expr_unwrap_tag(type_table, type_delta, stmt_return_required_type(return_type))
-    if foundation.types_view(type_table, type_delta, normalized) == {
-        .Option(_) -> return false
-        .Never -> return false
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
+    norm_kind: foundation.types_kind(type_table, type_delta, normalized)
+    if norm_kind == foundation.TypeKind.Option || norm_kind == foundation.TypeKind.Never { return false }
     if !foundation.type_is_none(stmt_stream_element_type(type_table, type_delta, return_type)) { return true }
-    foundation.types_view(type_table, type_delta, stmt_return_success_type(type_table, type_delta, return_type)) == foundation.TypeView.Named{name: "Unit"}
+    stmt_return_success_type(type_table, type_delta, return_type) == foundation.TYPE_ID_UNIT
 }
 
 // An `Ok(…)` or `Err(…)` written at this site, through parentheses.
@@ -1165,9 +1200,13 @@ stmt_is_written_carrier: fn(type_table: foundation.Interner, type_delta: [founda
         }
         .Ok | .Err -> true
         .Call -> {
-            call_view: foundation.ast_over_expr_call(tables, own, value)
-            call: call_view.call
-            expression_contextual_result_call(type_table, type_delta, ast_names, call, expected, scopes) != None || call_default_err_candidate(ast_names, call, expected, scopes)
+            if overlay.ast_over_owns_expr(own, value) {
+                call_idx: Int{own.expr_a[Int{value.id - own.expr_base}]}
+                expression_contextual_result_call(type_table, type_delta, ast_names, own.calls[call_idx], expected, scopes) != None || call_default_err_candidate(ast_names, own.calls[call_idx], expected, scopes)
+            } else {
+                call_idx: Int{tables.expr_a[Int{value.id - tables.expr_base}]}
+                expression_contextual_result_call(type_table, type_delta, ast_names, tables.calls[call_idx], expected, scopes) != None || call_default_err_candidate(ast_names, tables.calls[call_idx], expected, scopes)
+            }
         }
         .EnumLit -> {
             enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, value)
@@ -1184,10 +1223,11 @@ stmt_is_written_carrier: fn(type_table: foundation.Interner, type_delta: [founda
 // A Result whose failure is reachable. An optional is absence, not failure,
 // so a dropped one is an ordinary discarded value (L0508 when the call is pure).
 stmt_type_is_fallible: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Result(_, error) -> expr_unwrap_tag(type_table, type_delta, error) != foundation.TYPE_ID_NEVER
-        .Option(_) | .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        return expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped)) != foundation.TYPE_ID_NEVER
     }
+    false
 }
 
 // A propagated call or method call: the checked form of a fallible call whose
@@ -1203,11 +1243,11 @@ stmt_is_propagated_call: fn(init: TExpr) -> Bool {
 // A statement value that carries nothing: `Unit`, `Never`, or the success of
 // a unit `Never!` call.
 stmt_type_is_unit_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    success: if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == {
-        .Result(ok, error) -> if expr_unwrap_tag(type_table, type_delta, error) == (foundation.TYPE_ID_NEVER) { ok } else { ty }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
-    }
-    foundation.types_view(type_table, type_delta, success) == foundation.TypeView.Named{name: "Unit"} || success == (foundation.TYPE_ID_NEVER)
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    success: if foundation.types_kind(type_table, type_delta, unwrapped) == foundation.TypeKind.Result {
+        if expr_unwrap_tag(type_table, type_delta, type_i_ds.types_b_type(type_table, type_delta, unwrapped)) == foundation.TYPE_ID_NEVER { type_i_ds.types_a_type(type_table, type_delta, unwrapped) } else { ty }
+    } else { ty }
+    success == foundation.TYPE_ID_UNIT || success == foundation.TYPE_ID_NEVER
 }
 
 stmt_restore_statement_scopes: fn(scopes: ^ScopeTable, return_type: foundation.TypeID, failure_carrier: foundation.TFailureCarrier?, loop_depth: Int) {
@@ -1235,29 +1275,34 @@ stmt_lost_tail_diagnostic: fn(tables: foundation.ASTTables, own: foundation.ASTT
 // its body ends in is thrown away (L0508) and `square: fn(n: Int) -> Int`
 // writes the result. A failure the body passes up stays inferred.
 stmt_check_stored_lambda_result: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, binding: foundation.Binding, init: TExpr, diagnostics: ^[foundation.Diagnostic]) {
-    if foundation.ast_over_expr_kind(tables, own, binding.init) == .Lambda && foundation.ast_over_expr_lambda(tables, own, binding.init).lambda.result == None && foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, init.ty)) == .Fn(_, ret, _, _, _, _) {
-        lambda: foundation.ast_over_expr_lambda(tables, own, binding.init).lambda
-        result: ret
-        if foundation.type_is_none(result) { return }
-        success: if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, result)) == .Result(ok, _) { ok } else { result }
-        if stmt_type_is_unit_success(type_table, type_delta, success) {
-            return
-        }
-        value_type: foundation.type_name(foundation.types_syntax(type_table, type_delta, success))
-        ^tail: foundation.ExprNode?{None}
-        if lambda.body == {
-            .Expr(value) -> { tail = Val(value) }
-            .Block(statements) -> {
-                if statements.len() > 0 && foundation.ast_over_stmt_kind(tables, own, statements[statements.len() - 1]) == .Expr {
-                    tail = Val(foundation.ast_over_stmt_expr(tables, own, statements[statements.len() - 1]).expr)
+    if foundation.ast_over_expr_kind(tables, own, binding.init) == .Lambda {
+        unwrapped_init: expr_unwrap_tag(type_table, type_delta, init.ty)
+        if foundation.types_kind(type_table, type_delta, unwrapped_init) == foundation.TypeKind.Fn {
+            lambda: foundation.ast_over_expr_lambda(tables, own, binding.init).lambda
+            if lambda.result != None { return }
+            result: type_i_ds.types_a_type(type_table, type_delta, unwrapped_init)
+            if foundation.type_is_none(result) { return }
+            unwrapped_result: expr_unwrap_tag(type_table, type_delta, result)
+            success: if foundation.types_kind(type_table, type_delta, unwrapped_result) == foundation.TypeKind.Result { type_i_ds.types_a_type(type_table, type_delta, unwrapped_result) } else { result }
+            if stmt_type_is_unit_success(type_table, type_delta, success) {
+                return
+            }
+            value_type: foundation.type_name(foundation.types_syntax(type_table, type_delta, success))
+            ^tail: foundation.ExprNode?{None}
+            if lambda.body == {
+                .Expr(value) -> { tail = Val(value) }
+                .Block(statements) -> {
+                    if statements.len() > 0 && foundation.ast_over_stmt_kind(tables, own, statements[statements.len() - 1]) == .Expr {
+                        tail = Val(foundation.ast_over_stmt_expr(tables, own, statements[statements.len() - 1]).expr)
+                    }
                 }
             }
+            if tail == .Val(last) {
+                diagnostics.push(stmt_lost_tail_diagnostic(tables, own, foundation.ast_over_name_text(ast_names, own, binding.name), value_type, last))
+                return
+            }
+            diagnostics.push(lint2("L0508", lambda.span, "this {value_type} value is thrown away", "`{foundation.ast_over_name_text(ast_names, own, binding.name)}` has no return type, so it returns nothing and the value its body gives back is lost", "if `{foundation.ast_over_name_text(ast_names, own, binding.name)}` should return it, write `-> {value_type}` after its parameter list"))
         }
-        if tail == .Val(last) {
-            diagnostics.push(stmt_lost_tail_diagnostic(tables, own, foundation.ast_over_name_text(ast_names, own, binding.name), value_type, last))
-            return
-        }
-        diagnostics.push(lint2("L0508", lambda.span, "this {value_type} value is thrown away", "`{foundation.ast_over_name_text(ast_names, own, binding.name)}` has no return type, so it returns nothing and the value its body gives back is lost", "if `{foundation.ast_over_name_text(ast_names, own, binding.name)}` should return it, write `-> {value_type}` after its parameter list"))
     }
 }
 

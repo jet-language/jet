@@ -155,17 +155,40 @@ priv body_publish_use: fn(plan: ^BodyPublication, row: Int, start: Int, id: Int,
     plan.types.push(foundation.TExprType{id: id, ty: ty})
 }
 
-// A left-leaning chain (`a + b + c …`) files in this one frame, so its
-// length costs no stack: the innermost left operand, then each level's right
-// operand and its own row, innermost first, as body_flat_expr files them.
+// Fast zero-copy path for typical left-leaning binary chains up to depth 64;
+// falls back to the iterative `body_flat_binary_chain` for pathological chains.
+body_flat_binary_rec: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, flat: ^shared3.BodyFlat, depth: Int) -> Int {
+    if value.kind == .Binary(op, overflow, line, lhs, rhs) {
+        left: if lhs.kind == .Binary(_, _, _, _, _) {
+            if depth < 64 {
+                body_flat_binary_rec(type_table, type_delta, lhs, ^flat, depth + 1)
+            } else {
+                body_flat_binary_chain(type_table, type_delta, lhs, ^flat)
+            }
+        } else {
+            shared3.body_flat_expr(type_table, type_delta, lhs, ^flat)
+        }
+        right: shared3.body_flat_expr(type_table, type_delta, rhs, ^flat)
+        return body_flat_row(value, foundation.NodeKind.Binary{op: op, overflow: overflow, line: line, lhs: left, rhs: right}, ^flat)
+    }
+    shared3.body_flat_expr(type_table, type_delta, value, ^flat)
+}
+
+// A deep left-leaning chain (`a + b + c …`) files in this one frame, so its
+// length costs no stack: move each left operand out in O(1) instead of
+// copying the entire left subtree at every level.
 body_flat_binary_chain: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, flat: ^shared3.BodyFlat) -> Int {
     ^levels: [shared3.TExpr]{}
-    ^operand: value
+    ^operand: value.copy()
+    dummy_span: foundation.Span{start: 0, end: 0}
     loop {
-        if operand.kind == .Binary(_, _, _, lhs, _) {
-            next: lhs.copy()
-            levels.push(operand)
-            operand = next
+        if operand.kind == .Binary(_, _, _, _, _) {
+            ^next: shared3.TExpr{ty: foundation.TYPE_ID_INT, kind: shared3.TExprKind.IntLit{value: 0, width: None}, span: dummy_span}
+            if operand.kind.in_place() == .Binary(_, _, _, lhs, _) {
+                next = replace(^lhs, shared3.TExpr{ty: foundation.TYPE_ID_INT, kind: shared3.TExprKind.IntLit{value: 0, width: None}, span: dummy_span})
+            }
+            levels.push(^^operand)
+            operand = next.move()
         } else { break }
     }
     ^child: shared3.body_flat_expr(type_table, type_delta, operand, ^flat)
@@ -517,9 +540,9 @@ body_flat_local_row: fn(local: foundation.TLocal, flat: ^shared3.BodyFlat) -> In
     ^at: first
     loop at >= 0 {
         row: flat.local_rows[at]
-        kind: body_mod.take_kind(^flat.tree, row)
-        equal: if kind == .Local(filed) { filed == local } else { false }
-        body_mod.set_kind(^flat.tree, row, ^^kind)
+        equal: if flat.tree.nodes[row].kind == .Wide(slot) {
+            if flat.tree.wide_nodes[slot] == .Local(filed) { filed == local } else { false }
+        } else { false }
         if equal { return row }
         at = flat.local_next[at]
     }
@@ -777,17 +800,140 @@ body_publish_enter: fn(source: ^foundation.Tree, plan: ^BodyPublication, slot: I
     start: plan.edges.values.len()
     if index < 0 {
         row: -1 - index - source.stmt_base
-        ^stmt: body_mod.take_stmt(^source, row)
-        body_edges_stmt_kind(^stmt, ^plan.edges)
-        body_mod.set_stmt(^source, row, ^^stmt)
+        // Read child edges in place without taking/repacking the compact StmtRow.
+        wide_slot: if source.stmts[row] == .Wide(s) { s } else { -1 }
+        if wide_slot >= 0 {
+            body_edges_stmt_kind(^source.wide_stmts[wide_slot], ^plan.edges)
+        } else if source.stmts[row].in_place() == .Match(subject, arms, _, _) {
+            plan.edges.values.push(subject)
+            body_edges_list_match_arm(^arms, ^plan.edges)
+        } else {
+            if source.stmts[row] == {
+                .ExprStmt(v, _) -> { plan.edges.values.push(v) }
+                .Return(v, _) -> { if v == .Val(inner) { plan.edges.values.push(inner) } }
+                .DeferClose(close, _, _) -> { plan.edges.values.push(close) }
+                .Loop(_, body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .While(_, condition, body, _) -> {
+                    plan.edges.values.push(condition)
+                    loop s in body { plan.edges.values.push(-1 - s) }
+                }
+                .Break(_, _) -> {}
+                .BreakValue(_, v, _) -> { plan.edges.values.push(v) }
+                .Continue(_, _) -> {}
+                .Inline(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .DebugOnly(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .DeepCheck(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .Impure(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .Region(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .Live(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .Shield(body, _) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+                .Match(_, _, _, _) | .Wide(_) -> {}
+            }
+        }
     } else {
-        // Inspect the kind once, restoring it before descending: aliases
-        // can revisit this row, and only gather knows its last surviving use.
+        // Read child edges in place without taking/repacking NodeKind2.
         row: index - source.node_base
-        ^kind: body_mod.take_kind(^source, row)
-        body_publish_note_conversion(^plan, kind)
-        body_edges_expr_kind(^kind, ^plan.edges)
-        body_mod.set_kind(^source, row, ^^kind)
+        wide_slot: if source.nodes[row].kind == .Wide(s) { s } else { -1 }
+        if wide_slot >= 0 {
+            body_publish_note_conversion(^plan, source.wide_nodes[wide_slot])
+            body_edges_expr_kind(^source.wide_nodes[wide_slot], ^plan.edges)
+        } else {
+            if source.nodes[row].kind == {
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .Unit | .Uninit | .ConstRef(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .InvariantViolation(_, _) | .Absent | .SelectStart | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .Wide(_) -> {}
+            .StrLit(parts) -> {
+                loop p in parts {
+                    if p == .Interpolation(v, _) { plan.edges.values.push(v) }
+                }
+            }
+            .InlineBlock(body) -> { loop s in body { plan.edges.values.push(-1 - s) } }
+            .DistinctCtor(v) -> { plan.edges.values.push(v) }
+            .TraitBox(v, _) -> { plan.edges.values.push(v) }
+            .Print(v) -> { plan.edges.values.push(v) }
+            .Drop(v) -> { plan.edges.values.push(v) }
+            .Close(v) -> { plan.edges.values.push(v) }
+            .Move(v) -> { plan.edges.values.push(v) }
+            .Binary(_, _, _, lhs, rhs) -> {
+                plan.edges.values.push(lhs)
+                plan.edges.values.push(rhs)
+            }
+            .Unary(_, v) -> { plan.edges.values.push(v) }
+            .StructLit(fields) -> { loop f in fields { plan.edges.values.push(f.value) } }
+            .Range(lo, hi, _) -> {
+                plan.edges.values.push(lo)
+                plan.edges.values.push(hi)
+            }
+            .Tuple(values) -> { loop v in values { plan.edges.values.push(v) } }
+            .List(values, _) -> { loop v in values { plan.edges.values.push(v) } }
+            .Map(entries) -> {
+                loop e in entries {
+                    plan.edges.values.push(e.key)
+                    plan.edges.values.push(e.value)
+                }
+            }
+            .Borrow(v, _) -> { plan.edges.values.push(v) }
+            .Deref(v) -> { plan.edges.values.push(v) }
+            .PtrFromAddr(v, _) -> { plan.edges.values.push(v) }
+            .LayoutLiteral(v) -> { plan.edges.values.push(v) }
+            .LayoutCompare(_, lhs, rhs) -> {
+                plan.edges.values.push(lhs)
+                plan.edges.values.push(rhs)
+            }
+            .SharedGuardValue(v) -> { plan.edges.values.push(v) }
+            .SharedGuardMap(v, _, _) -> { plan.edges.values.push(v) }
+            .ConditionNotify(v, _) -> { plan.edges.values.push(v) }
+            .JSONLit(_, arg, _) -> { if arg == .Val(v) { plan.edges.values.push(v) } }
+            .ListLit(values) -> { loop v in values { plan.edges.values.push(v) } }
+            .ListSpread(parts) -> {
+                loop p in parts {
+                    if p == {
+                        .Element(v) -> { plan.edges.values.push(v) }
+                        .Spread(v) -> { plan.edges.values.push(v) }
+                    }
+                }
+            }
+            .MapLit(entries) -> {
+                loop e in entries {
+                    plan.edges.values.push(e.key)
+                    plan.edges.values.push(e.value)
+                }
+            }
+            .Clone(v, _) -> { plan.edges.values.push(v) }
+            .ExplicitCopy(v) -> { plan.edges.values.push(v) }
+            .MaterializeView(v) -> { plan.edges.values.push(v) }
+            .DecodeUnder(segment, inner) -> {
+                plan.edges.values.push(segment)
+                plan.edges.values.push(inner)
+            }
+            .RawOf(v) -> { plan.edges.values.push(v) }
+            .DistinctRaw(v) -> { plan.edges.values.push(v) }
+            .Present(v) -> { plan.edges.values.push(v) }
+            .Ok(v) -> { plan.edges.values.push(v) }
+            .Err(v) -> { plan.edges.values.push(v) }
+            .OptField(v, _, _) -> { plan.edges.values.push(v) }
+            .OptionLift2(func, left, right) -> {
+                plan.edges.values.push(func)
+                plan.edges.values.push(left)
+                plan.edges.values.push(right)
+            }
+            .ClosureMethod(receiver, _, args) -> {
+                plan.edges.values.push(receiver)
+                loop a in args { plan.edges.values.push(a) }
+            }
+            .TaskGroupAll(v) -> { plan.edges.values.push(v) }
+            .TaskGroupRace(v) -> { plan.edges.values.push(v) }
+            .TaskGroupAny(v) -> { plan.edges.values.push(v) }
+            .SelectRecv(builder, channel_value) -> {
+                plan.edges.values.push(builder)
+                plan.edges.values.push(channel_value)
+            }
+            .SelectAfter(builder, duration, value) -> {
+                plan.edges.values.push(builder)
+                plan.edges.values.push(duration)
+                if value == .Val(v) { plan.edges.values.push(v) }
+            }
+            .SelectWait(v, _) -> { plan.edges.values.push(v) }
+            }
+        }
     }
     // Keep the stack at its high-water mark across sibling visits and roots.
     frame: BodyVisit{slot: slot, start: start, next: start, end: plan.edges.values.len()}
@@ -863,7 +1009,17 @@ body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^
         at: order[i]
         entry: plan.nodes[at]
         take: source.nodes[entry.row].id == i
-        body_mod.push_node(^tree, body_publish_gather_node(^source, entry, plan.types[at].id, take, ^plan.edges))
+        if entry.start < 0 {
+            ^row_kind: if take { replace(^source.nodes[entry.row].kind, body_mod.NodeKind2.Unit) } else { source.nodes[entry.row].kind.copy() }
+            if row_kind.in_place() == .Wide(slot) {
+                wide_val: if take { replace(^source.wide_nodes[slot], foundation.NodeKind.Unit) } else { source.wide_nodes[slot].copy() }
+                slot = tree.wide_nodes.len()
+                tree.wide_nodes.push(wide_val)
+            }
+            tree.nodes.push(body_mod.NodeRow{id: plan.types[at].id, kind: row_kind.move(), span: entry.span})
+        } else {
+            body_mod.push_node(^tree, body_publish_gather_node(^source, entry, plan.types[at].id, take, ^plan.edges))
+        }
         tree.expr_types.push(plan.types[at])
     }
     shared3.function_scratch_reset<Int>(^order)
@@ -878,7 +1034,19 @@ body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^
     tree.stmts.try_reserve(plan.stmts.len()) !! ()
     loop i in 0..<plan.stmts.len() {
         entry: plan.stmts[i]
-        body_mod.push_stmt(^tree, body_publish_gather_stmt(^source, entry, order[entry.row] == i, ^plan.edges))
+        take: order[entry.row] == i
+        if entry.start < 0 {
+            zero_span: foundation.Span{start: 0, end: 0}
+            ^row_stmt: if take { replace(^source.stmts[entry.row], body_mod.StmtRow.Break{label: None, span: zero_span}) } else { source.stmts[entry.row].copy() }
+            if row_stmt.in_place() == .Wide(slot) {
+                wide_val: if take { replace(^source.wide_stmts[slot], foundation.StmtKind.Break{label: None, span: zero_span}) } else { source.wide_stmts[slot].copy() }
+                slot = tree.wide_stmts.len()
+                tree.wide_stmts.push(wide_val)
+            }
+            tree.stmts.push(^^row_stmt)
+        } else {
+            body_mod.push_stmt(^tree, body_publish_gather_stmt(^source, entry, take, ^plan.edges))
+        }
     }
     shared3.function_scratch_reset<Int>(^order)
     tree
@@ -1714,20 +1882,16 @@ body_tree_finish: fn(tree: ^foundation.Tree) {
 // one per row, so no two such nodes share one.
 body_flat_expr: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: TExpr, flat: ^BodyFlat) -> Int {
     if value.kind == .Flat(index) { return body_flat_arena_node(type_table, type_delta, value, index, ^flat) }
-    if value.kind == .Local(local) {
+    if flat.publishing && value.kind == .Local(local) {
         row: body_flat_local_row(local, ^flat)
         if row >= 0 {
-            if flat.publishing {
-                id: body_flat_id(value.id, flat.plan.nodes.len())
-                body_publish_use(^flat.plan, row, -1, id, body_flat_tid(value), value.span)
-                return id
-            }
-            alias: body_mod.kind_at(flat.tree, row)
-            return body_flat_row(value, ^^alias, ^flat)
+            id: body_flat_id(value.id, flat.plan.nodes.len())
+            body_publish_use(^flat.plan, row, -1, id, body_flat_tid(value), value.span)
+            return id
         }
     }
     if value.kind == .Binary(_, _, _, lhs, _) {
-        if lhs.kind == .Binary(_, _, _, _, _) { return body_flat_binary_chain(type_table, type_delta, value, ^flat) }
+        if lhs.kind == .Binary(_, _, _, _, _) { return body_flat_binary_rec(type_table, type_delta, value, ^flat, 0) }
     }
     kind: body_flat_expr_kind(type_table, type_delta, value.kind, ^flat)
     body_flat_row(value, ^^kind, ^flat)

@@ -239,7 +239,7 @@ call_c_callback_unsafe: fn(type_delta: ^[foundation.InternerDelta], tables: foun
 // (ir_c_callback): a named function or a lambda written at the call, for a
 // plain function parameter.
 call_c_callback_built: fn(type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.ExprNode, declared: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
-    if foundation.types_view(program.registration_graph.interner, type_delta, declared) == .Tagged(_, _) { return false }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, declared) == .Tagged { return false }
     if foundation.ast_over_expr_kind(tables, check.tables_own, argument) == .Lambda { return true }
     if foundation.ast_over_expr_kind(tables, check.tables_own, argument) == .Ident { return find_function(program, environment, check, shared3.name_text2(program, check.context, foundation.ast_over_expr_ident(tables, check.tables_own, argument).name)) != None }
     false
@@ -640,7 +640,10 @@ call_writer_lambda_argument: fn(tables: foundation.ASTTables, own: foundation.AS
 // The compiler-owned trait a parameter type names. Such a bound stays a
 // named type after resolution, where a declared trait becomes a trait object.
 call_owned_trait_bound: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
-    if foundation.types_view(type_table, type_delta, ty) == .Named(name) && shared3.type_builtin_trait_symbol(name) != None { return Val(name.copy()) }
+    if foundation.types_kind(type_table, type_delta, ty) == .Named {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+        if shared3.type_builtin_trait_symbol(name) != None { return Val(name) }
+    }
     None
 }
 
@@ -766,8 +769,8 @@ crypto_known_length: fn(type_table: foundation.Interner, type_delta: [foundation
         }
         return Val(elements.len())
     }
-    if foundation.types_view(type_table, type_delta, ty) == .FixedList(_, length) {
-        if length == .Literal(_, count) { return Val(count) }
+    if foundation.types_kind(type_table, type_delta, ty) == .FixedList {
+        if type_views.types_measure(type_table, type_delta, ty) == .Literal(_, count) { return Val(count) }
     }
     None
 }
@@ -871,7 +874,7 @@ call_argument_mismatch: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         return unimplemented
     }
     leaf: shared3.call_reflection_leaf_name(callee)
-    fix: if (leaf == "write" || leaf == "write_line") && required == foundation.TYPE_ID_STRING && foundation.types_view(program.registration_graph.interner, type_delta, offered) == (foundation.TypeView.List{element: foundation.TYPE_ID_U8}) { "`{leaf}` takes text; write bytes with `write_bytes(bytes)`" } else { call_argument_fix_hint(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, own, required, offered, value) }
+    fix: if (leaf == "write" || leaf == "write_line") && required == foundation.TYPE_ID_STRING && foundation.types_kind(program.registration_graph.interner, type_delta, offered) == .List && type_i_ds.types_a_type(program.registration_graph.interner, type_delta, offered) == foundation.TYPE_ID_U8 { "`{leaf}` takes text; write bytes with `write_bytes(bytes)`" } else { call_argument_fix_hint(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, own, required, offered, value) }
     shared3.error2("E0112", span, "`{leaf}` wants {required_alias ?? shared3.type_show(program.registration_graph.interner, type_delta, required)} for argument {index + 1}, but this is {shared3.type_show(program.registration_graph.interner, type_delta, offered)}", "every argument must match its parameter's type", fix)
 }
 
@@ -942,8 +945,15 @@ call_argument_replace_mismatch: fn(type_delta: ^[foundation.InternerDelta], tabl
     // A lambda checked against a callable keeps its plain return; the probe
     // above had no target and gave it the total `Never!` carrier, which the
     // argument never had.
-    if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && foundation.types_view(program.registration_graph.interner, type_delta, offered_ty) == .Fn(lambda_params, lambda_ret, lambda_effects, lambda_contract, lambda_metadata, lambda_views) && (!foundation.type_is_none(lambda_ret) && foundation.types_view(program.registration_graph.interner, type_delta, lambda_ret) == .Result(plain_ret, err_ret) && err_ret == foundation.TYPE_ID_NEVER) {
-        offered_ty = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: lambda_params, ret: plain_ret, effect_bound: lambda_effects, param_contract: lambda_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_views})
+    if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && foundation.types_kind(program.registration_graph.interner, type_delta, offered_ty) == .Fn {
+        lambda_ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, offered_ty)
+        if !foundation.type_is_none(lambda_ret) && foundation.types_kind(program.registration_graph.interner, type_delta, lambda_ret) == .Result && type_i_ds.types_b_type(program.registration_graph.interner, type_delta, lambda_ret) == foundation.TYPE_ID_NEVER {
+            plain_ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, lambda_ret)
+            param_count: foundation.types_child_count(program.registration_graph.interner, type_delta, offered_ty)
+            lambda_params: [loop p in 0..<param_count { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, offered_ty, p) }]
+            side: foundation.types_side(program.registration_graph.interner, type_delta, offered_ty)
+            offered_ty = type_views.types_intern_row(program.registration_graph.interner, ^type_delta, foundation.TypeKind.Fn, plain_ret.id, U32{0}, side, [U32]{}, lambda_params)
+        }
     }
     // The call still checks a lambda argument's captures against its other
     // arguments; the probe's checked lambda supplies them.
@@ -1176,7 +1186,7 @@ call_bind_run_default_slot: fn(scopes: ^shared3.ScopeTable, key: foundation.Symb
 // original function or lambda. None for an argument of another type, or one
 // that is neither a declared function nor a lambda.
 call_run_default_function: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, ty: foundation.TypeID, slot: Int, args: [foundation.CallArg], binding: shared3.CallBinding, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.RuleFunction? {
-    if foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _) {
+    if foundation.types_kind(program.registration_graph.interner, type_delta, ty) == .Fn {
         loop index in 0..<args.len() {
             if shared3.call_bound_slot(binding, shared3.call_source_at(binding, index), args[index]) != slot { skip }
             ^target: args[index].expr
@@ -1362,7 +1372,7 @@ call_prepare_variadic_element: fn(type_delta: ^[foundation.InternerDelta], table
 // callee makes names each function the value went through.
 call_compiler_handoffs: fn(type_delta: ^[foundation.InternerDelta], callee: String, args: ^[shared3.TCallArg], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, span: foundation.Span) {
     loop index in 0..<args.len() {
-        if foundation.types_view(program.registration_graph.interner, type_delta, args[index].value.ty) != (foundation.TypeView.Named{name: "Compiler"}) { skip }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, args[index].value.ty) != .Named || type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, args[index].value.ty) != "Compiler" { skip }
         location: shared3.expression_panic_location(environment, program, check.scopes, span)
         step: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: "`{location.function}` handed it to `{callee}` at {location.file}:{location.line}"}}}, span)
         // copy: the handoff's receiver is the argument's checked value, which is written back as the
@@ -1399,11 +1409,13 @@ call_only_argument_mismatches: fn(diagnostics: [foundation.Diagnostic], start: I
 // A `SharedGuard` argument for a write parameter that is neither a
 // `guard_edit()` lease nor a binding the caller holds with write access.
 call_read_shared_guard_argument: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^shared3.BodyCheck, required: foundation.TypeID, offered: foundation.TypeID, expr: foundation.ExprNode) -> Bool {
-    if foundation.types_view(type_table, type_delta, required) == .Apply(guard_name, _) {
-        if guard_name != "SharedGuard" { return false }
-    } else { return false }
-    if foundation.types_view(type_table, type_delta, offered) == .Tagged(marker, _) && marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit}) {
-        return false
+    if foundation.types_kind(type_table, type_delta, required) != .Apply || type_i_ds.types_a_name_text(type_table, type_delta, required) != "SharedGuard" { return false }
+    if foundation.types_kind(type_table, type_delta, offered) == .Tagged {
+        side: foundation.types_side(type_table, type_delta, offered)
+        marker: if type_delta.len() > 0 { foundation.delta_tag_of(type_table, type_delta[0], side) } else { foundation.type_tag_of(type_table, side) }
+        if marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit}) {
+            return false
+        }
     }
     if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .Ident && shared3.ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, expr, check.scopes) == .Val(binding) && binding.access == foundation.AccessConvention.Write {
         return false
@@ -1869,8 +1881,9 @@ call_return_view_facts: fn(type_table: foundation.Interner, type_delta: ^[founda
 // The value an infallible or fallible call returns on success (`T` of
 // `T Never!` / `T E!`), with user tags removed.
 call_view_result_success: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, ty)) == .Result(ok, _) { return expr_unwrap_tag(type_table, type_delta, ok) }
-    expr_unwrap_tag(type_table, type_delta, ty)
+    unwrapped: expr_unwrap_tag(type_table, type_delta, ty)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == .Result { return expr_unwrap_tag(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, unwrapped)) }
+    unwrapped
 }
 
 // A view-returning call whose source owner is a temporary. A source span is
@@ -2375,7 +2388,10 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
             // resolution.
             ^bounds: [String]{}
             if parameter.variadic && !args[index].spread {
-                if foundation.types_view(program.registration_graph.interner, type_delta, required) == .TraitObject(list) { bounds = list } else if call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) == .Val(trait_name) {
+                if foundation.types_kind(program.registration_graph.interner, type_delta, required) == .TraitObject {
+                    bound_count: foundation.types_child_count(program.registration_graph.interner, type_delta, required)
+                    bounds = [loop bi in 0..<bound_count { type_i_ds.types_name_text(program.registration_graph.interner, type_delta, names_mod.Name{id: type_i_ds.types_child(program.registration_graph.interner, type_delta, required, bi)}) }]
+                } else if call_owned_trait_bound(program.registration_graph.interner, type_delta, required_declared) == .Val(trait_name) {
                     bounds = [String]{trait_name}
                 }
             }
@@ -2775,13 +2791,11 @@ call_pack_variadic_arguments: fn(type_delta: ^[foundation.InternerDelta], bindin
             return None
         }
         list_ty: call_resolved_type(^type_delta, declared, environment, program)
-        element: if foundation.types_view(program.registration_graph.interner, type_delta, list_ty) == {
-            .List(inner) -> inner
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-                check.context.incomplete_reasons.push("checked variadic parameter is not a List")
-                return None
-            }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, list_ty) != .List {
+            check.context.incomplete_reasons.push("checked variadic parameter is not a List")
+            return None
         }
+        element: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, list_ty)
         ^tail: replace(^runs[slot], [TCallArg]{})
         if tail.len() == 1 && tail[0].spread {
             ^argument: tail.pop() ?? return None

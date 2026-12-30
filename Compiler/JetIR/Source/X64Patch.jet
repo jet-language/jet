@@ -287,110 +287,114 @@ patch_bigint_rows: fn(p: ^shared3.PatchEmitter, name_row: Int, text: String) -> 
 }
 
 // ---------------------------------------------------------------------------
-// Stencil-backed register load, store, move, immediate, normalize & branch.
+// Direct register load, store, move, immediate, normalize & branch writers.
+// Written straight-line into `p.code` without multi-way inlined stencil
+// dispatches so O2 compiles them compactly with zero hot `jet_ir_stop_poll`
+// hand-off calls and a single hoisted `#unique<[U8]>` check.
+
+#Inline(Always) patch_reg9: fn(reg: Int) -> Int {
+    if reg == 0 || reg == 1 || reg == 2 || reg == 6 || reg == 7 || reg == 8 || reg == 9 || reg == 10 { reg } else { 11 }
+}
+
+#Inline(Always) patch_reg7: fn(reg: Int) -> Int {
+    if reg == 0 || reg == 1 || reg == 2 || reg == 6 || reg == 7 || reg == 8 { reg } else { 9 }
+}
 
 patch_mov_ri: fn(p: ^shared3.PatchEmitter, reg: Int, value: Int) {
-    patch_ensure(^p, 10)
+    if p.pos + 10 > p.code.len() { patch_grow_code(^p, 10) }
     if reg == 0 { p.rax_slot = -1 }
+    r: patch_reg9(reg)
+    low: r & 7
+    pos: p.pos
     if value >= 0 && value <= 4294967295 {
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_mov32_rax_i32(^p.code, p.pos, value)
-            1 -> x64_stencil_data.o0_st_mov32_rcx_i32(^p.code, p.pos, value)
-            2 -> x64_stencil_data.o0_st_mov32_rdx_i32(^p.code, p.pos, value)
-            6 -> x64_stencil_data.o0_st_mov32_rsi_i32(^p.code, p.pos, value)
-            7 -> x64_stencil_data.o0_st_mov32_rdi_i32(^p.code, p.pos, value)
-            8 -> x64_stencil_data.o0_st_mov32_r8_i32(^p.code, p.pos, value)
-            9 -> x64_stencil_data.o0_st_mov32_r9_i32(^p.code, p.pos, value)
-            10 -> x64_stencil_data.o0_st_mov32_r10_i32(^p.code, p.pos, value)
-            else -> x64_stencil_data.o0_st_mov32_r11_i32(^p.code, p.pos, value)
+        if r >= 8 {
+            p.code[pos] = U8{0x41}
+            p.code[pos + 1] = U8{0xb8 | low}
+            p.code[pos + 2] = U8{value & 255}
+            p.code[pos + 3] = U8{(value >> 8) & 255}
+            p.code[pos + 4] = U8{(value >> 16) & 255}
+            p.code[pos + 5] = U8{(value >> 24) & 255}
+            p.pos = pos + 6
+        } else {
+            p.code[pos] = U8{0xb8 | low}
+            p.code[pos + 1] = U8{value & 255}
+            p.code[pos + 2] = U8{(value >> 8) & 255}
+            p.code[pos + 3] = U8{(value >> 16) & 255}
+            p.code[pos + 4] = U8{(value >> 24) & 255}
+            p.pos = pos + 5
         }
         return
     }
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_mov64_rax_i64(^p.code, p.pos, value)
-        1 -> x64_stencil_data.o0_st_mov64_rcx_i64(^p.code, p.pos, value)
-        2 -> x64_stencil_data.o0_st_mov64_rdx_i64(^p.code, p.pos, value)
-        6 -> x64_stencil_data.o0_st_mov64_rsi_i64(^p.code, p.pos, value)
-        7 -> x64_stencil_data.o0_st_mov64_rdi_i64(^p.code, p.pos, value)
-        8 -> x64_stencil_data.o0_st_mov64_r8_i64(^p.code, p.pos, value)
-        9 -> x64_stencil_data.o0_st_mov64_r9_i64(^p.code, p.pos, value)
-        10 -> x64_stencil_data.o0_st_mov64_r10_i64(^p.code, p.pos, value)
-        else -> x64_stencil_data.o0_st_mov64_r11_i64(^p.code, p.pos, value)
-    }
+    p.code[pos] = U8{if r >= 8 { 0x49 } else { 0x48 }}
+    p.code[pos + 1] = U8{0xb8 | low}
+    p.code[pos + 2] = U8{value & 255}
+    p.code[pos + 3] = U8{(value >> 8) & 255}
+    p.code[pos + 4] = U8{(value >> 16) & 255}
+    p.code[pos + 5] = U8{(value >> 24) & 255}
+    hi: value >> 32
+    p.code[pos + 6] = U8{hi & 255}
+    p.code[pos + 7] = U8{(hi >> 8) & 255}
+    p.code[pos + 8] = U8{(hi >> 16) & 255}
+    p.code[pos + 9] = U8{(hi >> 24) & 255}
+    p.pos = pos + 10
 }
 
 patch_lea_rbp: fn(p: ^shared3.PatchEmitter, reg: Int, disp: Int) {
-    patch_ensure(^p, 8)
+    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
     if reg == 0 { p.rax_slot = -1 }
+    r: patch_reg9(reg)
+    low: r & 7
+    pos: p.pos
+    p.code[pos] = U8{if r >= 8 { 0x4c } else { 0x48 }}
+    p.code[pos + 1] = U8{0x8d}
     if patch_fits_i8(disp) {
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_lea_rax_8(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_lea_rcx_8(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_lea_rdx_8(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_lea_rsi_8(^p.code, p.pos, disp)
-            7 -> x64_stencil_data.o0_st_lea_rdi_8(^p.code, p.pos, disp)
-            8 -> x64_stencil_data.o0_st_lea_r8_8(^p.code, p.pos, disp)
-            9 -> x64_stencil_data.o0_st_lea_r9_8(^p.code, p.pos, disp)
-            10 -> x64_stencil_data.o0_st_lea_r10_8(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_lea_r11_8(^p.code, p.pos, disp)
-        }
+        p.code[pos + 2] = U8{0x45 | (low << 3)}
+        p.code[pos + 3] = U8{disp & 255}
+        p.pos = pos + 4
         return
     }
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_lea_rax_32(^p.code, p.pos, disp)
-        1 -> x64_stencil_data.o0_st_lea_rcx_32(^p.code, p.pos, disp)
-        2 -> x64_stencil_data.o0_st_lea_rdx_32(^p.code, p.pos, disp)
-        6 -> x64_stencil_data.o0_st_lea_rsi_32(^p.code, p.pos, disp)
-        7 -> x64_stencil_data.o0_st_lea_rdi_32(^p.code, p.pos, disp)
-        8 -> x64_stencil_data.o0_st_lea_r8_32(^p.code, p.pos, disp)
-        9 -> x64_stencil_data.o0_st_lea_r9_32(^p.code, p.pos, disp)
-        10 -> x64_stencil_data.o0_st_lea_r10_32(^p.code, p.pos, disp)
-        else -> x64_stencil_data.o0_st_lea_r11_32(^p.code, p.pos, disp)
-    }
+    p.code[pos + 2] = U8{0x85 | (low << 3)}
+    p.code[pos + 3] = U8{disp & 255}
+    p.code[pos + 4] = U8{(disp >> 8) & 255}
+    p.code[pos + 5] = U8{(disp >> 16) & 255}
+    p.code[pos + 6] = U8{(disp >> 24) & 255}
+    p.pos = pos + 7
 }
 
 patch_load_rbp: fn(p: ^shared3.PatchEmitter, reg: Int, disp: Int) {
-    patch_ensure(^p, 8)
+    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
+    r: patch_reg9(reg)
+    low: r & 7
+    pos: p.pos
     if disp == 0 {
         if reg == 0 { p.rax_slot = -1 }
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_zero_rax(^p.code, p.pos)
-            1 -> x64_stencil_data.o0_st_zero_rcx(^p.code, p.pos)
-            2 -> x64_stencil_data.o0_st_zero_rdx(^p.code, p.pos)
-            6 -> x64_stencil_data.o0_st_zero_rsi(^p.code, p.pos)
-            7 -> x64_stencil_data.o0_st_zero_rdi(^p.code, p.pos)
-            8 -> x64_stencil_data.o0_st_zero_r8(^p.code, p.pos)
-            9 -> x64_stencil_data.o0_st_zero_r9(^p.code, p.pos)
-            10 -> x64_stencil_data.o0_st_zero_r10(^p.code, p.pos)
-            else -> x64_stencil_data.o0_st_zero_r11(^p.code, p.pos)
+        modrm: 0xc0 | (low << 3) | low
+        if r >= 8 {
+            p.code[pos] = U8{0x45}
+            p.code[pos + 1] = U8{0x31}
+            p.code[pos + 2] = U8{modrm}
+            p.pos = pos + 3
+        } else {
+            p.code[pos] = U8{0x31}
+            p.code[pos + 1] = U8{modrm}
+            p.pos = pos + 2
         }
         return
     }
+    p.code[pos] = U8{if r >= 8 { 0x4c } else { 0x48 }}
+    p.code[pos + 1] = U8{0x8b}
     if patch_fits_i8(disp) {
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_load_rax_8(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_load_rcx_8(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_load_rdx_8(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_load_rsi_8(^p.code, p.pos, disp)
-            7 -> x64_stencil_data.o0_st_load_rdi_8(^p.code, p.pos, disp)
-            8 -> x64_stencil_data.o0_st_load_r8_8(^p.code, p.pos, disp)
-            9 -> x64_stencil_data.o0_st_load_r9_8(^p.code, p.pos, disp)
-            10 -> x64_stencil_data.o0_st_load_r10_8(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_load_r11_8(^p.code, p.pos, disp)
-        }
+        p.code[pos + 2] = U8{0x45 | (low << 3)}
+        p.code[pos + 3] = U8{disp & 255}
+        p.pos = pos + 4
         return
     }
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_load_rax_32(^p.code, p.pos, disp)
-        1 -> x64_stencil_data.o0_st_load_rcx_32(^p.code, p.pos, disp)
-        2 -> x64_stencil_data.o0_st_load_rdx_32(^p.code, p.pos, disp)
-        6 -> x64_stencil_data.o0_st_load_rsi_32(^p.code, p.pos, disp)
-        7 -> x64_stencil_data.o0_st_load_rdi_32(^p.code, p.pos, disp)
-        8 -> x64_stencil_data.o0_st_load_r8_32(^p.code, p.pos, disp)
-        9 -> x64_stencil_data.o0_st_load_r9_32(^p.code, p.pos, disp)
-        10 -> x64_stencil_data.o0_st_load_r10_32(^p.code, p.pos, disp)
-        else -> x64_stencil_data.o0_st_load_r11_32(^p.code, p.pos, disp)
-    }
+    p.code[pos + 2] = U8{0x85 | (low << 3)}
+    p.code[pos + 3] = U8{disp & 255}
+    p.code[pos + 4] = U8{(disp >> 8) & 255}
+    p.code[pos + 5] = U8{(disp >> 16) & 255}
+    p.code[pos + 6] = U8{(disp >> 24) & 255}
+    p.pos = pos + 7
 }
 
 patch_load_slot: fn(p: ^shared3.PatchEmitter, reg: Int, slot: Int) {
@@ -414,32 +418,24 @@ patch_store_rbp: fn(p: ^shared3.PatchEmitter, disp: Int, reg: Int) {
     if disp == 0 {
         return
     }
-    patch_ensure(^p, 8)
+    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
+    r: patch_reg9(reg)
+    low: r & 7
+    pos: p.pos
+    p.code[pos] = U8{if r >= 8 { 0x4c } else { 0x48 }}
+    p.code[pos + 1] = U8{0x89}
     if patch_fits_i8(disp) {
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_store_rax_8(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_store_rcx_8(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_store_rdx_8(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_store_rsi_8(^p.code, p.pos, disp)
-            7 -> x64_stencil_data.o0_st_store_rdi_8(^p.code, p.pos, disp)
-            8 -> x64_stencil_data.o0_st_store_r8_8(^p.code, p.pos, disp)
-            9 -> x64_stencil_data.o0_st_store_r9_8(^p.code, p.pos, disp)
-            10 -> x64_stencil_data.o0_st_store_r10_8(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_store_r11_8(^p.code, p.pos, disp)
-        }
+        p.code[pos + 2] = U8{0x45 | (low << 3)}
+        p.code[pos + 3] = U8{disp & 255}
+        p.pos = pos + 4
         return
     }
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_store_rax_32(^p.code, p.pos, disp)
-        1 -> x64_stencil_data.o0_st_store_rcx_32(^p.code, p.pos, disp)
-        2 -> x64_stencil_data.o0_st_store_rdx_32(^p.code, p.pos, disp)
-        6 -> x64_stencil_data.o0_st_store_rsi_32(^p.code, p.pos, disp)
-        7 -> x64_stencil_data.o0_st_store_rdi_32(^p.code, p.pos, disp)
-        8 -> x64_stencil_data.o0_st_store_r8_32(^p.code, p.pos, disp)
-        9 -> x64_stencil_data.o0_st_store_r9_32(^p.code, p.pos, disp)
-        10 -> x64_stencil_data.o0_st_store_r10_32(^p.code, p.pos, disp)
-        else -> x64_stencil_data.o0_st_store_r11_32(^p.code, p.pos, disp)
-    }
+    p.code[pos + 2] = U8{0x85 | (low << 3)}
+    p.code[pos + 3] = U8{disp & 255}
+    p.code[pos + 4] = U8{(disp >> 8) & 255}
+    p.code[pos + 5] = U8{(disp >> 16) & 255}
+    p.code[pos + 6] = U8{(disp >> 24) & 255}
+    p.pos = pos + 7
 }
 
 patch_store_slot: fn(p: ^shared3.PatchEmitter, slot: Int, reg: Int) {
@@ -452,210 +448,172 @@ patch_store_slot: fn(p: ^shared3.PatchEmitter, slot: Int, reg: Int) {
 }
 
 patch_lea_rip: fn(p: ^shared3.PatchEmitter, reg: Int) -> Int {
-    patch_ensure(^p, 8)
+    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
     if reg == 0 { p.rax_slot = -1 }
+    r: if reg == 0 || reg == 1 || reg == 2 || reg == 7 || reg == 8 { reg } else { 11 }
     base: p.pos
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_lea_rip_rax(^p.code, base)
-        1 -> x64_stencil_data.o0_st_lea_rip_rcx(^p.code, base)
-        2 -> x64_stencil_data.o0_st_lea_rip_rdx(^p.code, base)
-        7 -> x64_stencil_data.o0_st_lea_rip_rdi(^p.code, base)
-        8 -> x64_stencil_data.o0_st_lea_rip_r8(^p.code, base)
-        else -> x64_stencil_data.o0_st_lea_rip_r11(^p.code, base)
-    }
+    p.code[base] = U8{if r >= 8 { 0x4c } else { 0x48 }}
+    p.code[base + 1] = U8{0x8d}
+    p.code[base + 2] = U8{0x05 | ((r & 7) << 3)}
+    p.code[base + 3] = U8{0}
+    p.code[base + 4] = U8{0}
+    p.code[base + 5] = U8{0}
+    p.code[base + 6] = U8{0}
+    p.pos = base + 7
     base + 3
 }
 
 patch_load_rip: fn(p: ^shared3.PatchEmitter, reg: Int) -> Int {
-    patch_ensure(^p, 8)
+    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
     if reg == 0 { p.rax_slot = -1 }
+    r: if reg == 0 || reg == 1 { reg } else { 11 }
     base: p.pos
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_load_rip_rax(^p.code, base)
-        1 -> x64_stencil_data.o0_st_load_rip_rcx(^p.code, base)
-        else -> x64_stencil_data.o0_st_load_rip_r11(^p.code, base)
-    }
+    p.code[base] = U8{if r >= 8 { 0x4c } else { 0x48 }}
+    p.code[base + 1] = U8{0x8b}
+    p.code[base + 2] = U8{0x05 | ((r & 7) << 3)}
+    p.code[base + 3] = U8{0}
+    p.code[base + 4] = U8{0}
+    p.code[base + 5] = U8{0}
+    p.code[base + 6] = U8{0}
+    p.pos = base + 7
     base + 3
 }
 
 patch_load_xmm: fn(p: ^shared3.PatchEmitter, single: Bool, xmm: Int, disp: Int) {
-    patch_ensure(^p, 10)
-    if single {
-        if patch_fits_i8(disp) {
-            p.pos = if xmm == {
-                0 -> x64_stencil_data.o0_st_load_xmm0_f32_8(^p.code, p.pos, disp)
-                1 -> x64_stencil_data.o0_st_load_xmm1_f32_8(^p.code, p.pos, disp)
-                2 -> x64_stencil_data.o0_st_load_xmm2_f32_8(^p.code, p.pos, disp)
-                3 -> x64_stencil_data.o0_st_load_xmm3_f32_8(^p.code, p.pos, disp)
-                4 -> x64_stencil_data.o0_st_load_xmm4_f32_8(^p.code, p.pos, disp)
-                5 -> x64_stencil_data.o0_st_load_xmm5_f32_8(^p.code, p.pos, disp)
-                6 -> x64_stencil_data.o0_st_load_xmm6_f32_8(^p.code, p.pos, disp)
-                else -> x64_stencil_data.o0_st_load_xmm7_f32_8(^p.code, p.pos, disp)
-            }
-            return
-        }
-        p.pos = if xmm == {
-            0 -> x64_stencil_data.o0_st_load_xmm0_f32_32(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_load_xmm1_f32_32(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_load_xmm2_f32_32(^p.code, p.pos, disp)
-            3 -> x64_stencil_data.o0_st_load_xmm3_f32_32(^p.code, p.pos, disp)
-            4 -> x64_stencil_data.o0_st_load_xmm4_f32_32(^p.code, p.pos, disp)
-            5 -> x64_stencil_data.o0_st_load_xmm5_f32_32(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_load_xmm6_f32_32(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_load_xmm7_f32_32(^p.code, p.pos, disp)
-        }
-        return
-    }
+    if p.pos + 10 > p.code.len() { patch_grow_code(^p, 10) }
+    x: if xmm >= 0 && xmm <= 6 { xmm } else { 7 }
+    pos: p.pos
+    p.code[pos] = U8{if single { 0xf3 } else { 0xf2 }}
+    p.code[pos + 1] = U8{0x0f}
+    p.code[pos + 2] = U8{0x10}
     if patch_fits_i8(disp) {
-        p.pos = if xmm == {
-            0 -> x64_stencil_data.o0_st_load_xmm0_f64_8(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_load_xmm1_f64_8(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_load_xmm2_f64_8(^p.code, p.pos, disp)
-            3 -> x64_stencil_data.o0_st_load_xmm3_f64_8(^p.code, p.pos, disp)
-            4 -> x64_stencil_data.o0_st_load_xmm4_f64_8(^p.code, p.pos, disp)
-            5 -> x64_stencil_data.o0_st_load_xmm5_f64_8(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_load_xmm6_f64_8(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_load_xmm7_f64_8(^p.code, p.pos, disp)
-        }
+        p.code[pos + 3] = U8{0x45 | (x << 3)}
+        p.code[pos + 4] = U8{disp & 255}
+        p.pos = pos + 5
         return
     }
-    p.pos = if xmm == {
-        0 -> x64_stencil_data.o0_st_load_xmm0_f64_32(^p.code, p.pos, disp)
-        1 -> x64_stencil_data.o0_st_load_xmm1_f64_32(^p.code, p.pos, disp)
-        2 -> x64_stencil_data.o0_st_load_xmm2_f64_32(^p.code, p.pos, disp)
-        3 -> x64_stencil_data.o0_st_load_xmm3_f64_32(^p.code, p.pos, disp)
-        4 -> x64_stencil_data.o0_st_load_xmm4_f64_32(^p.code, p.pos, disp)
-        5 -> x64_stencil_data.o0_st_load_xmm5_f64_32(^p.code, p.pos, disp)
-        6 -> x64_stencil_data.o0_st_load_xmm6_f64_32(^p.code, p.pos, disp)
-        else -> x64_stencil_data.o0_st_load_xmm7_f64_32(^p.code, p.pos, disp)
-    }
+    p.code[pos + 3] = U8{0x85 | (x << 3)}
+    p.code[pos + 4] = U8{disp & 255}
+    p.code[pos + 5] = U8{(disp >> 8) & 255}
+    p.code[pos + 6] = U8{(disp >> 16) & 255}
+    p.code[pos + 7] = U8{(disp >> 24) & 255}
+    p.pos = pos + 8
 }
 
 patch_store_xmm: fn(p: ^shared3.PatchEmitter, single: Bool, disp: Int, xmm: Int) {
     if disp == 0 {
         return
     }
-    patch_ensure(^p, 24)
+    if p.pos + 24 > p.code.len() { patch_grow_code(^p, 24) }
+    x: if xmm >= 0 && xmm <= 6 { xmm } else { 7 }
+    ^pos: p.pos
+    fits8: patch_fits_i8(disp)
     if single {
-        if patch_fits_i8(disp) {
-            p.pos = x64_stencil_data.o0_st_const_i32_8(^p.code, p.pos, disp, 0)
-            p.pos = if xmm == {
-                0 -> x64_stencil_data.o0_st_store_xmm0_f32_8(^p.code, p.pos, disp)
-                1 -> x64_stencil_data.o0_st_store_xmm1_f32_8(^p.code, p.pos, disp)
-                2 -> x64_stencil_data.o0_st_store_xmm2_f32_8(^p.code, p.pos, disp)
-                3 -> x64_stencil_data.o0_st_store_xmm3_f32_8(^p.code, p.pos, disp)
-                4 -> x64_stencil_data.o0_st_store_xmm4_f32_8(^p.code, p.pos, disp)
-                5 -> x64_stencil_data.o0_st_store_xmm5_f32_8(^p.code, p.pos, disp)
-                6 -> x64_stencil_data.o0_st_store_xmm6_f32_8(^p.code, p.pos, disp)
-                else -> x64_stencil_data.o0_st_store_xmm7_f32_8(^p.code, p.pos, disp)
-            }
-            return
+        // Zero the full 64-bit slot first so upper 32 bits of f32 home stay clean.
+        p.code[pos] = U8{0x48}
+        p.code[pos + 1] = U8{0xc7}
+        if fits8 {
+            p.code[pos + 2] = U8{0x45}
+            p.code[pos + 3] = U8{disp & 255}
+            p.code[pos + 4] = U8{0}
+            p.code[pos + 5] = U8{0}
+            p.code[pos + 6] = U8{0}
+            p.code[pos + 7] = U8{0}
+            pos += 8
+        } else {
+            p.code[pos + 2] = U8{0x85}
+            p.code[pos + 3] = U8{disp & 255}
+            p.code[pos + 4] = U8{(disp >> 8) & 255}
+            p.code[pos + 5] = U8{(disp >> 16) & 255}
+            p.code[pos + 6] = U8{(disp >> 24) & 255}
+            p.code[pos + 7] = U8{0}
+            p.code[pos + 8] = U8{0}
+            p.code[pos + 9] = U8{0}
+            p.code[pos + 10] = U8{0}
+            pos += 11
         }
-        p.pos = x64_stencil_data.o0_st_const_i32_32(^p.code, p.pos, disp, 0)
-        p.pos = if xmm == {
-            0 -> x64_stencil_data.o0_st_store_xmm0_f32_32(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_store_xmm1_f32_32(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_store_xmm2_f32_32(^p.code, p.pos, disp)
-            3 -> x64_stencil_data.o0_st_store_xmm3_f32_32(^p.code, p.pos, disp)
-            4 -> x64_stencil_data.o0_st_store_xmm4_f32_32(^p.code, p.pos, disp)
-            5 -> x64_stencil_data.o0_st_store_xmm5_f32_32(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_store_xmm6_f32_32(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_store_xmm7_f32_32(^p.code, p.pos, disp)
-        }
+    }
+    p.code[pos] = U8{if single { 0xf3 } else { 0xf2 }}
+    p.code[pos + 1] = U8{0x0f}
+    p.code[pos + 2] = U8{0x11}
+    if fits8 {
+        p.code[pos + 3] = U8{0x45 | (x << 3)}
+        p.code[pos + 4] = U8{disp & 255}
+        p.pos = pos + 5
         return
     }
-    if patch_fits_i8(disp) {
-        p.pos = if xmm == {
-            0 -> x64_stencil_data.o0_st_store_xmm0_f64_8(^p.code, p.pos, disp)
-            1 -> x64_stencil_data.o0_st_store_xmm1_f64_8(^p.code, p.pos, disp)
-            2 -> x64_stencil_data.o0_st_store_xmm2_f64_8(^p.code, p.pos, disp)
-            3 -> x64_stencil_data.o0_st_store_xmm3_f64_8(^p.code, p.pos, disp)
-            4 -> x64_stencil_data.o0_st_store_xmm4_f64_8(^p.code, p.pos, disp)
-            5 -> x64_stencil_data.o0_st_store_xmm5_f64_8(^p.code, p.pos, disp)
-            6 -> x64_stencil_data.o0_st_store_xmm6_f64_8(^p.code, p.pos, disp)
-            else -> x64_stencil_data.o0_st_store_xmm7_f64_8(^p.code, p.pos, disp)
-        }
-        return
-    }
-    p.pos = if xmm == {
-        0 -> x64_stencil_data.o0_st_store_xmm0_f64_32(^p.code, p.pos, disp)
-        1 -> x64_stencil_data.o0_st_store_xmm1_f64_32(^p.code, p.pos, disp)
-        2 -> x64_stencil_data.o0_st_store_xmm2_f64_32(^p.code, p.pos, disp)
-        3 -> x64_stencil_data.o0_st_store_xmm3_f64_32(^p.code, p.pos, disp)
-        4 -> x64_stencil_data.o0_st_store_xmm4_f64_32(^p.code, p.pos, disp)
-        5 -> x64_stencil_data.o0_st_store_xmm5_f64_32(^p.code, p.pos, disp)
-        6 -> x64_stencil_data.o0_st_store_xmm6_f64_32(^p.code, p.pos, disp)
-        else -> x64_stencil_data.o0_st_store_xmm7_f64_32(^p.code, p.pos, disp)
-    }
+    p.code[pos + 3] = U8{0x85 | (x << 3)}
+    p.code[pos + 4] = U8{disp & 255}
+    p.code[pos + 5] = U8{(disp >> 8) & 255}
+    p.code[pos + 6] = U8{(disp >> 16) & 255}
+    p.code[pos + 7] = U8{(disp >> 24) & 255}
+    p.pos = pos + 8
 }
 
 patch_alu_rax_imm: fn(p: ^shared3.PatchEmitter, ext: Int, imm: Int) {
-    patch_ensure(^p, 8)
+    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
     if ext != 7 { p.rax_slot = -1 }
+    e: if ext == 0 || ext == 1 || ext == 4 || ext == 5 || ext == 6 { ext } else { 7 }
+    pos: p.pos
+    p.code[pos] = U8{0x48}
     if patch_fits_i8(imm) {
-        p.pos = if ext == {
-            0 -> x64_stencil_data.o0_st_add_rax_i8(^p.code, p.pos, imm)
-            1 -> x64_stencil_data.o0_st_or_rax_i8(^p.code, p.pos, imm)
-            4 -> x64_stencil_data.o0_st_and_rax_i8(^p.code, p.pos, imm)
-            5 -> x64_stencil_data.o0_st_sub_rax_i8(^p.code, p.pos, imm)
-            6 -> x64_stencil_data.o0_st_xor_rax_i8(^p.code, p.pos, imm)
-            else -> x64_stencil_data.o0_st_cmp_rax_i8(^p.code, p.pos, imm)
-        }
+        p.code[pos + 1] = U8{0x83}
+        p.code[pos + 2] = U8{0xc0 | (e << 3)}
+        p.code[pos + 3] = U8{imm & 255}
+        p.pos = pos + 4
         return
     }
-    p.pos = if ext == {
-        0 -> x64_stencil_data.o0_st_add_rax_i32(^p.code, p.pos, imm)
-        1 -> x64_stencil_data.o0_st_or_rax_i32(^p.code, p.pos, imm)
-        4 -> x64_stencil_data.o0_st_and_rax_i32(^p.code, p.pos, imm)
-        5 -> x64_stencil_data.o0_st_sub_rax_i32(^p.code, p.pos, imm)
-        6 -> x64_stencil_data.o0_st_xor_rax_i32(^p.code, p.pos, imm)
-        else -> x64_stencil_data.o0_st_cmp_rax_i32(^p.code, p.pos, imm)
-    }
+    p.code[pos + 1] = U8{0x81}
+    p.code[pos + 2] = U8{0xc0 | (e << 3)}
+    p.code[pos + 3] = U8{imm & 255}
+    p.code[pos + 4] = U8{(imm >> 8) & 255}
+    p.code[pos + 5] = U8{(imm >> 16) & 255}
+    p.code[pos + 6] = U8{(imm >> 24) & 255}
+    p.pos = pos + 7
 }
 
 patch_narrow: fn(p: ^shared3.PatchEmitter, reg: Int, signed: Bool, bits: Int) {
     if bits <= 0 || bits >= 64 {
         return
     }
-    patch_ensure(^p, 10)
+    if p.pos + 10 > p.code.len() { patch_grow_code(^p, 10) }
     if reg == 0 { p.rax_slot = -1 }
-    sh: 64 - bits
-    if signed {
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_narrow_s_rax(^p.code, p.pos, sh)
-            1 -> x64_stencil_data.o0_st_narrow_s_rcx(^p.code, p.pos, sh)
-            2 -> x64_stencil_data.o0_st_narrow_s_rdx(^p.code, p.pos, sh)
-            6 -> x64_stencil_data.o0_st_narrow_s_rsi(^p.code, p.pos, sh)
-            7 -> x64_stencil_data.o0_st_narrow_s_rdi(^p.code, p.pos, sh)
-            8 -> x64_stencil_data.o0_st_narrow_s_r8(^p.code, p.pos, sh)
-            else -> x64_stencil_data.o0_st_narrow_s_r9(^p.code, p.pos, sh)
-        }
-        return
-    }
-    p.pos = if reg == {
-        0 -> x64_stencil_data.o0_st_narrow_u_rax(^p.code, p.pos, sh)
-        1 -> x64_stencil_data.o0_st_narrow_u_rcx(^p.code, p.pos, sh)
-        2 -> x64_stencil_data.o0_st_narrow_u_rdx(^p.code, p.pos, sh)
-        6 -> x64_stencil_data.o0_st_narrow_u_rsi(^p.code, p.pos, sh)
-        7 -> x64_stencil_data.o0_st_narrow_u_rdi(^p.code, p.pos, sh)
-        8 -> x64_stencil_data.o0_st_narrow_u_r8(^p.code, p.pos, sh)
-        else -> x64_stencil_data.o0_st_narrow_u_r9(^p.code, p.pos, sh)
-    }
+    r: patch_reg7(reg)
+    low: r & 7
+    rex: if r >= 8 { 0x49 } else { 0x48 }
+    sh: (64 - bits) & 255
+    pos: p.pos
+    p.code[pos] = U8{rex}
+    p.code[pos + 1] = U8{0xc1}
+    p.code[pos + 2] = U8{0xe0 | low}
+    p.code[pos + 3] = U8{sh}
+    p.code[pos + 4] = U8{rex}
+    p.code[pos + 5] = U8{0xc1}
+    p.code[pos + 6] = U8{(if signed { 0xf8 } else { 0xe8 }) | low}
+    p.code[pos + 7] = U8{sh}
+    p.pos = pos + 8
 }
 
 patch_normalize_row: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, type_row: Int, reg: Int) {
     k: fast.type_kind[type_row]
     if k == shared3.O0_KIND_BOOL {
-        patch_ensure(^p, 6)
+        if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
         if reg == 0 { p.rax_slot = -1 }
-        p.pos = if reg == {
-            0 -> x64_stencil_data.o0_st_movzx8_rax(^p.code, p.pos)
-            1 -> x64_stencil_data.o0_st_movzx8_rcx(^p.code, p.pos)
-            2 -> x64_stencil_data.o0_st_movzx8_rdx(^p.code, p.pos)
-            6 -> x64_stencil_data.o0_st_movzx8_rsi(^p.code, p.pos)
-            7 -> x64_stencil_data.o0_st_movzx8_rdi(^p.code, p.pos)
-            8 -> x64_stencil_data.o0_st_movzx8_r8(^p.code, p.pos)
-            else -> x64_stencil_data.o0_st_movzx8_r9(^p.code, p.pos)
+        r: patch_reg7(reg)
+        low: r & 7
+        modrm: 0xc0 | (low << 3) | low
+        pos: p.pos
+        if r >= 4 {
+            p.code[pos] = U8{if r >= 8 { 0x45 } else { 0x40 }}
+            p.code[pos + 1] = U8{0x0f}
+            p.code[pos + 2] = U8{0xb6}
+            p.code[pos + 3] = U8{modrm}
+            p.pos = pos + 4
+        } else {
+            p.code[pos] = U8{0x0f}
+            p.code[pos + 1] = U8{0xb6}
+            p.code[pos + 2] = U8{modrm}
+            p.pos = pos + 3
         }
         return
     }
@@ -666,22 +624,40 @@ patch_normalize_row: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule,
     if k == shared3.O0_KIND_FLOAT32 { patch_narrow(^p, reg, false, 32) }
 }
 
-#Inline(Always) patch_jmp: fn(p: ^shared3.PatchEmitter) -> Int {
-    patch_ensure(^p, 6)
+patch_jmp: fn(p: ^shared3.PatchEmitter) -> Int {
+    if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
     base: p.pos
-    p.pos = x64_stencil_data.o0_st_jmp_rel32(^p.code, base)
+    p.code[base] = U8{0xe9}
+    p.code[base + 1] = U8{0}
+    p.code[base + 2] = U8{0}
+    p.code[base + 3] = U8{0}
+    p.code[base + 4] = U8{0}
+    p.pos = base + 5
     base + 1
 }
 
-#Inline(Always) patch_jmp_to: fn(p: ^shared3.PatchEmitter, target: Int) {
-    site: patch_jmp(^p)
-    patch_rel32(^p.code, site, target)
+patch_jmp_to: fn(p: ^shared3.PatchEmitter, target: Int) {
+    if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
+    base: p.pos
+    rel: target - (base + 5)
+    p.code[base] = U8{0xe9}
+    p.code[base + 1] = U8{rel & 255}
+    p.code[base + 2] = U8{(rel >> 8) & 255}
+    p.code[base + 3] = U8{(rel >> 16) & 255}
+    p.code[base + 4] = U8{(rel >> 24) & 255}
+    p.pos = base + 5
 }
 
-#Inline(Always) patch_jcc: fn(p: ^shared3.PatchEmitter, cc: Int) -> Int {
-    patch_ensure(^p, 6)
+patch_jcc: fn(p: ^shared3.PatchEmitter, cc: Int) -> Int {
+    if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
     base: p.pos
-    p.pos = x64_stencil_data.o0_st_jcc_rel32(^p.code, base, cc)
+    p.code[base] = U8{0x0f}
+    p.code[base + 1] = U8{0x80 | (cc & 15)}
+    p.code[base + 2] = U8{0}
+    p.code[base + 3] = U8{0}
+    p.code[base + 4] = U8{0}
+    p.code[base + 5] = U8{0}
+    p.pos = base + 6
     base + 2
 }
 
@@ -2278,15 +2254,57 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
             }
             val: f.a[at]
             hd: p.homes[dst]
-            patch_ensure(^p, 20)
+            if p.pos + 20 > p.code.len() { patch_grow_code(^p, 20) }
+            pos: p.pos
             if encoder.x64_fits_i32(val) {
-                if patch_fits_i8(hd) { p.pos = x64_stencil_data.o0_st_const_i32_8(^p.code, p.pos, hd, val) } else {
-                    p.pos = x64_stencil_data.o0_st_const_i32_32(^p.code, p.pos, hd, val)
+                p.code[pos] = U8{0x48}
+                p.code[pos + 1] = U8{0xc7}
+                if patch_fits_i8(hd) {
+                    p.code[pos + 2] = U8{0x45}
+                    p.code[pos + 3] = U8{hd & 255}
+                    p.code[pos + 4] = U8{val & 255}
+                    p.code[pos + 5] = U8{(val >> 8) & 255}
+                    p.code[pos + 6] = U8{(val >> 16) & 255}
+                    p.code[pos + 7] = U8{(val >> 24) & 255}
+                    p.pos = pos + 8
+                } else {
+                    p.code[pos + 2] = U8{0x85}
+                    p.code[pos + 3] = U8{hd & 255}
+                    p.code[pos + 4] = U8{(hd >> 8) & 255}
+                    p.code[pos + 5] = U8{(hd >> 16) & 255}
+                    p.code[pos + 6] = U8{(hd >> 24) & 255}
+                    p.code[pos + 7] = U8{val & 255}
+                    p.code[pos + 8] = U8{(val >> 8) & 255}
+                    p.code[pos + 9] = U8{(val >> 16) & 255}
+                    p.code[pos + 10] = U8{(val >> 24) & 255}
+                    p.pos = pos + 11
                 }
                 if p.rax_slot == dst { p.rax_slot = -1 }
             } else {
-                if patch_fits_i8(hd) { p.pos = x64_stencil_data.o0_st_const_i64_8(^p.code, p.pos, hd, val) } else {
-                    p.pos = x64_stencil_data.o0_st_const_i64_32(^p.code, p.pos, hd, val)
+                p.code[pos] = U8{0x48}
+                p.code[pos + 1] = U8{0xb8}
+                p.code[pos + 2] = U8{val & 255}
+                p.code[pos + 3] = U8{(val >> 8) & 255}
+                p.code[pos + 4] = U8{(val >> 16) & 255}
+                p.code[pos + 5] = U8{(val >> 24) & 255}
+                hi: val >> 32
+                p.code[pos + 6] = U8{hi & 255}
+                p.code[pos + 7] = U8{(hi >> 8) & 255}
+                p.code[pos + 8] = U8{(hi >> 16) & 255}
+                p.code[pos + 9] = U8{(hi >> 24) & 255}
+                p.code[pos + 10] = U8{0x48}
+                p.code[pos + 11] = U8{0x89}
+                if patch_fits_i8(hd) {
+                    p.code[pos + 12] = U8{0x45}
+                    p.code[pos + 13] = U8{hd & 255}
+                    p.pos = pos + 14
+                } else {
+                    p.code[pos + 12] = U8{0x85}
+                    p.code[pos + 13] = U8{hd & 255}
+                    p.code[pos + 14] = U8{(hd >> 8) & 255}
+                    p.code[pos + 15] = U8{(hd >> 16) & 255}
+                    p.code[pos + 16] = U8{(hd >> 24) & 255}
+                    p.pos = pos + 17
                 }
                 p.rax_slot = if fast.type_class[f.slot_type[dst]] == shared3.O0_CLS_GENERAL { dst } else { -1 }
             }
@@ -2303,11 +2321,29 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
             }
             hdr: patch_header_row(^p, data_row)
             hd: p.homes[dst]
-            patch_ensure(^p, 16)
+            if p.pos + 16 > p.code.len() { patch_grow_code(^p, 16) }
             p.const_epoch[dst] = 0
             b: p.pos
-            if patch_fits_i8(hd) { p.pos = x64_stencil_data.o0_st_lea_rip_slot_8(^p.code, b, hd) } else {
-                p.pos = x64_stencil_data.o0_st_lea_rip_slot_32(^p.code, b, hd)
+            p.code[b] = U8{0x48}
+            p.code[b + 1] = U8{0x8d}
+            p.code[b + 2] = U8{0x05}
+            p.code[b + 3] = U8{0}
+            p.code[b + 4] = U8{0}
+            p.code[b + 5] = U8{0}
+            p.code[b + 6] = U8{0}
+            p.code[b + 7] = U8{0x48}
+            p.code[b + 8] = U8{0x89}
+            if patch_fits_i8(hd) {
+                p.code[b + 9] = U8{0x45}
+                p.code[b + 10] = U8{hd & 255}
+                p.pos = b + 11
+            } else {
+                p.code[b + 9] = U8{0x85}
+                p.code[b + 10] = U8{hd & 255}
+                p.code[b + 11] = U8{(hd >> 8) & 255}
+                p.code[b + 12] = U8{(hd >> 16) & 255}
+                p.code[b + 13] = U8{(hd >> 24) & 255}
+                p.pos = b + 14
             }
             patch_reloc_data(^p, b + 3, hdr)
             p.rax_slot = if hd != 0 { dst } else { -1 }
@@ -2321,11 +2357,32 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
             rows: patch_bigint_rows(^p, name_row, shared3.name_at(m, name_row))
             hd: p.homes[dst]
             if rows.static_id >= 0 {
-                patch_ensure(^p, 20)
+                if p.pos + 20 > p.code.len() { patch_grow_code(^p, 20) }
                 p.const_epoch[dst] = 0
                 b: p.pos
-                if patch_fits_i8(hd) { p.pos = x64_stencil_data.o0_st_static_int_8(^p.code, b, hd) } else {
-                    p.pos = x64_stencil_data.o0_st_static_int_32(^p.code, b, hd)
+                p.code[b] = U8{0x48}
+                p.code[b + 1] = U8{0x8d}
+                p.code[b + 2] = U8{0x05}
+                p.code[b + 3] = U8{0}
+                p.code[b + 4] = U8{0}
+                p.code[b + 5] = U8{0}
+                p.code[b + 6] = U8{0}
+                p.code[b + 7] = U8{0x48}
+                p.code[b + 8] = U8{0x8b}
+                p.code[b + 9] = U8{0x00}
+                p.code[b + 10] = U8{0x48}
+                p.code[b + 11] = U8{0x89}
+                if patch_fits_i8(hd) {
+                    p.code[b + 12] = U8{0x45}
+                    p.code[b + 13] = U8{hd & 255}
+                    p.pos = b + 14
+                } else {
+                    p.code[b + 12] = U8{0x85}
+                    p.code[b + 13] = U8{hd & 255}
+                    p.code[b + 14] = U8{(hd >> 8) & 255}
+                    p.code[b + 15] = U8{(hd >> 16) & 255}
+                    p.code[b + 16] = U8{(hd >> 24) & 255}
+                    p.pos = b + 17
                 }
                 patch_reloc_data(^p, b + 3, rows.static_id)
                 p.rax_slot = if hd != 0 { dst } else { -1 }
@@ -2407,17 +2464,13 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
                     }
                     if dst >= 0 {
                         if leaf.asm_result > 0 {
-                            patch_ensure(^p, 4)
-                            p.pos = if leaf.asm_result == {
-                                1 -> x64_stencil_data.o0_st_mov_rax_rcx(^p.code, p.pos)
-                                2 -> x64_stencil_data.o0_st_mov_rax_rdx(^p.code, p.pos)
-                                6 -> x64_stencil_data.o0_st_mov_rax_rsi(^p.code, p.pos)
-                                7 -> x64_stencil_data.o0_st_mov_rax_rdi(^p.code, p.pos)
-                                8 -> x64_stencil_data.o0_st_mov_rax_r8(^p.code, p.pos)
-                                9 -> x64_stencil_data.o0_st_mov_rax_r9(^p.code, p.pos)
-                                10 -> x64_stencil_data.o0_st_mov_rax_r10(^p.code, p.pos)
-                                else -> x64_stencil_data.o0_st_mov_rax_r11(^p.code, p.pos)
-                            }
+                            if p.pos + 4 > p.code.len() { patch_grow_code(^p, 4) }
+                            r: if leaf.asm_result == 1 || leaf.asm_result == 2 || leaf.asm_result == 6 || leaf.asm_result == 7 || leaf.asm_result == 8 || leaf.asm_result == 9 || leaf.asm_result == 10 { leaf.asm_result } else { 11 }
+                            pos: p.pos
+                            p.code[pos] = U8{if r >= 8 { 0x4c } else { 0x48 }}
+                            p.code[pos + 1] = U8{0x89}
+                            p.code[pos + 2] = U8{0xc0 | ((r & 7) << 3)}
+                            p.pos = pos + 3
                         }
                         patch_normalize_row(^p, fast, f.slot_type[dst], 0)
                         patch_store_slot(^p, dst, 0)
@@ -2433,22 +2486,58 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
         }
         .FunctionAddress -> {
             hd: p.homes[dst]
-            patch_ensure(^p, 16)
+            if p.pos + 16 > p.code.len() { patch_grow_code(^p, 16) }
             p.const_epoch[dst] = 0
             b: p.pos
-            if patch_fits_i8(hd) { p.pos = x64_stencil_data.o0_st_lea_rip_slot_8(^p.code, b, hd) } else {
-                p.pos = x64_stencil_data.o0_st_lea_rip_slot_32(^p.code, b, hd)
+            p.code[b] = U8{0x48}
+            p.code[b + 1] = U8{0x8d}
+            p.code[b + 2] = U8{0x05}
+            p.code[b + 3] = U8{0}
+            p.code[b + 4] = U8{0}
+            p.code[b + 5] = U8{0}
+            p.code[b + 6] = U8{0}
+            p.code[b + 7] = U8{0x48}
+            p.code[b + 8] = U8{0x89}
+            if patch_fits_i8(hd) {
+                p.code[b + 9] = U8{0x45}
+                p.code[b + 10] = U8{hd & 255}
+                p.pos = b + 11
+            } else {
+                p.code[b + 9] = U8{0x85}
+                p.code[b + 10] = U8{hd & 255}
+                p.code[b + 11] = U8{(hd >> 8) & 255}
+                p.code[b + 12] = U8{(hd >> 16) & 255}
+                p.code[b + 13] = U8{(hd >> 24) & 255}
+                p.pos = b + 14
             }
             patch_reloc_fn(^p, b + 3, f.a[at])
             p.rax_slot = if hd != 0 { dst } else { -1 }
         }
         .DataAddress -> {
             hd: p.homes[dst]
-            patch_ensure(^p, 16)
+            if p.pos + 16 > p.code.len() { patch_grow_code(^p, 16) }
             p.const_epoch[dst] = 0
             b: p.pos
-            if patch_fits_i8(hd) { p.pos = x64_stencil_data.o0_st_lea_rip_slot_8(^p.code, b, hd) } else {
-                p.pos = x64_stencil_data.o0_st_lea_rip_slot_32(^p.code, b, hd)
+            p.code[b] = U8{0x48}
+            p.code[b + 1] = U8{0x8d}
+            p.code[b + 2] = U8{0x05}
+            p.code[b + 3] = U8{0}
+            p.code[b + 4] = U8{0}
+            p.code[b + 5] = U8{0}
+            p.code[b + 6] = U8{0}
+            p.code[b + 7] = U8{0x48}
+            p.code[b + 8] = U8{0x89}
+            if patch_fits_i8(hd) {
+                p.code[b + 9] = U8{0x45}
+                p.code[b + 10] = U8{hd & 255}
+                p.pos = b + 11
+            } else {
+                p.code[b + 9] = U8{0x85}
+                p.code[b + 10] = U8{hd & 255}
+                p.code[b + 11] = U8{(hd >> 8) & 255}
+                p.code[b + 12] = U8{(hd >> 16) & 255}
+                p.code[b + 13] = U8{(hd >> 24) & 255}
+                p.pos = b + 14
             }
             drow: f.a[at]
             rt_id: if drow >= 0 && drow < fast.data_core_cell_rt_id.len() { fast.data_core_cell_rt_id[drow] } else { -1 }
@@ -2466,15 +2555,32 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
             if off != 0 {
                 p.rax_slot = -1
                 if patch_fits_i8(off) {
-                    patch_ensure(^p, 6)
-                    p.pos = x64_stencil_data.o0_st_lea_rax_rax_8(^p.code, p.pos, off)
+                    if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
+                    pos: p.pos
+                    p.code[pos] = U8{0x48}
+                    p.code[pos + 1] = U8{0x8d}
+                    p.code[pos + 2] = U8{0x40}
+                    p.code[pos + 3] = U8{off & 255}
+                    p.pos = pos + 4
                 } else if encoder.x64_fits_i32(off) {
-                    patch_ensure(^p, 8)
-                    p.pos = x64_stencil_data.o0_st_lea_rax_rax_32(^p.code, p.pos, off)
+                    if p.pos + 8 > p.code.len() { patch_grow_code(^p, 8) }
+                    pos: p.pos
+                    p.code[pos] = U8{0x48}
+                    p.code[pos + 1] = U8{0x8d}
+                    p.code[pos + 2] = U8{0x80}
+                    p.code[pos + 3] = U8{off & 255}
+                    p.code[pos + 4] = U8{(off >> 8) & 255}
+                    p.code[pos + 5] = U8{(off >> 16) & 255}
+                    p.code[pos + 6] = U8{(off >> 24) & 255}
+                    p.pos = pos + 7
                 } else {
                     patch_mov_ri(^p, 1, off)
-                    patch_ensure(^p, 4)
-                    p.pos = x64_stencil_data.o0_st_add_rax_rcx(^p.code, p.pos)
+                    if p.pos + 4 > p.code.len() { patch_grow_code(^p, 4) }
+                    pos: p.pos
+                    p.code[pos] = U8{0x48}
+                    p.code[pos + 1] = U8{0x01}
+                    p.code[pos + 2] = U8{0xc8}
+                    p.pos = pos + 3
                 }
             }
             patch_store_slot(^p, dst, 0)
@@ -2509,18 +2615,60 @@ patch_emit_op: fn(p: ^shared3.PatchEmitter, fast: shared3.IRX64FastModule, m: sh
             ^false_site: -1
             if prev_fused_slot == cond && cond >= 0 {
                 inv: if prev_fused_cc % 2 == 0 { prev_fused_cc + 1 } else { prev_fused_cc - 1 }
-                false_site = patch_jcc(^p, inv)
+                if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
+                b: p.pos
+                p.code[b] = U8{0x0f}
+                p.code[b + 1] = U8{0x80 | (inv & 15)}
+                p.code[b + 2] = U8{0}
+                p.code[b + 3] = U8{0}
+                p.code[b + 4] = U8{0}
+                p.code[b + 5] = U8{0}
+                p.pos = b + 6
+                false_site = b + 2
             } else if patch_is_const(p, cond) {
-                if p.const_val[cond] == 0 { false_site = patch_jmp(^p) }
+                if p.const_val[cond] == 0 {
+                    if p.pos + 6 > p.code.len() { patch_grow_code(^p, 6) }
+                    b: p.pos
+                    p.code[b] = U8{0xe9}
+                    p.code[b + 1] = U8{0}
+                    p.code[b + 2] = U8{0}
+                    p.code[b + 3] = U8{0}
+                    p.code[b + 4] = U8{0}
+                    p.pos = b + 5
+                    false_site = b + 1
+                }
             } else {
                 ha: p.homes[cond]
-                patch_ensure(^p, 16)
+                if p.pos + 16 > p.code.len() { patch_grow_code(^p, 16) }
                 b: p.pos
+                p.code[b] = U8{0x48}
+                p.code[b + 1] = U8{0x83}
                 if patch_fits_i8(ha) {
-                    p.pos = x64_stencil_data.o0_st_if_truth_8(^p.code, b, ha)
+                    p.code[b + 2] = U8{0x7d}
+                    p.code[b + 3] = U8{ha & 255}
+                    p.code[b + 4] = U8{0x00}
+                    p.code[b + 5] = U8{0x0f}
+                    p.code[b + 6] = U8{0x84}
+                    p.code[b + 7] = U8{0}
+                    p.code[b + 8] = U8{0}
+                    p.code[b + 9] = U8{0}
+                    p.code[b + 10] = U8{0}
+                    p.pos = b + 11
                     false_site = b + 7
                 } else {
-                    p.pos = x64_stencil_data.o0_st_if_truth_32(^p.code, b, ha)
+                    p.code[b + 2] = U8{0xbd}
+                    p.code[b + 3] = U8{ha & 255}
+                    p.code[b + 4] = U8{(ha >> 8) & 255}
+                    p.code[b + 5] = U8{(ha >> 16) & 255}
+                    p.code[b + 6] = U8{(ha >> 24) & 255}
+                    p.code[b + 7] = U8{0x00}
+                    p.code[b + 8] = U8{0x0f}
+                    p.code[b + 9] = U8{0x84}
+                    p.code[b + 10] = U8{0}
+                    p.code[b + 11] = U8{0}
+                    p.code[b + 12] = U8{0}
+                    p.code[b + 13] = U8{0}
+                    p.pos = b + 14
                     false_site = b + 10
                 }
             }

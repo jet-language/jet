@@ -693,9 +693,12 @@ priv native_forward: fn(m: shared3.Module, row: Int, residents: Residents, slot:
     shared3.IRX64FunctionResult{function: function, debug: fn_debug, variables: [emission.X64DebugVariable]{}, errors: [String]{}, log: [String]{}, uses: shared3.IRX64Uses{}}
 }
 
-priv native_probe: fn(m: shared3.Module, fragments: Fragments, residents: Residents, probe: NativeProbe, start: Int, end: Int) -> NativeProbePart {
+priv native_probe: fn(m: shared3.Module, digests: incremental_x64.IRX64IncModuleDigests, fragments: Fragments, residents: Residents, probe: NativeProbe, start: Int, end: Int) -> NativeProbePart {
     ^part: NativeProbePart{}
-    config: incremental_x64.IRX64IncrementalConfig{}
+    n: end - start
+    part.keys.try_reserve(n) !! ()
+    part.outputs.try_reserve(n) !! ()
+    ^scratch: incremental_x64.x64_inc_scratch_new(m.types.len(), m.data_len.len())
     loop row in start..<end {
         if !probe.live[row] || row >= probe.helper_end || probe.items.has_key(row) {
             part.keys.push(None)
@@ -703,7 +706,7 @@ priv native_probe: fn(m: shared3.Module, fragments: Fragments, residents: Reside
             skip
         }
         part.helpers += 1
-        key: incremental_x64.x64_inc_function_key(m, row, config, probe.poll, probe.trap, probe.turn, probe.plot, probe.frame)
+        key: incremental_x64.x64_inc_function_key_fast(m, digests, ^scratch, row, probe.poll, probe.trap, probe.turn, probe.plot, probe.frame)
         if residents.slots.get(key.hash) == .Val(slot) {
             part.hits += 1
             part.reused += m.functions[row].op.len()
@@ -728,16 +731,55 @@ priv native_probe: fn(m: shared3.Module, fragments: Fragments, residents: Reside
     part
 }
 
-priv native_probe_parts: fn(m: shared3.Module, fragments: Fragments, residents: Residents, probe: NativeProbe, bounds: [Int], at: Int, parts: ^[NativeProbePart]) {
+priv native_probe_parts: fn(m: shared3.Module, digests: incremental_x64.IRX64IncModuleDigests, fragments: Fragments, residents: Residents, probe: NativeProbe, bounds: [Int], at: Int, parts: ^[NativeProbePart]) {
     if at + 2 == bounds.len() {
-        parts.push(native_probe(m, fragments, residents, probe, bounds[at], bounds[at + 1]))
+        parts.push(native_probe(m, digests, fragments, residents, probe, bounds[at], bounds[at + 1]))
         return
     }
     jet_eval_probe_group: #Task(.Group) {
-        head: #Task native_probe(m, fragments, residents, probe, bounds[at], bounds[at + 1])
-        native_probe_parts(m, fragments, residents, probe, bounds, at + 1, ^parts)
+        head: #Task native_probe(m, digests, fragments, residents, probe, bounds[at], bounds[at + 1])
+        native_probe_parts(m, digests, fragments, residents, probe, bounds, at + 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(head))
     }
+}
+
+priv NativeEncoded: struct {
+    row: Int,
+    hash: String,
+    leaf: Bool,
+    bytes: [U8],
+}
+
+priv native_encode_range: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?], keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int) -> [NativeEncoded] {
+    ^done: [NativeEncoded]{}
+    done.try_reserve(end - start) !! ()
+    loop idx in start..<end {
+        row: rows[idx]
+        if outputs[row] == .Val(selected) && keys[row] == .Val(key) {
+            if incremental_x64.x64_inc_encode(m, fast, selected, key) == .Val(encoded) {
+                done.push(NativeEncoded{row: row, hash: key.hash.copy(), leaf: native_leaf(selected), bytes: encoded.move()})
+            }
+        }
+    }
+    done
+}
+
+priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, outputs: [shared3.IRX64FunctionResult?], keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int, workers: Int) -> [NativeEncoded] {
+    if workers <= 1 || end - start < 32 {
+        return native_encode_range(m, fast, outputs, keys, rows, start, end)
+    }
+    left: workers /% 2
+    mid: start + (end - start) * left /% workers
+    ^out: [NativeEncoded]{}
+    jet_eval_encode_group: #Task(.Group) {
+        head: #Task native_encode_parts(m, fast, outputs, keys, rows, start, mid, left)
+        tail: native_encode_parts(m, fast, outputs, keys, rows, mid, end, workers - left)
+        first: threads_mod.compiler_threads_joined(head)
+        out.try_reserve(first.len() + tail.len()) !! ()
+        out.extend(^^first)
+        out.extend(^^tail)
+    }
+    out
 }
 
 priv NativeBinding: struct {
@@ -770,6 +812,7 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     // The synthetic entry roots every wrapper. Use the closed-program walk
     // after mandatory inlining and tail lowering, before even keying helpers.
     probe: NativeProbe{helper_end: helper_end, items: items.move(), live: shared3.x64_program_live(m, [String]{}, poll, trap, turn), poll: poll, trap: trap, turn: turn, plot: plot, frame: frame}
+    weights.try_reserve(count) !! ()
     loop row in 0..<count {
         if !probe.live[row] {
             weights.push(0)
@@ -781,8 +824,12 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     }
     readers: shared3.x64_admit(threads, count, ops + count, x64_module.X64_SELECT_NS_PER_INSTRUCTION)
     bounds: threads_mod.compiler_threads_partition(weights, readers)
+    config: incremental_x64.IRX64IncrementalConfig{}
+    digests: incremental_x64.x64_inc_precompute_module(m, config, poll, trap, turn, plot, frame, readers)
     ^parts: [NativeProbePart]{}
-    native_probe_parts(m, fragments, residents, probe, bounds, 0, ^parts)
+    native_probe_parts(m, digests, fragments, residents, probe, bounds, 0, ^parts)
+    keys.try_reserve(count) !! ()
+    outputs.try_reserve(count) !! ()
     loop parts.len() > 0 {
         part: parts.pop() ?? break
         helpers += part.helpers
@@ -805,16 +852,37 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     ^functions: [emission.X64CompiledFunction]{}
     ^debug_rows: [emission.X64FunctionDebug]{}
     ^variables: [[emission.X64DebugVariable]]{}
+    functions.try_reserve(count) !! ()
+    debug_rows.try_reserve(count) !! ()
+    variables.try_reserve(count) !! ()
     ^errors: [String]{}
     ^log: [String]{}
     ^rows: [Int]{}
     // Encode before scatter replaces local relocations with batch offsets.
+    // Parallelize miss encoding across workers when there are enough misses,
+    // then publish in deterministic declaration order.
+    ^encode_rows: [Int]{}
+    loop row in 0..<count {
+        if probe.live[row] && keys[row] != None && outputs[row] != None {
+            encode_rows.push(row)
+        }
+    }
+    encoded_parallel: encode_rows.len() >= 32 && workers > 1
+    if encoded_parallel {
+        ^encoded_list: native_encode_parts(m, inputs.fast, outputs, keys, encode_rows, 0, encode_rows.len(), workers)
+        encoded_list.reverse()
+        loop encoded_list.len() > 0 {
+            item: encoded_list.pop() ?? break
+            if item.leaf { binding.pending.push({row: item.row, hash: item.hash.copy()}) }
+            fragments.rows[item.hash.move()] = item.bytes.move()
+        }
+    }
     // Scatter hits and misses together in declaration order.
     outputs.reverse()
-    keys.reverse()
+    if !encoded_parallel { keys.reverse() }
     loop row in 0..<count {
         taken: outputs.pop() ?? break
-        pending_key: keys.pop() ?? break
+        pending_key: if !encoded_parallel { keys.pop() ?? None } else { None }
         if !probe.live[row] {
             x64_module.x64_tables_add_file(^tables, m, m.functions[row])
             variables.push([emission.X64DebugVariable]{})
@@ -823,17 +891,21 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
         if taken.move() == .Val(compiled) {
             ^selected: compiled.move()
             bytes += selected.function.code.len()
-            if pending_key.move() == .Val(key) && incremental_x64.x64_inc_encode(m, inputs.fast, selected, key) == .Val(encoded) {
+            if !encoded_parallel && pending_key.move() == .Val(key) && incremental_x64.x64_inc_encode(m, inputs.fast, selected, key) == .Val(encoded) {
                 if native_leaf(selected) { binding.pending.push({row: row, hash: key.hash.copy()}) }
                 fragments.rows[key.hash.copy()] = encoded.move()
             }
             if selected.uses.kinds.len() > 0 {
                 x64_module.x64_tables_add_into(^tables, m, m.functions[row], selected.uses, ^rows)
                 if selected.local_relocs.len() > 0 { x64_module.x64_resolve_at(^selected.function, rows, selected.local_relocs) }
-                x64_module.x64_tables_heat(^tables, rows, selected.hot, selected.cold)
+                if selected.hot.len() > 0 || selected.cold.len() > 0 {
+                    x64_module.x64_tables_heat(^tables, rows, selected.hot, selected.cold)
+                }
             } else {
                 x64_module.x64_tables_add_file(^tables, m, m.functions[row])
-                x64_module.x64_tables_heat(^tables, [Int]{}, selected.hot, selected.cold)
+                if selected.hot.len() > 0 || selected.cold.len() > 0 {
+                    x64_module.x64_tables_heat(^tables, [Int]{}, selected.hot, selected.cold)
+                }
             }
             if selected.errors.len() > 0 { errors.extend(selected.errors.move()) }
             if selected.log.len() > 0 { log.extend(selected.log.move()) }
@@ -1127,29 +1199,33 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     // (JetEvalNativeProgram). They are read from the compiled module: its
     // tail calls jump to owning variants (JetIR TailCalls.jet) the batch as
     // built doesn't have, and a stop's frame runs in one.
-    ^symbols: names_mod.name_table_sized(compiled.program.functions.len() * 2)
+    fn_count: compiled.program.functions.len()
+    ^symbols: names_mod.name_table_sized(fn_count * 2)
     ^labels: [String]{}
     ^files: [String]{}
-    ^places: [String]{}
+    ^fn_lines: [Int]{}
     ^symbol_ids: [Int]{}
+    labels.try_reserve(fn_count + 1) !! ()
+    files.try_reserve(fn_count + 1) !! ()
+    fn_lines.try_reserve(fn_count + 1) !! ()
+    symbol_ids.try_reserve(fn_count) !! ()
     loop function in compiled.program.functions {
-        named: if {
-            function.symbol.id != U32{0} -> function.symbol.copy()
-            function.key.id != U32{0} -> function.key.copy()
-            else -> function.name.copy()
+        named_idx: if {
+            function.symbol.id != U32{0} -> Int{function.symbol.id}
+            function.key.id != U32{0} -> Int{function.key.id}
+            else -> Int{function.name.id}
         }
-        id: names_mod.name_index(names_mod.name_intern(^symbols, compiled.program.names.texts[Int{named.id}]))
+        id: names_mod.name_index(names_mod.name_intern_hashed(^symbols, compiled.program.names.texts[named_idx], compiled.program.names.hashes[named_idx]))
         symbol_ids.push(id)
         loop labels.len() <= id {
             labels.push("")
             files.push("")
-            places.push("")
+            fn_lines.push(0)
         }
         if labels[id] == "" {
-            file: shared3.name2(compiled.program, function.source_file)
             labels[id] = shared3.name2(compiled.program, function.name)
-            places[id] = "{function.line}\t{file}"
-            files[id] = file.move()
+            files[id] = shared3.name2(compiled.program, function.source_file)
+            fn_lines[id] = function.line
         }
     }
     ^line_rows: [[emission.X64LineRow]]{}
@@ -1215,9 +1291,10 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
         program.steps = steps_word(session)
     }
     ^listed: [String]{}
+    listed.try_reserve(program.functions.len()) !! ()
     loop function in program.functions {
         if labels[function.name] != "" {
-            listed.push("{function.start}\t{function.end}\t{places[function.name]}\t{labels[function.name]}\n")
+            listed.push("{function.start}\t{function.end}\t{fn_lines[function.name]}\t{files[function.name]}\t{labels[function.name]}\n")
         }
     }
     program.listing = listed.join("")
@@ -1344,8 +1421,10 @@ wrapper2: fn(code: ^shared3.Module, name: String, id: Int, params: [Int], result
 // its bind looks the name up.
 missing: fn(code: ^shared3.Module, session: shared.Session) {
     // Whether each name of `code` is a function's symbol or name.
+    name_total: names_mod.name_count(code.names)
     ^own: [Bool]{}
-    loop _ in 0..<names_mod.name_count(code.names) { own.push(false) }
+    own.try_reserve(name_total) !! ()
+    loop _ in 0..<name_total { own.push(false) }
     loop id in 0..<code.functions.len() {
         own[Int{code.functions[id].symbol.id}] = true
         own[Int{code.functions[id].name.id}] = true

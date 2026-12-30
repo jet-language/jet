@@ -12,6 +12,7 @@ use {
     expressions: jet_foundation.expressions
     names: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -40,29 +41,30 @@ call_concurrency_check_labels: fn(ast_names: names.NameTable, method: String, ar
 // or a list view's (`View<T>`/`ViewMut<T>` share the List header the parallel
 // walk reads). A text view is not a list of items.
 call_concurrency_list_element: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .List(element) | .FixedList(element, _) -> element
-        .Tagged(_, inner) -> call_concurrency_list_element(type_table, type_delta, inner)
-        .Apply(name, args) -> {
-            if (name != "View" && name != "ViewMut") || args.len() != 1 { return foundation.type_none() }
-            if types.type_is_string_view_element(foundation.types_syntax(type_table, type_delta, args[0])) { return foundation.type_none() }
-            args[0]
-        }
-        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .List || kind == .FixedList { return type_i_ds.types_a_type(type_table, type_delta, ty) }
+    if kind == .Tagged { return call_concurrency_list_element(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) }
+    if kind == .Apply {
+        if foundation.types_child_count(type_table, type_delta, ty) != 1 { return foundation.type_none() }
+        name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
+        if name != "View" && name != "ViewMut" { return foundation.type_none() }
+        elem: type_i_ds.types_child_type(type_table, type_delta, ty, 0)
+        if types.type_is_string_view_element(foundation.types_syntax(type_table, type_delta, elem)) { return foundation.type_none() }
+        return elem
     }
+    foundation.type_none()
 }
 
 call_concurrency_sender_element: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> {
-            if name != shared3.registration_core_builtin_sender_name() { return foundation.type_none() }
-            return if args.len() > 0 { args[0] } else { foundation.TYPE_ID_INT }
-        }
-        .Never -> if "Never" == shared3.registration_core_builtin_sender_name() { foundation.TYPE_ID_INT } else { foundation.type_none() }
-        .Named(name) -> if name == shared3.registration_core_builtin_sender_name() { foundation.TYPE_ID_INT } else { foundation.type_none() }
-        .Tagged(_, inner) -> call_concurrency_sender_element(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_none()
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .Apply {
+        if type_i_ds.types_a_name_text(type_table, type_delta, ty) != shared3.registration_core_builtin_sender_name() { return foundation.type_none() }
+        return if foundation.types_child_count(type_table, type_delta, ty) > 0 { type_i_ds.types_child_type(type_table, type_delta, ty, 0) } else { foundation.TYPE_ID_INT }
     }
+    if kind == .Never { return if "Never" == shared3.registration_core_builtin_sender_name() { foundation.TYPE_ID_INT } else { foundation.type_none() } }
+    if kind == .Named { return if type_i_ds.types_a_name_text(type_table, type_delta, ty) == shared3.registration_core_builtin_sender_name() { foundation.TYPE_ID_INT } else { foundation.type_none() } }
+    if kind == .Tagged { return call_concurrency_sender_element(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) }
+    foundation.type_none()
 }
 
 call_concurrency_check_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.CallArg, required: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
@@ -83,10 +85,8 @@ call_concurrency_check_value: fn(type_delta: ^[foundation.InternerDelta], tables
 }
 
 call_concurrency_success_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Result(ok, _) | .Option(ok) -> ok
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
-    }
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .Result || kind == .Option { type_i_ds.types_a_type(type_table, type_delta, ty) } else { ty }
 }
 
 call_concurrency_reject_parallel_type: fn(type_delta: [foundation.InternerDelta], role: String, ty: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
@@ -178,7 +178,8 @@ call_concurrency_infer_callback: fn(type_delta: ^[foundation.InternerDelta], tab
         return None
     }
     if !shared3.taskgroup_check_para_global_accesses_go(^type_delta, program, environment, ^check, global_access_start) { return None }
-    contract: if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Fn(_, adopted, _, _, _, _) { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: adopted, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) }
+    contract_ret: if foundation.types_kind(program.registration_graph.interner, type_delta, checked.ty) == .Fn { type_i_ds.types_a_type(program.registration_graph.interner, type_delta, checked.ty) } else { foundation.type_none() }
+    contract: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: params.copy(), ret: contract_ret, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     compatible: shared3.call_host_callback_assignable(^type_delta, contract, checked.ty, program, environment, check) ?? return None
     if !compatible {
         check.diagnostics.push(shared3.type_mismatch(^type_delta, contract, checked.ty, argument.span, program))
@@ -200,19 +201,15 @@ call_concurrency_written_params_differ: fn(type_delta: ^[foundation.InternerDelt
             return false
         }
     }
-    params: if foundation.types_view(program.registration_graph.interner, type_delta, required) == {
-        .Fn(found, _, _, _, _, _) -> found
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            return false
-        }
-    }
-    if lambda.params.len() != params.len() { return false }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, required) != .Fn { return false }
+    param_count: foundation.types_child_count(program.registration_graph.interner, type_delta, required)
+    if lambda.params.len() != param_count { return false }
     ^differs: false
     loop (index, parameter) in lambda.params {
         written: parameter.ty ?? return false
         written_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written)
         expected_ty: shared3.expr_expected_type(^type_delta, written_id, environment, program)
-        expected_ty_2: shared3.expr_expected_type(^type_delta, params[index], environment, program)
+        expected_ty_2: shared3.expr_expected_type(^type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, required, index), environment, program)
         if !foundation.type_identity_equal(foundation.types_syntax(program.registration_graph.interner, type_delta, expected_ty), foundation.types_syntax(program.registration_graph.interner, type_delta, expected_ty_2)) {
             differs = true
         }
@@ -367,8 +364,9 @@ call_concurrency_para_unsplittable: fn(type_table: foundation.Interner, type_del
     if foundation.type_is_none(ty) { return false }
     inner: shared3.expr_unwrap_tag(type_table, type_delta, ty)
     if collections.sema_collection_kind(type_table, type_delta, inner) == .Val(_) { return true }
-    if foundation.types_view(type_table, type_delta, inner) == .InlineRange(_, _, _) { return true }
-    if foundation.types_view(type_table, type_delta, inner) == (foundation.TypeView.Named{name: "Range"}) { return true }
+    inner_kind: foundation.types_kind(type_table, type_delta, inner)
+    if inner_kind == .InlineRange { return true }
+    if inner_kind == .Named && type_i_ds.types_a_name_text(type_table, type_delta, inner) == "Range" { return true }
     shared3.builtin_handle_owner(type_table, type_delta, inner) == .Val(_)
 }
 
@@ -383,7 +381,8 @@ call_concurrency_para_refused: fn(type_delta: ^[foundation.InternerDelta], table
     called: if para.lazy { "`.lazy().para()`" } else { "`.para()`" }
     type_table: program.registration_graph.interner
     shown: shared3.type_show(type_table, type_delta, probed)
-    range: foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, probed)) == foundation.TypeView.Named{name: "Range"}
+    probed_unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, probed)
+    range: foundation.types_kind(type_table, type_delta, probed_unwrapped) == .Named && type_i_ds.types_a_name_text(type_table, type_delta, probed_unwrapped) == "Range"
     fix: if range { "Build a list from the range first (`ids: [loop i in 0..<n {{ i }}]`), then call `ids.para()`" } else { "Collect the items into a list first, for example `items.to_list().para()`" }
     check.diagnostics.push(shared3.error2("E0311", para.span, "{called} can't split {shown}", "`.para()` hands each worker a range of indices into its source, so the source must be a list, a fixed-size list or a list view; an iterator, a range, a channel or another collection gives its items one at a time", fix))
     shared3.MethodSpecialCheck{handled: true, value: None}
@@ -1012,8 +1011,10 @@ call_concurrency_callback_makes: fn(type_delta: ^[foundation.InternerDelta], ty:
 call_concurrency_callback_error: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
     ret: shared3.call_signature_return(type_table, type_delta, ty)
     if foundation.type_is_none(ret) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, ret)) == .Result(_, error) {
-        if error != (foundation.TYPE_ID_NEVER) { return error.copy() }
+    unwrapped_ret: shared3.expr_unwrap_tag(type_table, type_delta, ret)
+    if foundation.types_kind(type_table, type_delta, unwrapped_ret) == .Result {
+        error: type_i_ds.types_b_type(type_table, type_delta, unwrapped_ret)
+        if error != (foundation.TYPE_ID_NEVER) { return error }
     }
     foundation.type_none()
 }
@@ -1024,7 +1025,7 @@ call_concurrency_parallel_result: fn(type_delta: ^[foundation.InternerDelta], re
     failure: foundation.TypeID{id: error.id}
     if foundation.type_is_none(failure) {
         built: shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)
-        return shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
+        return shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^built, expected, environment, program, ^check.diagnostics)}
     }
     made_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: result_type, err: failure})
     built: shared3.tree_node(program.registration_graph.interner, type_delta, made_ty, shared3.TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed.copy()}, span)

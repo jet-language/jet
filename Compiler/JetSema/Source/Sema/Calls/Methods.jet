@@ -17,6 +17,8 @@ use {
     owned_traits: jet_foundation.owned_traits
     type_i_ds: jet_foundation.type_i_ds
     type_id_ops: jet_foundation.type_id_ops
+    type_nodes: jet_foundation.type_nodes
+    type_views: jet_foundation.type_views
     types: jet_foundation.types
 }
 
@@ -131,9 +133,9 @@ call_try_authority_method: fn(type_delta: ^[foundation.InternerDelta], tables: f
         return shared3.MethodSpecialCheck{handled: false, value: None}
     }
     receiver_type: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
-    if foundation.types_view(program.registration_graph.interner, type_delta, receiver_type) == .Named(name) {
-        if name != "Authority" { return shared3.MethodSpecialCheck{handled: false, value: None} }
-    } else { return shared3.MethodSpecialCheck{handled: false, value: None} }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, receiver_type) != .Named || type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, receiver_type) != "Authority" {
+        return shared3.MethodSpecialCheck{handled: false, value: None}
+    }
     if !shared3.ownership_check_call_receiver_go(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
         return shared3.MethodSpecialCheck{handled: true, value: None}
     }
@@ -441,16 +443,13 @@ call_method_candidate_from_func: fn(type_delta: ^[foundation.InternerDelta], tab
     key: types.symbol_key_text(types.SymbolKind.Function, module_name, owner_name, foundation.ast_over_name_text(program.registration_graph.interner.names, own, func.name))
     symbol: shared3.symbol_find2(program, key) ?? foundation.symbol_none()
     raw_signature: shared3.function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, func, shared3.raw_protocol_function_return(trait_name, false, func), key, fallback_source_file, fallback_origin, source_segments)
-    ^signature: raw_signature
-    if foundation.types_view(program.registration_graph.interner, type_delta, raw_signature) == {
-        .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            if params.len() == 0 { return None }
-            ^updated_params: params.copy()
-            updated_params[0] = owner_type
-            signature = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: updated_params, ret: ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
-    }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, raw_signature) != .Fn { return None }
+    param_count: foundation.types_child_count(program.registration_graph.interner, type_delta, raw_signature)
+    if param_count == 0 { return None }
+    updated_params: [loop p in 0..<param_count { if p == 0 { owner_type } else { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, raw_signature, p) } }]
+    ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, raw_signature)
+    side: foundation.types_side(program.registration_graph.interner, type_delta, raw_signature)
+    ^signature: type_views.types_intern_row(program.registration_graph.interner, ^type_delta, foundation.TypeKind.Fn, ret.id, U32{0}, side, [U32]{}, updated_params)
     fn_bound_module: shared3.definition_module_id(program.registration_graph, func.definition_module, names_mod.module_none())
     generic_params: shared3.inference_type_params(program.registration_graph.interner.names, func.type_params, fn_bound_module)
     generic_substitutions: shared3.inference_bindings_for_type_args(generic_params, type_args)
@@ -1601,11 +1600,12 @@ call_method_reached_through: fn(type_delta: [foundation.InternerDelta], method: 
     loop nominal_row in shared3.registration_nominal_rows_named(graph, shared3.expr_operator_row_name(base_name)) {
         loop function in graph.modules[nominal_row.module_index].nominals[nominal_row.row].methods {
             if function.parameters.len() == 0 { skip }
-            if foundation.types_view(program.registration_graph.interner, type_delta, function.signature) == .Fn(_, value, _, _, _, _) {
-                value2: value
+            if foundation.types_kind(program.registration_graph.interner, type_delta, function.signature) == .Fn {
+                value2: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, function.signature)
                 if foundation.type_is_none(value2) { skip }
                 returned: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, value2)
-                result: if foundation.types_view(program.registration_graph.interner, type_delta, returned) == .Result(ok, _) { shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, ok) } else if foundation.types_view(program.registration_graph.interner, type_delta, returned) == .Option(inner) { shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, inner) } else { returned }
+                ret_kind: foundation.types_kind(program.registration_graph.interner, type_delta, returned)
+                result: if ret_kind == .Result || ret_kind == .Option { shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, type_i_ds.types_a_type(program.registration_graph.interner, type_delta, returned)) } else { returned }
                 owner: shared3.expr_type_base_name(program.registration_graph.interner, type_delta, result) ?? skip
                 if owner != base_name && shared3.call_declared_method_names(type_delta, result, environment, program).contains(method) {
                     return Val("`{method}` is on `{shared3.call_method_leaf(owner)}`, which `.{function.symbol.name}(…)` returns: write `.{function.symbol.name}(…).{method}(…)`")
@@ -1617,10 +1617,7 @@ call_method_reached_through: fn(type_delta: [foundation.InternerDelta], method: 
 }
 
 call_option_nominal: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Option(inner) -> inner
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty
-    }
+    if foundation.types_kind(type_table, type_delta, ty) == .Option { type_i_ds.types_a_type(type_table, type_delta, ty) } else { ty }
 }
 
 call_is_iter_receiver: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], receiver: foundation.TypeID) -> Bool {
@@ -1632,7 +1629,8 @@ call_is_iter_receiver: fn(type_table: foundation.Interner, type_delta: [foundati
 // canonical identity of every Core stream handle.
 builtin_stream_source_lines_owner: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, method: String) -> String? {
     if method != "lines" { return None }
-    if foundation.types_view(type_table, type_delta, ty) == .Named(name) {
+    if foundation.types_kind(type_table, type_delta, ty) == .Named {
+        name: type_i_ds.types_a_name_text(type_table, type_delta, ty)
         if name.ends_with(".StdinHandle") && core_modules.core_source_owns_type(name) {
             return Val("StdinHandle")
         }
@@ -1818,7 +1816,8 @@ call_try_int_abs_source: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 // own (labeled) arguments after it. Another name or argument count is no
 // Duration method; E1015 when core.time is loaded and nothing fills the role.
 call_try_duration_source: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
-    if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) != (foundation.TypeView.Named{name: core_heads.CORE_DURATION}) {
+    unwrapped_receiver: expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
+    if foundation.types_kind(program.registration_graph.interner, type_delta, unwrapped_receiver) != .Named || type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, unwrapped_receiver) != core_heads.CORE_DURATION {
         return MethodSpecialCheck{handled: false, value: None}
     }
     row: builtin_methods.duration_source_method(method) ?? return MethodSpecialCheck{handled: false, value: None}
@@ -1938,18 +1937,21 @@ call_lambda_open_returns: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         declared: call_parameter_type(program.registration_graph.interner, type_delta, params[slot])
         if foundation.type_is_none(declared) { skip }
         required: projection_substitute_and_normalize(^type_delta, program.registration_graph, type_module_row(program.registration_graph, caller_module), declared, bindings, environment.generic_params)
-        if foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(required_params, required_ret, bound, _, _, _) {
-            ret: required_ret
+        if foundation.types_kind(program.registration_graph.interner, type_delta, required) == .Fn {
+            ret: type_i_ds.types_a_type(program.registration_graph.interner, type_delta, required)
             if foundation.type_is_none(ret) { skip }
+            req_param_count: foundation.types_child_count(program.registration_graph.interner, type_delta, required)
             ^open_params: false
             ^open_return: false
             loop param in generic_params {
-                loop required_param in required_params {
-                    if inference_type_mentions_param(program.registration_graph.interner, type_delta, required_param, param.name) { open_params = true }
+                loop pi in 0..<req_param_count {
+                    if inference_type_mentions_param(program.registration_graph.interner, type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, required, pi), param.name) { open_params = true }
                 }
                 if inference_type_mentions_param(program.registration_graph.interner, type_delta, ret, param.name) { open_return = true }
             }
             if open_params || !open_return { skip }
+            required_params: [loop pi in 0..<req_param_count { type_i_ds.types_child_type(program.registration_graph.interner, type_delta, required, pi) }]
+            bound: type_nodes.types_call_metadata(program.registration_graph.interner, type_delta, required, type_nodes.TypeFnPart.Effects).effect_bound
             hint: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: required_params, ret: foundation.type_none(), effect_bound: bound, param_contract: None, call_metadata: None, return_view_provenance: None})
             ^probe_diagnostics: [foundation.Diagnostic]{}
             // A bound method (`apply(user, ranking.key)`) is the lambda that calls it.
@@ -1985,23 +1987,14 @@ call_resolve_method_with_inference: fn(type_delta: ^[foundation.InternerDelta], 
 }
 
 call_host_callback_assignable: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool? {
-    if foundation.types_view(program.registration_graph.interner, type_delta, required) == {
-        .Fn(required_params, required_return, _, _, _, _) -> {
-            if foundation.type_is_none(required_return) {
-                if foundation.types_view(program.registration_graph.interner, type_delta, offered) == {
-                    .Fn(offered_params, _, _, _, _, _) -> {
-                        if required_params.len() != offered_params.len() { return Val(false) }
-                        loop index in 0..<required_params.len() {
-                            compatible: call_type_assignable(^type_delta, required_params[index], offered_params[index], program, environment, check) ?? return None
-                            if !compatible { return Val(false) }
-                        }
-                        return Val(true)
-                    }
-                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-                }
-            }
+    if foundation.types_kind(program.registration_graph.interner, type_delta, required) == .Fn && foundation.type_is_none(type_i_ds.types_a_type(program.registration_graph.interner, type_delta, required)) && foundation.types_kind(program.registration_graph.interner, type_delta, offered) == .Fn {
+        req_count: foundation.types_child_count(program.registration_graph.interner, type_delta, required)
+        if req_count != foundation.types_child_count(program.registration_graph.interner, type_delta, offered) { return Val(false) }
+        loop index in 0..<req_count {
+            compatible: call_type_assignable(^type_delta, type_i_ds.types_child_type(program.registration_graph.interner, type_delta, required, index), type_i_ds.types_child_type(program.registration_graph.interner, type_delta, offered, index), program, environment, check) ?? return None
+            if !compatible { return Val(false) }
         }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        return Val(true)
     }
     call_type_assignable(^type_delta, required, offered, program, environment, check)
 }
@@ -2219,9 +2212,11 @@ call_builtin_method_arity: fn(type_table: foundation.Interner, type_delta: ^[fou
 // parameter names its bounds, and any other type can declare the method.
 call_missing_method_diagnostic: fn(type_delta: ^[foundation.InternerDelta], receiver: foundation.TypeID, method: String, actual: Int, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables) -> foundation.Diagnostic {
     ty: expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver)
-    source_owned: if foundation.types_view(program.registration_graph.interner, type_delta, ty) == {
-        .Named(_) | .Never | .Apply(_, _) -> call_declared_method_names(type_delta, ty, environment, program).len() > 0
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    ty_kind: foundation.types_kind(program.registration_graph.interner, type_delta, ty)
+    source_owned: if ty_kind == .Named || ty_kind == .Never || ty_kind == .Apply {
+        call_declared_method_names(type_delta, ty, environment, program).len() > 0
+    } else {
+        false
     }
     // A free function without `#Root` has one spelling, `f(value, …)`.
     if call_builtin_method_arities(program.registration_graph.interner, ^type_delta, ty, method).len() == 0 && !call_declared_method_names(type_delta, ty, environment, program).contains(method) && call_free_function_root(environment, program, method) == (Val(false)) {
@@ -2234,10 +2229,13 @@ call_missing_method_diagnostic: fn(type_delta: ^[foundation.InternerDelta], rece
         return call_missing_instance_method(^type_delta, method, ty, actual, "this `{call_receiver_method_label(program.registration_graph.interner, type_delta, ty)}` value has no instance method named `{method}`", span, environment, program)
     }
     nominal: call_option_nominal(program.registration_graph.interner, type_delta, ty)
-    type_name_value: if foundation.types_view(program.registration_graph.interner, type_delta, nominal) == {
-        .Never -> "Never"
-        .Named(name) | .Apply(name, _) -> name
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
+    nominal_kind: foundation.types_kind(program.registration_graph.interner, type_delta, nominal)
+    type_name_value: if nominal_kind == .Never {
+        "Never"
+    } else if nominal_kind == .Named || nominal_kind == .Apply {
+        type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, nominal)
+    } else {
+        ""
     }
     if type_name_value == "" {
         return call_missing_instance_method(^type_delta, method, ty, actual, "this value does not expose an instance method named `{method}`", span, environment, program)
@@ -2285,12 +2283,11 @@ call_missing_method_diagnostic: fn(type_delta: ^[foundation.InternerDelta], rece
 // ---- builtin reader, cursor, and line-stream handle methods -------------
 
 builtin_stream_receiver_leaf: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Never -> "Never"
-        .Named(name) -> name
-        .Tagged(_, inner) -> builtin_stream_receiver_leaf(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
-    }
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind == .Never { return "Never" }
+    if kind == .Named { return type_i_ds.types_a_name_text(type_table, type_delta, ty) }
+    if kind == .Tagged { return builtin_stream_receiver_leaf(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty)) }
+    ""
 }
 
 // Called before ordinary method lookup for canonical builtin stream, reader,

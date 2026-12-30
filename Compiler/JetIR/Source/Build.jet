@@ -3006,6 +3006,35 @@ priv tree_node_is_local: fn(tree: foundation.Tree, id: Int) -> Bool {
     false
 }
 
+priv tree_node_local_binding: fn(tree: foundation.Tree, b: shared3.Builder, id: Int) -> shared3.Binding? {
+    if shared3.ir_probe_wide_slot(tree, id) == .Val(slot) {
+        if tree.wide_nodes[slot] == .Local(local) {
+            if local.persist_key != None { return None }
+            return shared3.lookup_local(b, local)
+        }
+    }
+    None
+}
+
+priv tree_node_field: fn(tree: foundation.Tree, id: Int) -> {receiver: Int, name: String}? {
+    if shared3.ir_probe_wide_slot(tree, id) == .Val(slot) {
+        if tree.wide_nodes[slot] == .Field(receiver, field) {
+            return Val({receiver: receiver, name: field.name.copy()})
+        }
+    }
+    None
+}
+
+priv body_node_local_binding: fn(p: shared3.Program, b: shared3.Builder, id: Int) -> shared3.Binding? {
+    if id <= shared3.FIRST_NODE_ID { return tree_node_local_binding(b.made, b, id) }
+    tree_node_local_binding(shared3.builder_body(p, b.row)[0].tree, b, id)
+}
+
+priv body_node_field: fn(p: shared3.Program, b: shared3.Builder, id: Int) -> {receiver: Int, name: String}? {
+    if id <= shared3.FIRST_NODE_ID { return tree_node_field(b.made, id) }
+    tree_node_field(shared3.builder_body(p, b.row)[0].tree, id)
+}
+
 priv tree_node_is_int_lit: fn(tree: foundation.Tree, id: Int) -> Bool {
     tree.nodes[body_mod.node_index(tree, id)].kind == .IntLit(_, _)
 }
@@ -3267,15 +3296,12 @@ write_param_member: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builde
     if m.types[row].kind != .Aggregate { return None }
     member: shared3.member_of_row(^m, p, row, name) ?? return None
     if member.boxed { return None }
-    node: shared3.body_node2(p, b, receiver).kind
-    if node == .Local(local) {
-        if local.persist_key != None { return None }
-        binding: shared3.lookup_local(b, local) ?? return None
+    if body_node_local_binding(p, b, receiver) == .Val(binding) {
         if !binding.write { return None }
         return Val(member)
     }
-    if node == .Field(inner, field) {
-        _: write_param_member(^m, p, b, inner, field.name) ?? return None
+    if body_node_field(p, b, receiver) == .Val(field) {
+        _: write_param_member(^m, p, b, field.receiver, field.name) ?? return None
         return Val(member)
     }
     None
@@ -3339,15 +3365,12 @@ owned_member: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, rec
     if m.types[row].kind != .Aggregate { return None }
     member: shared3.member_of_row(^m, p, row, name) ?? return None
     if member.boxed { return None }
-    node: shared3.body_node2(p, b, receiver).kind
-    if node == .Local(local) {
-        if local.persist_key != None { return None }
-        binding: shared3.lookup_local(b, local) ?? return None
+    if body_node_local_binding(p, b, receiver) == .Val(binding) {
         if !shared3.owned_binding(b, binding.slot) && !binding.held_capture { return None }
         return Val(member)
     }
-    if node == .Field(inner, field) {
-        _: owned_member(^m, p, b, inner, field.name) ?? return None
+    if body_node_field(p, b, receiver) == .Val(field) {
+        _: owned_member(^m, p, b, field.receiver, field.name) ?? return None
         return Val(member)
     }
     None
@@ -3541,15 +3564,62 @@ quiet_index: fn(exports: [U8], stops: [U8]) -> [Int] {
     index
 }
 
+priv RuntimeTakesIndex: struct {
+    names: names_mod.NameTable,
+    masks: [Int],
+}
+
+priv RUNTIME_TAKES_INDEX: #run runtime_takes_index_build()
+
+priv runtime_takes_index_build: fn() -> RuntimeTakesIndex {
+    ^names: names_mod.name_column_table(shared3.RUNTIME_TAKES.len() * 2)
+    ^masks: names_mod.name_column(shared3.RUNTIME_TAKES.len() * 2)
+    loop row in shared3.RUNTIME_TAKES {
+        names_mod.name_column_set(^names, ^masks, row.symbol, row.mask)
+    }
+    RuntimeTakesIndex{names: names, masks: masks}
+}
+
+priv runtime_takes_hashed: fn(symbol: String, hash: Int) -> Int {
+    names_mod.name_column_get_hashed(RUNTIME_TAKES_INDEX.names, RUNTIME_TAKES_INDEX.masks, symbol, hash) ?? 0
+}
+
+// Whether `index` (quiet_index over `exports`) holds `bytes[bstart..<bend]` with `hash`.
+priv quiet_index_holds_bytes: fn(index: [Int], exports: [U8], hash: Int, bytes: [U8], bstart: Int, bend: Int) -> Bool {
+    mask: I64{index.len() - 1}
+    h: I64{hash & 0x3fffffff}
+    len: bend - bstart
+    ^slot: h & mask
+    loop {
+        entry: I64{index[Int{slot}]}
+        if entry == I64{0} { break }
+        if (entry >> I64{32}) == h {
+            start: Int{(entry & I64{0xffffffff}) - I64{1}}
+            end: start + len
+            ^same: end <= exports.len() && (end == exports.len() || exports[end] == (U8{10}))
+            ^at: 0
+            loop same && at < len {
+                same = exports[start + at] == bytes[bstart + at]
+                at += 1
+            }
+            if same { return true }
+        }
+        slot = (slot + I64{1}) & mask
+    }
+    false
+}
+
 // Whether `index` (quiet_index over `exports`) holds `symbol`.
 quiet_index_holds: fn(index: [Int], exports: [U8], symbol: String) -> Bool {
-    mask: index.len() - 1
-    hash: names_mod.name_text_hash(symbol)
-    ^slot: hash & mask
-    loop index[slot] != 0 {
-        if (index[slot] >> 32) == hash {
+    mask: I64{index.len() - 1}
+    h: I64{names_mod.name_text_hash(symbol)}
+    ^slot: h & mask
+    loop {
+        entry: I64{index[Int{slot}]}
+        if entry == I64{0} { break }
+        if (entry >> I64{32}) == h {
             row: symbol.bytes()
-            start: (index[slot] & 0xffffffff) - 1
+            start: Int{(entry & I64{0xffffffff}) - I64{1}}
             end: start + row.len()
             ^same: end <= exports.len() && (end == exports.len() || exports[end] == (U8{10}))
             ^at: 0
@@ -3559,7 +3629,7 @@ quiet_index_holds: fn(index: [Int], exports: [U8], symbol: String) -> Bool {
             }
             if same { return true }
         }
-        slot = (slot + 1) & mask
+        slot = (slot + I64{1}) & mask
     }
     false
 }
@@ -6840,8 +6910,8 @@ take_part: fn(m: ^Module, p: Program, b: ^Builder, base: Int, offset: Int, read:
 // end, after a `close` or a consuming call already ended the value. -2 for
 // any other place, which `.move()` reads as a variable's value (ir_own).
 move_member: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundation.Span) -> Int {
-    node: body_node2(p, b, place).kind
-    if node == .Field(receiver, field) {
+    if body_node_field(p, b, place) == .Val(field) {
+        receiver: field.receiver
         if owned_member(^m, p, b, receiver, field.name) == .Val(member) {
             row: member.ty
             if m.types[row].drop.id == U32{0} || !zeroable(^m, p, row) { return -2 }
@@ -6885,9 +6955,7 @@ move_member: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundatio
 // zero to nothing is copied (ir_copy_value), its holder keeping its own. Sema
 // lets only a body that runs once move a capture. -2 for any other place.
 move_capture: fn(m: ^Module, p: Program, b: ^Builder, place: Int) -> Int {
-    if body_node2(p, b, place).kind == .Local(local) {
-        if local.persist_key != None { return -2 }
-        binding: lookup_local(b, local) ?? return -2
+    if body_node_local_binding(p, b, place) == .Val(binding) {
         if !binding.held_capture || binding.indirect >= 0 || kind_of(m, b, binding.slot) != .Aggregate { return -2 }
         row: b.f.slot_type[binding.slot]
         if !zeroable(^m, p, row) { return copy_value(^m, p, ^b, binding.slot, foundation.Span{start: 0, end: 0}) }
@@ -6907,9 +6975,7 @@ move_capture: fn(m: ^Module, p: Program, b: ^Builder, place: Int) -> Int {
 // bytes/word into a fresh slot without cloning and opens a borrowed-gap entry
 // so any stop path before refill moves the value back.
 move_write_param: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundation.Span) -> Int {
-    if body_node2(p, b, place).kind == .Local(local) {
-        if local.persist_key != None { return -2 }
-        binding: lookup_local(b, local) ?? return -2
+    if body_node_local_binding(p, b, place) == .Val(binding) {
         if !binding.write { return -2 }
         ^empty: [DropWord]{}
         if kind_of(m, b, binding.slot) == .Aggregate {
@@ -6937,15 +7003,12 @@ move_write_param: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foun
 }
 
 gap_place_key: fn(p: Program, b: Builder, place: Int) -> {root: Int, path: String}? {
-    node: body_node2(p, b, place).kind
-    if node == .Local(local) {
-        if local.persist_key != None { return None }
-        binding: lookup_local(b, local) ?? return None
+    if body_node_local_binding(p, b, place) == .Val(binding) {
         if !binding.write { return None }
         return Val({root: binding.slot, path: ""})
     }
-    if node == .Field(receiver, field) {
-        parent: gap_place_key(p, b, receiver) ?? return None
+    if body_node_field(p, b, place) == .Val(field) {
+        parent: gap_place_key(p, b, field.receiver) ?? return None
         joined: if parent.path == "" { field.name.copy() } else { "{parent.path}.{field.name}" }
         return Val({root: parent.root, path: joined})
     }
@@ -7822,14 +7885,20 @@ runtime3: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], ty: Int) -> I
 // A non-text route with its destination chosen before the stop edge is
 // built, so an installer can register its undo using that slot.
 priv(package) ir_runtime_call: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], dst: Int) {
-    ir_runtime_emit(^m, ^b, symbol, args, dst, runtime_takes(symbol))
-    if route_can_stop(m, symbol) { stop_check(^m, ^b) }
+    hash: names_mod.name_text_hash(symbol)
+    takes: runtime_takes_hashed(symbol, hash)
+    name_id: ir_runtime_emit_hashed(^m, ^b, symbol, hash, args, dst, takes)
+    if m.stop_points && !b.stopping && route_can_stop_interned(m, symbol, name_id, hash) { stop_check(^m, ^b) }
 }
 
 // Emits a runtime call that takes the arguments `takes` names, one bit each
 // (Ledger.jet RUNTIME_TAKES). They are the runtime's before the call's poll,
 // so its stop edge never ends them, and the call records the transfer.
 priv(package) ir_runtime_emit: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], dst: Int, takes: Int) {
+    _: ir_runtime_emit_hashed(^m, ^b, symbol, names_mod.name_text_hash(symbol), args, dst, takes)
+}
+
+priv ir_runtime_emit_hashed: fn(m: ^Module, b: ^Builder, symbol: String, hash: Int, args: [Int], dst: Int, takes: Int) -> Int {
     loop (index, slot) in args {
         if slot >= 0 && takes_bit(takes, index) { b.fresh[slot] = false }
     }
@@ -7838,7 +7907,9 @@ priv(package) ir_runtime_emit: fn(m: ^Module, b: ^Builder, symbol: String, args:
         b.f.call_move_masks.push(takes)
     }
     start: args2(^b.f, args)
-    _: emit2(^b.f, Op2.CallRuntime, dst, intern_name(^m, symbol), start, args.len(), b.line)
+    name_id: Int{names_mod.name_intern_hashed(^m.names, symbol, hash).id}
+    _: emit2(^b.f, Op2.CallRuntime, dst, name_id, start, args.len(), b.line)
+    name_id
 }
 
 // A runtime call that answers a handle which its stop edge owns too. The
@@ -7849,8 +7920,9 @@ priv(package) ir_runtime_emit: fn(m: ^Module, b: ^Builder, symbol: String, args:
 // before the drop (ir_task_settle_glue).
 priv(package) ir_runtime_handle: fn(m: ^Module, b: ^Builder, symbol: String, args: [Int], row: Int, settles: Bool{false}) -> Int {
     handle: fresh_temp(m, ^b, row)
-    ir_runtime_emit(^m, ^b, symbol, args, handle, runtime_takes(symbol))
-    if m.stop_points && !b.stopping && route_can_stop(m, symbol) {
+    hash: names_mod.name_text_hash(symbol)
+    name_id: ir_runtime_emit_hashed(^m, ^b, symbol, hash, args, handle, runtime_takes_hashed(symbol, hash))
+    if m.stop_points && !b.stopping && route_can_stop_interned(m, symbol, name_id, hash) {
         hold_statement_guard(^b, handle, if settles { task_settle_glue(^m, row) } else { -1 }, true)
         stop_check(^m, ^b)
         _: b.statement_guards.pop()
@@ -7899,6 +7971,18 @@ text_move: fn(m: ^Module, b: ^Builder, base: Int, offset: Int, source: Int) {
 // the runtime's stops receipt proves never publish one (IRModule.quiet_routes,
 // BuildLibrary.jet ir_stop_exports), so without a receipt, and for a Core
 // export or any symbol the runtime does not export, every call polls.
+priv route_can_stop_interned: fn(m: Module, symbol: String, name_id: Int, hash: Int) -> Bool {
+    if name_id == 0 { return true }
+    if m.quiet_index.len() > 0 {
+        return !quiet_index_holds_bytes(m.quiet_index, m.quiet_exports, hash, m.names.bytes, names_mod.name_start(m.names, name_id), m.names.ends[name_id])
+    }
+    if m.quiet_exports.len() > 0 {
+        bytes: symbol.bytes()
+        return !sorted_lines_contains(m.quiet_exports, bytes) || sorted_lines_contains(m.quiet_stops, bytes)
+    }
+    names_mod.name_find_hashed(m.quiet_routes, symbol, hash) == None
+}
+
 route_can_stop: fn(m: Module, symbol: String) -> Bool {
     if symbol == "" { return true }
     if m.quiet_index.len() > 0 { return !quiet_index_holds(m.quiet_index, m.quiet_exports, symbol) }
