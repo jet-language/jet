@@ -1162,6 +1162,113 @@ inc_build_eligible: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: buil
     inc_build_options_eligible(snapshot, options, sbom)
 }
 
+IncBuildKeys: struct {
+    build_key: String,
+    body_scope: String,
+}
+
+// Live host Layer-0 whole-build cache key + body-scope key in one pass;
+// computes host/runtime/Core/policy/C-dep/surroundings and parallel file
+// hashes once instead of twice.
+inc_build_keys: fn(
+    compiler_id: String,
+    file: String,
+    effective_name: String,
+    build_dir: String,
+    color: Bool,
+    options: build_options.BuildOptions,
+    invocation: InvocationAuthority?,
+    json: Bool,
+    quiet: Bool,
+    verbose: Bool,
+    snapshot: shared4.AuthorizedSourceSnapshot,
+    want_body_scope: Bool,
+    core_bound: Bool?{None},
+) -> IncBuildKeys {
+    if compiler_id == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    runtime_key: runtime_key2(runtime_dir2()) ?? return IncBuildKeys{build_key: "", body_scope: ""}
+    if runtime_key == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    cwd: inc_cli_files.cwd() !! return IncBuildKeys{build_key: "", body_scope: ""}
+    core_digest: inc_core_digest(snapshot.entry_path, core_bound)
+    if core_digest == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    // A C dependency's compiler, headers and libraries are no recorded input.
+    if foreign_deps.c_dependencies(snapshot).len() > 0 { return IncBuildKeys{build_key: "", body_scope: ""} }
+    org: if gate_policy.pkg_load_organization_gate_policy() == {
+        .Ok(p) -> p
+        .Err(_) -> return IncBuildKeys{build_key: "", body_scope: ""}
+    }
+    ^lock_stamp: shared5_mod.BuildStamp?{None}
+    ^lock_contributions: [shared5_mod.LockedBuildContribution]{}
+    if entry_lock2(snapshot) == .Val(found) {
+        lock_stamp = found.build_stamp.copy()
+        lock_contributions = found.build_contributions.copy()
+    }
+    surroundings: inc_build_surroundings()
+    if surroundings == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    root: root3(snapshot)
+    hot_text: if root != "" { hot_text2(root) } else { [String]{} }
+    host_os: inc_cli_sys.name()
+    host_arch: inc_cli_sys.arch()
+    raw_key: inc_build_key_from(
+        compiler_id,
+        runtime_key,
+        host_os,
+        host_arch,
+        cwd,
+        core_digest,
+        org.source,
+        org.deny,
+        org.declarations,
+        lock_stamp,
+        lock_contributions,
+        hot_text,
+        file,
+        effective_name,
+        build_dir,
+        color,
+        options,
+        invocation,
+        json,
+        quiet,
+        verbose,
+        snapshot,
+        body_scope: false,
+    )
+    if raw_key == "" { return IncBuildKeys{build_key: "", body_scope: ""} }
+    build_key: sha256.hex2("{raw_key} {surroundings}")
+    body_scope: if want_body_scope {
+        raw_scope: inc_build_key_from(
+            compiler_id,
+            runtime_key,
+            host_os,
+            host_arch,
+            cwd,
+            core_digest,
+            org.source,
+            org.deny,
+            org.declarations,
+            lock_stamp,
+            lock_contributions,
+            hot_text,
+            file,
+            effective_name,
+            build_dir,
+            color,
+            options,
+            invocation,
+            json,
+            quiet,
+            verbose,
+            snapshot,
+            body_scope: true,
+        )
+        if raw_scope == "" { "" } else { sha256.hex2("{raw_scope} {surroundings}") }
+    } else {
+        ""
+    }
+    IncBuildKeys{build_key: build_key, body_scope: body_scope}
+}
+
 // Live host Layer-0 whole-build cache key; returns "" fail-closed if any
 // required host/runtime/Core/policy/C-dep input cannot be hashed.
 inc_build_key: fn(
@@ -1179,13 +1286,15 @@ inc_build_key: fn(
     body_scope: Bool{false},
     core_bound: Bool?{None},
 ) -> String {
+    if !body_scope {
+        return inc_build_keys(compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, false, core_bound).build_key
+    }
     if compiler_id == "" { return "" }
     runtime_key: runtime_key2(runtime_dir2()) ?? return ""
     if runtime_key == "" { return "" }
     cwd: inc_cli_files.cwd() !! return ""
     core_digest: inc_core_digest(snapshot.entry_path, core_bound)
     if core_digest == "" { return "" }
-    // A C dependency's compiler, headers and libraries are no recorded input.
     if foreign_deps.c_dependencies(snapshot).len() > 0 { return "" }
     org: if gate_policy.pkg_load_organization_gate_policy() == {
         .Ok(p) -> p
@@ -1224,7 +1333,7 @@ inc_build_key: fn(
         quiet,
         verbose,
         snapshot,
-        body_scope: body_scope,
+        body_scope: true,
     )
     if key == "" { "" } else { sha256.hex2("{key} {surroundings}") }
 }

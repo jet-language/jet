@@ -1886,6 +1886,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     build_dir: shared5.output_dir_path(snapshot, options) !! return shared5.build_failed(err.what, err.why, err.fix, color)
     target_binary: "{build_dir}/{effective_name}"
     ^build_cache_key: ""
+    ^body_scope: ""
     ^build_compiler_id: ""
     ^build_core_bound: Bool?{None}
     if inc_dir != "" {
@@ -1896,7 +1897,10 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         if !remote_invocation(invocation) && build_compiler_id != "" && shared5.inc_build_eligible(snapshot, options, sbom) {
             bound_val: shared5.core_binding(snapshot.entry_path, "")
             build_core_bound = Val(bound_val)
-            build_cache_key = shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, core_bound: Val(bound_val))
+            want_scope: !shared5.parts_kept()
+            keys: shared5.inc_build_keys(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, want_scope, core_bound: Val(bound_val))
+            build_cache_key = keys.build_key.copy()
+            body_scope = keys.body_scope.copy()
             // Never consume an earlier unguarded image under a fence.
             if build_cache_key != "" && package_sentries(snapshot) {
                 build_cache_key = sha256.hex2("sentries:{build_cache_key}")
@@ -1921,7 +1925,6 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
         if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
     }
-    body_scope: if build_cache_key != "" && !shared5.parts_kept() { shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, body_scope: true, core_bound: build_core_bound) } else { "" }
     if trace_sink == .Val(sink) { sink.begin("cli.build.prepare", "", -1, -1) }
     pending: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
     prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope)
@@ -6803,8 +6806,8 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
                         prep_val: dev_patch.prepare(dp_config, dp_checks, dp_dbg, dp_dir, checked.interner, checked.symbols, checked.sources, checked.modules, checked.type_reflections, checked.functions, result.compiler_threads, result.trace_sink)
                         if dev_patch.try_patch(dp_config, binary, dp_runtime_key, rt_exports.threads, prep_val, ^checked.functions, checked.decls, checked.symbols, checked.interner, ^checked.sources, checked.modules, checked.type_reflections, dp_checks, opt_options2(0, options), dp_dir, recorded, result.command_record, result.compiler_threads, result.trace_sink) == .Patched(patched_sha) {
                             written_sha256 = patched_sha.copy()
-                            if result.build_log == .Val(log) {
-                                log.send(shared4.ComptimeInputRecord{path: "{binary}", file: if patched_sha == "" { "" } else { "{binary}" }, sha256: "{patched_sha}"}) !! ()
+                            if patched_sha != "" && result.build_log == .Val(log) {
+                                log.send(shared4.ComptimeInputRecord{path: "{binary}", file: "{binary}", sha256: "{patched_sha}"}) !! ()
                             }
                             ^patched_exec: memory_link.x64_executable_whole([U8]{})
                             patched_exec.image_end = 1
@@ -6836,7 +6839,7 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
             return Built.Failed{output: native_report(file, command, failure, color)}
         }
         if dp_prep.move() == .Val(pv) && dev_meta.move() == .Val(mv) {
-            dev_patch.save_manifest(dp_config.cache_dir, path, dp_runtime_key, written.sha256, pv, mv)
+            dev_patch.save_manifest(dp_config.cache_dir, path, dp_runtime_key, written.sha256, pv, mv, executable.tail)
         }
     }
     if built == .Failed(_) || build_options.options_value(options, "post_link") == "" { return built }
@@ -7068,7 +7071,10 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                     if executable.image_end == 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && hooks.len() == 0 {
                         build_receipt_bytes(file, path, options, snapshot, executable.tail, recorded, written_sha256)
                     } else {
-                        build_receipt_record(file, path, options, snapshot, recorded)
+                        receipt_sha: build_receipt_record_hashed(file, path, options, snapshot, recorded)
+                        if executable.image_end == 1 && written_sha256 == "" && receipt_sha != "" && result.build_log == .Val(blog) {
+                            blog.send(shared4.ComptimeInputRecord{path: "{path}", file: "{path}", sha256: "{receipt_sha}"}) !! ()
+                        }
                     }
                     if result.trace_sink == .Val(sink) { sink.end("cli.receipt", -1) }
                     if sbom {

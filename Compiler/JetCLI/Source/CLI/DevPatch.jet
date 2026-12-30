@@ -91,6 +91,7 @@ priv Manifest: struct {
     fn_h1: [U64],
     fn_h2: [U64],
     fn_lines: [Int],
+    helper_syms: [String:Int],
 }
 
 priv empty_manifest: fn() -> Manifest {
@@ -109,6 +110,7 @@ priv empty_manifest: fn() -> Manifest {
         fn_h1: [U64]{},
         fn_h2: [U64]{},
         fn_lines: [Int]{},
+        helper_syms: [String:Int]{},
     }
 }
 
@@ -956,18 +958,20 @@ priv encode_manifest: fn(
     fn_h1: [U64],
     fn_h2: [U64],
     fn_lines: [Int],
+    helper_syms: [String:Int],
 ) -> [U8] {
     ^lines: [String]{
-        "V\t2",
+        "V\t3",
         "STAMP\t{stamp[0]}\t{stamp[1]}\t{stamp[2]}\t{stamp[3]}\t{stamp[4]}",
         "WORLD\t{world_sig}",
         "RT\t{runtime_key}",
         "SHA\t{binary_sha256}",
         "FLAGS\t{if single_thread { 1 } else { 0 }}\t{if stop_points { 1 } else { 0 }}",
     }
-    lines.try_reserve(lines.len() + exports.len() + all_syms.len() + fn_keys.len() + 8) !! ()
+    lines.try_reserve(lines.len() + exports.len() + all_syms.len() + fn_keys.len() + helper_syms.len() + 8) !! ()
     loop row in exports { lines.push("EXP\t{row}") }
     loop sym in all_syms { lines.push("SYM\t{sym}") }
+    loop (hsym, hidx) in helper_syms { lines.push("HLP\t{hsym}\t{hidx}") }
     loop i in 0..<fn_keys.len() {
         lines.push("FN\t{fn_keys[i]}\t{fn_h1[i]}\t{fn_h2[i]}\t{fn_lines[i]}")
     }
@@ -1004,13 +1008,14 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
     ^fn_h1: [U64]{}
     ^fn_h2: [U64]{}
     ^fn_lines: [Int]{}
+    ^helper_syms: [String:Int]{}
     loop line in text.split("\n") {
         if line == "" { skip }
         p1: line.partition("\t")
         tag: p1.head
         rest: p1.tail
         if tag == {
-            "V" -> { if rest == "2" { version_ok = true } else { return empty_manifest() } }
+            "V" -> { if rest == "3" { version_ok = true } else { return empty_manifest() } }
             "STAMP" -> {
                 parts: rest.split("\t").to_list()
                 if parts.len() != 5 { return empty_manifest() }
@@ -1039,6 +1044,11 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
             }
             "SYM" -> {
                 if rest != "" { all_syms["{rest}"] = true }
+            }
+            "HLP" -> {
+                p2: rest.partition("\t")
+                hidx: Int.parse(p2.tail) !! return empty_manifest()
+                if p2.head != "" && hidx > 0 { helper_syms["{p2.head}"] = hidx }
             }
             "FN" -> {
                 p2: rest.partition("\t")
@@ -1073,7 +1083,48 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
         fn_h1: fn_h1.move(),
         fn_h2: fn_h2.move(),
         fn_lines: fn_lines.move(),
+        helper_syms: helper_syms.move(),
     }
+}
+
+priv scan_helper_syms_bytes: fn(b: [U8]) -> [String:Int] {
+    ^out: [String:Int]{}
+    if b.len() < 64 { return out }
+    shoff: u64_le(b, 40)
+    shentsize: u16_le(b, 58)
+    shnum: u16_le(b, 60)
+    shstrndx: u16_le(b, 62)
+    if shentsize < 64 || shnum <= 0 || shstrndx >= shnum || shoff + shnum * shentsize > b.len() { return out }
+    shstr_off: u64_le(b, shoff + shstrndx * shentsize + 24)
+    ^sym_off: -1
+    ^sym_sz: 0
+    ^sym_ent: 0
+    ^str_off: -1
+    loop i in 0..<shnum {
+        base: shoff + i * shentsize
+        sname: cstr_at(b, shstr_off, u32_le(b, base))
+        if sname == ".symtab" {
+            sym_off = u64_le(b, base + 24)
+            sym_sz = u64_le(b, base + 32)
+            sym_ent = u64_le(b, base + 56)
+        } else if sname == ".strtab" {
+            str_off = u64_le(b, base + 24)
+        }
+    }
+    if sym_off < 0 || str_off < 0 || sym_ent < 24 || sym_off + sym_sz > b.len() { return out }
+    count: sym_sz /% sym_ent
+    loop idx in 1..<count {
+        e: sym_off + idx * sym_ent
+        shndx: u16_le(b, e + 6)
+        if shndx == 0 { skip }
+        info: Int{b[e + 4]}
+        if (info & 15) != 2 { skip }
+        nm: cstr_at(b, str_off, u32_le(b, e))
+        if is_identical_ir_helper(nm) && out.get(nm) == None {
+            out[nm] = idx
+        }
+    }
+    out
 }
 
 save_manifest: fn(
@@ -1083,11 +1134,18 @@ save_manifest: fn(
     binary_sha256: String,
     prep: Prep,
     meta: ProgramMeta,
+    image_bytes: [U8]{[U8]{}},
 ) -[FS, Env]> () {
     if cache_dir == "" || binary == "" || runtime_key == "" || prep.world_sig == "" { return }
     stamp: patch_file.x64_patch_file_stamp(binary)
     if stamp.len() != 5 { return }
-    bytes: encode_manifest(stamp, prep.world_sig, runtime_key, binary_sha256, meta.single_thread, meta.stop_points, meta.exports, meta.all_syms, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines)
+    helper_syms: if image_bytes.len() >= 64 {
+        scan_helper_syms_bytes(image_bytes)
+    } else {
+        raw: cli_files.read_bytes(binary) !! [U8]{}
+        scan_helper_syms_bytes(raw)
+    }
+    bytes: encode_manifest(stamp, prep.world_sig, runtime_key, binary_sha256, meta.single_thread, meta.stop_points, meta.exports, meta.all_syms, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines, helper_syms)
     dir: "{cache_dir}/devpatch"
     path: manifest_path(cache_dir, binary)
     ^_: write_atomic(dir, path, sha256.hex2(binary), bytes)
@@ -1429,14 +1487,20 @@ try_patch: fn(
     ^req_data: [patch_file.X64PatchData]{}
     ^debug_files: [String]{}
     if changed_keys.len() > 0 {
+        if trace_sink == .Val(sink) { sink.begin("devpatch.compile.decls", "", -1, -1) }
         base_core_exports: if checks_in.core == .Val(img) { img.exports.slice(0, img.exports.len()) } else { [U8]{} }
         ^patch_checks: checks_in.copy()
         patch_checks.core = Val(shared3.CoreImage{exports: merge_exports(base_core_exports, manifest.exports, changed_set)})
         decls_all: collect_decls(modules, type_reflections)
         light_fns: try_patch_copy_light_functions(^functions, changed_set, manifest.sym_by_key)
         light_srcs: try_patch_copy_light_sources(^sources, functions, changed_set)
+        if trace_sink == .Val(sink) {
+            sink.end("devpatch.compile.decls", light_fns.len())
+            sink.begin("devpatch.compile.ir", "", -1, -1)
+        }
         ir_prog: build_mod.program_for_packages(^^light_fns, decls, symbols.copy(), interner.copy(), decls_all.type_defs.move(), decls_all.impls.move(), ^^light_srcs, decls_all.constants.move(), decls_all.foreign.move(), threads)
         built: build_mod.program_for_dev_patch(^^ir_prog, changed_keys, patch_checks, threads)
+        if trace_sink == .Val(sink) { sink.end("devpatch.compile.ir", built.program.functions.len()) }
         if built.failures.len() > 0 || built.program.functions.len() == 0 || built.program.type_tokens.len() > 0 {
             cfail: if built.failures.len() > 0 { 101 } else if built.program.functions.len() == 0 { 102 } else { 103 }
             if trace_sink == .Val(sink) {
@@ -1666,7 +1730,23 @@ try_patch: fn(
     if trace_sink == .Val(sink) { sink.end("devpatch.compile", req_fns.len()) }
 
     if req_fns.len() > 0 {
-        resolve_helper_sym_indices(binary, ^req_fns)
+        // Resolve known `jet_ir_*` helpers from the manifest in O(1) without reading the binary.
+        ^missing_helper: false
+        loop fi in 0..<req_fns.len() {
+            loop ri in 0..<req_fns[fi].relocs.len() {
+                sym: req_fns[fi].relocs[ri].symbol
+                if req_fns[fi].relocs[ri].sym_index <= 0 && is_identical_ir_helper(sym) {
+                    if manifest.helper_syms.get(sym) == .Val(hidx) && hidx > 0 {
+                        req_fns[fi].relocs[ri].sym_index = hidx
+                    } else {
+                        missing_helper = true
+                    }
+                }
+            }
+        }
+        if missing_helper {
+            resolve_helper_sym_indices(binary, ^req_fns)
+        }
     }
 
     if trace_sink == .Val(sink) { sink.begin("devpatch.apply", "", -1, -1) }
@@ -1707,7 +1787,7 @@ try_patch: fn(
     loop (s, _) in manifest.all_syms { all_sym_list.push(s.copy()) }
     dir: "{config.cache_dir}/devpatch"
     path: manifest_path(config.cache_dir, binary)
-    mbytes: encode_manifest(res.new_stamp, prep.world_sig, runtime_key, new_sha, manifest.single_thread, manifest.stop_points, manifest.exports, all_sym_list, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines)
+    mbytes: encode_manifest(res.new_stamp, prep.world_sig, runtime_key, new_sha, manifest.single_thread, manifest.stop_points, manifest.exports, all_sym_list, prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines, manifest.helper_syms)
     ^_: write_atomic(dir, path, sha256.hex2(binary), mbytes)
     TryOutcome.Patched{binary_sha256: new_sha}
 }
