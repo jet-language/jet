@@ -1160,7 +1160,7 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     if stood_in > 0 && rerun == "" && shared3.error_count_since(diagnostics, late_start) > effects.exact_errors {
         rerun = "reports"
     }
-    if final_graph.walk_lending != "" && rerun == "" && (final_graph.walk_dirty || !complete || shared3.error_count_since(diagnostics, 0) > 0) {
+    if (final_graph.walk_lending != "" || final_graph.keep_direct || final_graph.walk_dirty) && rerun == "" && (final_graph.walk_dirty || !complete || shared3.error_count_since(diagnostics, 0) > 0) {
         rerun = "walk"
     }
     if stood_in > 0 && trace_sink == .Val(sink) {
@@ -2551,13 +2551,36 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
     pass_graph: graph.move()
     ^pass: pass_open(^type_delta, pass_graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
     // Never reuse a worker table across a demand, derive or replacement wave.
-    if kind == .Modules && phase == "sema.bodies" && (pass.program.registration_graph.walk_lending != "" || pass.program.registration_graph.keep_lending != "") && !target_heap_free(pass.program.registration_graph) {
-        lending: if pass.program.registration_graph.keep_lending != "" { pass.program.registration_graph.keep_lending.copy() } else { pass.program.registration_graph.walk_lending.copy() }
-        pass.program.core.push(core_facts(^pass.program.registration_graph, lending))
+    if kind == .Modules && phase == "sema.bodies" && (pass.program.registration_graph.keep_direct || pass.program.registration_graph.walk_lending != "" || pass.program.registration_graph.keep_lending != "") && !target_heap_free(pass.program.registration_graph) {
+        lending: if pass.program.registration_graph.keep_lending != "" { pass.program.registration_graph.keep_lending.copy() } else if pass.program.registration_graph.walk_lending != "" { pass.program.registration_graph.walk_lending.copy() } else { core_lending_builtin() }
+        pass.program.core.push(core_facts(^pass.program.registration_graph, lending, Val(threads)))
         pass.program.walk_marks.push(Shared{CoreMarks{}})
     }
     checked_functions: pass_modules(^type_delta, ^pass, values, selected, kind, pending_obligations, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
-    if pass.program.core.len() == 1 && pass.program.registration_graph.keep_lending != "" {
+    if pass.program.core.len() == 1 && pass.program.registration_graph.keep_direct {
+        ^parts: [CorePart]{}
+        ^taken_count: 0
+        ^uses: MemberUses.empty()
+        ^edges: [CoreAlways]{}
+        if true {
+            ^marks: pass.program.walk_marks[0].guard_edit()
+            parts = foundation.compiler_take_rows<CorePart>(^marks.value.parts)
+            taken_count = marks.value.bodies.get(0) ?? 0
+            uses = core_member_uses(pass.program.core[0], marks.value)
+            edges = marks.value.always.copy()
+        }
+        edges.sort_by(fn(x: CoreAlways, y: CoreAlways) {
+            if x.caller.id != y.caller.id { x.caller.id <=> y.caller.id } else if x.span.start != y.span.start { x.span.start <=> y.span.start } else if x.span.end != y.span.end { x.span.end <=> y.span.end } else { x.callee.id <=> y.callee.id }
+        })
+        pass.program.registration_graph.walk_taken = taken_count
+        pass.program.registration_graph.walk_uses = [MemberUses]{uses.move()}
+        pass.program.registration_graph.walk_always = edges.move()
+        retained: core_kept_from_direct(pass.program.registration_graph, pass.program.core[0], pass.program.constant_values, ^^parts)
+        if taken_count > 0 && retained.len() == 0 {
+            pass.program.registration_graph.walk_dirty = true
+        }
+        pass.program.registration_graph.core_kept = retained.move()
+    } else if pass.program.core.len() == 1 && pass.program.registration_graph.keep_lending != "" {
         ^rows: [CoreCandidate]{}
         if true {
             ^marks: pass.program.walk_marks[0].guard_edit()
@@ -3206,7 +3229,12 @@ dirty_modules2: fn(
 ) -> RegistrationGraph Err! {
     ^graph: owned.move()
     if dirty_modules.len() == 0 { return graph.move() }
-    if graph.keep_lending != "" {
+    if graph.keep_direct {
+        graph.keep_direct = false
+        graph.keep_lending = ""
+        graph.core_kept = [CoreKept]{}
+        graph.walk_dirty = true
+    } else if graph.keep_lending != "" {
         graph.keep_lending = ""
         graph.core_kept = [CoreKept]{}
     }

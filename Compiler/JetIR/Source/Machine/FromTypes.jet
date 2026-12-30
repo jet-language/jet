@@ -17,7 +17,11 @@ GLUE_UNIQUE: 2
 GLUE_GROW: 3
 GLUE_CLEAR: 4
 GLUE_SETTLE: 5
+GLUE_BOX_COPY: 6
 GLUES: 8
+
+// The niche word for an absent inline Option (Build.jet OPTION_INT_NONE).
+OPTION_NONE: 4611686018427387904
 
 Layouts: struct {
     // 0 not asked yet, LAY_KNOWN or LAY_UNKNOWN
@@ -26,14 +30,37 @@ Layouts: struct {
     align: [Int]{[Int]{}},
     // a value of 24 bytes and the like, named by its address
     placed: [Bool]{[Bool]{}},
+    // payload enums: inline aggregate (<=64B, no wrapper) vs 8B heap box pointer
+    enum_inline: [Bool]{[Bool]{}},
+    enum_boxed: [Bool]{[Bool]{}},
     // what ends a value (machine.DROP_*, or the symbol of its GLUE_FREE)
     drop: [Int]{[Int]{}},
     // how many exact Ints it holds when they are all it owns, else -1
     ints: [Int]{[Int]{}},
     // a record's field, by its row in Program, to its place
     offset: [Int]{[Int]{}},
+    // an enum variant's payload field, by its row in Program, to its byte offset
+    payload_offset: [Int]{[Int]{}},
+    // an enum variant's total 8-aligned storage size (tag + payloads)
+    variant_size: [Int]{[Int]{}},
     // the first function row behind the program's own
     base: Int{0},
+}
+
+// Whether `T?` is one inline 8-byte word (BuildTypes.jet option_int_payload &
+// option_scalar_payload), not a heap box: Int, Bool, Char, U8/U16/U32, or a
+// payload-free Enum. Signed fixed widths, U64, Float, and all others are boxed.
+option_word: fn(program: check.Program, inner: U32) -> Bool {
+    if inner == check.TYPE_INT || inner == check.TYPE_BOOL || inner == check.TYPE_CHAR { return true }
+    if check.type_sized(inner) {
+        step: Int{inner - check.TYPE_SIZED}
+        return (step & 1) == 0 && step < 6
+    }
+    if program.type_kind[Int{inner}] == check.KIND_ENUM {
+        row: Int{program.type_row[Int{inner}]}
+        return program.payload_start[Int{program.enum_start[row]}] == program.payload_start[Int{program.enum_start[row + 1]}]
+    }
+    false
 }
 
 glue: fn(l: Layouts, ty: U32, what: Int) -> Int { machine.symbol(l.base + Int{ty} * GLUES + what, machine.SYM_FUNCTION) }
@@ -74,6 +101,8 @@ lay: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
         l.size.push(0)
         l.align.push(0)
         l.placed.push(false)
+        l.enum_inline.push(false)
+        l.enum_boxed.push(false)
         l.drop.push(machine.DROP_NONE)
         l.ints.push(0)
     }
@@ -87,21 +116,81 @@ lay: fn(l: ^Layouts, program: check.Program, ty: U32) -> Bool {
     if ty == check.TYPE_INT { return lay_set(^l, ty, 8, 8, machine.DROP_INT, 1) }
     if ty == check.TYPE_BOOL { return lay_set(^l, ty, 1, 1, machine.DROP_NONE, 0) }
     if ty == check.TYPE_FLOAT || ty == check.TYPE_CHAR { return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0) }
+    if ty == check.TYPE_STRING {
+        l.placed[at] = true
+        return lay_set(^l, ty, 24, 8, machine.DROP_TEXT, -1)
+    }
     free: glue(l, ty, GLUE_FREE)
     kind: program.type_kind[at]
     row: Int{program.type_row[at]}
-    if ty == check.TYPE_STRING || kind == check.KIND_LIST || (kind == check.KIND_CORE && program.core_head[row] == program.heads.map) {
+    if kind == check.KIND_LIST || (kind == check.KIND_CORE && program.core_head[row] == program.heads.map) {
         l.placed[at] = true
         return lay_set(^l, ty, 24, 8, free, -1)
     }
     if kind == check.KIND_OPTION {
         inner: program.type_row[at]
-        word: check.type_plain(inner) && inner != check.TYPE_RANGE
-        return lay_set(^l, ty, 8, 8, if word && inner != check.TYPE_INT { machine.DROP_NONE } else { free }, if word && inner != check.TYPE_INT { 0 } else { -1 })
+        if inner == check.TYPE_NONE || !lay(^l, program, inner) { return false }
+        if option_word(program, inner) {
+            if inner == check.TYPE_INT { return lay_set(^l, ty, 8, 8, machine.DROP_INT, 1) }
+            return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0)
+        }
+        return lay_set(^l, ty, 8, 8, free, -1)
     }
-    if kind == check.KIND_ENUM && program.payload_start[Int{program.enum_start[row]}] == program.payload_start[Int{program.enum_start[row + 1]}] { return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0) }
+    if kind == check.KIND_ENUM { return lay_enum(^l, program, ty, row) }
     if kind == check.KIND_STRUCT { return lay_record(^l, program, ty, row) }
     false
+}
+
+// Unit enum: 1 word (0-based variant index).
+// Payload enum (BuildTypes.jet value_type_laid & variant_members_laid):
+// - Inline aggregate (<=64B, no wrapper >48B, non-recursive, unmarked)
+// - Boxed pointer (>64B, no wrapper >48B, non-recursive): 8B pointer to heap box
+lay_enum: fn(l: ^Layouts, program: check.Program, ty: U32, row: Int) -> Bool {
+    first: Int{program.enum_start[row]}
+    end: Int{program.enum_start[row + 1]}
+    if first == end { return false }
+    if program.payload_start[first] == program.payload_start[end] {
+        return lay_set(^l, ty, 8, 8, machine.DROP_NONE, 0)
+    }
+    payload_end: Int{program.payload_start[end]}
+    loop l.payload_offset.len() < payload_end { l.payload_offset.push(0) }
+    loop l.variant_size.len() < end { l.variant_size.push(0) }
+    ^widest: 8
+    ^has_drop: false
+    ^wrapped: false
+    loop v in first..<end {
+        p_start: Int{program.payload_start[v]}
+        p_end: Int{program.payload_start[v + 1]}
+        ^cursor: 8
+        loop p in p_start..<p_end {
+            part: program.payload_type[p]
+            if part == check.TYPE_NONE || !lay(^l, program, part) { return false }
+            psize: l.size[Int{part}]
+            if psize > 48 { wrapped = true }
+            if l.drop[Int{part}] != machine.DROP_NONE { has_drop = true }
+            palign: if l.placed[Int{part}] { 8 } else { l.align[Int{part}] }
+            if psize > 0 { cursor = (cursor + palign - 1) /% palign * palign }
+            l.payload_offset[p] = cursor
+            cursor += psize
+        }
+        vsize: if cursor <= 8 { 8 } else { (cursor + 7) /% 8 * 8 }
+        l.variant_size[v] = vsize
+        if vsize > widest { widest = vsize }
+    }
+    // Payload members wider than 48 bytes are wrapper-boxed: refuse cleanly.
+    if wrapped { return false }
+    at: Int{ty}
+    free: glue(l, ty, GLUE_FREE)
+    if widest <= 64 {
+        // marked_type could carry #Layout (which forces boxed) or #Error/#Derive (inline);
+        // refuse rather than guess.
+        if program.marked_type[at] { return false }
+        l.placed[at] = true
+        l.enum_inline[at] = true
+        return lay_set(^l, ty, widest, 8, if has_drop { free } else { machine.DROP_NONE }, if has_drop { -1 } else { 0 })
+    }
+    l.enum_boxed[at] = true
+    lay_set(^l, ty, 8, 8, free, -1)
 }
 
 // The fields of alignment 8, then 4, 2 and 1, each group as it is written.

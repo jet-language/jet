@@ -897,7 +897,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     ^has_core_stand_in: false
     if result.core_built_in && base == backend.LINK_BASE {
         loop function in checked.functions {
-            if function.stand_in {
+            if function.stand_in && (function.module_name.starts_with("core.") || function.module_name.starts_with("__core_")) {
                 has_core_stand_in = true
                 break
             }
@@ -1499,10 +1499,12 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     closed: config.cache_dir == "" || config.compiler_identity == ""
     ^lowering: inputs.move()
     ^core_kept: [shared3_mod.CoreKept]{}
-    if shared3.retained_selection_enabled() && closed && config.cache_dir == "" && log_names.len() == 0 {
+    level: shared5.native_level(options)
+    opt_opts: shared5.opt_options2(level, options)
+    if shared3.retained_selection_enabled() && closed && config.cache_dir == "" && log_names.len() == 0 && harness == None && level <= 0 && !opt_opts.verify && !opt_opts.stress && opt_opts.dump == "" {
         core_kept = foundation.compiler_take_rows<shared3_mod.CoreKept>(^lowering.core_kept)
     }
-    ^built: shared5.native_program(result, lowering, harness, options, runtime, ^census, file, root, fenced: fenced, program_only: closed && log_names.len() == 0, incremental: config)
+    ^built: shared5.native_program_kept(result, lowering, harness, options, runtime, ^census, file, root, ^core_kept, fenced: fenced, program_only: closed && log_names.len() == 0, incremental: config)
     if built.failure == .Val(failure) { return native_object_failure(failure) }
     ^program: built.program.move()
     built.program = shared3.module_new()
@@ -6461,6 +6463,11 @@ runtime_exports_mark: fn(bytes: [U8], wanted: ^[String:Bool]) {
 // program keeps its process root even where its stops need none, as the
 // image an evaluation is placed in does when its `main` doesn't own it.
 native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
+    ^no_kept: [shared3_mod.CoreKept]{}
+    native_program_kept(result, inputs, harness, options, runtime, ^census, file, root, ^no_kept, roots: roots, own: own, fenced: fenced, program_only: program_only, incremental: incremental)
+}
+
+native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, core_kept: ^[shared3_mod.CoreKept], roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
     level: native_level(options)
     ^checked: inputs.move()
@@ -6521,7 +6528,13 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
         }
     }
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-    ^built: if harness == .Val(plan) { build_tests.build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks, result.compiler_threads) } else { build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink) }
+    ^built: if harness == .Val(plan) {
+        build_tests.build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks, result.compiler_threads)
+    } else if core_kept.len() > 0 {
+        build_mod.program2_kept(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink, ^core_kept)
+    } else {
+        build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink)
+    }
     if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
     loop failure in built.failures {
         message: "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}"
@@ -6551,7 +6564,7 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
     // web build keeps them: its loader always runs the entry under the
     // runtime partition's root (jet_rt_main), so a stop with no stop edge
     // after it would reach the trap that follows it.
-    if own && harness == None && build_options.options_value(options, "os") != "web" {
+    if own && harness == None && core_kept.len() == 0 && build_options.options_value(options, "os") != "web" {
         ^_: entry_owned.entry_own(^built.program)
     }
     // A runtime call the runtime does not export would fail the whole link;
@@ -6581,6 +6594,11 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
             else -> exported[name.copy()] = false
         }
     }
+    if core_kept.len() > 0 {
+        loop name in shared3.JOIN_ROUTINES {
+            if closure_symbols.get(name) == None { exported[name.copy()] = false }
+        }
+    }
     if trace_sink == .Val(sink) { sink.progress("counters.ir.build.core_calls", core_calls, -1) }
     if exported.len() > 0 { runtime_exports_mark(runtime.exports, ^exported) }
     // Per name row: a runtime call of it fails its function.
@@ -6590,6 +6608,14 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
         bad: calls && !(exported.get(built.program.names.texts[row]) ?? true)
         unexported.push(bad)
         if bad { any_unexported = true }
+    }
+    if core_kept.len() > 0 {
+        loop name in shared3.JOIN_ROUTINES {
+            if closure_symbols.get(name) == None && !(exported.get(name) ?? true) {
+                any_unexported = true
+                shared4.record2(^census, "-", "ir.build", "runtime-route", "runtime route {name}: the Jet runtime {runtime.key} exports no `{name}`")
+            }
+        }
     }
     if any_unexported {
         loop index in 0..<built.program.functions.len() {

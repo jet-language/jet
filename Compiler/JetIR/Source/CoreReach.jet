@@ -8,9 +8,11 @@ use {
     body_mod: jet_foundation.body
     checked_mod: jet_foundation.checked_mod
     names: jet_foundation.names
+    shared3_mod: jet_sema.shared3
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
     types: jet_foundation.types
+    walk_mod: jet_sema.shared5
 }
 
 priv body_root: fn(p: shared3.Program, row: Int, seen: ^[Int:Bool], roots: ^[Int]) {
@@ -1066,7 +1068,7 @@ template_key: fn(key: String) -> String {
 // traced compile the calling thread reports the rows read so far to
 // `trace_sink` as `lower` progress, of the candidate rows: a candidate no
 // kept body names is never read, so the count can end below the total.
-reachable_core_rows: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, interner: foundation.Interner, candidates: ^^[Bool], core_module_identities: [names.ModuleID], rooted_keys: names.NameTable, held: ^^ReachHeld, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> [Bool] Err! {
+reachable_core_rows: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, interner: foundation.Interner, candidates: ^^[Bool], core_module_identities: [names.ModuleID], rooted_keys: names.NameTable, held: ^^ReachHeld, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, core_kept: [shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}) -> [Bool] Err! {
     if core_module_identities.len() == 0 { return candidates }
     ^core_modules: [U32:Bool]{}
     loop identity in core_module_identities { core_modules[identity.id] = true }
@@ -1154,6 +1156,30 @@ reachable_core_rows: fn(functions: [foundation.FnBody], decls: types.DeclTable, 
         if target == None { target = shared3.function_rows_get(by_key, template_key(key)) }
         held_rows.push(target ?? -1)
     }
+    ^kept_part: [Int]{}
+    ^kept_body: [Int]{}
+    if core_kept.len() > 0 {
+        kept_part.try_reserve(functions.len()) !! ()
+        kept_body.try_reserve(functions.len()) !! ()
+        loop _ in 0..<functions.len() {
+            kept_part.push(-1)
+            kept_body.push(-1)
+        }
+        kept_rows: core_kept[0]
+        loop (part_idx, part) in kept_rows.parts {
+            if part.program.len() == 0 { skip }
+            loop (body_idx, body) in part.bodies {
+                if body.function < 0 || body.function >= kept_rows.key.len() { skip }
+                key: kept_rows.key[body.function]
+                if key == "" { skip }
+                row: shared3.function_rows_get(by_key, key) ?? skip
+                if functions[row].stand_in {
+                    kept_part[row] = part_idx
+                    kept_body[row] = body_idx
+                }
+            }
+        }
+    }
     inputs: ReachInputs{by_key: by_key.move(), source_keys: source_keys.move(), decl_rows: decl_rows.move(), held: held, held_rows: held_rows.move()}
     ^read: 0
     loop {
@@ -1162,6 +1188,25 @@ reachable_core_rows: fn(functions: [foundation.FnBody], decls: types.DeclTable, 
             if !reachable[target] {
                 reachable[target] = true
                 reached.push(target)
+            }
+        }
+        if kept_part.len() > 0 {
+            kept_rows: core_kept[0]
+            loop r in roots {
+                if kept_part[r] < 0 { skip }
+                given: kept_rows.parts[kept_part[r]].bodies[kept_body[r]]
+                loop k in 0..<given.body.fact_kind.len() {
+                    target: Int{given.body.fact_a[k]}
+                    called: given.body.fact_kind[k] == walk_mod.FACT_CALLS && target < kept_rows.key.len()
+                    if !called && (given.body.fact_kind[k] != walk_mod.FACT_ROW || target >= kept_rows.method.len()) { skip }
+                    callee_key: if called { kept_rows.key[target].copy() } else { kept_rows.method[target].copy() }
+                    if callee_key == "" { skip }
+                    row: shared3.function_rows_get(inputs.by_key, callee_key) ?? skip
+                    if !reachable[row] {
+                        reachable[row] = true
+                        reached.push(row)
+                    }
+                }
             }
         }
         read += roots.len()

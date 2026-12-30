@@ -158,6 +158,15 @@ ir_type_info: fn(receiver: foundation.TComptimeValue, config: shared.Config) -> 
 
 // Escapes `text` as a Jet string literal (no interpolation holes).
 ir_code_quote_string: fn(text: String) -> String {
+    ^needs_escape: false
+    loop byte in text.bytes() {
+        b: Int{byte}
+        if b == 92 || b == 34 || b == 123 || b == 125 || b == 10 || b == 13 || b == 9 {
+            needs_escape = true
+            break
+        }
+    }
+    if !needs_escape { return "\"{text}\"" }
     escaped: text.replace("\\", "\\\\").replace("\"", "\\\"").replace("{{", "{{{{").replace("}}", "}}}}").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
     "\"{escaped}\""
 }
@@ -335,6 +344,14 @@ ir_type_handle: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRStat
     }
     address: shared.alloc(^s, placed.size, placed.alignment) ?? return None
     names.name_column_set(^s.type_row_keys, ^s.type_rows, key, address)
+    if value == .Struct(_, fields) {
+        loop field in fields {
+            if field.name == "identity" && field.value == .String(id) && id != "" {
+                s.type_addr_identity[address] = id.copy()
+                break
+            }
+        }
+    }
     checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
     if !ir_host_fields(^types, p, ^s, value, checked, address, placed.members) { return None }
     Val(address)
@@ -627,6 +644,17 @@ ir_host_method_route: fn(s: ^IRState, types: ^shared3.Module, layouts: shared3.P
         ir_effect_refused(^s, s.effect_call ?? member.removeprefix("Comptime.nondeterministic:"), true)
         return None
     }
+    if member == "Type.type_info" && args.len() == 7 {
+        row: ir_host_row(types, ^s, args[5]) ?? return None
+        if shared3.type_handle_row(types, layouts, row) && s.type_addr_identity.get(args[6]) == .Val(identity) {
+            absent: foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: foundation.TYPE_ID_UNIT}}
+            answer: if identity != "" && config.target_types.get(identity) == .Val(info) {
+                foundation.TComptimeValue.Present{value: info}
+            } else { absent }
+            if dst_row < 0 { return Val(0) }
+            return ir_host_store(^types, layouts, ^s, answer, dst_row, area)
+        }
+    }
     parts: compiler_value_methods.compiler_value_method_owner(member) ?? return ir_primitive_shape(^s, "jet_comptime_host_method")
     ^values: [foundation.TComptimeValue]{}
     ^at: 5
@@ -718,6 +746,17 @@ ir_host_store: fn(types: ^shared3.Module, p: shared3.Program, s: ^IRState, value
     if shared3.host_value_row(types, p, row) != None {
         s.host_values.push(value.copy())
         return Val(s.host_values.len())
+    }
+    if !s.packing_fallback {
+        ty_kind: types.types[row].kind
+        if ty_kind == .Aggregate || ty_kind == .Pointer || shared3.type_handle_row(types, p, row) {
+            if ir_pack_value(^types, p, ^s, value, row, area) == .Val(packed) { return Val(packed) }
+            if s.failure != None || s.internal_problem != None || s.exit_code != None { return None }
+            s.packing_fallback = true
+            fallback_res: ir_host_store(^types, p, ^s, value, row, area)
+            s.packing_fallback = false
+            return fallback_res
+        }
     }
     if shared3.type_handle_row(types, p, row) { return ir_type_handle(^types, p, ^s, value, row) }
     ty: types.types[row]

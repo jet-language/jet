@@ -8,8 +8,193 @@ use {
     foundation: jet_foundation.common
     items_mod: jet_foundation.items
     names_mod: jet_foundation.names
+    remap_mod: jet_foundation.remap
+    threads_mod: jet_foundation.threads
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+}
+
+CoreCopyWord: struct {
+    name: String,
+    unit: Bool,
+}
+
+CoreBuiltinData: struct {
+    lending: String,
+    prelude_enum_names: [String],
+    prelude_enum_variants: [[String]],
+    copy_words: [CoreCopyWord],
+}
+
+priv collect_prelude_enums: fn(parsed: foundation.ParseResult, enum_names: ^[String], variant_lists: ^[[String]]) {
+    loop item in parsed.program.items {
+        if item == .Enum(def) {
+            if !def.is_pub || def.type_params.len() > 0 || def.is_linear || def.is_must_use || def.groups.len() > 0 || def.fields.len() > 0 || def.type_markers.len() > 0 || def.serde_markers.len() > 0 || def.derives.len() > 0 || def.trait_impls.len() > 0 || def.state != None || def.effect_impl != None || def.c_tag != None || def.cap != None { skip }
+            ^unit: def.variants.len() > 0
+            loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+            if !unit { skip }
+            enum_names.push(names_mod.name_text(parsed.names, def.name).copy())
+            ^variants: [String]{}
+            loop variant in def.variants {
+                variants.push(names_mod.name_text(parsed.names, variant.name).copy())
+            }
+            variant_lists.push(^^variants)
+        }
+    }
+}
+
+priv collect_copy_words: fn(parsed: foundation.ParseResult, out: ^[CoreCopyWord]) {
+    loop item in parsed.program.items {
+        if item == .Enum(def) {
+            if def.type_params.len() > 0 || def.is_linear || !def.is_pub || def.fields.len() > 0 || def.type_markers.len() > 0 || def.trait_impls.len() > 0 { skip }
+            ^unit: true
+            loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+            if unit { out.push(CoreCopyWord{name: names_mod.name_text(parsed.names, def.name).copy(), unit: true}) }
+        } else if item == .Struct(def) {
+            if def.type_params.len() != 1 || def.type_params[0].bounds.len() != 0 || def.is_linear || !def.is_pub || def.fields.len() != 1 || def.type_markers.len() > 0 || def.trait_impls.len() > 0 { skip }
+            if def.fields[0].ty == .IntN(false, 32) { out.push(CoreCopyWord{name: names_mod.name_text(parsed.names, def.name).copy(), unit: false}) }
+        }
+    }
+}
+
+priv remap_core_parsed: fn(names: ^names_mod.NameTable, raw: ^^foundation.ParseResult) -> foundation.ParseResult {
+    ^parsed: raw.move()
+    ^remap: [names_mod.Name]{}
+    loop index in names_mod.NAME_WELL_KNOWN_COUNT..<parsed.names.texts.len() {
+        remap.push(names_mod.name_intern(^names, parsed.names.texts[index]))
+    }
+    parsed.program = remap_mod.ast_program_remap_names(parsed.program.move(), names_mod.NAME_WELL_KNOWN_COUNT, remap)
+    parsed
+}
+
+priv build_core_builtin_data: fn() -> CoreBuiltinData {
+    sources: [String]{
+        shared3.CORE_PRELUDE,
+        shared3.CORE_COLLECTIONS,
+        shared3.CORE_MAP,
+        shared3.CORE_SET,
+        shared3.CORE_FILES,
+        shared3.CORE_SYS,
+        shared3.CORE_TIME,
+        shared3.CORE_PROCESS,
+        shared3.CORE_TEXT,
+        shared3.CORE_TEXT_PARSE,
+        shared3.CORE_TEXT_FMT,
+        shared3.CORE_ENCODING_HEX,
+        shared3.CORE_ENCODING_BASE64,
+        shared3.CORE_ENCODING_JSON,
+        shared3.CORE_ENCODING_YAML,
+        shared3.CORE_CRYPTO,
+        shared3.CORE_CRYPTO_RANDOM,
+        shared3.CORE_TERM,
+        shared3.CORE_BUILD,
+        shared3.CORE_MATH,
+        shared3.CORE_NET_URL,
+        shared3.CORE_NET_IP,
+        shared3.CORE_COMPRESS_GZIP,
+        shared3.CORE_TASKS,
+    }
+    ^names: names_mod.name_table_compilation()
+    ^core: shared5.lending_new()
+    ^read: [foundation.ParseResult]{}
+    ^prelude_enum_names: [String]{}
+    ^prelude_enum_variants: [[String]]{}
+    ^copy_words: [CoreCopyWord]{}
+    loop (idx, source) in sources {
+        raw: entry_mod.parse_generated_source(source.bytes())
+        if idx == 0 {
+            collect_prelude_enums(raw, ^prelude_enum_names, ^prelude_enum_variants)
+            collect_copy_words(raw, ^copy_words)
+        } else if idx == 1 {
+            collect_copy_words(raw, ^copy_words)
+        }
+        parsed: remap_core_parsed(^names, ^^raw)
+        shared5.lending_shapes(^core, ^names, parsed.program.items)
+        read.push(parsed)
+    }
+    loop parsed in read { shared5.lending_core(^core, ^names, parsed) }
+    shared5.lending_close(^core)
+    ^out: [String]{}
+    loop at in 0..<core.lends.len() {
+        text: names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})
+        if text.starts_with("#") || (text.starts_with("@") && at % 2 == 1) { skip }
+        if text.starts_with("@") {
+            parts: text.slice(1, text.len()).split_once(".") ?? skip
+            type_name: names_mod.name_find(names, parts.before) ?? skip
+            method: names_mod.name_find(names, parts.after) ?? skip
+            if core.lends[at] == U8{0} && core.lends[Int{method.id} * 2 + 1] != U8{0} && !(core.vague.get(type_name.id) ?? false) { out.push("{text} 0 0 0 0 own") }
+            skip
+        }
+        if core.lends[at] != U8{0} || core.holds[at] != U8{0} || core.nominal[at] != U8{0} {
+            cause: if core.cause[at] == U32{0} { "own" } else if core.cause[at] >= shared5.CAUSE_PLACE { "at:{core.cause[at] - shared5.CAUSE_PLACE}" } else { "{names_mod.name_text(names, names_mod.Name{id: (core.cause[at] - U32{1}) >> 1})}.{(core.cause[at] - U32{1}) & U32{1}}" }
+            out.push("{text} {at % 2} {core.lends[at]} {core.holds[at]} {core.nominal[at]} {cause}")
+        }
+    }
+    out.push("end")
+    CoreBuiltinData{
+        lending: "{out.join("\n")}\n",
+        prelude_enum_names: prelude_enum_names.move(),
+        prelude_enum_variants: prelude_enum_variants.move(),
+        copy_words: copy_words.move(),
+    }
+}
+
+#StepLimit(500000000)
+CORE_BUILTIN_DATA: #run build_core_builtin_data()
+
+// Process-wide cache of parsed embedded Core sources so repeated compiles in
+// one process skip re-parsing; cold misses parse in parallel across `threads`.
+CORE_PARSED_CACHE: Shared{[String:foundation.ParseResult]{}}
+
+priv parse_core_range: fn(sources: [shared3.CoreNamed], from: Int, count: Int, workers: Int) -> [foundation.ParseResult] {
+    if count <= 0 { return [foundation.ParseResult]{} }
+    if count == 1 || workers <= 1 {
+        return [loop at in from..<(from + count) { entry_mod.parse_generated_source(sources[at].source.bytes()) }]
+    }
+    mid: count /% 2
+    left_workers: workers /% 2
+    ^left: [foundation.ParseResult]{}
+    ^right: [foundation.ParseResult]{}
+    walk_core_parse: #Task(.Group) {
+        head: #Task parse_core_range(sources, from, mid, left_workers)
+        right = parse_core_range(sources, from + mid, count - mid, workers - left_workers)
+        left = threads_mod.compiler_threads_joined(head)
+    }
+    left.extend(^^right)
+    left
+}
+
+priv core_parse_sources: fn(named_list: [shared3.CoreNamed], threads: threads_mod.CompilerThreads?) -> [foundation.ParseResult] {
+    ^hits: [foundation.ParseResult?]{}
+    ^missed_index: [Int]{}
+    ^missed: [shared3.CoreNamed]{}
+    if true {
+        cache: CORE_PARSED_CACHE.guard_read()
+        loop (idx, named) in named_list {
+            if cache.value.get(named.name) == .Val(parsed) {
+                hits.push(Val(parsed.copy()))
+            } else {
+                hits.push(None)
+                missed_index.push(idx)
+                missed.push(named.copy())
+            }
+        }
+    }
+    if missed.len() > 0 {
+        limit: if threads == .Val(pool) { threads_mod.compiler_threads_limit(pool) } else { 1 }
+        workers: if missed.len() < limit { missed.len() } else { limit }
+        parsed_missed: parse_core_range(missed, 0, missed.len(), workers)
+        ^cache: CORE_PARSED_CACHE.guard_edit()
+        loop at in 0..<missed.len() {
+            cache.value[missed[at].name.copy()] = parsed_missed[at].copy()
+            hits[missed_index[at]] = Val(parsed_missed[at].copy())
+        }
+    }
+    ^out: [foundation.ParseResult]{}
+    loop idx in 0..<hits.len() {
+        if hits[idx] == .Val(parsed) { out.push(parsed.copy()) }
+    }
+    out
 }
 
 shared3: module {
@@ -63,23 +248,22 @@ core_types_aside: fn(program: ^foundation.Program, at_module: Int, aside: ^[Core
     }
 }
 
+core_lending_builtin: fn() -> String { CORE_BUILTIN_DATA.lending.copy() }
+
 // The syntax is lent to the core's own fill, module by module, and put back:
 // nothing of it is copied.
-core_facts: fn(graph: ^RegistrationGraph, lending: String) -> CoreFacts {
+core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.CompilerThreads?{None}) -> CoreFacts {
     ^names: graph.interner.names.copy()
     ^program: shared5.program_new(^names)
     // Every module of Core gets its number before a file names it.
     loop at_module in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[at_module].module_identity) { _: names_mod.name_intern(^names, graph.modules[at_module].module_name) }
     }
-    ^core_names: [String]{}
-    ^core_files: [foundation.ParseResult]{}
-    loop named in walk_core_sources(graph) {
-        core_names.push(named.name.copy())
-        core_files.push(entry_mod.parse_generated_source(named.source.bytes()))
-    }
+    named_sources: walk_core_sources(graph)
+    core_names: [loop named in named_sources { named.name.copy() }]
+    core_files: core_parse_sources(named_sources, threads)
     shared5.core_records(^program, ^names, core_names, core_files)
-    shared5.prelude_types(^program, ^names, entry_mod.parse_generated_source(CORE_PRELUDE.bytes()))
+    shared5.prelude_enums_apply(^program, ^names, CORE_BUILTIN_DATA.prelude_enum_names, CORE_BUILTIN_DATA.prelude_enum_variants)
     ^files: [shared5.File]{}
     ^sources: [shared5.Source]{}
     ^own: [[U32:U32]]{}
@@ -111,8 +295,7 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String) -> CoreFacts {
     program.initial_types = false
     shared5.finish_signatures(^program, names, ^files, sources)
     shared5.type_methods(^program, names, files, sources)
-    shared5.copy_words(^program, entry_mod.parse_generated_source(CORE_PRELUDE.bytes()))
-    shared5.copy_words(^program, entry_mod.parse_generated_source(CORE_COLLECTIONS.bytes()))
+    loop word in CORE_BUILTIN_DATA.copy_words { program.copy_words[word.name.copy()] = word.unit }
     shared5.finish_payloads(^program, ^columns, names, files, sources)
     ^row_symbol: [foundation.SymbolID]{}
     loop _ in 0..<program.methods.row_owner.len() { row_symbol.push(foundation.symbol_none()) }

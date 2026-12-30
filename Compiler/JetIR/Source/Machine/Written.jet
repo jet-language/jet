@@ -333,19 +333,12 @@ value_put: fn(o: ^Written, f: ^Feed, body: check.Body, program: check.Program, n
         return value_put(^o, ^f, body, program, names, tables, a, inner, box)
     }
     if what == check.KIND_ENUM {
+        if f.lay.enum_inline[Int{ty}] || f.lay.enum_boxed[Int{ty}] { return left_to(^o, WRITTEN_RUN, node) }
         // a case without parts is its number
         final_bytes.word_put(^o.v.bytes, at, b - Int{program.enum_start[row]})
         return true
     }
     left_to(^o, WRITTEN_TYPE, node)
-}
-
-// Whether an option of `inner` is its value's own word (JetIR BuildTypes.jet
-// option_scalar_payload), not a box.
-option_word: fn(program: check.Program, inner: U32) -> Bool {
-    if inner == check.TYPE_INT || inner == check.TYPE_BOOL || inner == check.TYPE_CHAR { return true }
-    if check.type_sized(inner) { return Int{inner - check.TYPE_SIZED} & 1 == 0 && Int{inner - check.TYPE_SIZED} < 6 }
-    program.type_kind[Int{inner}] == check.KIND_ENUM
 }
 
 // What there is to write: one row for each constant of the program, then one
@@ -389,7 +382,21 @@ default_of: fn(o: Written, f: Feed, program: check.Program, row: Int, ty: U32) -
         number: number_in(o, f, row, ty) ?? return Default{kind: 0, number: 0}
         return Default{kind: DEFAULT_NUMBER, number: number}
     }
-    empty: program.type_kind[Int{ty}] == check.KIND_LIST && o.fix_end[row] == o.fix[row]
+    kind: program.type_kind[Int{ty}]
+    if kind == check.KIND_ENUM && !f.lay.enum_inline[Int{ty}] && !f.lay.enum_boxed[Int{ty}] {
+        return Default{kind: DEFAULT_NUMBER, number: final_bytes.word_read(o.v.bytes, o.at[row])}
+    }
+    if ty == check.TYPE_STRING {
+        empty_str: o.v.bytes[o.at[row] + 23] == U8{0} && o.text_end[row] == o.text[row]
+        return Default{kind: if empty_str { DEFAULT_EMPTY } else { 0 }, number: 0}
+    }
+    if kind == check.KIND_OPTION {
+        inner: program.type_row[Int{ty}]
+        want: if option_word(program, inner) { OPTION_NONE } else { 0 }
+        absent: final_bytes.word_read(o.v.bytes, o.at[row]) == want && o.fix_end[row] == o.fix[row]
+        return Default{kind: if absent { DEFAULT_EMPTY } else { 0 }, number: 0}
+    }
+    empty: kind == check.KIND_LIST && o.fix_end[row] == o.fix[row]
     Default{kind: if empty { DEFAULT_EMPTY } else { 0 }, number: 0}
 }
 
@@ -439,7 +446,7 @@ shape_of: fn(s: ^final_bytes.Shapes, known: ^[Int], f: ^Feed, program: check.Pro
     row: final_bytes.shape_open(^s)
     known[Int{ty}] = row + 1
     kind: program.type_kind[Int{ty}]
-    if ty == check.TYPE_INT { final_bytes.shape_int(^s, row) } else if simple(ty) || ty == check.TYPE_CHAR || ty == check.TYPE_FLOAT || kind == check.KIND_ENUM {
+    if ty == check.TYPE_INT { final_bytes.shape_int(^s, row) } else if simple(ty) || ty == check.TYPE_CHAR || ty == check.TYPE_FLOAT || (kind == check.KIND_ENUM && !f.lay.enum_inline[Int{ty}] && !f.lay.enum_boxed[Int{ty}]) {
         final_bytes.shape_plain(^s, row, f.lay.size[Int{ty}])
     } else if ty == check.TYPE_STRING { final_bytes.shape_text(^s, row) } else if kind == check.KIND_LIST {
         item: shape_of(^s, ^known, ^f, program, program.type_row[Int{ty}])

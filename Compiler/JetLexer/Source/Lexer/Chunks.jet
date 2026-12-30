@@ -118,12 +118,25 @@ line_starts2: fn(source: [U8], from: Int, to: Int, first: Bool) -> [Int] {
     if to > from { starts.try_reserve((to - from) /% 32 + 2) !! () }
     if first { starts.push(0) }
     ^index: from
-    loop index + 4 <= to {
-        if source[index] == (U8{10}) { starts.push(index + 1) }
-        if source[index + 1] == (U8{10}) { starts.push(index + 2) }
-        if source[index + 2] == (U8{10}) { starts.push(index + 3) }
-        if source[index + 3] == (U8{10}) { starts.push(index + 4) }
-        index += 4
+    loop index + 8 <= to {
+        w: I64{source[index]} | (I64{source[index + 1]} << I64{8}) | (I64{source[index + 2]} << I64{16}) | (I64{source[index + 3]} << I64{24}) | (I64{source[index + 4]} << I64{32}) | (I64{source[index + 5]} << I64{40}) | (I64{source[index + 6]} << I64{48}) | (I64{source[index + 7]} << I64{56})
+        x: w ~ I64{0x0a0a0a0a0a0a0a0a}
+        m: (wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}
+        if m != I64{0} {
+            if (m & I64{0x80808080}) != I64{0} {
+                if source[index] == (U8{10}) { starts.push(index + 1) }
+                if source[index + 1] == (U8{10}) { starts.push(index + 2) }
+                if source[index + 2] == (U8{10}) { starts.push(index + 3) }
+                if source[index + 3] == (U8{10}) { starts.push(index + 4) }
+            }
+            if ((m >> I64{32}) & I64{0x80808080}) != I64{0} {
+                if source[index + 4] == (U8{10}) { starts.push(index + 5) }
+                if source[index + 5] == (U8{10}) { starts.push(index + 6) }
+                if source[index + 6] == (U8{10}) { starts.push(index + 7) }
+                if source[index + 7] == (U8{10}) { starts.push(index + 8) }
+            }
+        }
+        index += 8
     }
     loop index < to {
         if source[index] == (U8{10}) { starts.push(index + 1) }
@@ -174,6 +187,15 @@ chunk_head_after: fn(source: [U8], cut: Int) -> Bool {
         }
         if at + 1 < count && (Int{source[at]}) == shared.LINE_COMMENT_FIRST && (Int{source[at + 1]}) == shared.LINE_COMMENT_SECOND {
             line = at + 2
+            loop line + 8 <= count {
+                w: I64{source[line]} | (I64{source[line + 1]} << I64{8}) | (I64{source[line + 2]} << I64{16}) | (I64{source[line + 3]} << I64{24}) | (I64{source[line + 4]} << I64{32}) | (I64{source[line + 5]} << I64{40}) | (I64{source[line + 6]} << I64{48}) | (I64{source[line + 7]} << I64{56})
+                x: w ~ I64{0x0a0a0a0a0a0a0a0a}
+                if ((wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}) == I64{0} {
+                    line += 8
+                    skip
+                }
+                break
+            }
             loop line < count && source[line] != (U8{10}) { line += 1 }
             if line < count {
                 at = line + 1
@@ -190,7 +212,7 @@ chunk_head_after: fn(source: [U8], cut: Int) -> Bool {
     }
     lower: first >= 97 && first <= 122
     if !lower && !(first >= 65 && first <= 90) && first != 95 { return false }
-    end: scan.identifier_end(source, at)
+    end: scan.identifier_end(source, at + 1)
     ^after: end
     loop after < count && (source[after] == (U8{32}) || source[after] == (U8{9})) { after += 1 }
     if after < count && source[after] == (U8{58}) {
@@ -199,16 +221,8 @@ chunk_head_after: fn(source: [U8], cut: Int) -> Bool {
         }
     }
     if !lower { return false }
-    loop word in CHUNK_HEAD_WORDS {
-        bytes: word.bytes()
-        if end - at != bytes.len() { skip }
-        ^matched: true
-        loop offset in 0..<bytes.len() {
-            if source[at + offset] != bytes[offset] { matched = false }
-        }
-        if matched { return true }
-    }
-    false
+    kind: shared.word_kind(source, at, end, 0)
+    kind == shared.TOKEN_KW_FN || kind == shared.TOKEN_KW_PRIV || kind == shared.TOKEN_KW_STRUCT || kind == shared.TOKEN_KW_ENUM || kind == shared.TOKEN_KW_IMPL || kind == shared.TOKEN_KW_TRAIT || kind == shared.TOKEN_KW_USE || kind == shared.TOKEN_KW_MODULE
 }
 
 // Whether `cut` is a sound speculative chunk boundary: right after a column-0
@@ -224,7 +238,21 @@ chunk_cut: fn(source: [U8], target: Int) -> Int {
     ^at: if target < 3 { 3 } else { target }
     count: source.len()
     loop at < count {
-        if source[at - 1] == (U8{10}) && chunk_head_at(source, at) { return at }
+        loop at + 7 <= count {
+            base: at - 1
+            w: I64{source[base]} | (I64{source[base + 1]} << I64{8}) | (I64{source[base + 2]} << I64{16}) | (I64{source[base + 3]} << I64{24}) | (I64{source[base + 4]} << I64{32}) | (I64{source[base + 5]} << I64{40}) | (I64{source[base + 6]} << I64{48}) | (I64{source[base + 7]} << I64{56})
+            x: w ~ I64{0x0a0a0a0a0a0a0a0a}
+            if ((wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}) == I64{0} {
+                at += 8
+                skip
+            }
+            break
+        }
+        if at >= count { break }
+        if source[at - 1] == (U8{10}) {
+            prev: source[at - 2]
+            if (prev == (U8{125}) || prev == (U8{13})) && chunk_head_at(source, at) { return at }
+        }
         at += 1
     }
     -1
@@ -321,9 +349,9 @@ lex_source_chunks: fn(source: [U8], config_surface: Bool, allow_reserved_identif
 
 // lex_with_terminators on the admitted compiler threads.
 lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, threads: threads_mod.CompilerThreads) -> LexedThreads Err! {
-    // File workers already own one admitted lane. Don't build a chunk
-    // schedule and reassemble a single chunk on every file.
-    if threads_mod.compiler_threads_limit(threads) == 1 {
+    // File workers already own one admitted lane, and sources below 2 * CHUNK_MIN_BYTES
+    // always admit 1 worker. Don't build a chunk schedule and reassemble a single chunk.
+    if source.len() < 2 * CHUNK_MIN_BYTES || threads_mod.compiler_threads_limit(threads) == 1 {
         return lexed_threads_single(source, config_surface, allow_reserved_identifiers)
     }
     ^chunks: lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)!
@@ -376,6 +404,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
         line_starts.try_reserve(total_line_starts - line_starts.len()) !! ()
     }
     ^runs: [Int]{0}
+    runs.try_reserve(remapped.len() + 2) !! ()
     loop remapped.len() > 0 {
         ^output: threads_mod.compiler_threads_taken(^remapped)
         if output.tables.has_fences { tables.has_fences = true }
@@ -422,22 +451,38 @@ lex_chunk_parts: fn(source: [U8], config_surface: Bool, allow_reserved_identifie
 // Then every forward or backward delimiter match the scan and the
 // terminator pass make from inside the chunk ends inside it.
 chunk_delimiters_nest: fn(facts: [Int], first: Int, closed: Bool) -> Bool {
-    ^parens: 0
-    ^brackets: 0
-    ^braces: 0
-    ^index: first
-    loop index * 4 < facts.len() {
-        kind: facts[index * 4]
-        if kind == shared.TOKEN_LPAREN { parens += 1 }
-        if kind == shared.TOKEN_LBRACKET { brackets += 1 }
-        if kind == shared.TOKEN_LBRACE { braces += 1 }
-        if kind == shared.TOKEN_RPAREN { parens -= 1 }
-        if kind == shared.TOKEN_RBRACKET { brackets -= 1 }
-        if kind == shared.TOKEN_RBRACE { braces -= 1 }
-        if parens < 0 || brackets < 0 || braces < 0 { return false }
-        index += 1
+    facts_len: facts.len()
+    ^parens: I64{0}
+    ^brackets: I64{0}
+    ^braces: I64{0}
+    ^pos: first * 4
+    loop pos < facts_len {
+        kind: facts[pos]
+        if kind >= shared.TOKEN_RPAREN && kind <= shared.TOKEN_RBRACE {
+            if kind == {
+                shared.TOKEN_RPAREN -> {
+                    parens = wrapping(parens - I64{1})
+                    if parens < I64{0} { return false }
+                }
+                shared.TOKEN_RBRACKET -> {
+                    brackets = wrapping(brackets - I64{1})
+                    if brackets < I64{0} { return false }
+                }
+                else -> {
+                    braces = wrapping(braces - I64{1})
+                    if braces < I64{0} { return false }
+                }
+            }
+        } else if kind >= shared.TOKEN_LBRACE && kind <= shared.TOKEN_LBRACKET {
+            if kind == {
+                shared.TOKEN_LBRACE -> braces = wrapping(braces + I64{1})
+                shared.TOKEN_LPAREN -> parens = wrapping(parens + I64{1})
+                else -> brackets = wrapping(brackets + I64{1})
+            }
+        }
+        pos += 4
     }
-    !closed || (parens == 0 && brackets == 0 && braces == 0)
+    !closed || (parens == I64{0} && brackets == I64{0} && braces == I64{0})
 }
 
 // Lexes `source[from..<to]` into one `LexerChunkOutput`. A later chunk
@@ -447,6 +492,7 @@ chunk_delimiters_nest: fn(facts: [Int], first: Int, closed: Bool) -> Bool {
 lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool, from: Int, to: Int) -> ChunkOutput {
     last: to >= source.len()
     ^facts: [Int]{}
+    if to > from { facts.try_reserve((to - from) + 16) !! () }
     seed: from > 0
     seed_rbrace: if seed { chunk_rbrace_before(source, from) } else { -1 }
     previous_code: if seed { shared.TOKEN_RBRACE } else { -1 }
@@ -459,8 +505,8 @@ lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifie
     if !last {
         if scanned.stop != to { clean = false }
         end_rbrace: chunk_rbrace_before(source, to)
-        count: facts.len() /% 4
-        if end_rbrace < 0 || count == 0 || facts[(count - 1) * 4] != shared.TOKEN_RBRACE || facts[(count - 1) * 4 + 1] != end_rbrace || facts[(count - 1) * 4 + 2] != end_rbrace + 1 {
+        facts_len: facts.len()
+        if end_rbrace < 0 || facts_len < 4 || facts[facts_len - 4] != shared.TOKEN_RBRACE || facts[facts_len - 3] != end_rbrace || facts[facts_len - 2] != end_rbrace + 1 {
             clean = false
         }
     }
@@ -516,10 +562,16 @@ remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
 remap_name: fn(name: names.Name, map: [names.Name]) -> names.Name { map[names.name_index(name)] }
 
 remap_tokens: fn(tokens: ^[shared.Token], map: [names.Name], base: Int) {
-    loop index in 0..<tokens.len() {
-        tokens[index].text = remap_name(tokens[index].text, map)
-        tokens[index].decoded = remap_name(tokens[index].decoded, map)
+    count: tokens.len()
+    ^index: 0
+    loop index < count {
+        text_id: tokens[index].text.id
+        decoded_id: tokens[index].decoded.id
+        mapped_text: map[Int{text_id}]
+        tokens[index].text = mapped_text
+        tokens[index].decoded = if decoded_id == text_id { mapped_text } else { map[Int{decoded_id}] }
         if tokens[index].literal >= 0 { tokens[index].literal = tokens[index].literal + base }
+        index += 1
     }
 }
 

@@ -14,6 +14,8 @@ CoreWorker: struct {
     program: shared5.Program,
     body: shared5.Body,
     marks: CoreMarks,
+    kept: CorePart{CorePart{}},
+    kept_trees: [Int:Int]{[Int:Int]{}},
 }
 
 core_worker: fn(facts: CoreFacts) -> CoreWorker {
@@ -30,6 +32,7 @@ CoreMarks: struct {
     ty: [U8]{[U8]{}},
     always: [CoreAlways]{[CoreAlways]{}},
     candidates: [CoreCandidate]{[CoreCandidate]{}},
+    parts: [CorePart]{[CorePart]{}},
     // For the trace: bodies and bytes of source by the reason the full checker
     // took them (0: the core did; from 1000 on core_function_row's and
     // core_take's own reasons).
@@ -57,6 +60,20 @@ core_marks_join: fn(into: ^CoreMarks, part: CoreMarks) {
     loop candidate in part.candidates { into.candidates.push(candidate.copy()) }
     loop (why, count) in part.bodies { into.bodies[why] = (into.bodies.get(why) ?? 0) + count }
     loop (why, count) in part.bytes { into.bytes[why] = (into.bytes.get(why) ?? 0) + count }
+}
+
+// Joins one finished worker's marks and moves its kept bodies and type table
+// into `into.parts` without copying the program table.
+core_worker_finish: fn(into: ^CoreMarks, worker: ^^CoreWorker) {
+    ^owned: worker.move()
+    core_marks_join(^into, owned.marks)
+    if owned.kept.bodies.len() > 0 {
+        owned.kept.bodies.sort_by(fn(x: CoreKeptBody, y: CoreKeptBody) {
+            if x.at_module != y.at_module { x.at_module <=> y.at_module } else if x.start != y.start { x.start <=> y.start } else { x.function <=> y.function }
+        })
+        owned.kept.program.push(owned.program.move())
+        into.parts.push(owned.kept.move())
+    }
 }
 
 // Every declared type a type is made of. A type a worker made itself has a
@@ -141,7 +158,7 @@ core_function_row: fn(worker: ^[CoreWorker], program: ProgramTables, environment
     if worker.len() != 1 || program.core.len() != 1 { return -1 }
     method: kind == .Method(_, _)
     if (kind != foundation.TFuncKind.TopLevel && !method) || generics > 0 { return core_left(^worker, func, 1001) }
-    if func.compiler_generated || func.is_pure || func.is_reactive || func.is_comptime || func.marker_check || func.definition_module != "" || environment.definition_module != "" { return core_left(^worker, func, 1002) }
+    if func.compiler_generated || (!program.registration_graph.keep_direct && func.is_pure) || func.is_reactive || func.is_comptime || func.marker_check || func.definition_module != "" || environment.definition_module != "" { return core_left(^worker, func, 1002) }
     if Int{func.name.id} >= program.registration_graph.interner.names.texts.len() { return core_left(^worker, func, 1003) }
     at_module: scope_caller_row(environment, program.registration_graph)
     if at_module < 0 || at_module >= program.core[0].files.len() { return core_left(^worker, func, 1004) }
@@ -413,27 +430,10 @@ core_map_index: fn(body: shared5.Body, program: shared5.Program) -> Bool {
     false
 }
 
-// Checks the body and says what the whole-program rules need of it; None
-// leaves it to the full checker.
-core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, func: foundation.Func, row: Int, owner_key: String, calls: ^[CallSiteFact], references: ^[NameReferenceFact]) -> CoreStandIn? {
-    // Only a stream worker has one (sema_stream_worker).
-    if worker.len() != 1 || program.core.len() != 1 || row < 0 || row >= program.core[0].func_symbol.len() { return None }
-    at_module: scope_caller_row(environment, program.registration_graph)
-    if at_module < 0 || at_module >= program.core[0].files.len() { return None }
-    shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
-    if !shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func) {
-        ^_: core_left(^worker, func, worker[0].body.why)
-        return None
-    }
-    // The full checker owns diagnostics. Decline before exporting any facts.
-    if worker[0].body.reports.len() != 0 { return None }
-    if core_map_index(worker[0].body, worker[0].program) { return None }
-    ^owed: core_tidy_owed(worker[0].body, worker[0].program, tables)
-    if owed == 0 && core_keyed(worker[0].body, worker[0].program) { owed = 1107 }
-    if owed != 0 {
-        ^_: core_left(^worker, func, owed)
-        return None
-    }
+// Exports whole-program facts (calls, effects, const references, always-calls,
+// member uses) from an already-checked `worker[0].body`. Returns None and rolls
+// back `calls` if any fact requires full sema.
+core_finish_stand_in: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, func: foundation.Func, row: Int, owner_key: String, calls: ^[CallSiteFact], references: ^[NameReferenceFact]) -> CoreStandIn? {
     ^effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}, module_state: declarations_mod.TEffectModuleState{}}
     first_call: calls.len()
     // The facts before this place are answered by the call their row became.
@@ -497,6 +497,30 @@ core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeE
     ^_: core_left(^worker, func, 0)
     failure: core_plain_failure(program.core[0], row)
     Val(CoreStandIn{effects: effects, failure: FunctionFailureFacts{function_key: owner_key.copy(), direct: failure, edges: [String]{}, union_general: failure}})
+}
+
+// Checks the body and says what the whole-program rules need of it; None
+// leaves it to the full checker.
+core_take: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, func: foundation.Func, row: Int, owner_key: String, calls: ^[CallSiteFact], references: ^[NameReferenceFact]) -> CoreStandIn? {
+    // Only a stream worker has one (sema_stream_worker).
+    if worker.len() != 1 || program.core.len() != 1 || row < 0 || row >= program.core[0].func_symbol.len() { return None }
+    at_module: scope_caller_row(environment, program.registration_graph)
+    if at_module < 0 || at_module >= program.core[0].files.len() { return None }
+    shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
+    if !shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func) {
+        ^_: core_left(^worker, func, worker[0].body.why)
+        return None
+    }
+    // The full checker owns diagnostics. Decline before exporting any facts.
+    if worker[0].body.reports.len() != 0 { return None }
+    if core_map_index(worker[0].body, worker[0].program) { return None }
+    ^owed: core_tidy_owed(worker[0].body, worker[0].program, tables)
+    if owed == 0 && core_keyed(worker[0].body, worker[0].program) { owed = 1107 }
+    if owed != 0 {
+        ^_: core_left(^worker, func, owed)
+        return None
+    }
+    core_finish_stand_in(^worker, program, environment, tables, func, row, owner_key, ^calls, ^references)
 }
 }
 

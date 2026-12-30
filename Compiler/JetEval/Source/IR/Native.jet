@@ -32,8 +32,10 @@ use {
 use {
     backend: jet_backend.common
     build_static: jet_ir.build_static
+    build_types: jet_ir.build_types
     comptime_mod: jet_foundation.comptime_mod
     comptime_wire: jet_backend.comptime_wire
+    constants: jet_ir.constants
     diagnostic_mod: jet_foundation.diagnostic
     diagnostics: jet_foundation.diagnostics
     direct_bind: jet_backend.direct_bind
@@ -167,6 +169,17 @@ ImageReader: trait {
     loaded: fn(self, pid: Int, listing: String) -[FS, Env]>,
 }
 
+// One warm sealed replica process retained across waves in a session Child.
+// Always loads every resident image in order so its address space matches
+// the primary child for zero-cost promotion and incremental catchup.
+Replica: struct {
+    child: session_host.X64ComptimeChild,
+    residents_loaded: Int{0},
+    last_batch_high: Int{0},
+    cells: Cells{Cells{}},
+    stops: Int{0},
+}
+
 // One child: the entry program bound to the image (`stub`, bound once,
 // its image part mapped from the image's file when it spawns); `base` the
 // page the next batch loads at, `generation` counting the child's spawns,
@@ -179,6 +192,7 @@ Child: struct {
     generation: Int,
     failure: String,
     residents: Residents{Residents{}},
+    replicas: [Replica]{[Replica]{}},
 }
 
 // Addresses belong to one sealed child, never to the relocatable cache.
@@ -200,6 +214,18 @@ Cells: struct {
     capacity: Int{0},
     next: Int{0},
     remaining: Int{0},
+}
+
+priv PackedConstTemplate: struct {
+    bytes: [U8],
+    root_size: Int,
+    reloc_offsets: [Int],
+    reloc_targets: [Int],
+}
+
+priv ConstCacheEntry: struct {
+    address: Int,
+    root: [U8],
 }
 
 // One loaded batch: per item its wrapper's address (0: none), result row
@@ -240,6 +266,10 @@ Program: struct {
     // word, which the console reads at a stop; empty and 0 otherwise.
     facts: [U8]{[U8]{}},
     steps: Int{0},
+    // Cached unrelocated templates and per-child frozen addresses for pure
+    // HOST_CONSTANT aggregates in this batch (immutable across calls).
+    const_templates: [String:PackedConstTemplate]{[String:PackedConstTemplate]{}},
+    const_cache: [String:ConstCacheEntry]{[String:ConstCacheEntry]{}},
 }
 
 // Opens a native session over the runtime image `file`, which `reader`
@@ -340,10 +370,18 @@ home_return: fn(home: ^ChildHome, back: ^^Child) {
     answer2(home.waiting.remove(0, .Slot), Answer{child: Val(back.move())})
 }
 
+priv replicas_close: fn(replicas: ^[Replica]) {
+    loop {
+        ^replica: replicas.pop() ?? break
+        session_host.x64_comptime_close(^replica.child)
+    }
+}
+
 // Ends the child of `home` (EXIT, then wait4) when it is home; a later
 // batch spawns a fresh one.
 home_close: fn(home: ^ChildHome) {
     ^held: home.child.pop() ?? return
+    replicas_close(^held.replicas)
     session_host.x64_comptime_close(^held.child)
     held.residents = Residents{}
     home.child.push(held)
@@ -542,6 +580,7 @@ start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
         c.stub = bound.executable.move()
         c.stub_listing = stub_listing(c.stub)
     }
+    replicas_close(^c.replicas)
     session_host.x64_comptime_close(^c.child)
     spawned: native_spawn(c, session, stdout)
     c.child = spawned.move()
@@ -549,6 +588,20 @@ start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
     if c.failure != "" { return false }
     c.generation += 1
     true
+}
+
+// Spawns a bare sealed replica with the stub entry program only. Resident and
+// batch images load in parallel across replicas afterwards (native_replica_catchup).
+priv native_spawn_bare: fn(c: Child, session: shared.Session) -> session_host.X64ComptimeChild {
+    ^spawned: session_host.x64_comptime_spawn(c.stub, false, build_debug.debug_tracer())
+    if spawned.failure != "" {
+        session_host.x64_comptime_close(^spawned)
+        return spawned
+    }
+    spawned.stdout = [U8]{}
+    spawned.stderr = [U8]{}
+    loaded2(session, spawned.pid, c.stub_listing)
+    spawned
 }
 
 // A replacement session child needs every resident image for future batches.
@@ -1064,7 +1117,7 @@ load_staged: fn(built: ^^shared.IRComptime, config: shared.Config, fragments: ^F
         program.entries = entries.move()
         return program
     }
-    load_on(^program, ^lent, session, code, names, entries, pointer, threads, x64_inc, ^fragments, helper_end, owned.items, trace_sink)
+    load_on(^program, ^lent, session, code, names, entries, pointer, threads, x64_inc, ^fragments, helper_end, owned.items, live, trace_sink)
     give_back(session, config.runtime_execution, lent)
     program
 }
@@ -1136,7 +1189,7 @@ load_staged: fn(built: ^^shared.IRComptime, config: shared.Config, fragments: ^F
 // The load of jet_eval_native_load into the child `c` lent to it: `batch_code`
 // holds the batch's wrappers, named by `names`, and `items` their entries,
 // which `program` takes once they are bound.
-load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^^shared3.Module, names: [String], items: ^^[Int], pointer: Int, threads: threads_mod.CompilerThreads, x64_inc: incremental_x64.IRX64IncrementalConfig, fragments: ^Fragments, helper_end: Int, item_rows: [Int], trace_sink: trace.CompilerTraceSink?) {
+load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^^shared3.Module, names: [String], items: ^^[Int], pointer: Int, threads: threads_mod.CompilerThreads, x64_inc: incremental_x64.IRX64IncrementalConfig, fragments: ^Fragments, helper_end: Int, item_rows: [Int], live: [Bool], trace_sink: trace.CompilerTraceSink?) {
     ^code: batch_code.move()
     ^entries: items.move()
     if !start2(^c, session, program.runtime_execution) {
@@ -1145,7 +1198,7 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
         return
     }
     foundation.compiler_transfer_rows<foundation.Interner>(^code.interner, ^program.types.interner)
-    missing(^code, session)
+    missing(^code, session, live)
     // The executable's entry, which the binder requires; it names every
     // wrapper so none is dropped as unreachable.
     ^none: shared3.function_new(^code, "{PREFIX}none", "{PREFIX}none", "{PREFIX}none", "", 0)
@@ -1419,7 +1472,7 @@ wrapper2: fn(code: ^shared3.Module, name: String, id: Int, params: [Int], result
 // it was before the batch ran, and the rest of the batch binds. The image is
 // asked once for each name the batch calls (x64_runtime_image_defines), as
 // its bind looks the name up.
-missing: fn(code: ^shared3.Module, session: shared.Session) {
+missing: fn(code: ^shared3.Module, session: shared.Session, live: [Bool]{[Bool]{}}) {
     // Whether each name of `code` is a function's symbol or name.
     name_total: names_mod.name_count(code.names)
     ^own: [Bool]{}
@@ -1434,6 +1487,7 @@ missing: fn(code: ^shared3.Module, session: shared.Session) {
     ^asked: [Int]{}
     ^asked_at: [Int:Int]{}
     loop id in 0..<code.functions.len() {
+        if id < live.len() && !live[id] { skip }
         loop at in 0..<code.functions[id].op.len() {
             if code.functions[id].op[at] != .CallRuntime { skip }
             name: code.functions[id].a[at]
@@ -1511,11 +1565,14 @@ run2: fn(program: ^Program, item: Int, args: [foundation.TComptimeValue], config
     run_batched(^batch, ^program, item, args, ^config, span, column)
 }
 
-// A flush borrows one primary child. Extra sealed children live only for
-// this image; each has a separate result slab and is idle between waves.
+// A flush borrows one primary child and any warm sealed replicas retained
+// across waves in that session Child. Each lane keeps its own result slab.
 Lane: struct {
     child: session_host.X64ComptimeChild,
     cells: Cells,
+    residents_loaded: Int{0},
+    last_batch_high: Int{0},
+    stops: Int{0},
 }
 
 Flight: struct {
@@ -1525,6 +1582,9 @@ Flight: struct {
     primary: Bool,
     state: shared.IRState,
     cells: Cells,
+    residents_loaded: Int{0},
+    last_batch_high: Int{0},
+    stops: Int{0},
     cell: Int{0},
     reply: [U8]?{None},
 }
@@ -1535,6 +1595,8 @@ Batch: struct {
     idle: [Lane]{[Lane]{}},
     flights: [Flight]{[Flight]{}},
     limited: Bool{false},
+    initialized: Bool{false},
+    respawns: Int{0},
 }
 
 batch_close: fn(batch: ^Batch) {
@@ -1545,9 +1607,28 @@ batch_close: fn(batch: ^Batch) {
         session_host.x64_comptime_reap(^pending.state.child, true)
         session_host.x64_comptime_close(^pending.state.child)
     }
-    loop {
-        ^lane: batch.idle.pop() ?? break
-        session_host.x64_comptime_close(^lane.child)
+    // Return healthy sealed replicas to the session Child so subsequent waves
+    // reuse them with a single incremental SHM_LOAD instead of re-spawning.
+    if batch.held.len() > 0 && batch.held[0].child.pid > 0 {
+        loop {
+            ^lane: batch.idle.pop() ?? break
+            if lane.child.pid > 0 && lane.child.failure == "" {
+                batch.held[0].replicas.push(Replica{
+                    child: lane.child.move(),
+                    residents_loaded: lane.residents_loaded,
+                    last_batch_high: lane.last_batch_high,
+                    cells: Cells{},
+                    stops: lane.stops,
+                })
+            } else {
+                session_host.x64_comptime_close(^lane.child)
+            }
+        }
+    } else {
+        loop {
+            ^lane: batch.idle.pop() ?? break
+            session_host.x64_comptime_close(^lane.child)
+        }
     }
     lent: batch.held.pop() ?? return
     session: replace(^batch.session, None) ?? panic("a sealed child lost its lending session")
@@ -1717,6 +1798,171 @@ priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions
     assert_eq([loop held in residents.ranges { held.start }], [Int]{0x1000, 0x2100, 0x2200, 0x4300})
 }
 
+// Catches one sealed replica up to every resident image of `c` and the
+// current non-resident batch `program`, so its address space matches the
+// primary child identically. Safe to run in parallel across distinct replicas.
+priv native_replica_catchup: fn(replica: ^^Replica, c: Child, program: Program, session: shared.Session) -> Lane {
+    rep: replica.move()
+    ^child: rep.child.move()
+    ^loaded_residents: rep.residents_loaded
+    ^last_batch_high: rep.last_batch_high
+    target_residents: c.residents.images.len()
+    loop loaded_residents < target_residents {
+        failure: session_host.x64_comptime_load(^child, c.residents.images[loaded_residents])
+        if failure != "" {
+            session_host.x64_comptime_reap(^child, true)
+            child.failure = failure.move()
+            return Lane{child: child.move(), cells: Cells{}}
+        }
+        loaded2(session, child.pid, c.residents.listings[loaded_residents])
+        loaded_residents += 1
+    }
+    if !program.resident_image && last_batch_high < program.code.high {
+        failure: session_host.x64_comptime_load(^child, program.code)
+        if failure != "" {
+            session_host.x64_comptime_reap(^child, true)
+            child.failure = failure.move()
+            return Lane{child: child.move(), cells: Cells{}}
+        }
+        loaded2(session, child.pid, program.listing)
+        last_batch_high = program.code.high
+    }
+    Lane{
+        child: child.move(),
+        cells: Cells{capacity: program.cells.capacity},
+        residents_loaded: loaded_residents,
+        last_batch_high: last_batch_high,
+        stops: rep.stops,
+    }
+}
+
+priv native_catchup_parts: fn(replicas: ^[Replica], c: Child, program: Program, session: shared.Session, out: ^[Lane]) {
+    rep: replicas.pop() ?? return
+    if replicas.len() == 0 {
+        out.push(native_replica_catchup(^^rep, c, program, session))
+        return
+    }
+    jet_eval_catchup_group: #Task(.Group) {
+        head: #Task native_replica_catchup(^^rep, c, program, session)
+        native_catchup_parts(^replicas, c, program, session, ^out)
+        out.push(threads_mod.compiler_threads_joined(^^head))
+    }
+}
+
+priv empty_flight: fn() -> Flight {
+    Flight{
+        item: -1,
+        entry: 0,
+        size: -1,
+        primary: false,
+        state: shared.IRState{
+            child: session_host.X64ComptimeChild{},
+            pages: [[U8]]{},
+            page_rows: [Int:Int]{},
+            step_limit: 0,
+            stdout: "",
+            stderr: "",
+            max_depth: 0,
+            runtime_execution: false,
+            eval_entry: false,
+            impure: false,
+            host_held: false,
+            span: foundation.Span{start: 0, end: 0},
+            failure: None,
+            internal_problem: None,
+            exit_code: None,
+        },
+        cells: Cells{},
+    }
+}
+
+priv native_receive_one: fn(job: ^^Flight) -> Flight {
+    ^flight: job.move()
+    flight.reply = session_host.x64_comptime_receive(^flight.state.child)
+    if flight.reply == None { shared.ended(^flight.state) }
+    flight
+}
+
+priv native_receive_flights: fn(jobs: ^[Flight], done: ^[Flight]) {
+    job: jobs.pop() ?? return
+    if jobs.len() == 0 {
+        done.push(native_receive_one(^^job))
+        return
+    }
+    jet_eval_recv_group: #Task(.Group) {
+        head: #Task native_receive_one(^^job)
+        native_receive_flights(^jobs, ^done)
+        done.push(threads_mod.compiler_threads_joined(^^head))
+    }
+}
+
+priv native_try_answer_const_flight: fn(flight: ^Flight, program: ^Program) -> Bool {
+    reply: flight.reply.copy() ?? return false
+    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_HOST { return false }
+    if comptime_wire.x64_comptime_word(reply, 8) != comptime_wire.X64_COMPTIME_HOST_CONSTANT { return false }
+    operands: comptime_wire.x64_comptime_word(reply, 16)
+    count: comptime_wire.x64_comptime_word(reply, 24)
+    result: comptime_wire.x64_comptime_word(reply, 32)
+    if count != 2 || operands <= 0 || operands + 16 > USER_END { return false }
+    forget(^flight.state)
+    bytes: shared.ir_bytes(^flight.state, operands, 16) ?? return false
+    row_word: comptime_wire.x64_comptime_word(bytes, 0)
+    key_word: comptime_wire.x64_comptime_word(bytes, 8)
+    row_key: shared.ir_text(^flight.state, row_word) ?? return false
+    key: shared.ir_text(^flight.state, key_word) ?? return false
+    if ir_failed(flight.state) { return false }
+    dst_row: names_mod.name_column_value(program.types.type_rows_keys, program.types.type_rows, row_key) ?? return false
+    if dst_row < 0 || dst_row >= program.types.types.len() || program.types.types[dst_row].kind != .Aggregate { return false }
+    at: shared3.constant_row(program.layouts, key) ?? return false
+    answer: native_const_from_template(^flight.state, ^program, dst_row, key, at, result) ?? return false
+    if ir_failed(flight.state) { return false }
+    flight.reply = None
+    if !command(^flight.state, comptime_wire.X64_COMPTIME_RETURN, [Int]{answer}, [U8]{}) {
+        shared.ended(^flight.state)
+        return false
+    }
+    true
+}
+
+// When multiple flights in a wave pause at pure HOST_CONSTANT reads (such as
+// sibling constants reading CORE_DECLARATIONS), answer them together from one
+// shared packed template and resume their child executions in parallel.
+priv native_advance_const_flights: fn(flights: ^[Flight], program: ^Program) {
+    if flights.len() < 2 { return }
+    loop _ in 0..<4 {
+        ^const_indices: [Int]{}
+        loop (idx, flight) in flights {
+            if flight.reply == .Val(reply) && comptime_wire.x64_comptime_word(reply, 0) == comptime_wire.X64_COMPTIME_HOST && comptime_wire.x64_comptime_word(reply, 8) == comptime_wire.X64_COMPTIME_HOST_CONSTANT {
+                const_indices.push(idx)
+            }
+        }
+        if const_indices.len() < 2 { return }
+        ^resumed_mask: [loop _ in 0..<flights.len() { false }]
+        ^resumed_count: 0
+        loop idx in const_indices {
+            if native_try_answer_const_flight(^flights[idx], ^program) {
+                resumed_mask[idx] = true
+                resumed_count += 1
+            }
+        }
+        if resumed_count == 0 { return }
+        ^waiting: [Flight]{}
+        ^waiting_indices: [Int]{}
+        loop idx in 0..<flights.len() {
+            if resumed_mask[idx] {
+                waiting_indices.push(idx)
+                waiting.push(replace(^flights[idx], empty_flight()))
+            }
+        }
+        waiting.reverse()
+        ^received: [Flight]{}
+        native_receive_flights(^waiting, ^received)
+        loop idx in waiting_indices {
+            flights[idx] = received.pop() ?? panic("a resumed comptime flight lost its child")
+        }
+    }
+}
+
 // The driver has checked the dependency and effect barriers for this
 // contiguous window. A generation change needs the ordinary reload path.
 // A failed optional replica reduces width, never changes a user's result.
@@ -1734,27 +1980,50 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
         batch.held.push(lent)
     }
     if batch.held[0].child.pid <= 0 || batch.held[0].generation != program.generation { return }
-    ^replay: [Int]?{None}
-    loop !batch.limited && batch.idle.len() + 1 < calls.len() {
-        if replay == None {
-            replay = Val(native_replica_images(batch.held[0].residents.images, program.functions, program.resident_count, program.resident_image))
+    ^to_catchup: [Replica]{}
+    loop {
+        ^rep: batch.held[0].replicas.pop() ?? break
+        if rep.child.pid > 0 && rep.child.failure == "" {
+            to_catchup.push(^^rep)
+        } else {
+            session_host.x64_comptime_close(^rep.child)
         }
-        ^child: native_spawn(batch.held[0], session, false, replay)
-        if child.failure == "" && !program.resident_image {
-            failure: session_host.x64_comptime_load(^child, program.code)
-            if failure == "" {
-                loaded2(session, child.pid, program.listing)
-            } else {
-                session_host.x64_comptime_reap(^child, true)
-                child.failure = failure
-            }
+    }
+    want: calls.len() - 1
+    existing: batch.idle.len() + to_catchup.len()
+    ^need: 0
+    if !batch.limited {
+        if !batch.initialized {
+            batch.initialized = true
+            if want > existing { need = want - existing }
+        } else if existing == 0 && batch.respawns < 1 {
+            batch.respawns += 1
+            need = if want > 3 { 3 } else { want }
         }
+    }
+    // Spawn bare replicas sequentially (Loader maps the stub at its fixed vaddr),
+    // then load all missing resident/batch images into them in parallel.
+    loop _ in 0..<need {
+        ^child: native_spawn_bare(batch.held[0], session)
         if child.failure != "" {
             session_host.x64_comptime_close(^child)
             batch.limited = true
             break
         }
-        batch.idle.push(Lane{child: child.move(), cells: Cells{capacity: program.cells.capacity}})
+        to_catchup.push(Replica{child: child.move(), residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
+    }
+    if to_catchup.len() > 0 {
+        ^caught: [Lane]{}
+        native_catchup_parts(^to_catchup, batch.held[0], program, session, ^caught)
+        loop {
+            ^lane: caught.pop() ?? break
+            if lane.child.failure != "" || lane.child.pid <= 0 {
+                session_host.x64_comptime_close(^lane.child)
+                batch.limited = true
+            } else {
+                batch.idle.push(^^lane)
+            }
+        }
     }
     if batch.idle.len() == 0 { return }
     ^jobs: [Flight]{}
@@ -1768,7 +2037,17 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
             Lane{child: replace(^batch.held[0].child, session_host.X64ComptimeChild{}), cells: program.cells.copy()}
         } else { batch.idle.pop() ?? break }
         state.child = lane.child.move()
-        jobs.push(Flight{item: item, entry: program.entries[item], size: size, primary: offset == 0, state: state.move(), cells: lane.cells.move()})
+        jobs.push(Flight{
+            item: item,
+            entry: program.entries[item],
+            size: size,
+            primary: offset == 0,
+            state: state.move(),
+            cells: lane.cells.move(),
+            residents_loaded: lane.residents_loaded,
+            last_batch_high: lane.last_batch_high,
+            stops: lane.stops,
+        })
     }
     jobs.reverse()
     native_flights(^jobs, ^batch.flights)
@@ -1777,25 +2056,44 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
 run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.TComptimeValue], config: ^shared.Config, span: foundation.Span, column: foundation.TComptimeValue{foundation.TComptimeValue.Unit}) -> shared.IRResult {
     sealed: !program.runtime_execution && !config.impure && !config.host_held
     if batch.flights.len() > 0 {
+        if batch.flights.len() > 1 { native_advance_const_flights(^batch.flights, ^program) }
         flight: batch.flights.pop() ?? panic("a sealed comptime call lost its child")
         if !sealed || flight.item != item || flight.state.step_limit != config.fuel { panic("out-of-order sealed comptime call") }
         ^running: flight.state.move()
         running.effect_call = config.effect_call.copy()
         value: if flight.reply != None {
-            native_decode(^running, ^program.types, program.layouts, ^config, program.results[item], flight.cell, flight.reply)
+            native_decode(^running, ^program, ^config, program.results[item], flight.cell, flight.reply)
         } else { None }
         native_settle(^running, program)
-        reusable: running.child.pid > 0 && !ir_failed(running) && running.stderr == ""
+        // A clean STOP leaves the child serving at comptime_serve_loop; reuse
+        // up to a small stop cap instead of destroying and respawning it.
+        next_stops: if ir_failed(running) { flight.stops + 1 } else { flight.stops }
+        reusable: running.child.pid > 0 && running.child.failure == "" && running.stderr == "" && (!ir_failed(running) || next_stops < 16)
         if flight.primary {
             program.cells = flight.cells.move()
             batch.held[0].child = replace(^running.child, session_host.X64ComptimeChild{})
             if !reusable {
-                lent: batch.held.pop() ?? panic("a primary call lost its loan")
-                lender: replace(^batch.session, None) ?? panic("a primary call lost its session")
-                give_back(lender, false, lent)
+                if batch.idle.len() > 0 {
+                    // Promote an identical warm replica to primary at zero cost,
+                    // keeping the generation and remaining replicas alive.
+                    session_host.x64_comptime_close(^batch.held[0].child)
+                    promoted: batch.idle.pop() ?? panic("expected an idle replica to promote")
+                    batch.held[0].child = promoted.child.move()
+                    program.cells = promoted.cells.move()
+                } else {
+                    lent: batch.held.pop() ?? panic("a primary call lost its loan")
+                    lender: replace(^batch.session, None) ?? panic("a primary call lost its session")
+                    give_back(lender, false, lent)
+                }
             }
         } else if reusable {
-            batch.idle.push(Lane{child: replace(^running.child, session_host.X64ComptimeChild{}), cells: flight.cells.move()})
+            batch.idle.push(Lane{
+                child: replace(^running.child, session_host.X64ComptimeChild{}),
+                cells: flight.cells.move(),
+                residents_loaded: flight.residents_loaded,
+                last_batch_high: flight.last_batch_high,
+                stops: next_stops,
+            })
         } else {
             session_host.x64_comptime_close(^running.child)
         }
@@ -1826,6 +2124,12 @@ run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.T
         shared.ir_unsupported(^s, "compile-time code without the runtime image (jet_runtime.image)")
         return ir_result(s, None)
     }
+    if sealed && lent.child.pid <= 0 && lent.generation == program.generation && batch.idle.len() > 0 {
+        session_host.x64_comptime_close(^lent.child)
+        promoted: batch.idle.pop() ?? panic("expected an idle replica to promote")
+        lent.child = promoted.child.move()
+        program.cells = promoted.cells.move()
+    }
     if !ready2(^s, ^lent, session, ^program) {
         batch.session = None
         give_back(session, program.runtime_execution, lent)
@@ -1838,7 +2142,14 @@ run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.T
     value: run_call(^s, ^program, item, args, ^config, column)
     lent.child = s.child.move()
     s.child = session_host.X64ComptimeChild{}
-    if sealed && lent.child.pid > 0 && !ir_failed(s) && s.stderr == "" {
+    if sealed && lent.child.pid > 0 && lent.child.failure == "" && s.stderr == "" {
+        if batch.session == None { batch.session = Val(session) }
+        batch.held.push(lent)
+    } else if sealed && lent.generation == program.generation && batch.idle.len() > 0 {
+        session_host.x64_comptime_close(^lent.child)
+        promoted: batch.idle.pop() ?? panic("expected an idle replica to promote")
+        lent.child = promoted.child.move()
+        program.cells = promoted.cells.move()
         if batch.session == None { batch.session = Val(session) }
         batch.held.push(lent)
     } else {
@@ -1905,7 +2216,11 @@ run_call: fn(s: ^shared.IRState, program: ^Program, item: Int, args: [foundation
     if program.facts.len() > 0 {
         build_debug.tell(build_debug.Event{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: what2(program)})
     }
-    value: call2(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args, ^config, column, ^program.cells)
+    item_params: program.params[item].copy()
+    item_sizes: program.sizes[item].copy()
+    item_entry: program.entries[item]
+    item_result: program.results[item]
+    value: call2(^s, ^program, item_params, item_sizes, item_entry, item_result, args, ^config, column)
     native_settle(^s, program)
     value
 }
@@ -1923,13 +2238,14 @@ priv native_settle: fn(s: ^shared.IRState, program: Program) {
     }
 }
 
-// A rule column is an immutable list of records, recursively containing
-// lists, records, texts, optional targets and scalar words. Use JetIR's
-// frozen objects, but resolve Type handles in this call's host table: they
-// cannot be embedded in the batch's static data or shared across calls.
+// Frozen value packer for rule columns, host constants, Type handles, and
+// host method answers. Packs the whole value graph (including nested Type
+// handles, lists, byte buffers, strings, options, results, enums, structs and
+// tuples) into one contiguous child allocation with a single bulk transfer.
 Column: struct {
     data: shared3.StaticBuild,
-    texts: shared3.Module,
+    text_bytes: [U8]{[U8]{}},
+    text_offsets: [String:Int]{[String:Int]{}},
     records: [Int:Int]{[Int:Int]{}},
     members: [[shared3.Member]]{[[shared3.Member]]{}},
     names: [[String]]{[[String]]{}},
@@ -1937,52 +2253,167 @@ Column: struct {
     options: [Int:Bool]{[Int:Bool]{}},
     payloads: [Int:Int]{[Int:Int]{}},
     handles: [Int:Bool]{[Int:Bool]{}},
-    addresses: [U32:Int]{[U32:Int]{}},
+    type_def_size: Int{-1},
+    type_def_members: [shared3.Member]{[shared3.Member]{}},
+    type_def_names: [String]{[String]{}},
+    pending_type_keys: [String]{[String]{}},
+    pending_type_objs: [Int]{[Int]{}},
+    pending_type_identities: [String]{[String]{}},
+    pending_type_map: [String:Int]{[String:Int]{}},
+}
+
+priv native_pack_new: fn() -> Column {
+    Column{data: shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}}
+}
+
+// Fast frozen String writer: inline <= 23 bytes written directly; longer texts
+// bulk-appended into `pack.text_bytes` (deduplicating short <= 256B strings)
+// with immortal view tag 0x90 (144) and zero byte-by-byte copy loops.
+priv native_pack_text: fn(pack: ^Column, object: Int, offset: Int, text: String) {
+    raw: text.bytes()
+    length: raw.len()
+    if length == 0 { return }
+    if length <= 23 {
+        loop index in 0..<length {
+            pack.data.bytes[object][offset + index] = raw[index]
+        }
+        pack.data.bytes[object][offset + 23] = U8{192 + length}
+        return
+    }
+    ^text_offset: 0
+    if length <= 256 {
+        if pack.text_offsets.get(text) == .Val(found) {
+            text_offset = found
+        } else {
+            text_offset = pack.text_bytes.len()
+            pack.text_offsets[text.copy()] = text_offset
+            pack.text_bytes.extend(raw)
+        }
+    } else {
+        text_offset = pack.text_bytes.len()
+        pack.text_bytes.extend(raw)
+    }
+    shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: 0, target: text_offset, local: false}, 8)
+    shared3.static_put(^pack.data, object, offset + 8, shared3.StaticWord{word: length}, 8)
+    pack.data.bytes[object][offset + 23] = U8{144}
+}
+
+priv native_pack_type_ensure: fn(types: ^shared3.Module, p: shared3.Program, pack: ^Column) -> Bool {
+    if pack.type_def_size >= 0 { return true }
+    definition: shared3.type_def(p, "Type") ?? return false
+    placed: build_types.struct_members_in(^types, p, definition, [foundation.TypeID]{}, [String]{}, true) ?? return false
+    if placed.alignment > 8 { return false }
+    pack.type_def_size = placed.size
+    pack.type_def_names = [loop member in placed.members { shared3.name2(types, member.name) }]
+    pack.type_def_members = placed.members.move()
+    true
+}
+
+priv native_type_identity_of: fn(fields: [comptime_mod.TComptimeField]) -> String {
+    loop field in fields {
+        if field.name == "identity" && field.value == .String(id) { return id.copy() }
+    }
+    ""
+}
+
+priv native_pack_type_fields: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, pack: ^Column, object: Int, fields: [comptime_mod.TComptimeField], allow_fallback: Bool) -> Bool {
+    ^ordered: fields.len() == pack.type_def_names.len()
+    if ordered {
+        loop (fi, field) in fields {
+            if field.name != pack.type_def_names[fi] {
+                ordered = false
+                break
+            }
+        }
+    }
+    ^positions: [String:Int]{}
+    if !ordered {
+        loop (fi, field) in fields {
+            if !positions.has_key(field.name) { positions[field.name.copy()] = fi }
+        }
+    }
+    loop mi in 0..<pack.type_def_members.len() {
+        member: pack.type_def_members[mi].copy()
+        ^fi: mi
+        if !ordered {
+            if positions.get(pack.type_def_names[mi]) == .Val(found) {
+                fi = found
+            } else {
+                return false
+            }
+        }
+        if member.boxed {
+            wrapper: build_static.static_box2(^pack.data, types.types[member.ty].size)
+            shared3.static_put(^pack.data, object, member.offset, build_static.static_box_word(wrapper), 8)
+            if !native_column_store(^s, ^types, p, ^pack, wrapper, build_static.STATIC_BOX_HEADER, member.ty, fields[fi].value, allow_fallback) { return false }
+        } else {
+            if !native_column_store(^s, ^types, p, ^pack, object, member.offset, member.ty, fields[fi].value, allow_fallback) { return false }
+        }
+    }
+    true
+}
+
+// Inline a Type handle directly inside `pack.data` so repeated Type handles
+// share one child address and zero per-Type IPC round-trips occur. Addresses
+// are published into `s.type_row_keys` only after `native_pack_commit` succeeds.
+priv native_pack_type_object: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, pack: ^Column, value: foundation.TComptimeValue, fields: [comptime_mod.TComptimeField], allow_fallback: Bool) -> shared3.StaticWord? {
+    key: if comptime_mod.type_id_row(value) == .Val(handle) { "Type#{handle.id}" } else { shared3.static_literal_key(value) }
+    known: names_mod.name_column_value(s.type_row_keys, s.type_rows, key) ?? 0
+    if known > 0 { return Val(shared3.StaticWord{word: known}) }
+    if pack.pending_type_map.get(key) == .Val(existing_obj) {
+        return Val(shared3.StaticWord{word: 0, target: existing_obj, local: true})
+    }
+    if !native_pack_type_ensure(^types, p, ^pack) { return None }
+    obj: shared3.static_new(^pack.data, pack.type_def_size)
+    pack.pending_type_map[key.copy()] = obj
+    pack.pending_type_keys.push(key)
+    pack.pending_type_objs.push(obj)
+    pack.pending_type_identities.push(native_type_identity_of(fields))
+    if !native_pack_type_fields(^s, ^types, p, ^pack, obj, fields, allow_fallback) { return None }
+    Val(shared3.StaticWord{word: 0, target: obj, local: true})
 }
 
 // Walk fields by reference. Extracting a field as an owned value here
 // would copy the entire remaining subtree at each level.
 priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, pack: ^Column, object: Int, offset: Int, row: Int, value: foundation.TComptimeValue, allow_fallback: Bool{false}) -> Bool {
     kind: types.types[row].kind
-    if allow_fallback && kind == .Unit { return true }
-    if kind == .Pointer && (value == .Present(_) || value == .Failed(_)) {
-        if !pack.options.has_key(row) {
-            checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
-            pack.options[row] = shared3.type_view2(types, p, checked) == .Option(_)
-        }
-        // An absent pointer Option is the zero word already in the object.
-        // Do not demand a payload layout until a present value needs one.
-        if pack.options[row] && value == .Failed(_) { return true }
-        if pack.options[row] && value == .Present(payload) {
-            if !pack.payloads.has_key(row) {
-                checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
-                if shared3.type_view2(types, p, checked) == .Option(inner) {
-                    pack.payloads[row] = shared3.value_type2(^types, p, inner) ?? return false
-                } else { return false }
-            }
-            inner_row: pack.payloads[row]
-            box: build_static.static_box2(^pack.data, types.types[inner_row].size)
-            shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
-            return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, payload, allow_fallback)
-        }
-    }
-    if allow_fallback && kind == .Pointer { return false }
-    if allow_fallback && kind == .Bool {
+    if kind == .Unit { return true }
+    if kind == .Bool {
         if value == .Bool(flag) {
             shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: if flag { 1 } else { 0 }}, shared.ir_width(types.types[row]))
             return true
         }
         return false
     }
-    if allow_fallback && kind == .Char {
+    if kind == .Char {
         if value == .Char(code) {
             shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: code}, shared.ir_width(types.types[row]))
             return true
         }
         return false
     }
-    if allow_fallback && kind == .Int {
+    if kind == .Float || kind == .Float32 {
+        if value == .Float(number, _) {
+            bits: constants.float_constant_bits(number, kind == .Float32)
+            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: bits}, shared.ir_width(types.types[row]))
+            return true
+        }
+        return false
+    }
+    if kind == .Int {
         if value == .Int(number) {
+            if ir_inline(number) {
+                shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: number}, 8)
+                return true
+            }
+            if build_static.static_big_int(^pack.data, number) == .Val(big_word) {
+                shared3.static_put(^pack.data, object, offset, big_word, 8)
+                return true
+            }
+            return false
+        }
+        if value == .BigInt(decimal) {
+            number: Int.parse(decimal) !! return false
             if ir_inline(number) {
                 shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: number}, 8)
                 return true
@@ -1994,26 +2425,146 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
         }
         return false
     }
-    // Mirror the host's canonical Type#id lookup for this column only.
-    // First use always goes through the host so other arguments and
-    // subsequent host queries observe exactly the same child address.
-    if kind == .Word && value == .Struct(_, _) {
-        if !pack.handles.has_key(row) { pack.handles[row] = shared3.type_handle_row(types, p, row) }
-        if pack.handles[row] && comptime_mod.type_id_row(value) == .Val(handle) {
-            if !pack.addresses.has_key(handle.id) {
-                pack.addresses[handle.id] = shared.ir_host_store(^types, p, ^s, value, row, 0) ?? return false
+    if kind == .Pointer {
+        if pack.options.get(row) ?? false {
+            if value == .Failed(_) { return true }
+            if !pack.payloads.has_key(row) {
+                checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+                if shared3.type_view2(types, p, checked) == .Option(inner) {
+                    pack.payloads[row] = shared3.value_type2(^types, p, inner) ?? return false
+                } else { return false }
             }
-            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: pack.addresses[handle.id]}, shared.ir_width(types.types[row]))
+            inner_row: pack.payloads[row]
+            box: build_static.static_box2(^pack.data, types.types[inner_row].size)
+            shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
+            if value == .Present(payload) {
+                return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, payload, allow_fallback)
+            }
+            return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, value, allow_fallback)
+        }
+        checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+        if shared3.default_err(types, p, checked) { return false }
+        checked_view: shared3.type_view2(types, p, checked)
+        if checked_view == .Option(inner) {
+            pack.options[row] = true
+            if value == .Failed(_) { return true }
+            inner_row: shared3.value_type2(^types, p, inner) ?? return false
+            pack.payloads[row] = inner_row
+            box: build_static.static_box2(^pack.data, types.types[inner_row].size)
+            shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
+            if value == .Present(payload) {
+                return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, payload, allow_fallback)
+            }
+            return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, value, allow_fallback)
+        }
+        pack.options[row] = false
+        if checked_view == .Result(ok_ty, err_ty) {
+            ok_row: shared3.value_type2(^types, p, ok_ty) ?? return false
+            err_row: shared3.value_type2(^types, p, err_ty) ?? return false
+            widest: if types.types[ok_row].size > types.types[err_row].size { types.types[ok_row].size } else { types.types[err_row].size }
+            if value == .Failed(report) {
+                if report == .Told(told) {
+                    box: build_static.static_box2(^pack.data, 8 + shared3.align8(widest))
+                    shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
+                    shared3.static_put(^pack.data, box, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: 0}, 8)
+                    return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER + 8, err_row, told, allow_fallback)
+                }
+                return false
+            }
+            box: build_static.static_box2(^pack.data, 8 + shared3.align8(widest))
+            shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
+            shared3.static_put(^pack.data, box, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: 1}, 8)
+            if value == .Present(present) {
+                return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER + 8, ok_row, present, allow_fallback)
+            }
+            return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER + 8, ok_row, value, allow_fallback)
+        }
+        if shared3.enum_boxed(types, p, row) && value == .Enum(_, variant, cases) {
+            definition: shared3.enum_def(types, p, row) ?? return false
+            index: shared3.variant_index2(p, definition, variant) ?? return false
+            members: build_static.comptime_variant_members(^types, p, row, definition, index, cases) ?? return false
+            size: shared3.enum_variant_box_size(^types, p, definition, shared3.row_args(types, p, row), index) ?? return false
+            box: build_static.static_box2(^pack.data, size)
+            shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
+            shared3.static_put(^pack.data, box, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: index}, 8)
+            loop (position, member) in members {
+                at: build_static.STATIC_BOX_HEADER + member.offset
+                if member.boxed {
+                    wrapper: build_static.static_box2(^pack.data, types.types[member.ty].size)
+                    shared3.static_put(^pack.data, box, at, build_static.static_box_word(wrapper), 8)
+                    if !native_column_store(^s, ^types, p, ^pack, wrapper, build_static.STATIC_BOX_HEADER, member.ty, cases[position].value, allow_fallback) { return false }
+                } else {
+                    if !native_column_store(^s, ^types, p, ^pack, box, at, member.ty, cases[position].value, allow_fallback) { return false }
+                }
+            }
             return true
         }
+        if !allow_fallback {
+            word: shared.ir_host_store(^types, p, ^s, value, row, 0) ?? return false
+            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: word}, shared.ir_width(types.types[row]))
+            return true
+        }
+        return false
     }
-    if kind != .Aggregate {
-        word: shared.ir_host_store(^types, p, ^s, value, row, 0) ?? return false
-        shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: word}, shared.ir_width(types.types[row]))
-        return true
+    if kind == .Word {
+        if !pack.handles.has_key(row) { pack.handles[row] = shared3.type_handle_row(types, p, row) }
+        if pack.handles[row] {
+            if value == .Struct(_, fields) {
+                word: native_pack_type_object(^s, ^types, p, ^pack, value, fields, allow_fallback) ?? return false
+                shared3.static_put(^pack.data, object, offset, word, shared.ir_width(types.types[row]))
+                return true
+            }
+            return false
+        }
+        if shared3.host_value_row(types, p, row) != None {
+            if !allow_fallback {
+                word: shared.ir_host_store(^types, p, ^s, value, row, 0) ?? return false
+                shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: word}, shared.ir_width(types.types[row]))
+                return true
+            }
+            return false
+        }
+        checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+        if shared3.default_err(types, p, checked) { return false }
+        if shared3.option_inline(types, row) && shared3.type_view2(types, p, checked) == .Option(inner) {
+            if value == .Failed(_) {
+                shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: shared3.option_none_word(types, row)}, shared.ir_width(types.types[row]))
+                return true
+            }
+            inner_row: shared3.value_type2(^types, p, inner) ?? return false
+            if value == .Present(payload) {
+                return native_column_store(^s, ^types, p, ^pack, object, offset, inner_row, payload, allow_fallback)
+            }
+            return native_column_store(^s, ^types, p, ^pack, object, offset, inner_row, value, allow_fallback)
+        }
+        if shared3.enum_def(types, p, row) == .Val(definition) {
+            if value == .Enum(_, variant, _) {
+                index: shared3.variant_index2(p, definition, variant) ?? return false
+                shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: index}, shared.ir_width(types.types[row]))
+                return true
+            }
+            return false
+        }
+        if value == .Int(number) {
+            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: number}, shared.ir_width(types.types[row]))
+            return true
+        }
+        if value == .BigInt(decimal) {
+            if !types.types[row].signed && types.types[row].bits == 64 && constants.constant_u64_bits(decimal) == .Val(bits) {
+                shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: bits}, shared.ir_width(types.types[row]))
+                return true
+            }
+            return false
+        }
+        if !allow_fallback {
+            word: shared.ir_host_store(^types, p, ^s, value, row, 0) ?? return false
+            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: word}, shared.ir_width(types.types[row]))
+            return true
+        }
+        return false
     }
     if value == .String(text) && shared3.text_row2(types, row) {
-        build_static.static_text_value(^pack.texts, ^pack.data, object, offset, text)
+        native_pack_text(^pack, object, offset, text)
         return true
     }
     if value == .Enum(_, variant, args) && shared3.enum_inline(types, p, row) {
@@ -2022,12 +2573,45 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
         members: build_static.comptime_variant_members(^types, p, row, definition, index, args) ?? return false
         shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: index}, 8)
         loop (position, member) in members {
-            if member.boxed { return false }
-            if !native_column_store(^s, ^types, p, ^pack, object, offset + member.offset, member.ty, args[position].value, allow_fallback) { return false }
+            at: offset + member.offset
+            if member.boxed {
+                wrapper: build_static.static_box2(^pack.data, types.types[member.ty].size)
+                shared3.static_put(^pack.data, object, at, build_static.static_box_word(wrapper), 8)
+                if !native_column_store(^s, ^types, p, ^pack, wrapper, build_static.STATIC_BOX_HEADER, member.ty, args[position].value, allow_fallback) { return false }
+            } else {
+                if !native_column_store(^s, ^types, p, ^pack, object, at, member.ty, args[position].value, allow_fallback) { return false }
+            }
+        }
+        return true
+    }
+    if value == .Bytes(raw) {
+        if !pack.elements.has_key(row) {
+            checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+            if shared3.type_view2(types, p, checked) == .List(element) {
+                element_row: shared3.value_type2(^types, p, element) ?? return false
+                pack.elements[row] = element_row
+            } else {
+                return false
+            }
+        }
+        element_row: pack.elements[row]
+        if shared3.list_stride(types, element_row) != 1 { return false }
+        if raw.len() > 0 {
+            buffer: shared3.static_new(^pack.data, 0)
+            pack.data.bytes[buffer] = raw.copy()
+            shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: raw.len()}, 8)
+            shared3.static_put(^pack.data, object, offset + 16, shared3.StaticWord{word: 0, target: buffer, local: true}, 8)
         }
         return true
     }
     if value == .List(items) {
+        if shared3.fixed_shape(^types, p, row) == .Val(shape) {
+            if items.len() != shape.count { return false }
+            loop (index, item) in items {
+                if !native_column_store(^s, ^types, p, ^pack, object, offset + index * shape.stride, shape.element, item, allow_fallback) { return false }
+            }
+            return true
+        }
         if !pack.elements.has_key(row) {
             checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
             if shared3.type_view2(types, p, checked) == .List(element) {
@@ -2054,7 +2638,16 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
     }
     if value == .Struct(_, fields) {
         if !pack.records.has_key(row) {
-            layout: shared3.static_members(^types, p, row) ?? return false
+            layout: if shared3.static_members(^types, p, row) == .Val(found) {
+                found
+            } else {
+                checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+                if shared3.type_view2(types, p, checked) == .Tuple(tuple_fields) {
+                    shared3.tuple_members2(^types, p, tuple_fields) ?? return false
+                } else {
+                    return false
+                }
+            }
             pack.records[row] = pack.members.len()
             pack.names.push([loop member in layout { shared3.name2(types, member.name) }])
             pack.members.push(layout)
@@ -2108,7 +2701,64 @@ priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shar
     false
 }
 
-priv native_column_commit: fn(s: ^shared.IRState, pack: ^Column) -> Int? {
+priv native_publish_pending_types: fn(s: ^shared.IRState, pack: Column, base: Int, starts: [Int]) {
+    loop i in 0..<pack.pending_type_keys.len() {
+        addr: base + starts[pack.pending_type_objs[i]]
+        names_mod.name_column_set(^s.type_row_keys, ^s.type_rows, pack.pending_type_keys[i], addr)
+        if pack.pending_type_identities[i] != "" {
+            s.type_addr_identity[addr] = pack.pending_type_identities[i].copy()
+        }
+    }
+}
+
+priv native_pack_commit: fn(s: ^shared.IRState, pack: ^Column, area: Int{0}, root_is_box: Bool{false}) -> Int? {
+    // Fast direct-to-area path when the caller already supplied an aggregate
+    // result cell: avoid allocating the root and eliminate host2's readback.
+    if area != 0 && !root_is_box {
+        ^starts: [Int]{0}
+        ^tail_total: 0
+        loop index in 1..<pack.data.bytes.len() {
+            starts.push(tail_total)
+            tail_total += shared3.align8(pack.data.bytes[index].len())
+        }
+        text_start: tail_total
+        tail_total += pack.text_bytes.len()
+        if tail_total == 0 && pack.data.relocs[0].len() == 0 && pack.pending_type_keys.len() == 0 {
+            if !shared.put(^s, area, pack.data.bytes[0]) { return None }
+            return Val(area)
+        }
+        tail_base: if tail_total > 0 { shared.alloc(^s, tail_total, 8) ?? return None } else { 0 }
+        edges: replace(^pack.data.relocs, [[build_static.StaticReloc]]{})
+        loop reloc in edges[0] {
+            addr: if reloc.local {
+                if reloc.target == 0 { area + reloc.addend } else { tail_base + starts[reloc.target] + reloc.addend }
+            } else {
+                tail_base + text_start + reloc.target + reloc.addend
+            }
+            shared3.static_put(^pack.data, 0, reloc.offset, shared3.StaticWord{word: addr}, 8)
+        }
+        if tail_total > 0 {
+            ^tail_bytes: [U8]{}
+            tail_bytes.try_reserve(tail_total) !! ()
+            loop index in 1..<edges.len() {
+                loop reloc in edges[index] {
+                    addr: if reloc.local {
+                        if reloc.target == 0 { area + reloc.addend } else { tail_base + starts[reloc.target] + reloc.addend }
+                    } else {
+                        tail_base + text_start + reloc.target + reloc.addend
+                    }
+                    shared3.static_put(^pack.data, index, reloc.offset, shared3.StaticWord{word: addr}, 8)
+                }
+                tail_bytes.extend(replace(^pack.data.bytes[index], [U8]{}))
+                loop tail_bytes.len() % 8 != 0 { tail_bytes.push(U8{0}) }
+            }
+            tail_bytes.extend(replace(^pack.text_bytes, [U8]{}))
+            if !shared.put(^s, tail_base, tail_bytes) { return None }
+        }
+        if !shared.put(^s, area, pack.data.bytes[0]) { return None }
+        native_publish_pending_types(^s, pack, tail_base, starts)
+        return Val(area)
+    }
     ^starts: [Int]{}
     ^total: 0
     loop part in pack.data.bytes {
@@ -2116,75 +2766,219 @@ priv native_column_commit: fn(s: ^shared.IRState, pack: ^Column) -> Int? {
         total += shared3.align8(part.len())
     }
     text_start: total
-    total += pack.texts.data_bytes.len()
+    total += pack.text_bytes.len()
     base: shared.alloc(^s, total, 8) ?? return None
     edges: replace(^pack.data.relocs, [[build_static.StaticReloc]]{})
     ^bytes: [U8]{}
     bytes.try_reserve(total) !! ()
     loop (index, relocs) in edges {
         loop reloc in relocs {
-            target: if reloc.local { starts[reloc.target] } else { text_start + pack.texts.data_start[reloc.target] }
+            target: if reloc.local { starts[reloc.target] } else { text_start + reloc.target }
             shared3.static_put(^pack.data, index, reloc.offset, shared3.StaticWord{word: base + target + reloc.addend}, 8)
         }
         bytes.extend(replace(^pack.data.bytes[index], [U8]{}))
         loop bytes.len() % 8 != 0 { bytes.push(U8{0}) }
     }
-    bytes.extend(replace(^pack.texts.data_bytes, [U8]{}))
-    // Keep even a column larger than the shared window on the bulk path.
-    window: comptime_wire.X64_COMPTIME_SHM_SIZE - 8
-    if bytes.len() <= window {
-        if !shared.put(^s, base, bytes) { return None }
-    } else {
-        ^start: 0
-        loop start < bytes.len() {
-            end: if start + window < bytes.len() { start + window } else { bytes.len() }
-            if !shared.put(^s, base + start, bytes[start..<end]) { return None }
-            start = end
-        }
-    }
-    Val(base)
+    bytes.extend(replace(^pack.text_bytes, [U8]{}))
+    if !shared.put(^s, base, bytes) { return None }
+    native_publish_pending_types(^s, pack, base, starts)
+    Val(if root_is_box { base + build_static.STATIC_BOX_HEADER } else { base })
 }
 
 // Lay the objects out in a single child allocation, then relocate and send
 // them together. Local relocations refer to objects; the others are strings
-// in the private data table, never rows of the already loaded module.
+// in the private byte table, never rows of the already loaded module.
 priv native_column_word: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, column: foundation.TComptimeValue) -> Int? {
-    ^pack: Column{data: shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}, texts: shared3.module_new()}
+    ^pack: native_pack_new()
     root: shared3.static_new(^pack.data, types.types[row].size)
     if types.types[row].kind != .Aggregate || !native_column_store(^s, ^types, p, ^pack, root, 0, row, column) {
         if !ir_failed(s) { shared.ir_host_unwritable(types, p, ^s, column, shared3.row_ty2(types, p, row)) }
         return None
     }
-    native_column_commit(^s, ^pack)
+    native_pack_commit(^s, ^pack)
 }
 
-// Bulk-pack an aggregate host constant into one contiguous frozen allocation
-// in child memory, returning None without failing `s` when any nested value
-// requires the general per-field host-store fallback.
-priv native_pack_aggregate: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, value: foundation.TComptimeValue) -> Int? {
+// Unified bulk frozen-value packer for Host.jet (ir_host_store): packs
+// Type handles, Pointer boxes (Option, Result, boxed Enum), and Aggregates
+// into a single child allocation + single bulk write, returning None cleanly
+// without mutating `s` if any nested value needs the general fallback.
+priv native_pack_value_impl: fn(types: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, value: foundation.TComptimeValue, row: Int, area: Int) -> Int? {
+    if shared3.host_value_row(types, p, row) != None { return None }
+    if shared3.type_handle_row(types, p, row) {
+        if value == .Struct(_, fields) {
+            key: if comptime_mod.type_id_row(value) == .Val(handle) { "Type#{handle.id}" } else { shared3.static_literal_key(value) }
+            known: names_mod.name_column_value(s.type_row_keys, s.type_rows, key) ?? 0
+            if known > 0 { return Val(known) }
+            ^pack: native_pack_new()
+            word: native_pack_type_object(^s, ^types, p, ^pack, value, fields, true) ?? return None
+            if word.target < 0 { return Val(word.word) }
+            return native_pack_commit(^s, ^pack, 0, false)
+        }
+        return None
+    }
+    kind: types.types[row].kind
+    if kind == .Aggregate {
+        ^pack: native_pack_new()
+        root: shared3.static_new(^pack.data, types.types[row].size)
+        if !native_column_store(^s, ^types, p, ^pack, root, 0, row, value, true) { return None }
+        return native_pack_commit(^s, ^pack, area, false)
+    }
+    if kind == .Pointer {
+        checked: shared3.untag2(types, p, shared3.row_ty2(types, p, row))
+        if shared3.default_err(types, p, checked) { return None }
+        checked_view: shared3.type_view2(types, p, checked)
+        if checked_view == .Option(inner) {
+            if value == .Failed(_) { return Val(0) }
+            inner_row: shared3.value_type2(^types, p, inner) ?? return None
+            ^pack: native_pack_new()
+            root: build_static.static_box2(^pack.data, types.types[inner_row].size)
+            ok: if value == .Present(payload) {
+                native_column_store(^s, ^types, p, ^pack, root, build_static.STATIC_BOX_HEADER, inner_row, payload, true)
+            } else {
+                native_column_store(^s, ^types, p, ^pack, root, build_static.STATIC_BOX_HEADER, inner_row, value, true)
+            }
+            if !ok { return None }
+            return native_pack_commit(^s, ^pack, 0, true)
+        }
+        if checked_view == .Result(ok_ty, err_ty) {
+            ok_row: shared3.value_type2(^types, p, ok_ty) ?? return None
+            err_row: shared3.value_type2(^types, p, err_ty) ?? return None
+            widest: if types.types[ok_row].size > types.types[err_row].size { types.types[ok_row].size } else { types.types[err_row].size }
+            ^pack: native_pack_new()
+            root: build_static.static_box2(^pack.data, 8 + shared3.align8(widest))
+            if value == .Failed(report) {
+                if report == .Told(told) {
+                    shared3.static_put(^pack.data, root, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: 0}, 8)
+                    if !native_column_store(^s, ^types, p, ^pack, root, build_static.STATIC_BOX_HEADER + 8, err_row, told, true) { return None }
+                    return native_pack_commit(^s, ^pack, 0, true)
+                }
+                return None
+            }
+            shared3.static_put(^pack.data, root, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: 1}, 8)
+            ok: if value == .Present(present) {
+                native_column_store(^s, ^types, p, ^pack, root, build_static.STATIC_BOX_HEADER + 8, ok_row, present, true)
+            } else {
+                native_column_store(^s, ^types, p, ^pack, root, build_static.STATIC_BOX_HEADER + 8, ok_row, value, true)
+            }
+            if !ok { return None }
+            return native_pack_commit(^s, ^pack, 0, true)
+        }
+        if shared3.enum_boxed(types, p, row) && value == .Enum(_, variant, cases) {
+            definition: shared3.enum_def(types, p, row) ?? return None
+            index: shared3.variant_index2(p, definition, variant) ?? return None
+            members: build_static.comptime_variant_members(^types, p, row, definition, index, cases) ?? return None
+            size: shared3.enum_variant_box_size(^types, p, definition, shared3.row_args(types, p, row), index) ?? return None
+            ^pack: native_pack_new()
+            root: build_static.static_box2(^pack.data, size)
+            shared3.static_put(^pack.data, root, build_static.STATIC_BOX_HEADER, shared3.StaticWord{word: index}, 8)
+            loop (position, member) in members {
+                at: build_static.STATIC_BOX_HEADER + member.offset
+                if member.boxed {
+                    wrapper: build_static.static_box2(^pack.data, types.types[member.ty].size)
+                    shared3.static_put(^pack.data, root, at, build_static.static_box_word(wrapper), 8)
+                    if !native_column_store(^s, ^types, p, ^pack, wrapper, build_static.STATIC_BOX_HEADER, member.ty, cases[position].value, true) { return None }
+                } else {
+                    if !native_column_store(^s, ^types, p, ^pack, root, at, member.ty, cases[position].value, true) { return None }
+                }
+            }
+            return native_pack_commit(^s, ^pack, 0, true)
+        }
+    }
+    None
+}
+
+priv native_build_const_template: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, value: foundation.TComptimeValue) -> PackedConstTemplate? {
     if types.types[row].kind != .Aggregate { return None }
-    ^pack: Column{data: shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}, texts: shared3.module_new()}
-    root: shared3.static_new(^pack.data, types.types[row].size)
+    ^pack: native_pack_new()
+    root_size: types.types[row].size
+    if root_size <= 0 { return None }
+    root: shared3.static_new(^pack.data, root_size)
     if !native_column_store(^s, ^types, p, ^pack, root, 0, row, value, true) { return None }
-    native_column_commit(^s, ^pack)
+    // Constants carrying Type handles depend on per-call child type tables.
+    if pack.pending_type_keys.len() > 0 { return None }
+    ^starts: [Int]{}
+    ^total: 0
+    loop part in pack.data.bytes {
+        starts.push(total)
+        total += shared3.align8(part.len())
+    }
+    text_start: total
+    total += pack.text_bytes.len()
+    edges: replace(^pack.data.relocs, [[build_static.StaticReloc]]{})
+    ^bytes: [U8]{}
+    bytes.try_reserve(total) !! return None
+    ^reloc_offsets: [Int]{}
+    ^reloc_targets: [Int]{}
+    loop (index, relocs) in edges {
+        base_off: starts[index]
+        loop reloc in relocs {
+            target: if reloc.local { starts[reloc.target] } else { text_start + reloc.target }
+            reloc_offsets.push(base_off + reloc.offset)
+            reloc_targets.push(target + reloc.addend)
+        }
+        bytes.extend(replace(^pack.data.bytes[index], [U8]{}))
+        loop bytes.len() % 8 != 0 { bytes.push(U8{0}) }
+    }
+    bytes.extend(replace(^pack.text_bytes, [U8]{}))
+    Val(PackedConstTemplate{bytes: bytes.move(), root_size: root_size, reloc_offsets: reloc_offsets.move(), reloc_targets: reloc_targets.move()})
 }
 
-priv native_host_constant_route: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, args: [Int], dst_row: Int, area: Int) -> Int? {
+priv native_put_le64: fn(buf: ^[U8], offset: Int, word: Int) {
+    ^bits: if word < 0 { word + 18446744073709551616 } else { word }
+    loop k in 0..<8 {
+        buf[offset + k] = U8{bits & 255}
+        bits = bits >> 8
+    }
+}
+
+priv native_instantiate_const_template: fn(s: ^shared.IRState, template: PackedConstTemplate, area: Int) -> ConstCacheEntry? {
+    base: shared.alloc(^s, template.bytes.len(), 8) ?? return None
+    ^buf: template.bytes.copy()
+    loop i in 0..<template.reloc_offsets.len() {
+        native_put_le64(^buf, template.reloc_offsets[i], base + template.reloc_targets[i])
+    }
+    if !shared.put(^s, base, buf) { return None }
+    root: buf.slice(0, template.root_size)
+    if area != 0 && !shared.put(^s, area, root) { return None }
+    Val(ConstCacheEntry{address: base, root: root.move()})
+}
+
+priv native_const_from_template: fn(s: ^shared.IRState, program: ^Program, dst_row: Int, key: String, at: Int, area: Int) -> Int? {
+    cache_key: "{s.child.pid}:{dst_row}:{key}"
+    if program.const_cache.get(cache_key) == .Val(cached) {
+        if area != 0 {
+            if !shared.put(^s, area, cached.root) { return None }
+            return Val(area)
+        }
+        return Val(cached.address)
+    }
+    tmpl_key: "{dst_row}:{key}"
+    if !program.const_templates.has_key(tmpl_key) {
+        built: native_build_const_template(^s, ^program.types, program.layouts, dst_row, program.layouts.constant_defs[at].value) ?? return None
+        program.const_templates[tmpl_key.copy()] = built
+    }
+    entry: native_instantiate_const_template(^s, program.const_templates[tmpl_key], area) ?? return None
+    address: entry.address
+    program.const_cache[cache_key] = entry.move()
+    Val(if area != 0 { area } else { address })
+}
+
+priv native_host_constant_route: fn(s: ^shared.IRState, program: ^Program, args: [Int], dst_row: Int, area: Int) -> Int? {
     if args.len() != 1 || dst_row < 0 {
         return shared.ir_primitive_shape(^s, "jet_comptime_host_constant")
     }
     key: shared.ir_text(^s, args[0]) ?? return None
-    at: shared3.constant_row(layouts, key) ?? {
+    at: shared3.constant_row(program.layouts, key) ?? {
         shared.ir_problem(^s, "compiler value constant {key} has no constant row")
         return None
     }
-    if types.types[dst_row].kind == .Aggregate {
-        if native_pack_aggregate(^s, ^types, layouts, dst_row, layouts.constant_defs[at].value) == .Val(packed) {
+    if program.types.types[dst_row].kind == .Aggregate {
+        if native_const_from_template(^s, ^program, dst_row, key, at, area) == .Val(packed) {
             return Val(packed)
         }
         if ir_failed(s) { return None }
     }
-    shared.ir_host_store(^types, layouts, ^s, layouts.constant_defs[at].value, dst_row, area)
+    shared.ir_host_store(^program.types, program.layouts, ^s, program.layouts.constant_defs[at].value, dst_row, area)
 }
 
 // Consume disjoint slots, even on a retry or a stop. Large results and
@@ -2205,10 +2999,10 @@ priv native_cell: fn(s: ^shared.IRState, cells: ^Cells, size: Int) -> Int? {
 }
 
 // Calls the item whose wrapper is at `entry`, of parameter rows `rows`,
-// result row `row` and result size `size`, on `args`; `types` and `layouts`
-// are its batch's (JetEvalNativeProgram), and `config`'s hosts answer its
-// host routes.
-call2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, rows: [Int], size: Int, entry: Int, row: Int, args: [foundation.TComptimeValue], config: ^shared.Config, column: foundation.TComptimeValue, cells: ^Cells) -> foundation.TComptimeValue? {
+// result row `row` and result size `size`, on `args`; `program` carries its
+// batch's types, layouts, result slab and constant caches, and `config`'s
+// hosts answer its host routes.
+call2: fn(s: ^shared.IRState, program: ^Program, rows: [Int], size: Int, entry: Int, row: Int, args: [foundation.TComptimeValue], config: ^shared.Config, column: foundation.TComptimeValue) -> foundation.TComptimeValue? {
     has_column: if column == .List(_) { true } else { false }
     count: if has_column { args.len() + 1 } else { args.len() }
     if (count > 0 && count != rows.len()) || (has_column && args.len() != 0) {
@@ -2223,18 +3017,18 @@ call2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
     // followed by the step limit. Fill the call frame in argument order.
     ^operands: native_operands(entry, s.step_limit)
     if has_column {
-        operands[2] = native_column_word(^s, ^types, layouts, rows[0], column) ?? return None
+        operands[2] = native_column_word(^s, ^program.types, program.layouts, rows[0], column) ?? return None
     } else {
         loop (index, value) in args {
-            operands[2 + index] = shared.ir_host_store(^types, layouts, ^s, value, rows[index], 0) ?? return None
+            operands[2 + index] = shared.ir_host_store(^program.types, program.layouts, ^s, value, rows[index], 0) ?? return None
         }
     }
-    cell: if row >= 0 && types.types[row].kind == .Aggregate {
-        native_cell(^s, ^cells, size) ?? return None
+    cell: if row >= 0 && program.types.types[row].kind == .Aggregate {
+        native_cell(^s, ^program.cells, size) ?? return None
     } else { 0 }
     operands[1] = cell
     if !native_issue(^s, operands) { return None }
-    native_decode(^s, ^types, layouts, ^config, row, cell, None)
+    native_decode(^s, ^program, ^config, row, cell, None)
 }
 
 priv native_operands: fn(entry: Int, fuel: Int) -> [Int] {
@@ -2252,16 +3046,16 @@ priv native_issue: fn(s: ^shared.IRState, operands: [Int]) -> Bool {
     true
 }
 
-priv native_decode: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, config: ^shared.Config, row: Int, cell: Int, first: [U8]?) -> foundation.TComptimeValue? {
-    word: serve(^s, ^types, layouts, ^config, row, cell, first) ?? return None
-    if row < 0 || types.types[row].kind == .Unit { return Val(foundation.TComptimeValue.Unit) }
-    value: shared.ir_data(^types, layouts, ^s, word, row) ?? return None
+priv native_decode: fn(s: ^shared.IRState, program: ^Program, config: ^shared.Config, row: Int, cell: Int, first: [U8]?) -> foundation.TComptimeValue? {
+    word: serve(^s, ^program, ^config, row, cell, first) ?? return None
+    if row < 0 || program.types.types[row].kind == .Unit { return Val(foundation.TComptimeValue.Unit) }
+    value: shared.ir_data(^program.types, program.layouts, ^s, word, row) ?? return None
     if ir_failed(s) { return None }
     Val(value)
 }
 
 // Answer host routes until DONE, then return the result word or cell address.
-serve: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, config: ^shared.Config, row: Int, cell: Int, first: [U8]?) -> Int? {
+serve: fn(s: ^shared.IRState, program: ^Program, config: ^shared.Config, row: Int, cell: Int, first: [U8]?) -> Int? {
     ^pending: first.copy()
     loop {
         if pending == None { pending = session_host.x64_comptime_receive(^s.child) }
@@ -2272,13 +3066,13 @@ serve: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
         forget(^s)
         kind: comptime_wire.x64_comptime_word(reply, 0)
         if kind == comptime_wire.X64_COMPTIME_DONE {
-            if row < 0 || types.types[row].kind == .Unit || types.types[row].kind == .Aggregate { return Val(cell) }
+            if row < 0 || program.types.types[row].kind == .Unit || program.types.types[row].kind == .Aggregate { return Val(cell) }
             // Only the low bytes of a narrow return are defined by the ABI.
-            ty: types.types[row]
+            ty: program.types.types[row]
             return Val(ir_bytes_value(reply, 8, shared.ir_width(ty), ir_signed(ty)))
         }
         if kind == comptime_wire.X64_COMPTIME_HOST {
-            answer: host2(^s, ^types, layouts, comptime_wire.x64_comptime_word(reply, 8), comptime_wire.x64_comptime_word(reply, 16), comptime_wire.x64_comptime_word(reply, 24), comptime_wire.x64_comptime_word(reply, 32), ^config)
+            answer: host2(^s, ^program, comptime_wire.x64_comptime_word(reply, 8), comptime_wire.x64_comptime_word(reply, 16), comptime_wire.x64_comptime_word(reply, 24), comptime_wire.x64_comptime_word(reply, 32), ^config)
             if answer == .Val(word) && !ir_failed(s) {
                 if command(^s, comptime_wire.X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) { skip }
                 shared.ended(^s)
@@ -2582,7 +3376,7 @@ ir_result: fn(s: shared.IRState, value: ^^foundation.TComptimeValue?) -> shared.
 // ir_host_route), read and answered by the batch's `types` and `layouts`;
 // the answer is the RETURN word, an aggregate or Float one written to
 // `result`. `config`'s hosts answer the method and input routes.
-host2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, kind: Int, operands: Int, count: Int, result: Int, config: ^shared.Config) -> Int? {
+host2: fn(s: ^shared.IRState, program: ^Program, kind: Int, operands: Int, count: Int, result: Int, config: ^shared.Config) -> Int? {
     if count < 1 || count > 4096 { return shared.ir_primitive_shape(^s, "jet_comptime_host") }
     bytes: shared.ir_bytes(^s, operands, 8 * count) ?? return None
     ^words: [Int]{}
@@ -2592,7 +3386,7 @@ host2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
         shared.ir_unsupported(^s, "IR runtime route `{symbol}`")
         return None
     }
-    row: shared.ir_host_row(types, ^s, words[0]) ?? return None
+    row: shared.ir_host_row(program.types, ^s, words[0]) ?? return None
     ^args: [Int]{}
     loop index in 1..<count { args.push(words[index]) }
     answer: if kind == {
@@ -2604,18 +3398,18 @@ host2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
                 member: shared.ir_text(^s, args[0]) ?? return None
                 s.paste_spans = member == "Code.pasted"
             }
-            reply: shared.ir_host_method_route(^s, ^types, layouts, args, row, result, ^config)
+            reply: shared.ir_host_method_route(^s, ^program.types, program.layouts, args, row, result, ^config)
             s.paste_spans = false
             reply
         }
-        comptime_wire.X64_COMPTIME_HOST_FIELD -> shared.ir_host_field_route(^s, ^types, layouts, args, row, result)
-        comptime_wire.X64_COMPTIME_HOST_INPUT -> ir_comptime_input_route(^s, types, layouts, args, row, ^config, result)
-        comptime_wire.X64_COMPTIME_HOST_CONSTANT -> native_host_constant_route(^s, ^types, layouts, args, row, result)
-        comptime_wire.X64_COMPTIME_HOST_LITERAL -> shared.ir_host_literal_route(^s, ^types, layouts, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_FIELD -> shared.ir_host_field_route(^s, ^program.types, program.layouts, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_INPUT -> ir_comptime_input_route(^s, program.types, program.layouts, args, row, ^config, result)
+        comptime_wire.X64_COMPTIME_HOST_CONSTANT -> native_host_constant_route(^s, ^program, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_LITERAL -> shared.ir_host_literal_route(^s, ^program.types, program.layouts, args, row, result)
         comptime_wire.X64_COMPTIME_HOST_TRACE -> ir_debug_trace_route(^s, args)
         else -> shared.ir_primitive_shape(^s, "jet_comptime_host")
     } ?? return None
-    ty: types.types[row]
+    ty: program.types.types[row]
     if ty.kind == .Float || ty.kind == .Float32 {
         if result == 0 {
             shared.ir_problem(^s, "a Float host answer has no result cell")
@@ -3006,6 +3800,23 @@ Session: struct {
     inputs: Shared<InputSnapshot>{Shared{InputSnapshot{}}},
 }
 
+// Cached per-row classification for `.Pointer` materialization in Values.jet:
+// kind 0 = Option (inner_row, clean_ty), 1 = Result (inner_row=ok, err_row),
+// 2 = boxed Enum (definition), 3 = slow path (Fraction/Decimal/Authority/Err).
+IRPointerRow: struct {
+    kind: Int,
+    inner_row: Int{-1},
+    err_row: Int{-1},
+    definition: Int{-1},
+    has_clean: Bool{false},
+    clean_ty: foundation.TypeID{foundation.TYPE_ID_UNIT},
+}
+
+IREnumInfo: struct {
+    definition: Int,
+    stored: Bool,
+}
+
 // One call's state: the child (taken from the session for the call) and
 // the pages of its memory read since its last command.
 IRState: struct {
@@ -3016,8 +3827,16 @@ IRState: struct {
     last_page_row: Int{-1},
     struct_row_index: [Int:Int]{[Int:Int]{}},
     list_rows: [Int:Int]{[Int:Int]{}},
+    word_rows: [Int:Int]{[Int:Int]{}},
+    pointer_rows: [Int:IRPointerRow]{[Int:IRPointerRow]{}},
+    enum_info_cache: [Int:IREnumInfo]{[Int:IREnumInfo]{}},
+    enum_variant_cache: [Int:[shared3.Member]]{[Int:[shared3.Member]]{}},
     struct_members_cache: [[shared3.Member]]{[[shared3.Member]]{}},
     struct_name_cache: [String]{[String]{}},
+    struct_field_names_cache: [[String]]{[[String]]{}},
+    // Maps child Type handle address -> Type.identity for O(1) Type.type_info().
+    type_addr_identity: [Int:String]{[Int:String]{}},
+    packing_fallback: Bool{false},
     // Only the built-in Code.pasted projects ExprInfo to its span. Type
     // handles are immutable for this CALL; remember successful validations,
     // not copies of the type trees or pointers into temporary expressions.
@@ -3174,6 +3993,12 @@ ir_host_alloc: fn(s: ^IRState, bytes: Int) -> Int? {
     alloc(^s, shared3.align8(bytes), 8)
 }
 
+// Bulk-packs a Type handle, Pointer box (Option/Result/boxed Enum) or Aggregate
+// into a single child allocation + single bulk write, or returns None cleanly.
+ir_pack_value: fn(types: ^shared3.Module, p: shared3.Program, s: ^IRState, value: foundation.TComptimeValue, row: Int, area: Int) -> Int? {
+    native_pack_value_impl(^types, p, ^s, value, row, area)
+}
+
 // ---------------------------------------------------------------------------
 // The child's memory.
 
@@ -3247,11 +4072,24 @@ ir_read_as: fn(s: ^IRState, pointer: Int, width: Int, signed: Bool) -> Int? {
 put: fn(s: ^IRState, pointer: Int, bytes: [U8]) -> Bool {
     if bytes.len() == 0 { return true }
     if !address2(^s, pointer, bytes.len()) { return false }
-    if bytes.len() >= 4096 && s.child.shm_ready && bytes.len() <= comptime_wire.X64_COMPTIME_SHM_SIZE - 8 {
+    window: comptime_wire.X64_COMPTIME_SHM_SIZE - 8
+    if bytes.len() >= 4096 && s.child.shm_ready {
         forget(^s)
-        if session_host.x64_comptime_shm_write(^s.child, pointer, bytes) { return true }
-        lost(^s, "a write of its memory")
-        return false
+        if bytes.len() <= window {
+            if session_host.x64_comptime_shm_write(^s.child, pointer, bytes) { return true }
+            lost(^s, "a write of its memory")
+            return false
+        }
+        ^start: 0
+        loop start < bytes.len() {
+            end: if start + window < bytes.len() { start + window } else { bytes.len() }
+            if !session_host.x64_comptime_shm_write(^s.child, pointer + start, bytes[start..<end]) {
+                lost(^s, "a write of its memory")
+                return false
+            }
+            start = end
+        }
+        return true
     }
     if command(^s, comptime_wire.X64_COMPTIME_WRITE, [Int]{pointer, bytes.len()}, bytes) {
         return true
@@ -3274,13 +4112,33 @@ ir_write: fn(s: ^IRState, pointer: Int, width: Int, value: Int) -> Bool {
 // layout A), whose tag byte 0xC0..0xD7 marks its own bytes inline, or data
 // and length words as a runtime header [data, length, cap] has them.
 ir_text: fn(s: ^IRState, header: Int) -> String? {
+    if !address2(^s, header, 24) { return None }
+    page: header - header % PAGE
+    if header + 24 <= page + PAGE {
+        row: page2(^s, page) ?? return None
+        off: header - page
+        tag: Int{s.pages[row][off + 23]}
+        if tag >= 192 && tag < 216 {
+            len: tag & 31
+            if len == 0 { return Val("") }
+            return Val(String.from_bytes_lossy(s.pages[row].slice(off, off + len)))
+        }
+        data: ir_bytes_value(s.pages[row], off, 8, true)
+        length: ir_bytes_value(s.pages[row], off + 8, 8, true)
+        if length <= 0 { return Val("") }
+        bytes: ir_bytes(^s, data, length) ?? return None
+        return Val(String.from_bytes_lossy(bytes))
+    }
     tag: ir_read(^s, header + 23, 1) ?? return None
     if tag >= 192 && tag < 216 {
-        inline: ir_bytes(^s, header, tag & 31) ?? return None
+        len: tag & 31
+        if len == 0 { return Val("") }
+        inline: ir_bytes(^s, header, len) ?? return None
         return Val(String.from_bytes_lossy(inline))
     }
     data: ir_read_word(^s, header) ?? return None
     length: ir_read_word(^s, header + 8) ?? return None
+    if length <= 0 { return Val("") }
     bytes: ir_bytes(^s, data, length) ?? return None
     Val(String.from_bytes_lossy(bytes))
 }

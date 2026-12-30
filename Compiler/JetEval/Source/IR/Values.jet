@@ -113,6 +113,17 @@ priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState
         s.failure = Val(shared.diagnostic2(shared.ErrorKind.Fuel, s.span, "compile-time array length {length} exceeds `comptime_array_limit` of {s.max_collection_len}", "compile-time arrays and lists are bounded by `comptime_array_limit` so a compile-time value cannot exhaust compiler memory", "reduce the compile-time array length or raise `--comptime-array-limit <n>`"))
         return None
     }
+    if s.paste_validate {
+        if length > 0 {
+            data: shared.ir_read(^s, word + 16, 8) ?? return None
+            stride: shared3.list_stride(m, element_row)
+            loop index in 0..<length {
+                item: ir_member_word(m, ^s, data, index * stride, element_row) ?? return None
+                ^_: shared.ir_data(^m, p, ^s, item, element_row) ?? return None
+            }
+        }
+        return Val(foundation.TComptimeValue.Unit)
+    }
     ^values: [foundation.TComptimeValue]{}
     if length > 0 {
         if length > 16 { values.try_reserve(length) !! return None }
@@ -147,15 +158,19 @@ ir_struct_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, w
 }
 
 priv ir_cache_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, row: Int, name: ^^String, members: ^^[shared3.Member]) -> foundation.TComptimeValue? {
+    owned_members: members.move()
+    field_names: [loop member in owned_members { shared3.name2(m, member.name) }]
     slot: s.struct_members_cache.len()
-    s.struct_members_cache.push(members)
+    s.struct_members_cache.push(owned_members)
     s.struct_name_cache.push(name)
+    s.struct_field_names_cache.push(field_names)
     s.struct_row_index[row] = slot
     ir_cached_struct(^m, p, ^s, word, slot)
 }
 
 priv ir_cached_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, slot: Int) -> foundation.TComptimeValue? {
     output: ir_cached_fields(^m, p, ^s, word, slot) ?? return None
+    if s.paste_validate { return Val(foundation.TComptimeValue.Unit) }
     Val(foundation.TComptimeValue.Struct{type_name: s.struct_name_cache[slot].copy(), fields: output})
 }
 
@@ -463,10 +478,11 @@ ir_cached_fields: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState,
     if !validating && !span_only && count > 4 { output.try_reserve(count) !! () }
     loop index in 0..<count {
         member: s.struct_members_cache[slot][index]
+        field_name: s.struct_field_names_cache[slot][index]
         // jet_eval_ir_code_pasted keeps only the source bounds. Still walk
         // arguments and targets for the usual transport and collection-limit
         // errors, but don't assemble a second tree for every splice.
-        if validating || (span_only && shared3.name2(m, member.name) != "span") {
+        if validating || (span_only && field_name != "span") {
             s.paste_validate = true
             discarded: ir_member_value(^m, p, ^s, base, member)
             s.paste_validate = validating
@@ -474,7 +490,7 @@ ir_cached_fields: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState,
             skip
         }
         value: ir_member_value(^m, p, ^s, base, member) ?? return None
-        output.push(comptime_mod.TComptimeField{name: shared3.name2(m, member.name), value: value})
+        output.push(comptime_mod.TComptimeField{name: field_name.copy(), value: value})
     }
     Val(output)
 }
@@ -492,7 +508,13 @@ ir_member_value: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, 
 // The word is the tag itself or the address of tag + active members.
 // Inline aggregate addresses already point at the tag, just like box data.
 ir_enum_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, definition: Int, row: Int, word: Int) -> foundation.TComptimeValue? {
-    stored: shared3.enum_has_storage(m, p, row)
+    stored: if s.enum_info_cache.get(row) == .Val(info) {
+        info.stored
+    } else {
+        has: shared3.enum_has_storage(m, p, row)
+        s.enum_info_cache[row] = shared.IREnumInfo{definition: definition, stored: has}
+        has
+    }
     if !stored && m.types[row].kind != .Word {
         return ir_transport_fail(m, p, ^s, shared3.row_ty2(m, p, row))
     }
@@ -505,18 +527,32 @@ ir_enum_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, def
         }
         ^args: [comptime_mod.TComptimeEnumArg]{}
         if stored {
-            arguments: shared3.row_args(m, p, row)
-            members: shared3.variant_members(^m, p, definition, arguments, index) ?? {
-                fail_tid: shared3.intern_tid(^m, p, foundation.Type.Named{name: declaration.name.copy()})
-                return ir_transport_fail(m, p, ^s, fail_tid)
+            cache_key: if index < 65536 { row * 65536 + index } else { -1 }
+            members: if cache_key >= 0 && s.enum_variant_cache.get(cache_key) == .Val(cached) {
+                cached
+            } else {
+                arguments: shared3.row_args(m, p, row)
+                computed: shared3.variant_members(^m, p, definition, arguments, index) ?? {
+                    fail_tid: shared3.intern_tid(^m, p, foundation.Type.Named{name: declaration.name.copy()})
+                    return ir_transport_fail(m, p, ^s, fail_tid)
+                }
+                if cache_key >= 0 { s.enum_variant_cache[cache_key] = computed.copy() }
+                computed
             }
             single: variants[index].payload == .Single(_)
+            if s.paste_validate {
+                loop member in members {
+                    ^_: ir_member_value(^m, p, ^s, word, member) ?? return None
+                }
+                return Val(foundation.TComptimeValue.Unit)
+            }
             loop (position, member) in members {
                 value: ir_member_value(^m, p, ^s, word, member) ?? return None
                 unnamed: single && position == members.len() - 1
                 args.push(comptime_mod.TComptimeEnumArg{name: if unnamed { None } else { Val(shared3.name2(m, member.name)) }, value: value})
             }
         }
+        if s.paste_validate { return Val(foundation.TComptimeValue.Unit) }
         return Val(foundation.TComptimeValue.Enum{type_name: declaration.name.copy(), variant: variants[index].name.copy(), args: args})
     }
     shared.ir_problem(^s, "{declaration.name} is not an enum")
@@ -602,9 +638,29 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
         .Float -> Val(foundation.TComptimeValue.Float{value: ir_float(word), bits: 64})
         .Float32 -> Val(foundation.TComptimeValue.Float{value: ir_float32(word), bits: 32})
         .Word -> {
+            if s.word_rows.get(row) == .Val(tag) {
+                if tag == 0 { return Val(foundation.TComptimeValue.Int{value: word}) }
+                if tag == 1 {
+                    if s.paste_validate {
+                        if s.paste_checked_types.get(word) == None {
+                            checked: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+                            _: ir_struct_data(^m, p, ^s, word, row, checked) ?? return None
+                            s.paste_checked_types[word] = true
+                        }
+                        return Val(foundation.TComptimeValue.Unit)
+                    }
+                    if s.struct_row_index.get(row) == .Val(slot) {
+                        return ir_cached_struct(^m, p, ^s, word, slot)
+                    }
+                    checked: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+                    return ir_struct_data(^m, p, ^s, word, row, checked)
+                }
+                if tag >= 10 { return ir_enum_data(^m, p, ^s, tag - 10, row, word) }
+            }
             checked: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
             // An inline Option: the niche word is None, any other its payload's.
             if shared3.type_view2(m, p, checked) == .Option(inner) && shared3.option_inline(m, row) {
+                s.word_rows[row] = -1
                 if word == shared3.option_none_word(m, row) {
                     return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: shared3.intern_tid(^m, p, foundation.Type.Named{name: ir_type_display(m, p, inner)})}})
                 }
@@ -613,6 +669,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                 return Val(foundation.TComptimeValue.Present{value: value})
             }
             if shared3.host_value_row(m, p, row) == .Val(host) {
+                s.word_rows[row] = -1
                 // A marker argument laid out with no value (JetIR
                 // ir_comptime_struct) holds 0.
                 if word == 0 && host == runtime_handles.IR_MARKER_ARG_VALUE { return Val(foundation.TComptimeValue.Unit) }
@@ -621,6 +678,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             // A Type handle (JetIR ir_type_handle) is the address of its
             // row, which holds the Type record's members.
             if shared3.type_handle_row(m, p, row) {
+                s.word_rows[row] = 1
                 // The same Type may recur throughout a splice's expression,
                 // including in other Types' bindings and signatures. Only
                 // a discarded subtree can reuse validation instead of data.
@@ -634,18 +692,64 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                 return ir_struct_data(^m, p, ^s, word, row, checked)
             }
             if shared3.enum_def(m, p, row) == .Val(definition) {
+                s.word_rows[row] = 10 + definition
                 return ir_enum_data(^m, p, ^s, definition, row, word)
             }
+            s.word_rows[row] = 0
             Val(foundation.TComptimeValue.Int{value: word})
         }
         .Pointer -> {
+            if s.pointer_rows.get(row) == .Val(ptr_info) {
+                if ptr_info.kind == 0 {
+                    if word == 0 {
+                        if ptr_info.has_clean {
+                            return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: ptr_info.clean_ty.copy()}})
+                        }
+                        checked: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+                        if shared3.type_view2(m, p, checked) == .Option(inner) {
+                            clean: shared3.intern_tid(^m, p, foundation.Type.Named{name: ir_type_display(m, p, inner)})
+                            s.pointer_rows[row] = IRPointerRow{kind: 0, inner_row: ptr_info.inner_row, has_clean: true, clean_ty: clean.copy()}
+                            return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: clean}})
+                        }
+                    }
+                    payload: ir_member_word(m, ^s, word, 0, ptr_info.inner_row) ?? return None
+                    value: ir_data(^m, p, ^s, payload, ptr_info.inner_row) ?? return None
+                    return Val(foundation.TComptimeValue.Present{value: value})
+                }
+                if ptr_info.kind == 1 {
+                    selector: ir_read(^s, word, 8) ?? return None
+                    ^payload_row: if selector == 1 { ptr_info.inner_row } else { ptr_info.err_row }
+                    if payload_row < 0 {
+                        checked: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
+                        if shared3.type_view2(m, p, checked) == .Result(ok_ty, err_ty) {
+                            payload_ty: if selector == 1 { ok_ty } else { err_ty }
+                            payload_row = shared3.value_type2(^m, p, payload_ty) ?? return ir_transport_fail(m, p, ^s, checked)
+                            ^updated: ptr_info.copy()
+                            if selector == 1 { updated.inner_row = payload_row } else { updated.err_row = payload_row }
+                            s.pointer_rows[row] = updated
+                        } else {
+                            return ir_transport_fail(m, p, ^s, checked)
+                        }
+                    }
+                    payload: ir_member_word(m, ^s, word, 8, payload_row) ?? return None
+                    value: ir_data(^m, p, ^s, payload, payload_row) ?? return None
+                    if selector == 1 { return Val(foundation.TComptimeValue.Present{value: value}) }
+                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: value}})
+                }
+                if ptr_info.kind == 2 {
+                    return ir_enum_data(^m, p, ^s, ptr_info.definition, row, word)
+                }
+            }
             checked: shared3.untag2(m, p, shared3.row_ty2(m, p, row))
             checked_view: shared3.type_view2(m, p, checked)
             if checked_view == .Option(inner) {
                 inner_row: shared3.value_type2(^m, p, inner) ?? return ir_transport_fail(m, p, ^s, checked)
                 if word == 0 {
-                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: shared3.intern_tid(^m, p, foundation.Type.Named{name: ir_type_display(m, p, inner)})}})
+                    clean: shared3.intern_tid(^m, p, foundation.Type.Named{name: ir_type_display(m, p, inner)})
+                    s.pointer_rows[row] = IRPointerRow{kind: 0, inner_row: inner_row, has_clean: true, clean_ty: clean.copy()}
+                    return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: clean}})
                 }
+                s.pointer_rows[row] = IRPointerRow{kind: 0, inner_row: inner_row}
                 payload: ir_member_word(m, ^s, word, 0, inner_row) ?? return None
                 value: ir_data(^m, p, ^s, payload, inner_row) ?? return None
                 return Val(foundation.TComptimeValue.Present{value: value})
@@ -654,12 +758,14 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                 selector: ir_read(^s, word, 8) ?? return None
                 payload_ty: if selector == 1 { ok_ty } else { err_ty }
                 payload_row: shared3.value_type2(^m, p, payload_ty) ?? return ir_transport_fail(m, p, ^s, checked)
+                s.pointer_rows[row] = if selector == 1 { IRPointerRow{kind: 1, inner_row: payload_row} } else { IRPointerRow{kind: 1, err_row: payload_row} }
                 payload: ir_member_word(m, ^s, word, 8, payload_row) ?? return None
                 value: ir_data(^m, p, ^s, payload, payload_row) ?? return None
                 if selector == 1 { return Val(foundation.TComptimeValue.Present{value: value}) }
                 return Val(foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Told{value: value}})
             }
             if shared3.enum_def(m, p, row) == .Val(definition) {
+                s.pointer_rows[row] = IRPointerRow{kind: 2, definition: definition}
                 return ir_enum_data(^m, p, ^s, definition, row, word)
             }
             // A Fraction carried as its runtime handle (the row is its
@@ -710,6 +816,9 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             }
             if s.list_rows.get(row) == .Val(element_row) {
                 return ir_list_data(^m, p, ^s, word, element_row)
+            }
+            if s.enum_info_cache.get(row) == .Val(enum_info) {
+                return ir_enum_data(^m, p, ^s, enum_info.definition, row, word)
             }
             if shared3.enum_def(m, p, row) == .Val(definition) {
                 return ir_enum_data(^m, p, ^s, definition, row, word)

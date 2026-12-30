@@ -4,6 +4,7 @@ use {
     collections: jet_foundation.collections
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
+    owned_traits: jet_foundation.owned_traits
 }
 
 shared5: module {
@@ -71,7 +72,7 @@ harmless_impls: fn(names: names_mod.NameTable, impls: [foundation.TraitImplBlock
         // Registration adds the blocks its derives make; the source has none.
         if block.compiler_generated { skip }
         text: names_mod.name_text(names, block.trait_name)
-        if text != "Display" && text != "Debug" && text != "From" { return false }
+        if !owned_traits.owned_trait_conversion(text) && text != "Display" && text != "Debug" { return false }
     }
     true
 }
@@ -245,8 +246,9 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
             .Module(def) -> listed(^program, ^own, owner, def.name.id, DECL_OTHER, true, true)
             .Impl(def) -> {
                 name: names_mod.name_text(names, def.trait_name)
-                if name == "Close" || name.ends_with(".Close") { program.external_close = true }
-                if name.ends_with("Equatable") || name.ends_with("Comparable") || name.ends_with("KeyBy") { program.written_equality = true }
+                leaf: if name.cut_last(".") == .Val(cut) { cut.after.copy() } else { name.copy() }
+                if leaf == "Close" { program.external_close = true }
+                if owned_traits.owned_trait_structural(leaf) || leaf == "KeyBy" { program.written_equality = true }
             }
             // Its units stand before Core's: `5ms` may be another's (number_duration).
             .UnitFamily(_) -> {
@@ -816,6 +818,26 @@ prelude_types: fn(program: ^Program, names: ^names_mod.NameTable, parsed: founda
             program.enum_start.push(U32{program.variant_name.len()})
             program.members[home | Int{names_mod.name_intern(^names, names_mod.name_text(parsed.names, def.name)).id}] = ty * U32{8} + DECL_TYPE
         }
+    }
+    failed: names_mod.name_intern(^names, "IOError").id
+    error: type_core(^program, failed, [U32]{})
+    program.type_error[Int{error}] = ERROR_OPEN
+    program.members[home | Int{failed}] = error * U32{8} + DECL_OPAQUE
+}
+
+// Applies pre-extracted Prelude unit enums identically to `prelude_types`.
+prelude_enums_apply: fn(program: ^Program, names: ^names_mod.NameTable, enum_names: [String], variant_lists: [[String]]) {
+    home: Int{MODULE_CORE | names_mod.name_intern(^names, PRELUDE).id} << 32
+    loop at in 0..<enum_names.len() {
+        row: U32{program.payload_type.len()}
+        program.payload_type.push(U32{0})
+        ty: type_made(^program, KIND_ENUM, row)
+        loop variant in variant_lists[at] {
+            program.variant_name.push(names_mod.name_intern(^names, variant).id)
+            program.payload_start.push(U32{program.payload_name.len()})
+        }
+        program.enum_start.push(U32{program.variant_name.len()})
+        program.members[home | Int{names_mod.name_intern(^names, enum_names[at]).id}] = ty * U32{8} + DECL_TYPE
     }
     failed: names_mod.name_intern(^names, "IOError").id
     error: type_core(^program, failed, [U32]{})

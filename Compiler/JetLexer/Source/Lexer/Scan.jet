@@ -11,6 +11,7 @@ use {
 use {
     foundation: jet_foundation.common
     identifier_chars: jet_foundation.identifier_chars
+    keyword_spans
 }
 
 is_continuation: fn(value: Int) -> Bool { value >= 128 && value <= 191 }
@@ -91,21 +92,234 @@ ident_cont_table: fn() -> [U8] {
 
 IDENT_CONT: #run ident_cont_table()
 
-// ASCII identifier bytes are tested via one table load; only a non-ASCII byte
-// takes the scalar path (`is_identifier_continue`, `utf8_width`).
+// Single-byte ASCII dispatch table:
+//   0 = multi-char / special ASCII operator, quote, or control
+//   1 = ASCII whitespace (\t, \n, \v, \f, \r, ' ')
+//   2 = lowercase ASCII ident start (a-z)
+//   3 = uppercase ASCII ident start (A-Z)
+//   4 = underscore (_)
+//   5 = ASCII decimal digit (0-9)
+//   6 = non-ASCII lead/continuation (>= 128)
+//   >= 14 = unambiguous single-byte TOKEN_* kind for ( ) } [ ] , ;
+dispatch_class_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(256) !! ()
+    loop i in 0..<256 {
+        cls: if {
+            i >= 128 -> 6
+            i == 32 || (i >= 9 && i <= 13) -> 1
+            i >= 97 && i <= 122 -> 2
+            i >= 65 && i <= 90 -> 3
+            i == 95 -> 4
+            i >= 48 && i <= 57 -> 5
+            i == 40 -> shared.TOKEN_LPAREN
+            i == 41 -> shared.TOKEN_RPAREN
+            i == 125 -> shared.TOKEN_RBRACE
+            i == 91 -> shared.TOKEN_LBRACKET
+            i == 93 -> shared.TOKEN_RBRACKET
+            i == 44 -> shared.TOKEN_COMMA
+            i == 59 -> shared.TOKEN_SEMI
+            else -> 0
+        }
+        table.push(U8{cls})
+    }
+    table
+}
+
+DISPATCH_CLASS: #run dispatch_class_table()
+
+// Bytes that advance inline in plain `"..."` scanning: ASCII < 128 except
+// \n (10), " (34), \ (92), { (123), } (125).
+plain_str_safe_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(256) !! ()
+    loop i in 0..<256 {
+        ok: i < 128 && i != 10 && i != 34 && i != 92 && i != 123 && i != 125
+        table.push(if ok { U8{1} } else { U8{0} })
+    }
+    table
+}
+
+PLAIN_STR_SAFE: #run plain_str_safe_table()
+
+// Decimal digits 0-9 and `_`.
+dec_digit_us_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(256) !! ()
+    loop i in 0..<256 {
+        ok: (i >= 48 && i <= 57) || i == 95
+        table.push(if ok { U8{1} } else { U8{0} })
+    }
+    table
+}
+
+DEC_DIGIT_US: #run dec_digit_us_table()
+
+// Hex digits 0-9, A-F, a-f and `_`.
+hex_or_us_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(256) !! ()
+    loop i in 0..<256 {
+        ok: (i >= 48 && i <= 57) || (i >= 65 && i <= 70) || (i >= 97 && i <= 102) || i == 95
+        table.push(if ok { U8{1} } else { U8{0} })
+    }
+    table
+}
+
+HEX_OR_US: #run hex_or_us_table()
+
+// Bytes that cannot trigger any branch in `dsl_body_if_hostile`.
+dsl_safe_table: fn() -> [U8] {
+    line_first: Int{syntax_registry.COMMENT_PREFIX.bytes()[0]}
+    block_first: Int{syntax_registry.BLOCK_COMMENT_OPEN.bytes()[0]}
+    ^table: [U8]{}
+    table.try_reserve(256) !! ()
+    loop i in 0..<256 {
+        special: i == 10 || i == 34 || i == 39 || i == 58 || i == 59 || i == 91 || i == 92 || i == 96 || i == 123 || i == 125 || i == line_first || i == block_first
+        table.push(if special { U8{0} } else { U8{1} })
+    }
+    table
+}
+
+DSL_SAFE: #run dsl_safe_table()
+
+// Compile-time keyword acceleration derived strictly from `KeywordSpans.KEYWORD_SPELLINGS`
+// and `shared.word_kind`, so it never drifts from `Keywords.jet`.
+kw_len_mask_table: fn() -> [U8] {
+    ^table: [U8]{}
+    table.try_reserve(256) !! ()
+    loop _ in 0..<256 { table.push(U8{0}) }
+    loop spelling in keyword_spans.KEYWORD_SPELLINGS {
+        bytes: spelling.bytes()
+        n: bytes.len()
+        if n >= 1 && n <= 7 {
+            first: Int{bytes[0]}
+            bit: U8{1 << n}
+            table[first] = table[first] | bit
+        }
+    }
+    table
+}
+
+KW_LEN_MASK: #run kw_len_mask_table()
+
+kw_has_long_value: fn() -> Bool {
+    loop spelling in keyword_spans.KEYWORD_SPELLINGS {
+        if spelling.bytes().len() > 7 { return true }
+    }
+    false
+}
+
+KW_HAS_LONG: #run kw_has_long_value()
+
+pack_kw_bytes: fn(bytes: [U8], start: Int, len: Int) -> I64 {
+    ^packed: I64{0}
+    ^shift: I64{0}
+    ^idx: 0
+    loop idx < len {
+        packed = packed | (I64{bytes[start + idx]} << shift)
+        shift = wrapping(shift + I64{8})
+        idx += 1
+    }
+    packed
+}
+
+KeywordHashTables: struct {
+    keys: [I64],
+    kinds: [Int],
+}
+
+kw_hash_tables_build: fn() -> KeywordHashTables {
+    ^keys: [I64]{}
+    ^kinds: [Int]{}
+    keys.try_reserve(64) !! ()
+    kinds.try_reserve(64) !! ()
+    loop _ in 0..<64 {
+        keys.push(I64{0})
+        kinds.push(shared.TOKEN_IDENT)
+    }
+    loop spelling in keyword_spans.KEYWORD_SPELLINGS {
+        bytes: spelling.bytes()
+        n: bytes.len()
+        if n >= 1 && n <= 7 {
+            packed: pack_kw_bytes(bytes, 0, n)
+            kind: shared.word_kind(bytes, 0, n, 0)
+            ^slot: (wrapping(packed * I64{-7046029254386353131}) >> I64{42}) & I64{63}
+            loop keys[Int{slot}] != I64{0} {
+                slot = wrapping(slot + I64{1}) & I64{63}
+            }
+            keys[Int{slot}] = packed
+            kinds[Int{slot}] = kind
+        }
+    }
+    KeywordHashTables{keys: keys.move(), kinds: kinds.move()}
+}
+
+KW_HASH: #run kw_hash_tables_build()
+
+word_kind_fast: fn(source: [U8], start: Int, end: Int, b0: U8, previous_kind: Int) -> Int {
+    wlen: end - start
+    if wlen >= 1 && wlen <= 7 {
+        if (I64{KW_LEN_MASK[Int{b0}]} & (I64{1} << I64{wlen})) == I64{0} { return shared.TOKEN_IDENT }
+        packed: if wlen == {
+            2 -> I64{b0} | (I64{source[start + 1]} << I64{8})
+            3 -> I64{b0} | (I64{source[start + 1]} << I64{8}) | (I64{source[start + 2]} << I64{16})
+            4 -> I64{b0} | (I64{source[start + 1]} << I64{8}) | (I64{source[start + 2]} << I64{16}) | (I64{source[start + 3]} << I64{24})
+            5 -> I64{b0} | (I64{source[start + 1]} << I64{8}) | (I64{source[start + 2]} << I64{16}) | (I64{source[start + 3]} << I64{24}) | (I64{source[start + 4]} << I64{32})
+            6 -> I64{b0} | (I64{source[start + 1]} << I64{8}) | (I64{source[start + 2]} << I64{16}) | (I64{source[start + 3]} << I64{24}) | (I64{source[start + 4]} << I64{32}) | (I64{source[start + 5]} << I64{40})
+            7 -> I64{b0} | (I64{source[start + 1]} << I64{8}) | (I64{source[start + 2]} << I64{16}) | (I64{source[start + 3]} << I64{24}) | (I64{source[start + 4]} << I64{32}) | (I64{source[start + 5]} << I64{40}) | (I64{source[start + 6]} << I64{48})
+            else -> I64{b0}
+        }
+        ^slot: (wrapping(packed * I64{-7046029254386353131}) >> I64{42}) & I64{63}
+        loop {
+            key: KW_HASH.keys[Int{slot}]
+            if key == I64{0} { return shared.TOKEN_IDENT }
+            if key == packed {
+                kind: KW_HASH.kinds[Int{slot}]
+                if kind == shared.TOKEN_KW_IN && (previous_kind == shared.TOKEN_DOT || previous_kind == shared.TOKEN_QUESTION_DOT) {
+                    return shared.TOKEN_IDENT
+                }
+                return kind
+            }
+            slot = wrapping(slot + I64{1}) & I64{63}
+        }
+    }
+    if KW_HAS_LONG && wlen > 7 { return shared.word_kind(source, start, end, previous_kind) }
+    shared.TOKEN_IDENT
+}
+
+// 8-byte SWAR scan forward to the next LF (`\n`, 0x0A) or `count`.
+skip_to_newline: fn(source: [U8], start: Int, count: Int) -> Int {
+    ^i: start
+    loop i + 8 <= count {
+        w: I64{source[i]} | (I64{source[i + 1]} << I64{8}) | (I64{source[i + 2]} << I64{16}) | (I64{source[i + 3]} << I64{24}) | (I64{source[i + 4]} << I64{32}) | (I64{source[i + 5]} << I64{40}) | (I64{source[i + 6]} << I64{48}) | (I64{source[i + 7]} << I64{56})
+        x: w ~ I64{0x0a0a0a0a0a0a0a0a}
+        if ((wrapping(x - I64{0x0101010101010101}) &~ x) & I64{-9187201950435737472}) == I64{0} {
+            i += 8
+            skip
+        }
+        break
+    }
+    loop i < count && source[i] != (U8{10}) { i += 1 }
+    i
+}
+
+// ASCII identifier bytes are tested via one table load (4 bytes per branch);
+// only a non-ASCII byte takes the scalar path (`is_identifier_continue`, `utf8_width`).
 identifier_end: fn(source: [U8], start: Int) -> Int {
     if start < 0 { return start }
     ^i: start
     count: source.len()
+    loop i + 4 <= count && (IDENT_CONT[Int{source[i]}] & IDENT_CONT[Int{source[i + 1]}] & IDENT_CONT[Int{source[i + 2]}] & IDENT_CONT[Int{source[i + 3]}]) != (U8{0}) {
+        i += 4
+    }
     loop i < count {
-        value: Int{source[i]}
-        if value < 128 {
-            if IDENT_CONT[value] != (U8{0}) {
-                i += 1
-                skip
-            }
-            return i
+        b: source[i]
+        if IDENT_CONT[Int{b}] != (U8{0}) {
+            i += 1
+            skip
         }
+        if b < (U8{128}) { return i }
         if !is_identifier_continue(source, i) { return i }
         i += shared.utf8_width(source, i)
     }
@@ -135,34 +349,43 @@ unit_suffix_end: fn(source: [U8], start: Int) -> Int { identifier_end(source, st
 
 digits2: fn(source: [U8], start: Int) -> Int {
     ^i: start
-    loop i < source.len() {
-        value: shared.byte_at(source, i)
-        if {
-            ascii_digit(value) || value == 95 -> { i += 1 }
-            else -> { return i }
-        }
+    count: source.len()
+    loop i + 4 <= count && (DEC_DIGIT_US[Int{source[i]}] & DEC_DIGIT_US[Int{source[i + 1]}] & DEC_DIGIT_US[Int{source[i + 2]}] & DEC_DIGIT_US[Int{source[i + 3]}]) != (U8{0}) {
+        i += 4
+    }
+    loop i < count && DEC_DIGIT_US[Int{source[i]}] != (U8{0}) {
+        i += 1
     }
     i
 }
 
 base_number_end: fn(source: [U8], start: Int) -> Int {
-    marker: shared.byte_at(source, start + 1)
-    radix: if marker == {
-        120 | 88 -> 16
-        111 | 79 -> 8
-        98 | 66 -> 2
-        else -> 0
-    }
-    if radix == 0 { return -1 }
+    count: source.len()
+    if start + 1 >= count { return -1 }
+    marker: source[start + 1]
     ^i: start + 2
-    loop i < source.len() {
-        value: shared.byte_at(source, i)
-        if {
-            value == 95 || shared.base_digit(value, radix) -> { i += 1 }
-            else -> { return i }
+    if marker == (U8{120}) || marker == (U8{88}) {
+        loop i + 4 <= count && (HEX_OR_US[Int{source[i]}] & HEX_OR_US[Int{source[i + 1]}] & HEX_OR_US[Int{source[i + 2]}] & HEX_OR_US[Int{source[i + 3]}]) != (U8{0}) {
+            i += 4
         }
+        loop i < count && HEX_OR_US[Int{source[i]}] != (U8{0}) { i += 1 }
+        return i
     }
-    i
+    if marker == (U8{111}) || marker == (U8{79}) {
+        loop i < count {
+            b: source[i]
+            if (b >= (U8{48}) && b <= (U8{55})) || b == (U8{95}) { i += 1 } else { return i }
+        }
+        return i
+    }
+    if marker == (U8{98}) || marker == (U8{66}) {
+        loop i < count {
+            b: source[i]
+            if b == (U8{48}) || b == (U8{49}) || b == (U8{95}) { i += 1 } else { return i }
+        }
+        return i
+    }
+    -1
 }
 
 number_end: fn(source: [U8], start: Int) -> Int {
@@ -222,19 +445,21 @@ plain_interpolation_end: fn(source: [U8], open: Int) -> Int {
 }
 
 raw_fence_end: fn(source: [U8], start: Int) -> Int {
+    count: source.len()
     ^fence_len: 0
-    loop shared.byte_at(source, start + fence_len) == 96 { fence_len += 1 }
+    loop start + fence_len < count && source[start + fence_len] == (U8{96}) { fence_len += 1 }
     ^cursor: start + fence_len
-    loop cursor < source.len() {
-        if shared.byte_at(source, cursor) != 96 {
-            cursor += 1
-            skip
+    loop cursor < count {
+        loop cursor + 4 <= count && source[cursor] != (U8{96}) && source[cursor + 1] != (U8{96}) && source[cursor + 2] != (U8{96}) && source[cursor + 3] != (U8{96}) {
+            cursor += 4
         }
+        loop cursor < count && source[cursor] != (U8{96}) { cursor += 1 }
+        if cursor >= count { break }
         run_start: cursor
-        loop shared.byte_at(source, cursor) == 96 { cursor += 1 }
+        loop cursor < count && source[cursor] == (U8{96}) { cursor += 1 }
         if cursor - run_start == fence_len { return cursor }
     }
-    -(source.len() + 1)
+    -(count + 1)
 }
 
 raw_foreign_string_end: fn(source: [U8], start: Int) -> Int {
@@ -309,11 +534,11 @@ dsl_single_char_end: fn(source: [U8], start: Int, count: Int) -> Int {
 dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
     ^first: open_brace + 1
     loop first < count {
-        b: shared.byte_at(source, first)
-        if b == 32 || b == 9 || b == 10 || b == 13 { first += 1 } else { break }
+        b: source[first]
+        if b == (U8{32}) || b == (U8{9}) || b == (U8{10}) || b == (U8{13}) { first += 1 } else { break }
     }
     if first >= count { return -1 }
-    first_byte: shared.byte_at(source, first)
+    first_byte: Int{source[first]}
     if first_byte == {
         125 -> return -1
         // Stage 3 backtick fence (`Type{ `...` }`) lexes cleanly as TOKEN_RAW_STRING.
@@ -322,16 +547,16 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
             if fence_end > 0 {
                 ^after: fence_end
                 loop after < count {
-                    wb: shared.byte_at(source, after)
-                    if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+                    wb: source[after]
+                    if wb == (U8{32}) || wb == (U8{9}) || wb == (U8{10}) || wb == (U8{13}) { after += 1 } else { break }
                 }
-                if shared.byte_at(source, after) == 125 { return -1 }
+                if after < count && source[after] == (U8{125}) { return -1 }
             }
         }
         // A body that is one quoted string (`Type{"..."}` or `Type{"""..."""}`)
         // is an ordinary value and stays a normal TOKEN_STRING.
         34 -> {
-            str_end: if shared.byte_at(source, first + 1) == 34 && shared.byte_at(source, first + 2) == 34 {
+            str_end: if first + 2 < count && source[first + 1] == (U8{34}) && source[first + 2] == (U8{34}) {
                 shared.triple_string_end(source, first, true)
             } else {
                 shared.plain_string_end(source, first, true)
@@ -339,19 +564,26 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
             if str_end > 0 {
                 ^after: str_end
                 loop after < count {
-                    wb: shared.byte_at(source, after)
-                    if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+                    wb: source[after]
+                    if wb == (U8{32}) || wb == (U8{9}) || wb == (U8{10}) || wb == (U8{13}) { after += 1 } else { break }
                 }
-                if shared.byte_at(source, after) == 125 { return -1 }
+                if after < count && source[after] == (U8{125}) { return -1 }
             }
         }
         else -> {}
     }
     ^j: open_brace + 1
-    ^depth: 1
+    ^depth: I64{1}
     ^hostile: false
     ^seen_newline: false
     loop j < count {
+        loop j + 4 <= count && (DSL_SAFE[Int{source[j]}] & DSL_SAFE[Int{source[j + 1]}] & DSL_SAFE[Int{source[j + 2]}] & DSL_SAFE[Int{source[j + 3]}]) != (U8{0}) {
+            j += 4
+        }
+        loop j < count && DSL_SAFE[Int{source[j]}] != (U8{0}) {
+            j += 1
+        }
+        if j >= count { break }
         b: Int{source[j]}
         if b == {
             10 -> {
@@ -360,13 +592,13 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
                 skip
             }
             123 -> {
-                depth += 1
+                depth = wrapping(depth + I64{1})
                 j += 1
                 skip
             }
             125 -> {
-                depth -= 1
-                if depth == 0 {
+                depth = wrapping(depth - I64{1})
+                if depth == I64{0} {
                     return if hostile { j } else { -1 }
                 }
                 j += 1
@@ -374,23 +606,31 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
             }
             92 -> {
                 hostile = true
-                nb: shared.byte_at(source, j + 1)
+                nb: if j + 1 < count { Int{source[j + 1]} } else { -1 }
                 if nb == 125 || nb == 123 || nb == 92 { j += 2 } else { j += 1 }
                 skip
             }
             else -> {}
         }
-        if b == 58 && shared.byte_at(source, j + 1) == 47 && shared.byte_at(source, j + 2) == 47 {
-            hostile = true
-            j += 3
+        if b == 58 {
+            if j + 2 < count && source[j + 1] == (U8{47}) && source[j + 2] == (U8{47}) {
+                hostile = true
+                j += 3
+            } else {
+                j += 1
+            }
             skip
         }
-        if b == shared.LINE_COMMENT_FIRST && shared.byte_at(source, j + 1) == shared.LINE_COMMENT_SECOND {
+        if b == shared.LINE_COMMENT_FIRST && j + 1 < count && Int{source[j + 1]} == shared.LINE_COMMENT_SECOND {
             ^eol: j + 2
             ^rbrace_before_eol: false
-            loop eol < count && shared.byte_at(source, eol) != 10 {
-                if shared.byte_at(source, eol) == 125 { rbrace_before_eol = true }
-                eol += 1
+            if !seen_newline {
+                loop eol < count && source[eol] != (U8{10}) {
+                    if source[eol] == (U8{125}) { rbrace_before_eol = true }
+                    eol += 1
+                }
+            } else {
+                eol = skip_to_newline(source, eol, count)
             }
             if !seen_newline && rbrace_before_eol {
                 hostile = true
@@ -400,7 +640,7 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
             }
             skip
         }
-        if b == shared.BLOCK_OPEN_FIRST && shared.byte_at(source, j + 1) == shared.BLOCK_OPEN_SECOND {
+        if b == shared.BLOCK_OPEN_FIRST && j + 1 < count && Int{source[j + 1]} == shared.BLOCK_OPEN_SECOND {
             bc_end: shared.scan_block_comment_end(source, j)
             if bc_end < 0 {
                 hostile = true
@@ -410,7 +650,7 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
             }
             skip
         }
-        if b == 59 && depth == 1 {
+        if b == 59 && depth == I64{1} {
             hostile = true
             j += 1
             skip
@@ -581,7 +821,7 @@ dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
                                 }
                                 after_b += 1
                             }
-                            if !has_later_rbrace && depth == 1 { ok_skip = false }
+                            if !has_later_rbrace && depth == I64{1} { ok_skip = false }
                         }
                         if ok_skip {
                             hostile = true
@@ -725,18 +965,19 @@ plain_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
     ^i: start + 1
     count: source.len()
     loop i < count {
-        value: Int{source[i]}
+        loop i + 4 <= count && (PLAIN_STR_SAFE[Int{source[i]}] & PLAIN_STR_SAFE[Int{source[i + 1]}] & PLAIN_STR_SAFE[Int{source[i + 2]}] & PLAIN_STR_SAFE[Int{source[i + 3]}]) != (U8{0}) {
+            i += 4
+        }
+        if i >= count { break }
+        b: source[i]
         // Plain ASCII text bytes advance inline.
-        if value < 128 && value != 10 && value != 34 && value != 123 && value != 125 && value != 92 {
+        if PLAIN_STR_SAFE[Int{b}] != (U8{0}) {
             i += 1
             skip
         }
-        if value == {
-            10 -> return -(i + 1)
-            34 -> return i + 1
-            else -> {}
-        }
-        if (value == 123 || value == 125) && byte_at(source, i + 1) == value {
+        if b == (U8{34}) { return i + 1 }
+        if b == (U8{10}) { return -(i + 1) }
+        if (b == (U8{123}) || b == (U8{125})) && i + 1 < count && source[i + 1] == b {
             i += 2
             skip
         }
@@ -744,26 +985,30 @@ plain_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
         // pairs only with `"` or `\`, so `\{` still opens a hole. Plain text
         // ends at the same quote unless it writes `\{` or `\}`, which are no
         // escapes.
-        if value == {
-            123 -> {
-                i = plain_interpolation_end(source, i)
-                skip
-            }
-            92 -> {
-                if {
-                    !raw_head && byte_at(source, i + 1) == 117 -> {
-                        i = scalar_escape_end(source, i)
-                    }
-                    !raw_head || byte_at(source, i + 1) == 34 || byte_at(source, i + 1) == 92 -> {
-                        if i + 1 < source.len() { i += 2 } else { i += 1 }
-                    }
-                    else -> { i += 1 }
-                }
-            }
-            else -> { i += utf8_width(source, i) }
+        if b == (U8{123}) {
+            i = plain_interpolation_end(source, i)
+            skip
         }
+        if b == (U8{92}) {
+            next_b: if i + 1 < count { source[i + 1] } else { U8{0} }
+            if {
+                !raw_head && next_b == (U8{117}) -> {
+                    i = scalar_escape_end(source, i)
+                }
+                !raw_head || next_b == (U8{34}) || next_b == (U8{92}) -> {
+                    if i + 1 < count { i += 2 } else { i += 1 }
+                }
+                else -> { i += 1 }
+            }
+            skip
+        }
+        if b == (U8{125}) {
+            i += 1
+            skip
+        }
+        i += utf8_width(source, i)
     }
-    -(source.len() + 1)
+    -(count + 1)
 }
 
 triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
@@ -895,27 +1140,37 @@ priv(package) scan_char_end: fn(source: [U8], start: Int) -> Int {
 // `-(end + 1)`, so the payload pass can report it unclosed.
 priv(package) scan_block_comment_end: fn(source: [U8], start: Int) -> Int {
     ^i: start + 2
-    ^depth: 1
-    loop i < source.len() && depth > 0 {
+    count: source.len()
+    ^depth: I64{1}
+    open1: U8{BLOCK_OPEN_FIRST}
+    open2: U8{BLOCK_OPEN_SECOND}
+    close1: U8{BLOCK_CLOSE_FIRST}
+    close2: U8{BLOCK_CLOSE_SECOND}
+    loop i < count && depth > I64{0} {
+        loop i + 4 <= count && source[i] != open1 && source[i] != close1 && source[i + 1] != open1 && source[i + 1] != close1 && source[i + 2] != open1 && source[i + 2] != close1 && source[i + 3] != open1 && source[i + 3] != close1 {
+            i += 4
+        }
+        if i >= count { break }
+        b: source[i]
         if {
-            byte_at(source, i) == BLOCK_OPEN_FIRST && byte_at(source, i + 1) == BLOCK_OPEN_SECOND -> {
-                depth += 1
+            b == open1 && i + 1 < count && source[i + 1] == open2 -> {
+                depth = wrapping(depth + I64{1})
                 i += 2
             }
-            byte_at(source, i) == BLOCK_CLOSE_FIRST && byte_at(source, i + 1) == BLOCK_CLOSE_SECOND -> {
-                depth -= 1
+            b == close1 && i + 1 < count && source[i + 1] == close2 -> {
+                depth = wrapping(depth - I64{1})
                 i += 2
             }
-            else -> { i += utf8_width(source, i) }
+            else -> { i += 1 }
         }
     }
-    if depth > 0 { return -(i + 1) }
+    if depth > I64{0} { return -(i + 1) }
     i
 }
 
 raw_token_facts: fn(source: [U8], config_surface: Bool) -> [Int] {
     ^facts: [Int]{}
-    if source.len() > 16 { facts.try_reserve(source.len() * 3 /% 4 + 8) !! () }
+    if source.len() > 16 { facts.try_reserve(source.len() + 16) !! () }
     ^_: raw_token_facts_range(source, config_surface, 0, source.len(), -1, ^facts)
     facts
 }
@@ -931,7 +1186,7 @@ raw_token_facts_range: fn(source: [U8], config_surface: Bool, from: Int, to: Int
 }
 
 raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, from: Int, to: Int, previous_code: Int, dsl_overrides: [foundation.Span], facts: ^[Int]) -> RawScanStop {
-    if facts.len() <= 4 && to - from > 16 { facts.try_reserve((to - from) * 3 /% 4 + 8) !! () }
+    if facts.len() <= 4 && to - from > 16 { facts.try_reserve((to - from) + 16) !! () }
     ^last_code: previous_code
     ^fn_in_range: false
     ^bodies_local: true
@@ -939,56 +1194,153 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
     ^unclosed_block_comment: false
     ^i: from
     count: source.len()
+    line_c1: U8{LINE_COMMENT_FIRST}
+    line_c2: U8{LINE_COMMENT_SECOND}
+    block_o1: U8{BLOCK_OPEN_FIRST}
+    block_o2: U8{BLOCK_OPEN_SECOND}
     if i == 0 && count >= 3 && source[0] == (U8{35}) && source[1] == (U8{33}) && source[2] == (U8{47}) {
-        loop i < count && source[i] != (U8{10}) { i += 1 }
+        i = skip_to_newline(source, i, count)
         if i < count { i += 1 }
     }
     loop i < to {
-        // Fast-skip ASCII whitespace runs (including 4-space indentation blocks).
+        // Fast-skip ASCII whitespace runs (single space fast path + 8-byte / 4-byte branchless space runs).
         ^b0: source[i]
-        if b0 == (U8{32}) || (b0 >= (U8{9}) && b0 <= (U8{13})) {
+        if b0 == (U8{32}) {
             i += 1
-            loop i + 4 <= to && source[i] == (U8{32}) && source[i + 1] == (U8{32}) && source[i + 2] == (U8{32}) && source[i + 3] == (U8{32}) {
+            if i >= to { break }
+            b0 = source[i]
+            if DISPATCH_CLASS[Int{b0}] == (U8{1}) {
+                loop i + 8 <= to && ((source[i] ~ (U8{32})) | (source[i + 1] ~ (U8{32})) | (source[i + 2] ~ (U8{32})) | (source[i + 3] ~ (U8{32})) | (source[i + 4] ~ (U8{32})) | (source[i + 5] ~ (U8{32})) | (source[i + 6] ~ (U8{32})) | (source[i + 7] ~ (U8{32}))) == (U8{0}) {
+                    i += 8
+                }
+                if i + 4 <= to && ((source[i] ~ (U8{32})) | (source[i + 1] ~ (U8{32})) | (source[i + 2] ~ (U8{32})) | (source[i + 3] ~ (U8{32}))) == (U8{0}) {
+                    i += 4
+                }
+                loop i < to && DISPATCH_CLASS[Int{source[i]}] == (U8{1}) { i += 1 }
+                if i >= to { break }
+                b0 = source[i]
+            }
+        } else if DISPATCH_CLASS[Int{b0}] == (U8{1}) {
+            i += 1
+            loop i + 8 <= to && ((source[i] ~ (U8{32})) | (source[i + 1] ~ (U8{32})) | (source[i + 2] ~ (U8{32})) | (source[i + 3] ~ (U8{32})) | (source[i + 4] ~ (U8{32})) | (source[i + 5] ~ (U8{32})) | (source[i + 6] ~ (U8{32})) | (source[i + 7] ~ (U8{32}))) == (U8{0}) {
+                i += 8
+            }
+            if i + 4 <= to && ((source[i] ~ (U8{32})) | (source[i + 1] ~ (U8{32})) | (source[i + 2] ~ (U8{32})) | (source[i + 3] ~ (U8{32}))) == (U8{0}) {
                 i += 4
             }
-            loop i < to {
-                bw: source[i]
-                if bw == (U8{32}) || (bw >= (U8{9}) && bw <= (U8{13})) {
-                    i += 1
-                    skip
-                }
-                break
-            }
+            loop i < to && DISPATCH_CLASS[Int{source[i]}] == (U8{1}) { i += 1 }
             if i >= to { break }
             b0 = source[i]
         }
-        value: Int{b0}
-        if value == 95 || (value >= 97 && value <= 122) || (value >= 65 && value <= 90) {
-            word_end: identifier_end(source, i)
+        cls: DISPATCH_CLASS[Int{b0}]
+        if cls >= (U8{14}) {
+            kind: Int{cls}
+            facts.push(kind)
+            facts.push(i)
+            facts.push(i + 1)
+            facts.push(0)
+            last_code = kind
+            i += 1
+            skip
+        }
+        if cls >= (U8{2}) && cls <= (U8{4}) {
+            word_end: identifier_end(source, i + 1)
             end: if word_end < count && source[word_end] == (U8{35}) { glued_paste_end(source, word_end) } else { word_end }
             if end != word_end { has_paste = true }
-            kind: word_kind(source, i, end, last_code)
+            kind: word_kind_fast(source, i, end, b0, last_code)
             if kind == TOKEN_KW_FN { fn_in_range = true }
-            case_name: kind == TOKEN_IDENT && ((value <= 90 && value >= 65) || (value == 95 && case_name_start(source, i, end)))
-            last_code = push_code(^facts, kind, i, end, case_name)
+            flag: if kind == TOKEN_IDENT && (cls == (U8{3}) || (cls == (U8{4}) && case_name_start(source, i, end))) { 1 } else { 0 }
+            facts.push(kind)
+            facts.push(i)
+            facts.push(end)
+            facts.push(flag)
+            last_code = kind
             i = end
             skip
         }
-        if value >= 48 && value <= 57 {
+        if cls == (U8{5}) {
             start: i
-            numeric_end: numeric_end2(source, start)
-            is_base: value == 48 && base_number_end(source, start) >= 0
-            end: if !is_base && is_identifier_start(source, numeric_end) { unit_suffix_end(source, numeric_end) } else { numeric_end }
+            ^n: i
+            ^is_base: false
+            ^is_float: false
+            if b0 == (U8{48}) && n + 1 < count {
+                m: source[n + 1]
+                if {
+                    m == (U8{120}) || m == (U8{88}) -> {
+                        is_base = true
+                        n += 2
+                        loop n + 4 <= count && (HEX_OR_US[Int{source[n]}] & HEX_OR_US[Int{source[n + 1]}] & HEX_OR_US[Int{source[n + 2]}] & HEX_OR_US[Int{source[n + 3]}]) != (U8{0}) {
+                            n += 4
+                        }
+                        loop n < count && HEX_OR_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                    }
+                    m == (U8{111}) || m == (U8{79}) -> {
+                        is_base = true
+                        n += 2
+                        loop n < count {
+                            ob: source[n]
+                            if (ob >= (U8{48}) && ob <= (U8{55})) || ob == (U8{95}) { n += 1 } else { break }
+                        }
+                    }
+                    m == (U8{98}) || m == (U8{66}) -> {
+                        is_base = true
+                        n += 2
+                        loop n < count {
+                            bb: source[n]
+                            if bb == (U8{48}) || bb == (U8{49}) || bb == (U8{95}) { n += 1 } else { break }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            if !is_base {
+                n += 1
+                loop n + 4 <= count && (DEC_DIGIT_US[Int{source[n]}] & DEC_DIGIT_US[Int{source[n + 1]}] & DEC_DIGIT_US[Int{source[n + 2]}] & DEC_DIGIT_US[Int{source[n + 3]}]) != (U8{0}) {
+                    n += 4
+                }
+                loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                if n + 1 < count && source[n] == (U8{46}) && source[n + 1] >= (U8{48}) && source[n + 1] <= (U8{57}) {
+                    is_float = true
+                    n += 2
+                    loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                }
+                if n < count && (source[n] == (U8{101}) || source[n] == (U8{69})) {
+                    after: if n + 1 < count { source[n + 1] } else { U8{0} }
+                    if after >= (U8{48}) && after <= (U8{57}) {
+                        is_float = true
+                        n += 2
+                        loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                    } else if (after == (U8{43}) || after == (U8{45})) && n + 2 < count && source[n + 2] >= (U8{48}) && source[n + 2] <= (U8{57}) {
+                        is_float = true
+                        n += 3
+                        loop n < count && DEC_DIGIT_US[Int{source[n]}] != (U8{0}) { n += 1 }
+                    }
+                }
+            }
+            ^end: n
+            if !is_base && n < count {
+                nb: source[n]
+                ncls: DISPATCH_CLASS[Int{nb}]
+                if ncls >= (U8{2}) && ncls <= (U8{4}) {
+                    end = identifier_end(source, n + 1)
+                } else if ncls == (U8{6}) && is_identifier_start(source, n) {
+                    end = identifier_end(source, n)
+                }
+            }
             kind: if {
-                end != numeric_end -> TOKEN_UNIT_NUMBER
-                !is_base && numeric_is_float(source, start) -> TOKEN_FLOAT
+                end != n -> TOKEN_UNIT_NUMBER
+                is_float -> TOKEN_FLOAT
                 else -> TOKEN_INT
             }
-            last_code = push_code(^facts, kind, start, end, false)
+            facts.push(kind)
+            facts.push(start)
+            facts.push(end)
+            facts.push(0)
+            last_code = kind
             i = end
             skip
         }
-        if value >= 128 {
+        if cls == (U8{6}) {
             if is_whitespace_at(source, i) {
                 i += utf8_width(source, i)
                 skip
@@ -997,7 +1349,7 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 word_end: identifier_end(source, i)
                 end: if word_end < count && source[word_end] == (U8{35}) { glued_paste_end(source, word_end) } else { word_end }
                 if end != word_end { has_paste = true }
-                kind: word_kind(source, i, end, last_code)
+                kind: word_kind_fast(source, i, end, b0, last_code)
                 if kind == TOKEN_KW_FN { fn_in_range = true }
                 ^case_name: false
                 if kind == TOKEN_IDENT { case_name = case_name_start(source, i, end) }
@@ -1009,58 +1361,34 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             skip
         }
         start: i
-        if value == {
-            40 -> {
-                last_code = push_code(^facts, TOKEN_LPAREN, start, start + 1, false)
-                i += 1
-            }
-            41 -> {
-                last_code = push_code(^facts, TOKEN_RPAREN, start, start + 1, false)
-                i += 1
-            }
+        next1: if i + 1 < count { source[i + 1] } else { U8{0} }
+        if Int{b0} == {
             123 -> {
                 ^dsl_close: if dsl_overrides.len() > 0 { dsl_override_end(dsl_overrides, start) } else { -1 }
                 if dsl_close < 0 && last_code == TOKEN_IDENT && facts.len() >= 4 {
                     prev_start: facts[facts.len() - 3]
                     prev_end: facts[facts.len() - 2]
                     after_impl: facts.len() >= 8 && facts[facts.len() - 8] == TOKEN_KW_IMPL
-                    if !after_impl && prev_end == start && byte_at(source, prev_start) >= 65 && byte_at(source, prev_start) <= 90 {
+                    if !after_impl && prev_end == start && prev_start >= 0 && prev_start < count && source[prev_start] >= (U8{65}) && source[prev_start] <= (U8{90}) {
                         dsl_close = dsl_body_if_hostile(source, start, count)
                     }
                 }
-                if dsl_close >= 0 && dsl_close < count && byte_at(source, dsl_close) == 125 {
+                if dsl_close >= 0 && dsl_close < count && source[dsl_close] == (U8{125}) {
                     ^_: push_code(^facts, TOKEN_LBRACE, start, start + 1, false)
                     ^_: push_code(^facts, TOKEN_DSL_BODY, start + 1, dsl_close, false)
                     last_code = push_code(^facts, TOKEN_RBRACE, dsl_close, dsl_close + 1, false)
                     i = dsl_close + 1
                 } else {
-                    last_code = push_code(^facts, TOKEN_LBRACE, start, start + 1, false)
+                    facts.push(TOKEN_LBRACE)
+                    facts.push(start)
+                    facts.push(start + 1)
+                    facts.push(0)
+                    last_code = TOKEN_LBRACE
                     i += 1
                 }
             }
-            125 -> {
-                last_code = push_code(^facts, TOKEN_RBRACE, start, start + 1, false)
-                i += 1
-            }
-            91 -> {
-                last_code = push_code(^facts, TOKEN_LBRACKET, start, start + 1, false)
-                i += 1
-            }
-            93 -> {
-                last_code = push_code(^facts, TOKEN_RBRACKET, start, start + 1, false)
-                i += 1
-            }
-            44 -> {
-                last_code = push_code(^facts, TOKEN_COMMA, start, start + 1, false)
-                i += 1
-            }
-            59 -> {
-                last_code = push_code(^facts, TOKEN_SEMI, start, start + 1, false)
-                i += 1
-            }
             58 -> {
-                next1: byte_at(source, i + 1)
-                if next1 == {
+                if Int{next1} == {
                     62 -> {
                         last_code = push_code(^facts, TOKEN_FENCE_CLOSE, start, start + 2, false)
                         i += 2
@@ -1070,48 +1398,51 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                         i += 2
                     }
                     else -> {
-                        last_code = push_code(^facts, TOKEN_COLON, start, start + 1, false)
+                        facts.push(TOKEN_COLON)
+                        facts.push(start)
+                        facts.push(start + 1)
+                        facts.push(0)
+                        last_code = TOKEN_COLON
                         i += 1
                     }
                 }
             }
             46 -> {
-                next1: byte_at(source, i + 1)
-                if {
-                    next1 == 46 -> {
-                        next2: byte_at(source, i + 2)
-                        if next2 == {
-                            46 -> {
-                                last_code = push_code(^facts, TOKEN_DOT_DOT_DOT, start, start + 3, false)
-                                i += 3
-                            }
-                            60 -> {
-                                last_code = push_code(^facts, TOKEN_DOT_DOT_LT, start, start + 3, false)
-                                i += 3
-                            }
-                            else -> {
-                                last_code = push_code(^facts, TOKEN_DOT_DOT, start, start + 2, false)
-                                i += 2
-                            }
+                if next1 == (U8{46}) {
+                    next2: if i + 2 < count { Int{source[i + 2]} } else { 0 }
+                    if next2 == {
+                        46 -> {
+                            last_code = push_code(^facts, TOKEN_DOT_DOT_DOT, start, start + 3, false)
+                            i += 3
+                        }
+                        60 -> {
+                            last_code = push_code(^facts, TOKEN_DOT_DOT_LT, start, start + 3, false)
+                            i += 3
+                        }
+                        else -> {
+                            last_code = push_code(^facts, TOKEN_DOT_DOT, start, start + 2, false)
+                            i += 2
                         }
                     }
-                    else -> {
-                        last_code = push_code(^facts, TOKEN_DOT, start, start + 1, false)
-                        i += 1
-                    }
+                } else {
+                    facts.push(TOKEN_DOT)
+                    facts.push(start)
+                    facts.push(start + 1)
+                    facts.push(0)
+                    last_code = TOKEN_DOT
+                    i += 1
                 }
             }
             34 -> {
-                next1: byte_at(source, i + 1)
-                next2: byte_at(source, i + 2)
+                next2: if i + 2 < count { source[i + 2] } else { U8{0} }
                 if {
-                    next1 == 34 && next2 == 34 -> {
+                    next1 == (U8{34}) && next2 == (U8{34}) -> {
                         if !fn_in_range { bodies_local = false }
                         end: if {
-                            raw_foreign_body_at(source, facts, facts.len() /% 4) -> raw_foreign_string_end(source, start)
+                            last_code == TOKEN_LBRACE && raw_foreign_body_at(source, facts, facts.len() >> 2) -> raw_foreign_string_end(source, start)
                             else -> {
-                                modes: string_head_modes(source, facts, facts.len() /% 4)
-                                triple_string_end(source, start, modes.raw_head)
+                                raw_head: if last_code == TOKEN_LBRACE { string_head_modes(source, facts, facts.len() >> 2).raw_head } else { false }
+                                triple_string_end(source, start, raw_head)
                             }
                         }
                         if {
@@ -1123,8 +1454,8 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                         }
                     }
                     else -> {
-                        modes: string_head_modes(source, facts, facts.len() /% 4)
-                        end: plain_string_end(source, start, modes.raw_head)
+                        raw_head: if last_code == TOKEN_LBRACE { string_head_modes(source, facts, facts.len() >> 2).raw_head } else { false }
+                        end: plain_string_end(source, start, raw_head)
                         if {
                             end < 0 -> { i = -end - 1 }
                             else -> {
@@ -1136,37 +1467,35 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             47 -> {
-                next1: byte_at(source, i + 1)
                 if {
-                    value == LINE_COMMENT_FIRST && next1 == LINE_COMMENT_SECOND -> {
+                    b0 == line_c1 && next1 == line_c2 -> {
                         if {
-                            config_surface && byte_at(source, i - 1) == 58 -> {
+                            config_surface && i > 0 && source[i - 1] == (U8{58}) -> {
                                 last_code = push_code(^facts, TOKEN_SLASH, i, i + 1, false)
                                 last_code = push_code(^facts, TOKEN_SLASH, i + 1, i + 2, false)
                                 i += 2
                             }
                             else -> {
-                                i += 2
-                                loop i < count && source[i] != (U8{10}) { i += 1 }
+                                i = skip_to_newline(source, i + 2, count)
                                 emit(^facts, TOKEN_LINE_COMMENT, start, i, false)
                             }
                         }
                     }
-                    value == BLOCK_OPEN_FIRST && next1 == BLOCK_OPEN_SECOND -> {
+                    b0 == block_o1 && next1 == block_o2 -> {
                         end: scan_block_comment_end(source, start)
                         if end < 0 { unclosed_block_comment = true }
                         i = if end < 0 { -end - 1 } else { end }
                         emit(^facts, TOKEN_BLOCK_COMMENT, start, i, false)
                     }
-                    next1 == 37 && byte_at(source, i + 2) == 61 -> {
+                    next1 == (U8{37}) && i + 2 < count && source[i + 2] == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_SLASH_PERCENT_EQ, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 37 -> {
+                    next1 == (U8{37}) -> {
                         last_code = push_code(^facts, TOKEN_SLASH_PERCENT, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_SLASH_EQ, start, start + 2, false)
                         i += 2
                     }
@@ -1177,20 +1506,16 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             61 -> {
-                if {
-                    byte_at(source, i + 1) == 61 -> {
-                        last_code = push_code(^facts, TOKEN_EQ_EQ, start, start + 2, false)
-                        i += 2
-                    }
-                    else -> {
-                        last_code = push_code(^facts, TOKEN_EQ, start, start + 1, false)
-                        i += 1
-                    }
+                if next1 == (U8{61}) {
+                    last_code = push_code(^facts, TOKEN_EQ_EQ, start, start + 2, false)
+                    i += 2
+                } else {
+                    last_code = push_code(^facts, TOKEN_EQ, start, start + 1, false)
+                    i += 1
                 }
             }
             45 -> {
-                next1: byte_at(source, i + 1)
-                if next1 == {
+                if Int{next1} == {
                     62 -> {
                         last_code = push_code(^facts, TOKEN_UNIFIED_ARROW, start, start + 2, false)
                         i += 2
@@ -1210,8 +1535,7 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             43 -> {
-                next1: byte_at(source, i + 1)
-                if next1 == {
+                if Int{next1} == {
                     43 -> {
                         last_code = push_code(^facts, TOKEN_PLUS_PLUS, start, start + 2, false)
                         i += 2
@@ -1227,20 +1551,16 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             33 -> {
-                if {
-                    byte_at(source, i + 1) == 61 -> {
-                        last_code = push_code(^facts, TOKEN_NOT_EQ, start, start + 2, false)
-                        i += 2
-                    }
-                    else -> {
-                        last_code = push_code(^facts, TOKEN_BANG, start, start + 1, false)
-                        i += 1
-                    }
+                if next1 == (U8{61}) {
+                    last_code = push_code(^facts, TOKEN_NOT_EQ, start, start + 2, false)
+                    i += 2
+                } else {
+                    last_code = push_code(^facts, TOKEN_BANG, start, start + 1, false)
+                    i += 1
                 }
             }
             63 -> {
-                next1: byte_at(source, i + 1)
-                if next1 == {
+                if Int{next1} == {
                     63 -> {
                         last_code = push_code(^facts, TOKEN_QUESTION_QUESTION, start, start + 2, false)
                         i += 2
@@ -1256,21 +1576,20 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             38 -> {
-                next1: byte_at(source, i + 1)
                 if {
-                    next1 == 38 -> {
+                    next1 == (U8{38}) -> {
                         last_code = push_code(^facts, TOKEN_AND_AND, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_AMP_EQ, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 126 && byte_at(source, i + 2) == 61 -> {
+                    next1 == (U8{126}) && i + 2 < count && source[i + 2] == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_AMP_TILDE_EQ, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 126 -> {
+                    next1 == (U8{126}) -> {
                         last_code = push_code(^facts, TOKEN_AMP_TILDE, start, start + 2, false)
                         i += 2
                     }
@@ -1281,8 +1600,7 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             124 -> {
-                next1: byte_at(source, i + 1)
-                if next1 == {
+                if Int{next1} == {
                     124 -> {
                         last_code = push_code(^facts, TOKEN_OR_OR, start, start + 2, false)
                         i += 2
@@ -1302,29 +1620,28 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             60 -> {
-                next1: byte_at(source, i + 1)
                 if {
-                    next1 == 60 && byte_at(source, i + 2) == 61 -> {
+                    next1 == (U8{60}) && i + 2 < count && source[i + 2] == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_SHL_EQ, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 60 -> {
+                    next1 == (U8{60}) -> {
                         last_code = push_code(^facts, TOKEN_SHL, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 && byte_at(source, i + 2) == 62 -> {
+                    next1 == (U8{61}) && i + 2 < count && source[i + 2] == (U8{62}) -> {
                         last_code = push_code(^facts, TOKEN_COMPARE, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_LE, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 62 -> {
+                    next1 == (U8{62}) -> {
                         last_code = push_code(^facts, TOKEN_LT_GT, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 58 -> {
+                    next1 == (U8{58}) -> {
                         last_code = push_code(^facts, TOKEN_FENCE_OPEN, start, start + 2, false)
                         i += 2
                     }
@@ -1335,17 +1652,16 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             62 -> {
-                next1: byte_at(source, i + 1)
                 if {
-                    next1 == 62 && byte_at(source, i + 2) == 61 -> {
+                    next1 == (U8{62}) && i + 2 < count && source[i + 2] == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_SHR_EQ, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 62 -> {
+                    next1 == (U8{62}) -> {
                         last_code = push_code(^facts, TOKEN_SHR, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_GE, start, start + 2, false)
                         i += 2
                     }
@@ -1356,29 +1672,25 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             42 -> {
-                if {
-                    byte_at(source, i + 1) == 61 -> {
-                        last_code = push_code(^facts, TOKEN_STAR_EQ, start, start + 2, false)
-                        i += 2
-                    }
-                    else -> {
-                        last_code = push_code(^facts, TOKEN_STAR, start, start + 1, false)
-                        i += 1
-                    }
+                if next1 == (U8{61}) {
+                    last_code = push_code(^facts, TOKEN_STAR_EQ, start, start + 2, false)
+                    i += 2
+                } else {
+                    last_code = push_code(^facts, TOKEN_STAR, start, start + 1, false)
+                    i += 1
                 }
             }
             37 -> {
-                next1: byte_at(source, i + 1)
                 if {
-                    next1 == 37 && byte_at(source, i + 2) == 61 -> {
+                    next1 == (U8{37}) && i + 2 < count && source[i + 2] == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_PERCENT_PERCENT_EQ, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 37 -> {
+                    next1 == (U8{37}) -> {
                         last_code = push_code(^facts, TOKEN_PERCENT_PERCENT, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_PERCENT_EQ, start, start + 2, false)
                         i += 2
                     }
@@ -1389,20 +1701,19 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             35 -> {
-                next1: byte_at(source, i + 1)
-                next2: byte_at(source, i + 2)
+                next2: if i + 2 < count { source[i + 2] } else { U8{0} }
                 if {
-                    next1 == 33 && next2 == 47 -> {
-                        loop i < count && source[i] != (U8{10}) { i += 1 }
+                    next1 == (U8{33}) && next2 == (U8{47}) -> {
+                        i = skip_to_newline(source, i, count)
                         if i < count { i += 1 }
                     }
-                    next1 == 123 && is_identifier_start(source, i + 2) -> {
+                    next1 == (U8{123}) && is_identifier_start(source, i + 2) -> {
                         ^paste_end: identifier_end(source, i + 2)
-                        if byte_at(source, paste_end) == 46 && byte_at(source, paste_end + 1) == 98 && byte_at(source, paste_end + 2) == 111 && byte_at(source, paste_end + 3) == 100 && byte_at(source, paste_end + 4) == 121 && byte_at(source, paste_end + 5) == 125 {
+                        if paste_end + 5 < count && source[paste_end] == (U8{46}) && source[paste_end + 1] == (U8{98}) && source[paste_end + 2] == (U8{111}) && source[paste_end + 3] == (U8{100}) && source[paste_end + 4] == (U8{121}) && source[paste_end + 5] == (U8{125}) {
                             paste_end += 5
                         }
                         if {
-                            byte_at(source, paste_end) == 125 -> {
+                            paste_end < count && source[paste_end] == (U8{125}) -> {
                                 glued: glued_paste_end(source, paste_end + 1)
                                 has_paste = true
                                 last_code = push_code(^facts, TOKEN_IDENT, start, glued, false)
@@ -1417,12 +1728,12 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                     is_identifier_start(source, i + 1) && !previous_is_identifier(source, i) -> {
                         word_end: identifier_end(source, i + 1)
                         if {
-                            word_end - i == 4 && next1 == 114 && next2 == 117 && byte_at(source, i + 3) == 110 -> {
+                            word_end - i == 4 && next1 == (U8{114}) && next2 == (U8{117}) && i + 3 < count && source[i + 3] == (U8{110}) -> {
                                 last_code = push_code(^facts, TOKEN_PREP, start, word_end, false)
                                 i = word_end
                             }
                             else -> {
-                                word: word_kind(source, i + 1, word_end, 0)
+                                word: word_kind_fast(source, i + 1, word_end, next1, 0)
                                 if {
                                     word == TOKEN_KW_IF || word == TOKEN_KW_LOOP -> {
                                         last_code = push_code(^facts, TOKEN_PREP, start, start + 1, false)
@@ -1446,7 +1757,7 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 if {
                     is_identifier_start(source, i + 1) && !previous_is_identifier(source, i) -> {
                         end: identifier_end(source, i + 1)
-                        marker_kind: word_kind(source, i + 1, end, 0)
+                        marker_kind: word_kind_fast(source, i + 1, end, next1, 0)
                         if {
                             marker_kind == TOKEN_IDENT -> {
                                 last_code = push_code(^facts, TOKEN_IDENT, start, end, false)
@@ -1479,11 +1790,11 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             94 -> {
                 if {
-                    byte_at(source, i + 1) == 94 -> {
+                    next1 == (U8{94}) -> {
                         last_code = push_code(^facts, TOKEN_CARET_CARET, start, start + 2, false)
                         i += 2
                     }
-                    byte_at(source, i + 1) == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_CARET_EQ, start, start + 2, false)
                         i += 2
                     }
@@ -1494,21 +1805,20 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 }
             }
             126 -> {
-                next1: byte_at(source, i + 1)
                 if {
-                    next1 == 126 -> {
+                    next1 == (U8{126}) -> {
                         last_code = push_code(^facts, TOKEN_TILDE_TILDE, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 124 && byte_at(source, i + 2) == 61 -> {
+                    next1 == (U8{124}) && i + 2 < count && source[i + 2] == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_TILDE_PIPE_EQ, start, start + 3, false)
                         i += 3
                     }
-                    next1 == 124 -> {
+                    next1 == (U8{124}) -> {
                         last_code = push_code(^facts, TOKEN_TILDE_PIPE, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    next1 == (U8{61}) -> {
                         last_code = push_code(^facts, TOKEN_TILDE_EQ, start, start + 2, false)
                         i += 2
                     }

@@ -132,7 +132,19 @@ module_start_kept: fn(m: ^shared3.Module, options: shared3.Options, threads: thr
     // rewrite, independently of per-pass lint. Return all findings to the
     // caller's ICE census; panicking here would produce a guest stop.
     if trace_sink == .Val(sink) { sink.begin("ir.opt.verify_own", "", -1, -1) }
-    report.lint = shared3.module_kept(^m, "ir.build", threads, ^kept)
+    ^has_retained: false
+    loop f in m.functions {
+        if f.retained_walk {
+            has_retained = true
+            break
+        }
+    }
+    if has_retained && kept.start == "" {
+        live: [loop f in m.functions { !f.retained_walk }]
+        report.lint = shared3.module4(^m, "ir.build", threads, live)
+    } else {
+        report.lint = shared3.module_kept(^m, "ir.build", threads, ^kept)
+    }
     if trace_sink == .Val(sink) && kept.start != "" {
         sink.progress("counters.ir.opt.checks_kept", kept.hits, kept.hits + kept.misses)
         kept.hits = 0
@@ -210,11 +222,13 @@ o0_fast: fn(m: ^shared3.Module, options: shared3.Options, threads: threads_mod.C
     trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -1
     turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -1
     ^total: 0
-    loop f in m.functions { total += 1 + f.op.len() }
+    loop f in m.functions {
+        if !f.retained_walk { total += 1 + f.op.len() }
+    }
     workers: threads_mod.compiler_threads_admit(threads, m.functions.len(), total, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
         loop id in 0..<m.functions.len() {
-            if m.functions[id].asm { skip }
+            if m.functions[id].asm || m.functions[id].retained_walk { skip }
             plan: shared3.drop_plan(m, m.functions[id], poll, trap, turn)
             if plan.slots.len() > 0 { shared3.drop_apply(^m.functions[id], plan) }
         }
@@ -280,7 +294,7 @@ bodies2: fn(view: shared3.Module, functions: ^[shared3.Function], work: BodyWork
     weights.try_reserve(count) !! ()
     loop pos in 0..<count {
         id: if selected.len() > 0 { selected[pos] } else { pos }
-        weight: 1 + functions[id].op.len()
+        weight: if functions[id].retained_walk { 0 } else { 1 + functions[id].op.len() }
         weights.push(weight)
         total += weight
     }
@@ -289,7 +303,9 @@ bodies2: fn(view: shared3.Module, functions: ^[shared3.Function], work: BodyWork
         ^data_cache: if work.lint { shared3.data_cache2(view) } else { [U8]{} }
         loop pos in 0..<count {
             id: if selected.len() > 0 { selected[pos] } else { pos }
-            body_run(view, work, options, lint, pass, ^functions[id], ^data_cache, ^report, ^found)
+            if !functions[id].retained_walk {
+                body_run(view, work, options, lint, pass, ^functions[id], ^data_cache, ^report, ^found)
+            }
         }
         return
     }
@@ -379,6 +395,7 @@ bodies_part_run: fn(view: shared3.Module, functions: ^^[shared3.Function], work:
 
 // One body through `work` (IROptBodyWork).
 body_run: fn(view: shared3.Module, work: BodyWork, options: shared3.Options, lint: shared3.Context2, pass: String, f: ^shared3.Function, data_cache: ^[U8], report: ^shared3.Report, found: ^[shared3.Finding]) {
+    if f.retained_walk { return }
     if work.expand { shared3.drop_lists_expand(^f) }
     if work.versions { version_body(view, ^f, options, lint, ^report) }
     if work.facts { ^_: ssa_facts(view, ^f, options, lint, ^report, work.facts_loops_only) }
@@ -3906,6 +3923,7 @@ priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded]) 
 priv drop_lists_range: fn(functions: [Function], start: Int, end: Int) -> [DropListExpanded] {
     ^out: [DropListExpanded]{}
     loop id in start..<end {
+        if functions[id].retained_walk { skip }
         drop_lists_expand_into(functions[id], id, ^out)
     }
     out
@@ -3948,13 +3966,15 @@ drop_lists_module: fn(m: ^Module, options: Options, threads: threads_mod.Compile
     ^total: 0
     weights.try_reserve(count) !! ()
     loop id in 0..<count {
-        w: 1 + m.functions[id].op.len()
+        w: if m.functions[id].retained_walk { 0 } else { 1 + m.functions[id].op.len() }
         weights.push(w)
         total += w
     }
     workers: threads_mod.compiler_threads_admit(threads, count, total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
-        loop id in 0..<count { drop_lists_expand(^m.functions[id]) }
+        loop id in 0..<count {
+            if !m.functions[id].retained_walk { drop_lists_expand(^m.functions[id]) }
+        }
         return
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
@@ -3988,6 +4008,7 @@ drop_lists_module: fn(m: ^Module, options: Options, threads: threads_mod.Compile
 // Each DropList of `f` as single Drops in its place, in its order and on its
 // line; every other instruction moves down with its links and ownership rows.
 drop_lists_expand: fn(f: ^Function) {
+    if f.retained_walk { return }
     ^grown: 0
     ^top: -1
     loop at in 0..<f.op.len() {

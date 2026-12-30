@@ -10,6 +10,7 @@ use {
 }
 use {
     body_mod: jet_foundation.body
+    build_own
     builtin_carriers: jet_foundation.builtin_carriers
     constants_mod: constants
     declarations_mod: jet_foundation.declarations_mod
@@ -22,6 +23,7 @@ use {
     trace_mod: jet_foundation.trace
     type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
+    walk_mod: jet_sema.shared5
 }
 
 // One open moved-out gap in a borrowed writable place.
@@ -1626,10 +1628,16 @@ priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: sha
 // Builds the entry `entry_key` and every function it reaches from an already
 // constructed `program` (ir_program_for_packages), consuming `program`.
 program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, trace_open: Bool{false}) -> shared3.Result2 {
+    ^no_kept: [shared3_mod.CoreKept]{}
+    program_from_kept(program, entry_key, checks, threads, trace_sink, ^no_kept, trace_open: trace_open)
+}
+
+priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, core_kept_out: ^[shared3_mod.CoreKept], trace_open: Bool{false}) -> shared3.Result2 {
     if !trace_open {
         if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
     }
     ^p: program.move()
+    shared3.kept_index(^p)
     p.checks = checks.copy()
     if checks.quiet_exports.len() > 0 { p.checks.quiet_index = quiet_index(checks.quiet_exports, checks.quiet_stops) }
     p.zone_table = true
@@ -1641,11 +1649,13 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
     // The export rows a native library checks, checked the same way.
     exported: shared3.export_rows2(p, p.checks.hooks)
     if exported.failures.len() > 0 {
+        if p.core_kept.len() > 0 { core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^p.core_kept) }
         if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
         return shared3.Result2{program: shared3.module_for(p), failures: exported.failures.move()}
     }
     p.checks.hooks = exported.rows.move()
     row: shared3.function_row2(p, entry_key) ?? {
+        if p.core_kept.len() > 0 { core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^p.core_kept) }
         if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
         failures: [shared3.Failure]{shared3.Failure{key: entry_key.copy(), name: entry_key.copy(), message: "the entry function is not among the checked functions", source_file: "", span: foundation.Span{start: 0, end: 0}}}
         return shared3.Result2{program: shared3.module_for(p), failures: failures}
@@ -1670,7 +1680,7 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
         }
         if ways > 1 {
             runs: shared3.wave_edges_take(^scan)
-            stand_in: [loop function in p.functions { function.stand_in }]
+            stand_in: [loop (row_i, function) in p.functions { function.stand_in && !shared3.is_kept_direct(p, row_i) }]
             if needed {
                 // Neither task captures the mutable program.
                 ^reach: shared3.WaveReach{}
@@ -1679,6 +1689,11 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
                 p.wave = reach.move()
             } else {
                 p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
+            }
+            if p.core_kept.len() > 0 {
+                ^reach: replace(^p.wave, shared3.WaveReach{slots: [Int]{}, count: 0})
+                shared3.wave_reach_kept_expand(^reach, p, stand_in, runs)
+                p.wave = reach.move()
             }
         } else if needed { p.pools = shared3.lineage_facts(p, ^^pins, scan) }
         if !needed {
@@ -1701,11 +1716,22 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
         }
     }
     if trace_sink == .Val(sink) { sink.end("ir.build.program", p.functions.len()) }
-    waves: checked_waves(p, roots, threads, trace_sink)
+    ^waves: checked_waves(^^p, roots, threads, trace_sink)
+    if waves.program.core_kept.len() > 0 {
+        core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^waves.program.core_kept)
+    }
     ^built: waves.result.move()
     loop key in kept_keys {
         at: shared3.keyed_function(built.program, key) ?? skip
         built.program.kept.push(at)
+    }
+    if core_kept_out.len() > 0 {
+        loop at in 0..<built.program.functions.len() {
+            key: shared3.name2(built.program, built.program.functions[at].key)
+            if key.starts_with("#copy<") || key.starts_with("#unique<") || key.starts_with("#settle<") {
+                built.program.kept.push(at)
+            }
+        }
     }
     loop hook in waves.program.checks.hooks.move() {
         at: shared3.keyed_function(built.program, hook.key) ?? skip
@@ -1733,6 +1759,17 @@ program2: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbo
     p: program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads)
     if trace_sink == .Val(sink) { sink.end("ir.build.tables", p.functions.len()) }
     program_from(p, entry_key, checks, threads, trace_sink, trace_open: true)
+}
+
+program2_kept: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impls: ^^[foundation.TImplDef], sources: ^^shared3.SourceTexts, constants: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], entry_key: String, checks: shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, core_kept: ^[shared3_mod.CoreKept]) -> shared3.Result2 {
+    if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
+    if trace_sink == .Val(sink) { sink.begin("ir.build.tables", "", -1, -1) }
+    ^p: program_for_packages(functions, decls, symbols, interner, type_defs, impls, sources, constants, foreign, threads)
+    if core_kept.len() > 0 {
+        p.core_kept = foundation.compiler_take_rows<shared3_mod.CoreKept>(^core_kept)
+    }
+    if trace_sink == .Val(sink) { sink.end("ir.build.tables", p.functions.len()) }
+    program_from_kept(^^p, entry_key, checks, threads, trace_sink, ^core_kept, trace_open: true)
 }
 
 // Output of building one sealed dependency package unit (`ir_build_package_unit`):
@@ -5239,6 +5276,12 @@ Program: struct {
     quiet_core_only: Bool{false},
     // The runtime checks the built functions keep (IRChecks).
     checks: Checks{Checks{modules: [U32:Bool]{}, backtrace: Backtrace.Full, keep: false}},
+    // Retained direct-core bodies for cold O0 builds (JetSema Walk/Keep.jet).
+    core_kept: [shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}},
+    // Dense index by `p.functions` row -> CoreKept part & body index (-1 none),
+    // populated once before wave reachability when `core_kept.len() > 0`.
+    kept_part: [Int]{[Int]{}},
+    kept_body: [Int]{[Int]{}},
 }
 
 // An associated type a trait implementation chooses (`Item: Int`): its
@@ -5778,8 +5821,9 @@ function_id: fn(m: ^Module, p: Program, key: String, type_args: [foundation.Type
 // ir_function_id of the checked function at row `row`.
 function_row_id: fn(m: ^Module, p: Program, row: Int, type_args: [foundation.TypeID]) -> Int? {
     // A Core stand-in has no body to build: only calls bound to the Core
-    // image reach it.
-    if p.functions[row].stand_in { return None }
+    // image reach it. A direct-core retained walk body has `stand_in == true`
+    // and is lowered as a 0-op signature shell (`is_kept_direct`).
+    if p.functions[row].stand_in && !is_kept_direct(p, row) { return None }
     if type_args.len() == 0 || (p.functions[row].generic_params.len() == 0 && owner_binders(p, p.functions[row]).len() == 0) {
         slot: if p.wave.slots.len() > 0 { p.wave.slots[row] } else { row }
         if slot >= 0 {
@@ -6186,6 +6230,14 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
         m.functions[queued.id] = b.f.move()
         return
     }
+    if queued.args.len() == 0 && is_kept_direct(p, queued.row) {
+        builder_from(^b, Val(queued.row))
+        build_retained_walk_shell(^m, p, ^b, queued.row, p.functions[queued.row])
+        keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
+        builder_exchange(^b, ^scratch)
+        m.functions[queued.id] = b.f.move()
+        return
+    }
     if queued.args.len() > 0 {
         ^names: generic_names(p, p.functions[queued.row])
         ^args: queued.args.move()
@@ -6205,6 +6257,226 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
     builder_tree_exchange(^b, ^scratch)
     builder_exchange(^b, ^scratch)
     m.functions[queued.id] = b.f.move()
+}
+
+// Populates `p.kept_part` / `p.kept_body` by `p.functions` row for direct-core
+// retained walk stand-ins so reachability and shell lowering run in O(1),
+// borrowing `p` read-only so `p.core_kept[0]` is never deep-copied.
+priv kept_index_fill: fn(p: Program, kept: shared3_mod.CoreKept, kept_part: ^[Int], kept_body: ^[Int]) {
+    loop (part_idx, part) in kept.parts {
+        if part.program.len() == 0 { skip }
+        loop (body_idx, body) in part.bodies {
+            if body.function < 0 || body.function >= kept.key.len() { skip }
+            key: kept.key[body.function]
+            if key == "" { skip }
+            row: function_row2(p, key) ?? skip
+            if p.functions[row].stand_in {
+                kept_part[row] = part_idx
+                kept_body[row] = body_idx
+            }
+        }
+    }
+}
+
+kept_index: fn(p: ^Program) {
+    p.kept_part = [Int]{}
+    p.kept_body = [Int]{}
+    if p.core_kept.len() == 0 { return }
+    n: p.functions.len()
+    ^kept_part: [Int]{}
+    ^kept_body: [Int]{}
+    kept_part.try_reserve(n) !! ()
+    kept_body.try_reserve(n) !! ()
+    loop _ in 0..<n {
+        kept_part.push(-1)
+        kept_body.push(-1)
+    }
+    kept_index_fill(p, p.core_kept[0], ^kept_part, ^kept_body)
+    p.kept_part = kept_part.move()
+    p.kept_body = kept_body.move()
+}
+
+is_kept_direct: fn(p: Program, row: Int) -> Bool {
+    row >= 0 && row < p.kept_part.len() && p.kept_part[row] >= 0
+}
+
+// Expands wave reachability across direct-core retained walk bodies (whose
+// checked ASTs are empty) and any ordinary bodies newly reached through them.
+wave_reach_kept_expand: fn(reach: ^WaveReach, p: Program, stand_in: [Bool], runs: [WaveEdges]) {
+    if p.core_kept.len() == 0 || reach.slots.len() == 0 { return }
+    ^work: [Int]{}
+    loop row in 0..<reach.slots.len() {
+        if reach.slots[row] >= 0 && is_kept_direct(p, row) { work.push(row) }
+    }
+    if work.len() == 0 { return }
+    ^owners: [Int]{}
+    owners.try_reserve(stand_in.len()) !! ()
+    loop (index, part) in runs {
+        loop _ in 1..<part.starts.len() { owners.push(index) }
+    }
+    ^seen_traits: [loop _ in 0..<p.trait_methods.rows.len() { false }]
+    kept: p.core_kept[0]
+    ^at: 0
+    loop at < work.len() {
+        cur: work[at]
+        at += 1
+        if is_kept_direct(p, cur) {
+            given: kept.parts[p.kept_part[cur]].bodies[p.kept_body[cur]]
+            loop k in 0..<given.body.fact_kind.len() {
+                target: Int{given.body.fact_a[k]}
+                called: given.body.fact_kind[k] == walk_mod.FACT_CALLS && target < kept.key.len()
+                if !called && (given.body.fact_kind[k] != walk_mod.FACT_ROW || target >= kept.method.len()) { skip }
+                callee_key: if called { kept.key[target].copy() } else { kept.method[target].copy() }
+                if callee_key == "" { skip }
+                callee: function_row2(p, callee_key) ?? skip
+                if callee >= 0 && callee < reach.slots.len() && reach.slots[callee] < 0 && !stand_in[callee] {
+                    reach.slots[callee] = reach.count
+                    reach.count += 1
+                    work.push(callee)
+                }
+            }
+        } else if cur < owners.len() {
+            part: owners[cur]
+            local: cur - runs[part].base
+            loop idx in runs[part].starts[local]..<runs[part].starts[local + 1] {
+                edge: runs[part].edges[idx]
+                if edge >= 0 {
+                    if edge < reach.slots.len() && reach.slots[edge] < 0 && !stand_in[edge] {
+                        reach.slots[edge] = reach.count
+                        reach.count += 1
+                        work.push(edge)
+                    }
+                } else {
+                    slot: -edge
+                    if slot < seen_traits.len() && !seen_traits[slot] {
+                        seen_traits[slot] = true
+                        loop trow in p.trait_methods.rows[slot] {
+                            if trow >= 0 && trow < reach.slots.len() && reach.slots[trow] < 0 && !stand_in[trow] {
+                                reach.slots[trow] = reach.count
+                                reach.count += 1
+                                work.push(trow)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv kept_type_id: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int) -> foundation.TypeID {
+    if ty < 0 || ty >= program.type_kind.len() { return foundation.type_none() }
+    if ty < kept.type_id.len() && !foundation.type_is_none(kept.type_id[ty]) { return kept.type_id[ty] }
+    if program.type_kind[ty] == walk_mod.KIND_LIST {
+        item: kept_type_id(^m, p, kept, program, Int{program.type_row[ty]})
+        if foundation.type_is_none(item) { return item }
+        return type_make2(^m, p, foundation.TypeView.List{element: item})
+    }
+    if program.type_kind[ty] == walk_mod.KIND_OPTION {
+        inner: kept_type_id(^m, p, kept, program, Int{program.type_row[ty]})
+        if foundation.type_is_none(inner) { return inner }
+        return type_make2(^m, p, foundation.TypeView.Option{inner: inner})
+    }
+    foundation.type_none()
+}
+
+priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_mod.CoreKept, program: walk_mod.Program, ty: Int, seen: ^[Int:Bool]) {
+    if ty < 0 || ty >= program.type_kind.len() || seen.get(ty) != None { return }
+    seen[ty] = true
+    tid: kept_type_id(^m, p, kept, program, ty)
+    if foundation.type_is_none(tid) || unit_type(m, p, tid) || never_type(m, p, tid) { return }
+    ty_row: value_type2(^m, p, tid) ?? return
+    ^_: slot2(^b.f, ty_row, SlotKind.Temp, -1, 0)
+    if program.type_kind[ty] == walk_mod.KIND_LIST {
+        ^_: build_own.unique_helper(^m, p, ^b, ty_row)
+    }
+    if m.types[ty_row].kind == .Aggregate && copy_needs(^m, p, ty_row) {
+        ^_: build_own.copy_helper(^m, p, ^b, ty_row)
+    }
+}
+
+// Builds a 0-op signature shell (`retained_walk: true`) for a direct-core
+// retained walk body, bypassing statement/expression lowering while queuing
+// every callee and interning every type and helper `Join.jet` requires.
+priv build_retained_walk_shell: fn(m: ^Module, p: Program, b: ^Builder, row: Int, function: foundation.FnBody) {
+    b.line = function.line
+    b.f.retained_walk = true
+    b.failure = fact_failure(^m, p, ^b, function.failure_carrier, function.source_span)
+    if failed2(b) { return }
+    if function.kind == {
+        .TopLevel -> {}
+        .Method(_, owner_type) | .TraitMethod(_, _, owner_type, _, _) -> {
+            receiver: receiver_access2(function.kind)
+            if receiver != "static" {
+                receiver_ty: fact2(^m, p, ^b, owner_type, function.source_span)
+                if failed2(b) { return }
+                if param_slot(^m, p, ^b, receiver_ty, receiver == "write", receiver == "move", "self") == None {
+                    return fail(^b, function.source_span, "method receiver type {type_name2(m, p, receiver_ty)}")
+                }
+            }
+        }
+    }
+    fixed_types(m, p, ^b, function)
+    loop param in function.params {
+        param_ty: fact2(^m, p, ^b, param.ty, param.span)
+        if failed2(b) { return }
+        slot: param_slot(^m, p, ^b, param_ty, param.convention == .Write, param.convention == .Move, param.local.name) ?? return fail(^b, param.span, "parameter type {type_name2(m, p, param_ty)}")
+        if function.fixed_tags.len() > 0 && fixed_type(m, p, function.fixed_tags, param_ty) {
+            fix_slot(m, ^b, slot)
+        }
+    }
+    if function.unsafe_gate != None { b.f.unsafe_fn = true }
+    b.plain = !foundation.type_is_none(plain_return(m, p, function))
+    declared: if !foundation.type_is_none(function.ret) { fact2(^m, p, ^b, function.ret, function.source_span) } else { foundation.type_none() }
+    if failed2(b) { return }
+    ^executable: executable_return_in(m, p, function, declared)
+    executable_is_unit: if !foundation.type_is_none(executable) { unit_type(m, p, executable) } else { true }
+    if executable_is_unit {
+        if b.failure == .Result(ok, err) {
+            executable = type_make2(^m, p, foundation.TypeView.Result{ok: ok, err: err})
+        }
+    }
+    if !foundation.type_is_none(executable) {
+        ret: executable
+        if !unit_type(m, p, ret) && !never_type(m, p, ret) {
+            result_row: value_type2(^m, p, ret) ?? return fail(^b, function.source_span, "result type {type_name2(m, p, ret)}")
+            b.f.result = result_row
+        }
+    }
+    b.ret = executable
+    ^_: stop_poll2(^m, STOP_POLL_KEY)
+    ^_: stop_poll2(^m, STOP_TRAP_KEY)
+    ^_: stop_poll2(^m, STOP_TURN_KEY)
+    kept: p.core_kept[0]
+    part_idx: p.kept_part[row]
+    body_idx: p.kept_body[row]
+    given: kept.parts[part_idx].bodies[body_idx]
+    program_walk: kept.parts[part_idx].program[0]
+    loop at in 0..<given.body.fact_kind.len() {
+        target: Int{given.body.fact_a[at]}
+        called: given.body.fact_kind[at] == walk_mod.FACT_CALLS && target < kept.key.len()
+        if !called && (given.body.fact_kind[at] != walk_mod.FACT_ROW || target >= kept.method.len()) { skip }
+        if called && target == given.function && m.stop_points {
+            b.f.stack_check = true
+        }
+        callee_key: if called { kept.key[target].copy() } else { kept.method[target].copy() }
+        if callee_key != "" {
+            got: function_id(^m, p, callee_key, [foundation.TypeID]{})
+            if got == None && called {
+                r: function_row2(p, callee_key) ?? -1
+                st: if r >= 0 { p.functions[r].stand_in } else { false }
+                kd: if r >= 0 { is_kept_direct(p, r) } else { false }
+                panic("build_retained_walk_shell({function.name}): function_id({callee_key}) == None (row={r} stand_in={st} kept_direct={kd})")
+            }
+        }
+    }
+    ^seen_ty: [Int:Bool]{}
+    loop ty in given.body.local_type {
+        kept_register_type(^m, p, ^b, kept, program_walk, Int{ty}, ^seen_ty)
+    }
+    loop ty in given.body.node_type {
+        kept_register_type(^m, p, ^b, kept, program_walk, Int{ty}, ^seen_ty)
+    }
 }
 
 // Reserves a module function slot for a generated helper so its builder can

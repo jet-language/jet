@@ -26,7 +26,15 @@ JOIN_GLUE: 35
 JOIN_DATA: 36
 JOIN_OWNER: 37
 JOIN_METHOD: 38
-JOIN_REASONS: [String]{"function", "type", "callee", "glue", "data", "owner", "method"}
+JOIN_MISSING: 39
+JOIN_REASONS: [String]{"function", "type", "callee", "glue", "data", "owner", "method", "missing"}
+
+join_reason_name: fn(why: Int) -> String {
+    if why == JOIN_TAKEN { return "taken" }
+    if why > 0 && why < feed.ROW_REASONS.len() { return feed.ROW_REASONS[why].replace(" ", "_") }
+    if why >= JOIN_FUNCTION && why - JOIN_FUNCTION < JOIN_REASONS.len() { return JOIN_REASONS[why - JOIN_FUNCTION].copy() }
+    "unknown"
+}
 
 // Function numbers no program reaches: the module's poll, trap and turn, and
 // the function itself.
@@ -37,19 +45,23 @@ JOIN_GLUES: 2147483648
 // From here on the calls of Core's methods (FromCalls.jet method_of).
 JOIN_METHODS: 1099511627776
 
-// The routines the walk's own table lacks (Feed's from_word to freed).
-JOIN_ROUTINES: [String]{"jet_int_owned_from_i64", "jet_int_checked_fixed", "jet_int_native_i64", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_free"}
+// The routines the walk's own table lacks (Feed's from_word to str_builder_finish).
+JOIN_ROUTINES: [String]{"jet_int_owned_from_i64", "jet_int_checked_fixed", "jet_int_owned_to_i64", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_free", "jet_rt_list_bounds_stop", "jet_rt_string_clone_into", "jet_char_len", "jet_rt_string_builder_push", "jet_rt_string_builder_push_int", "jet_rt_string_builder_push_bool", "jet_rt_string_builder_push_char", "jet_rt_string_builder_push_i64", "jet_rt_string_builder_push_u64", "jet_rt_string_builder_finish_into"}
 
-// Keep both the host and the selector closed until the retained path has
-// passed the same code, diagnostics and debug checks as normal lowering.
-retained_selection_enabled: fn() -> Bool { false }
+// Retained selection runs on O0 (`m.fast_o0`); O1/O2 stay on the full
+// optimizing backend.
+retained_selection_enabled: fn() -> Bool { true }
 
 // Allocated only on a retained selection. A refused row must leave the
 // ordinary selector's patch state untouched.
 JoinWorkspace: struct {
     flat: machine.Work{machine.Work{}},
     flat_made: machine.Made{machine.Made{}},
+    f: [feed.Feed]{[feed.Feed]{}},
+    at_module: Int{-1},
     joins: [JoinSeat]{[JoinSeat]{}},
+    why: Int{0},
+    detail: String{""},
 }
 
 // The kept bodies as the selection reads them.
@@ -63,13 +75,13 @@ JoinInputs: struct {
     values: JoinedValues{JoinedValues{}},
 }
 
-// One selecting thread's state for one part: the feeder with the part's
-// types laid out, and the part's numbers in the module: -2 not asked yet, -1 none.
+// One selecting thread's per-part state: the part's laid-out types and its
+// numbers in the module (-2 not asked yet, -1 none). The shared Feed lives
+// once on JoinWorkspace so names/constants are copied once per worker thread.
 JoinSeat: struct {
-    f: feed.Feed,
+    lay: feed.Layouts,
     types: [Int],
     functions: [Int],
-    at_module: Int{-1},
 }
 
 join_names: fn(m: ^Module, kept: [shared3_mod.CoreKept]) {
@@ -92,6 +104,14 @@ join_roots: fn(m: Module, kept: [shared3_mod.CoreKept]) -> [Int] {
             }
         }
     }
+    if kept.len() > 0 {
+        loop (row, f) in m.functions {
+            key: name2(m, f.key)
+            if key.starts_with("#copy<") || key.starts_with("#clone<") || key.starts_with("#unique<") || key.starts_with("#settle<") {
+                roots.push(row)
+            }
+        }
+    }
     roots
 }
 
@@ -102,8 +122,11 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
     out.body_of = [loop _ in m.functions { -1 }]
     loop (row, ty) in m.types { if !foundation.type_is_none(ty.ty) && out.by_id.get(ty.ty.id) == None { out.by_id[ty.ty.id] = row } }
     loop (part, given) in kept[0].parts {
+        if given.program.len() == 0 { skip }
         loop (at, body) in given.bodies {
+            if body.function < 0 || body.function >= kept[0].key.len() { skip }
             row: keyed_function(m, kept[0].key[body.function]) ?? skip
+            if out.part_of[row] >= 0 { skip }
             out.part_of[row] = part
             out.body_of[row] = at
         }
@@ -114,7 +137,7 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
     out
 }
 
-join_seat: fn(m: Module, fast: IRX64FastModule, part: Int) -> JoinSeat {
+join_feed: fn(m: Module, fast: IRX64FastModule) -> feed.Feed {
     kept: fast.join.kept[0]
     ^f: feed.feed_new()
     f.from_word = flat_routine(fast, interned_name(m, JOIN_ROUTINES[0]) ?? 0)
@@ -124,6 +147,17 @@ join_seat: fn(m: Module, fast: IRX64FastModule, part: Int) -> JoinSeat {
     f.larger = flat_routine(fast, interned_name(m, JOIN_ROUTINES[4]) ?? 0)
     f.moved = flat_routine(fast, interned_name(m, JOIN_ROUTINES[5]) ?? 0)
     f.freed = flat_routine(fast, interned_name(m, JOIN_ROUTINES[6]) ?? 0)
+    f.out_of_bounds = flat_routine(fast, interned_name(m, JOIN_ROUTINES[7]) ?? 0)
+    f.str_clone = flat_routine(fast, interned_name(m, JOIN_ROUTINES[8]) ?? 0)
+    f.str_char_len = flat_routine(fast, interned_name(m, JOIN_ROUTINES[9]) ?? 0)
+    f.str_builder_push = flat_routine(fast, interned_name(m, JOIN_ROUTINES[10]) ?? 0)
+    f.str_builder_push_int = flat_routine(fast, interned_name(m, JOIN_ROUTINES[11]) ?? 0)
+    f.str_builder_push_bool = flat_routine(fast, interned_name(m, JOIN_ROUTINES[12]) ?? 0)
+    f.str_builder_push_char = flat_routine(fast, interned_name(m, JOIN_ROUTINES[13]) ?? 0)
+    f.str_builder_push_i64 = flat_routine(fast, interned_name(m, JOIN_ROUTINES[14]) ?? 0)
+    f.str_builder_push_u64 = flat_routine(fast, interned_name(m, JOIN_ROUTINES[15]) ?? 0)
+    f.str_builder_finish = flat_routine(fast, interned_name(m, JOIN_ROUTINES[16]) ?? 0)
+    f.names = kept.names.copy()
     f.poll = Int{machine.symbol(JOIN_POLL, machine.SYM_FUNCTION)}
     f.trap = Int{machine.symbol(JOIN_POLL + 1, machine.SYM_FUNCTION)}
     f.turn = Int{machine.symbol(JOIN_POLL + 2, machine.SYM_FUNCTION)}
@@ -135,19 +169,36 @@ join_seat: fn(m: Module, fast: IRX64FastModule, part: Int) -> JoinSeat {
     f.constants = JOIN_GLUES
     f.default_kind = fast.join.values.default_kind.copy()
     f.default_number = fast.join.values.default_number.copy()
-    JoinSeat{f: f, types: [loop _ in kept.parts[part].program[0].type_kind { -2 }], functions: [loop _ in kept.key { -2 }]}
+    f
+}
+
+join_seat: fn(fast: IRX64FastModule, part: Int) -> JoinSeat {
+    kept: fast.join.kept[0]
+    ^lay: feed.Layouts{}
+    lay.base = JOIN_GLUES
+    type_count: if kept.parts[part].program.len() > 0 { kept.parts[part].program[0].type_kind.len() } else { 0 }
+    JoinSeat{lay: lay, types: [loop _ in 0..<type_count { -2 }], functions: [loop _ in kept.key { -2 }]}
 }
 
 join_type_id: fn(m: Module, kept: shared3_mod.CoreKept, program: walk.Program, ty: Int) -> foundation.TypeID {
     if ty < kept.type_id.len() && !foundation.type_is_none(kept.type_id[ty]) { return kept.type_id[ty] }
-    if program.type_kind[ty] != walk.KIND_LIST { return foundation.type_none() }
-    item: join_type_id(m, kept, program, Int{program.type_row[ty]})
-    if foundation.type_is_none(item) { return item }
-    type_views.type_find_view(m.interner[0], foundation.TypeView.List{element: item})
+    kind: program.type_kind[ty]
+    if kind == walk.KIND_LIST {
+        item: join_type_id(m, kept, program, Int{program.type_row[ty]})
+        if foundation.type_is_none(item) { return item }
+        return type_views.type_find_view(m.interner[0], foundation.TypeView.List{element: item})
+    }
+    if kind == walk.KIND_OPTION {
+        inner: join_type_id(m, kept, program, Int{program.type_row[ty]})
+        if foundation.type_is_none(inner) { return inner }
+        return type_views.type_find_view(m.interner[0], foundation.TypeView.Option{inner: inner})
+    }
+    foundation.type_none()
 }
 
 // The module's row of type `ty`, when both lay it out alike and end it alike.
 join_type: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ty: Int) -> Int {
+    if ty < 0 || ty >= seat.types.len() { return -1 }
     if seat.types[ty] != -2 { return seat.types[ty] }
     // A type inside itself finds this.
     seat.types[ty] = -1
@@ -156,17 +207,17 @@ join_type: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ty: 
     id: join_type_id(m, kept, program, ty)
     if foundation.type_is_none(id) { return -1 }
     row: fast.join.by_id.get(id.id) ?? return -1
-    if !feed.lay(^seat.f.lay, program, U32{ty}) {
+    if !feed.lay(^seat.lay, program, U32{ty}) {
         // a number or a Bool: its bytes are its name
         if !feed.simple(U32{ty}) { return -1 }
         seat.types[ty] = row
         return row
     }
-    if fast.type_size[row] != seat.f.lay.size[ty] || fast.type_has_drop[row] != (seat.f.lay.drop[ty] != machine.DROP_NONE) { return -1 }
+    if fast.type_size[row] != seat.lay.size[ty] || fast.type_has_drop[row] != (seat.lay.drop[ty] != machine.DROP_NONE) { return -1 }
     kind: program.type_kind[ty]
     if kind == walk.KIND_LIST {
         item: join_type(^seat, m, fast, part, Int{program.type_row[ty]})
-        if item < 0 || list_stride(m, item) != seat.f.lay.size[Int{program.type_row[ty]}] { return -1 }
+        if item < 0 || list_stride(m, item) != seat.lay.size[Int{program.type_row[ty]}] { return -1 }
     }
     if kind == walk.KIND_STRUCT {
         list: m.debug_members.get(row) ?? return -1
@@ -178,7 +229,7 @@ join_type: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ty: 
             name: kept.names[Int{program.field_name[first + k]}]
             ^found: -1
             loop j in m.member_start[list]..<m.member_start[list] + count { if name2(m, m.members[j].name) == name { found = j } }
-            if found < 0 || m.members[found].boxed || m.members[found].offset != seat.f.lay.offset[first + k] { return -1 }
+            if found < 0 || m.members[found].boxed || m.members[found].offset != seat.lay.offset[first + k] { return -1 }
             if join_type(^seat, m, fast, part, Int{program.field_type[first + k]}) != m.members[found].ty { return -1 }
         }
     }
@@ -189,6 +240,7 @@ join_type: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ty: 
 // The module's function for row `function` of the core's table, when it takes
 // and gives what the core says and reports its stops as a body does.
 join_function: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, function: Int) -> Int {
+    if function < 0 || function >= seat.functions.len() { return -1 }
     if seat.functions[function] != -2 { return seat.functions[function] }
     seat.functions[function] = -1
     kept: fast.join.kept[0]
@@ -198,7 +250,7 @@ join_function: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, 
     program: kept.parts[part].program[0]
     first: Int{program.func_start[function]}
     count: Int{program.func_start[function + 1]} - first
-    if m.functions[row].param_count != count { return -1 }
+    if m.functions[row].param_count != count || m.functions[row].slot_type.len() < count { return -1 }
     loop k in 0..<count { if join_type(^seat, m, fast, part, Int{program.param_type[first + k] & walk.PARAM_TYPE}) != m.functions[row].slot_type[k] { return -1 } }
     result: program.func_result[function]
     given: if result == walk.TYPE_UNIT { -1 } else {
@@ -228,7 +280,7 @@ join_method: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ke
 }
 
 // The module's symbol for the feeder's `word`; below 0 the reason for none.
-join_symbol: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, row: Int, points: FlatPoints, word: I64) -> I64 {
+join_symbol: fn(seat: ^JoinSeat, f: feed.Feed, m: Module, fast: IRX64FastModule, part: Int, row: Int, points: FlatPoints, word: I64) -> I64 {
     id: Int{word >> 2}
     sort: word & 3
     if sort == machine.SYM_DATA {
@@ -252,17 +304,28 @@ join_symbol: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ro
         return if found < 0 { I64{0 - JOIN_CALLEE} } else { machine.symbol(found, machine.SYM_FUNCTION) }
     }
     if id >= JOIN_METHODS {
-        found: join_method(^seat, m, fast, part, seat.f.method_key[id - JOIN_METHODS])
+        found: join_method(^seat, m, fast, part, f.method_key[id - JOIN_METHODS])
         return if found < 0 { I64{0 - JOIN_METHOD} } else { machine.symbol(found, machine.SYM_FUNCTION) }
     }
     none: I64{0 - JOIN_GLUE}
     ty: join_type(^seat, m, fast, part, (id - JOIN_GLUES) /% feed.GLUES)
     if ty < 0 { return none }
     what: (id - JOIN_GLUES) % feed.GLUES
-    if what == feed.GLUE_FREE { return I64{flat_drop(fast, ty)} }
+    if what == feed.GLUE_FREE {
+        if !fast.type_has_drop[ty] { return none }
+        fn_id: fast.type_drop_fn[ty]
+        if fn_id >= 0 {
+            if fast.join.live.len() > 0 && !fast.join.live[fn_id] { return none }
+            return machine.symbol(fn_id, machine.SYM_FUNCTION)
+        }
+        rt: fast.type_drop_rt_id[ty]
+        return if rt >= 0 { machine.symbol(rt, machine.SYM_RUNTIME) } else { none }
+    }
     key: if what == {
         feed.GLUE_COPY -> "#copy<{row_key2(m, ty)}>"
         feed.GLUE_UNIQUE -> "#unique<{row_key2(m, ty)}>"
+        feed.GLUE_SETTLE -> "#settle<{row_key2(m, ty)}>"
+        feed.GLUE_BOX_COPY -> "#clone<{row_key2(m, ty)}>"
         else -> return none
     }
     helper: keyed_function(m, key) ?? return none
@@ -274,40 +337,51 @@ join_symbol: fn(seat: ^JoinSeat, m: Module, fast: IRX64FastModule, part: Int, ro
 // the join can't make it yet: then the older lowering answers, and `log` has
 // the reason.
 join_made: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, row: Int, points: FlatPoints, log: ^[String]) -> IRX64FunctionResult? {
-    if row >= fast.join.part_of.len() || fast.join.part_of[row] < 0 { return None }
+    patch.why = JOIN_TAKEN
+    patch.detail = ""
+    if row >= fast.join.part_of.len() || fast.join.part_of[row] < 0 {
+        patch.why = JOIN_MISSING
+        return None
+    }
     part: fast.join.part_of[row]
-    loop patch.joins.len() <= part { patch.joins.push(join_seat(m, fast, patch.joins.len())) }
+    if patch.f.len() == 0 { patch.f.push(join_feed(m, fast)) }
+    loop patch.joins.len() <= part { patch.joins.push(join_seat(fast, patch.joins.len())) }
     kept: fast.join.kept[0]
     given: kept.parts[part].bodies[fast.join.body_of[row]]
-    tables: kept.parts[part].trees[given.tree]
+    tables: kept.trees[kept.module_tree[given.at_module]]
     program: kept.parts[part].program[0]
-    if given.at_module != patch.joins[part].at_module {
-        patch.joins[part].at_module = given.at_module
-        feed.feed_file(^patch.joins[part].f, kept.source[given.at_module])
+    if given.at_module != patch.at_module {
+        patch.at_module = given.at_module
+        feed.feed_file(^patch.f[0], kept.source[given.at_module])
     }
-    first: feed.line_of(^patch.joins[part].f, given.start)
-    lines: feed.line_of(^patch.joins[part].f, given.end - 1) - first + 1
+    first: feed.line_of(^patch.f[0], given.start)
+    lines: feed.line_of(^patch.f[0], given.end - 1) - first + 1
     key: kept.key[given.function]
     f: m.functions[row]
     if m.step_count || m.alloc_types || f.frame_bound >= 0 || marked2(f) || join_function(^patch.joins[part], m, fast, part, given.function) != row {
-        log.push("rows {JOIN_REASONS[0]} {lines} 0 {given.check_ns} 0 0 0 {key}")
+        patch.why = JOIN_FUNCTION
+        log.push("rows {join_reason_name(JOIN_FUNCTION)} {lines} 0 {given.check_ns} 0 0 0 {key}")
         return None
     }
     t0: tasks.cpu_ns()
     flat_routines(^patch.flat, m, fast)
     patch.flat.stops = m.stop_points
     patch.flat.own = if f.stack_check { Int{machine.symbol(JOIN_SELF, machine.SYM_FUNCTION)} } else { -1 }
-    why: feed.rows_take(^patch.joins[part].f, ^patch.flat, given.body, program, tables, given.function, first)
+    swap(^patch.f[0].lay, ^patch.joins[part].lay)
+    why: feed.rows_take(^patch.f[0], ^patch.flat, given.body, program, tables, given.function, first)
     if why != 0 {
-        reason: feed.ROW_REASONS[why].replace(" ", "_")
-        log.push("rows {reason} {lines} 0 {given.check_ns} 0 0 0 {key}")
+        swap(^patch.f[0].lay, ^patch.joins[part].lay)
+        patch.why = why
+        log.push("rows {join_reason_name(why)} {lines} 0 {given.check_ns} 0 0 0 {key}")
         return None
     }
     flat_texts(^patch.flat, m, f)
-    patch.joins[part].f.path_size = Int{patch.flat.texts[1]}
-    feed.rows_feed(^patch.joins[part].f, ^patch.flat, given.body, program, tables)
+    patch.f[0].path_size = Int{patch.flat.texts[1]}
+    feed.rows_feed(^patch.f[0], ^patch.flat, given.body, program, tables)
+    swap(^patch.f[0].lay, ^patch.joins[part].lay)
     if patch.flat.found > 0 || patch.flat.maybe > 0 {
-        log.push("rows {JOIN_REASONS[JOIN_OWNER - JOIN_FUNCTION]} {lines} 0 {given.check_ns} 0 0 0 {key}")
+        patch.why = JOIN_OWNER
+        log.push("rows {join_reason_name(JOIN_OWNER)} {lines} 0 {given.check_ns} 0 0 0 {key}")
         return None
     }
     t1: tasks.cpu_ns()
@@ -317,30 +391,70 @@ join_made: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, row: Int,
     t2: tasks.cpu_ns()
     ^r: 1
     loop r < patch.flat.rel.len() {
-        symbol: join_symbol(^patch.joins[part], m, fast, part, row, points, patch.flat.rel[r])
+        symbol: join_symbol(^patch.joins[part], patch.f[0], m, fast, part, row, points, patch.flat.rel[r])
         if symbol < 0 {
-            log.push("rows {JOIN_REASONS[0 - Int{symbol} - JOIN_FUNCTION]} {lines} 0 {given.check_ns} 0 0 0 {key}")
+            why_sym: 0 - Int{symbol}
+            patch.why = why_sym
+            rel_word: patch.flat.rel[r]
+            rel_id: Int{rel_word >> 2}
+            rel_sort: Int{rel_word & 3}
+            rel_info: if rel_sort == Int{machine.SYM_FUNCTION} && rel_id < kept.key.len() {
+                k: kept.key[rel_id]
+                found_r: keyed_function(m, k) ?? -1
+                if found_r < 0 {
+                    "fn[{rel_id}]={k} MISSING_IN_M"
+                } else {
+                    is_live: if fast.join.live.len() > 0 { fast.join.live[found_r] } else { true }
+                    pfirst: Int{program.func_start[rel_id]}
+                    pcount: Int{program.func_start[rel_id + 1]} - pfirst
+                    pres: Int{program.func_result[rel_id]}
+                    "fn[{rel_id}]={k} row={found_r} live={is_live} stop={fast.fn_is_stop[found_r]} asm={fast.fn_has_asm[found_r]} retw={m.functions[found_r].retained_walk} m_params={m.functions[found_r].param_count} p_params={pcount} m_slots={m.functions[found_r].slot_type.len()} m_res={m.functions[found_r].result} p_res={pres} m_ops={m.functions[found_r].op.len()}"
+                }
+            } else if rel_sort == Int{machine.SYM_FUNCTION} && rel_id >= JOIN_POLL && rel_id < JOIN_GLUES {
+                "poll[{rel_id - JOIN_POLL}]=(poll={points.poll},trap={points.trap},turn={points.turn})"
+            } else if rel_sort == Int{machine.SYM_FUNCTION} && rel_id >= JOIN_METHODS {
+                mkey: patch.f[0].method_key[rel_id - JOIN_METHODS]
+                mid: mkey >> 32
+                mof: mkey & 0xffffffff
+                mk: if mid < kept.method.len() { kept.method[mid].copy() } else { "<oob>" }
+                "method[{mid} of={mof}]={mk}"
+            } else if rel_sort == Int{machine.SYM_FUNCTION} && rel_id >= JOIN_GLUES {
+                gty: (rel_id - JOIN_GLUES) /% feed.GLUES
+                gwhat: (rel_id - JOIN_GLUES) % feed.GLUES
+                "glue[ty={gty} what={gwhat}]"
+            } else {
+                "sort={rel_sort} id={rel_id}"
+            }
+            patch.detail = rel_info
+            log.push("rows {join_reason_name(why_sym)} {lines} 0 {given.check_ns} 0 0 0 {key} ({patch.detail})")
             return None
         }
         patch.flat.rel[r] = symbol
         r += 2
     }
-    machine.finish(^patch.flat_made, patch.flat, patch.joins[part].f.sites, 2)
+    machine.finish(^patch.flat_made, patch.flat, patch.f[0].sites, 2)
     ^local_line: [Int]{}
     loop _ in given.body.local_name { local_line.push(first) }
     loop s in 0..<given.body.stmt_kind.len() {
         kind: given.body.stmt_kind[s]
         if kind != walk.STMT_LET && kind != walk.STMT_LOOP && kind != walk.STMT_RANGE { skip }
         local: Int{given.body.stmt_local[s]}
-        if local < local_line.len() { local_line[local] = feed.expr_line(^patch.joins[part].f, tables, given.body.node_expr[Int{given.body.stmt_value[s]}]) }
+        if local >= local_line.len() { skip }
+        raw: Int{given.body.stmt_value[s]}
+        node: if kind == walk.STMT_RANGE { if raw < given.body.list.len() { Int{given.body.list[raw]} } else { -1 } } else { raw }
+        if node >= 0 && node < given.body.node_expr.len() {
+            local_line[local] = feed.expr_line(^patch.f[0], tables, given.body.node_expr[node])
+        }
     }
     loop slot in 0..<given.body.local_name.len() {
         ty: join_type(^patch.joins[part], m, fast, part, Int{given.body.local_type[slot]})
         if ty < 0 {
-            log.push("rows {JOIN_REASONS[JOIN_TYPE - JOIN_FUNCTION]} {lines} 0 {given.check_ns} 0 0 0 {key}")
+            patch.why = JOIN_TYPE
+            log.push("rows {join_reason_name(JOIN_TYPE)} {lines} 0 {given.check_ns} 0 0 0 {key}")
             return None
         }
-        if !machine.finish_name(^patch.flat_made, kept.names[Int{given.body.local_name[slot]}]) { skip }
+        name_row: Int{given.body.local_name[slot]}
+        if name_row >= kept.names.len() || !machine.finish_name(^patch.flat_made, kept.names[name_row]) { skip }
         indirect: patch.flat.vals[slot].kind == machine.KIND_AGGREGATE && !machine.stands_in_frame(patch.flat, slot)
         machine.finish_variable(^patch.flat_made, patch.flat, slot, local_line[slot], ty, slot < Int{patch.flat.params}, indirect, 0)
     }

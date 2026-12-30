@@ -27,16 +27,25 @@ after_calls: fn(f: ^shared3.Function, m: shared3.Module, keys: [String]) {
     shared3.after_calls_with(^f, m, keys, poll, turn)
 }
 
-// Whether `slot` is a scalar or String slot whose Drop runs no user Close
-// and publishes no stop at its site (memory hooks are STOP_DEFERRED).
+// Whether `slot`'s Drop runs no user Close and publishes no stop at its site
+// (memory hooks are STOP_DEFERRED). Scalars, empty drops, non-handle pointers,
+// Strings, and compiler-generated `#drop<...>` aggregate glues (whose builder
+// `glue_drops` excludes move-only handles and user Close) all qualify.
 plain2: fn(m: shared3.Module, f: shared3.Function, slot: Int) -> Bool {
     if slot < 0 || slot >= f.slot_type.len() { return false }
-    ty: m.types[f.slot_type[slot]]
+    row: f.slot_type[slot]
+    ty: m.types[row]
     kind: ty.kind
-    if kind == .Int || kind == .Word || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 || kind == .Pointer {
+    if kind == .Int || kind == .Word || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
         return true
     }
-    kind == .Aggregate && shared3.name2(m, ty.drop) == "jet_rt_string_drop"
+    if ty.drop.id == U32{0} { return true }
+    if kind == .Pointer { return !shared3.close_handle(m, row) }
+    if kind == .Aggregate {
+        drop_name: shared3.name2(m, ty.drop)
+        return drop_name == "jet_rt_string_drop" || drop_name.starts_with("#drop<")
+    }
+    false
 }
 
 drops3: fn(code: ^shared3.OptCode, f: shared3.Function, start: Int, end: Int) {
@@ -550,6 +559,7 @@ StripMineLoop: struct {
     step: Int,
     is_int: Bool,
     safe_limit: Bool,
+    single_chunk: Bool,
 }
 
 opt_strip_mine: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
@@ -561,13 +571,13 @@ opt_strip_mine: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
 }
 
 opt_strip_mine_none: fn() -> StripMineLoop {
-    StripMineLoop{loop_at: -1, loop_end: -1, head: -1, exit_at: -1, poll_at: -1, poll_end: -1, idx: -1, limit: -1, step: 0, is_int: false, safe_limit: false}
+    StripMineLoop{loop_at: -1, loop_end: -1, head: -1, exit_at: -1, poll_at: -1, poll_end: -1, idx: -1, limit: -1, step: 0, is_int: false, safe_limit: false, single_chunk: false}
 }
 
 opt_strip_mine_find: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, poll: Int, trap: Int, turn: Int, at: Int) -> StripMineLoop {
     none: opt_strip_mine_none()
     end: f.a[at]
-    if end <= at + 4 || end - at > 96 { return none }
+    if end <= at + 4 || end - at > 160 { return none }
     if f.op[end - 1] != .Br || f.a[end - 1] != 0 { return none }
     if shared3.version_holds_loop(f, at, end) { return none }
     ^head: at + 1
@@ -658,7 +668,8 @@ opt_strip_mine_find: fn(m: shared3.Module, f: shared3.Function, facts: shared3.F
         if op == .Add || op == .Sub || op == .Mul || op == .Div || op == .Rem || op == .FloorDiv || op == .Mod || op == .Neg || op == .Shl || op == .Shr {
             if f.a[k] >= 0 {
                 op_kind: m.types[f.slot_type[f.a[k]]].kind
-                if (op_kind == .Int || op_kind == .Word) && f.c[k] != shared3.OVERFLOW_WRAP && f.c[k] != shared3.OVERFLOW_NONNEG {
+                guarded_div: op_kind == .Word && (op == .Div || op == .Rem || op == .FloorDiv || op == .Mod) && f.c[k] == shared3.OVERFLOW_GUARDED_DIV
+                if (op_kind == .Int || op_kind == .Word) && f.c[k] != shared3.OVERFLOW_WRAP && f.c[k] != shared3.OVERFLOW_NONNEG && !guarded_div {
                     return none
                 }
             }
@@ -689,14 +700,38 @@ opt_strip_mine_find: fn(m: shared3.Module, f: shared3.Function, facts: shared3.F
             }
         }
     }
-    safe_limit: opt_strip_mine_safe_limit(m, f, facts, at, limit, is_int)
-    StripMineLoop{loop_at: at, loop_end: end, head: head, exit_at: exit_at, poll_at: poll_at, poll_end: poll_end, idx: idx, limit: limit, step: step, is_int: is_int, safe_limit: safe_limit}
+    chunk_span: STRIP_MINE_CHUNK * step
+    safe_limit: opt_strip_mine_safe_limit(m, f, facts, at, limit, is_int, chunk_span)
+    single_chunk: opt_strip_mine_single_chunk(f, facts, at, idx, limit, chunk_span)
+    StripMineLoop{loop_at: at, loop_end: end, head: head, exit_at: exit_at, poll_at: poll_at, poll_end: poll_end, idx: idx, limit: limit, step: step, is_int: is_int, safe_limit: safe_limit, single_chunk: single_chunk}
+}
+
+// Whether `at` loads a memory-backed length (non-Unit List or String length),
+// guaranteed <= 2^48 so adding `chunk_span` cannot overflow inline Int or I64.
+opt_strip_mine_len_def: fn(m: shared3.Module, f: shared3.Function, k: Int) -> Bool {
+    if shared3.calls_route(m, f, k, "jet_string_bytes") || shared3.calls_route(m, f, k, "jet_char_len") {
+        return true
+    }
+    if !shared3.range_length_load(m, f, k) { return false }
+    if f.c[k] != shared3.LOAD_LENGTH && f.b[k] == 0 && f.a[k] >= 0 && f.a[k] < f.slot_type.len() {
+        row: f.slot_type[f.a[k]]
+        if m.types[row].kind == .Aggregate {
+            if shared3.module_type_view(m, shared3.module_untag(m, shared3.module_row_ty(m, row))) == .List(elem_ty) {
+                if shared3.module_untag(m, elem_ty) == foundation.TYPE_ID_UNIT { return false }
+            }
+        }
+    }
+    true
 }
 
 // Whether `limit` is guaranteed <= MAX - chunk_span so `idx + chunk_span`
-// cannot overflow (a List/String length for Word/8, or an Int guarded by a
-// dominating preheader `IntBig(limit, bits <= 61); BrIf` before `loop_at`).
-opt_strip_mine_safe_limit: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, loop_at: Int, limit: Int, is_int: Bool) -> Bool {
+// cannot overflow (a memory-backed List/String length, a bounded constant, or
+// an Int guarded by a dominating preheader `IntBig(limit, bits <= 61); BrIf`).
+opt_strip_mine_safe_limit: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, loop_at: Int, limit: Int, is_int: Bool, chunk_span: Int) -> Bool {
+    max_val: if is_int { shared3.RANGE_HIGH - chunk_span } else { 9223372036854775807 - chunk_span }
+    if shared3.version_constant(f, facts, limit) && f.a[facts.def_at[limit]] <= max_val {
+        return true
+    }
     ^slot: limit
     ^k: loop_at - 1
     ^steps: 0
@@ -709,19 +744,40 @@ opt_strip_mine_safe_limit: fn(m: shared3.Module, f: shared3.Function, facts: sha
             return true
         }
         if shared3.x64_write(f, k) == slot {
-            if !is_int && (shared3.range_length_load(m, f, k) || shared3.calls_route(m, f, k, "jet_string_bytes") || shared3.calls_route(m, f, k, "jet_char_len")) {
-                return true
-            }
+            if opt_strip_mine_len_def(m, f, k) { return true }
+            if op == .Const && f.a[k] <= max_val { return true }
             if op == .Copy || op == .Move { slot = f.a[k] } else { break }
         }
         k -= 1
         steps += 1
     }
-    if !is_int && slot >= f.param_count && facts.defs[slot] == 1 && facts.def_at[slot] >= 0 {
+    if slot >= f.param_count && facts.defs[slot] == 1 && facts.def_at[slot] >= 0 {
         def: facts.def_at[slot]
-        if shared3.range_length_load(m, f, def) || shared3.calls_route(m, f, def, "jet_string_bytes") || shared3.calls_route(m, f, def, "jet_char_len") {
-            return true
+        if opt_strip_mine_len_def(m, f, def) { return true }
+    }
+    false
+}
+
+// Whether `idx` starts at a constant before `loop_at` and `limit` is a
+// constant at most `chunk_span` above it: one pre-loop turn poll suffices
+// without an outer chunking loop.
+opt_strip_mine_single_chunk: fn(f: shared3.Function, facts: shared3.Facts, loop_at: Int, idx: Int, limit: Int, chunk_span: Int) -> Bool {
+    if !shared3.version_constant(f, facts, limit) { return false }
+    lim: f.a[facts.def_at[limit]]
+    ^k: loop_at - 1
+    ^steps: 0
+    loop k >= 0 && steps < 24 {
+        op: f.op[k]
+        if op == .Loop || op == .If || op == .Else || op == .End || op == .Return || op == .Unreachable || op == .Br || op == .BrIf {
+            return false
         }
+        if shared3.x64_write(f, k) == idx {
+            if op != .Const { return false }
+            start: f.a[k]
+            return lim >= start && lim - start <= chunk_span
+        }
+        k -= 1
+        steps += 1
     }
     false
 }
@@ -731,6 +787,43 @@ opt_strip_mine_emit: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: Stri
     idx_row: f.slot_type[plan.idx]
     bool_row: f.slot_type[f.dst[plan.head]]
     cmp_c: if plan.is_int { shared3.OVERFLOW_WRAP } else { -1 }
+    if plan.single_chunk {
+        // Bounded constant trip count (<= STRIP_MINE_CHUNK): keep the loop's
+        // exit guard and one pre-loop stop_turn check, then run a single
+        // bottom-tested inner loop with zero chunking overhead or polls.
+        cont: shared3.slot2(^f, bool_row, .Temp, -1, line)
+        shared3.opt_code_put(^code, .Block, -1, -1, -1, -1, line)
+        loop k in plan.head..<(plan.exit_at + 1) {
+            shared3.opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
+        }
+        loop k in plan.poll_at..<(plan.poll_end + 1) {
+            shared3.opt_code_put(^code, f.op[k], f.dst[k], f.a[k], f.b[k], f.c[k], f.code_line[k])
+        }
+        shared3.opt_code_put(^code, .Loop, -1, -1, f.b[plan.loop_at], -1, line)
+        ^open: 0
+        ^k: plan.exit_at + 1
+        loop k < plan.loop_end - 1 {
+            if k == plan.poll_at {
+                k = plan.poll_end + 1
+                skip
+            }
+            op: f.op[k]
+            if op == .End { open -= 1 }
+            ^a: f.a[k]
+            ^b: f.b[k]
+            if op == .Br && a > open { a += 1 }
+            if op == .BrIf && b > open { b += 1 }
+            shared3.opt_code_put(^code, op, f.dst[k], a, b, f.c[k], f.code_line[k])
+            if op == .Block || op == .Loop || op == .If { open += 1 }
+            k += 1
+        }
+        shared3.opt_code_put(^code, .Lt, cont, plan.idx, plan.limit, cmp_c, line)
+        shared3.opt_code_put(^code, .BrIf, -1, cont, 0, -1, line)
+        shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
+        shared3.opt_code_put(^code, .Br, -1, f.b[plan.exit_at], -1, -1, line)
+        shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
+        return
+    }
     chunk_span: STRIP_MINE_CHUNK * plan.step
     chunk_end: shared3.slot2(^f, idx_row, .Temp, -1, line)
     span_slot: shared3.slot2(^f, idx_row, .Temp, -1, line)
@@ -1230,7 +1323,7 @@ after_calls_with: fn(f: ^Function, m: Module, keys: [String], poll: Int, turn: I
     loop site in 0..<count {
         if f.op[site] != .Call && f.op[site] != .CallIndirect { skip }
         ^k: site + 1
-        loop k < count && f.op[k] == .Drop && f.a[k] != f.dst[site] && plain2(m, f, f.a[k]) { k += 1 }
+        loop k < count && (f.op[k] == .Nop || (f.op[k] == .Drop && f.a[k] != f.dst[site] && plain2(m, f, f.a[k]))) { k += 1 }
         if k == site + 1 || !any_poll(f, poll, turn, k) { skip }
         if opt_dead_end(f, k + 1) < 0 { skip }
         if opt_edge_restores_gap(f, k + 2, f.c[k + 1]) { skip }
@@ -1509,10 +1602,13 @@ quiet3: fn(m: Module, f: Function, at: Int) -> Bool {
         }
         .Div | .Rem | .FloorDiv | .Mod -> {
             kind: kind3(m, f, f.a[at])
-            kind == .Float || kind == .Float32 || (kind == .Int && overflow_wraps(f.c[at]))
+            kind == .Float || kind == .Float32 || (kind == .Int && overflow_wraps(f.c[at])) || (kind == .Word && f.c[at] == OVERFLOW_GUARDED_DIV)
         }
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Sqrt | .IntBig | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StreamStore | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable -> true
-        .Shl | .Shr -> false
+        .Shl | .Shr -> {
+            kind: kind3(m, f, f.a[at])
+            kind == .Word && f.c[at] == OVERFLOW_WRAP
+        }
     }
 }
 

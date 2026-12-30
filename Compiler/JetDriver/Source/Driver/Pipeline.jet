@@ -12523,6 +12523,29 @@ walk_cold_request: fn(request: CompileRequest) -> Bool {
         !request.doc_core_on_demand && !request.preserve_rule_edits && !request.artifact_build
 }
 
+// Cold O0 native executable Program build eligible for direct-core body
+// retention (`keep_direct`). Allows `trace_sink != None` so `--trace-file`
+// benchmarks exercise the direct core, and requires `host_hooks.core_seal != None`
+// (set only for native O0 executable dev/run builds, excluding O1/O2, release,
+// hardened, web, library, incremental, and fixture requests).
+keep_direct_request_allowed: fn(request: CompileRequest) -> Bool {
+    request.allow_keep_direct &&
+        request.mode == CompileMode.Program &&
+        request.profile != "release" && request.profile != "hardened" &&
+        !request.deep_checks.all && request.deep_checks.scopes.len() == 0 &&
+        request.build_os == "" && request.target_machine == "" &&
+        request.host_hooks.core_seal != None &&
+        request.receipt_dir == "" && request.incremental_dir == "" &&
+        request.target_body_dir == "" && request.target_body_identity == "" &&
+        !request.hold_check_state && !request.recheck_verify && !request.settled_verify &&
+        !request.capture_cost_report && !request.compiler_events && !request.capture_build_nodes &&
+        !request.capture_build_program && !request.read_build_program && !request.capture_gate_ledger &&
+        !request.core_seal && !request.every_core_body && request.core_tests == "" && request.rooted_source == "" &&
+        request.eval_ask == None && request.settled_projection == None &&
+        !request.doc_core_on_demand && !request.preserve_rule_edits &&
+        request.output_hooks == None && !request.runtime_library
+}
+
 // The checked front-end stages every compile runs. `owned_loop_values` are
 // the module values root `#loop` declarations wait on
 // (jet_driver_compile_stages): on a first pass (`pass`) the loops are left
@@ -13024,7 +13047,17 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         !capture.inc_check_tainted && !has_errors2(load.diagnostics) && finalize_graph.complete && !finalize_graph.retain_programs &&
         !entry_harden(load) && !has_forbid_checks_policy(finalize_graph.modules) && !shared3.target_heap_free(finalize_graph)
     if compare_keep { finalize_graph.keep_lending = capture.keep_lending.copy() }
-    if finalize_graph.core_seal_pending || compare_walk {
+    keep_direct: capture.walk_lending == "" && capture.keep_lending == "" && capture.stop_before_lowering &&
+        keep_direct_request_allowed(request) &&
+        !comptime_batch && !loop_probe && !checked_projection && kg.skip.len() == 0 &&
+        !capture.observe_bodies && !capture.budget && !capture.inc_check_tainted &&
+        !has_errors2(load.diagnostics) && finalize_graph.complete && !finalize_graph.retain_programs &&
+        !entry_harden(load) && !has_forbid_checks_policy(finalize_graph.modules) && !shared3.target_heap_free(finalize_graph)
+    if keep_direct {
+        finalize_graph.keep_direct = true
+        finalize_graph.keep_lending = shared3.core_lending_builtin()
+    }
+    if finalize_graph.core_seal_pending || compare_walk || keep_direct {
         rerun_start = Val(local_splice.demand_snapshot(^finalize_graph))
     }
     finalize_mark: trail.entries.len()
@@ -13050,7 +13083,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         capture.walk_workers = finalized.graph.walk_workers
     }
     if compare_keep { capture.walk_workers = finalized.graph.walk_workers }
-    if finalized.result.core_stand_in_rerun != "" || (compare_walk && (!finalized.result.complete || has_errors2(landed_diagnostics) || finalized.result.modules.len() != registration_module_count)) {
+    if finalized.result.core_stand_in_rerun != "" || (compare_walk && (!finalized.result.complete || has_errors2(landed_diagnostics) || finalized.result.modules.len() != registration_module_count)) || (keep_direct && (!finalized.result.complete || has_errors2(landed_diagnostics) || has_errors2(finalized.result.diagnostics) || finalized.result.modules.len() != registration_module_count || finalized.graph.walk_dirty)) {
         // The first run's checked bodies go before the second makes its own:
         // of a program the compiler's size, both don't fit side by side.
         finalized.result.modules = [shared3.GraphModuleResult]{}
@@ -13065,12 +13098,13 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         }
         rerun_graph.core_seal_pending = false
         rerun_graph.core_stand_ins = None
-        if compare_keep {
+        if compare_keep || keep_direct {
+            rerun_graph.keep_direct = false
             rerun_graph.keep_lending = ""
             rerun_graph.core_kept = [shared3.CoreKept]{}
         }
-        if compare_walk {
-            capture.walk_retries += 1
+        if compare_walk || keep_direct {
+            if compare_walk { capture.walk_retries += 1 }
             rerun_graph.walk_lending = ""
             rerun_graph.walk_dirty = false
             rerun_graph.walk_taken = 0
@@ -13126,10 +13160,11 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     registration_graph = finalized.graph.move()
     if compare_walk { registration_graph.walk_lending = "" }
     ^kept_for_lowering: [shared3.CoreKept]{}
-    if compare_keep {
+    if compare_keep || keep_direct {
         if registration_graph.keep_lending != "" && checked_graph.complete && !capture.inc_check_tainted && !has_errors2(load.diagnostics) && !has_errors2(checked_graph.diagnostics) {
             kept_for_lowering = foundation.compiler_take_rows<shared3.CoreKept>(^registration_graph.core_kept)
         }
+        registration_graph.keep_direct = false
         registration_graph.keep_lending = ""
         registration_graph.core_kept = [shared3.CoreKept]{}
     }
@@ -13904,7 +13939,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
 
     // #3980: lower only the Core source bodies the program reaches.
     if request.trace_sink == .Val(sink) { sink.begin("lower", "", -1, -1) }
-    lowering_rows: core_reach.reachable_core_rows(checked_functions, decls, symbols, interner, lowering_candidates, prunable_modules, entry_roots, value_function_keys(comptime_values), request.compiler_threads, request.trace_sink)!
+    lowering_rows: core_reach.reachable_core_rows(checked_functions, decls, symbols, interner, lowering_candidates, prunable_modules, entry_roots, value_function_keys(comptime_values), request.compiler_threads, request.trace_sink, core_kept: kept_for_lowering)!
     ^sema_functions: drain_lowering_rows(^^checked_functions, lowering_rows)
     if kg.enabled {
         keep_going_diagnostics(^kg, "sema", load.diagnostics)

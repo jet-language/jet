@@ -969,11 +969,11 @@ priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Comp
             }
         }
     }
-    if part.scopes.scratch.core.len() == 1 {
+    if part.scopes.scratch.core.pop() == .Val(done) {
         inputs: shared.guard_read()
         prog: inputs.value.program_shared.guard_read()
         ^marks: prog.value.program.walk_marks[0].guard_edit()
-        shared3.core_marks_join(^marks.value, part.scopes.scratch.core[0].marks)
+        shared3.core_worker_finish(^marks.value, ^^done)
     }
     stats
 }
@@ -2229,8 +2229,13 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     if workers <= 1 {
         // The modules' method waves share one copy of the pass's program and
         // memory plan, which stay unchanged through this loop
-        // (sema_check_bodies_parallel).
+        // (sema_check_bodies_parallel). Also hoist one CoreWorker across the
+        // serial module loop so `facts.program` is copied once, not per module.
         ^body_program: Shared<SemaBodyProgramShared>?{None}
+        ^single_core: [CoreWorker]{}
+        if pass.program.core.len() == 1 && pass.program.registration_graph.walk_workers <= 1 {
+            single_core.push(core_worker(pass.program.core[0]))
+        }
         loop position in 0..<selected.len() {
             selected_module: selected[position]
             if kind != WaveKind.Modules {
@@ -2246,10 +2251,14 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
                 bodies.started = starts.pop()
             }
             if trace_sink == .Val(sink) { check_module_trace_begin(pass.program, selected_module, phase, sink) }
-            checked: check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, selected_module, values, true, pending_obligations, bodies, Val(threads), ^body_program, phase, trace_sink)!
+            checked: check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, selected_module, values, true, pending_obligations, bodies, Val(threads), ^body_program, ^single_core, phase, trace_sink)!
             if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
             checked_functions += checked.functions.len()
             modules.push(checked)
+        }
+        if single_core.pop() == .Val(done) {
+            ^marks: pass.program.walk_marks[0].guard_edit()
+            core_worker_finish(^marks.value, ^^done)
         }
         return checked_functions
     }
@@ -2352,6 +2361,7 @@ check_module_in_pass: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPa
     // program; the body stream's one-thread loop shares one slot across its
     // modules instead (sema_check_body_stream).
     ^body_program: Shared<SemaBodyProgramShared>?{None}
-    check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index_value, values, true, pending_obligations, prepared, Val(threads), ^body_program, counter_phase, trace_sink)!
+    ^no_core: [CoreWorker]{}
+    check_registration_module(^type_delta, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index_value, values, true, pending_obligations, prepared, Val(threads), ^body_program, ^no_core, counter_phase, trace_sink)!
 }
 }

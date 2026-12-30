@@ -12,9 +12,11 @@ use type_i_ds: jet_foundation.type_i_ds
 use {
     foundation: jet_foundation.common
     names: jet_foundation.names
+    shared3_mod: jet_sema.shared3
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
     types: jet_foundation.types
+    walk: jet_sema.shared5
 }
 
 // Building one checked function's body costs about this on one thread, so the
@@ -163,7 +165,7 @@ WaveGlued: struct {
 // reachable rows per part to widen a large build.
 BUILD_MAX_PARTS: 24
 
-finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned_parts: ^^[shared3.Module], owned_preps: ^^[shared3.MergePrep], base_interner: ^^foundation.Interner, rooted: Int, entry: Bool, entry_root: ^^shared3.MergeRoot, entry_failures: ^^[shared3.Failure], trace_sink: trace.CompilerTraceSink?) -> shared3.Result2 {
+finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned_parts: ^^[shared3.Module], owned_preps: ^^[shared3.MergePrep], base_interner: ^^foundation.Interner, rooted: Int, entry: Bool, entry_root: ^^shared3.MergeRoot, entry_failures: ^^[shared3.Failure], trace_sink: trace.CompilerTraceSink?, has_core_kept: Bool{false}) -> shared3.Result2 {
     if trace_sink == .Val(sink) { sink.begin("ir.build.order", "", -1, -1) }
     ^jobs: owned_jobs.move()
     ^built_parts: owned_built.move()
@@ -196,6 +198,27 @@ finish2: fn(owned_jobs: ^^[shared3.WaveJob], owned_built: ^^[[WaveBuilt]], owned
         failures.extend(foundation.compiler_take_rows<shared3.Failure>(^failed[index]))
     }
     failures.extend(^^entry_failures)
+    if has_core_kept {
+        ^extra_helpers: [{key: String, part: Int, local: Int}]{}
+        loop part in 0..<parts.len() {
+            loop (local, f) in parts[part].functions {
+                key: shared3.name2(parts[part], f.key)
+                is_helper: (f.op.len() > 0 && (key.starts_with("#copy<") || key.starts_with("#clone<") || key.starts_with("#unique<") || key.starts_with("#settle<"))) || (f.asm && shared3.stop_key(key))
+                if !is_helper { skip }
+                if (shared3.named_function(parts[part], f.key) ?? -1) != local { skip }
+                extra_helpers.push({key: key, part: part, local: local})
+            }
+        }
+        if extra_helpers.len() > 0 {
+            extra_helpers.sort_by(fn(left: {key: String, part: Int, local: Int}, right: {key: String, part: Int, local: Int}) { left.key <=> right.key })
+            ^last_key: ""
+            loop h in extra_helpers {
+                if h.key == last_key { skip }
+                last_key = h.key.copy()
+                roots_merged.push(shared3.MergeRoot{part: h.part, local: h.local})
+            }
+        }
+    }
     ^entry_index: -1
     if entry {
         entry_index = roots_merged.len()
@@ -573,6 +596,67 @@ build_stop_test_run: fn(count: Int) -> String {
     assert(stop.contains("position 0 doesn't exist") && !stop.contains("the IR build of"), stop)
 }
 
+// Wave reachability over `p` when `p.core_kept.len() > 0`: expands both
+// ordinary checked ASTs and direct-core retained walk bodies (`FACT_CALLS` /
+// `FACT_ROW`) while still skipping Core-seal stand-ins.
+priv wave_reach_kept: fn(p: shared3.Program, roots: [Int]) -> shared3.WaveReach {
+    stand_in: [loop (row_i, function) in p.functions { function.stand_in && !shared3.is_kept_direct(p, row_i) }]
+    ^slots: [loop _ in 0..<p.functions.len() { -1 }]
+    ^rows: [Int]{}
+    ^seen_traits: [loop _ in 0..<p.trait_methods.rows.len() { false }]
+    loop root in roots {
+        if root >= 0 && root < slots.len() && slots[root] < 0 && !stand_in[root] {
+            slots[root] = rows.len()
+            rows.push(root)
+        }
+    }
+    kept: p.core_kept[0]
+    ^edges: [Int]{}
+    ^at: 0
+    loop at < rows.len() {
+        row: rows[at]
+        at += 1
+        if shared3.is_kept_direct(p, row) {
+            given: kept.parts[p.kept_part[row]].bodies[p.kept_body[row]]
+            loop k in 0..<given.body.fact_kind.len() {
+                target: Int{given.body.fact_a[k]}
+                called: given.body.fact_kind[k] == walk.FACT_CALLS && target < kept.key.len()
+                if !called && (given.body.fact_kind[k] != walk.FACT_ROW || target >= kept.method.len()) { skip }
+                callee_key: if called { kept.key[target].copy() } else { kept.method[target].copy() }
+                if callee_key == "" { skip }
+                callee: shared3.function_row2(p, callee_key) ?? skip
+                if callee >= 0 && callee < slots.len() && slots[callee] < 0 && !stand_in[callee] {
+                    slots[callee] = rows.len()
+                    rows.push(callee)
+                }
+            }
+        } else {
+            edges.clear()
+            loop node in p.functions[row].tree.nodes { ^_: shared3.wave_node(p, p.functions[row].tree, node, ^edges) }
+            loop edge in edges {
+                if edge >= 0 {
+                    if edge < slots.len() && slots[edge] < 0 && !stand_in[edge] {
+                        slots[edge] = rows.len()
+                        rows.push(edge)
+                    }
+                } else {
+                    slot: -edge
+                    if slot < seen_traits.len() && !seen_traits[slot] {
+                        seen_traits[slot] = true
+                        loop trow in p.trait_methods.rows[slot] {
+                            if trow >= 0 && trow < slots.len() && slots[trow] < 0 && !stand_in[trow] {
+                                slots[trow] = rows.len()
+                                rows.push(trow)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    shared3.WaveReach{slots: slots, count: rows.len()}
+}
+
 shared3: module {
 // A function to build: the checked function `row` (instance `args`) or
 // lambda job `lambda` of part `part`; `part` and `local` (its id there)
@@ -609,7 +693,7 @@ kept2: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, threads: threads_
     if p.wave.slots.len() == 0 {
         if trace_sink == .Val(sink) { sink.begin("ir.build.reach", "", -1, roots.len()) }
         rows: [loop root in roots { root.row }]
-        p.wave = wave_reach(p, rows, threads)
+        p.wave = if p.core_kept.len() > 0 { wave_reach_kept(p, rows) } else { wave_reach(p, rows, threads) }
         if trace_sink == .Val(sink) { sink.end("ir.build.reach", p.wave.count) }
     }
     if trace_sink == .Val(sink) { sink.progress("counters.ir.build.reachable", p.wave.count, p.functions.len()) }
@@ -702,6 +786,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
     ^edit: shared_p.guard_edit()
     p: edit.value.pop() ?? panic("ir_build_waves_parted: missing shared program")
     jobs: foundation.compiler_take_rows<WaveJob>(^queue.jobs)
+    has_core_kept: p.core_kept.len() > 0
     if release_program {
         ^old_program: p.move()
         base_interner: old_program.interner.move()
@@ -710,6 +795,9 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
         empty_checks: kept_program.checks.move()
         kept_program.checks = old_program.checks.move()
         old_program.checks = empty_checks.move()
+        if old_program.core_kept.len() > 0 {
+            kept_program.core_kept = foundation.compiler_take_rows<shared3_mod.CoreKept>(^old_program.core_kept)
+        }
         // Split old_program.functions across 4 parallel drop tasks so the
         // checked ASTs (~1 GB) finish freeing during ir.build.order /
         // ir.merge.group / ir.merge.walk, before ir.merge.functions peaks.
@@ -731,7 +819,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
             d2: #Task ^^q1 { q1.len() }
             d3: #Task ^^q2 { q2.len() }
             d4: #Task ^^q3 { q3.len() }
-            result_box.push(finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink))
+            result_box.push(finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept))
             _: threads_mod.compiler_threads_joined(d0)
             _: threads_mod.compiler_threads_joined(d1)
             _: threads_mod.compiler_threads_joined(d2)
@@ -745,7 +833,7 @@ parted: fn(program: ^^Program, roots: ^^[WaveJob], entry: Bool, count: Int, trac
     program_out.wave = WaveReach{}
     base_interner: program_out.interner.move()
     program_out.interner = type_i_ds.interner_empty()
-    finished: finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink)
+    finished: finish2(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, ^^entry_root, ^^entry_failures, trace_sink, has_core_kept: has_core_kept)
     Kept{result: finished.move(), program: program_out.move()}
 }
 }

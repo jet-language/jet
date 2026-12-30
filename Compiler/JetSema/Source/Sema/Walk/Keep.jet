@@ -44,6 +44,10 @@ CoreKept: struct {
     settled: [Bool],
     // The values the bodies name, for JetIR to write (KeepValues.jet).
     values: CoreValues,
+    // One shared copy of each module's ASTTables (indexed by module_tree[at_module]),
+    // instead of duplicating ASTTables across every parallel worker CorePart.
+    trees: [foundation.ASTTables]{[foundation.ASTTables]{}},
+    module_tree: [Int]{[Int]{}},
 }
 
 // Store the original syntax identity, never worker-local type numbers.
@@ -111,7 +115,20 @@ core_kept: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
     ^method: [String]{}
     loop symbol in facts.row_symbol { method.push(if types.symbol_is_none(symbol) { "" } else { types.symbol_table_key(graph.symbols, symbol) }) }
     ^source: [loop _ in graph.modules { [U8]{} }]
-    loop part in parts { loop at_module in part.tree_module { if source[at_module].len() == 0 { source[at_module] = facts.files[at_module].source.copy() } } }
+    ^module_tree: [loop _ in graph.modules { -1 }]
+    ^trees: [foundation.ASTTables]{}
+    loop part in parts {
+        loop at_module in part.tree_module {
+            if source[at_module].len() == 0 { source[at_module] = facts.files[at_module].source.copy() }
+        }
+        loop body in part.bodies {
+            if module_tree[body.at_module] < 0 {
+                module_tree[body.at_module] = trees.len()
+                trees.push(graph.modules[body.at_module].program.tables.copy())
+                if source[body.at_module].len() == 0 { source[body.at_module] = facts.files[body.at_module].source.copy() }
+            }
+        }
+    }
     ^known: [U32:Int]{}
     loop at_module in 0..<graph.modules.len() {
         loop constant in graph.modules[at_module].constants {
@@ -129,7 +146,7 @@ core_kept: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
         constant.push(number ?? 0)
     }
     values: core_values(graph, facts, landed, parts)
-    CoreKept{values: values, parts: parts, key: key.move(), method: method.move(), type_id: facts.type_id.copy(), names: facts.names.texts.copy(), source: source.move(), constant: constant.move(), settled: settled.move()}
+    CoreKept{values: values, parts: parts, key: key.move(), method: method.move(), type_id: facts.type_id.copy(), names: facts.names.texts.copy(), source: source.move(), constant: constant.move(), settled: settled.move(), trees: trees.move(), module_tree: module_tree.move()}
 }
 
 // A number or a Bool the compile worked out.
@@ -156,6 +173,631 @@ core_written_number: fn(tables: foundation.ASTTables, node: U32) -> Int? {
     }
     if kind == .TypedLit && tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return core_written_number(tables, inner.id) }
     None
+}
+
+// Single-pass direct Walk path for cold O0 Program builds (`keep_direct`).
+// Checks the function once on the worker's `CoreWorker`; if eligible for
+// `JetIR/Machine` (`FromRows.jet` + `Join.jet`), records its `CoreKeptBody`
+// directly into the worker's `CorePart` and returns a `CoreStandIn` so legacy
+// `pass3` skips the body completely.
+core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: ScopeEnvironment, tables: foundation.ASTTables, func: foundation.Func, owner_key: String, kind: foundation.TFuncKind, generics: Int, type_delta: ^[foundation.InternerDelta], calls: ^[CallSiteFact], references: ^[NameReferenceFact]) -> CoreStandIn? {
+    if worker.len() != 1 || program.core.len() != 1 { return None }
+    at_module: scope_caller_row(environment, program.registration_graph)
+    if at_module < 0 || at_module >= program.core[0].files.len() { return None }
+    if func.span.start < 0 || func.span.end <= func.span.start || func.span.end > program.core[0].files[at_module].source.len() { return None }
+    row: core_function_row(^worker, program, environment, func, owner_key, kind, generics, ^type_delta)
+    if row < 0 || row >= program.core[0].func_symbol.len() { return None }
+    shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
+    begun: tasks.cpu_ns()
+    taken: shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func)
+    spent: tasks.cpu_ns() - begun
+    if !taken {
+        ^_: core_left(^worker, func, worker[0].body.why)
+        return None
+    }
+    if worker[0].body.reports.len() != 0 { return None }
+    if core_map_index(worker[0].body, worker[0].program) { return None }
+    ^owed: core_tidy_owed(worker[0].body, worker[0].program, tables)
+    // Lift 1106 (growing Int in a loop): Machine handles *, <<, and wrapping.
+    if owed == 1106 { owed = 0 }
+    if owed == 0 && core_keyed(worker[0].body, worker[0].program) { owed = 1107 }
+    if owed != 0 {
+        ^_: core_left(^worker, func, owed)
+        return None
+    }
+    if !core_machine_eligible(worker[0].body, worker[0].program, program.core[0], tables, row, at_module) {
+        ^_: core_left(^worker, func, 1108)
+        return None
+    }
+    stand_in: core_finish_stand_in(^worker, program, environment, tables, func, row, owner_key, ^calls, ^references) ?? return None
+    worker[0].kept.bodies.push(CoreKeptBody{body: worker[0].body.copy(), function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: spent})
+    Val(stand_in)
+}
+
+// Assembles `CoreKept` directly from per-worker `CorePart`s in deterministic
+// `(at_module, start, function)` order with zero second Walk pass.
+core_kept_from_direct: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], raw_parts: ^^[CorePart]) -> [CoreKept] {
+    ^parts: [CorePart]{}
+    loop part in raw_parts.move() {
+        if part.bodies.len() > 0 && part.program.len() == 1 { parts.push(part) }
+    }
+    if parts.len() == 0 { return [CoreKept]{} }
+    parts.sort_by(fn(a: CorePart, b: CorePart) {
+        x: a.bodies[0]
+        y: b.bodies[0]
+        if x.at_module != y.at_module { x.at_module <=> y.at_module } else if x.start != y.start { x.start <=> y.start } else { x.function <=> y.function }
+    })
+    ^seen: [Int:Bool]{}
+    loop part in parts {
+        loop kept in part.bodies {
+            if kept.at_module < 0 || kept.at_module >= facts.files.len() || kept.at_module >= graph.modules.len() { return [CoreKept]{} }
+            if kept.function < 0 || kept.function >= facts.func_symbol.len() || seen.has_key(kept.function) { return [CoreKept]{} }
+            seen[kept.function] = true
+        }
+    }
+    kept: core_kept(graph, facts, landed, ^^parts)
+    if kept.values.body.len() != 1 || kept.values.program.len() != 1 { return [CoreKept]{} }
+    [CoreKept]{kept}
+}
+
+// Small tagged Int upper bound (matching Machine/Ops.jet HI).
+CORE_SMALL_INT_HI: 4611686018427387903
+
+CORE_FRAME_IF: 0
+CORE_FRAME_LOOP: 1
+CORE_FRAME_MATCH: 2
+
+core_machine_simple: fn(ty: U32) -> Bool {
+    ty == shared5.TYPE_INT || ty == shared5.TYPE_BOOL || shared5.type_sized(ty)
+}
+
+core_machine_unit_enum: fn(program: shared5.Program, ty: U32) -> Bool {
+    if program.type_kind[Int{ty}] != shared5.KIND_ENUM { return false }
+    row: Int{program.type_row[Int{ty}]}
+    program.payload_start[Int{program.enum_start[row]}] == program.payload_start[Int{program.enum_start[row + 1]}]
+}
+
+core_machine_type: fn(program: shared5.Program, facts: CoreFacts, ty: U32, depth: Int) -> Bool {
+    if depth <= 0 || ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return false }
+    if core_machine_simple(ty) || ty == shared5.TYPE_STRING || ty == shared5.TYPE_CHAR { return true }
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == shared5.KIND_LIST || kind == shared5.KIND_OPTION {
+        return core_machine_type(program, facts, U32{row}, depth - 1)
+    }
+    if kind == shared5.KIND_STRUCT {
+        if Int{ty} >= facts.type_id.len() || foundation.type_is_none(facts.type_id[Int{ty}]) || program.core_home.get(ty) != None { return false }
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+            fty: program.field_type[field]
+            if fty == shared5.TYPE_NONE || !core_machine_type(program, facts, fty, depth - 1) { return false }
+        }
+        return true
+    }
+    if kind == shared5.KIND_ENUM {
+        if Int{ty} >= facts.type_id.len() || foundation.type_is_none(facts.type_id[Int{ty}]) || program.core_home.get(ty) != None { return false }
+        first: Int{program.enum_start[row]}
+        end: Int{program.enum_start[row + 1]}
+        if first >= end { return false }
+        has_payload: program.payload_start[first] < program.payload_start[end]
+        if has_payload && program.marked_type[Int{ty}] { return false }
+        loop part in Int{program.payload_start[first]}..<Int{program.payload_start[end]} {
+            pty: program.payload_type[part]
+            if pty == shared5.TYPE_NONE || !core_machine_type(program, facts, pty, depth - 1) { return false }
+        }
+        return true
+    }
+    false
+}
+
+core_machine_stands: fn(body: shared5.Body, n: Int) -> Bool {
+    kind: body.node_kind[n]
+    kind == shared5.NODE_LOCAL || kind == shared5.NODE_FIELD || kind == shared5.NODE_INDEX || kind == shared5.NODE_CONST
+}
+
+core_machine_rooted: fn(body: shared5.Body, n: Int) -> Bool {
+    if body.node_root[n] != U32{0} { return true }
+    ^at: n
+    loop body.node_kind[at] == shared5.NODE_FIELD || body.node_kind[at] == shared5.NODE_INDEX { at = Int{body.node_a[at]} }
+    body.node_kind[at] == shared5.NODE_CONST
+}
+
+core_machine_changes: fn(body: shared5.Body, program: shared5.Program, from: Int, to: Int) -> Bool {
+    loop n in from..to {
+        if body.node_kind[n] == shared5.NODE_METHOD && program.methods.row_access[Int{body.node_a[n]}] == shared5.ACCESS_CHANGE { return true }
+        if body.node_kind[n] != shared5.NODE_CALL || body.node_type[n] == shared5.TYPE_UNIT { skip }
+        callee: Int{body.node_b[n]}
+        loop at in Int{program.func_start[callee]}..<Int{program.func_start[callee + 1]} {
+            if program.param_type[at] & shared5.PARAM_WRITE != U32{0} { return true }
+        }
+    }
+    false
+}
+
+core_machine_disturbed: fn(body: shared5.Body, program: shared5.Program, a: Int, b: Int) -> Bool {
+    if !core_machine_stands(body, a) || body.node_kind[a] == shared5.NODE_CONST { return false }
+    if body.node_kind[a] == shared5.NODE_LOCAL && body.local_flags[Int{body.node_a[a]}] & shared5.LOCAL_CHANGEABLE == U8{0} { return false }
+    if body.node_kind[a] != shared5.NODE_LOCAL && core_machine_simple(body.node_type[a]) && body.node_type[a] != shared5.TYPE_INT { return false }
+    core_machine_changes(body, program, a + 1, b)
+}
+
+core_machine_crossed: fn(body: shared5.Body, program: shared5.Program, start: Int, count: Int, n: Int) -> Bool {
+    loop at in start..<(start + count) {
+        if core_machine_disturbed(body, program, Int{body.list[at]}, n - 1) { return true }
+    }
+    false
+}
+
+core_machine_steady: fn(body: shared5.Body, node: Int) -> Bool {
+    ^at: node
+    loop body.node_kind[at] == shared5.NODE_FIELD || body.node_kind[at] == shared5.NODE_INDEX {
+        if body.node_kind[at] == shared5.NODE_INDEX {
+            number: body.node_kind[Int{body.node_b[at]}]
+            if number != shared5.NODE_LOCAL && number != shared5.NODE_LITERAL && number != shared5.NODE_CONST { return false }
+        }
+        at = Int{body.node_a[at]}
+    }
+    true
+}
+
+core_machine_nonzero: fn(body: shared5.Body, tables: foundation.ASTTables, node: Int) -> Bool {
+    body.node_kind[node] == shared5.NODE_LITERAL && body.node_b[node] == U32{0} && tables.ints[Int{body.node_a[node]}] > 0
+}
+
+core_machine_builtin_method: fn(program: shared5.Program, facts: CoreFacts, method_row: Int) -> Bool {
+    owner: program.methods.row_owner[method_row]
+    name_id: Int{program.methods.row_name[method_row]}
+    if name_id < 0 || name_id >= facts.names.texts.len() { return false }
+    name: facts.names.texts[name_id]
+    if owner == shared5.OWNER_LIST {
+        return name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "copy"
+    }
+    if owner == shared5.TYPE_STRING {
+        return name == "len" || name == "is_empty" || name == "copy"
+    }
+    false
+}
+
+core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
+    method_row: Int{body.node_a[n]}
+    ty: body.node_type[n]
+    if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type(program, facts, ty, 16)) { return false }
+    if program.methods.row_min[method_row] != program.methods.row_max[method_row] { return false }
+    has_symbol: method_row < facts.row_symbol.len() && !types.symbol_is_none(facts.row_symbol[method_row])
+    if !has_symbol && !core_machine_builtin_method(program, facts, method_row) { return false }
+    written: program.methods.row_owner[method_row] >= shared5.OWNER_NAMED && (method_row < program.methods.static_first || method_row >= program.methods.static_end)
+    if !core_machine_simple(ty) && (program.methods.row_lends[method_row] != U8{0} || (written && program.methods.row_lent[method_row])) { return false }
+    if program.methods.row_access[method_row] == shared5.ACCESS_CHANGE { wild = true }
+    count: Int{program.methods.row_max[method_row]}
+    start: Int{body.node_b[n]}
+    ^before: -1
+    loop at in 0..count {
+        if body.list[start + at] == shared5.FIELD_OPEN { return false }
+        child: Int{body.list[start + at]}
+        if child <= before || body.node_kind[child] == shared5.NODE_FN { return false }
+        before = child
+        part: body.node_type[child]
+        if part != shared5.TYPE_UNIT && !core_machine_type(program, facts, part, 16) { return false }
+    }
+    if wild && core_machine_crossed(body, program, start, count + 1, n) { return false }
+    true
+}
+
+core_machine_test_row: fn(body: shared5.Body, from: Int, node: U32) -> Int {
+    loop n in from..<body.node_kind.len() {
+        if body.node_expr[n] == node && body.node_type[n] == shared5.TYPE_BOOL { return n }
+    }
+    -1
+}
+
+core_machine_range_how: fn(tables: foundation.ASTTables, syntax: U32) -> Int {
+    row: Int{syntax - tables.stmt_base}
+    if row < 0 || row >= tables.stmt_tag.len() || tables.stmt_tag[row] != .Loop { return -1 }
+    if tables.loop_heads[Int{tables.extra[Int{tables.stmt_a[row]}]}] == .For(_, _, _, kind, _) {
+        if kind == .Range(_, _, _, exclusive) { return if exclusive { 0 } else { 1 } }
+    }
+    -1
+}
+
+core_machine_bounds: fn(frames: [Int], body: shared5.Body, slot: Int) -> Bool {
+    loop at in 0..<(frames.len() /% 3) {
+        s: frames[at * 3 + 1]
+        if body.stmt_kind[s] != shared5.STMT_RANGE { skip }
+        to: Int{body.list[Int{body.stmt_value[s]} + 1]}
+        if body.node_kind[to] == shared5.NODE_LOCAL && Int{body.node_a[to]} == slot { return true }
+    }
+    false
+}
+
+core_machine_pattern_ok: fn(tables: foundation.ASTTables, pattern_id: U32) -> Bool {
+    if pattern_id < tables.pattern_base { return false }
+    row: Int{pattern_id - tables.pattern_base}
+    if row < 0 || row >= tables.pattern_tag.len() { return false }
+    if tables.pattern_tag[row] == {
+        .Present | .Absent -> true
+        .Variant -> {
+            base: Int{tables.pattern_a[row]}
+            first: Int{tables.extra[base + 1]}
+            count: Int{tables.extra[base + 2]}
+            loop idx in first..<(first + count) {
+                if tables.list_pat_slot[idx] == {
+                    .Wildcard | .Bind(_, _) -> {}
+                    .Range(_, _) | .Nested(_) | .Named(_, _, _) | .Rest(_) | .Value(_) -> { return false }
+                }
+            }
+            true
+        }
+        .Or -> {
+            base: Int{tables.pattern_a[row]}
+            first: Int{tables.extra[base]}
+            count: Int{tables.extra[base + 1]}
+            loop idx in first..<(first + count) {
+                if !core_machine_pattern_ok(tables, tables.list_pattern[idx].id) { return false }
+            }
+            true
+        }
+        .Ok | .Err | .Range | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
+    }
+}
+
+core_machine_claim_choice: fn(body: shared5.Body, node: Int, claimed: ^[Bool], gives: ^[Bool]) {
+    claimed[node] = true
+    ^at: node
+    loop {
+        first: Int{body.node_a[at]}
+        other: Int{body.node_b[at]}
+        if body.node_kind[first] == shared5.NODE_CHOICE {
+            core_machine_claim_choice(body, first, ^claimed, ^gives)
+        } else {
+            gives[first] = true
+        }
+        if body.node_kind[other] != shared5.NODE_CHOICE {
+            gives[other] = true
+            break
+        }
+        claimed[other] = true
+        at = other
+    }
+}
+
+core_machine_option_word: fn(program: shared5.Program, inner: U32) -> Bool {
+    if inner == shared5.TYPE_INT || inner == shared5.TYPE_BOOL || inner == shared5.TYPE_CHAR { return true }
+    if inner == shared5.TYPE_SIZED || inner == shared5.TYPE_SIZED + U32{2} || inner == shared5.TYPE_SIZED + U32{4} { return true }
+    core_machine_unit_enum(program, inner)
+}
+
+core_machine_param_mode_ok: fn(program: shared5.Program, pt: U32) -> Bool {
+    mode: pt & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)
+    if mode == U32{0} { return true }
+    pty: pt & shared5.PARAM_TYPE
+    if core_machine_simple(pty) || pty == shared5.TYPE_CHAR { return false }
+    kind: program.type_kind[Int{pty}]
+    if kind == shared5.KIND_OPTION {
+        if (mode & shared5.PARAM_WRITE) != U32{0} { return false }
+        return !core_machine_option_word(program, program.type_row[Int{pty}])
+    }
+    if kind == shared5.KIND_ENUM {
+        if core_machine_unit_enum(program, pty) { return false }
+        // Conservative: disallow ^param on enums (boxed payload enums are not placed_type)
+        if (mode & shared5.PARAM_WRITE) != U32{0} { return false }
+    }
+    true
+}
+
+core_machine_is_none: fn(body: shared5.Body, program: shared5.Program, node: Int) -> Bool {
+    body.node_kind[node] == shared5.NODE_VALUE && body.node_b[node] == U32{0} && program.type_kind[Int{body.node_type[node]}] == shared5.KIND_OPTION
+}
+
+// Conservative eligibility gate for direct Walk -> JetIR/Machine lowering.
+// Rejects any construct that `FromRows.jet` or `Join.jet` cannot lower cleanly
+// so a `retained_walk` stand-in shell is never refused downstream.
+core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, function: Int, at_module: Int{-1}) -> Bool {
+    if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return false }
+    if body.fails != shared5.TYPE_NONE || body.opened.len() > 0 { return false }
+    if body.returns != shared5.TYPE_UNIT && !core_machine_type(program, facts, body.returns, 16) { return false }
+    loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
+        pt: program.param_type[at]
+        pty: pt & shared5.PARAM_TYPE
+        if !core_machine_type(program, facts, pty, 16) { return false }
+        if !core_machine_param_mode_ok(program, pt) { return false }
+    }
+    loop ty in body.local_type {
+        if !core_machine_type(program, facts, ty, 16) { return false }
+    }
+    ^chosen: 0
+    ^fact: 0
+    ^wild: false
+    loop n in 0..<body.node_kind.len() {
+        kind: body.node_kind[n]
+        ty: body.node_type[n]
+        a: Int{body.node_a[n]}
+        b: Int{body.node_b[n]}
+        if kind == shared5.NODE_LOCAL {
+            if body.node_type[n] != body.local_type[a] && body.node_taken[n] == U8{1} { return false }
+            skip
+        }
+        if kind == shared5.NODE_CALL {
+            loop fact < body.fact_kind.len() && body.fact_kind[fact] != shared5.FACT_CALLS { fact += 1 }
+            if fact == body.fact_kind.len() || body.fact_a[fact] != body.node_b[n] || body.fact_b[fact] != body.node_expr[n] {
+                if ty != shared5.TYPE_UNIT || program.type_kind[Int{body.node_type[a]}] != shared5.KIND_LIST { return false }
+                skip
+            }
+            fact += 1
+            if b >= facts.func_symbol.len() || types.symbol_is_none(facts.func_symbol[b]) { return false }
+            if ty != shared5.TYPE_UNIT && !core_machine_type(program, facts, ty, 16) { return false }
+            first: Int{program.func_start[b]}
+            count: Int{program.func_start[b + 1]} - first
+            if wild && core_machine_crossed(body, program, a, count, n) { return false }
+            loop at in first..<Int{program.func_start[b + 1]} {
+                into: program.param_type[at]
+                if !core_machine_type(program, facts, into & shared5.PARAM_TYPE, 16) { return false }
+                if (into & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)) == U32{0} { skip }
+                if !core_machine_param_mode_ok(program, into) { return false }
+                if (into & shared5.PARAM_WRITE) != U32{0} && ty != shared5.TYPE_UNIT { wild = true }
+            }
+            if program.func_marks[b] & ~(shared5.MARK_ROW | shared5.MARK_INLINE) != shared5.MARK_KNOWN { return false }
+            skip
+        }
+        if kind == shared5.NODE_METHOD {
+            if !core_machine_method(body, program, facts, n, ^wild) { return false }
+            skip
+        }
+        if kind == shared5.NODE_TEXT {
+            if ty != shared5.TYPE_STRING { return false }
+            erow: Int{body.node_expr[n] - tables.expr_base}
+            if erow < 0 || erow >= tables.expr_tag.len() || tables.expr_tag[erow] != .Str { return false }
+            if b == 0 {
+                pcount: Int{tables.expr_b[erow]}
+                if pcount > 1 { return false }
+                if pcount == 1 {
+                    part: tables.list_str_part[Int{tables.expr_a[erow]}]
+                    if part == .Lit(nid) {
+                        id: Int{nid.id}
+                        if id < 0 || id >= facts.names.texts.len() || facts.names.texts[id].len() > 23 { return false }
+                    } else {
+                        return false
+                    }
+                }
+                skip
+            }
+            if at_module >= 0 && at_module < facts.files.len() {
+                src: facts.files[at_module].source
+                s0: Int{tables.expr_span_start[erow]}
+                s1: Int{tables.expr_span_end[erow]}
+                if s0 >= 0 && s1 - s0 >= 6 && s1 <= src.len() && src[s0] == U8{34} && src[s0 + 1] == U8{34} && src[s0 + 2] == U8{34} { return false }
+            }
+            pstart: Int{tables.expr_a[erow]}
+            pcount: Int{tables.expr_b[erow]}
+            loop pi in pstart..<(pstart + pcount) {
+                if tables.list_str_part[pi] == {
+                    .Lit(nid) -> {
+                        id: Int{nid.id}
+                        if id < 0 || id >= facts.names.texts.len() { return false }
+                    }
+                    .Interp(_, fmt) -> { if fmt != None { return false } }
+                    .Byte(_) -> { return false }
+                }
+            }
+            loop at in a..<(a + b) {
+                cty: body.node_type[Int{body.list[at]}]
+                if !core_machine_simple(cty) && cty != shared5.TYPE_STRING && cty != shared5.TYPE_CHAR { return false }
+            }
+            skip
+        }
+        if kind == shared5.NODE_FALLBACK {
+            if b == 0 || program.type_kind[Int{body.node_type[a]}] != shared5.KIND_OPTION || !core_machine_type(program, facts, ty, 16) { return false }
+            if body.node_type[b - 1] == shared5.TYPE_NEVER { return false }
+            loop mid in (a + 1)..<b {
+                if body.node_kind[mid] == shared5.NODE_CHOICE { return false }
+            }
+            skip
+        }
+        if ty == shared5.TYPE_NEVER && kind == shared5.NODE_VALUE { skip }
+        if !core_machine_type(program, facts, ty, 16) { return false }
+        if kind == shared5.NODE_FIELD {
+            if b >= program.field_name.len() || !core_machine_rooted(body, n) || !core_machine_stands(body, a) { return false }
+            skip
+        }
+        if kind == shared5.NODE_INDEX {
+            if !core_machine_rooted(body, n) || !core_machine_stands(body, a) || program.type_kind[Int{body.node_type[a]}] != shared5.KIND_LIST { return false }
+            skip
+        }
+        if kind == shared5.NODE_COPY {
+            if body.node_type[a] != ty { return false }
+            skip
+        }
+        if kind == shared5.NODE_MOVE {
+            if body.node_kind[a] != shared5.NODE_LOCAL && body.node_kind[a] != shared5.NODE_FIELD { return false }
+            skip
+        }
+        if kind == shared5.NODE_LIST {
+            if wild && core_machine_crossed(body, program, a, b, n) { return false }
+            loop at in a..<(a + b) { if body.list[at] == shared5.FIELD_OPEN { return false } }
+            skip
+        }
+        if kind == shared5.NODE_CHAR { skip }
+        if kind == shared5.NODE_PATTERN {
+            sub_kind: program.type_kind[Int{body.node_type[a]}]
+            if sub_kind != shared5.KIND_ENUM && sub_kind != shared5.KIND_OPTION { return false }
+            if !core_machine_pattern_ok(tables, body.node_b[n]) { return false }
+            skip
+        }
+        if kind == shared5.NODE_DEFAULT {
+            if b != 0 || a >= program.field_default.len() || program.field_default[a] != U8{1} { return false }
+            if !core_machine_simple(ty) && ty != shared5.TYPE_STRING && program.type_kind[Int{ty}] != shared5.KIND_LIST && program.type_kind[Int{ty}] != shared5.KIND_OPTION && !core_machine_unit_enum(program, ty) { return false }
+            skip
+        }
+        if kind == shared5.NODE_OVERFLOW {
+            op: Int{body.node_kind[a]} - Int{shared5.NODE_BINARY}
+            if b != 1 || op < 0 || op > 2 || ty == shared5.TYPE_INT { return false }
+            skip
+        }
+        if kind == shared5.NODE_LITERAL {
+            if body.node_b[n] & shared5.NUMBER_WIDE != U32{0} { return false }
+            if ty == shared5.TYPE_INT && tables.ints[a] >= CORE_SMALL_INT_HI { return false }
+            skip
+        }
+        if shared5.binary_kind(kind) {
+            op: Int{kind - shared5.NODE_BINARY}
+            if op == 3 || op == 7 || op == 19 { return false }
+            under: body.node_type[a]
+            if op == 13 || op == 14 {
+                if core_machine_simple(under) || under == shared5.TYPE_CHAR || under == shared5.TYPE_STRING || core_machine_unit_enum(program, under) {
+                } else if program.type_kind[Int{under}] == shared5.KIND_OPTION {
+                    inner: program.type_row[Int{under}]
+                    inline_eq: core_machine_option_word(program, inner) && inner != shared5.TYPE_INT
+                    if !inline_eq && !core_machine_is_none(body, program, a) && !core_machine_is_none(body, program, b) { return false }
+                } else {
+                    return false
+                }
+            } else if op >= 15 && op <= 18 {
+                if !core_machine_simple(under) && under != shared5.TYPE_CHAR && under != shared5.TYPE_STRING { return false }
+            } else if !core_machine_simple(under) {
+                return false
+            }
+            if op >= 4 && op <= 6 && under != shared5.TYPE_INT && !core_machine_nonzero(body, tables, b) { return false }
+            if op < 20 && wild && core_machine_disturbed(body, program, a, b) { return false }
+            skip
+        }
+        if kind == shared5.NODE_CONVERT {
+            from: body.node_type[a]
+            if !shared5.type_number(from) || !shared5.type_number(ty) { return false }
+            if ty == shared5.TYPE_INT {
+                if from == shared5.TYPE_SIZED + U32{6} { return false }
+            } else if from != shared5.TYPE_INT && shared5.number_join(from, ty) != ty {
+                return false
+            }
+            skip
+        }
+        if kind == shared5.NODE_CHOICE {
+            chosen += 1
+            skip
+        }
+        if kind == shared5.NODE_CONST {
+            if a >= facts.const_symbol.len() || types.symbol_is_none(facts.const_symbol[a]) { return false }
+            skip
+        }
+        if kind == shared5.NODE_VALUE {
+            if ty == shared5.TYPE_BOOL && b == 0 && a < 2 { skip }
+            if a + 1 == n && b == 3 && (program.type_kind[Int{body.node_type[a]}] == shared5.KIND_LIST || body.node_type[a] == shared5.TYPE_STRING) {
+                erow: Int{body.node_expr[n] - tables.expr_base}
+                if erow < 0 || erow >= tables.expr_tag.len() || tables.expr_tag[erow] != .MethodCall { return false }
+                if Int{tables.extra[Int{tables.expr_a[erow]} + 3]} != 0 { return false }
+                if program.type_kind[Int{body.node_type[a]}] == shared5.KIND_LIST && !core_machine_rooted(body, a) { return false }
+                skip
+            }
+            if core_machine_simple(ty) {
+                if a + 1 != n || b > 2 || body.node_type[a] != ty || (ty == shared5.TYPE_BOOL) != (b == 1) { return false }
+                skip
+            }
+            tkind: program.type_kind[Int{ty}]
+            if tkind == shared5.KIND_STRUCT {
+                if wild && core_machine_crossed(body, program, a, b, n) { return false }
+                loop at in a..<(a + b) { if body.list[at] == shared5.FIELD_OPEN { return false } }
+                skip
+            }
+            if tkind == shared5.KIND_OPTION {
+                if b > 1 { return false }
+                skip
+            }
+            if tkind == shared5.KIND_ENUM {
+                if b >= program.variant_name.len() { return false }
+                pcount: Int{program.payload_start[b + 1] - program.payload_start[b]}
+                if pcount > 0 && wild && core_machine_crossed(body, program, a, pcount, n) { return false }
+                skip
+            }
+            return false
+        }
+        return false
+    }
+    ^claimed: [loop _ in 0..<body.node_kind.len() { false }]
+    ^gives: [loop _ in 0..<body.node_kind.len() { false }]
+    ^frames: [Int]{}
+    ^arms: false
+    loop s in 0..<body.stmt_kind.len() {
+        kind: body.stmt_kind[s]
+        value: Int{body.stmt_value[s]}
+        local: Int{body.stmt_local[s]}
+        if kind == {
+            shared5.STMT_LET | shared5.STMT_RETURN | shared5.STMT_CALL -> {}
+            shared5.STMT_SET -> {
+                if body.node_kind[local] != shared5.NODE_LOCAL {
+                    if body.node_kind[local] != shared5.NODE_FIELD && body.node_kind[local] != shared5.NODE_INDEX { return false }
+                    if wild && !core_machine_steady(body, local) && core_machine_changes(body, program, local + 1, value) { return false }
+                } else if core_machine_simple(body.node_type[local]) {
+                    if core_machine_bounds(frames, body, Int{body.node_a[local]}) { return false }
+                }
+            }
+            shared5.STMT_VALUE -> {
+                if chosen == 0 { return false }
+                arms = true
+            }
+            shared5.STMT_JUMP -> {
+                if local == 0 { return false }
+            }
+            shared5.STMT_IF -> {
+                if core_machine_test_row(body, local, body.stmt_value[s]) < 0 { return false }
+                h: frames.len()
+                if h > 0 && frames[h - 3] == CORE_FRAME_IF && frames[h - 1] == 0 && body.stmt_syntax[frames[h - 2]] == body.stmt_syntax[s] && body.stmt_block[frames[h - 2]] == body.stmt_block[s] {
+                    frames[h - 2] = s
+                } else {
+                    frames.push(CORE_FRAME_IF)
+                    frames.push(s)
+                    frames.push(0)
+                }
+            }
+            shared5.STMT_ELSE -> {
+                h: frames.len()
+                if h == 0 || (frames[h - 3] != CORE_FRAME_IF && frames[h - 3] != CORE_FRAME_MATCH) { return false }
+                frames[h - 1] = 1
+            }
+            shared5.STMT_MATCH -> {
+                sub_kind: program.type_kind[Int{body.node_type[value]}]
+                if sub_kind != shared5.KIND_ENUM && sub_kind != shared5.KIND_OPTION { return false }
+                frames.push(CORE_FRAME_MATCH)
+                frames.push(s)
+                frames.push(0)
+            }
+            shared5.STMT_ARM -> {
+                h: frames.len()
+                if h == 0 || frames[h - 3] != CORE_FRAME_MATCH { return false }
+                if !core_machine_pattern_ok(tables, body.stmt_value[s]) { return false }
+            }
+            shared5.STMT_LOOP | shared5.STMT_RANGE | shared5.STMT_FOREVER -> {
+                if kind == shared5.STMT_LOOP {
+                    ty: body.node_type[value]
+                    if ty != shared5.TYPE_BOOL && program.type_kind[Int{ty}] != shared5.KIND_LIST { return false }
+                }
+                if kind == shared5.STMT_RANGE && core_machine_range_how(tables, body.stmt_syntax[s]) < 0 { return false }
+                frames.push(CORE_FRAME_LOOP)
+                frames.push(s)
+                frames.push(0)
+            }
+            shared5.STMT_END -> {
+                if frames.len() == 0 { return false }
+                ^_: frames.pop()
+                ^_: frames.pop()
+                ^_: frames.pop()
+            }
+            else -> return false
+        }
+        choices: kind == shared5.STMT_LET || kind == shared5.STMT_SET || kind == shared5.STMT_RETURN
+        if choices && value < body.node_kind.len() && body.node_kind[value] == shared5.NODE_CHOICE {
+            core_machine_claim_choice(body, value, ^claimed, ^gives)
+        }
+    }
+    if frames.len() > 0 { return false }
+    if chosen > 0 {
+        loop n in 0..<body.node_kind.len() {
+            if body.node_kind[n] == shared5.NODE_CHOICE && !claimed[n] { return false }
+        }
+    }
+    if arms {
+        loop s in 0..<body.stmt_kind.len() {
+            value: Int{body.stmt_value[s]}
+            if body.stmt_kind[s] == shared5.STMT_VALUE && body.node_kind[value] != shared5.NODE_CHOICE && !gives[value] { return false }
+        }
+    }
+    true
 }
 }
 

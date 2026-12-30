@@ -69,16 +69,24 @@ use {
 
 BUDGET_O1: 200
 
-BUDGET_O2: 400
+BUDGET_O2: 300
 
 // The real instructions (ir_opt_size) the budgeted inlines may add to one
 // caller, half again the budget: cold arms cost nothing against the budget,
 // but their copies still grow the code.
 GROWTH_O1: 300
 
-GROWTH_O2: 600
+GROWTH_O2: 450
 
-ONCE_CALLER_O2: 3000
+ONCE_CALLER_O2: 1000
+
+// Tiny straight-line accessors/predicates inline even after medium callees
+// spend a large caller's budget/growth, up to TINY_BONUS_MAX extra sites.
+TINY_COST: 12
+
+TINY_SIZE: 48
+
+TINY_BONUS_MAX: 48
 
 // The size limit of a marked callee: none.
 MARKED: 1000000000
@@ -99,6 +107,7 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
     limit: if level >= 2 { shared3.CALLEE_O2 } else { shared3.CALLEE_O1 }
     ^budget: if level >= 2 { BUDGET_O2 } else { BUDGET_O1 }
     ^growth: if level >= 2 { GROWTH_O2 } else { GROWTH_O1 }
+    ^tiny_bonus: TINY_BONUS_MAX
     // Only the O2 once-called exception tests the whole caller's size.
     ^grown: if once_called { shared3.size3(caller) } else { 0 }
     caller_entry_wrapper: if inline == .Marked { false } else { shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) }
@@ -115,7 +124,8 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
             if selected { reason = "marked #Inline(Always)" }
         } else {
             callee_id: caller.a[at]
-            once: once_called && callee_id >= 0 && callee_id < sites.len() && sites[callee_id] == 1
+            site_count: if callee_id >= 0 && callee_id < sites.len() { sites[callee_id] } else { 0 }
+            once: once_called && site_count == 1
             weighed: opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { shared3.ONCE_O2 } else { limit }, false, caller_entry_wrapper)
             cost: if opens_block && weighed.cost >= 0 && opt_inline_reserves(bodies, callee_id) { -1 } else { weighed.cost }
             size: weighed.size
@@ -126,11 +136,19 @@ priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: sha
                     reason = "its only call, size {size} within the once-called limit {shared3.ONCE_O2}"
                 }
             } else if cost >= 0 {
-                selected = cost <= budget && size <= growth
-                if selected {
-                    reason = "cost {cost} within the O{level} limit {limit}, the caller's remaining budget {budget} and its growth {growth}"
-                    budget -= cost
-                    growth -= size
+                // Curb multi-site .text bloat at O2 without starving tiny hot accessors.
+                bloats: !once && ((site_count >= 16 && (cost > 24 || size > 48)) || (site_count >= 6 && cost > 36 && size > 64) || (site_count >= 3 && cost > 24 && opt_inline_has_loop(bodies, callee_id)))
+                if !bloats {
+                    if cost <= budget && size <= growth {
+                        selected = true
+                        reason = "cost {cost} within the O{level} limit {limit}, the caller's remaining budget {budget} and its growth {growth}"
+                        budget -= cost
+                        growth -= size
+                    } else if cost <= TINY_COST && size <= TINY_SIZE && tiny_bonus > 0 && !opt_inline_has_loop(bodies, callee_id) {
+                        selected = true
+                        reason = "tiny accessor cost {cost} within the O{level} limit {limit}"
+                        tiny_bonus -= 1
+                    }
                 }
             }
             if selected && once_called { grown += size }
@@ -189,6 +207,13 @@ build3: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, r
 }
 
 priv opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, selected_sites: [Int], out: ^shared3.Function, report: ^shared3.Report, poll_id: Int) {
+    reserve: caller.op.len()
+    out.op.try_reserve(reserve) !! ()
+    out.dst.try_reserve(reserve) !! ()
+    out.a.try_reserve(reserve) !! ()
+    out.b.try_reserve(reserve) !! ()
+    out.c.try_reserve(reserve) !! ()
+    out.code_line.try_reserve(reserve) !! ()
     ^next: 0
     poll: if poll_id != -3 { poll_id } else { shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2 }
     // The stop point after a quiet site goes (its poll through its If's End).
@@ -254,6 +279,17 @@ priv opt_inline_reserves: fn(bodies: shared3.Cells, callee_id: Int) -> Bool {
     }
     permit: bodies.cells[idx].guard_read()
     permit.value.len() > 0 && permit.value[0].op.contains(shared3.Op2.StackAddress)
+}
+
+priv opt_inline_has_loop: fn(bodies: shared3.Cells, callee_id: Int) -> Bool {
+    idx: bodies.slot[callee_id]
+    if bodies.flat.len() > 0 { return bodies.flat[idx].op.contains(shared3.Op2.Loop) }
+    if bodies.published.len() > 0 {
+        ready: bodies.published[idx].guard_read()
+        return ready.value.body.len() > 0 && ready.value.body[0].op.contains(shared3.Op2.Loop)
+    }
+    permit: bodies.cells[idx].guard_read()
+    permit.value.len() > 0 && permit.value[0].op.contains(shared3.Op2.Loop)
 }
 
 weigh2: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool) -> Weighed {
@@ -417,12 +453,24 @@ priv opt_inline_cost_capped: fn(m: shared3.Module, f: shared3.Function, limit: I
     ^cost: 0
     ^at: 0
     loop at < f.op.len() {
-        if f.op[at] != .Nop && f.op[at] != .End {
+        op: f.op[at]
+        if op != .Nop && op != .End {
             cost += 1
             if cost > limit { return cost }
         }
-        cold: f.op[at] == .If && f.b[at] < 0 && f.c[at] > at + 1 && (f.op[f.c[at] - 1] == .Unreachable || (at > 0 && f.op[at - 1] == .Call && (f.a[at - 1] == poll || f.a[at - 1] == trap || f.a[at - 1] == turn) && f.dst[at - 1] >= 0 && f.a[at] == f.dst[at - 1]))
-        at = if cold { f.c[at] + 1 } else { at + 1 }
+        if op == .If && f.b[at] < 0 && f.c[at] > at + 1 && (f.op[f.c[at] - 1] == .Unreachable || (at > 0 && f.op[at - 1] == .Call && (f.a[at - 1] == poll || f.a[at - 1] == trap || f.a[at - 1] == turn) && f.dst[at - 1] >= 0 && f.a[at] == f.dst[at - 1])) {
+            at = f.c[at] + 1
+            skip
+        }
+        if op == .If && f.b[at] >= 0 && f.b[at] > at + 1 && f.op[f.b[at] - 1] == .Unreachable {
+            at = f.b[at] + 1
+            skip
+        }
+        if op == .Else && f.a[at] > at + 1 && f.op[f.a[at] - 1] == .Unreachable {
+            at = f.a[at] + 1
+            skip
+        }
+        at += 1
     }
     cost
 }
@@ -641,8 +689,8 @@ opt_located: fn(m: shared3.Module, f: shared3.Function, at: Int, writes: ^[Int])
     }
     kind: shared3.x64_type(m, f, f.a[at]).kind
     if kind == {
-        .Int -> division || op == .Shl || op == .Shr
-        .Word -> division || f.c[at] != shared3.OVERFLOW_WRAP
+        .Int -> (division && !shared3.overflow_wraps(f.c[at])) || op == .Shl || op == .Shr
+        .Word -> (division && f.c[at] != shared3.OVERFLOW_GUARDED_DIV) || (!division && f.c[at] != shared3.OVERFLOW_WRAP)
         .Unit | .Bool | .Float | .Float32 | .Char | .Pointer | .Aggregate -> false
     }
 }
@@ -1564,7 +1612,7 @@ CALLEE_O1: 40
 CALLEE_O2: 60
 
 // A once-called callee (O2), and the caller size past which none is taken.
-ONCE_O2: 1500
+ONCE_O2: 350
 
 // Precomputed per-callee inlining facts for a finalized body stored in
 // `IROptCells.flat`, computed once when the callee finishes optimizing so
@@ -1605,24 +1653,40 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
     ^cost: 0
     ^at: 0
     loop at < op_count {
-        if callee.op[at] != .Nop && callee.op[at] != .End {
+        op: callee.op[at]
+        if op != .Nop && op != .End {
             cost += 1
             if cost > cost_cap {
                 return OptCalleeSummary{cost: cost, size: 0, forbidden: true, writes_param: false, has_located: false, timing_marked: false, quiet: false}
             }
         }
-        cold: callee.op[at] == .If && callee.b[at] < 0 && callee.c[at] > at + 1 && (callee.op[callee.c[at] - 1] == .Unreachable || (at > 0 && callee.op[at - 1] == .Call && (callee.a[at - 1] == poll || callee.a[at - 1] == trap || callee.a[at - 1] == turn) && callee.dst[at - 1] >= 0 && callee.a[at] == callee.dst[at - 1]))
-        at = if cold { callee.c[at] + 1 } else { at + 1 }
+        if op == .If && callee.b[at] < 0 && callee.c[at] > at + 1 && (callee.op[callee.c[at] - 1] == .Unreachable || (at > 0 && callee.op[at - 1] == .Call && (callee.a[at - 1] == poll || callee.a[at - 1] == trap || callee.a[at - 1] == turn) && callee.dst[at - 1] >= 0 && callee.a[at] == callee.dst[at - 1])) {
+            at = callee.c[at] + 1
+            skip
+        }
+        if op == .If && callee.b[at] >= 0 && callee.b[at] > at + 1 && callee.op[callee.b[at] - 1] == .Unreachable {
+            at = callee.b[at] + 1
+            skip
+        }
+        if op == .Else && callee.a[at] > at + 1 && callee.op[callee.a[at] - 1] == .Unreachable {
+            at = callee.a[at] + 1
+            skip
+        }
+        at += 1
     }
     ^size: 0
     ^writes_param: false
     ^has_located: false
+    ^is_quiet: true
     ^writes: [Int]{}
     loop k in 0..<op_count {
         op: callee.op[k]
         if op != .Nop && op != .End { size += 1 }
         if op == .CallRuntime && callee.a[k] == trace_name {
             return opt_callee_summary_none()
+        }
+        if is_quiet && (op == .Call || op == .CallIndirect || !quiet3(m, callee, k)) {
+            is_quiet = false
         }
         if !writes_param {
             written: x64_write(callee, k)
@@ -1639,7 +1703,7 @@ opt_callee_summary: fn(m: Module, callee: Function, poll: Int, trap: Int, turn: 
         writes_param: writes_param,
         has_located: has_located,
         timing_marked: marked2(callee),
-        quiet: quiet2(m, callee),
+        quiet: is_quiet,
     }
 }
 

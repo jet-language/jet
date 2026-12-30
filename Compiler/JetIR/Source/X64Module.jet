@@ -692,6 +692,7 @@ priv x64_prepare_tails: fn(m: ^shared3.Module, threads: threads_mod.CompilerThre
     loop _ in m.functions { slot.push(-1) }
     loop (index, item) in work {
         row: item.id
+        if m.functions[row].retained_walk { skip }
         if !shared3.ir_x64_can_patch(m, m.functions[row], shared3.stop_name2(m, m.functions[row].key), names) {
             shared3.tail_rewrite(^m.functions[row], item.plan, item.owned)
             skip
@@ -1946,13 +1947,15 @@ priv x64_owned_tail_module: fn() -> shared3.Module {
     ^log: [String]{}
     loop row in 0..<2 {
         assert(shared3.join_made(^seat, m, fast, row, points, ^log) == None, "an absent mapping must decline")
+        assert_eq(seat.why, shared3.JOIN_MISSING)
     }
+    assert_eq(shared3.join_reason_name(shared3.JOIN_MISSING), "missing")
     assert_eq(seat.joins.len(), 0)
     assert_eq(log.len(), 0)
 }
 
-#Test("a closed retained selector preserves full selection with a packet present") {
-    assert(!shared3.retained_selection_enabled(), "retained dispatch requires a separate admission")
+#Test("retained selection is enabled on O0 and preserves full selection on O1/O2 and empty packets") {
+    assert(shared3.retained_selection_enabled(), "retained dispatch is enabled for fast_o0")
     threads: threads_mod.compiler_threads_single()
     loop fast in [Bool]{false, true} {
         ^plain: x64_owned_tail_module()
@@ -2365,25 +2368,38 @@ x64_program_live: fn(m: Module, names: [String], poll: Int, trap: Int, turn: Int
 // the member an `offset` or `load` reaches.
 x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}, kept: ^^[shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}) -> IRX64Result {
     ^m: program.move()
-    joining: retained_selection_enabled() && program_only && !m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
+    joining: retained_selection_enabled() && program_only && m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
     ^values: JoinedValues{}
     if joining {
         join_names(^m, kept)
         values = join_values(^m, kept)
     }
+    ^has_ir_ops: false
+    loop f in m.functions {
+        if !f.retained_walk && f.op.len() > 0 {
+            has_ir_ops = true
+            break
+        }
+    }
     // A program selected without the optimizer still holds the builder's lists.
-    drop_lists_module(^m, options2(0), threads)
+    if has_ir_ops {
+        drop_lists_module(^m, options2(0), threads)
+    } else {
+        m.drop_lists = false
+    }
     // A fast O0 module moves its Drops per body (Opt.jet ir_opt_o0_bodies,
     // or ir_x64_select_function_in's drop plan); its tail calls are jumps
     // as on every level, so the tail-call pass runs for it
     // too and the stencil emitter jumps (X64Patch.jet patch_tail_jump).
-    if !m.fast_o0 {
+    if !m.fast_o0 && has_ir_ops {
         if trace_sink == .Val(sink) { sink.begin("ir.x64.drop_early", "", -1, -1) }
         drop_early(^m, threads)
         if trace_sink == .Val(sink) { sink.end("ir.x64.drop_early", m.functions.len()) }
+    } else if !m.fast_o0 {
+        m.dropped_early = true
     }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.tail_calls", "", -1, -1) }
-    tails: x64_prepare_tails(^m, threads, names, program_only)
+    tails: if has_ir_ops { x64_prepare_tails(^m, threads, names, program_only) } else { IRX64Tails{} }
     if trace_sink == .Val(sink) { sink.end("ir.x64.tail_calls", m.functions.len()) }
     ^log: [String]{}
     if names.len() > 0 {
@@ -2430,7 +2446,10 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         wanted += 1
         // Count the instructions entering selection, including any body
         // whose tail lowering is now part of that row's work.
-        weight: 1 + m.functions[row].op.len()
+        ops: if joining && row < joined.part_of.len() && joined.part_of[row] >= 0 && m.functions[row].op.len() == 0 {
+            joined.kept[0].parts[joined.part_of[row]].bodies[joined.body_of[row]].body.node_kind.len()
+        } else { m.functions[row].op.len() }
+        weight: 1 + ops
         weights.push(weight)
         total += weight
     }
@@ -2455,12 +2474,12 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
                 variables.push([emission.X64DebugVariable]{})
                 skip
             }
-            if tails.slot.len() > 0 && tails.slot[row] >= 0 {
+            if !m.functions[row].retained_walk && tails.slot.len() > 0 && tails.slot[row] >= 0 {
                 item: tails.work[tails.slot[row]]
                 tail_rewrite(^m.functions[row], item.plan, item.owned)
             }
             ^compiled: x64_select_program_row(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
-            if program_only { x64_retire_body(^m.functions[row]) }
+            if program_only && !joining { x64_retire_body(^m.functions[row]) }
             if compiled.uses.kinds.len() > 0 {
                 x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
                 if compiled.local_relocs.len() > 0 {
