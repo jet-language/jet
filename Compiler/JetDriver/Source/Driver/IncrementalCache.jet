@@ -4472,6 +4472,51 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
 // disk reads. Returns "" fail-closed if any Core source or asset is unreadable.
 // The folder a source was read from is left out: a store copied for another
 // tree answers there too.
+priv JetIncCoreHashJob: struct {
+    kind: Int,
+    prefix: [U8],
+    text: String,
+    asset_names: [String],
+    asset_bytes: [[U8]],
+}
+
+priv jet_inc_core_job_bytes: fn(job: JetIncCoreHashJob) -> [U8] {
+    ^kbuf: body_codec_rows.body_codec_out()
+    kbuf.bytes.extend(job.prefix[0..<job.prefix.len()])
+    codec.body_codec_put_int(^kbuf, job.kind)
+    if job.kind == 1 || job.kind == 3 {
+        codec.body_codec_put_string(^kbuf, sha256.hex2(job.text))
+    }
+    if job.kind == 3 {
+        codec.body_codec_put_count(^kbuf, job.asset_names.len())
+        loop i in 0..<job.asset_names.len() {
+            codec.body_codec_put_string(^kbuf, job.asset_names[i])
+            codec.body_codec_put_string(^kbuf, sha256.hex_of_bytes(job.asset_bytes[i]))
+        }
+    }
+    kbuf.bytes.move()
+}
+
+priv jet_inc_core_digest_range: fn(jobs: [JetIncCoreHashJob], start: Int, end: Int) -> [[U8]] {
+    ^out: [[U8]]{}
+    out.try_reserve(end - start) !! ()
+    loop i in start..<end { out.push(jet_inc_core_job_bytes(jobs[i])) }
+    out
+}
+
+priv jet_inc_core_digest_parts: fn(jobs: [JetIncCoreHashJob], bounds: [Int], at: Int) -> [[U8]] {
+    if at > bounds.len() - 2 { return [[U8]]{} }
+    if at == bounds.len() - 2 { return jet_inc_core_digest_range(jobs, bounds[at], bounds[at + 1]) }
+    ^done: [[U8]]{}
+    jet_inc_core_threads: #Task(.Group) {
+        head: #Task jet_inc_core_digest_range(jobs, bounds[at], bounds[at + 1])
+        rest: jet_inc_core_digest_parts(jobs, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
     ^kbuf: body_codec_rows.body_codec_out()
     core_builtin_bound: if request.host_hooks.core_bodies == .Val(cb) {
@@ -4483,36 +4528,60 @@ jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
         false
     }
     codec.body_codec_put_count(^kbuf, request.core_sources.len())
+    ^jobs: [JetIncCoreHashJob]{}
+    jobs.try_reserve(request.core_sources.len()) !! ()
+    ^weights: [Int]{}
+    weights.try_reserve(request.core_sources.len()) !! ()
     loop cs in request.core_sources {
-        codec.body_codec_put_string(^kbuf, cs.module_name)
-        codec.body_codec_put_string(^kbuf, cs.alias)
-        codec.body_codec_put_string(^kbuf, cs.path)
-        codec.body_codec_put_string(^kbuf, cs.owner)
-        codec.put_list_string(^kbuf, cs.owned_members)
-        codec.body_codec_put_bool(^kbuf, cs.runtime)
+        ^pbuf: body_codec_rows.body_codec_out()
+        codec.body_codec_put_string(^pbuf, cs.module_name)
+        codec.body_codec_put_string(^pbuf, cs.alias)
+        codec.body_codec_put_string(^pbuf, cs.path)
+        codec.body_codec_put_string(^pbuf, cs.owner)
+        codec.put_list_string(^pbuf, cs.owned_members)
+        codec.body_codec_put_bool(^pbuf, cs.runtime)
         if cs.text.text == .Val(t) {
-            codec.body_codec_put_int(^kbuf, 1)
-            codec.body_codec_put_string(^kbuf, sha256.hex2(t))
+            weights.push(t.len() + 1)
+            jobs.push(JetIncCoreHashJob{kind: 1, prefix: pbuf.bytes.move(), text: t.copy(), asset_names: [String]{}, asset_bytes: [[U8]]{}})
         } else if core_builtin_bound {
-            codec.body_codec_put_int(^kbuf, 2)
+            weights.push(1)
+            jobs.push(JetIncCoreHashJob{kind: 2, prefix: pbuf.bytes.move(), text: "", asset_names: [String]{}, asset_bytes: [[U8]]{}})
         } else {
             reader: cs.text.reader ?? return ""
             src: reader.read(cs.text.file) ?? return ""
-            codec.body_codec_put_int(^kbuf, 3)
-            codec.body_codec_put_string(^kbuf, sha256.hex2(src))
             assets: sources_mod.core_decl_embedded_names(src)
-            codec.body_codec_put_count(^kbuf, assets.len())
+            ^anames: [String]{}
+            ^abytes: [[U8]]{}
+            ^w: src.len() + 1
             base_dir: parent_path(cs.text.file)
             loop asset_name in assets {
                 asset_path: if base_dir == "" { "{asset_name}" } else if base_dir == "/" { "/{asset_name}" } else { "{base_dir}/{asset_name}" }
                 if reader.read_bytes(asset_path) == .Ok(asset_bytes) {
-                    codec.body_codec_put_string(^kbuf, asset_name)
-                    codec.body_codec_put_string(^kbuf, sha256.hex_of_bytes(asset_bytes))
+                    w += asset_bytes.len()
+                    anames.push(asset_name.copy())
+                    abytes.push(asset_bytes)
                 } else {
                     return ""
                 }
             }
+            weights.push(w)
+            jobs.push(JetIncCoreHashJob{kind: 3, prefix: pbuf.bytes.move(), text: src.move(), asset_names: anames.move(), asset_bytes: abytes.move()})
         }
+    }
+    cap: request.compiler_threads.cap ?? request.compiler_threads.cores
+    entries: if !core_builtin_bound && jobs.len() >= 8 && cap > 1 {
+        ^workers: jobs.len() /% 8
+        if workers > cap { workers = cap }
+        if workers > 1 {
+            jet_inc_core_digest_parts(jobs, threads.compiler_threads_partition(weights, workers), 0)
+        } else {
+            jet_inc_core_digest_range(jobs, 0, jobs.len())
+        }
+    } else {
+        jet_inc_core_digest_range(jobs, 0, jobs.len())
+    }
+    loop bytes in entries {
+        kbuf.bytes.extend(bytes[0..<bytes.len()])
     }
     sha256.hex_of_bytes(kbuf.bytes)
 }

@@ -241,9 +241,53 @@ inc_build_controls_eligible: fn(keep_going: Bool, keep_going_report: String?, ke
     true
 }
 
+priv IncCoreHashJob: struct {
+    kind: Int,
+    prefix: [U8],
+    text: String,
+    asset_names: [String],
+    asset_bytes: [[U8]],
+}
+
+priv inc_core_hash_job_bytes: fn(job: IncCoreHashJob) -> [U8] {
+    ^buf: job.prefix.copy()
+    inc_put_u64(^buf, job.kind)
+    inc_put_str(^buf, sha256.hex2(job.text))
+    if job.kind == 3 {
+        inc_put_u64(^buf, job.asset_names.len())
+        loop i in 0..<job.asset_names.len() {
+            inc_put_str(^buf, job.asset_names[i])
+            inc_put_str(^buf, sha256.hex_of_bytes(job.asset_bytes[i]))
+        }
+    }
+    buf
+}
+
+priv inc_core_digest_range: fn(jobs: [IncCoreHashJob], start: Int, end: Int) -> [[U8]] {
+    ^out: [[U8]]{}
+    out.try_reserve(end - start) !! ()
+    loop i in start..<end {
+        out.push(inc_core_hash_job_bytes(jobs[i]))
+    }
+    out
+}
+
+priv inc_core_digest_parts: fn(jobs: [IncCoreHashJob], bounds: [Int], at: Int) -> [[U8]] {
+    if at > bounds.len() - 2 { return [[U8]]{} }
+    if at == bounds.len() - 2 { return inc_core_digest_range(jobs, bounds[at], bounds[at + 1]) }
+    ^done: [[U8]]{}
+    inc_core_hash_threads: #Task(.Group) {
+        head: #Task inc_core_digest_range(jobs, bounds[at], bounds[at + 1])
+        rest: inc_core_digest_parts(jobs, bounds, at + 1)
+        done.extend(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // Fail-closed digest of Core binding or full unbound Core sources + assets.
-priv inc_core_digest: fn(entry_path: String) -> String {
-    bound: shared5.core_binding(entry_path, "")
+priv inc_core_digest: fn(entry_path: String, bound_override: Bool?{None}) -> String {
+    bound: bound_override ?? shared5.core_binding(entry_path, "")
     ^buf: [U8]{}
     inc_put_bool(^buf, bound)
     if bound {
@@ -257,35 +301,56 @@ priv inc_core_digest: fn(entry_path: String) -> String {
         .Missing(_, _) -> return ""
     }
     inc_put_u64(^buf, sources.len())
+    ^jobs: [IncCoreHashJob]{}
+    jobs.try_reserve(sources.len()) !! ()
+    ^weights: [Int]{}
+    weights.try_reserve(sources.len()) !! ()
     loop cs in sources {
-        inc_put_str(^buf, cs.module_name)
-        inc_put_str(^buf, cs.alias)
-        inc_put_str(^buf, cs.path)
-        inc_put_str(^buf, cs.owner)
-        inc_put_list_str(^buf, cs.owned_members)
-        inc_put_bool(^buf, cs.runtime)
-        inc_put_str(^buf, cs.text.file)
+        ^prefix: [U8]{}
+        inc_put_str(^prefix, cs.module_name)
+        inc_put_str(^prefix, cs.alias)
+        inc_put_str(^prefix, cs.path)
+        inc_put_str(^prefix, cs.owner)
+        inc_put_list_str(^prefix, cs.owned_members)
+        inc_put_bool(^prefix, cs.runtime)
+        inc_put_str(^prefix, cs.text.file)
         if cs.text.text == .Val(t) {
-            inc_put_u64(^buf, 1)
-            inc_put_str(^buf, sha256.hex2(t))
+            weights.push(t.len() + 1)
+            jobs.push(IncCoreHashJob{kind: 1, prefix: prefix.move(), text: t.copy(), asset_names: [String]{}, asset_bytes: [[U8]]{}})
         } else {
             reader: cs.text.reader ?? return ""
             src: reader.read(cs.text.file) ?? return ""
-            inc_put_u64(^buf, 3)
-            inc_put_str(^buf, sha256.hex2(src))
             assets: sources_mod.core_decl_embedded_names(src)
-            inc_put_u64(^buf, assets.len())
+            ^anames: [String]{}
+            ^abytes: [[U8]]{}
+            ^w: src.len() + 1
             base_dir: shared4.parent_path(cs.text.file)
             loop asset_name in assets {
                 asset_path: if base_dir == "" { "{asset_name}" } else if base_dir == "/" { "/{asset_name}" } else { "{base_dir}/{asset_name}" }
                 if reader.read_bytes(asset_path) == .Ok(asset_bytes) {
-                    inc_put_str(^buf, asset_name)
-                    inc_put_str(^buf, sha256.hex_of_bytes(asset_bytes))
+                    w += asset_bytes.len()
+                    anames.push(asset_name.copy())
+                    abytes.push(asset_bytes)
                 } else {
                     return ""
                 }
             }
+            weights.push(w)
+            jobs.push(IncCoreHashJob{kind: 3, prefix: prefix.move(), text: src.move(), asset_names: anames.move(), asset_bytes: abytes.move()})
         }
+    }
+    entries: if jobs.len() >= 8 {
+        workers: if jobs.len() /% 8 < 16 { jobs.len() /% 8 } else { 16 }
+        if workers > 1 {
+            inc_core_digest_parts(jobs, threads_mod.compiler_threads_partition(weights, workers), 0)
+        } else {
+            inc_core_digest_range(jobs, 0, jobs.len())
+        }
+    } else {
+        inc_core_digest_range(jobs, 0, jobs.len())
+    }
+    loop bytes in entries {
+        buf.extend(bytes[0..<bytes.len()])
     }
     sha256.hex_of_bytes(buf)
 }
@@ -297,48 +362,61 @@ priv inc_skip_body_jet: fn(body_scope: Bool, rel: String) -> Bool {
     body_scope && rel.ends_with(".jet") && rel != "package.jet" && !rel.ends_with("/package.jet") && !rel.ends_with("workspace.jet")
 }
 
-priv inc_hash_files_range: fn(files: [shared4.AuthorizedSourceFile], body_scope: Bool, start: Int, end: Int) -> [String] {
+priv IncHashItem: struct {
+    source: String,
+    skip_hash: Bool,
+}
+
+priv inc_hash_items_range: fn(items: [IncHashItem], start: Int, end: Int) -> [String] {
     ^out: [String]{}
     out.try_reserve(end - start) !! ()
     loop at in start..<end {
-        if inc_skip_body_jet(body_scope, files[at].relative_path) {
+        if items[at].skip_hash {
             out.push("")
         } else {
-            out.push(sha256.hex2(files[at].source))
+            out.push(sha256.hex2(items[at].source))
         }
     }
     out
 }
 
-priv inc_hash_files_parts: fn(files: [shared4.AuthorizedSourceFile], body_scope: Bool, bounds: [Int], at: Int) -> [String] {
+priv inc_hash_items_parts: fn(items: [IncHashItem], bounds: [Int], at: Int) -> [String] {
     if at > bounds.len() - 2 { return [String]{} }
-    if at == bounds.len() - 2 { return inc_hash_files_range(files, body_scope, bounds[at], bounds[at + 1]) }
+    if at == bounds.len() - 2 { return inc_hash_items_range(items, bounds[at], bounds[at + 1]) }
     ^done: [String]{}
     inc_build_hash_threads: #Task(.Group) {
-        head: #Task inc_hash_files_range(files, body_scope, bounds[at], bounds[at + 1])
-        rest: inc_hash_files_parts(files, body_scope, bounds, at + 1)
+        head: #Task inc_hash_items_range(items, bounds[at], bounds[at + 1])
+        rest: inc_hash_items_parts(items, bounds, at + 1)
         done.extend(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-priv inc_hash_root_files: fn(files: [shared4.AuthorizedSourceFile], body_scope: Bool) -> [String] {
+priv inc_hash_all_roots: fn(roots: [shared4.AuthorizedSourceRoot], body_scope: Bool) -> [String] {
+    ^total_files: 0
+    loop root in roots { total_files += root.files.len() }
+    ^items: [IncHashItem]{}
     ^weights: [Int]{}
-    weights.try_reserve(files.len()) !! ()
-    ^total: 0
-    loop f in files {
-        w: if inc_skip_body_jet(body_scope, f.relative_path) { 0 } else { f.source.len() + 1 }
-        weights.push(w)
-        total += w
+    items.try_reserve(total_files) !! ()
+    weights.try_reserve(total_files) !! ()
+    ^total_weight: 0
+    loop root in roots {
+        loop f in root.files {
+            skip_hash: inc_skip_body_jet(body_scope, f.relative_path)
+            w: if skip_hash { 0 } else { f.source.len() + 1 }
+            weights.push(w)
+            total_weight += w
+            items.push(IncHashItem{source: f.source.copy(), skip_hash: skip_hash})
+        }
     }
-    if total < 65536 || files.len() < 8 {
-        return inc_hash_files_range(files, body_scope, 0, files.len())
+    if total_weight < 65536 || items.len() < 8 {
+        return inc_hash_items_range(items, 0, items.len())
     }
     pool: threads_mod.CompilerThreads{cap: Val(16), cores: 16, memory_available: None}
-    workers: threads_mod.compiler_threads_admit(pool, files.len(), total, 32768, 0, 0)
-    if workers <= 1 { return inc_hash_files_range(files, body_scope, 0, files.len()) }
-    inc_hash_files_parts(files, body_scope, threads_mod.compiler_threads_partition(weights, workers), 0)
+    workers: threads_mod.compiler_threads_admit(pool, items.len(), total_weight, 32768, 0, 0)
+    if workers <= 1 { return inc_hash_items_range(items, 0, items.len()) }
+    inc_hash_items_parts(items, threads_mod.compiler_threads_partition(weights, workers), 0)
 }
 
 inc_build_key_from: fn(
@@ -489,6 +567,8 @@ inc_build_key_from: fn(
         inc_put_str(^buf, sd.content_hash)
         inc_put_str(^buf, sd.root_identity)
     }
+    all_file_hashes: inc_hash_all_roots(snapshot.roots, body_scope)
+    ^file_cursor: 0
     inc_put_u64(^buf, snapshot.roots.len())
     loop root in snapshot.roots {
         inc_put_str(^buf, root.canonical_path)
@@ -497,13 +577,13 @@ inc_build_key_from: fn(
         inc_put_str(^buf, root.content_hash)
         inc_put_bool(^buf, root.toolchain)
         inc_put_u64(^buf, root.files.len())
-        file_hashes: inc_hash_root_files(root.files, body_scope)
-        loop (idx, f) in root.files {
+        loop f in root.files {
             inc_put_str(^buf, f.path)
             inc_put_str(^buf, f.relative_path)
             // The driver keys individual Jet inputs and their dependencies.
             // Keep manifests and non-source inputs in the surrounding scope.
-            inc_put_str(^buf, file_hashes[idx])
+            inc_put_str(^buf, all_file_hashes[file_cursor])
+            file_cursor += 1
         }
         inc_put_u64(^buf, root.directories.len())
         loop dir in root.directories {
@@ -1097,12 +1177,13 @@ inc_build_key: fn(
     verbose: Bool,
     snapshot: shared4.AuthorizedSourceSnapshot,
     body_scope: Bool{false},
+    core_bound: Bool?{None},
 ) -> String {
     if compiler_id == "" { return "" }
     runtime_key: runtime_key2(runtime_dir2()) ?? return ""
     if runtime_key == "" { return "" }
     cwd: inc_cli_files.cwd() !! return ""
-    core_digest: inc_core_digest(snapshot.entry_path)
+    core_digest: inc_core_digest(snapshot.entry_path, core_bound)
     if core_digest == "" { return "" }
     // A C dependency's compiler, headers and libraries are no recorded input.
     if foreign_deps.c_dependencies(snapshot).len() > 0 { return "" }

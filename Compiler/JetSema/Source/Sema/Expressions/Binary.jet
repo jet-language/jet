@@ -7,6 +7,7 @@ use {
     expressions: jet_foundation.expressions
     names: jet_foundation.names
     overlay: jet_foundation.overlay
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types: jet_foundation.types
     views: jet_foundation.views
@@ -20,8 +21,9 @@ expr_fixed_int_expected: fn(type_table: foundation.Interner, type_delta: [founda
     if !expr_is_fixed_int_op(op) { return foundation.type_none() }
     wanted: foundation.TypeID{id: expected.id}
     if foundation.type_is_none(wanted) { return foundation.type_none() }
-    if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, wanted)) == .IntN(_, _) && shared3.expr_integer_literal_expr(tables, own, expr) {
-        return shared3.expr_unwrap_tag(type_table, type_delta, wanted)
+    unwrapped: shared3.expr_unwrap_tag(type_table, type_delta, wanted)
+    if foundation.types_kind(type_table, type_delta, unwrapped) == .IntN && shared3.expr_integer_literal_expr(tables, own, expr) {
+        return unwrapped
     }
     foundation.type_none()
 }
@@ -146,11 +148,12 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
             (op == foundation.BinOp.Eq || op == foundation.BinOp.Ne) && shared3.type_value_operand(tables, check.tables_own, right) && !foundation.type_is_none(shared3.type_value_resolved(^type_delta, checked_lhs.ty, program, environment)) -> {
                 rhs_expected = shared3.expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_lhs.ty, right)
             }
-            (op == foundation.BinOp.Eq || op == foundation.BinOp.Ne) && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == (foundation.TypeView.Named{name: "Err"}) && !foundation.type_is_none(shared3.failure_set_value(^type_delta, tables, right, program, environment, check)) -> {
+            (op == foundation.BinOp.Eq || op == foundation.BinOp.Ne) && foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == .Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == "Err" && !foundation.type_is_none(shared3.failure_set_value(^type_delta, tables, right, program, environment, check)) -> {
                 rhs_expected = foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
             }
-            op != foundation.BinOp.Shl && op != foundation.BinOp.Shr && !foundation.type_is_none(expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, right, expected)) -> {
-                rhs_expected = expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, right, expected)
+            op != foundation.BinOp.Shl && op != foundation.BinOp.Shr -> {
+                fixed_hint: expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, right, expected)
+                if !foundation.type_is_none(fixed_hint) { rhs_expected = fixed_hint }
             }
             else -> {}
         }
@@ -190,8 +193,8 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         }
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
-    rhs_precise: shared3.expr_precise_name(program.registration_graph.interner, type_delta, checked_rhs.ty)
     if shared3.dyn_float_literal_value(tables, check.tables_own, left) == .Val(number) {
+        rhs_precise: shared3.expr_precise_name(program.registration_graph.interner, type_delta, checked_rhs.ty)
         rhs_expected: shared3.expr_expected_type(^type_delta, checked_rhs.ty, environment, program)
         if shared3.is_type(program.registration_graph.interner, type_delta, rhs_expected) || rhs_precise == (Val("Complex")) || rhs_precise == (Val("Quaternion")) {
             checked_lhs = shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_FLOAT, foundation.NodeKind.FloatLit{value: number}, checked_lhs.span)
@@ -220,7 +223,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
             // An optional compared with `None` is the presence test
             // (S31 `x == None`, `x != None`): it reads the
             // tag only, so the payload needs no Equatable.
-            if foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, value_ty)) == .Option(_) {
+            if foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, value_ty)) == .Option {
                 none_right: shared3.expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right)
                 none_span: if none_right { overlay.ast_over_expr_span(tables, check.tables_own, right) } else { overlay.ast_over_expr_span(tables, check.tables_own, left) }
                 subject: if none_right { checked_lhs.move() } else { checked_rhs.move() }
@@ -239,20 +242,32 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     // `x != 5` is its opposite. The plain side lifts once, so the comparison
     // is the existing optional equality.
     equality: op == foundation.BinOp.Eq || op == foundation.BinOp.Ne
-    lifted_rhs: if equality && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == .Option(_) { shared3.expr_optional_lift(^type_delta, checked_rhs, checked_lhs.ty, checked_rhs.ty, program, environment, check) } else { None }
-    lifted_lhs: if equality && lifted_rhs == None && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == .Option(_) { shared3.expr_optional_lift(^type_delta, checked_lhs, checked_rhs.ty, checked_lhs.ty, program, environment, check) } else { None }
+    lifted_rhs: if equality && foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == .Option { shared3.expr_optional_lift(^type_delta, checked_rhs, checked_lhs.ty, checked_rhs.ty, program, environment, check) } else { None }
+    lifted_lhs: if equality && lifted_rhs == None && foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == .Option { shared3.expr_optional_lift(^type_delta, checked_lhs, checked_rhs.ty, checked_lhs.ty, program, environment, check) } else { None }
     lhs: lifted_lhs.move() ?? checked_lhs.move()
     rhs: lifted_rhs.move() ?? checked_rhs.move()
-    // `a + b`, `a * 2` on fixed arrays of numbers, and `a & b`, `a << 2` on
-    // integer lane types: slot by slot (Expressions/FixedArithmetic.jet).
-    if shared3.expr_fixed_elementwise_applies(^type_delta, op, lhs.ty, rhs.ty, program, environment, check) {
-        return shared3.expr_check_fixed_binary(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check)
+    lhs_kind: foundation.types_kind(program.registration_graph.interner, type_delta, lhs.ty)
+    rhs_kind: foundation.types_kind(program.registration_graph.interner, type_delta, rhs.ty)
+    plain_numeric: (lhs_kind == .Int || lhs_kind == .Float || lhs_kind == .Float32 || lhs_kind == .IntN) && (rhs_kind == .Int || rhs_kind == .Float || rhs_kind == .Float32 || rhs_kind == .IntN) && op != foundation.BinOp.And && op != foundation.BinOp.Or && op != foundation.BinOp.Div && op != foundation.BinOp.Pow
+    line: if plain_numeric {
+        shared3.shared_source_line_at(environment.source_segments, span) ?? return None
+    } else {
+        // `a + b`, `a * 2` on fixed arrays of numbers, and `a & b`, `a << 2` on
+        // integer lane types: slot by slot (Expressions/FixedArithmetic.jet).
+        if shared3.expr_fixed_elementwise_applies(^type_delta, op, lhs.ty, rhs.ty, program, environment, check) {
+            return shared3.expr_check_fixed_binary(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check)
+        }
+        if op == foundation.BinOp.Pow && shared3.expr_pow_widths_mixed(lhs.ty, rhs.ty) {
+            check.diagnostics.push(shared3.expr_pow_width_mismatch(span))
+            return None
+        }
+        shared3.shared_source_line_at(environment.source_segments, span) ?? return None
     }
-    if op == foundation.BinOp.Pow && shared3.expr_pow_widths_mixed(lhs.ty, rhs.ty) {
-        check.diagnostics.push(shared3.expr_pow_width_mismatch(span))
-        return None
-    }
-    line: shared3.shared_source_line_at(environment.source_segments, span) ?? return None
+    if plain_numeric {
+        if op == foundation.BinOp.FloorDiv || op == foundation.BinOp.Mod || op == foundation.BinOp.Rem {
+            shared3.expr_lint_zero_divisor(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, right, lhs.ty, rhs.ty, span, check.scopes, ^check.diagnostics)
+        }
+    } else {
     // `a.width + 16.0`, `a.right <= b.left`: layout values combine into
     // layout values and compare into a Constraint (E2932 across axes).
     layout: shared3.expr_check_layout_binary(^type_delta, op, lhs, rhs, span, line, expected, program, environment, ^check)
@@ -493,13 +508,14 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     if (op == foundation.BinOp.Add || op == foundation.BinOp.Sub || op == foundation.BinOp.Mul || op == foundation.BinOp.Div) && (shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, lhs.ty) || shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, rhs.ty)) {
         // Only a named left operand owns a missing hook (E0360); a built-in
         // left operand (`2 - debt`) has no rule for the pair (E0109).
-        if foundation.types_view(program.registration_graph.interner, type_delta, lhs.ty) == {
-            .Named(_) | .Never -> check.diagnostics.push(shared3.expr_missing_operator_hook(program.registration_graph.interner, type_delta, op, lhs.ty, span))
-            .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
+        if foundation.types_kind(program.registration_graph.interner, type_delta, lhs.ty) == {
+            .Named | .Never -> check.diagnostics.push(shared3.expr_missing_operator_hook(program.registration_graph.interner, type_delta, op, lhs.ty, span))
+            .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Quantity | .Measure -> {
                 check.diagnostics.push(shared3.expr_op_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span))
             }
         }
         return None
+    }
     }
 
     // Decide both conversions before consuming either operand.
@@ -511,7 +527,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
             if shared3.expr_is_integer(program.registration_graph.interner, type_delta, lhs.ty) && shared3.expr_is_integer(program.registration_graph.interner, type_delta, rhs.ty) {
                 lhs_base: shared3.expr_numeric_base(program.registration_graph.interner, type_delta, lhs.ty)
                 rhs_base: shared3.expr_numeric_base(program.registration_graph.interner, type_delta, rhs.ty)
-                if foundation.types_view(program.registration_graph.interner, type_delta, lhs_base) == .IntN(_, _) && foundation.types_view(program.registration_graph.interner, type_delta, rhs_base) == .IntN(_, _) {
+                if foundation.types_kind(program.registration_graph.interner, type_delta, lhs_base) == .IntN && foundation.types_kind(program.registration_graph.interner, type_delta, rhs_base) == .IntN {
                     // Keep the shift count's own fixed-width signedness and
                     // width so mixed-sign shifts (`U8 << I8`, `I8 << U64`)
                     // reach the shift's range trap instead of narrowing into
@@ -522,7 +538,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
                     if rhs_base != rhs.ty {
                         rhs_target = rhs_base
                     }
-                } else if foundation.types_view(program.registration_graph.interner, type_delta, lhs_base) == .IntN(_, _) && rhs_base == foundation.TYPE_ID_INT {
+                } else if foundation.types_kind(program.registration_graph.interner, type_delta, lhs_base) == .IntN && rhs_base == foundation.TYPE_ID_INT {
                     if lhs_base != lhs.ty {
                         lhs_target = lhs_base
                     }

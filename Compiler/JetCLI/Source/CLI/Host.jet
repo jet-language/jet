@@ -1508,9 +1508,10 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     program.debug_sources = sources.move()
     function_count: program.functions.len()
     threads: threads_mod.CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: shared5.memory_available2()}
+    use_x64_inc: !closed && (!program.fast_o0 || config.compare)
     if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
-    ^compiled: if closed {
-        shared3.x64_compile_module_logged(program, threads, log_names, trace_sink, program_only: true, kept: core_kept)
+    ^compiled: if !use_x64_inc {
+        shared3.x64_compile_module_logged(program, threads, log_names, trace_sink, program_only: log_names.len() == 0, kept: core_kept)
     } else {
         incremental_x64.x64_compile_module_incremental(program, threads, log_names, trace_sink, config)
     }
@@ -1882,17 +1883,22 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     target_binary: "{build_dir}/{effective_name}"
     ^build_cache_key: ""
     ^build_compiler_id: ""
+    ^build_core_bound: Bool?{None}
     if inc_dir != "" {
+        if trace_sink == .Val(sink) { sink.begin("cli.build.key", "", -1, -1) }
         build_compiler_id = shared5.compiler_id2()
         // The disk key records only the presence of a remote origin, not
         // its pinned identity. Never replay another origin's admission.
         if !remote_invocation(invocation) && build_compiler_id != "" && shared5.inc_build_eligible(snapshot, options, sbom) {
-            build_cache_key = shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot)
+            bound_val: shared5.core_binding(snapshot.entry_path, "")
+            build_core_bound = Val(bound_val)
+            build_cache_key = shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, core_bound: Val(bound_val))
             // Never consume an earlier unguarded image under a fence.
             if build_cache_key != "" && package_sentries(snapshot) {
                 build_cache_key = sha256.hex2("sentries:{build_cache_key}")
             }
         }
+        if trace_sink == .Val(sink) { sink.end("cli.build.key", -1) }
         if build_cache_key == "" {
             if trace_sink == .Val(sink) { sink.progress("counters.inc.build_skip", 1, -1) }
         }
@@ -1911,11 +1917,13 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
         if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
     }
-    body_scope: if build_cache_key != "" && !shared5.parts_kept() { shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, body_scope: true) } else { "" }
+    body_scope: if build_cache_key != "" && !shared5.parts_kept() { shared5.inc_build_key(build_compiler_id, file, effective_name, build_dir, color, options, invocation, json, quiet, verbose, snapshot, body_scope: true, core_bound: build_core_bound) } else { "" }
+    if trace_sink == .Val(sink) { sink.begin("cli.build.prepare", "", -1, -1) }
     pending: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
     prepared: shared5.body_miss(^^pending, inc_dir, build_compiler_id, body_scope)
+    if trace_sink == .Val(sink) { sink.end("cli.build.prepare", -1) }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
-    ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, build_log: if build_cache_key != "" { Val(build_log) } else { None })!
+    ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, core_bound: build_core_bound, build_log: if build_cache_key != "" { Val(build_log) } else { None })!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
     ^checked: shared5.take_lowering_inputs(^compiled)
     if trace_sink == .Val(sink) { sink.end("cli.build.inputs", -1) }

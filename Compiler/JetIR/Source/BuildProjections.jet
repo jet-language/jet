@@ -14,6 +14,7 @@ use {
     owned_traits: jet_foundation.owned_traits
     names_mod: jet_foundation.names
     type_constraints: jet_foundation.type_constraints
+    type_i_ds: jet_foundation.type_i_ds
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
 }
@@ -281,6 +282,21 @@ proj_resolve_dotted: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.T
 
 priv proj_has_dotted_named: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, depth: Int{0}) -> Bool {
     if depth > PROJECTION_MAX_DEPTH || foundation.type_is_none(ty) { return false }
+    kind: foundation.types_kind(p.interner, m.type_delta, ty)
+    if kind == {
+        .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject | .IntN | .Float32 | .Measure -> return false
+        .Named -> {
+            name: type_i_ds.types_a_name_text(p.interner, m.type_delta, ty)
+            return name.contains(".") && shared3.type_def(p, name) == None
+        }
+        .List | .Shared | .Option | .FixedList | .InlineRange | .Tagged | .Case | .Quantity -> {
+            return proj_has_dotted_named(m, p, type_i_ds.types_a_type(p.interner, m.type_delta, ty), depth + 1)
+        }
+        .Map | .Result -> {
+            return proj_has_dotted_named(m, p, type_i_ds.types_a_type(p.interner, m.type_delta, ty), depth + 1) || proj_has_dotted_named(m, p, type_i_ds.types_b_type(p.interner, m.type_delta, ty), depth + 1)
+        }
+        .Apply | .Tuple | .Union | .Fn -> {}
+    }
     if shared3.type_view2(m, p, ty) == {
         .Named(name) -> name.contains(".") && shared3.type_def(p, name) == None
         .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> proj_has_dotted_named(m, p, inner, depth + 1)

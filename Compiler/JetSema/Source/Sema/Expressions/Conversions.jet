@@ -6,11 +6,15 @@ use {
     checked_mod: jet_foundation.checked_mod
     core_heads
     core_modules: jet_foundation.core_modules
+    type_i_ds: jet_foundation.type_i_ds
 }
 
 // Whether every value of the fixed-width integer `source` is a value of the
 // fixed-width integer `destination`, so converting needs no range check.
 expr_fixed_holds: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], destination: foundation.TypeID, source: foundation.TypeID) -> Bool {
+    if foundation.types_kind(type_table, type_delta, destination) != .IntN || foundation.types_kind(type_table, type_delta, source) != .IntN {
+        return false
+    }
     if foundation.types_view(type_table, type_delta, destination) == .IntN(destination_signed, destination_bits) {
         if foundation.types_view(type_table, type_delta, source) == .IntN(source_signed, source_bits) {
             if destination_signed == source_signed { return destination_bits >= source_bits }
@@ -33,53 +37,57 @@ expr_word_outcome: fn(word: String) -> checked_mod.TNarrowOutcome? {
 
 shared3: module {
 expr_is_integer: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Int | .IntN(_, _) | .InlineRange(_, _, _) -> true
-        .Tagged(_, inner) -> expr_is_integer(type_table, type_delta, inner)
-        .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    ^cur: foundation.TypeID{id: ty.id}
+    loop foundation.types_kind(type_table, type_delta, cur) == .Tagged {
+        cur = type_i_ds.types_a_type(type_table, type_delta, cur)
     }
+    kind: foundation.types_kind(type_table, type_delta, cur)
+    kind == .Int || kind == .IntN || kind == .InlineRange
 }
 
 expr_is_numeric: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Int -> true
-        .IntN(_, _) -> true
-        .Float -> true
-        .Float32 -> true
-        .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Int | .IntN | .Float | .Float32 -> true
+        .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity | .Measure -> false
     }
 }
 
 expr_has_numeric_overload: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(_) | .Never -> true
-        .Apply(_, _) -> true
-        .Quantity(_, _) -> true
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Measure(_) -> false
+    if foundation.types_kind(type_table, type_delta, ty) == {
+        .Named | .Never | .Apply | .Quantity -> true
+        .Int | .Float | .Bool | .String | .Char | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .IntN | .InlineRange | .Float32 | .Tagged | .Union | .Case | .Measure -> false
     }
 }
 
 expr_numeric_base: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Tagged(_, inner) -> return expr_numeric_base(type_table, type_delta, inner)
-        .InlineRange(base, _, _) -> return expr_numeric_base(type_table, type_delta, base)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    ^cur: foundation.TypeID{id: ty.id}
+    loop {
+        kind: foundation.types_kind(type_table, type_delta, cur)
+        if kind == .Tagged || kind == .InlineRange {
+            cur = type_i_ds.types_a_type(type_table, type_delta, cur)
+        } else {
+            break
+        }
     }
-    // copy: the numeric base is a new owned Type. For a non-unit type it equals `ty`, the caller's
-    // checked type (a read parameter), which stays on its node.
-    ty.copy()
+    cur
 }
 
 expr_integer_range_for_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> IntegerRange? {
-    if foundation.types_view(type_table, type_delta, ty) == {
+    ^cur: foundation.TypeID{id: ty.id}
+    loop foundation.types_kind(type_table, type_delta, cur) == .Tagged {
+        cur = type_i_ds.types_a_type(type_table, type_delta, cur)
+    }
+    kind: foundation.types_kind(type_table, type_delta, cur)
+    if kind != .IntN && kind != .InlineRange { return None }
+    if foundation.types_view(type_table, type_delta, cur) == {
         .IntN(signed, bits) -> return Val(expr_integer_range(signed, bits))
         .InlineRange(_, lo, hi) -> return Val(IntegerRange{lo: lo, hi: hi})
-        .Tagged(_, inner) -> return expr_integer_range_for_type(type_table, type_delta, inner)
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
     }
 }
 
 expr_numeric_widening_to: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], source: foundation.TypeID, target: foundation.TypeID) -> Bool? {
+    if source == target && expr_is_numeric(type_table, type_delta, source) { return Val(false) }
     source_base: expr_numeric_base(type_table, type_delta, source)
     target_base: expr_numeric_base(type_table, type_delta, target)
     if foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, source), foundation.types_syntax(type_table, type_delta, target)) && expr_is_numeric(type_table, type_delta, source) { return Val(false) }
@@ -353,17 +361,14 @@ expr_float_literal_fits: fn(type_table: foundation.Interner, type_delta: [founda
 // (`core.math.Decimal`) are one type. Intrinsics.rows `precise_types` names
 // the exact numbers.
 expr_precise_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String? {
-    if foundation.types_view(type_table, type_delta, ty) == {
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
-            ^leaf: name.copy()
-            if name.cut_last(".") == .Val(parts) && core_modules.core_source_owns_type(name) {
-                leaf = parts.after.copy()
-            }
-            if core_modules.intrinsic_precise_type_named(leaf) { return Val(leaf) }
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    kind: foundation.types_kind(type_table, type_delta, ty)
+    if kind != .Named && kind != .Never { return None }
+    name: if kind == .Never { "Never" } else { type_i_ds.types_a_name_text(type_table, type_delta, ty) }
+    ^leaf: name.copy()
+    if name.cut_last(".") == .Val(parts) && core_modules.core_source_owns_type(name) {
+        leaf = parts.after.copy()
     }
+    if core_modules.intrinsic_precise_type_named(leaf) { return Val(leaf) }
     None
 }
 
