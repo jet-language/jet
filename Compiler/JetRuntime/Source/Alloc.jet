@@ -494,11 +494,15 @@ ALLOC_WINDOW_UNITS: I64{262144}
 
 ALLOC_WINDOW_BYTES: I64{17179869184}
 
-ALLOC_WINDOW_LINK_UNITS: I64{128}
+ALLOC_WINDOW_LINK_UNITS: I64{192}
 
 ALLOC_WINDOW_RECORDS: I64{2097152}
 
-ALLOC_REGION_RECORD_BYTES: I64{24}
+ALLOC_REGION_RECORD_BYTES: I64{40}
+
+ALLOC_REGION_NEXT_ID: I64{952}
+
+ALLOC_REGION_CLOSED: I64{4611686018427387904}
 
 ALLOC_WINDOW_INDEX: I64{1048575}
 
@@ -756,6 +760,10 @@ alloc_reservation_map: fn(bytes: I64, record_bytes: I64) -> I64 {
             sync_store(wrapping(record + at), I64{0})
             at += I64{8}
         }
+        if (record_bytes == ALLOC_REGION_RECORD_BYTES) {
+            region_id: wrapping(sync_add(wrapping(alloc_root + ALLOC_REGION_NEXT_ID), I64{1}) + I64{1})
+            sync_store(wrapping(record + I64{32}), region_id)
+        }
         if alloc_page_set(base, units, record) { return record }
         alloc_reservation_record_free(record, record_bytes)
     }
@@ -786,21 +794,113 @@ alloc_reservation_record_free: fn(record: I64, record_bytes: I64) {
     alloc_free_validated(record, record_bytes, I64{8})
 }
 
-// The `core.mem.__region_release` route behind Region's close: removes the
-// region from the page map, drops its record's carrier and unmaps the pages
-// that jet_rt_mem_region_reserve returned.
+// Finishes releasing a region once it is closed and no live user allocations
+// remain in it: tells the sentry, clears the page map, drops its carrier,
+// frees its record and unmaps its pages.
+alloc_region_finish_release: fn(record: I64) {
+    base: sync_load(record)
+    units: sync_load(wrapping(record + I64{8}))
+    carrier: sync_load(wrapping(record + I64{16}))
+    sync_store(wrapping(record + I64{32}), I64{0})
+    jet_rt_sentry_unmap(base, units)
+    ^_: alloc_page_set(base, units, I64{0})
+    alloc_user_drop(carrier)
+    alloc_reservation_record_free(record, ALLOC_REGION_RECORD_BYTES)
+    alloc_reservation_unmap(base, units)
+}
+
+// Records one live user-allocator allocation inside `record` only when its
+// generation matches `expected_id` and it is not closed. Re-checking after
+// the CAS prevents ABA across window recycling.
+alloc_region_live_inc_id: fn(record: I64, expected_id: I64) -> Bool {
+    if (expected_id <= I64{0}) { return false }
+    slot: wrapping(record + I64{24})
+    id_slot: wrapping(record + I64{32})
+    ^state: sync_load(slot)
+    loop {
+        if ((state & ALLOC_REGION_CLOSED) != I64{0}) { return false }
+        if (sync_load(id_slot) != expected_id) { return false }
+        prev: sync_cas(slot, state, wrapping(state + I64{1}))
+        if (prev == state) {
+            if (sync_load(id_slot) != expected_id) {
+                alloc_region_live_dec(record)
+                return false
+            }
+            return true
+        }
+        state = prev
+    }
+}
+
+// Active generation ID for the reserved region covering `address`, or 0 when
+// unmapped or already closed.
+#Export(c) jet_rt_mem_region_id: fn(address: I64) -> I64 {
+    if (address == I64{0}) { return I64{0} }
+    record: alloc_page_region(address)
+    if (record == I64{0}) { return I64{0} }
+    if ((sync_load(wrapping(record + I64{24})) & ALLOC_REGION_CLOSED) != I64{0}) { return I64{0} }
+    sync_load(wrapping(record + I64{32}))
+}
+
+// Validates a block returned by a user allocator's `allocate` against its
+// requested size, alignment, region bounds, and active region generation ID,
+// and records one live allocation on that region. Returns 1 on success, 0 on
+// rejection.
+#Export(c) jet_rt_mem_region_acquire: fn(address: I64, block_size: I64, req_size: I64, req_align: I64, region_id: I64) -> I64 {
+    if (scheduler_stop_pending() != I64{0}) { return I64{0} }
+    if (address == I64{0} || req_size < I64{0} || block_size < req_size || req_align <= I64{0} || (req_align & wrapping(req_align - I64{1})) != I64{0} || region_id <= I64{0}) { return I64{0} }
+    if ((address & wrapping(req_align - I64{1})) != I64{0}) { return I64{0} }
+    record: alloc_page_region(address)
+    if (record == I64{0}) { return I64{0} }
+    span: if (req_size == I64{0}) { I64{0} } else { wrapping(req_size - I64{1}) }
+    last: wrapping(address + span)
+    if (last < address || alloc_page_region(last) != record) { return I64{0} }
+    if !alloc_region_live_inc_id(record, region_id) { return I64{0} }
+    I64{1}
+}
+
+// Releases one live user-allocator allocation inside `record`; if the region
+// was closed earlier and this was its last live allocation, unmaps it now.
+alloc_region_live_dec: fn(record: I64) {
+    slot: wrapping(record + I64{24})
+    prev: sync_add(slot, I64{-1})
+    if (wrapping(prev - I64{1}) == ALLOC_REGION_CLOSED) {
+        alloc_region_finish_release(record)
+    }
+}
+
+// The `core.mem.__region_release` route behind Region's close: marks the
+// region closed and unmaps it immediately when no user allocations remain
+// live. When live allocations remain, keeps the pages mapped until their
+// last drop finishes releasing them and stops the task unless a stop is
+// already unwinding.
 #Export(c) jet_rt_mem_region_release: fn(address: I64, bytes: I64) {
     if (address == I64{0} || bytes <= I64{0}) {
         return
     }
     record: alloc_page_region(address)
-    units: if (record != I64{0}) { sync_load(wrapping(record + I64{8})) } else { alloc_page_bytes(bytes) }
-    if (record != I64{0}) {
-        ^_: alloc_page_set(address, units, I64{0})
-        alloc_user_drop(sync_load(wrapping(record + I64{16})))
-        alloc_reservation_record_free(record, ALLOC_REGION_RECORD_BYTES)
+    if (record == I64{0}) {
+        jet_rt_sentry_unmap(address, bytes)
+        alloc_reservation_unmap(address, alloc_page_bytes(bytes))
+        return
     }
-    alloc_reservation_unmap(address, units)
+    slot: wrapping(record + I64{24})
+    ^state: sync_load(slot)
+    loop {
+        if ((state & ALLOC_REGION_CLOSED) != I64{0}) { return }
+        prev: sync_cas(slot, state, state | ALLOC_REGION_CLOSED)
+        if (prev == state) { break }
+        state = prev
+    }
+    if (state == I64{0}) {
+        alloc_region_finish_release(record)
+        return
+    }
+    if (jet_scheduler_native_status() == I64{0}) {
+        message: rt_static_text("mem.Region.close: region closed while allocations from it are still live")
+        jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+        scheduler_checks_arm()
+    }
 }
 
 #[Export(c), Startup(0)]
@@ -3059,15 +3159,25 @@ alloc_user_take: fn(carrier: I64, size: I64, align: I64) -> I64 {
     if (requested > wrapping(I64{9223372036854775807} - ALLOC_USER_HEADER)) { return I64{0} }
     if (scheduler_stop_pending() != I64{0}) { return alloc_try_reserved(size, align) }
     bytes: wrapping(requested + ALLOC_USER_HEADER)
-    block: alloc_user_call(carrier, ALLOC_USER_TAKE, bytes, I64{8})
-    if (scheduler_stop_pending() != I64{0}) { return alloc_try_reserved(size, align) }
-    if (block == I64{0}) { return I64{0} }
-    record: if (block & I64{7} != I64{0}) { I64{0} } else { alloc_page_region(block) }
-    if (record == I64{0} || alloc_page_region(wrapping(block + wrapping(bytes - I64{1}))) != record) {
+    req_align: if (align < I64{8}) { I64{8} } else { align }
+    jet_rt_native_closure_retain(carrier)
+    block: alloc_user_call(carrier, ALLOC_USER_TAKE, bytes, req_align)
+    if (scheduler_stop_pending() != I64{0}) {
+        alloc_user_drop(carrier)
+        return alloc_try_reserved(size, align)
+    }
+    if (block == I64{0}) {
+        alloc_user_drop(carrier)
+        return I64{0}
+    }
+    record: alloc_page_region(block)
+    if (record == I64{0}) {
         _: alloc_user_call(carrier, ALLOC_USER_GIVE, bytes, block)
+        alloc_user_drop(carrier)
         return I64{0}
     }
     alloc_user_bind(record, carrier)
+    alloc_user_drop(carrier)
     sync_store(block, I64{0})
     sync_store(wrapping(block + I64{8}), block)
     wrapping(block + ALLOC_USER_HEADER)
@@ -3102,9 +3212,12 @@ alloc_user_give: fn(pointer: I64, size: I64, record: I64) {
     if (carrier == I64{0} || carrier == ALLOC_ARENA_OWNER) {
         return
     }
+    jet_rt_native_closure_retain(carrier)
     block: sync_load(wrapping(pointer - I64{8}))
     requested: if (size == I64{0}) { I64{1} } else { size }
     _: alloc_user_call(carrier, ALLOC_USER_GIVE, wrapping(requested + ALLOC_USER_HEADER), block)
+    alloc_user_drop(carrier)
+    alloc_region_live_dec(record)
 }
 
 // The buffer replacing the one at `old` (0: none yet) of the container

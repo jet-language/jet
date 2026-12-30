@@ -96,17 +96,6 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
     count
 }
 
-// Both callers have checked the byte size before publishing the column.
-text_string_column: fn(output: I64, count: I64) -> I64 {
-    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
-    rt_text_store(output, words)
-    words
-}
-
-text_before_lf: fn(bytes: I64, start: I64, found: I64) -> I64 {
-    if (found > start && rt_text_byte(wrapping(wrapping(bytes + found) - I64{1})) == I64{13}) { wrapping(found - I64{1}) } else { found }
-}
-
 // The column's elements are String values, 24 bytes apart
 // (rt_text_slice_into).
 #Export(c) jet_string_lines: fn(value: I64, output: I64) -> I64 {
@@ -119,12 +108,14 @@ text_before_lf: fn(bytes: I64, start: I64, found: I64) -> I64 {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    ^slot: text_string_column(output, count)
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
+    rt_text_store(output, words)
+    ^slot: words
     ^start: I64{0}
     loop start < length {
         found: rt_text_find_byte(bytes, length, I64{10}, start, false)
         next: if (found < I64{0}) { length } else { wrapping(found + I64{1}) }
-        end: if (found < I64{0}) { length } else { text_before_lf(bytes, start, found) }
+        end: if (found > start && rt_text_byte(wrapping(wrapping(bytes + found) - I64{1})) == I64{13}) { wrapping(found - I64{1}) } else if (found < I64{0}) { length } else { found }
         rt_text_slice_into(slot, value, start, end)
         slot = wrapping(slot + RT_TEXT_VALUE_BYTES)
         start = next
@@ -189,6 +180,7 @@ text_space_edge: fn(bytes: I64, length: I64, start: I64, space: Bool) -> I64 {
                 skip
             }
             at = wrapping(at + rt_text_low_byte(edge))
+            if (rt_text_byte(wrapping(bytes + at)) < I64{128}) { return at }
         }
         lead: rt_text_byte(wrapping(bytes + at))
         if (lead < I64{128}) {
@@ -226,6 +218,38 @@ text_word_count: fn(bytes: I64, length: I64) -> I64 {
     }
 }
 
+// `text.split(separator).to_list()`, and `.take(limit)` before it: the pieces
+// (text_split_bounds), at most `limit` unless it is negative, cut straight
+// into a column of String values, as jet_string_lines'. `limit` is a borrowed
+// exact Int.
+#Export(c) jet_string_pieces: fn(value: I64, separator: I64, limit: I64, output: I64) -> I64 {
+    most: jet_int_owned_to_i64(limit)
+    // The caller's cell is the split cursor until the column stands.
+    rt_text_store(output, I64{0})
+    ^count: I64{0}
+    loop count != most && rt_text_word(output) >= I64{0} {
+        _: text_split_bounds(value, separator, output)
+        count = wrapping(count + I64{1})
+    }
+    rt_text_store(output, I64{0})
+    if (count == I64{0}) { return I64{0} }
+    if (count > I64{9223372036854775807} /% RT_TEXT_VALUE_BYTES) {
+        rt_seq_capacity_overflow_stop()
+        return I64{0}
+    }
+    words: jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8})
+    ^slot: words
+    ^left: count
+    loop left > I64{0} {
+        bounds: text_split_bounds(value, separator, output)
+        rt_text_slice_into(slot, value, bounds.start, bounds.end)
+        slot = wrapping(slot + RT_TEXT_VALUE_BYTES)
+        left = wrapping(left - I64{1})
+    }
+    rt_text_store(output, words)
+    count
+}
+
 // jet_string_words: the fields between runs of Unicode White_Space, a column
 // of String values as jet_string_lines'. No field is empty, so blank text
 // has none.
@@ -237,7 +261,9 @@ text_word_count: fn(bytes: I64, length: I64) -> I64 {
         rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    ^slot: text_string_column(output, count)
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
+    rt_text_store(output, words)
+    ^slot: words
     ^end: I64{0}
     loop {
         start: text_space_edge(bytes, length, end, false)
@@ -505,4 +531,561 @@ rt_text_byte_slice_into: fn(out: I64, value: I64, start: I64, end: I64, exclusiv
         return
     }
     _: rt_text_slice_range(value, first, last, U8{1}, rt_text_data(file), rt_text_len(file), native_line, out)
+}
+
+// The stable order of `count` texts. `keys` holds their String values,
+// RT_TEXT_VALUE_BYTES apart; order[i] becomes the place of the i-th smallest
+// (`down` not 0: largest), and equal texts keep the order of their places.
+//
+// A group of texts reads its shared beginning once. The next eight bytes of
+// each stand beside its place as one number, of which only the bits that
+// differ in the group are kept, and the numbers are sorted digit by digit.
+// Only texts with the same number are looked at again, eight bytes on. A
+// group too small for digits merges its numbers, and compares two texts only
+// where their numbers are the same.
+#Export(c) jet_rt_text_order: fn(keys: I64, count: I64, down: I64, order: I64) {
+    descending: down != I64{0}
+    ^at: I64{0}
+    loop at < count {
+        rt_text_store(wrapping(order + at * I64{8}), at)
+        at = wrapping(at + I64{1})
+    }
+    if (count <= TEXT_ORDER_FEW) {
+        text_order_few(keys, order, I64{8}, count, descending)
+        return
+    }
+    // jet_rt_alloc has room for `keys`, 24 bytes a text; this is 32.
+    if (count > I64{288230376151711743}) {
+        rt_seq_capacity_overflow_stop()
+        return
+    }
+    bytes: wrapping(count * TEXT_ORDER_PAIR)
+    room: wrapping(wrapping(bytes * I64{2}) + (if (count < TEXT_ORDER_MANY) { I64{0} } else { TEXT_ORDER_TABLES }))
+    pairs: jet_rt_alloc(room, I64{8})
+    spare: wrapping(pairs + bytes)
+    at = I64{0}
+    loop at < count {
+        rt_text_store(wrapping(wrapping(pairs + at * TEXT_ORDER_PAIR) + I64{8}), at)
+        at = wrapping(at + I64{1})
+    }
+    text_order_group(TextOrder{keys: keys, pairs: pairs, spare: spare, tables: wrapping(spare + bytes), descending: descending}, I64{0}, count, I64{0}, wrapping(count * I64{3}))
+    at = I64{0}
+    loop at < count {
+        rt_text_store(wrapping(order + at * I64{8}), rt_text_word(wrapping(wrapping(pairs + at * TEXT_ORDER_PAIR) + I64{8})))
+        at = wrapping(at + I64{1})
+    }
+    jet_rt_free(pairs, room, I64{8})
+}
+
+// Up to this many texts are put in order by comparing them.
+TEXT_ORDER_FEW: I64{16}
+
+// From this many texts on, counting digits beats merging.
+TEXT_ORDER_MANY: I64{8192}
+
+// The runs a merge starts from.
+TEXT_ORDER_RUN: I64{8}
+
+// A number, and the place of the text it was read from.
+TEXT_ORDER_PAIR: I64{16}
+
+// 2048 counts, then a shift, a width and a mask for each of eight bytes.
+TEXT_ORDER_TABLES: I64{16576}
+
+TEXT_ORDER_BYTES_AT: I64{16384}
+
+TextOrder: struct {
+    keys: I64,
+    pairs: I64,
+    spare: I64,
+    tables: I64,
+    descending: Bool,
+}
+
+// Puts pairs[from..<to] in order. Their texts share their first `depth`
+// bytes. `budget` is how many texts may still be looked at again: when each
+// step only ends a few of many long texts, the rest is merged.
+text_order_group: fn(sort: TextOrder, from: I64, to: I64, depth: I64, budget: I64) {
+    ^first: from
+    ^end: to
+    ^shared: depth
+    ^left: budget
+    ^stuck: false
+    // The largest group left goes round this loop, so the calls within calls
+    // at least halve their texts each time.
+    loop end - first > I64{1} {
+        if (end - first <= TEXT_ORDER_FEW) {
+            text_order_few(sort.keys, wrapping(wrapping(sort.pairs + first * TEXT_ORDER_PAIR) + I64{8}), TEXT_ORDER_PAIR, end - first, sort.descending)
+            return
+        }
+        shared = text_order_shared(sort, first, end, shared)
+        if (stuck && end - first >= TEXT_ORDER_MANY && left >= end - first) {
+            text_order_beside(sort, first, end, shared, wrapping(left - (end - first)))
+            return
+        }
+        varying: text_order_read(sort, first, end, shared)
+        left = wrapping(left - (end - first))
+        if (end - first < TEXT_ORDER_MANY || left < I64{0}) {
+            text_order_merge(sort, first, end, shared)
+            return
+        }
+        if (varying != I64{0}) { text_order_numbers(sort, first, end, varying) }
+        ^most_first: I64{0}
+        ^most_end: I64{0}
+        ^at: first
+        loop at < end {
+            number: rt_text_word(wrapping(sort.pairs + at * TEXT_ORDER_PAIR))
+            ^same: wrapping(at + I64{1})
+            loop same < end && rt_text_word(wrapping(sort.pairs + same * TEXT_ORDER_PAIR)) == number { same = wrapping(same + I64{1}) }
+            if {
+                same - at >= TEXT_ORDER_MANY -> {
+                    longer: text_order_ended(sort, at, same, shared)
+                    ^group: if sort.descending { at } else { wrapping(same - longer) }
+                    ^group_end: wrapping(group + longer)
+                    if (longer > most_end - most_first) {
+                        held: most_first
+                        held_end: most_end
+                        most_first = group
+                        most_end = group_end
+                        group = held
+                        group_end = held_end
+                    }
+                    text_order_group(sort, group, group_end, wrapping(shared + I64{8}), left)
+                }
+                same - at > I64{1} -> text_order_group(sort, at, same, shared, left)
+                else -> {}
+            }
+            at = same
+        }
+        stuck = (most_end - most_first) /% I64{3} > (end - first) /% I64{4}
+        first = most_first
+        end = most_end
+        shared = wrapping(shared + I64{8})
+    }
+}
+
+// Puts `count` places in order, `stride` bytes apart from `places` on, by
+// comparing their texts; only a text strictly out of order moves. The run at
+// the start in which each text belongs before the last one is turned round.
+text_order_few: fn(keys: I64, places: I64, stride: I64, count: I64, descending: Bool) {
+    ^at: I64{1}
+    loop at < count && text_order_swapped(keys, rt_text_word(wrapping(places + (at - I64{1}) * stride)), rt_text_word(wrapping(places + at * stride)), descending) { at = wrapping(at + I64{1}) }
+    if (at > I64{1}) { text_order_reverse(places, stride, at) }
+    loop at < count {
+        place: rt_text_word(wrapping(places + at * stride))
+        // The texts before it are in order: halve them until its place is found.
+        ^low: I64{0}
+        ^high: at
+        ^middle: wrapping(at - I64{1})
+        loop low < high {
+            if text_order_swapped(keys, rt_text_word(wrapping(places + middle * stride)), place, descending) { high = middle } else { low = wrapping(middle + I64{1}) }
+            middle = (low + high) >> I64{1}
+        }
+        ^hole: at
+        loop hole > low {
+            rt_text_store(wrapping(places + hole * stride), rt_text_word(wrapping(places + (hole - I64{1}) * stride)))
+            hole = wrapping(hole - I64{1})
+        }
+        rt_text_store(wrapping(places + hole * stride), place)
+        at = wrapping(at + I64{1})
+    }
+}
+
+// Puts pairs[from..<to], their numbers read at `shared`, in order by merging.
+text_order_merge: fn(sort: TextOrder, from: I64, to: I64, shared: I64) {
+    // As signed words, the numbers now compare as their eight bytes do.
+    flip: if sort.descending { I64{9223372036854775807} } else { I64{-9223372036854775807} - I64{1} }
+    base: wrapping(sort.pairs + from * TEXT_ORDER_PAIR)
+    size: wrapping((to - from) * TEXT_ORDER_PAIR)
+    ^sorted: true
+    ^falling: true
+    ^at: I64{0}
+    loop at < size {
+        pair: wrapping(base + at)
+        rt_text_store(pair, text_order_turned(rt_text_word(pair)) ~ flip)
+        if ((sorted || falling) && at > I64{0}) {
+            if text_order_after(sort, wrapping(pair - TEXT_ORDER_PAIR), pair, shared) { sorted = false } else { falling = false }
+        }
+        at = wrapping(at + TEXT_ORDER_PAIR)
+    }
+    if sorted { return }
+    if falling {
+        text_order_reverse(wrapping(base + I64{8}), TEXT_ORDER_PAIR, to - from)
+        return
+    }
+    run: wrapping(TEXT_ORDER_RUN * TEXT_ORDER_PAIR)
+    at = I64{0}
+    loop at < size {
+        end: if (size - at > run) { wrapping(at + run) } else { size }
+        text_order_run(sort, wrapping(base + at), wrapping(base + end), shared)
+        at = end
+    }
+    ^pairs: base
+    ^spare: wrapping(sort.spare + from * TEXT_ORDER_PAIR)
+    ^width: run
+    loop width < size {
+        at = I64{0}
+        loop at < size {
+            middle: if (size - at > width) { wrapping(at + width) } else { size }
+            end: if (size - middle > width) { wrapping(middle + width) } else { size }
+            text_order_join(sort, wrapping(pairs + at), wrapping(pairs + middle), wrapping(pairs + end), wrapping(spare + at), shared)
+            at = end
+        }
+        held: pairs
+        pairs = spare
+        spare = held
+        width = wrapping(width * I64{2})
+    }
+    if (pairs != base) { text_order_copy(pairs, base, size) }
+}
+
+// Puts the pairs from `first` up to `end` in order, each moved back to its place.
+text_order_run: fn(sort: TextOrder, first: I64, end: I64, shared: I64) {
+    ^at: wrapping(first + TEXT_ORDER_PAIR)
+    loop at < end {
+        number: rt_text_word(at)
+        place: rt_text_word(wrapping(at + I64{8}))
+        ^hole: at
+        loop hole > first {
+            before: wrapping(hole - TEXT_ORDER_PAIR)
+            held: rt_text_word(before)
+            if (held < number || (held == number && !text_order_apart(sort, rt_text_word(wrapping(before + I64{8})), place, shared))) { break }
+            rt_text_store(hole, held)
+            rt_text_store(wrapping(hole + I64{8}), rt_text_word(wrapping(before + I64{8})))
+            hole = before
+        }
+        rt_text_store(hole, number)
+        rt_text_store(wrapping(hole + I64{8}), place)
+        at = wrapping(at + TEXT_ORDER_PAIR)
+    }
+}
+
+// Merges the pairs from `first` up to `middle` with those up to `end` into `out`.
+text_order_join: fn(sort: TextOrder, first: I64, middle: I64, end: I64, out: I64, shared: I64) {
+    if (middle == end || !text_order_after(sort, wrapping(middle - TEXT_ORDER_PAIR), middle, shared)) {
+        text_order_copy(first, out, wrapping(end - first))
+        return
+    }
+    ^left: first
+    ^right: middle
+    ^to: out
+    loop left < middle && right < end {
+        held: rt_text_word(left)
+        number: rt_text_word(right)
+        if (number < held || (number == held && text_order_apart(sort, rt_text_word(wrapping(left + I64{8})), rt_text_word(wrapping(right + I64{8})), shared))) {
+            rt_text_store(to, number)
+            rt_text_store(wrapping(to + I64{8}), rt_text_word(wrapping(right + I64{8})))
+            right = wrapping(right + TEXT_ORDER_PAIR)
+        } else {
+            rt_text_store(to, held)
+            rt_text_store(wrapping(to + I64{8}), rt_text_word(wrapping(left + I64{8})))
+            left = wrapping(left + TEXT_ORDER_PAIR)
+        }
+        to = wrapping(to + TEXT_ORDER_PAIR)
+    }
+    text_order_copy(left, to, wrapping(middle - left))
+    text_order_copy(right, wrapping(to + (middle - left)), wrapping(end - right))
+}
+
+// text_order_group for many texts that eight bytes hardly tell apart, such as
+// ones that are each other's beginnings. Each is compared once with the
+// longest: where it leaves that text, and to which side, gives its number.
+text_order_beside: fn(sort: TextOrder, from: I64, to: I64, shared: I64, budget: I64) {
+    ^longest: text_order_value(sort, from)
+    ^at: wrapping(from + I64{1})
+    loop at < to {
+        value: text_order_value(sort, at)
+        if (rt_text_len(value) > rt_text_len(longest)) { longest = value }
+        at = wrapping(at + I64{1})
+    }
+    ^any: I64{0}
+    ^all: I64{-1}
+    at = from
+    loop at < to {
+        number: text_order_turned(text_order_leaves(text_order_value(sort, at), longest, shared))
+        rt_text_store(wrapping(sort.pairs + at * TEXT_ORDER_PAIR), number)
+        any |= number
+        all &= number
+        at = wrapping(at + I64{1})
+    }
+    if (any != all) { text_order_numbers(sort, from, to, any &~ all) }
+    at = from
+    loop at < to {
+        number: rt_text_word(wrapping(sort.pairs + at * TEXT_ORDER_PAIR))
+        ^same: wrapping(at + I64{1})
+        loop same < to && rt_text_word(wrapping(sort.pairs + same * TEXT_ORDER_PAIR)) == number { same = wrapping(same + I64{1}) }
+        if (same - at > I64{1}) {
+            leaves: text_order_leaves(text_order_value(sort, at), longest, shared)
+            most: wrapping((rt_text_len(longest) - shared) * I64{2})
+            // An even number up to `most` is a beginning of the longest text,
+            // and one number is one length: these are all the same text.
+            if (leaves > most) {
+                text_order_group(sort, at, same, wrapping(shared + (most /% I64{2} - (leaves - most - I64{2}))), budget)
+            } else if (leaves & I64{1} == I64{1}) {
+                text_order_group(sort, at, same, wrapping(shared + leaves /% I64{2}), budget)
+            }
+        }
+        at = same
+    }
+}
+
+// Where `value` leaves `longest`, counted in bytes from `shared` on, as a
+// number that orders the texts: twice that count for a beginning of `longest`,
+// one more when `value` goes on with a smaller byte, and with a greater byte
+// a number past all those, the smaller the later it leaves.
+text_order_leaves: fn(value: I64, longest: I64, shared: I64) -> I64 {
+    length: wrapping(rt_text_len(value) - shared)
+    a: wrapping(rt_text_data(value) + shared)
+    b: wrapping(rt_text_data(longest) + shared)
+    at: rt_text_first_difference(a, b, length)
+    if {
+        at >= length -> wrapping(at * I64{2})
+        rt_text_byte(wrapping(a + at)) < rt_text_byte(wrapping(b + at)) -> wrapping(at * I64{2} + I64{1})
+        else -> wrapping((wrapping(rt_text_len(longest) - shared) * I64{3} + I64{2}) - at)
+    }
+}
+
+// Whether the pair at `left` belongs behind the pair at `right`.
+text_order_after: fn(sort: TextOrder, left: I64, right: I64, shared: I64) -> Bool {
+    held: rt_text_word(left)
+    number: rt_text_word(right)
+    number < held || (number == held && text_order_apart(sort, rt_text_word(wrapping(left + I64{8})), rt_text_word(wrapping(right + I64{8})), shared))
+}
+
+// Whether the text of place `left` belongs behind that of place `right`.
+// They share their first `shared` bytes and have one number after them, so if
+// either ends within its eight bytes, the lengths decide.
+text_order_apart: fn(sort: TextOrder, left: I64, right: I64, shared: I64) -> Bool {
+    a: wrapping(sort.keys + left * RT_TEXT_VALUE_BYTES)
+    b: wrapping(sort.keys + right * RT_TEXT_VALUE_BYTES)
+    a_len: wrapping(rt_text_len(a) - shared)
+    b_len: wrapping(rt_text_len(b) - shared)
+    len: wrapping((if (a_len < b_len) { a_len } else { b_len }) - I64{8})
+    if (len <= I64{0}) { return a_len != b_len && (a_len > b_len) != sort.descending }
+    a_at: wrapping(wrapping(rt_text_data(a) + shared) + I64{8})
+    b_at: wrapping(wrapping(rt_text_data(b) + shared) + I64{8})
+    at: rt_text_first_difference(a_at, b_at, len)
+    if (at < len) { return (rt_text_byte(wrapping(a_at + at)) > rt_text_byte(wrapping(b_at + at))) != sort.descending }
+    a_len != b_len && (a_len > b_len) != sort.descending
+}
+
+// The eight bytes of `word` the other way round.
+text_order_turned: fn(word: I64) -> I64 {
+    bytes: ((word >> I64{8}) & I64{71777214294589695}) | ((word & I64{71777214294589695}) << I64{8})
+    pairs: ((bytes >> I64{16}) & I64{281470681808895}) | ((bytes & I64{281470681808895}) << I64{16})
+    ((pairs >> I64{32}) & I64{4294967295}) | (pairs << I64{32})
+}
+
+// Whether the text of place `left` belongs strictly behind that of `right`.
+text_order_swapped: fn(keys: I64, left: I64, right: I64, descending: Bool) -> Bool {
+    a: wrapping(keys + left * RT_TEXT_VALUE_BYTES)
+    b: wrapping(keys + right * RT_TEXT_VALUE_BYTES)
+    (if descending { jet_rt_string_compare(b, a) } else { jet_rt_string_compare(a, b) }) > I64{0}
+}
+
+// Turns the `count` words round that stand `stride` bytes apart from `words` on.
+text_order_reverse: fn(words: I64, stride: I64, count: I64) {
+    ^low: words
+    ^high: wrapping(words + (count - I64{1}) * stride)
+    loop low < high {
+        held: rt_text_word(low)
+        rt_text_store(low, rt_text_word(high))
+        rt_text_store(high, held)
+        low = wrapping(low + stride)
+        high = wrapping(high - stride)
+    }
+}
+
+text_order_value: fn(sort: TextOrder, at: I64) -> I64 {
+    wrapping(sort.keys + rt_text_word(wrapping(wrapping(sort.pairs + at * TEXT_ORDER_PAIR) + I64{8})) * RT_TEXT_VALUE_BYTES)
+}
+
+// How many bytes all of the group's texts begin with, known to be `depth` or more.
+text_order_shared: fn(sort: TextOrder, from: I64, to: I64, depth: I64) -> I64 {
+    first: text_order_value(sort, from)
+    bytes: wrapping(rt_text_data(first) + depth)
+    ^left: wrapping(rt_text_len(first) - depth)
+    ^at: wrapping(from + I64{1})
+    loop at < to && left > I64{0} {
+        value: text_order_value(sort, at)
+        length: wrapping(rt_text_len(value) - depth)
+        left = rt_text_first_difference(bytes, wrapping(rt_text_data(value) + depth), if (length < left) { length } else { left })
+        at = wrapping(at + I64{1})
+    }
+    wrapping(depth + left)
+}
+
+// Stores each text's eight bytes from `shared` on as its number, zeros past
+// its end, and answers the bits in which the numbers differ.
+text_order_read: fn(sort: TextOrder, from: I64, to: I64, shared: I64) -> I64 {
+    ^any: I64{0}
+    ^all: I64{-1}
+    ^at: from
+    loop at < to {
+        value: text_order_value(sort, at)
+        number: rt_text_inline_word(rt_text_data(value), rt_text_len(value), shared)
+        rt_text_store(wrapping(sort.pairs + at * TEXT_ORDER_PAIR), number)
+        any |= number
+        all &= number
+        at = wrapping(at + I64{1})
+    }
+    any &~ all
+}
+
+// Sorts pairs[from..<to] by their numbers. The first byte of a number counts
+// most. Of each byte only the bits from its lowest to its highest `varying`
+// one are kept, so that few digits are left to sort by.
+text_order_numbers: fn(sort: TextOrder, from: I64, to: I64, varying: I64) {
+    ^pairs: wrapping(sort.pairs + from * TEXT_ORDER_PAIR)
+    ^spare: wrapping(sort.spare + from * TEXT_ORDER_PAIR)
+    size: wrapping((to - from) * TEXT_ORDER_PAIR)
+    ^bits: I64{0}
+    ^used: wrapping(sort.tables + TEXT_ORDER_BYTES_AT)
+    ^shift: I64{0}
+    loop shift < I64{64} {
+        ^byte: (varying >> shift) & I64{255}
+        if (byte != I64{0}) {
+            ^low: shift
+            loop byte & I64{1} == I64{0} {
+                byte >>= I64{1}
+                low = wrapping(low + I64{1})
+            }
+            ^width: I64{0}
+            loop byte != I64{0} {
+                byte >>= I64{1}
+                width = wrapping(width + I64{1})
+            }
+            rt_text_store(used, low)
+            rt_text_store(wrapping(used + I64{8}), width)
+            rt_text_store(wrapping(used + I64{16}), wrapping((I64{1} << width) - I64{1}))
+            used = wrapping(used + I64{24})
+            bits = wrapping(bits + width)
+        }
+        shift = wrapping(shift + I64{8})
+    }
+    flip: if {
+        !sort.descending -> I64{0}
+        bits == I64{64} -> I64{-1}
+        else -> wrapping((I64{1} << bits) - I64{1})
+    }
+    ^sorted: true
+    ^previous: I64{-9223372036854775807} - I64{1}
+    ^at: I64{0}
+    loop at < size {
+        number: rt_text_word(wrapping(pairs + at))
+        ^kept: I64{0}
+        ^part: wrapping(sort.tables + TEXT_ORDER_BYTES_AT)
+        loop part < used {
+            kept = (kept << rt_text_word(wrapping(part + I64{8}))) | ((number >> rt_text_word(part)) & rt_text_word(wrapping(part + I64{16})))
+            part = wrapping(part + I64{24})
+        }
+        kept ~= flip
+        rt_text_store(wrapping(pairs + at), kept)
+        // The numbers have no sign; as signed words they compare with the top bit turned.
+        signed: kept ~ (I64{-9223372036854775807} - I64{1})
+        if (signed < previous) { sorted = false }
+        previous = signed
+        at = wrapping(at + TEXT_ORDER_PAIR)
+    }
+    if sorted { return }
+    widest: if (to - from >= TEXT_ORDER_MANY) { I64{11} } else { I64{8} }
+    passes: (bits + widest - I64{1}) /% widest
+    digit: (bits + passes - I64{1}) /% passes
+    mask: wrapping((I64{1} << digit) - I64{1})
+    shift = I64{0}
+    loop shift < bits {
+        at = I64{0}
+        loop at <= mask {
+            rt_text_store(wrapping(sort.tables + at * I64{8}), I64{0})
+            at = wrapping(at + I64{1})
+        }
+        at = I64{0}
+        loop at < size {
+            count: wrapping(sort.tables + ((rt_text_word(wrapping(pairs + at)) >> shift) & mask) * I64{8})
+            rt_text_store(count, wrapping(rt_text_word(count) + TEXT_ORDER_PAIR))
+            at = wrapping(at + TEXT_ORDER_PAIR)
+        }
+        ^start: spare
+        at = I64{0}
+        loop at <= mask {
+            count: wrapping(sort.tables + at * I64{8})
+            held: rt_text_word(count)
+            rt_text_store(count, start)
+            start = wrapping(start + held)
+            at = wrapping(at + I64{1})
+        }
+        at = I64{0}
+        loop at < size {
+            number: rt_text_word(wrapping(pairs + at))
+            next: wrapping(sort.tables + ((number >> shift) & mask) * I64{8})
+            target: rt_text_word(next)
+            rt_text_store(target, number)
+            rt_text_store(wrapping(target + I64{8}), rt_text_word(wrapping(wrapping(pairs + at) + I64{8})))
+            rt_text_store(next, wrapping(target + TEXT_ORDER_PAIR))
+            at = wrapping(at + TEXT_ORDER_PAIR)
+        }
+        held: pairs
+        pairs = spare
+        spare = held
+        shift = wrapping(shift + digit)
+    }
+    if (pairs != wrapping(sort.pairs + from * TEXT_ORDER_PAIR)) { text_order_copy(pairs, spare, size) }
+}
+
+text_order_copy: fn(from: I64, to: I64, size: I64) {
+    ^at: I64{0}
+    loop at < size {
+        rt_text_store(wrapping(to + at), rt_text_word(wrapping(from + at)))
+        at = wrapping(at + I64{8})
+    }
+}
+
+// Texts with one number end after it, inside it or at its zeros' start: those
+// with no byte past it are in order by their length alone. They go before the
+// longer ones (`descending`: behind them); answers how many are longer.
+text_order_ended: fn(sort: TextOrder, from: I64, to: I64, shared: I64) -> I64 {
+    ^at: I64{0}
+    loop at < I64{10} {
+        rt_text_store(wrapping(sort.tables + at * I64{8}), I64{0})
+        at = wrapping(at + I64{1})
+    }
+    at = from
+    loop at < to {
+        count: text_order_rest(sort, at, shared)
+        rt_text_store(count, wrapping(rt_text_word(count) + TEXT_ORDER_PAIR))
+        at = wrapping(at + I64{1})
+    }
+    size: wrapping((to - from) * TEXT_ORDER_PAIR)
+    longer: rt_text_word(wrapping(sort.tables + (if sort.descending { I64{0} } else { I64{72} })))
+    if (longer == size) { return to - from }
+    spare: wrapping(sort.spare + from * TEXT_ORDER_PAIR)
+    ^start: spare
+    at = I64{0}
+    loop at < I64{10} {
+        count: wrapping(sort.tables + at * I64{8})
+        held: rt_text_word(count)
+        rt_text_store(count, start)
+        start = wrapping(start + held)
+        at = wrapping(at + I64{1})
+    }
+    at = from
+    loop at < to {
+        next: text_order_rest(sort, at, shared)
+        target: rt_text_word(next)
+        pair: wrapping(sort.pairs + at * TEXT_ORDER_PAIR)
+        rt_text_store(target, rt_text_word(pair))
+        rt_text_store(wrapping(target + I64{8}), rt_text_word(wrapping(pair + I64{8})))
+        rt_text_store(next, wrapping(target + TEXT_ORDER_PAIR))
+        at = wrapping(at + I64{1})
+    }
+    text_order_copy(spare, wrapping(sort.pairs + from * TEXT_ORDER_PAIR), size)
+    longer >> I64{4}
+}
+
+// The count of text `at` in text_order_ended: by its bytes from `shared` on,
+// nine for nine or more.
+text_order_rest: fn(sort: TextOrder, at: I64, shared: I64) -> I64 {
+    length: wrapping(rt_text_len(text_order_value(sort, at)) - shared)
+    rest: if (length > I64{9}) { I64{9} } else { length }
+    wrapping(sort.tables + (if sort.descending { wrapping(I64{9} - rest) } else { rest }) * I64{8})
 }
