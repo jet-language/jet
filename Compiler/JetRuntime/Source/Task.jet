@@ -324,11 +324,22 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
     task_spawn_state(site, label, env, invoke, release, meta, state, permit)
 }
 
-// A deterministic world schedules every task it counts, so under one the
-// task is submitted as jet_rt_native_group_spawn's is; so do a test's
-// reruns (TestSchedule.jet), whose tasks each take their own turns.
+// Whether a task its join follows at once is submitted all the same. A
+// deterministic world schedules every task it counts; so do a test's reruns
+// (TestSchedule.jet), whose tasks each take their own turns.
+task_defer_refused: fn() -> Bool {
+    world_current() != I64{0} || replay_mode == REPLAY_SCHEDULE || jet_rt_host_inline_tasks() != I64{0}
+}
+
+#Export(c) jet_rt_native_task_spawn_joined: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
+    if task_defer_refused() { return jet_rt_native_task_spawn(site, label, env, invoke, release, meta) }
+    child: task_state_new(site, label, env, invoke, release, meta, I64{0}, I64{0})
+    sync_store(wrapping(child + I64{88}), TASK_DEFERRED)
+    child
+}
+
 #Export(c) jet_rt_native_group_spawn_joined: fn(group: I64, site: I64, label: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    if (world_current() != I64{0} || replay_mode == REPLAY_SCHEDULE || jet_rt_host_inline_tasks() != I64{0}) {
+    if task_defer_refused() {
         return jet_rt_native_group_spawn(group, site, label, env, invoke, release, meta)
     }
     state: sync_load(group)
