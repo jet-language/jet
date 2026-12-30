@@ -1318,9 +1318,9 @@ file_stamp: fn(path: String) -> [Int] {
 open2: fn(path: String) -> Int { open_as(path, linux.OS_O_RDONLY_CLOEXEC) }
 
 // Optional process-wide path-syscall observer stub (kept pure so open_as stays State-free).
-loader_path_observer_set: fn(_observer: ^^(fn(Int, Int, Int, Int, Int, Int))?) {}
+path_observer_set: fn(_observer: ^^(fn(Int, Int, Int, Int, Int, Int))?) {}
 
-loader_path_note: fn(_id: Int, _a: Int, _b: Int, _c: Int, _d: Int, _e: Int) -[]> {}
+path_note: fn(_id: Int, _a: Int, _b: Int, _c: Int, _d: Int, _e: Int) -[]> {}
 
 // Open the existing `path` with `flags` (OS_O_*): the descriptor, or -errno.
 open_as: fn(path: String, flags: Int) -> Int {
@@ -2090,11 +2090,11 @@ landlock_allow: fn(ruleset: Int, page: Int, path: String, dir: Int, file: Int, a
     name: c_string(path)
     if name == 0 { return "mapping the granted path `{path}` failed" }
     ^rights: dir
-    loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, name, linux.OS_O_PATH_CLOEXEC + linux.OS_O_DIRECTORY, 0, 0)
+    path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, name, linux.OS_O_PATH_CLOEXEC + linux.OS_O_DIRECTORY, 0, 0)
     ^fd: Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{name}, I64{linux.OS_O_PATH_CLOEXEC + linux.OS_O_DIRECTORY}, I64{0})}
     if fd == -linux.OS_ENOTDIR {
         rights = file
-        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, name, linux.OS_O_PATH_CLOEXEC, 0, 0)
+        path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, name, linux.OS_O_PATH_CLOEXEC, 0, 0)
         fd = Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{name}, I64{linux.OS_O_PATH_CLOEXEC}, I64{0})}
     }
     ^_: linux.os_unmap(name, path.len() + 1)
@@ -2166,7 +2166,7 @@ x64_file_exec: fn(path: String, launch: X64Launch) -> String {
         return confined
     }
     // execve keeps the signal mask; the program starts with none blocked.
-    loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_EXECVE, exec.path, exec.argv, exec.envp, 0, 0)
+    path_note(linux_x64_syscalls.OS_LEAF_INJECT_EXECVE, exec.path, exec.argv, exec.envp, 0, 0)
     ^_: linux.os_rt_sigprocmask_i64(I64{2}, I64{0})
     result: Int{linux.os_execve_i64(I64{exec.path}, I64{exec.argv}, I64{exec.envp})}
     ^_: linux.os_unmap(exec.block, exec.size)
@@ -2641,7 +2641,7 @@ trace_start: fn(path: String, argv: [String], env: [String]?, input: Int, output
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
-        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
+        path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
         #Raw("fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block") {
             helper = Int{linux.os_fork_i64()}
             if helper == 0 {
@@ -2881,7 +2881,7 @@ x64_trace_attach: fn(pid: Int) -> X64Trace {
         lifeline: I64{life}
         input: I64{null}
         program: I64{pid}
-        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
+        path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
         #Raw("fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it") {
             helper = Int{linux.os_fork_i64()}
             if helper == 0 {
@@ -3168,7 +3168,7 @@ x64_trace_write: fn(trace: X64Trace, address: Int, bytes: [U8]) -> Bool {
     #Raw("the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there") {
         loop (k, byte) in path { linux.os_store_byte(trace.scratch + TRACE_BYTES + k, Int{byte}) }
         linux.os_store_byte(trace.scratch + TRACE_BYTES + path.len(), 0)
-        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, trace.scratch + TRACE_BYTES, linux.OS_O_RDWR_CLOEXEC, 0, 0)
+        path_note(linux_x64_syscalls.OS_LEAF_INJECT_OPENAT, linux.OS_AT_FDCWD, trace.scratch + TRACE_BYTES, linux.OS_O_RDWR_CLOEXEC, 0, 0)
         fd = Int{linux.os_openat_i64(I64{linux.OS_AT_FDCWD}, I64{trace.scratch + TRACE_BYTES}, I64{linux.OS_O_RDWR_CLOEXEC}, I64{0})}
         loop !linux.os_failed(fd) && done < bytes.len() {
             want: if bytes.len() - done < chunk { bytes.len() - done } else { chunk }
@@ -3888,7 +3888,7 @@ command_fork: fn(path: String, argv: [String], env: [String]?) -> Command {
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
-        loader_path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
+        path_note(linux_x64_syscalls.OS_LEAF_INJECT_FORK, 0, 0, 0, 0, 0)
         #Raw("fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block") {
             child = Int{linux.os_fork_i64()}
             if child == 0 {

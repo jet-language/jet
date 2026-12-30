@@ -447,7 +447,7 @@ cursor_slot: fn(m: ^shared3.Module, b: ^shared3.Builder, row: Int) -> Int {
 }
 
 // The address `bytes` into `base`, as the `*T` of element type `pointee`.
-priv ir_pointer_to: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, base: Int, bytes: Int, pointee: foundation.TypeID, span: foundation.Span) -> Int {
+priv pointer_to: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, base: Int, bytes: Int, pointee: foundation.TypeID, span: foundation.Span) -> Int {
     pointer_ty: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Ptr", args: [foundation.TypeID]{pointee}})
     row: shared3.value_type2(^m, p, pointer_ty) ?? return shared3.type_fail(m, p, ^b, span, pointer_ty)
     address: shared3.temp2(m, ^b, row)
@@ -461,7 +461,7 @@ cursor_pull: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, sou
     pull: shared3.core_role_row(p, "IterPull") ?? return shared3.fail_slot(^b, span, "Core role IterPull absent from the program")
     element: shared3.row_ty2(m, p, row)
     head: shared3.address_at(^m, ^b, source, 0)
-    item: ir_pointer_to(^m, p, ^b, slot, 0, element, span)
+    item: pointer_to(^m, p, ^b, slot, 0, element, span)
     if shared3.failed2(b) { return -1 }
     shared3.call_row_typed_values(^m, p, ^b, pull, [foundation.TypeID]{element}, [Int]{head, item}, span)
 }
@@ -585,7 +585,7 @@ iterator_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 // The function row of member `name` of the cursor whose `next` is
 // `next_symbol`. Only Core's cursors have the members an Iter's code reads
 // (Core/Collections/Iter.jet): a user Iterator's own never become a contract.
-priv ir_cursor_member: fn(p: shared3.Program, next_symbol: String, name: String) -> Int? {
+priv cursor_member: fn(p: shared3.Program, next_symbol: String, name: String) -> Int? {
     if !next_symbol.starts_with("method:<corelib>/") { return None }
     owner: next_symbol.byte_slice(0..<types_mod.symbol_key_leaf_start(next_symbol))
     shared3.function_row2(p, "{owner}{name}")
@@ -593,7 +593,7 @@ priv ir_cursor_member: fn(p: shared3.Program, next_symbol: String, name: String)
 
 // The call of cursor member `row` on the cursor lent at `payload`, with the
 // output pointer `slot` when the member fills one (-1: none).
-priv ir_cursor_call: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, row: Int, cursor_ty: foundation.TypeID, cursor_row: Int, payload: Int, slot: Int, span: foundation.Span) -> Int {
+priv cursor_call: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, row: Int, cursor_ty: foundation.TypeID, cursor_row: Int, payload: Int, slot: Int, span: foundation.Span) -> Int {
     type_args: shared3.owner_args2(^m, p, p.functions[row], cursor_ty) ?? return shared3.fail_slot(^a, span, "Iterator {shared3.type_name2(m, p, cursor_ty)}, which does not spell its owner's type arguments")
     ^receiver: payload
     if m.types[cursor_row].kind != .Aggregate && shared3.receiver_access2(p.functions[row].kind) != "write" {
@@ -624,12 +624,12 @@ iterator_next_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Build
     if !aggregate && shared3.receiver_access2(p.functions[next_row].kind) != "write" {
         receiver = shared3.load_at2(m, ^a, payload, 0, cursor_row)
     }
-    if ir_cursor_member(p, next_symbol, "__iter_fill") == .Val(fill_row) {
+    if cursor_member(p, next_symbol, "__iter_fill") == .Val(fill_row) {
         slot_ty: shared3.callee_fact(^m, p, a, fill_row, next_args, p.functions[fill_row].params[0].ty, span)
         slot_row: shared3.value_type2(^m, p, slot_ty) ?? return shared3.fail(^a, span, "type {shared3.type_name2(m, p, slot_ty)}")
         slot: shared3.temp2(m, ^a, slot_row)
         shared3.emit2(^a.f, shared3.Op2.Offset, slot, output, 0, -1, a.line)
-        filled: ir_cursor_call(^m, p, ^a, fill_row, cursor_ty, cursor_row, payload, slot, span)
+        filled: cursor_call(^m, p, ^a, fill_row, cursor_ty, cursor_row, payload, slot, span)
         if shared3.failed2(a) { return }
         shared3.open_if(^a.f, filled, a.line)
         moved: shared3.word_const(^m, ^a, 1)
@@ -686,11 +686,11 @@ iterator_manage_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Bui
     shared3.emit2(^a.f, shared3.Op2.Return, -1, zero, -1, -1, a.line)
     shared3.end2(^a.f, a.line)
     loop (index, name) in [String]{"__iter_extent", "__iter_replays", "__iter_rewind"} {
-        row: ir_cursor_member(p, next_symbol, name) ?? skip
+        row: cursor_member(p, next_symbol, name) ?? skip
         code: shared3.word_const(^m, ^a, index + 1)
         asked: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, what, code)
         shared3.open_if(^a.f, asked, a.line)
-        answer: ir_cursor_call(^m, p, ^a, row, cursor_ty, cursor_row, payload, -1, span)
+        answer: cursor_call(^m, p, ^a, row, cursor_ty, cursor_row, payload, -1, span)
         if shared3.failed2(a) { return }
         // The extent is a word already; a Bool answers as 1 or 0.
         word: shared3.temp2(m, ^a, word_row)
@@ -711,7 +711,7 @@ iterator_manage_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Bui
 
 // The cell a walk keeps `list` in, a List it owns, with no step taken: the
 // open scope ends what the steps leave (lazy.rest), whichever way it is left.
-priv ir_taken_cell: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, span: foundation.Span) -> Int {
+priv taken_cell: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, span: foundation.Span) -> Int {
     rest: shared3.lazy_helper(^m, p, ^b, "rest", shared3.row_ty2(m, p, row), span)
     if rest < 0 { return -1 }
     pointer_row: shared3.pointer_row2(^m)
@@ -732,7 +732,7 @@ priv ir_taken_cell: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
 
 // The next item of the taken List in `cell`, which its step owns: the cell
 // counts it as taken before the body runs.
-priv ir_taken_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cell: Int, row: Int) -> Int {
+priv taken_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, cell: Int, row: Int) -> Int {
     index: shared3.load_word(p, ^m, ^b, cell, shared3.TAKEN_AT)
     one: shared3.word_const(^m, ^b, 1)
     after: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, index, one)
@@ -760,7 +760,7 @@ priv lazy_bind_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
 lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, source: Int, row: Int, stride: Int, body: [Int], span: foundation.Span, map_entries: Bool{false}, taken: Bool{false}) {
     int_row: shared3.type_row2(^m, foundation.TYPE_ID_INT) ?? 0
     shared3.scope_open(^b)
-    cursor: if taken { ir_taken_cell(^m, p, ^b, source, row, span) } else { shared3.own3(^m, p, ^b, source) }
+    cursor: if taken { taken_cell(^m, p, ^b, source, row, span) } else { shared3.own3(^m, p, ^b, source) }
     if shared3.failed2(b) || cursor < 0 { return }
     if !taken {
         b.fresh[cursor] = false
@@ -791,7 +791,7 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     ^item: -1
     owned: has_value && m.types[row].drop.id != U32{0}
     if has_value {
-        item = if taken { ir_taken_item(^m, p, ^b, cursor, row) } else { cursor_item(m, ^b, slot, row) }
+        item = if taken { taken_item(^m, p, ^b, cursor, row) } else { cursor_item(m, ^b, slot, row) }
         b.fresh[item] = false
     }
     if map_entries && variable_two == .Val(second) {
