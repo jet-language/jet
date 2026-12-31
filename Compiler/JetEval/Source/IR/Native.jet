@@ -1226,6 +1226,43 @@ priv native_encode_parts: fn(m: shared3.Module, fast: shared3.IRX64FastModule, o
     out
 }
 
+priv NativeDecoded: struct {
+    row: Int,
+    result: shared3.IRX64FunctionResult,
+}
+
+priv native_decode_range: fn(m: shared3.Module, fragments: Fragments, keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int) -> [NativeDecoded] {
+    ^done: [NativeDecoded]{}
+    done.try_reserve(end - start) !! ()
+    loop idx in start..<end {
+        row: rows[idx]
+        if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
+            if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
+                done.push(NativeDecoded{row: row, result: ^^decoded})
+            }
+        }
+    }
+    done
+}
+
+priv native_decode_parts: fn(m: shared3.Module, fragments: Fragments, keys: [incremental_x64.IRX64IncKey?], rows: [Int], start: Int, end: Int, workers: Int) -> [NativeDecoded] {
+    if workers <= 1 || end - start < 16 {
+        return native_decode_range(m, fragments, keys, rows, start, end)
+    }
+    left: workers /% 2
+    mid: start + (end - start) * left /% workers
+    ^out: [NativeDecoded]{}
+    jet_eval_decode_group: #Task(.Group) {
+        head: #Task native_decode_parts(m, fragments, keys, rows, start, mid, left)
+        tail: native_decode_parts(m, fragments, keys, rows, mid, end, workers - left)
+        first: threads_mod.compiler_threads_joined(head)
+        out.try_reserve(first.len() + tail.len()) !! ()
+        out.extend(^^first)
+        out.extend(^^tail)
+    }
+    out
+}
+
 priv NativeBinding: struct {
     hits: [{row: Int, slot: Int}]{[{row: Int, slot: Int}]{}},
     pending: [{row: Int, hash: String}]{[{row: Int, hash: String}]{}},
@@ -1316,6 +1353,7 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
     ^is_resident_hit: [Bool]{}
     is_resident_hit.try_reserve(count) !! ()
     outputs.try_reserve(count) !! ()
+    ^decode_rows: [Int]{}
     loop row in 0..<count {
         if !probe.live[row] {
             is_resident_hit.push(false)
@@ -1333,17 +1371,35 @@ priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.Co
             skip
         }
         is_resident_hit.push(false)
-        decoded: if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
-            incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key)
-        } else { None }
-        if decoded != None {
-            hits += 1
-            reused += m.functions[row].op.len()
-            keys[row] = None
-            outputs.push(^^decoded)
-            skip
-        }
         outputs.push(None)
+        if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
+            decode_rows.push(row)
+        }
+    }
+    if decode_rows.len() > 0 {
+        decode_workers: threads_mod.compiler_threads_admit(threads, decode_rows.len(), decode_rows.len(), 16, 0, 0)
+        if decode_workers > 1 && decode_rows.len() >= 16 {
+            ^decoded_list: native_decode_parts(m, fragments, keys, decode_rows, 0, decode_rows.len(), decode_workers)
+            loop {
+                item: decoded_list.pop() ?? break
+                row: item.row
+                hits += 1
+                reused += m.functions[row].op.len()
+                keys[row] = None
+                outputs[row] = Val(^^item.result)
+            }
+        } else {
+            loop row in decode_rows {
+                if keys[row] == .Val(key) && fragments.rows.has_key(key.hash) {
+                    if incremental_x64.x64_inc_decode(m, row, fragments.rows[key.hash], key) == .Val(decoded) {
+                        hits += 1
+                        reused += m.functions[row].op.len()
+                        keys[row] = None
+                        outputs[row] = Val(^^decoded)
+                    }
+                }
+            }
+        }
     }
     ^order: [Int]{}
     loop row in x64_module.x64_fast_order(weights) { if probe.live[row] && outputs[row] == None { order.push(row) } }
@@ -2718,11 +2774,13 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, calls: [
     }
     existing: batch.idle.len() + to_catchup.len()
     ^need: 0
-    // Reuse already-warm replicas for any 2+ item wave, but only pay new
-    // fork+SHM_LOAD spawn cost for rule waves or larger constant waves.
-    allow_spawn: has_rule || valid_len >= 5
+    // Reuse already-warm replicas and allow spawning replicas for any 2+ item
+    // wave (up to 15 replicas / 16 parallel lanes, matching `ways <= 16`) so
+    // small heavy constant waves (e.g. 2-4 independent core/driver builders)
+    // execute concurrently instead of serializing on 1 lane.
+    allow_spawn: has_rule || valid_len >= 2
     if allow_spawn && !batch.limited && want > existing {
-        budget: 8 - batch.spawned
+        budget: 15 - batch.spawned
         if budget > 0 {
             diff: want - existing
             need = if diff > budget { budget } else { diff }

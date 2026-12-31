@@ -182,7 +182,7 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
         if hoisted_core.len() == 1 {
             swap(^scopes.scratch.core, ^hoisted_core)
             used_hoisted_core = true
-        } else if program.core.len() == 1 && program.registration_graph.walk_workers <= 1 && threads != None {
+        } else if program.core.len() == 1 && (program.registration_graph.keep_direct || (program.registration_graph.walk_workers <= 1 && threads != None)) {
             scopes.scratch.core.push(shared3.core_worker(program.core[0]))
         }
         // The static-product markers bind their signatures in module scope.
@@ -324,8 +324,10 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
         if run.hoisted_core {
             swap(^hoisted_core, ^scopes.scratch.core)
         } else if scopes.scratch.core.pop() == .Val(done) {
-            ^marks: program.walk_marks[0].guard_edit()
-            shared3.core_worker_finish(^marks.value, ^^done)
+            if done.program_ready || done.marks.bodies.len() > 0 || done.marks.candidates.len() > 0 {
+                ^marks: program.walk_marks[0].guard_edit()
+                shared3.core_worker_finish(^marks.value, ^^done)
+            }
         }
     }
     shared3.check_registration_module_foreign(^type_delta, environment, program, module_index_value, ^module_result)
@@ -634,10 +636,9 @@ check_registration_module: fn(type_delta: ^[foundation.InternerDelta], environme
 // (sema_check_body_stream_lead): the program tables and memory plan stay with
 // the stream's threads and are read in place, so the module starts no method
 // wave of its own; a method body the stream did not check is checked here.
-check_registration_module_lent: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], pending_obligations: Bool, prepared: ^^PreparedBodies, counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> GraphModuleResult {
-    ^no_core: [CoreWorker]{}
-    run: check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, true, pending_obligations, prepared, None, ^no_core, counter_phase, trace_sink)
-    check_registration_module_tail(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, pending_obligations, ^no_core, counter_phase, trace_sink)
+check_registration_module_lent: fn(type_delta: ^[foundation.InternerDelta], environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index_value: Int, values: [ComptimeItemValue], pending_obligations: Bool, prepared: ^^PreparedBodies, hoisted_core: ^[CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> GraphModuleResult {
+    run: check_registration_module_head(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, values, true, pending_obligations, prepared, None, ^hoisted_core, counter_phase, trace_sink)
+    check_registration_module_tail(^type_delta, program.registration_graph.modules[environment.module_row].program.tables, run, ^environment, program, host_hooks, ^core_cache, memory_plan, module_index_value, pending_obligations, ^hoisted_core, counter_phase, trace_sink)
 }
 
 // Whether this compile refuses what no `jet` has built yet (the "not built

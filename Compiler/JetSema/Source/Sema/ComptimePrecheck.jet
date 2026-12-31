@@ -542,7 +542,7 @@ PRECHECK_MIN_BYTES_PER_THREAD: 4096
 // instead of serializing on one core.
 weight2: fn(source: shared3.ComptimeItemSource) -> Int {
     span_bytes: if source.span.end > source.span.start { source.span.end - source.span.start } else { 0 }
-    span_bytes + 256 + source.prepared.len() * 2048
+    span_bytes + 1024 + source.prepared.len() * 2048
 }
 
 // A comptime run pass's item checks, made ahead of the pass on the compiler
@@ -599,6 +599,7 @@ items2: fn(type_delta: ^[foundation.InternerDelta], environments: ^[shared3.Scop
         if row == module_positions.len() {
             module_identities.push(source.module_identity)
             module_positions.push([Int]{})
+            if !seed { total += 2048 }
         }
         module_positions[row].push(position)
     }
@@ -820,6 +821,7 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
                 work += weight
                 if weight > module_heaviest { module_heaviest = weight }
             }
+            work += 2048
             heaviest.push(module_heaviest)
         }
     } else {
@@ -837,6 +839,7 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
                 work += weight
                 if weight > module_heaviest { module_heaviest = weight }
             }
+            work += 2048
             heaviest.push(module_heaviest)
         }
     }
@@ -1167,9 +1170,11 @@ ComptimeWalkAnswer: struct {
 COMPTIME_WALK_SCRATCH_ROWS: 32768
 
 // The queued jobs of a started module, beyond one per thread on it, that
-// earn it another task (sema_comptime_walk_spawn): each task enters the
-// module itself, so one job left would not pay for the entry.
-COMPTIME_WALK_GROW_JOBS: 2
+// earn it another task (sema_comptime_walk_spawn): `comptime_base` caches
+// every module's `Shared<ScopeTable>` and `Shared<ComptimeModuleScope>` in
+// `ComptimeBases`, so assigning an idle core to even a single queued job
+// avoids tail serialization across large functions in the same module.
+COMPTIME_WALK_GROW_JOBS: 1
 
 // The threads a walk of `jobs` may use: as many as their work admits, or,
 // when the walk `grows` (the driver queues what each check reaches, so its

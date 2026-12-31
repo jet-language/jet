@@ -532,7 +532,8 @@ priv check_stream_module_finish_lent: fn(type_delta: ^[foundation.InternerDelta]
         worker_cache.inc_body_single_index = module_index_value
         worker_cache.inc_body_single = Val(file)
     }
-    checked: shared3.check_registration_module_lent(^type_delta, ^finish_env, prog_val.program, worker_hooks, ^worker_cache, prog_val.memory_plan, module_index_value, values, args.pending_obligations, ^^taken_bodies, "", None)
+    ^no_core: [shared3.CoreWorker]{}
+    checked: shared3.check_registration_module_lent(^type_delta, ^finish_env, prog_val.program, worker_hooks, ^worker_cache, prog_val.memory_plan, module_index_value, values, args.pending_obligations, ^^taken_bodies, ^no_core, "", None)
     if apart {
         ^demand: shared3.demand_drain(prog_val.program.registration_graph)
         note.finish_codec_demand = foundation.compiler_take_rows<shared3.CodecWant>(^demand.codecs)
@@ -1707,6 +1708,10 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
     // Resolve capture policy once per slot before lending the graph.
     ^apart: [loop _ in stream.waiting { false }]
     loop work in stream.waiting { apart[work.slot] = check_body_demand_apart(program, work.module_index) }
+    ^lead_core: [shared3.CoreWorker]{}
+    if program.core.len() == 1 && program.registration_graph.keep_direct {
+        lead_core.push(shared3.core_worker(program.core[0]))
+    }
     moved_program: replace(^program, shared3.program_tables_snapshot(^td_snap))
     moved_plan: replace(^memory_plan, shared3.Plan{functions: [shared3.Function]{}, positions: [shared3.Key:Int]{}, diagnostics: [foundation.Diagnostic]{}, complete: true})
     moved_prep: replace(^prep_environment, shared3.scope_environment_init(names.module_none(), "", "", "", shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{}))
@@ -1751,7 +1756,7 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
             if note.done {
                 stream_guard: shared_stream.guard_read()
                 prog_guard: stream_guard.value.program_shared.guard_read()
-                check_body_stream_done(^type_delta, ^environment, prog_guard.value.program, prog_guard.value.memory_plan, host_hooks, ^core_cache, stream_guard.value.args, values, ^stream, phase, note)
+                check_body_stream_done(^type_delta, ^environment, prog_guard.value.program, prog_guard.value.memory_plan, host_hooks, ^core_cache, stream_guard.value.args, values, ^stream, ^lead_core, phase, note)
             }
         }
     }
@@ -1764,6 +1769,12 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
             memory_plan = replace(^prog_edit.value.memory_plan, shared3.Plan{functions: [shared3.Function]{}, positions: [shared3.Key:Int]{}, diagnostics: [foundation.Diagnostic]{}, complete: true})
         }
         prep_environment = replace(^stream_edit.value.prep_environment, shared3.scope_environment_init(names.module_none(), "", "", "", shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{}))
+    }
+    if lead_core.pop() == .Val(done) {
+        if done.program_ready || done.marks.bodies.len() > 0 || done.marks.candidates.len() > 0 {
+            ^marks: program.walk_marks[0].guard_edit()
+            shared3.core_worker_finish(^marks.value, ^^done)
+        }
     }
     if !stream.parallel_finish && trace_sink == .Val(sink) { sink.progress("counters.{phase}.wave_jobs", stream_jobs, -1) }
 }
@@ -1782,7 +1793,7 @@ check_body_stream_progress: fn(stream: ^BodyStream, checked: Int, trace_sink: tr
 // A worker stop fails the stream (compiler_threads_failed). A module
 // needing host callbacks is checked here by the lead; a demand wave module's
 // check waits for its turn.
-check_body_stream_done: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, args: StreamFinishArgs, values: [shared3.ComptimeItemValue], stream: ^BodyStream, phase: String, note: ^^StreamNote) {
+check_body_stream_done: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, args: StreamFinishArgs, values: [shared3.ComptimeItemValue], stream: ^BodyStream, lead_core: ^[shared3.CoreWorker], phase: String, note: ^^StreamNote) {
     arrived: ^^note
     if arrived.failure == .Val(failure) { threads_mod.compiler_threads_failed(failure) }
     stream.job_total += arrived.added_jobs
@@ -1806,7 +1817,7 @@ check_body_stream_done: fn(type_delta: ^[foundation.InternerDelta], environment:
         bodies.started = ^^taken.started
         taken.started = None
         if bodies.scopes.len() > 0 { shared3.scope_adopt_types(program, ^type_delta, ^bodies.scopes[0]) }
-        checked: shared3.check_registration_module_lent(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, taken.module_index, values, args.pending_obligations, bodies, phase, None)
+        checked: shared3.check_registration_module_lent(^type_delta, ^environment, program, host_hooks, ^core_cache, memory_plan, taken.module_index, values, args.pending_obligations, bodies, ^lead_core, phase, None)
         taken.finished = Val(checked)
         stream.held_bytes -= stream.costs[next_slot]
         stream.lead += 1

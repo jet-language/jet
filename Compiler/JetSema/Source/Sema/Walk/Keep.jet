@@ -71,6 +71,7 @@ core_tables_slim: fn(t: foundation.ASTTables) -> foundation.ASTTables {
         pattern_a: t.pattern_a.copy(),
         extra: t.extra.copy(),
         ints: t.ints.copy(),
+        floats: t.floats.copy(),
         list_pattern: t.list_pattern.copy(),
         list_str_part: t.list_str_part.copy(),
         list_pat_slot: t.list_pat_slot.copy(),
@@ -269,8 +270,9 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
     if func.span.start < 0 || func.span.end <= func.span.start || func.span.end > program.core[0].files[at_module].source.len() { return None }
     row: core_function_row(^worker, program, environment, func, owner_key, kind, generics, ^type_delta)
     if row < 0 || row >= program.core[0].func_symbol.len() { return None }
-    if !core_machine_sig_eligible_c(^worker[0].mc_size, ^worker[0].mc_inline, program.core[0].program, program.core[0], row) {
-        ^_: core_left(^worker, func, 1108)
+    sig_why: core_machine_sig_reject_code(^worker[0].mc_size, ^worker[0].mc_inline, program.core[0].program, program.core[0], row)
+    if sig_why != 0 {
+        ^_: core_left(^worker, func, sig_why)
         return None
     }
     if !core_ast_eligible(tables, program.core[0].names.texts, func.body) {
@@ -284,8 +286,14 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         ^_: core_left(^worker, func, worker[0].body.why)
         return None
     }
-    if worker[0].body.reports.len() != 0 { return None }
-    if core_map_index(worker[0].body, worker[0].program) { return None }
+    if worker[0].body.reports.len() != 0 {
+        ^_: core_left(^worker, func, 1111)
+        return None
+    }
+    if core_map_index(worker[0].body, worker[0].program) {
+        ^_: core_left(^worker, func, 1112)
+        return None
+    }
     ^owed: core_tidy_owed(worker[0].body, worker[0].program, tables)
     // Lift 1106 (growing Int in a loop): Machine handles *, <<, and wrapping.
     if owed == 1106 { owed = 0 }
@@ -295,7 +303,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         return None
     }
     if !core_machine_eligible_c(^worker[0].mc_size, ^worker[0].mc_drop, ^worker[0].mc_settle, ^worker[0].mc_inline, worker[0].body, worker[0].program, program.core[0], tables, row, at_module) {
-        ^_: core_left(^worker, func, 1108)
+        ^_: core_left(^worker, func, 1110)
         return None
     }
     stand_in: core_finish_stand_in(^worker, program, environment, tables, func, row, owner_key, ^calls, ^references) ?? return None
@@ -432,7 +440,7 @@ core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts:
         return -1
     }
     if ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return -1 }
-    if ty == shared5.TYPE_INT || ty == shared5.TYPE_CHAR { return 8 }
+    if ty == shared5.TYPE_INT || ty == shared5.TYPE_CHAR || ty == shared5.TYPE_FLOAT { return 8 }
     if ty == shared5.TYPE_BOOL { return 1 }
     if shared5.type_sized(ty) { return 1 << (Int{ty - shared5.TYPE_SIZED} >> 1) }
     if ty == shared5.TYPE_STRING { return 24 }
@@ -448,6 +456,8 @@ core_machine_type_size_rec: fn(mc_size: ^[Int], program: shared5.Program, facts:
     row: Int{program.type_row[idx]}
     if kind == shared5.KIND_LIST {
         if core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit) >= 0 { res = 24 }
+    } else if kind == shared5.KIND_CORE && program.core_head[row] == program.heads.map {
+        if idx < facts.type_id.len() && !foundation.type_is_none(facts.type_id[idx]) { res = 24 }
     } else if kind == shared5.KIND_OPTION {
         if core_machine_type_size_rec(^mc_size, program, facts, U32{row}, depth - 1, ^sub_hit) >= 0 { res = 8 }
     } else if kind == shared5.KIND_STRUCT {
@@ -588,6 +598,7 @@ core_machine_placed_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Pr
     if ty == shared5.TYPE_STRING { return true }
     kind: program.type_kind[Int{ty}]
     if kind == shared5.KIND_LIST || kind == shared5.KIND_STRUCT { return true }
+    if kind == shared5.KIND_CORE && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.map { return true }
     if kind == shared5.KIND_ENUM { return core_machine_enum_inline_c(^mc_size, ^mc_inline, program, facts, ty) }
     false
 }
@@ -617,7 +628,7 @@ core_machine_has_drop_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8],
         return true
     }
     if ty == shared5.TYPE_INT || ty == shared5.TYPE_STRING { return true }
-    if ty == shared5.TYPE_BOOL || ty == shared5.TYPE_CHAR || shared5.type_sized(ty) { return false }
+    if ty == shared5.TYPE_BOOL || ty == shared5.TYPE_CHAR || ty == shared5.TYPE_FLOAT || shared5.type_sized(ty) { return false }
     idx: Int{ty}
     core_mc_ensure_u8(^mc_drop, program.type_kind.len())
     cached: mc_drop[idx]
@@ -628,7 +639,7 @@ core_machine_has_drop_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8],
     ^res: true
     kind: program.type_kind[idx]
     row: Int{program.type_row[idx]}
-    if kind == shared5.KIND_LIST {
+    if kind == shared5.KIND_LIST || (kind == shared5.KIND_CORE && program.core_head[row] == program.heads.map) {
         res = true
     } else if kind == shared5.KIND_OPTION {
         inner: U32{row}
@@ -686,7 +697,7 @@ core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[
         return true
     }
     if ty == shared5.TYPE_STRING { return true }
-    if core_machine_simple(ty) || ty == shared5.TYPE_CHAR { return false }
+    if core_machine_simple(ty) || ty == shared5.TYPE_CHAR || ty == shared5.TYPE_FLOAT { return false }
     idx: Int{ty}
     core_mc_ensure_u8(^mc_settle, program.type_kind.len())
     cached: mc_settle[idx]
@@ -697,7 +708,7 @@ core_machine_needs_settle_rec: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[
     ^res: true
     kind: program.type_kind[idx]
     row: Int{program.type_row[idx]}
-    if kind == shared5.KIND_LIST {
+    if kind == shared5.KIND_LIST || (kind == shared5.KIND_CORE && program.core_head[row] == program.heads.map) {
         res = true
     } else if kind == shared5.KIND_OPTION {
         res = !core_machine_option_word(program, U32{row})
@@ -766,7 +777,15 @@ core_machine_rooted: fn(body: shared5.Body, n: Int) -> Bool {
 
 core_machine_changes: fn(body: shared5.Body, program: shared5.Program, from: Int, to: Int) -> Bool {
     loop n in from..to {
-        if body.node_kind[n] == shared5.NODE_METHOD && program.methods.row_access[Int{body.node_a[n]}] == shared5.ACCESS_CHANGE { return true }
+        if body.node_kind[n] == shared5.NODE_EXCHANGE && body.node_b[n] <= U32{1} { return true }
+        if body.node_kind[n] == shared5.NODE_METHOD {
+            mrow: Int{body.node_a[n]}
+            if program.methods.row_access[mrow] == shared5.ACCESS_CHANGE { return true }
+            loop at in Int{program.methods.row_start[mrow]}..<Int{program.methods.row_start[mrow + 1]} {
+                if program.methods.arg_access[at] == shared5.ACCESS_CHANGE { return true }
+            }
+            skip
+        }
         if body.node_kind[n] != shared5.NODE_CALL || body.node_type[n] == shared5.TYPE_UNIT { skip }
         callee: Int{body.node_b[n]}
         loop at in Int{program.func_start[callee]}..<Int{program.func_start[callee + 1]} {
@@ -810,18 +829,45 @@ core_machine_nonzero: fn(body: shared5.Body, facts: CoreFacts, tables: foundatio
     body.node_kind[node] == shared5.NODE_LITERAL && body.node_b[node] == U32{0} && tables.ints[Int{body.node_a[node]}] > 0
 }
 
-// Fast O(params) signature pre-filter before resetting or walking a body.
-core_machine_sig_eligible_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
-    if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return false }
+// Returns 0 if signature is eligible, else specific refusal code (1120..1128) for trace profiling:
+// 1120=func_marks, 1121=KIND_RESULT return, 1122=return type, 1123=param struct/enum field,
+// 1124=param KIND_CORE non-Map, 1125=param KIND_FN/TUPLE/OTHER, 1126=param core_home, 1127=param mode, 1128=other param type.
+core_machine_type_reject_kind: fn(program: shared5.Program, facts: CoreFacts, ty: U32) -> Int {
+    if ty == shared5.TYPE_NONE || Int{ty} >= program.type_kind.len() { return 1128 }
+    kind: program.type_kind[Int{ty}]
+    if kind == shared5.KIND_LIST || kind == shared5.KIND_OPTION {
+        return core_machine_type_reject_kind(program, facts, program.type_row[Int{ty}])
+    }
+    if kind == shared5.KIND_CORE {
+        row: Int{program.type_row[Int{ty}]}
+        if program.core_head[row] == program.heads.map { return 1123 }
+        return 1124
+    }
+    if kind == shared5.KIND_STRUCT || kind == shared5.KIND_ENUM {
+        if program.core_home.get(ty) != None { return 1126 }
+        return 1123
+    }
+    1125
+}
+
+core_machine_sig_reject_code: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, function: Int) -> Int {
+    if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return 1120 }
     res: program.func_result[function]
-    if res == shared5.TYPE_NONE || program.type_kind[Int{res}] == shared5.KIND_RESULT { return false }
-    if res != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, res, 16) { return false }
+    if res == shared5.TYPE_NONE { return 1122 }
+    if program.type_kind[Int{res}] == shared5.KIND_RESULT { return 1121 }
+    if res != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, res, 16) { return 1122 }
     loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
         pt: program.param_type[at]
         pty: pt & shared5.PARAM_TYPE
-        if !core_machine_type_c(^mc_size, program, facts, pty, 16) || !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return false }
+        if !core_machine_type_c(^mc_size, program, facts, pty, 16) { return core_machine_type_reject_kind(program, facts, pty) }
+        if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return 1127 }
     }
-    true
+    0
+}
+
+// Fast O(params) signature pre-filter before resetting or walking a body.
+core_machine_sig_eligible_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
+    core_machine_sig_reject_code(^mc_size, ^mc_inline, program, facts, function) == 0
 }
 
 core_machine_sig_eligible: fn(program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
@@ -958,7 +1004,7 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32
         .Binary -> {
             base: Int{tables.expr_a[row]}
             op: Int{tables.extra[base]}
-            if op == 3 || op == 7 || op == 19 { return false }
+            if op == 7 || op == 19 { return false }
             core_ast_expr_ok(tables, names, tables.extra[base + 1], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 2], depth - 1)
         }
         .Index -> {
@@ -1070,7 +1116,9 @@ core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32
             if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, depth - 1) { return false }
             core_ast_if_val_ok(tables, names, tables.extra[base + 6], depth - 1)
         }
-        .Float | .Lambda | .MapLit | .Slice | .Range | .Try | .Ok | .Err | .OptField | .OptMethodCall | .Deref | .RawOf | .PtrFromAddr | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit | .Pipe | .Todo | .ComptimeName | .Tainted | .NoElse | .Unit | .Copy | .Place | .UnitLit | .TypeValue | .TupleLit | .StructLit | .CallValue -> false
+        .Float -> tables.extra[Int{tables.expr_a[row]} + 1] == U32{0}
+        .Place -> foundation.ast_dec_place_access(tables.expr_b[row]) == foundation.PlaceAccess.Take && core_ast_expr_ok(tables, names, tables.expr_a[row], depth - 1)
+        .Lambda | .MapLit | .Slice | .Range | .Try | .Ok | .Err | .OptField | .OptMethodCall | .Deref | .RawOf | .PtrFromAddr | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit | .Pipe | .Todo | .ComptimeName | .Tainted | .NoElse | .Unit | .Copy | .UnitLit | .TypeValue | .TupleLit | .StructLit | .CallValue -> false
     }
 }
 
@@ -1118,7 +1166,36 @@ core_machine_unsafe_rhs_pattern: fn(body: shared5.Body, program: shared5.Program
     core_machine_unsafe_rhs_pattern_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, tables, node)
 }
 
-core_machine_method_c: fn(mc_size: ^[Int], body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
+core_machine_is_range_bound: fn(body: shared5.Body, slot: Int) -> Bool {
+    loop s in 0..<body.stmt_kind.len() {
+        if body.stmt_kind[s] != shared5.STMT_RANGE { skip }
+        to: Int{body.list[Int{body.stmt_value[s]} + 1]}
+        if body.node_kind[to] == shared5.NODE_LOCAL && Int{body.node_a[to]} == slot { return true }
+    }
+    false
+}
+
+core_machine_is_float_literal: fn(tables: foundation.ASTTables, expr: U32) -> Bool {
+    erow: core_unwrap_paren_expr(tables, expr)
+    erow >= 0 && tables.expr_tag[erow] == .Float
+}
+
+core_machine_is_float_unary: fn(tables: foundation.ASTTables, expr: U32) -> Bool {
+    erow: core_unwrap_paren_expr(tables, expr)
+    erow >= 0 && tables.expr_tag[erow] == .Unary
+}
+
+core_machine_write_arg_ok_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], arg_node: Int, pty: U32) -> Bool {
+    akind: body.node_kind[arg_node]
+    if akind == shared5.NODE_LOCAL {
+        aslot: Int{body.node_a[arg_node]}
+        if aslot < indirect_param.len() && indirect_param[aslot] { return true }
+        return body.node_type[arg_node] == body.local_type[aslot] && !core_machine_has_drop_c(^mc_size, ^mc_drop, ^mc_inline, program, facts, pty, 16) && !core_machine_is_range_bound(body, aslot)
+    }
+    akind == shared5.NODE_FIELD || akind == shared5.NODE_INDEX
+}
+
+core_machine_method_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_inline: ^[U8], body: shared5.Body, program: shared5.Program, facts: CoreFacts, indirect_param: [Bool], n: Int, wild: ^Bool) -> Bool {
     method_row: Int{body.node_a[n]}
     ty: body.node_type[n]
     if ty == shared5.TYPE_NEVER || (ty != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, ty, 16)) { return false }
@@ -1126,7 +1203,7 @@ core_machine_method_c: fn(mc_size: ^[Int], body: shared5.Body, program: shared5.
     // Join.jet:join_method resolves only rows backed by a Core symbol.
     if method_row >= facts.row_symbol.len() || types.symbol_is_none(facts.row_symbol[method_row]) { return false }
     written: program.methods.row_owner[method_row] >= shared5.OWNER_NAMED && (method_row < program.methods.static_first || method_row >= program.methods.static_end)
-    if !core_machine_simple(ty) && ty != shared5.TYPE_CHAR && (program.methods.row_lends[method_row] != U8{0} || (written && program.methods.row_lent[method_row])) { return false }
+    if !core_machine_simple(ty) && ty != shared5.TYPE_CHAR && ty != shared5.TYPE_FLOAT && (program.methods.row_lends[method_row] != U8{0} || (written && program.methods.row_lent[method_row])) { return false }
     if program.methods.row_access[method_row] == shared5.ACCESS_CHANGE { wild = true }
     count: Int{program.methods.row_max[method_row]}
     start: Int{body.node_b[n]}
@@ -1138,6 +1215,13 @@ core_machine_method_c: fn(mc_size: ^[Int], body: shared5.Body, program: shared5.
         before = child
         part: body.node_type[child]
         if part != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, part, 16) { return false }
+        access: if at == 0 { program.methods.row_access[method_row] } else { program.methods.arg_access[Int{program.methods.row_start[method_row]} + at - 1] }
+        if part != shared5.TYPE_UNIT && access == shared5.ACCESS_CHANGE {
+            wild = true
+            if !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, part) {
+                if !core_machine_write_arg_ok_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, child, part) { return false }
+            }
+        }
     }
     if wild && core_machine_crossed(body, program, start, count + 1, n) { return false }
     true
@@ -1145,7 +1229,9 @@ core_machine_method_c: fn(mc_size: ^[Int], body: shared5.Body, program: shared5.
 
 core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
     ^mc_size: [Int]{}
-    core_machine_method_c(^mc_size, body, program, facts, n, ^wild)
+    ^mc_drop: [U8]{}
+    ^mc_inline: [U8]{}
+    core_machine_method_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, [Bool]{}, n, ^wild)
 }
 
 core_machine_test_row: fn(body: shared5.Body, from: Int, node: U32) -> Int {
@@ -1280,7 +1366,6 @@ core_machine_param_mode_ok_c: fn(mc_size: ^[Int], mc_inline: ^[U8], program: sha
     mode: pt & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)
     if mode == U32{0} { return true }
     pty: pt & shared5.PARAM_TYPE
-    if (mode & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) { return false }
     if (mode & shared5.PARAM_TAKE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) && !core_machine_boxed_c(^mc_size, ^mc_inline, program, facts, pty) { return false }
     true
 }
@@ -1295,57 +1380,69 @@ core_machine_is_none: fn(body: shared5.Body, program: shared5.Program, node: Int
     body.node_kind[node] == shared5.NODE_VALUE && body.node_b[node] == U32{0} && program.type_kind[Int{body.node_type[node]}] == shared5.KIND_OPTION
 }
 
-core_machine_needs_hoist: fn(body: shared5.Body, n: Int) -> Bool {
+core_machine_needs_hoist: fn(body: shared5.Body, indirect_param: [Bool], n: Int) -> Bool {
     kind: body.node_kind[n]
     if kind == shared5.NODE_CHOICE { return false }
-    if kind == shared5.NODE_LOCAL && body.node_type[n] == body.local_type[Int{body.node_a[n]}] { return false }
+    if kind == shared5.NODE_LOCAL && body.node_type[n] == body.local_type[Int{body.node_a[n]}] {
+        slot: Int{body.node_a[n]}
+        if slot >= indirect_param.len() || !indirect_param[slot] { return false }
+    }
     true
 }
 
-core_machine_hoist_mark: fn(body: shared5.Body, program: shared5.Program, is_list_op: [Bool], refs: [Int], n: Int, hoisted: ^[Bool]) {
+core_machine_hoist_mark: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables, indirect_param: [Bool], is_list_op: [Bool], refs: [Int], n: Int, hoisted: ^[Bool]) {
     if n < 0 || n >= body.node_kind.len() || hoisted[n] { return }
     kind: body.node_kind[n]
     ty: body.node_type[n]
     a: Int{body.node_a[n]}
     b: Int{body.node_b[n]}
     if kind == shared5.NODE_MOVE || kind == shared5.NODE_COPY || kind == shared5.NODE_CONVERT || kind == shared5.NODE_OVERFLOW || kind == shared5.NODE_FIELD || kind == shared5.NODE_PATTERN || kind == shared5.NODE_FALLBACK || kind == shared5.NODE_STOP {
-        core_machine_hoist_mark(body, program, is_list_op, refs, a, ^hoisted)
+        core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted)
     } else if kind == shared5.NODE_INDEX {
-        core_machine_hoist_mark(body, program, is_list_op, refs, a, ^hoisted)
-        core_machine_hoist_mark(body, program, is_list_op, refs, b, ^hoisted)
+        core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted)
+        core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, b, ^hoisted)
     } else if shared5.binary_kind(kind) {
-        core_machine_hoist_mark(body, program, is_list_op, refs, a, ^hoisted)
-        if Int{kind - shared5.NODE_BINARY} < 20 { core_machine_hoist_mark(body, program, is_list_op, refs, b, ^hoisted) }
+        core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted)
+        if Int{kind - shared5.NODE_BINARY} < 20 { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, b, ^hoisted) }
     } else if kind == shared5.NODE_LIST || kind == shared5.NODE_TEXT {
-        loop k in a..<(a + b) { core_machine_hoist_mark(body, program, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
+        loop k in a..<(a + b) { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
     } else if kind == shared5.NODE_CALL {
         if is_list_op[n] {
-            core_machine_hoist_mark(body, program, is_list_op, refs, a, ^hoisted)
-            if b > 0 { core_machine_hoist_mark(body, program, is_list_op, refs, b - 1, ^hoisted) }
+            core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted)
+            if b > 0 { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, b - 1, ^hoisted) }
         } else {
             cnt: Int{program.func_start[b + 1] - program.func_start[b]}
-            loop k in a..<(a + cnt) { core_machine_hoist_mark(body, program, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
+            loop k in a..<(a + cnt) { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
         }
     } else if kind == shared5.NODE_METHOD {
         cnt: Int{program.methods.row_max[a]} + 1
-        loop k in b..<(b + cnt) { core_machine_hoist_mark(body, program, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
+        loop k in b..<(b + cnt) { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
+    } else if kind == shared5.NODE_EXCHANGE {
+        if b <= 1 {
+            core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[a]}, ^hoisted)
+            core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[a + 1]}, ^hoisted)
+        } else if b == 2 {
+            core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted)
+        }
     } else if kind == shared5.NODE_VALUE {
         if ty == shared5.TYPE_NEVER || (ty == shared5.TYPE_BOOL && b == 0) {
+        } else if ty == shared5.TYPE_FLOAT {
+            if core_machine_is_float_unary(tables, body.node_expr[n]) { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted) }
         } else if b == 3 || core_machine_simple(ty) || ty == shared5.TYPE_CHAR {
-            core_machine_hoist_mark(body, program, is_list_op, refs, a, ^hoisted)
+            core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted)
         } else if program.type_kind[Int{ty}] == shared5.KIND_OPTION {
-            if b == 1 { core_machine_hoist_mark(body, program, is_list_op, refs, a, ^hoisted) }
+            if b == 1 { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, a, ^hoisted) }
         } else if program.type_kind[Int{ty}] == shared5.KIND_LIST || program.type_kind[Int{ty}] == shared5.KIND_STRUCT {
-            loop k in a..<(a + b) { core_machine_hoist_mark(body, program, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
+            loop k in a..<(a + b) { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
         } else if program.type_kind[Int{ty}] == shared5.KIND_ENUM {
             pcnt: Int{program.payload_start[b + 1] - program.payload_start[b]}
-            loop k in a..<(a + pcnt) { core_machine_hoist_mark(body, program, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
+            loop k in a..<(a + pcnt) { core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, Int{body.list[k]}, ^hoisted) }
         }
     }
-    if refs[n] >= 2 && core_machine_needs_hoist(body, n) { hoisted[n] = true }
+    if refs[n] >= 2 && core_machine_needs_hoist(body, indirect_param, n) { hoisted[n] = true }
 }
 
-core_machine_hoist_ok: fn(body: shared5.Body, program: shared5.Program, is_list_op: [Bool], test_of: [Int]) -> Bool {
+core_machine_hoist_ok: fn(body: shared5.Body, program: shared5.Program, tables: foundation.ASTTables, indirect_param: [Bool], is_list_op: [Bool], test_of: [Int]) -> Bool {
     ncount: body.node_kind.len()
     ^refs: [loop _ in 0..<ncount { 0 }]
     loop n in 0..<ncount {
@@ -1374,8 +1471,17 @@ core_machine_hoist_ok: fn(body: shared5.Body, program: shared5.Program, is_list_
         } else if kind == shared5.NODE_METHOD {
             cnt: Int{program.methods.row_max[a]} + 1
             loop k in b..<(b + cnt) { refs[Int{body.list[k]}] += 1 }
+        } else if kind == shared5.NODE_EXCHANGE {
+            if b <= 1 {
+                refs[Int{body.list[a]}] += 1
+                refs[Int{body.list[a + 1]}] += 1
+            } else if b == 2 {
+                refs[a] += 1
+            }
         } else if kind == shared5.NODE_VALUE {
             if ty == shared5.TYPE_NEVER || (ty == shared5.TYPE_BOOL && b == 0) {
+            } else if ty == shared5.TYPE_FLOAT {
+                if core_machine_is_float_unary(tables, body.node_expr[n]) { refs[a] += 1 }
             } else if b == 3 || core_machine_simple(ty) || ty == shared5.TYPE_CHAR {
                 refs[a] += 1
             } else if program.type_kind[Int{ty}] == shared5.KIND_OPTION {
@@ -1409,7 +1515,7 @@ core_machine_hoist_ok: fn(body: shared5.Body, program: shared5.Program, is_list_
     }
     ^has_shared: false
     loop n in 0..<ncount {
-        if refs[n] >= 2 && core_machine_needs_hoist(body, n) {
+        if refs[n] >= 2 && core_machine_needs_hoist(body, indirect_param, n) {
             has_shared = true
             break
         }
@@ -1418,10 +1524,10 @@ core_machine_hoist_ok: fn(body: shared5.Body, program: shared5.Program, is_list_
     ^hoisted: [loop _ in 0..<ncount { false }]
     loop s in 0..<body.stmt_kind.len() {
         if body.stmt_kind[s] != shared5.STMT_IF { skip }
-        core_machine_hoist_mark(body, program, is_list_op, refs, test_of[s], ^hoisted)
+        core_machine_hoist_mark(body, program, tables, indirect_param, is_list_op, refs, test_of[s], ^hoisted)
     }
     loop n in 0..<ncount {
-        if refs[n] >= 2 && core_machine_needs_hoist(body, n) && !hoisted[n] { return false }
+        if refs[n] >= 2 && core_machine_needs_hoist(body, indirect_param, n) && !hoisted[n] { return false }
     }
     true
 }
@@ -1442,11 +1548,13 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
     if body.fails != shared5.TYPE_NONE || body.opened.len() > 0 { return false }
     if body.returns != shared5.TYPE_UNIT && !core_machine_type_c(^mc_size, program, facts, body.returns, 16) { return false }
     params: Int{program.func_start[function + 1] - program.func_start[function]}
+    ^indirect_param: [Bool]{}
     loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
         pt: program.param_type[at]
         pty: pt & shared5.PARAM_TYPE
         if !core_machine_type_c(^mc_size, program, facts, pty, 16) { return false }
         if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, pt) { return false }
+        indirect_param.push((pt & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty))
     }
     loop ty in body.local_type {
         if !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
@@ -1461,6 +1569,10 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
         a: Int{body.node_a[n]}
         b: Int{body.node_b[n]}
         if kind == shared5.NODE_LOCAL {
+            if a < indirect_param.len() && indirect_param[a] {
+                if ty != body.local_type[a] { return false }
+                skip
+            }
             if body.node_type[n] != body.local_type[a] && body.node_taken[n] == U8{1} { return false }
             skip
         }
@@ -1485,17 +1597,70 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             if wild && core_machine_crossed(body, program, a, count, n) { return false }
             loop at in first..<Int{program.func_start[b + 1]} {
                 into: program.param_type[at]
-                if !core_machine_type_c(^mc_size, program, facts, into & shared5.PARAM_TYPE, 16) { return false }
+                pty: into & shared5.PARAM_TYPE
+                if !core_machine_type_c(^mc_size, program, facts, pty, 16) { return false }
                 if (into & (shared5.PARAM_WRITE | shared5.PARAM_TAKE)) == U32{0} { skip }
                 if !core_machine_param_mode_ok_c(^mc_size, ^mc_inline, program, facts, into) { return false }
+                if (into & shared5.PARAM_WRITE) != U32{0} && !core_machine_placed_c(^mc_size, ^mc_inline, program, facts, pty) {
+                    arg_raw: body.list[a + at - first]
+                    if arg_raw == shared5.FIELD_OPEN || !core_machine_write_arg_ok_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, Int{arg_raw}, pty) { return false }
+                }
                 if (into & shared5.PARAM_WRITE) != U32{0} && ty != shared5.TYPE_UNIT { wild = true }
             }
             if program.func_marks[b] & ~(shared5.MARK_ROW | shared5.MARK_INLINE) != shared5.MARK_KNOWN { return false }
             skip
         }
         if kind == shared5.NODE_METHOD {
-            if !core_machine_method_c(^mc_size, body, program, facts, n, ^wild) { return false }
+            if !core_machine_method_c(^mc_size, ^mc_drop, ^mc_inline, body, program, facts, indirect_param, n, ^wild) { return false }
             skip
+        }
+        if kind == shared5.NODE_EXCHANGE {
+            if b == 2 {
+                if ty != shared5.TYPE_UNIT { return false }
+                skip
+            }
+            if b == 0 {
+                p_row: Int{body.list[a]}
+                v_row: Int{body.list[a + 1]}
+                if ty == shared5.TYPE_UNIT || !core_machine_type_c(^mc_size, program, facts, ty, 16) { return false }
+                if body.node_type[p_row] != ty || body.node_type[v_row] != ty { return false }
+                pkind: body.node_kind[p_row]
+                if pkind != shared5.NODE_LOCAL && pkind != shared5.NODE_FIELD && pkind != shared5.NODE_INDEX { return false }
+                if wild && !core_machine_steady(body, p_row) && core_machine_changes(body, program, p_row + 1, v_row) { return false }
+                lplaced: core_machine_placed_c(^mc_size, ^mc_inline, program, facts, ty)
+                if lplaced && core_machine_far(body, p_row) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ty, 16) { return false }
+                if !lplaced && pkind == shared5.NODE_LOCAL {
+                    slot: Int{body.node_a[p_row]}
+                    if (slot >= indirect_param.len() || !indirect_param[slot]) && core_machine_is_range_bound(body, slot) { return false }
+                }
+                wild = true
+                skip
+            }
+            if b == 1 {
+                if ty != shared5.TYPE_UNIT { return false }
+                p1: Int{body.list[a]}
+                p2: Int{body.list[a + 1]}
+                ety: body.node_type[p1]
+                if ety == shared5.TYPE_UNIT || body.node_type[p2] != ety || !core_machine_type_c(^mc_size, program, facts, ety, 16) { return false }
+                k1: body.node_kind[p1]
+                k2: body.node_kind[p2]
+                if (k1 != shared5.NODE_LOCAL && k1 != shared5.NODE_FIELD && k1 != shared5.NODE_INDEX) || (k2 != shared5.NODE_LOCAL && k2 != shared5.NODE_FIELD && k2 != shared5.NODE_INDEX) { return false }
+                if wild && !core_machine_steady(body, p1) && core_machine_changes(body, program, p1 + 1, p2) { return false }
+                eplaced: core_machine_placed_c(^mc_size, ^mc_inline, program, facts, ety)
+                if eplaced && (core_machine_far(body, p1) || core_machine_far(body, p2)) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, ety, 16) { return false }
+                if !eplaced {
+                    if k1 == shared5.NODE_LOCAL {
+                        s1: Int{body.node_a[p1]}
+                        if (s1 >= indirect_param.len() || !indirect_param[s1]) && core_machine_is_range_bound(body, s1) { return false }
+                    }
+                    if k2 == shared5.NODE_LOCAL {
+                        s2: Int{body.node_a[p2]}
+                        if (s2 >= indirect_param.len() || !indirect_param[s2]) && core_machine_is_range_bound(body, s2) { return false }
+                    }
+                }
+                skip
+            }
+            return false
         }
         if kind == shared5.NODE_TEXT {
             if ty != shared5.TYPE_STRING { return false }
@@ -1595,6 +1760,10 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             loop at in a..<(a + b) { if body.list[at] == shared5.FIELD_OPEN { return false } }
             skip
         }
+        if kind == shared5.NODE_MAP {
+            if b != 0 || program.type_kind[Int{ty}] != shared5.KIND_CORE || program.core_head[Int{program.type_row[Int{ty}]}] != program.heads.map { return false }
+            skip
+        }
         if kind == shared5.NODE_CHAR { skip }
         if kind == shared5.NODE_PATTERN {
             sub_ty: body.node_type[a]
@@ -1621,8 +1790,13 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
         }
         if shared5.binary_kind(kind) {
             op: Int{kind - shared5.NODE_BINARY}
-            if op == 3 || op == 7 || op == 19 { return false }
             under: body.node_type[a]
+            if under == shared5.TYPE_FLOAT {
+                if op != 0 && op != 1 && op != 2 && op != 3 && (op < 15 || op > 18) { return false }
+                if wild && core_machine_disturbed(body, program, a, b) { return false }
+                skip
+            }
+            if op == 3 || op == 7 || op == 19 { return false }
             if op == 13 || op == 14 {
                 if core_machine_simple(under) || under == shared5.TYPE_CHAR || under == shared5.TYPE_STRING || core_machine_unit_enum(program, under) {
                 } else if program.type_kind[Int{under}] == shared5.KIND_OPTION {
@@ -1683,6 +1857,11 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
                 if a + 1 != n || b > 2 || body.node_type[a] != ty || (ty == shared5.TYPE_BOOL) != (b == 1) { return false }
                 skip
             }
+            if ty == shared5.TYPE_FLOAT {
+                if core_machine_is_float_literal(tables, body.node_expr[n]) { skip }
+                if core_machine_is_float_unary(tables, body.node_expr[n]) && b == 0 && a + 1 == n && body.node_type[a] == shared5.TYPE_FLOAT { skip }
+                return false
+            }
             tkind: program.type_kind[Int{ty}]
             if tkind == shared5.KIND_LIST {
                 erow: core_unwrap_paren_expr(tables, body.node_expr[n])
@@ -1727,11 +1906,16 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
             shared5.STMT_LET | shared5.STMT_RETURN | shared5.STMT_CALL -> {}
             shared5.STMT_SET -> {
                 lty: body.node_type[local]
+                if lty == shared5.TYPE_FLOAT {
+                    srow: Int{body.stmt_syntax[s] - tables.stmt_base}
+                    if srow >= 0 && srow < tables.stmt_a.len() && tables.extra[Int{tables.stmt_a[srow]} + 1] != U32{0} { return false }
+                }
                 lplaced: core_machine_placed_c(^mc_size, ^mc_inline, program, facts, lty)
+                indirect_loc: body.node_kind[local] == shared5.NODE_LOCAL && Int{body.node_a[local]} < indirect_param.len() && indirect_param[Int{body.node_a[local]}]
                 if body.node_kind[local] != shared5.NODE_LOCAL {
                     if body.node_kind[local] != shared5.NODE_FIELD && body.node_kind[local] != shared5.NODE_INDEX { return false }
                     if wild && !core_machine_steady(body, local) && core_machine_changes(body, program, local + 1, value) { return false }
-                } else if !lplaced {
+                } else if !lplaced && !indirect_loc {
                     if core_machine_bounds(frames, body, Int{body.node_a[local]}) { return false }
                 }
                 if lplaced && core_machine_far(body, local) && core_machine_needs_settle_c(^mc_size, ^mc_drop, ^mc_settle, ^mc_inline, program, facts, lty, 16) { return false }
@@ -1822,7 +2006,7 @@ core_machine_eligible_c: fn(mc_size: ^[Int], mc_drop: ^[U8], mc_settle: ^[U8], m
         }
     }
     if !core_machine_div_fallbacks_ok(body, program, tables, is_list_op) { return false }
-    core_machine_hoist_ok(body, program, is_list_op, test_of)
+    core_machine_hoist_ok(body, program, tables, indirect_param, is_list_op, test_of)
 }
 
 // 0 = unsupported, 1 = Return(None), 2 = Return(Val), 3 = Break, 4 = Continue, 5 = Panic.
@@ -1872,8 +2056,17 @@ core_machine_collect_div_fb: fn(body: shared5.Body, program: shared5.Program, ta
     } else if kind == shared5.NODE_METHOD {
         cnt: Int{program.methods.row_max[a]} + 1
         loop k in b..<(b + cnt) { core_machine_collect_div_fb(body, program, tables, is_list_op, Int{body.list[k]}, ^visited, ^out) }
+    } else if kind == shared5.NODE_EXCHANGE {
+        if b <= 1 {
+            core_machine_collect_div_fb(body, program, tables, is_list_op, Int{body.list[a]}, ^visited, ^out)
+            core_machine_collect_div_fb(body, program, tables, is_list_op, Int{body.list[a + 1]}, ^visited, ^out)
+        } else if b == 2 {
+            core_machine_collect_div_fb(body, program, tables, is_list_op, a, ^visited, ^out)
+        }
     } else if kind == shared5.NODE_VALUE {
         if ty == shared5.TYPE_NEVER || (ty == shared5.TYPE_BOOL && b == 0) {
+        } else if ty == shared5.TYPE_FLOAT {
+            if core_machine_is_float_unary(tables, body.node_expr[n]) { core_machine_collect_div_fb(body, program, tables, is_list_op, a, ^visited, ^out) }
         } else if b == 3 || core_machine_simple(ty) || ty == shared5.TYPE_CHAR {
             core_machine_collect_div_fb(body, program, tables, is_list_op, a, ^visited, ^out)
         } else if program.type_kind[Int{ty}] == shared5.KIND_OPTION {

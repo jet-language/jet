@@ -29,6 +29,7 @@ use {
     lib: jet_foundation.jet_lib
     library_mod: library
     marker_names: jet_foundation.marker_names
+    mem: core.mem
     names_mod: jet_foundation.names
     prelude_markers: jet_foundation.prelude_markers
     syntax_registry: jet_foundation.syntax_registry
@@ -4368,96 +4369,28 @@ effect_storage_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.
     effect_storage_range_with(modules, inputs, function_nodes, nodes, calls, raw_words, tracked_names, EffectStorageReachIndex{}, from, to, ^state_seen, ^state_visited, ^diagnostics)
 }
 
-priv effect_storage_range_with: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable, reach_idx: EffectStorageReachIndex, from: Int, to: Int, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[foundation.Diagnostic]) {
-    // 2-5. Task combinators, parallel callbacks, unscoped spawns, and lexical
-    // `#Task(.Group)` transitive races.
-    loop input_index in from..<to {
-        module_row: inputs[input_index]
-        ^module_diags: [foundation.Diagnostic]{}
-        loop (fn_index, function) in modules[module_row.module_index].functions {
-            owner: function_nodes[input_index][fn_index]
-            ^combinator_spawns: [Int:Bool]{}
-            ^indexed_spawns: false
-            ^has_tracked_ref: false
-            loop (node_offset, item_node) in function.tree.nodes {
-                if item_node.kind == .ConstRef(symbol_id) {
-                    if !has_tracked_ref {
-                        if effect_run_key(calls.symbols, symbol_id) == .Val(key) && names_mod.name_find(tracked_names, foundation.symbol_key_leaf(key)) != None {
-                            has_tracked_ref = true
-                        }
+priv effect_storage_check_function: fn(function: foundation.FnBody, owner: Int, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable, reach_idx: EffectStorageReachIndex, state_seen: ^[Bool], state_visited: ^[Int], module_diags: ^[foundation.Diagnostic]) {
+    ^combinator_spawns: [Int:Bool]{}
+    ^indexed_spawns: false
+    ^has_tracked_ref: false
+    loop (node_offset, item_node) in function.tree.nodes {
+        if item_node.kind == .ConstRef(symbol_id) {
+            if !has_tracked_ref {
+                if effect_run_key(calls.symbols, symbol_id) == .Val(key) && names_mod.name_find(tracked_names, foundation.symbol_key_leaf(key)) != None {
+                    has_tracked_ref = true
+                }
+            }
+        } else if item_node.kind == .Wide(slot) {
+            if function.tree.wide_nodes[slot] == .CoreClosureCall(closure_kind) {
+                if closure_kind == .Spawn(group, _, _, executable) {
+                    if !indexed_spawns {
+                        effect_index_combinator_spawns(function.tree, ^combinator_spawns)
+                        indexed_spawns = true
                     }
-                } else if item_node.kind == .Wide(slot) {
-                    if function.tree.wide_nodes[slot] == .CoreClosureCall(closure_kind) {
-                        if closure_kind == .Spawn(group, _, _, executable) {
-                            if !indexed_spawns {
-                                effect_index_combinator_spawns(function.tree, ^combinator_spawns)
-                                indexed_spawns = true
-                            }
-                            if combinator_spawns.get(node_offset) != None {
-                                ^targets: [Int]{}
-                                effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
-                                if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
-                                ^reported_write: false
-                                ^reported_non_sendable: false
-                                loop target in targets {
-                                    if !reported_write {
-                                        write_path: effect_tracked_storage_write_path_in(nodes, target, raw_words, reach_idx, ^state_seen, ^state_visited)
-                                        loop row in state_visited { state_seen[row] = false }
-                                        state_visited.clear()
-                                        if write_path.len() > 0 {
-                                            module_diags.push(effect_combinator_write_diagnostic(nodes, write_path, raw_words, item_node.span))
-                                            reported_write = true
-                                        }
-                                    }
-                                    if !reported_write && !reported_non_sendable {
-                                        ns_path: effect_tracked_non_sendable_path_in(nodes, target, raw_words, reach_idx, ^state_seen, ^state_visited)
-                                        loop row in state_visited { state_seen[row] = false }
-                                        state_visited.clear()
-                                        if ns_path.len() > 0 {
-                                            module_diags.push(effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, item_node.span, "task"))
-                                            reported_non_sendable = true
-                                        }
-                                    }
-                                    if reported_write || reported_non_sendable { break }
-                                }
-                                skip
-                            }
-                            if !effect_spawn_is_unscoped(function, group) { skip }
-                            ^targets: [Int]{}
-                            effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
-                            if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
-                            reported: loop target in targets {
-                                touch_path: effect_tracked_storage_touch_path_in(nodes, target, raw_words, reach_idx, ^state_seen, ^state_visited)
-                                loop row in state_visited { state_seen[row] = false }
-                                state_visited.clear()
-                                if touch_path.len() == 0 { skip }
-                                module_diags.push(effect_unscoped_task_storage_diagnostic(nodes, touch_path, raw_words, item_node.span))
-                                break true
-                            } ?? false
-                            if reported { skip }
-                            // Fail closed: code a value picks at run time may
-                            // touch any module variable.
-                            if effect_unscoped_task_erased_diagnostic_in(function.tree, executable, nodes, reach_idx, owner, targets, item_node.span, ^state_seen, ^state_visited) == .Val(erased) {
-                                module_diags.push(erased)
-                            }
-                        }
-                    } else if !has_tracked_ref && function.tree.wide_nodes[slot] == .Local(local) {
-                        if local.persist_key != None && names_mod.name_find(tracked_names, local.name) != None {
-                            has_tracked_ref = true
-                        }
-                    }
-                } else if item_node.kind == .ClosureMethod(_, operation, args) {
-                    is_para: operation == foundation.TClosureOp.ParaMap || operation == foundation.TClosureOp.ParaFilter || operation == foundation.TClosureOp.ParaPartition || operation == foundation.TClosureOp.ParaFold
-                    if !is_para { skip }
-                    loop arg_id in args {
-                        arg_node: foundation.node2(function.tree, arg_id)
+                    if combinator_spawns.get(node_offset) != None {
                         ^targets: [Int]{}
-                        if arg_node.kind == .Lambda(cb_lambda) {
-                            effect_collect_lambda_targets(function.tree, cb_lambda, calls, ^targets)
-                            if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, cb_lambda, nodes[owner], ^targets) }
-                        } else {
-                            effect_collect_targets_in_expr(function.tree, arg_id, calls, ^targets)
-                        }
+                        effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
+                        if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
                         ^reported_write: false
                         ^reported_non_sendable: false
                         loop target in targets {
@@ -4466,7 +4399,7 @@ priv effect_storage_range_with: fn(modules: [shared3.GraphModuleResult], inputs:
                                 loop row in state_visited { state_seen[row] = false }
                                 state_visited.clear()
                                 if write_path.len() > 0 {
-                                    module_diags.push(effect_para_write_diagnostic(nodes, write_path, raw_words, arg_node.span))
+                                    module_diags.push(effect_combinator_write_diagnostic(nodes, write_path, raw_words, item_node.span))
                                     reported_write = true
                                 }
                             }
@@ -4475,37 +4408,123 @@ priv effect_storage_range_with: fn(modules: [shared3.GraphModuleResult], inputs:
                                 loop row in state_visited { state_seen[row] = false }
                                 state_visited.clear()
                                 if ns_path.len() > 0 {
-                                    module_diags.push(effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, arg_node.span, "parallel worker"))
+                                    module_diags.push(effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, item_node.span, "task"))
                                     reported_non_sendable = true
                                 }
                             }
                             if reported_write || reported_non_sendable { break }
                         }
+                        skip
+                    }
+                    if !effect_spawn_is_unscoped(function, group) { skip }
+                    ^targets: [Int]{}
+                    effect_collect_lambda_targets(function.tree, executable, calls, ^targets)
+                    if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, executable, nodes[owner], ^targets) }
+                    reported: loop target in targets {
+                        touch_path: effect_tracked_storage_touch_path_in(nodes, target, raw_words, reach_idx, ^state_seen, ^state_visited)
+                        loop row in state_visited { state_seen[row] = false }
+                        state_visited.clear()
+                        if touch_path.len() == 0 { skip }
+                        module_diags.push(effect_unscoped_task_storage_diagnostic(nodes, touch_path, raw_words, item_node.span))
+                        break true
+                    } ?? false
+                    if reported { skip }
+                    // Fail closed: code a value picks at run time may
+                    // touch any module variable.
+                    if effect_unscoped_task_erased_diagnostic_in(function.tree, executable, nodes, reach_idx, owner, targets, item_node.span, ^state_seen, ^state_visited) == .Val(erased) {
+                        module_diags.push(erased)
                     }
                 }
+            } else if !has_tracked_ref && function.tree.wide_nodes[slot] == .Local(local) {
+                if local.persist_key != None && names_mod.name_find(tracked_names, local.name) != None {
+                    has_tracked_ref = true
+                }
             }
-            if function.tree.wide_stmts.len() > 0 {
-                ^has_task_group: false
-                loop ws in function.tree.wide_stmts {
-                    if ws == .TaskGroup(_, _, _, _) {
-                        has_task_group = true
-                        break
+        } else if item_node.kind == .ClosureMethod(_, operation, args) {
+            is_para: operation == foundation.TClosureOp.ParaMap || operation == foundation.TClosureOp.ParaFilter || operation == foundation.TClosureOp.ParaPartition || operation == foundation.TClosureOp.ParaFold
+            if !is_para { skip }
+            loop arg_id in args {
+                arg_node: foundation.node2(function.tree, arg_id)
+                ^targets: [Int]{}
+                if arg_node.kind == .Lambda(cb_lambda) {
+                    effect_collect_lambda_targets(function.tree, cb_lambda, calls, ^targets)
+                    if owner >= 0 { effect_collect_lambda_implicit_targets(function.tree, cb_lambda, nodes[owner], ^targets) }
+                } else {
+                    effect_collect_targets_in_expr(function.tree, arg_id, calls, ^targets)
+                }
+                ^reported_write: false
+                ^reported_non_sendable: false
+                loop target in targets {
+                    if !reported_write {
+                        write_path: effect_tracked_storage_write_path_in(nodes, target, raw_words, reach_idx, ^state_seen, ^state_visited)
+                        loop row in state_visited { state_seen[row] = false }
+                        state_visited.clear()
+                        if write_path.len() > 0 {
+                            module_diags.push(effect_para_write_diagnostic(nodes, write_path, raw_words, arg_node.span))
+                            reported_write = true
+                        }
                     }
+                    if !reported_write && !reported_non_sendable {
+                        ns_path: effect_tracked_non_sendable_path_in(nodes, target, raw_words, reach_idx, ^state_seen, ^state_visited)
+                        loop row in state_visited { state_seen[row] = false }
+                        state_visited.clear()
+                        if ns_path.len() > 0 {
+                            module_diags.push(effect_non_sendable_storage_diagnostic(nodes, ns_path, raw_words, arg_node.span, "parallel worker"))
+                            reported_non_sendable = true
+                        }
+                    }
+                    if reported_write || reported_non_sendable { break }
                 }
-                if has_task_group {
-                    ^fn_ranges: [String:EffectConstRange]{}
-                    effect_walk_task_groups_stmts(function.tree, function.body, tracked_names, nodes, calls, raw_words, reach_idx, owner, ^state_seen, ^state_visited, ^fn_ranges, ^module_diags)
-                }
-                if has_tracked_ref {
-                    effect_check_loop_borrow_writes_in(function.tree, tracked_names, nodes, calls, reach_idx, owner, ^state_seen, ^state_visited, ^module_diags)
-                }
-            }
-            if has_tracked_ref {
-                effect_check_lent_storage_writes_in(function.tree, tracked_names, nodes, calls, reach_idx, owner, ^state_seen, ^state_visited, ^module_diags)
             }
         }
-        if module_diags.len() > 0 {
-            shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, module_diags)
+    }
+    if function.tree.wide_stmts.len() > 0 {
+        ^has_task_group: false
+        loop ws in function.tree.wide_stmts {
+            if ws == .TaskGroup(_, _, _, _) {
+                has_task_group = true
+                break
+            }
+        }
+        if has_task_group {
+            ^fn_ranges: [String:EffectConstRange]{}
+            effect_walk_task_groups_stmts(function.tree, function.body, tracked_names, nodes, calls, raw_words, reach_idx, owner, ^state_seen, ^state_visited, ^fn_ranges, ^module_diags)
+        }
+        if has_tracked_ref {
+            effect_check_loop_borrow_writes_in(function.tree, tracked_names, nodes, calls, reach_idx, owner, ^state_seen, ^state_visited, ^module_diags)
+        }
+    }
+    if has_tracked_ref {
+        effect_check_lent_storage_writes_in(function.tree, tracked_names, nodes, calls, reach_idx, owner, ^state_seen, ^state_visited, ^module_diags)
+    }
+}
+
+priv effect_storage_range_with: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, raw_words: names_mod.NameTable, tracked_names: names_mod.NameTable, reach_idx: EffectStorageReachIndex, from: Int, to: Int, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[foundation.Diagnostic]) {
+    if state_seen.len() < nodes.len() { state_seen = [loop _ in nodes { false }] }
+    arena: mem.Arena.new(capacity: 262144)
+    // 2-5. Task combinators, parallel callbacks, unscoped spawns, and lexical
+    // `#Task(.Group)` transitive races.
+    loop input_index in from..<to {
+        module_row: inputs[input_index]
+        ^had_diags: false
+        #Context(allocator: arena) {
+            ^local_visited: [Int]{}
+            ^local_diags: [foundation.Diagnostic]{}
+            loop (fn_index, function) in modules[module_row.module_index].functions {
+                owner: function_nodes[input_index][fn_index]
+                effect_storage_check_function(function, owner, nodes, calls, raw_words, tracked_names, reach_idx, ^state_seen, ^local_visited, ^local_diags)
+            }
+            had_diags = local_diags.len() > 0
+        }
+        if had_diags {
+            ^module_diags: [foundation.Diagnostic]{}
+            loop (fn_index, function) in modules[module_row.module_index].functions {
+                owner: function_nodes[input_index][fn_index]
+                effect_storage_check_function(function, owner, nodes, calls, raw_words, tracked_names, reach_idx, ^state_seen, ^state_visited, ^module_diags)
+            }
+            if module_diags.len() > 0 {
+                shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, module_diags)
+            }
         }
     }
 }
@@ -9414,28 +9433,39 @@ effect_check_module_constant_rows: fn(type_table: foundation.Interner, type_delt
     }
 }
 
-priv effect_check_state_arguments_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], module_by_id: [U32:Int], from: Int, to: Int) -> [foundation.Diagnostic] {
-    ^out: [foundation.Diagnostic]{}
-    loop i in from..<to {
-        input: inputs[i]
-        ^batch: [foundation.Diagnostic]{}
-        loop source in input.sources {
-            row: source.declared_effects ?? skip
-            loop entry in row {
-                effect_check_state_argument(modules, module_by_id, input.module_index, source.key, source.name, entry, ^batch)
-            }
+priv effect_check_state_arguments_module: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], input: shared3.EffectModuleInput, module_by_id: [U32:Int], batch: ^[foundation.Diagnostic]) {
+    loop source in input.sources {
+        row: source.declared_effects ?? skip
+        loop entry in row {
+            effect_check_state_argument(modules, module_by_id, input.module_index, source.key, source.name, entry, ^batch)
         }
-        loop nominal in modules[input.module_index].nominals {
-            loop field in nominal.fields {
-                if foundation.types_kind(type_table, type_delta, field.ty) == foundation.TypeKind.Fn && foundation.types_side(type_table, type_delta, field.ty) != U32{0} {
-                    row: type_nodes.types_call_metadata(type_table, type_delta, field.ty, type_nodes.TypeFnPart.Effects).effect_bound ?? skip
-                    loop entry in row {
-                        effect_check_state_argument(modules, module_by_id, input.module_index, "", "", entry, ^batch)
-                    }
+    }
+    loop nominal in modules[input.module_index].nominals {
+        loop field in nominal.fields {
+            if foundation.types_kind(type_table, type_delta, field.ty) == foundation.TypeKind.Fn && foundation.types_side(type_table, type_delta, field.ty) != U32{0} {
+                row: type_nodes.types_call_metadata(type_table, type_delta, field.ty, type_nodes.TypeFnPart.Effects).effect_bound ?? skip
+                loop entry in row {
+                    effect_check_state_argument(modules, module_by_id, input.module_index, "", "", entry, ^batch)
                 }
             }
         }
-        if batch.len() > 0 {
+    }
+}
+
+priv effect_check_state_arguments_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], module_by_id: [U32:Int], from: Int, to: Int) -> [foundation.Diagnostic] {
+    ^out: [foundation.Diagnostic]{}
+    arena: mem.Arena.new(capacity: 65536)
+    loop i in from..<to {
+        input: inputs[i]
+        ^had_diags: false
+        #Context(allocator: arena) {
+            ^local_batch: [foundation.Diagnostic]{}
+            effect_check_state_arguments_module(type_table, type_delta, modules, input, module_by_id, ^local_batch)
+            had_diags = local_batch.len() > 0
+        }
+        if had_diags {
+            ^batch: [foundation.Diagnostic]{}
+            effect_check_state_arguments_module(type_table, type_delta, modules, input, module_by_id, ^batch)
             shared3.effect_publish_diagnostics(^out, input.source_segments, batch)
         }
     }
@@ -14645,8 +14675,13 @@ effect_stack_bodies: fn(type_table: foundation.Interner, type_delta: [foundation
     }
     workers: threads_mod.compiler_threads_admit(threads, job_node.len(), work, EFFECT_STACK_MIN_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 {
+        arena: mem.Arena.new(capacity: 262144)
         loop (job, node_index) in job_node {
-            effect_stack_own(type_table, types, modules[job_module[job]].functions[job_function[job]], ^bodies)
+            ^scan: EffectStackOwnScan{total: 0, bad_param: -1, bad_tid: foundation.type_none()}
+            #Context(allocator: arena) {
+                scan = effect_stack_own_scan(type_table, types, modules[job_module[job]].functions[job_function[job]])
+            }
+            effect_stack_own_record(type_table, modules[job_module[job]].functions[job_function[job]], scan, ^bodies)
             effect_stack_dynamic(type_table, modules[job_module[job]].functions[job_function[job]].tree, node_index, nodes, calls, closed, ^bodies.values)
         }
         bodies.node = ^^job_node
@@ -14716,13 +14751,18 @@ effect_stack_bodies_claimers: fn(type_table: foundation.Interner, modules: [shar
 // One thread: sizes the parts it claims, each into its own rows.
 effect_stack_bodies_claimed: fn(type_table: foundation.Interner, modules: [shared3.GraphModuleResult], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, types: frame_mod.JetFrameTypes, jobs: StackJobs, bounds: [Int], queue: EffectCollectQueue) -> [StackBodiesPart] {
     ^claimed: [StackBodiesPart]{}
+    arena: mem.Arena.new(capacity: 262144)
     loop {
         rank: queue.next.add(1)
         if rank >= queue.order.len() { break }
         part: queue.order[rank]
         ^bodies: effect_stack_bodies_empty()
         loop job in bounds[part]..<bounds[part + 1] {
-            effect_stack_own(type_table, types, modules[jobs.module_index[job]].functions[jobs.function[job]], ^bodies)
+            ^scan: EffectStackOwnScan{total: 0, bad_param: -1, bad_tid: foundation.type_none()}
+            #Context(allocator: arena) {
+                scan = effect_stack_own_scan(type_table, types, modules[jobs.module_index[job]].functions[jobs.function[job]])
+            }
+            effect_stack_own_record(type_table, modules[jobs.module_index[job]].functions[jobs.function[job]], scan, ^bodies)
             effect_stack_dynamic(type_table, modules[jobs.module_index[job]].functions[jobs.function[job]].tree, jobs.node[job], nodes, calls, jobs.closed, ^bodies.values)
         }
         claimed.push(StackBodiesPart{part: part, bodies: ^^bodies})
@@ -15255,16 +15295,16 @@ effect_stack_add_edge: fn(edges: ^[Int], target: Int) {
     edges.push(target)
 }
 
-// One function's frame bytes, or why one of its values has no known size,
-// as the next row of `bodies`.
-effect_stack_own: fn(interner: foundation.Interner, types: frame_mod.JetFrameTypes, function: foundation.FnBody, bodies: ^StackBodies) {
+priv EffectStackOwnScan: struct {
+    total: Int,
+    bad_param: Int,
+    bad_tid: foundation.TypeID,
+}
+
+priv effect_stack_own_scan: fn(interner: foundation.Interner, types: frame_mod.JetFrameTypes, function: foundation.FnBody) -> EffectStackOwnScan {
     ^total: frame_mod.JET_FRAME_ALLOWANCE
-    loop parameter in function.params {
-        bytes: frame_mod.jet_frame_value_bytes(interner, [foundation.InternerDelta]{}, types, parameter.ty) ?? {
-            bodies.own.push(-1)
-            bodies.why.push("`{foundation.type_name(foundation.type_syntax(interner, parameter.ty))}` has no known size")
-            return
-        }
+    loop (idx, parameter) in function.params {
+        bytes: frame_mod.jet_frame_value_bytes(interner, [foundation.InternerDelta]{}, types, parameter.ty) ?? return EffectStackOwnScan{total: -1, bad_param: idx, bad_tid: foundation.type_none()}
         total += bytes
     }
     // Each checked TypeID is sized once: -1 no known size.
@@ -15276,15 +15316,30 @@ effect_stack_own: fn(interner: foundation.Interner, types: frame_mod.JetFrameTyp
             bytes = frame_mod.jet_frame_value_bytes(interner, [foundation.InternerDelta]{}, types, tid) ?? -1
             sized[tid.id] = bytes
         }
-        if bytes < 0 {
-            bodies.own.push(-1)
-            bodies.why.push("`{type_id_ops.type_id_name(interner, tid)}` has no known size")
-            return
-        }
+        if bytes < 0 { return EffectStackOwnScan{total: -1, bad_param: -1, bad_tid: tid} }
         total += bytes
     }
-    bodies.own.push(total)
+    EffectStackOwnScan{total: total, bad_param: -1, bad_tid: foundation.type_none()}
+}
+
+priv effect_stack_own_record: fn(interner: foundation.Interner, function: foundation.FnBody, scan: EffectStackOwnScan, bodies: ^StackBodies) {
+    if scan.total < 0 {
+        bodies.own.push(-1)
+        if scan.bad_param >= 0 {
+            bodies.why.push("`{foundation.type_name(foundation.type_syntax(interner, function.params[scan.bad_param].ty))}` has no known size")
+        } else {
+            bodies.why.push("`{type_id_ops.type_id_name(interner, scan.bad_tid)}` has no known size")
+        }
+        return
+    }
+    bodies.own.push(scan.total)
     bodies.why.push("")
+}
+
+// One function's frame bytes, or why one of its values has no known size,
+// as the next row of `bodies`.
+effect_stack_own: fn(interner: foundation.Interner, types: frame_mod.JetFrameTypes, function: foundation.FnBody, bodies: ^StackBodies) {
+    effect_stack_own_record(interner, function, effect_stack_own_scan(interner, types, function), ^bodies)
 }
 
 // The worst-case stack of every call path from each node: its own frame
@@ -16303,6 +16358,64 @@ EffectNodeCheckPart: struct {
     callbacks: [foundation.Diagnostic]{[foundation.Diagnostic]{}},
 }
 
+priv effect_check_one_node: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], node_index: Int, dispatch_seen: ^[Bool], state_seen: ^[Bool], function_diagnostics: ^[foundation.Diagnostic], pure_reached: ^[String], state_over: ^[String]) {
+    node: nodes[node_index]
+    node_solved: solved.rows[solved.slot[node_index]]
+    ^dispatch: foundation.Diagnostic?{None}
+    if (node.has_declared_row || node.is_pure) && dispatch_reach[node_index] {
+        ^visited: [Int]{}
+        site: effect_find_dispatch(nodes, dispatch_reach, node_index, ^dispatch_seen, ^visited)
+        loop row in visited { dispatch_seen[row] = false }
+        if site == .Val(found) { dispatch = Val(effect_locate_dispatch_on(nodes, found, inputs)) }
+    }
+    ^panic_steps: [String]{}
+    ^unsafe_reach: EffectUnsafeReach?{None}
+    ^denied: [String]{}
+    if node.prohibited.len() > 0 {
+        panic_steps = effect_panic_steps(nodes, node_index)
+        denied = shared3.effect_covered(node_solved, node.prohibited)
+        if effect_reaches_unsafe(denied) {
+            unsafe_reach = Val(effect_unsafe_reach(nodes, node_index))
+        }
+    }
+    // Fast path for normal undeclared, non-pure, non-memo, non-prohibited
+    // functions with no secret reach: skip effect_check_node and notes.
+    needs_node_check: node.has_declared_row || node.is_pure || node.prohibited.len() > 0 || node.memo_span != None || secret_reach[node_index]
+    if needs_node_check {
+        fast_pure_ok: solved.fast && node.is_pure && !node.nondeterministic_call && node.prohibited.len() == 0 && !secret_reach[node_index] && dispatch == None && ((solved.bits[node_index] & solved.deny_only_mask) == solved.bits[node_index])
+        if !fast_pure_ok {
+            notes: effect_instance_notes(nodes, solved, node)
+            // A row or denial that names a module variable (`State(score)`) is
+            // checked against the variables the body reaches, not its bare
+            // `State` leaves (sema_effect_state_needs).
+            if effect_row_names_state(node.declared) || effect_row_names_state(node.prohibited) {
+                ^reach_visited: [Int]{}
+                ^reach: EffectStateReach{}
+                effect_state_reach_add(nodes, node_index, false, ^state_seen, ^reach_visited, ^reach)
+                needs: effect_state_needs(node_solved, reach, node.declared, node.prohibited)
+                ^_: effect_check_node(node, needs, secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
+            } else {
+                ^_: effect_check_node(node, node_solved, secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
+            }
+        }
+    }
+    if denied.len() > 0 && function_diagnostics.len() > 0 {
+        effect_locate_db_denial(nodes, inputs, solved, node_index, denied, ^function_diagnostics)
+    }
+    if node.rare != None {
+        effect_check_denied_instances(nodes, solved, node, ^function_diagnostics)
+    }
+    has_lib_den: if node.rare == .Val(r_den) { r_den.library_denials.len() > 0 } else { false }
+    if node.prohibited.len() > 0 || has_lib_den {
+        shared3.effect_check_denials(node, library_reach.reached[node_index], node_solved, ^function_diagnostics)
+    }
+    if node.rare != None {
+        shared3.effect_check_kinds(node, library_reach, library_reach.reached[node_index], ^function_diagnostics)
+        shared3.effect_check_values(node, library_reach.reached[node_index], ^function_diagnostics)
+        shared3.effect_check_traits(node, library_reach, library_reach.reached[node_index], ^function_diagnostics)
+    }
+}
+
 effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.EffectModuleInput], solved: EffectSolved, secret_reach: [Bool], library_reach: shared3.EffectReach, dispatch_reach: [Bool], from: Int, to: Int) -> EffectNodeCheckPart {
     ^diagnostics: [foundation.Diagnostic]{}
     ^pure_nodes: [Int]{}
@@ -16310,77 +16423,44 @@ effect_check_nodes_range: fn(nodes: [shared3.EffectNode], inputs: [shared3.Effec
     ^dispatch_seen: [Bool]{}
     // Filled the first time a node's row reaches a `State` leaf to report.
     ^state_seen: [Bool]{}
+    arena: mem.Arena.new(capacity: 262144)
     loop node_index in from..<to {
         node: nodes[node_index]
-        node_solved: solved.rows[solved.slot[node_index]]
-        ^function_diagnostics: [foundation.Diagnostic]{}
-        ^pure_reached: [String]{}
-        ^state_over: [String]{}
-        ^dispatch: foundation.Diagnostic?{None}
-        if (node.has_declared_row || node.is_pure) && dispatch_reach[node_index] {
-            if dispatch_seen.len() == 0 { dispatch_seen = [loop _ in nodes { false }] }
-            ^visited: [Int]{}
-            site: effect_find_dispatch(nodes, dispatch_reach, node_index, ^dispatch_seen, ^visited)
-            loop row in visited { dispatch_seen[row] = false }
-            if site == .Val(found) { dispatch = Val(effect_locate_dispatch_on(nodes, found, inputs)) }
-        }
-        ^panic_steps: [String]{}
-        ^unsafe_reach: EffectUnsafeReach?{None}
-        ^denied: [String]{}
-        if node.prohibited.len() > 0 {
-            panic_steps = effect_panic_steps(nodes, node_index)
-            denied = shared3.effect_covered(node_solved, node.prohibited)
-            if effect_reaches_unsafe(denied) {
-                unsafe_reach = Val(effect_unsafe_reach(nodes, node_index))
-            }
-        }
-        // Fast path for normal undeclared, non-pure, non-memo, non-prohibited
-        // functions with no secret reach: skip effect_check_node and notes.
         needs_node_check: node.has_declared_row || node.is_pure || node.prohibited.len() > 0 || node.memo_span != None || secret_reach[node_index]
-        if needs_node_check {
-            fast_pure_ok: solved.fast && node.is_pure && !node.nondeterministic_call && node.prohibited.len() == 0 && !secret_reach[node_index] && dispatch == None && ((solved.bits[node_index] & solved.deny_only_mask) == solved.bits[node_index])
-            if !fast_pure_ok {
-                notes: effect_instance_notes(nodes, solved, node)
-                // A row or denial that names a module variable (`State(score)`) is
-                // checked against the variables the body reaches, not its bare
-                // `State` leaves (sema_effect_state_needs).
-                if effect_row_names_state(node.declared) || effect_row_names_state(node.prohibited) {
-                    if state_seen.len() == 0 { state_seen = [loop _ in nodes { false }] }
-                    ^reach_visited: [Int]{}
-                    ^reach: EffectStateReach{}
-                    effect_state_reach_add(nodes, node_index, false, ^state_seen, ^reach_visited, ^reach)
-                    needs: effect_state_needs(node_solved, reach, node.declared, node.prohibited)
-                    ^_: effect_check_node(node, needs, secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
-                } else {
-                    ^_: effect_check_node(node, node_solved, secret_reach[node_index], dispatch, panic_steps, unsafe_reach, notes, ^pure_reached, ^state_over, ^function_diagnostics)
-                }
+        if !needs_node_check && node.rare == None { skip }
+        if (node.has_declared_row || node.is_pure) && dispatch_reach[node_index] && dispatch_seen.len() == 0 {
+            dispatch_seen = [loop _ in nodes { false }]
+        }
+        if needs_node_check && (effect_row_names_state(node.declared) || effect_row_names_state(node.prohibited)) && state_seen.len() == 0 {
+            state_seen = [loop _ in nodes { false }]
+        }
+        ^had_output: false
+        #Context(allocator: arena) {
+            ^local_diags: [foundation.Diagnostic]{}
+            ^local_pure: [String]{}
+            ^local_state: [String]{}
+            effect_check_one_node(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, node_index, ^dispatch_seen, ^state_seen, ^local_diags, ^local_pure, ^local_state)
+            had_output = local_diags.len() > 0 || local_pure.len() > 0 || local_state.len() > 0
+        }
+        if had_output {
+            ^function_diagnostics: [foundation.Diagnostic]{}
+            ^pure_reached: [String]{}
+            ^state_over: [String]{}
+            effect_check_one_node(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, node_index, ^dispatch_seen, ^state_seen, ^function_diagnostics, ^pure_reached, ^state_over)
+            if pure_reached.len() > 0 {
+                pure_nodes.push(node_index)
+                pure_rows.push(pure_reached)
             }
-        }
-        if denied.len() > 0 && function_diagnostics.len() > 0 {
-            effect_locate_db_denial(nodes, inputs, solved, node_index, denied, ^function_diagnostics)
-        }
-        if node.rare != None {
-            effect_check_denied_instances(nodes, solved, node, ^function_diagnostics)
-        }
-        has_lib_den: if node.rare == .Val(r_den) { r_den.library_denials.len() > 0 } else { false }
-        if node.prohibited.len() > 0 || has_lib_den {
-            shared3.effect_check_denials(node, library_reach.reached[node_index], node_solved, ^function_diagnostics)
-        }
-        if node.rare != None {
-            shared3.effect_check_kinds(node, library_reach, library_reach.reached[node_index], ^function_diagnostics)
-            shared3.effect_check_values(node, library_reach.reached[node_index], ^function_diagnostics)
-            shared3.effect_check_traits(node, library_reach, library_reach.reached[node_index], ^function_diagnostics)
-        }
-        if pure_reached.len() > 0 {
-            pure_nodes.push(node_index)
-            pure_rows.push(pure_reached)
-        }
-        if function_diagnostics.len() > 0 {
-            shared3.effect_publish_diagnostics(^diagnostics, inputs[node.module_index].source_segments, function_diagnostics)
-        }
-        if state_over.len() > 0 || (node.memo_span != None && !node.is_pure) {
+            if function_diagnostics.len() > 0 {
+                shared3.effect_publish_diagnostics(^diagnostics, inputs[node.module_index].source_segments, function_diagnostics)
+            }
+            if state_over.len() > 0 || (node.memo_span != None && !node.is_pure) {
+                if state_seen.len() == 0 { state_seen = [loop _ in nodes { false }] }
+                effect_check_state(nodes, inputs, solved, node_index, state_over, ^state_seen, ^diagnostics)
+            }
+        } else if node.memo_span != None && !node.is_pure {
             if state_seen.len() == 0 { state_seen = [loop _ in nodes { false }] }
-            effect_check_state(nodes, inputs, solved, node_index, state_over, ^state_seen, ^diagnostics)
+            effect_check_state(nodes, inputs, solved, node_index, [String]{}, ^state_seen, ^diagnostics)
         }
     }
     EffectNodeCheckPart{diagnostics: diagnostics, pure_nodes: pure_nodes, pure_rows: pure_rows}
@@ -16837,11 +16917,18 @@ priv effect_run_node_checks_parallel: fn(type_table: foundation.Interner, type_d
 priv effect_check_trait_bounds_range: fn(type_table: foundation.Interner, modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], source_indices: [EffectSourceIndex], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: EffectSolved, from: Int, to: Int) -> [foundation.Diagnostic] {
     type_delta: [foundation.InternerDelta]{}
     ^out: [foundation.Diagnostic]{}
+    arena: mem.Arena.new(capacity: 262144)
     loop module_index in from..<to {
         module_row: inputs[module_index]
-        ^bound_diagnostics: [foundation.Diagnostic]{}
-        effect_check_trait_bounds(type_table, type_delta, module_row, modules[module_row.module_index].functions, source_indices[module_index], nodes, calls, module_index, solved, ^bound_diagnostics)
-        if bound_diagnostics.len() > 0 {
+        ^had_diags: false
+        #Context(allocator: arena) {
+            ^local_diags: [foundation.Diagnostic]{}
+            effect_check_trait_bounds(type_table, type_delta, module_row, modules[module_row.module_index].functions, source_indices[module_index], nodes, calls, module_index, solved, ^local_diags)
+            had_diags = local_diags.len() > 0
+        }
+        if had_diags {
+            ^bound_diagnostics: [foundation.Diagnostic]{}
+            effect_check_trait_bounds(type_table, type_delta, module_row, modules[module_row.module_index].functions, source_indices[module_index], nodes, calls, module_index, solved, ^bound_diagnostics)
             shared3.effect_publish_diagnostics(^out, module_row.source_segments, bound_diagnostics)
         }
     }
@@ -16886,14 +16973,31 @@ EffectModulePassPart: struct {
 }
 
 priv effect_check_module_passes_range_fast: fn(type_table: foundation.Interner, modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], source_indices: [EffectSourceIndex], solved: EffectSolved, calls: shared3.EffectCallIndex, nodes: [shared3.EffectNode], from: Int, to: Int) -> EffectModulePassPart {
-    ^type_delta: [foundation.InternerDelta]{}
     ^region_diags: [foundation.Diagnostic]{}
     ^call_diags: [foundation.Diagnostic]{}
+    arena: mem.Arena.new(capacity: 262144)
     loop module_index in from..<to {
         module_row: inputs[module_index]
-        effect_check_module_regions(type_table, ^type_delta, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, inputs, module_row, module_index, source_indices[module_index], solved, calls, nodes, ^region_diags)
-        effect_check_discarded(modules[module_row.module_index].call_facts, module_row, nodes, calls.node_by_key, calls.symbols, solved, ^call_diags)
-        effect_check_hole_headers(modules[module_row.module_index].call_facts, module_row, nodes, calls, solved, ^call_diags)
+        ^had_region: false
+        ^had_call: false
+        #Context(allocator: arena) {
+            ^local_delta: [foundation.InternerDelta]{}
+            ^local_region: [foundation.Diagnostic]{}
+            ^local_call: [foundation.Diagnostic]{}
+            effect_check_module_regions(type_table, ^local_delta, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, inputs, module_row, module_index, source_indices[module_index], solved, calls, nodes, ^local_region)
+            effect_check_discarded(modules[module_row.module_index].call_facts, module_row, nodes, calls.node_by_key, calls.symbols, solved, ^local_call)
+            effect_check_hole_headers(modules[module_row.module_index].call_facts, module_row, nodes, calls, solved, ^local_call)
+            had_region = local_region.len() > 0
+            had_call = local_call.len() > 0
+        }
+        if had_region {
+            ^type_delta: [foundation.InternerDelta]{}
+            effect_check_module_regions(type_table, ^type_delta, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, inputs, module_row, module_index, source_indices[module_index], solved, calls, nodes, ^region_diags)
+        }
+        if had_call {
+            effect_check_discarded(modules[module_row.module_index].call_facts, module_row, nodes, calls.node_by_key, calls.symbols, solved, ^call_diags)
+            effect_check_hole_headers(modules[module_row.module_index].call_facts, module_row, nodes, calls, solved, ^call_diags)
+        }
     }
     EffectModulePassPart{region_diags: region_diags, call_diags: call_diags}
 }

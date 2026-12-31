@@ -4,9 +4,11 @@
 // member of a module its package opens in several files. Nothing here reads a
 // body: registration has linked all three already.
 use {
+    core_modules: jet_foundation.core_modules
     entry_mod: jet_parser.entry
     foundation: jet_foundation.common
     items_mod: jet_foundation.items
+    mem: core.mem
     names_mod: jet_foundation.names
     remap_mod: jet_foundation.remap
     threads_mod: jet_foundation.threads
@@ -19,11 +21,57 @@ CoreCopyWord: struct {
     unit: Bool,
 }
 
+CoreMetaPool: struct {
+    texts: [String],
+    shape_kind: [U8],
+    shape_name: [U32],
+    shape_start: [U32],
+    shape_part: [U32],
+    row_owner: [U32],
+    row_name: [U32],
+    row_min: [U32],
+    row_max: [U32],
+    row_access: [U8],
+    row_result: [U32],
+    row_start: [U32],
+    arg_shape: [U32],
+    arg_access: [U8],
+    arg_label: [U32],
+    arg_fixed: [Bool],
+    row_judge: [U8],
+    effect_start: [U32],
+    effect_index: [U32],
+    effect_open: [Bool],
+    enum_leaf: [U32],
+    enum_var_start: [U32],
+    enum_var_end: [U32],
+    enum_variants: [U32],
+    rec_leaf: [U32],
+    rec_head: [U32],
+    rec_field_start: [U32],
+    rec_field_end: [U32],
+    rec_field_name: [U32],
+    rec_field_shape: [U32],
+    handle_leaf: [U32],
+    handle_head: [U32],
+    mod_name: [String],
+    mod_row_start: [U32],
+    mod_row_end: [U32],
+    mod_enum_start: [U32],
+    mod_enum_end: [U32],
+    mod_rec_start: [U32],
+    mod_rec_end: [U32],
+    mod_handle_start: [U32],
+    mod_handle_end: [U32],
+}
+
 CoreBuiltinData: struct {
-    lending: String,
+    lending_text: [String],
+    lending_flags: [U8],
     prelude_enum_names: [String],
     prelude_enum_variants: [[String]],
     copy_words: [CoreCopyWord],
+    meta: CoreMetaPool,
 }
 
 priv collect_prelude_enums: fn(parsed: foundation.ParseResult, enum_names: ^[String], variant_lists: ^[[String]]) {
@@ -94,12 +142,61 @@ priv build_core_builtin_data: fn() -> CoreBuiltinData {
         shared3.CORE_COMPRESS_GZIP,
         shared3.CORE_TASKS,
     }
+    source_names: [String]{
+        "core.prelude",
+        "core.collections",
+        "core.collections.map",
+        "core.collections.set",
+        "core.files",
+        "core.sys",
+        "core.time",
+        "core.process",
+        "core.text",
+        "core.text.parse",
+        "core.text.fmt",
+        "core.encoding.hex",
+        "core.encoding.base64",
+        "core.encoding.json",
+        "core.encoding.yaml",
+        "core.crypto",
+        "core.crypto.random",
+        "core.term",
+        "core.build",
+        "core.math",
+        "core.net.url",
+        "core.net.ip",
+        "core.compress.gzip",
+        "core.tasks",
+    }
     ^names: names_mod.name_table_compilation()
     ^core: shared5.lending_new()
     ^read: [foundation.ParseResult]{}
     ^prelude_enum_names: [String]{}
     ^prelude_enum_variants: [[String]]{}
     ^copy_words: [CoreCopyWord]{}
+    ^meta_names: names_mod.name_table()
+    ^meta_table: shared5.method_table_empty()
+    ^enum_leaf: [U32]{}
+    ^enum_var_start: [U32]{}
+    ^enum_var_end: [U32]{}
+    ^enum_variants: [U32]{}
+    ^rec_leaf: [U32]{}
+    ^rec_head: [U32]{}
+    ^rec_field_start: [U32]{}
+    ^rec_field_end: [U32]{}
+    ^rec_field_name: [U32]{}
+    ^rec_field_shape: [U32]{}
+    ^handle_leaf: [U32]{}
+    ^handle_head: [U32]{}
+    ^mod_name: [String]{}
+    ^mod_row_start: [U32]{}
+    ^mod_row_end: [U32]{}
+    ^mod_enum_start: [U32]{}
+    ^mod_enum_end: [U32]{}
+    ^mod_rec_start: [U32]{}
+    ^mod_rec_end: [U32]{}
+    ^mod_handle_start: [U32]{}
+    ^mod_handle_end: [U32]{}
     loop (idx, source) in sources {
         raw: entry_mod.parse_generated_source(source.bytes())
         if idx == 0 {
@@ -108,13 +205,72 @@ priv build_core_builtin_data: fn() -> CoreBuiltinData {
         } else if idx == 1 {
             collect_copy_words(raw, ^copy_words)
         }
+        if idx >= 1 {
+            mname: source_names[idx]
+            mod_name.push(mname.copy())
+            mod_enum_start.push(U32{enum_leaf.len()})
+            mod_rec_start.push(U32{rec_leaf.len()})
+            mod_handle_start.push(U32{handle_leaf.len()})
+            mod_row_start.push(U32{meta_table.row_owner.len()})
+            where: shared5.written_in(mname, raw)
+            loop item in raw.program.items {
+                if item == .Enum(def) {
+                    if !def.is_pub || def.type_params.len() > 0 || def.is_linear || def.is_must_use || def.groups.len() > 0 || def.fields.len() > 0 || def.type_markers.len() > 0 || def.serde_markers.len() > 0 || def.derives.len() > 0 || def.trait_impls.len() > 0 || def.state != None || def.effect_impl != None || def.c_tag != None || def.cap != None { skip }
+                    leaf: names_mod.name_text(raw.names, def.name)
+                    ^unit: def.variants.len() > 0 && core_modules.core_module_has_type(mname, leaf) && !shared5.core_closes(raw, leaf)
+                    loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+                    if !unit { skip }
+                    v_from: U32{enum_variants.len()}
+                    loop variant in def.variants {
+                        enum_variants.push(names_mod.name_intern(^meta_names, names_mod.name_text(raw.names, variant.name)).id)
+                    }
+                    enum_leaf.push(names_mod.name_intern(^meta_names, leaf).id)
+                    enum_var_start.push(v_from)
+                    enum_var_end.push(U32{enum_variants.len()})
+                } else if item == .Struct(def) {
+                    leaf: names_mod.name_text(raw.names, def.name)
+                    if shared5.core_record(raw.names, def) && core_modules.core_module_has_type(mname, leaf) && !shared5.core_closes(raw, leaf) {
+                        f_from: U32{rec_field_name.len()}
+                        loop field in def.fields {
+                            fname: if shared5.field_hidden(field) { U32{0} } else { names_mod.name_intern(^meta_names, names_mod.name_text(raw.names, field.name)).id }
+                            fshape: shared5.shape_written(^meta_table, ^meta_names, where, field.ty)
+                            rec_field_name.push(fname)
+                            rec_field_shape.push(fshape)
+                        }
+                        rec_leaf.push(names_mod.name_intern(^meta_names, leaf).id)
+                        rec_head.push(names_mod.name_intern(^meta_names, shared5.core_head_text(mname, leaf)).id)
+                        rec_field_start.push(f_from)
+                        rec_field_end.push(U32{rec_field_name.len()})
+                    }
+                    ^whole: def.is_pub && def.type_params.len() == 0 && def.serde_markers.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.layout == None && def.marker == None && def.effect_impl == None && def.tag == None && def.fact == None && def.cap == None && def.field_loops.len() == 0 && core_modules.core_module_has_type(mname, leaf)
+                    if whole {
+                        loop marker in def.type_markers { if !marker.negated && !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(raw.names, marker.name)) { whole = false } }
+                        loop derive in def.derives { if !(["ReadOnlyHandle", "WriteOnlyHandle"]).contains(names_mod.name_text(raw.names, derive.name)) { whole = false } }
+                        loop block in def.trait_impls {
+                            tname: names_mod.name_text(raw.names, block.trait_name)
+                            if foundation.owned_trait(tname) == None || (tname != "Display" && tname != "Debug" && tname != "Reader" && tname != "Writer" && tname != "Close") { whole = false }
+                        }
+                    }
+                    if whole {
+                        handle_leaf.push(names_mod.name_intern(^meta_names, leaf).id)
+                        handle_head.push(names_mod.name_intern(^meta_names, shared5.core_head_text(mname, leaf)).id)
+                    }
+                }
+            }
+            shared5.core_rows(^meta_table, ^meta_names, mname, raw)
+            mod_enum_end.push(U32{enum_leaf.len()})
+            mod_rec_end.push(U32{rec_leaf.len()})
+            mod_handle_end.push(U32{handle_leaf.len()})
+            mod_row_end.push(U32{meta_table.row_owner.len()})
+        }
         parsed: remap_core_parsed(^names, ^^raw)
         shared5.lending_shapes(^core, ^names, parsed.program.items)
         read.push(parsed)
     }
     loop parsed in read { shared5.lending_core(^core, ^names, parsed) }
     shared5.lending_close(^core)
-    ^out: [String]{}
+    ^lending_text: [String]{}
+    ^lending_flags: [U8]{}
     loop at in 0..<core.lends.len() {
         text: names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})
         if text.starts_with("#") || (text.starts_with("@") && at % 2 == 1) { skip }
@@ -122,75 +278,305 @@ priv build_core_builtin_data: fn() -> CoreBuiltinData {
             parts: text.slice(1, text.len()).split_once(".") ?? skip
             type_name: names_mod.name_find(names, parts.before) ?? skip
             method: names_mod.name_find(names, parts.after) ?? skip
-            if core.lends[at] == U8{0} && core.lends[Int{method.id} * 2 + 1] != U8{0} && !(core.vague.get(type_name.id) ?? false) { out.push("{text} 0 0 0 0 own") }
+            if core.lends[at] == U8{0} && core.lends[Int{method.id} * 2 + 1] != U8{0} && !(core.vague.get(type_name.id) ?? false) {
+                lending_text.push(text.copy())
+                lending_flags.push(U8{0})
+            }
             skip
         }
         if core.lends[at] != U8{0} || core.holds[at] != U8{0} || core.nominal[at] != U8{0} {
-            cause: if core.cause[at] == U32{0} { "own" } else if core.cause[at] >= shared5.CAUSE_PLACE { "at:{core.cause[at] - shared5.CAUSE_PLACE}" } else { "{names_mod.name_text(names, names_mod.Name{id: (core.cause[at] - U32{1}) >> 1})}.{(core.cause[at] - U32{1}) & U32{1}}" }
-            out.push("{text} {at % 2} {core.lends[at]} {core.holds[at]} {core.nominal[at]} {cause}")
+            ^flags: if at % 2 == 1 { U8{1} } else { U8{0} }
+            if core.lends[at] == U8{1} { flags = flags | U8{2} }
+            if core.holds[at] == U8{1} { flags = flags | U8{4} }
+            if core.nominal[at] == U8{1} { flags = flags | U8{8} }
+            lending_text.push(text.copy())
+            lending_flags.push(flags)
         }
     }
-    out.push("end")
     CoreBuiltinData{
-        lending: "{out.join("\n")}\n",
+        lending_text: ^^lending_text,
+        lending_flags: ^^lending_flags,
         prelude_enum_names: ^^prelude_enum_names,
         prelude_enum_variants: ^^prelude_enum_variants,
         copy_words: ^^copy_words,
+        meta: CoreMetaPool{
+            texts: ^^meta_names.texts,
+            shape_kind: ^^meta_table.shape_kind,
+            shape_name: ^^meta_table.shape_name,
+            shape_start: ^^meta_table.shape_start,
+            shape_part: ^^meta_table.shape_part,
+            row_owner: ^^meta_table.row_owner,
+            row_name: ^^meta_table.row_name,
+            row_min: ^^meta_table.row_min,
+            row_max: ^^meta_table.row_max,
+            row_access: ^^meta_table.row_access,
+            row_result: ^^meta_table.row_result,
+            row_start: ^^meta_table.row_start,
+            arg_shape: ^^meta_table.arg_shape,
+            arg_access: ^^meta_table.arg_access,
+            arg_label: ^^meta_table.arg_label,
+            arg_fixed: ^^meta_table.arg_fixed,
+            row_judge: ^^meta_table.row_judge,
+            effect_start: ^^meta_table.effect_start,
+            effect_index: ^^meta_table.effect_index,
+            effect_open: ^^meta_table.effect_open,
+            enum_leaf: ^^enum_leaf,
+            enum_var_start: ^^enum_var_start,
+            enum_var_end: ^^enum_var_end,
+            enum_variants: ^^enum_variants,
+            rec_leaf: ^^rec_leaf,
+            rec_head: ^^rec_head,
+            rec_field_start: ^^rec_field_start,
+            rec_field_end: ^^rec_field_end,
+            rec_field_name: ^^rec_field_name,
+            rec_field_shape: ^^rec_field_shape,
+            handle_leaf: ^^handle_leaf,
+            handle_head: ^^handle_head,
+            mod_name: ^^mod_name,
+            mod_row_start: ^^mod_row_start,
+            mod_row_end: ^^mod_row_end,
+            mod_enum_start: ^^mod_enum_start,
+            mod_enum_end: ^^mod_enum_end,
+            mod_rec_start: ^^mod_rec_start,
+            mod_rec_end: ^^mod_rec_end,
+            mod_handle_start: ^^mod_handle_start,
+            mod_handle_end: ^^mod_handle_end,
+        },
     }
 }
 
-#StepLimit(500000000)
+#StepLimit(600000000)
 CORE_BUILTIN_DATA: #run build_core_builtin_data()
 
-// Process-wide cache of parsed embedded Core sources so repeated compiles in
-// one process skip re-parsing; cold misses parse in parallel across `threads`.
-CORE_PARSED_CACHE: Shared{[String:foundation.ParseResult]{}}
+priv CORE_LENDING_BUILTIN_SENTINEL: "__CORE_BUILTIN__"
 
-priv parse_core_range: fn(sources: [shared3.CoreNamed], from: Int, count: Int, workers: Int) -> [foundation.ParseResult] {
-    if count <= 0 { return [foundation.ParseResult]{} }
+priv core_meta_module_index: fn(meta: CoreMetaPool, name: String) -> Int {
+    loop (idx, known) in meta.mod_name {
+        if known == name { return idx }
+    }
+    -1
+}
+
+priv core_meta_name: fn(names: ^names_mod.NameTable, texts: [String], map: ^[U32], id: U32) -> U32 {
+    if id == U32{0} { return U32{0} }
+    cached: map[Int{id}]
+    if cached != U32{0} { return cached }
+    interned: names_mod.name_intern(^names, texts[Int{id}]).id
+    map[Int{id}] = interned
+    interned
+}
+
+priv core_meta_shape: fn(table: ^shared5.MethodTable, names: ^names_mod.NameTable, meta: CoreMetaPool, shape_map: ^[U32], shape: U32) -> U32 {
+    if shape < shared5.SHAPE_FIRST { return shape }
+    idx: Int{shape - shared5.SHAPE_FIRST}
+    cached: shape_map[idx]
+    if cached != U32{0} { return cached }
+    kind: meta.shape_kind[idx]
+    start: Int{meta.shape_start[idx]}
+    end: Int{meta.shape_start[idx + 1]}
+    ^parts: [U32]{}
+    loop at in start..<end {
+        parts.push(core_meta_shape(^table, ^names, meta, ^shape_map, meta.shape_part[at]))
+    }
+    made: if kind == shared5.SHAPE_PARAM {
+        shared5.shape_param(^table, Int{meta.shape_name[idx]})
+    } else if kind == shared5.SHAPE_NAMED {
+        shared5.shape_named(^table, ^names, meta.texts[Int{meta.shape_name[idx]}], parts)
+    } else if kind == shared5.SHAPE_TUPLE {
+        shared5.shape_tuple(^table, ^names, meta.texts[Int{meta.shape_name[idx]}], parts)
+    } else {
+        shared5.shape_make(^table, kind, U32{0}, parts)
+    }
+    shape_map[idx] = made
+    made
+}
+
+priv core_records_from_meta: fn(program: ^shared5.Program, names: ^names_mod.NameTable, meta: CoreMetaPool, mod_indices: [Int], name_map: ^[U32], shape_map: ^[U32]) {
+    program.core_types[shared5.owner_named(^names, shared5.core_head_text("core.encoding", "Dyn")) - shared5.OWNER_NAMED] = shared5.TYPE_DYN
+    loop mi in mod_indices {
+        mname: meta.mod_name[mi]
+        loop ei in Int{meta.mod_enum_start[mi]}..<Int{meta.mod_enum_end[mi]} {
+            row: U32{program.payload_type.len()}
+            program.payload_type.push(U32{0})
+            ty: shared5.type_made(^program, shared5.KIND_ENUM, row)
+            loop vi in Int{meta.enum_var_start[ei]}..<Int{meta.enum_var_end[ei]} {
+                program.variant_name.push(core_meta_name(^names, meta.texts, ^name_map, meta.enum_variants[vi]))
+                program.payload_start.push(U32{program.payload_name.len()})
+            }
+            program.enum_start.push(U32{program.variant_name.len()})
+            shared5.core_listed(^program, ^names, mname, meta.texts[Int{meta.enum_leaf[ei]}], ty, shared5.DECL_TYPE)
+        }
+    }
+    ^heads: [U32]{}
+    ^tys: [U32]{}
+    ^rec_ids: [Int]{}
+    ^rec_mods: [Int]{}
+    loop mi in mod_indices {
+        loop ri in Int{meta.mod_rec_start[mi]}..<Int{meta.mod_rec_end[mi]} {
+            head: core_meta_name(^names, meta.texts, ^name_map, meta.rec_head[ri])
+            ty: shared5.type_made(^program, shared5.KIND_STRUCT, U32{0})
+            heads.push(head)
+            tys.push(ty)
+            rec_ids.push(ri)
+            rec_mods.push(mi)
+            program.core_types[head] = ty
+            program.core_home[ty] = head
+        }
+    }
+    ^parts: [[U32]]{}
+    ^changed: true
+    loop changed {
+        changed = false
+        parts.clear()
+        loop at in 0..<tys.len() {
+            ^held: [U32]{}
+            if program.core_types.get(heads[at]) != None {
+                ri: rec_ids[at]
+                loop fi in Int{meta.rec_field_start[ri]}..<Int{meta.rec_field_end[ri]} {
+                    shape: core_meta_shape(^program.methods, ^names, meta, ^shape_map, meta.rec_field_shape[fi])
+                    ty: if shape == U32{0} { shared5.TYPE_NONE } else { shared5.shape_type(^program, shape, [U32]{}) }
+                    if ty == shared5.TYPE_NONE || !shared5.core_held(program, ty) {
+                        _: program.core_types.remove(heads[at])
+                        _: program.core_home.remove(tys[at])
+                        changed = true
+                        break
+                    }
+                    held.push(ty)
+                }
+            }
+            parts.push(^^held)
+        }
+    }
+    loop at in 0..<tys.len() {
+        known: program.core_types.get(heads[at]) != None
+        program.record_type.push(tys[at])
+        program.record_core.push(true)
+        if known {
+            ri: rec_ids[at]
+            f0: Int{meta.rec_field_start[ri]}
+            f1: Int{meta.rec_field_end[ri]}
+            loop fi in f0..<f1 {
+                program.record_name.push(core_meta_name(^names, meta.texts, ^name_map, meta.rec_field_name[fi]))
+                program.record_part.push(parts[at][fi - f0])
+            }
+            program.denied_equality[tys[at]] = true
+            module_name: names_mod.name_intern(^names, meta.mod_name[rec_mods[at]]).id
+            leaf: core_meta_name(^names, meta.texts, ^name_map, meta.rec_leaf[ri])
+            program.members[(Int{shared5.MODULE_CORE | module_name} << 32) | Int{leaf}] = tys[at] * U32{8} + shared5.DECL_OPAQUE
+        }
+        program.record_start.push(U32{program.record_name.len()})
+    }
+    loop mi in mod_indices {
+        mname: meta.mod_name[mi]
+        loop hi in Int{meta.mod_handle_start[mi]}..<Int{meta.mod_handle_end[mi]} {
+            head: core_meta_name(^names, meta.texts, ^name_map, meta.handle_head[hi])
+            if program.core_types.get(head) != None { skip }
+            ty: shared5.type_core(^program, head, [U32]{})
+            shared5.core_listed(^program, ^names, mname, meta.texts[Int{meta.handle_leaf[hi]}], ty, shared5.DECL_OPAQUE)
+        }
+        if mname == "core.time" { shared5.core_record_rows(^program, ^names, mname, "Duration") }
+        if mname == "core.process" {
+            loop leaf in ([String]{"ProcessSpec", "ProcessChild"}) {
+                head: names_mod.name_intern(^names, leaf).id
+                ty: shared5.type_core(^program, head, [U32]{})
+                shared5.core_listed(^program, ^names, mname, leaf, ty, shared5.DECL_OPAQUE)
+                shared5.core_listed(^program, ^names, shared5.PRELUDE, leaf, ty, shared5.DECL_OPAQUE)
+            }
+            shared5.core_record_rows(^program, ^names, mname, "ProcessReceipt")
+        }
+    }
+}
+
+priv core_rows_from_meta: fn(table: ^shared5.MethodTable, names: ^names_mod.NameTable, meta: CoreMetaPool, mi: Int, name_map: ^[U32], shape_map: ^[U32]) {
+    loop table.arg_label.len() < table.arg_shape.len() {
+        table.arg_label.push(U32{0})
+        table.arg_fixed.push(false)
+    }
+    loop r in Int{meta.mod_row_start[mi]}..<Int{meta.mod_row_end[mi]} {
+        owner: shared5.OWNER_NAMED + core_meta_name(^names, meta.texts, ^name_map, meta.row_owner[r] - shared5.OWNER_NAMED)
+        name: core_meta_name(^names, meta.texts, ^name_map, meta.row_name[r])
+        result: core_meta_shape(^table, ^names, meta, ^shape_map, meta.row_result[r])
+        loop ai in Int{meta.row_start[r]}..<Int{meta.row_start[r + 1]} {
+            table.arg_shape.push(core_meta_shape(^table, ^names, meta, ^shape_map, meta.arg_shape[ai]))
+            table.arg_access.push(meta.arg_access[ai])
+            table.arg_label.push(core_meta_name(^names, meta.texts, ^name_map, meta.arg_label[ai]))
+            table.arg_fixed.push(meta.arg_fixed[ai])
+        }
+        loop ei in Int{meta.effect_start[r]}..<Int{meta.effect_start[r + 1]} {
+            table.effect_index.push(meta.effect_index[ei])
+        }
+        table.effect_start.push(U32{table.effect_index.len()})
+        table.effect_open.push(meta.effect_open[r])
+        table.row_owner.push(owner)
+        table.row_name.push(name)
+        table.row_min.push(meta.row_min[r])
+        table.row_max.push(meta.row_max[r])
+        table.row_access.push(meta.row_access[r])
+        table.row_result.push(result)
+        table.row_start.push(U32{table.arg_shape.len()})
+        table.row_judge.push(meta.row_judge[r])
+        table.row_lends.push(U8{0})
+        table.row_lent.push(true)
+        table.row_next.push(U32{0})
+        number: U32{table.row_owner.len()}
+        key: (Int{owner} << 32) | Int{name}
+        ^at: table.first_row.get(key) ?? U32{0}
+        if at == U32{0} {
+            table.first_row[key] = number
+        } else {
+            loop table.row_next[Int{at} - 1] != U32{0} { at = table.row_next[Int{at} - 1] }
+            table.row_next[Int{at} - 1] = number
+        }
+    }
+}
+
+priv copy_module_sources_range: fn(modules: [shared3.RegistrationModule], from: Int, count: Int, workers: Int) -> [[U8]] {
+    if count <= 0 { return [[U8]]{} }
     if count == 1 || workers <= 1 {
-        return [loop at in from..<(from + count) { entry_mod.parse_generated_source(sources[at].source.bytes()) }]
+        return [loop at in from..<(from + count) {
+            if names_mod.module_is_core(modules[at].module_identity) { [U8]{} } else { modules[at].source_bytes.copy() }
+        }]
     }
     mid: count /% 2
     left_workers: workers /% 2
-    ^left: [foundation.ParseResult]{}
-    ^right: [foundation.ParseResult]{}
-    walk_core_parse: #Task(.Group) {
-        head: #Task parse_core_range(sources, from, mid, left_workers)
-        right = parse_core_range(sources, from + mid, count - mid, workers - left_workers)
+    ^left: [[U8]]{}
+    ^right: [[U8]]{}
+    walk_copy_sources: #Task(.Group) {
+        head: #Task copy_module_sources_range(modules, from, mid, left_workers)
+        right = copy_module_sources_range(modules, from + mid, count - mid, workers - left_workers)
         left = threads_mod.compiler_threads_joined(head)
     }
     left.extend(^^right)
     left
 }
 
-priv core_parse_sources: fn(named_list: [shared3.CoreNamed], threads: threads_mod.CompilerThreads?) -> [foundation.ParseResult] {
-    ^out: [foundation.ParseResult]{}
-    ^missed_index: [Int]{}
-    ^missed: [shared3.CoreNamed]{}
-    if true {
-        cache: CORE_PARSED_CACHE.guard_read()
-        loop (idx, named) in named_list {
-            if cache.value.get(named.name) == .Val(parsed) {
-                out.push(parsed.copy())
-            } else {
-                out.push(foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}})
-                missed_index.push(idx)
-                missed.push(named.copy())
-            }
-        }
+priv marker_spots_range: fn(program: shared5.Program, names: names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], from: Int, count: Int, workers: Int) -> [[U32]] {
+    if count <= 0 { return [[U32]]{} }
+    if count == 1 || workers <= 1 {
+        return [loop at in from..<(from + count) { shared5.marker_spots(program, names, files[at], sources[at]) }]
     }
-    if missed.len() > 0 {
-        limit: if threads == .Val(pool) { threads_mod.compiler_threads_limit(pool) } else { 1 }
-        workers: if missed.len() < limit { missed.len() } else { limit }
-        ^parsed_missed: parse_core_range(missed, 0, missed.len(), workers)
-        ^cache: CORE_PARSED_CACHE.guard_edit()
-        loop at in 0..<missed.len() {
-            cache.value[missed[at].name.copy()] = parsed_missed[at].copy()
-            out[missed_index[at]] = replace(^parsed_missed[at], foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}})
-        }
+    mid: count /% 2
+    left_workers: workers /% 2
+    ^left: [[U32]]{}
+    ^right: [[U32]]{}
+    walk_marker_spots: #Task(.Group) {
+        head: #Task marker_spots_range(program, names, files, sources, from, mid, left_workers)
+        right = marker_spots_range(program, names, files, sources, from + mid, count - mid, workers - left_workers)
+        left = threads_mod.compiler_threads_joined(head)
     }
-    out
+    left.extend(^^right)
+    left
+}
+
+priv core_lending_preintern: fn(names: ^names_mod.NameTable, text: String) {
+    if text.starts_with("@") {
+        parts: text.slice(1..<text.len()).split_once(".") ?? return
+        _: names_mod.name_intern(^names, text)
+        _: names_mod.name_intern(^names, parts.before)
+        _: names_mod.name_intern(^names, parts.after)
+        return
+    }
+    _: names_mod.name_intern(^names, text)
 }
 
 shared3: module {
@@ -252,7 +638,7 @@ core_types_aside: fn(program: ^foundation.Program, at_module: Int, aside: ^[Core
     }
 }
 
-core_lending_builtin: fn() -> String { CORE_BUILTIN_DATA.lending.copy() }
+core_lending_builtin: fn() -> String { CORE_LENDING_BUILTIN_SENTINEL }
 
 // The syntax is lent to the core's own fill, module by module, and put back:
 // nothing of it is copied.
@@ -263,11 +649,16 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
     loop at_module in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[at_module].module_identity) { _: names_mod.name_intern(^names, graph.modules[at_module].module_name) }
     }
-    named_sources: walk_core_sources(graph)
-    core_names: [loop named in named_sources { named.name.copy() }]
-    core_files: core_parse_sources(named_sources, threads)
-    shared5.core_records(^program, ^names, core_names, core_files)
+    core_mods: walk_core_module_indices(graph, CORE_BUILTIN_DATA.meta)
+    ^name_map: [loop _ in 0..<CORE_BUILTIN_DATA.meta.texts.len() { U32{0} }]
+    ^shape_map: [loop _ in 0..<CORE_BUILTIN_DATA.meta.shape_kind.len() { U32{0} }]
+    core_records_from_meta(^program, ^names, CORE_BUILTIN_DATA.meta, core_mods, ^name_map, ^shape_map)
     shared5.prelude_enums_apply(^program, ^names, CORE_BUILTIN_DATA.prelude_enum_names, CORE_BUILTIN_DATA.prelude_enum_variants)
+    pool_limit: if threads == .Val(pool) { threads_mod.compiler_threads_limit(pool) } else { 1 }
+    copy_workers: if pool_limit > 1 && graph.modules.len() >= 8 {
+        if graph.modules.len() < pool_limit { graph.modules.len() } else { pool_limit }
+    } else { 1 }
+    ^source_copies: copy_module_sources_range(graph.modules, 0, graph.modules.len(), copy_workers)
     ^files: [shared5.File]{}
     ^sources: [shared5.Source]{}
     ^own: [[U32:U32]]{}
@@ -275,7 +666,7 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
     ^item_row: [U32]{}
     ^aside: [CoreTypeAside]{}
     loop at_module in 0..<graph.modules.len() {
-        files.push(shared5.file_new(graph.modules[at_module].source_bytes.copy()))
+        files.push(shared5.file_new(replace(^source_copies[at_module], [U8]{})))
         item_first.push(item_row.len())
         // Core's modules are sealed: a name that leads there stays the old checker's.
         if names_mod.module_is_core(graph.modules[at_module].module_identity) {
@@ -303,11 +694,21 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
     shared5.finish_payloads(^program, ^columns, names, files, sources)
     ^row_symbol: [foundation.SymbolID]{}
     loop _ in 0..<program.methods.row_owner.len() { row_symbol.push(foundation.symbol_none()) }
-    loop at in 0..<core_names.len() {
-        shared5.core_rows(^program.methods, ^names, core_names[at], core_files[at])
-        loop row in row_symbol.len()..<program.methods.row_owner.len() { row_symbol.push(core_row_symbol(graph, names, core_names[at], program.methods, row)) }
+    loop mi in core_mods {
+        mname: CORE_BUILTIN_DATA.meta.mod_name[mi]
+        core_rows_from_meta(^program.methods, ^names, CORE_BUILTIN_DATA.meta, mi, ^name_map, ^shape_map)
+        loop row in row_symbol.len()..<program.methods.row_owner.len() { row_symbol.push(core_row_symbol(graph, names, mname, program.methods, row)) }
     }
-    loop at in 0..<sources.len() { files[at].spots = shared5.marker_spots(program, names, files[at], sources[at]) }
+    program.methods.shape_known = [String:U32]{}
+    spot_workers: if pool_limit > 1 && sources.len() >= 8 {
+        if sources.len() < pool_limit { sources.len() } else { pool_limit }
+    } else { 1 }
+    if spot_workers > 1 {
+        ^all_spots: marker_spots_range(program, names, files, sources, 0, sources.len(), spot_workers)
+        loop at in 0..<sources.len() { files[at].spots = replace(^all_spots[at], [U32]{}) }
+    } else {
+        loop at in 0..<sources.len() { files[at].spots = shared5.marker_spots(program, names, files[at], sources[at]) }
+    }
     program.field_type = ^^columns.field_type
     program.payload_type = ^^columns.payload_type
     core_lending(^program, ^names, files, sources, lending)
@@ -374,13 +775,13 @@ core_row_symbol: fn(graph: RegistrationGraph, names: names_mod.NameTable, module
 }
 
 // Maps, sets, and the modules the program names whose functions are called
-// like its own (CoreCalls.jet CORE_CALLED), each with its source.
-CoreNamed: struct { name: String, source: String }
-
-walk_core_sources: fn(graph: RegistrationGraph) -> [CoreNamed] {
-    ^out: [CoreNamed]{}
-    out.push(CoreNamed{name: "core.collections.map", source: CORE_MAP})
-    out.push(CoreNamed{name: "core.collections.set", source: CORE_SET})
+// like its own (CoreCalls.jet CORE_CALLED), as indices into `CORE_BUILTIN_DATA.meta`.
+walk_core_module_indices: fn(graph: RegistrationGraph, meta: CoreMetaPool) -> [Int] {
+    ^out: [Int]{}
+    map_idx: core_meta_module_index(meta, "core.collections.map")
+    if map_idx >= 0 { out.push(map_idx) }
+    set_idx: core_meta_module_index(meta, "core.collections.set")
+    if set_idx >= 0 { out.push(set_idx) }
     ^named: [String:Bool]{}
     loop at_module in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[at_module].module_identity) { named[graph.modules[at_module].module_name.copy()] = true }
@@ -391,46 +792,51 @@ walk_core_sources: fn(graph: RegistrationGraph) -> [CoreNamed] {
     asked.push("core.build")
     loop name in asked {
         if named.get(name) == None { skip }
-        source: if name == {
-            "core.files" -> CORE_FILES
-            "core.sys" -> CORE_SYS
-            "core.time" -> CORE_TIME
-            "core.process" -> CORE_PROCESS
-            "core.text" -> CORE_TEXT
-            "core.text.parse" -> CORE_TEXT_PARSE
-            "core.text.fmt" -> CORE_TEXT_FMT
-            "core.encoding.hex" -> CORE_ENCODING_HEX
-            "core.encoding.base64" -> CORE_ENCODING_BASE64
-            "core.encoding.json" -> CORE_ENCODING_JSON
-            "core.encoding.yaml" -> CORE_ENCODING_YAML
-            "core.crypto" -> CORE_CRYPTO
-            "core.crypto.random" -> CORE_CRYPTO_RANDOM
-            "core.term" -> CORE_TERM
-            "core.build" -> CORE_BUILD
-            "core.math" -> CORE_MATH
-            "core.net.url" -> CORE_NET_URL
-            "core.net.ip" -> CORE_NET_IP
-            "core.compress.gzip" -> CORE_COMPRESS_GZIP
-            "core.tasks" -> CORE_TASKS
-            "core.collections" -> CORE_COLLECTIONS
-            // Without its source the core refuses the calls into it.
-            else -> skip
-        }
-        out.push(CoreNamed{name: name.copy(), source: source})
+        mi: core_meta_module_index(meta, name)
+        if mi >= 0 { out.push(mi) }
     }
     out
 }
 
 // Which functions may hand back a place of someone else's.
 core_lending: fn(program: ^shared5.Program, names: ^names_mod.NameTable, files: [shared5.File], sources: [shared5.Source], lending: String) {
-    ^known: shared5.lending_new()
-    loop line in lending.lines() {
-        parts: line.split(" ").to_list()
-        if parts.len() == 6 { shared5.lending_known(^known, ^names, parts[0], if parts[1] == "1" { 1 } else { 0 }, parts[2] == "1", parts[3] == "1", parts[4] == "1") }
+    use_builtin: lending == CORE_LENDING_BUILTIN_SENTINEL
+    ^custom_text: [String]{}
+    ^custom_flags: [U8]{}
+    if use_builtin {
+        loop text in CORE_BUILTIN_DATA.lending_text { core_lending_preintern(^names, text) }
+    } else {
+        loop line in lending.lines() {
+            parts: line.split(" ").to_list()
+            if parts.len() == 6 {
+                core_lending_preintern(^names, parts[0])
+                ^flags: if parts[1] == "1" { U8{1} } else { U8{0} }
+                if parts[2] == "1" { flags = flags | U8{2} }
+                if parts[3] == "1" { flags = flags | U8{4} }
+                if parts[4] == "1" { flags = flags | U8{8} }
+                custom_text.push(parts[0].copy())
+                custom_flags.push(flags)
+            }
+        }
     }
-    loop at in 0..<sources.len() { shared5.lending_source(^known, program, files[at], names, sources[at]) }
-    shared5.lending_close(^known)
-    shared5.lending_answer(^program, known, sources)
+    arena: mem.Arena.new(capacity: 1048576)
+    #Context(allocator: arena) {
+        ^known: shared5.lending_new()
+        if use_builtin {
+            loop at in 0..<CORE_BUILTIN_DATA.lending_text.len() {
+                flags: CORE_BUILTIN_DATA.lending_flags[at]
+                shared5.lending_known(^known, ^names, CORE_BUILTIN_DATA.lending_text[at], Int{flags & U8{1}}, (flags & U8{2}) != U8{0}, (flags & U8{4}) != U8{0}, (flags & U8{8}) != U8{0})
+            }
+        } else {
+            loop at in 0..<custom_text.len() {
+                flags: custom_flags[at]
+                shared5.lending_known(^known, ^names, custom_text[at], Int{flags & U8{1}}, (flags & U8{2}) != U8{0}, (flags & U8{4}) != U8{0}, (flags & U8{8}) != U8{0})
+            }
+        }
+        loop at in 0..<sources.len() { shared5.lending_source(^known, program, files[at], names, sources[at]) }
+        shared5.lending_close(^known)
+        shared5.lending_answer(^program, known, sources)
+    }
 }
 
 core_source: fn(at_module: Int, path: String, package: String, program: ^^foundation.Program, broken: [foundation.Span]) -> shared5.Source {

@@ -1171,7 +1171,23 @@ priv splice_collect_pure_children: fn(tree: foundation.Tree, root_row: Int, chil
                     return false
                 }
             }
-            .Local(_) | .InlineBlock(_) | .Uninit | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OrFallback(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) -> {
+            .OrFallback(value, fallback, ambient_err) -> {
+                if ambient_err != None { return false }
+                if fallback == {
+                    .Value(rhs) -> {
+                        next_ids.push(value)
+                        next_ids.push(rhs)
+                    }
+                    .Panic(message, _) -> {
+                        next_ids.push(value)
+                        next_ids.push(message)
+                    }
+                    .Return(_) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> {
+                        return false
+                    }
+                }
+            }
+            .Local(_) | .InlineBlock(_) | .Uninit | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .JSONLit(_, _, _) | .ListSpread(_) | .PoolSlot(_, _, _, _, _, _) | .DecodeUnder(_, _) | .RawOf(_) | .InvariantViolation(_, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) -> {
                 return false
             }
         }
@@ -1436,6 +1452,11 @@ landed_splice_sites: fn(
             loop j in owner_sources {
                 if j == i { skip }
                 other: checked.comptime_body_sources[j]
+                // An accepted `#Rule` makes zero AST/BodyTree edits and only
+                // removes itself from pending sites; overlapping it is safe.
+                if other.rule != None && !other.rule_held && shared3.comptime_key_set_has(landed, other.module_identity, other.key) && !shared3.comptime_key_set_has(changed_rules, other.module_identity, other.key) {
+                    skip
+                }
                 if splice_spans_overlap(source.site_span, other.site_span) {
                     overlaps_other = true
                     break
@@ -1995,6 +2016,43 @@ landed_import_templates: fn(graph: ^shared3.RegistrationGraph, threads: threads_
     graph.lazy_providers = Val(^^providers)
 }
 
+// Pre-check whether an owner-only recheck can possibly pass
+// `sema_merge_body_owners` and beat a single full-module recheck:
+// - Missing/stand-in/injected owner keys are guaranteed to fail merge.
+// - A dirty owner demanding an injected prelude error conversion causes
+//   `CoreDemand` to append that conversion to `fresh.functions`, guaranteeing
+//   `owned.len() != fresh.functions.len()` in `sema_merge_body_owners`.
+// - When replay is required (checking owners twice) and dirty owners cover at
+//   least half the module's AST nodes, checking the module once in
+//   `sema.bodies.dirty` (with full intra-module parallelism) is strictly faster.
+priv owner_merge_viable: fn(graph: shared3.RegistrationGraph, result: shared3.GraphModuleResult, keys: [String], needs_replay: Bool) -> Bool {
+    slots: shared3.slots2(result.functions)
+    ^dirty_nodes: 0
+    ^total_nodes: 0
+    if needs_replay {
+        loop body in result.functions { total_nodes += body.tree.nodes.len() }
+    }
+    has_prelude_injected: result.injected_function_keys.len() > result.tests.len()
+    module_identity: if has_prelude_injected {
+        names_mod.module_text(graph.module_table, result.module_identity)
+    } else { "" }
+    loop key in keys {
+        slot: shared3.comptime_key_row(slots, key) ?? -1
+        if slot < 0 || result.functions[slot].stand_in { return false }
+        if result.injected_function_keys.contains(key) { return false }
+        if needs_replay { dirty_nodes += result.functions[slot].tree.nodes.len() }
+        if has_prelude_injected {
+            ^demands: [shared3.PreludeConversionDemand]{}
+            shared3.prelude_function_demands(graph.interner, [foundation.InternerDelta]{}, module_identity, result.functions[slot], ^demands)
+            loop demand in demands {
+                if result.injected_function_keys.contains(demand.key) { return false }
+            }
+        }
+    }
+    if needs_replay && total_nodes > 0 && dirty_nodes * 2 >= total_nodes { return false }
+    true
+}
+
 // Keep declaration roots and body owners separate even in a mixed batch.
 // Module workers read the published graph, not each other's body results.
 // Only a real declaration can require the import-component closure.
@@ -2046,7 +2104,9 @@ recheck_landed_owners: fn(
                 if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break true }
             } ?? false
             if held { skip }
-            if !landed_keyed(bodies.modules[m], owners[i]) { replay.push(m) }
+            needs_replay: !landed_keyed(bodies.modules[m], owners[i])
+            if !owner_merge_viable(graph, bodies.modules[m], owners[i], needs_replay) { skip }
+            if needs_replay { replay.push(m) }
             exact.push(m)
             positions.push(i)
             loop key in owners[i] { ^_: names_mod.name_intern(^wave, key) }
@@ -2076,7 +2136,8 @@ recheck_landed_owners: fn(
                     if shared3.comptime_body_publishes(values[vi].kind) { added_body += 1 }
                 }
             }
-            if replay.len() > 0 && body_only_delta && !tracing && threads_mod.compiler_threads_limit(threads) > 1 {
+            use_combined: replay.len() > 0 && body_only_delta && !tracing && threads_mod.compiler_threads_limit(threads) > 1 && !(exact.len() == 1 && owners[positions[0]].len() >= 4 && weights[0] >= 4096)
+            if use_combined {
                 ^old_weights: [Int]{}
                 loop (row, m) in exact {
                     if old_weights.len() < replay.len() && replay[old_weights.len()] == m { old_weights.push(weights[row]) }

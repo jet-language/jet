@@ -5268,7 +5268,8 @@ comptime_any_available: fn(available: shared3.ComptimeAvailableConstants, keys: 
 comptime_batchable: fn(source: shared3.ComptimeItemSource) -> Bool {
     if source.test_name { return true }
     if source.kind == shared3.ComptimeItemKind.DSL { return true }
-    if source.kind == shared3.ComptimeItemKind.FieldDefault { return !source.baked_default }
+    if source.kind == shared3.ComptimeItemKind.FieldDefault { return source.dsl.len() == 0 }
+    if source.kind == shared3.ComptimeItemKind.TypeLevel { return source.dsl.len() == 0 }
     if source.kind == shared3.ComptimeItemKind.BodyExpression { return source.dsl.len() == 0 }
     source.kind == shared3.ComptimeItemKind.Constant && source.dsl.len() == 0
 }
@@ -5709,9 +5710,31 @@ priv rule_materialize_functions: fn(graph: ^shared3.RegistrationGraph, targets: 
             mod_groups.push([Int]{i})
         }
     }
-    mod_weights: [loop group in mod_groups { group.len() }]
+    // Split large single-module target groups when fewer modules than cores
+    // are present so all admitted cores materialize FunctionInfo in parallel
+    // while keeping per-job deltas merged in exact `0..<ordered.len()` order.
+    ^work_groups: [[Int]]{}
+    if mod_groups.len() < worker_count && targets.len() > mod_groups.len() {
+        raw_chunk: (targets.len() + worker_count - 1) /% worker_count
+        chunk_size: if raw_chunk < 4 { 4 } else { raw_chunk }
+        loop group in mod_groups {
+            if group.len() <= chunk_size {
+                work_groups.push(group.copy())
+            } else {
+                ^pos: 0
+                loop pos < group.len() {
+                    end_pos: if pos + chunk_size < group.len() { pos + chunk_size } else { group.len() }
+                    work_groups.push(group[pos..<end_pos].copy())
+                    pos = end_pos
+                }
+            }
+        }
+    } else {
+        work_groups = ^^mod_groups
+    }
+    mod_weights: [loop group in work_groups { group.len() }]
     mod_order: threads_mod.compiler_threads_heaviest_first(mod_weights)
-    effective_workers: if mod_groups.len() < worker_count { mod_groups.len() } else { worker_count }
+    effective_workers: if work_groups.len() < worker_count { work_groups.len() } else { worker_count }
     ^buckets: [loop _ in 0..<effective_workers { [Int]{} }]
     ^loads: [loop _ in 0..<effective_workers { 0 }]
     loop slot in mod_order {
@@ -5719,8 +5742,8 @@ priv rule_materialize_functions: fn(graph: ^shared3.RegistrationGraph, targets: 
         loop b in 1..<effective_workers {
             if loads[b] < loads[best] { best = b }
         }
-        loads[best] += mod_groups[slot].len()
-        buckets[best].extend(mod_groups[slot].copy())
+        loads[best] += work_groups[slot].len()
+        buckets[best].extend(work_groups[slot].copy())
     }
     ^parts: [RulePart]{}
     rule_parts_buckets(graph, targets, ^buckets, ^workers_pool, ^parts)
@@ -5737,11 +5760,13 @@ priv rule_materialize_functions: fn(graph: ^shared3.RegistrationGraph, targets: 
     ^remap_jobs: [RuleRemapJob]{}
     loop i in 0..<ordered.len() {
         if ordered[i].delta.pop() == .Val(mut_td) {
-            ^delta: mut_td
-            remap: foundation.interner_merge_delta(^graph.interner, ^delta)
-            if !type_id_ops.interner_remap_types_is_identity(remap) {
-                val: replace(^ordered[i].value, foundation.TComptimeValue.Unit)
-                remap_jobs.push(RuleRemapJob{index: i, value: ^^val, remap: ^^remap})
+            if type_id_ops.delta_has_rows(mut_td) {
+                ^delta: mut_td
+                remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+                if !type_id_ops.interner_remap_types_is_identity(remap) {
+                    val: replace(^ordered[i].value, foundation.TComptimeValue.Unit)
+                    remap_jobs.push(RuleRemapJob{index: i, value: ^^val, remap: ^^remap})
+                }
             }
         }
     }
@@ -5849,6 +5874,7 @@ comptime_staged_flush: fn(
     // records while `tables.registration_graph.interner` is still live, merge
     // any newly interned `TypeID`s back into the interner, and remap in place.
     ^batch_targets: [String:foundation.TComptimeValue]{}
+    ^lent_fn_targets: [{wire: String, key: String}]{}
     ^target_type_ids: [String]{}
     ^batch_types: [String:foundation.TComptimeValue]{}
     shared4.trace_step_begin(request.trace_sink, "comptime.rule_targets.discover")
@@ -5894,7 +5920,24 @@ comptime_staged_flush: fn(
         shared4.trace_step_begin(request.trace_sink, "comptime.rule_targets.materialize")
         ^targets: [shared3.ComptimeRuleTarget]{}
         rule_resolve(tables.registration_graph, lookup, request.compiler_threads, ^staging.rule_indexes, ^staging.rule_cache[0], ^targets)!
-        rule_materialize_functions(^tables.registration_graph, ^targets, request.compiler_threads, ^staging.rule_workers, ^batch_targets)
+        ^uncached_targets: [shared3.ComptimeRuleTarget]{}
+        ^seen_fn_keys: [String:Bool]{}
+        targets.reverse()
+        loop {
+            target: targets.pop() ?? break
+            cache_key: "{target.module_row}:{target.owner}:{target.function}"
+            if !seen_fn_keys.has_key(cache_key) {
+                seen_fn_keys[cache_key.copy()] = true
+                if staging.rule_functions.remove(cache_key) == .Val(cached) {
+                    batch_targets[target.wire.copy()] = ^^cached
+                    lent_fn_targets.push({wire: target.wire.copy(), key: ^^cache_key})
+                    skip
+                }
+                lent_fn_targets.push({wire: target.wire.copy(), key: ^^cache_key})
+            }
+            uncached_targets.push(^^target)
+        }
+        rule_materialize_functions(^tables.registration_graph, ^uncached_targets, request.compiler_threads, ^staging.rule_workers, ^batch_targets)
         if target_type_ids.len() > 0 {
             before: staging.rule_cache[0].types_described
             batch_types = body_requests.comptime_rule_type_targets(^tables.registration_graph, ^staging.rule_cache[0], ^target_type_ids, request.compiler_threads, lend: true)!
@@ -5920,6 +5963,14 @@ comptime_staged_flush: fn(
     ^lent: [foundation.Interner]{^^tables.registration_graph.interner}
     tables.registration_graph.interner = type_i_ds.interner_empty()
     flushed: comptime_flush(request, ^batch, ^values, ^checked_functions, ^trace, tables, ^lent, ^target_pool, ^target_type_pool, ^staging, ^counters, ^diagnostics, ^faults, ^inc_ct_plan)!
+    if lent_fn_targets.len() > 0 {
+        loop {
+            entry: lent_fn_targets.pop() ?? break
+            if target_pool[0].remove(entry.wire) == .Val(val) {
+                staging.rule_functions[^^entry.key] = ^^val
+            }
+        }
+    }
     if target_type_ids.len() > 0 {
         body_requests.comptime_rule_type_return(^staging.rule_cache[0], target_type_ids, ^target_type_pool[0])
     }
@@ -6416,6 +6467,7 @@ comptime_flush_items: fn(
                 ^name_parts: source.name.split(".").to_list()
                 field_name: name_parts.pop() ?? source.name.copy()
                 diagnostics.push(diagnostic_at_registration_site(graph, source.module_identity, "E2414", source.span, "`{field_name}`'s `{{…}}` default must be a compile-time constant", "a decode default is baked into the program, so its value has to be known at compile time; this expression can only be computed at runtime", "use a literal or a `#run`-evaluable expression — e.g. `port: Int{{8080}}` or `ports: [Int]{{[80, 443]}}`"))
+                flushed.rejected = true
             }
             skip
         }
@@ -7210,10 +7262,35 @@ priv comptime_fast_eval_expr: fn(graph: shared3.RegistrationGraph, tables: found
     if tag == .ListLit {
         if foundation.type_is_none(expected) { return None }
         l: foundation.ast_expr_list_lit(tables, node)
-        if l.elements.len() != 0 { return None }
         if foundation.types_view(graph.interner, [foundation.InternerDelta]{}, expected) == .List(elem_ty) {
-            val: if elem_ty == foundation.TYPE_ID_U8 { foundation.TComptimeValue.Bytes{value: [U8]{}} } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
-            return Val(ComptimeFastVal{ty: expected, value: ^^val})
+            if l.elements.len() == 0 {
+                val: if elem_ty == foundation.TYPE_ID_U8 { foundation.TComptimeValue.Bytes{value: [U8]{}} } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
+                return Val(ComptimeFastVal{ty: expected, value: ^^val})
+            }
+            if l.elements.len() <= 4096 {
+                if elem_ty == foundation.TYPE_ID_U8 {
+                    ^bytes: [U8]{}
+                    bytes.try_reserve(l.elements.len()) !! ()
+                    loop elem in l.elements {
+                        sub: comptime_fast_eval_expr(graph, tables, elem, foundation.TYPE_ID_U8, depth - 1) ?? return None
+                        if sub.ty != foundation.TYPE_ID_U8 { return None }
+                        if sub.value == .Int(n) && n >= 0 && n <= 255 {
+                            bytes.push(U8{n})
+                        } else {
+                            return None
+                        }
+                    }
+                    return Val(ComptimeFastVal{ty: expected, value: foundation.TComptimeValue.Bytes{value: ^^bytes}})
+                }
+                ^items: [foundation.TComptimeValue]{}
+                items.try_reserve(l.elements.len()) !! ()
+                loop elem in l.elements {
+                    sub: comptime_fast_eval_expr(graph, tables, elem, elem_ty, depth - 1) ?? return None
+                    if sub.ty != elem_ty { return None }
+                    items.push(^^sub.value)
+                }
+                return Val(ComptimeFastVal{ty: expected, value: foundation.TComptimeValue.List{values: ^^items}})
+            }
         }
         return None
     }
@@ -7283,7 +7360,7 @@ priv comptime_fast_eval_expr: fn(graph: shared3.RegistrationGraph, tables: found
                     val: if elem_ty == foundation.TYPE_ID_U8 { foundation.TComptimeValue.Bytes{value: [U8]{}} } else { foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}} }
                     return Val(ComptimeFastVal{ty: list_ty, value: ^^val})
                 }
-                if elements.len() <= 256 {
+                if elements.len() <= 4096 {
                     if elem_ty == foundation.TYPE_ID_U8 {
                         ^bytes: [U8]{}
                         bytes.try_reserve(elements.len()) !! ()
@@ -7348,22 +7425,27 @@ priv comptime_source_placeholder: fn() -> shared3.ComptimeItemSource {
 // clean modules whose AST is self-contained literal/constant-op data, producing
 // an identical `ComptimeItemCheck`.
 priv comptime_fast_literal_check: fn(graph: shared3.RegistrationGraph, source: shared3.ComptimeItemSource, graph_clean: Bool, clean_modules: ^[Int:Bool]) -> shared3.ComptimeItemCheck? {
+    is_local_body: source.kind == shared3.ComptimeItemKind.BodyExpression && source.local_value
     kind_ok: source.kind == shared3.ComptimeItemKind.Constant ||
         source.kind == shared3.ComptimeItemKind.FieldDefault ||
         source.kind == shared3.ComptimeItemKind.TypeLevel ||
-        (source.kind == shared3.ComptimeItemKind.BodyExpression && source.local_value)
-    if !kind_ok ||
+        is_local_body
+    tables_ok: source.tables.len() == 0 || (is_local_body && source.tables.len() == 1)
+    if !kind_ok || !tables_ok ||
         source.impure || source.runtime_check || source.test_name ||
         source.local_binding || source.dsl.len() > 0 || source.point_name != None ||
         source.prepared.len() > 0 || source.runtime_locals.len() > 0 ||
-        source.tables.len() > 0 || source.dependencies.len() > 0 {
+        source.dependencies.len() > 0 {
         return None
     }
     mod_row: shared3.registration_module_index2(graph, source.module_identity) ?? return None
     if !comptime_module_names_clean(graph, mod_row, graph_clean, ^clean_modules) { return None }
-    tables: graph.modules[mod_row].program.tables
     expected: if source.kind == shared3.ComptimeItemKind.TypeLevel { foundation.type_none() } else { source.expected_type }
-    res: comptime_fast_eval_expr(graph, tables, source.expression, expected, 16) ?? return None
+    res: if source.tables.len() == 1 {
+        comptime_fast_eval_expr(graph, source.tables[0], source.expression, expected, 16) ?? return None
+    } else {
+        comptime_fast_eval_expr(graph, graph.modules[mod_row].program.tables, source.expression, expected, 16) ?? return None
+    }
     if source.kind == shared3.ComptimeItemKind.TypeLevel && res.ty != foundation.TYPE_ID_INT { return None }
     ty: res.ty
     value: ^^res.value
@@ -7480,6 +7562,7 @@ comptime_run2: fn(
             staging.rule_cache = [shared3.RuleTargetCache]{}
             staging.rule_indexes = [shared3.ComptimeRuleIndex]{}
             staging.rule_workers = [shared3.RuleTargetCache]{}
+            staging.rule_functions = [String:foundation.TComptimeValue]{}
             reused_index.bases = Shared{comptime_precheck.ComptimeBases{}}
             staging.ahead_scanned = 0
         }
@@ -7490,6 +7573,7 @@ comptime_run2: fn(
         staging.rule_cache = [shared3.RuleTargetCache]{}
         staging.rule_indexes = [shared3.ComptimeRuleIndex]{}
         staging.rule_workers = [shared3.RuleTargetCache]{}
+        staging.rule_functions = [String:foundation.TComptimeValue]{}
         staging.ahead_scanned = 0
         comptime_run_index(checked_functions, values)
     }
@@ -8490,6 +8574,7 @@ comptime_run2: fn(
         ^rules: foundation.compiler_take_rows<shared3.RuleTargetCache>(^staging.rule_cache)
         rules.extend(foundation.compiler_take_rows<shared3.RuleTargetCache>(^staging.rule_workers))
         old_rule_indexes: replace(^staging.rule_indexes, [shared3.ComptimeRuleIndex]{})
+        old_rule_functions: replace(^staging.rule_functions, [String:foundation.TComptimeValue]{})
         cleared: comptime_prefetch_take_cleared(^run_index)
         if request.release_state_aside {
             t_bases: #Task ^^old {
@@ -8501,6 +8586,8 @@ comptime_run2: fn(
             t_rules.detach()
             t_indexes: #Task ^^old_rule_indexes { old_rule_indexes.len() }
             t_indexes.detach()
+            t_rule_fns: #Task ^^old_rule_functions { old_rule_functions.len() }
+            t_rule_fns.detach()
             t_cleared: #Task ^^cleared { cleared.prefetched.len() }
             t_cleared.detach()
         } else if comptime_prefetches(request.compiler_threads) {
@@ -8511,8 +8598,10 @@ comptime_run2: fn(
                 }
                 caches: #Task ^^rules { rules.len() }
                 indexes_drop: #Task ^^old_rule_indexes { old_rule_indexes.len() }
+                rule_fns_drop: #Task ^^old_rule_functions { old_rule_functions.len() }
                 cleared_drop: #Task ^^cleared { cleared.prefetched.len() }
                 ^_: threads_mod.compiler_threads_joined(cleared_drop)
+                ^_: threads_mod.compiler_threads_joined(rule_fns_drop)
                 ^_: threads_mod.compiler_threads_joined(indexes_drop)
                 ^_: threads_mod.compiler_threads_joined(caches)
                 ^_: threads_mod.compiler_threads_joined(bases)
@@ -10758,6 +10847,7 @@ priv finalize_waves: fn(
             }
             carried_staging[0].rule_cache = [shared3.RuleTargetCache]{}
             carried_staging[0].rule_workers = [shared3.RuleTargetCache]{}
+            carried_staging[0].rule_functions = [String:foundation.TComptimeValue]{}
             carried_staging[0].ahead_scanned = 0
         }
         ^post_landing: shared4.Landing{staging: replace(^carried_staging, [shared4.ComptimeStaging]{})}
@@ -10909,6 +10999,7 @@ HeldRest: struct {
     rule_caches: [shared3.RuleTargetCache],
     rule_workers: [shared3.RuleTargetCache],
     rule_indexes: [shared3.ComptimeRuleIndex],
+    rule_functions: [[String:foundation.TComptimeValue]],
     programs: [shared3_mod.Program],
     declared: [shared3.GraphModuleResult],
     staging_files: [shared4.ComptimeFiles],
@@ -10935,6 +11026,7 @@ release_aside: fn(checked: Int, state: ^^shared4.HeldState) {
     ^rule_caches: [shared3.RuleTargetCache]{}
     ^rule_workers: [shared3.RuleTargetCache]{}
     ^rule_indexes: [shared3.ComptimeRuleIndex]{}
+    ^rule_functions: [[String:foundation.TComptimeValue]]{}
     ^programs: [shared3_mod.Program]{}
     ^declared: [shared3.GraphModuleResult]{}
     ^staging_files: [shared4.ComptimeFiles]{}
@@ -10949,6 +11041,7 @@ release_aside: fn(checked: Int, state: ^^shared4.HeldState) {
         rule_caches.extend(replace(^staging.rule_cache, [shared3.RuleTargetCache]{}))
         rule_workers.extend(replace(^staging.rule_workers, [shared3.RuleTargetCache]{}))
         rule_indexes.extend(replace(^staging.rule_indexes, [shared3.ComptimeRuleIndex]{}))
+        rule_functions.push(replace(^staging.rule_functions, [String:foundation.TComptimeValue]{}))
         programs.extend(replace(^staging.program, [shared3_mod.Program]{}))
         declared.extend(replace(^staging.declared, [shared3.GraphModuleResult]{}))
         staging_files.push(replace(^staging.files, shared4.ComptimeFiles{}))
@@ -10963,6 +11056,7 @@ release_aside: fn(checked: Int, state: ^^shared4.HeldState) {
         rule_caches: rule_caches,
         rule_workers: rule_workers,
         rule_indexes: rule_indexes,
+        rule_functions: rule_functions,
         programs: programs,
         declared: declared,
         staging_files: staging_files,
@@ -12995,6 +13089,7 @@ ComptimeStaging: struct {
     rule_cache: [shared3.RuleTargetCache]{[shared3.RuleTargetCache]{}},
     rule_indexes: [shared3.ComptimeRuleIndex]{[shared3.ComptimeRuleIndex]{}},
     rule_workers: [shared3.RuleTargetCache]{[shared3.RuleTargetCache]{}},
+    rule_functions: [String:foundation.TComptimeValue]{[String:foundation.TComptimeValue]{}},
 }
 
 // Return whether the caller can keep its declarations. A bare wave may

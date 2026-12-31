@@ -1737,13 +1737,12 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     }
     if core_kept_out.len() > 0 && built.program.interner.len() > 0 {
         ^by_id: [U32:Int]{}
-        loop (ty_row, ty) in built.program.types {
-            if !foundation.type_is_none(ty.ty) && by_id.get(ty.ty.id) == None { by_id[ty.ty.id] = ty_row }
-        }
+        ^map_by_kv: [Int:Int]{}
+        shared3.join_fill_by_id(built.program, ^by_id, ^map_by_kv)
         ^seen_fn: [Int:Bool]{}
         loop r in built.program.kept { seen_fn[r] = true }
         ^kept_rows: replace(^built.program.kept, [Int]{})
-        shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, [Int]{}, ^kept_rows, ^seen_fn)
+        shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, map_by_kv, [Int]{}, ^kept_rows, ^seen_fn)
         built.program.kept = kept_rows
     }
     loop hook in ^^waves.program.checks.hooks {
@@ -6734,6 +6733,16 @@ priv kept_type_id: fn(m: ^Module, p: Program, kept: shared3_mod.CoreKept, progra
         inner: kept_type_id(^m, p, kept, program, Int{program.type_row[ty]})
         if foundation.type_is_none(inner) { return inner }
         return type_make2(^m, p, foundation.TypeView.Option{inner: inner})
+    }
+    if program.type_kind[ty] == walk_mod.KIND_CORE {
+        row: Int{program.type_row[ty]}
+        if program.core_head[row] == program.heads.map {
+            start: Int{program.core_start[row]}
+            key: kept_type_id(^m, p, kept, program, Int{program.core_part[start]})
+            val: kept_type_id(^m, p, kept, program, Int{program.core_part[start + 1]})
+            if foundation.type_is_none(key) || foundation.type_is_none(val) { return foundation.type_none() }
+            return type_make2(^m, p, foundation.TypeView.Map{key: key, key_span: None, value: val})
+        }
     }
     foundation.type_none()
 }

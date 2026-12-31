@@ -2521,6 +2521,12 @@ priv finalize_flat_parts: fn(modules: [shared3.GraphModuleResult], part: Int, wi
 }
 
 shared3: module {
+priv WalkRefusalRow: struct {
+    why: Int,
+    count: Int,
+    bytes: Int,
+}
+
 // A body check of the registered modules `selected` (graph module indices, in
 // order) against the graph's current contracts, traced as `phase` with the
 // number of checked functions. `pending_obligations`: the failure solve has
@@ -2563,14 +2569,47 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
     if pass.program.core.len() == 1 && pass.program.registration_graph.keep_direct {
         ^parts: [CorePart]{}
         ^taken_count: 0
+        ^taken_bytes: 0
         ^uses: MemberUses.empty()
         ^edges: [CoreAlways]{}
+        ^refusal_bodies: [Int:Int]{}
+        ^refusal_bytes: [Int:Int]{}
         if true {
             ^marks: pass.program.walk_marks[0].guard_edit()
             parts = foundation.compiler_take_rows<CorePart>(^marks.value.parts)
             taken_count = marks.value.bodies.get(0) ?? 0
+            taken_bytes = marks.value.bytes.get(0) ?? 0
+            if trace_sink != None {
+                refusal_bodies = marks.value.bodies.copy()
+                refusal_bytes = marks.value.bytes.copy()
+            }
             uses = core_member_uses(pass.program.core[0], marks.value)
             edges = marks.value.always.copy()
+        }
+        if trace_sink == .Val(sink) {
+            sink.progress("counters.walk.taken_bodies", taken_count, -1)
+            sink.progress("counters.walk.taken_bytes", taken_bytes, -1)
+            ^left_bodies: 0
+            ^left_bytes: 0
+            ^refusals: [WalkRefusalRow]{}
+            loop (why, count) in refusal_bodies {
+                if why == 0 { skip }
+                b: refusal_bytes.get(why) ?? 0
+                left_bodies += count
+                left_bytes += b
+                refusals.push(WalkRefusalRow{why: why, count: count, bytes: b})
+            }
+            sink.progress("counters.walk.left_bodies", left_bodies, -1)
+            sink.progress("counters.walk.left_bytes", left_bytes, -1)
+            refusals.sort_by(fn(a: WalkRefusalRow, b: WalkRefusalRow) {
+                if a.bytes != b.bytes { b.bytes <=> a.bytes } else { a.why <=> b.why }
+            })
+            top_n: if refusals.len() < 10 { refusals.len() } else { 10 }
+            loop i in 0..<top_n {
+                row: refusals[i]
+                sink.progress("counters.walk.left_{row.why}_bodies", row.count, -1)
+                sink.progress("counters.walk.left_{row.why}_bytes", row.bytes, -1)
+            }
         }
         edges.sort_by(fn(x: CoreAlways, y: CoreAlways) {
             if x.caller.id != y.caller.id { x.caller.id <=> y.caller.id } else if x.span.start != y.span.start { x.span.start <=> y.span.start } else if x.span.end != y.span.end { x.span.end <=> y.span.end } else { x.callee.id <=> y.callee.id }

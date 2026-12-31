@@ -2,6 +2,7 @@
 use {
     check: jet_sema.shared5
     foundation: jet_foundation.common
+    core_math: core.math
 }
 
 feed: module {
@@ -50,6 +51,10 @@ eval: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, t
         return d
     }
     if kind == check.NODE_LOCAL {
+        if is_indirect_param(f, a) {
+            machine.w_load(^w, d, a, 0)
+            return d
+        }
         if ty != body.local_type[a] {
             // Option flow-narrowed local: extract borrowed payload.
             if option_word(program, ty) { machine.w_transfer(^w, d, a, false, false, 0) } else if placed_type(f, ty) { machine.w_offset(^w, d, a, 0) } else { machine.w_load(^w, d, a, 0) }
@@ -85,6 +90,7 @@ eval: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, t
     }
     if kind == check.NODE_CALL { return call(^f, ^w, body, program, tables, node, d, names, lines, constant, settled, default_number, plain_nominal) }
     if kind == check.NODE_METHOD { return method(^f, ^w, body, program, tables, node, d, names, lines, constant, settled, default_number, plain_nominal) }
+    if kind == check.NODE_EXCHANGE { return eval_exchange(^f, ^w, body, program, tables, node, ty, a, Int{body.node_b[node]}, d, names, lines, constant, settled, default_number, plain_nominal) }
     if check.binary_kind(kind) {
         op: Int{kind - check.NODE_BINARY}
         if op >= 20 { return both(^f, ^w, body, program, tables, node, op, d, names, lines, constant, settled, default_number, plain_nominal) }
@@ -92,6 +98,21 @@ eval: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, t
         mark: f.owned.len()
         x: eval(^f, ^w, body, program, tables, a, names, lines, constant, settled, default_number, plain_nominal)
         y: eval(^f, ^w, body, program, tables, Int{body.node_b[node]}, names, lines, constant, settled, default_number, plain_nominal)
+        if under == check.TYPE_FLOAT {
+            fop: if op == {
+                0 -> machine.O_FADD
+                1 -> machine.O_FSUB
+                2 -> machine.O_FMUL
+                3 -> machine.O_FDIV
+                15 -> machine.O_FLT
+                16 -> machine.O_FGT
+                17 -> machine.O_FLE
+                else -> machine.O_FGE
+            }
+            machine.w_float(^w, fop, d, x, y)
+            let_go(^f, ^w, mark)
+            return d
+        }
         if under == check.TYPE_STRING {
             if op == 13 || op == 14 {
                 eq_dst: if op == 14 { f.more[node] } else { d }
@@ -157,7 +178,27 @@ eval: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, t
     }
     if kind == check.NODE_COPY { return copied(^f, ^w, body, program, tables, node, a, d, names, lines, constant, settled, default_number, plain_nominal) }
     if kind == check.NODE_LIST { return written(^f, ^w, body, program, tables, node, d, names, lines, constant, settled, default_number, plain_nominal) }
+    if kind == check.NODE_MAP {
+        none: word(f, 0)
+        machine.w_stack(^w, d, 24, 8)
+        loop at in 0..<3 { machine.w_store(^w, d, at * 8, none) }
+        hold(^f, w, d)
+        return d
+    }
     if !simple(ty) {
+        if ty == check.TYPE_FLOAT {
+            erow: unwrap_paren(tables, body.node_expr[node])
+            if tables.expr_tag[erow] == .Float {
+                fval: tables.floats[Int{tables.extra[Int{tables.expr_a[erow]}]}]
+                machine.w_constant(^w, d, word_i64(core_math.to_bits(fval)))
+                return d
+            }
+            mark: f.owned.len()
+            x: eval(^f, ^w, body, program, tables, a, names, lines, constant, settled, default_number, plain_nominal)
+            machine.w_unary(^w, machine.O_FNEG, d, x, 0)
+            let_go(^f, ^w, mark)
+            return d
+        }
         tkind: program.type_kind[Int{ty}]
         if tkind == check.KIND_ENUM { return eval_enum_ctor(^f, ^w, body, program, tables, node, ty, d, names, lines, constant, settled, default_number, plain_nominal) }
         if tkind == check.KIND_OPTION { return eval_option_ctor(^f, ^w, body, program, tables, node, ty, d, names, lines, constant, settled, default_number, plain_nominal) }
@@ -390,12 +431,41 @@ method_of: fn(f: ^Feed, row: Int, ty: Int) -> Int {
 call_given: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, d: Int, symbol: I64, base: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) -> Int {
     mark: f.owned.len()
     end: f.given.len()
+    base_r: f.write_reloads.len()
+    ^wptr: if f.more[node] <= -10 { -10 - f.more[node] } else { -1 }
     ^taken: false
     loop k in base >> 1..<end >> 1 {
         row: f.given[k * 2]
         how: f.given[k * 2 + 1]
         ^v: 0
-        if how == GIVEN_WRITE { v = place_of(^f, ^w, body, program, tables, row, names, lines, constant, settled, default_number, plain_nominal) } else {
+        if how == GIVEN_WRITE {
+            rty: body.node_type[row]
+            if placed_type(f, rty) {
+                v = place_of(^f, ^w, body, program, tables, row, names, lines, constant, settled, default_number, plain_nominal)
+            } else {
+                ptr: wptr
+                wptr += 1
+                if body.node_kind[row] == check.NODE_LOCAL {
+                    slot: Int{body.node_a[row]}
+                    if is_indirect_param(f, slot) {
+                        v = slot
+                    } else {
+                        machine.w_stack(^w, ptr, 8, 8)
+                        machine.w_store(^w, ptr, 0, slot)
+                        v = ptr
+                        f.write_reloads.push(slot)
+                        f.write_reloads.push(ptr)
+                    }
+                } else {
+                    at: place(^f, ^w, body, program, tables, row, true, names, lines, constant, settled, default_number, plain_nominal)
+                    off: f.off
+                    if off == 0 { v = at } else {
+                        machine.w_offset(^w, ptr, at, off)
+                        v = ptr
+                    }
+                }
+            }
+        } else {
             here: f.owned.len()
             v = eval(^f, ^w, body, program, tables, row, names, lines, constant, settled, default_number, plain_nominal)
             if how == GIVEN_TAKE {
@@ -438,6 +508,10 @@ call_given: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Prog
     turned(^f, mark)
     w.code_line = line
     let_go(^f, ^w, mark)
+    loop rk in base_r >> 1..<f.write_reloads.len() >> 1 {
+        machine.w_load(^w, f.write_reloads[rk * 2], f.write_reloads[rk * 2 + 1], 0)
+    }
+    loop f.write_reloads.len() > base_r { ^_: f.write_reloads.pop() }
     if d >= 0 { hold(^f, w, d) }
     d
 }
@@ -469,6 +543,7 @@ place: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, 
     }
     if kind != check.NODE_INDEX {
         f.off = 0
+        if kind == check.NODE_LOCAL && is_indirect_param(f, Int{body.node_a[node]}) { return Int{body.node_a[node]} }
         return eval(^f, ^w, body, program, tables, node, names, lines, constant, settled, default_number, plain_nominal)
     }
     room: f.more[node] + 1
@@ -1038,6 +1113,121 @@ each_open: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         to += 1
     }
     if placed_type(f, ty) { machine.w_offset(^w, to, room + 5, 0) } else { machine.w_load(^w, to, room + 5, 0) }
+}
+
+// `replace(^place, value)` (b == 0), `swap(^p1, ^p2)` (b == 1), `expr.drop("why")` (b == 2).
+eval_exchange: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, ty: U32, a: Int, b: Int, d: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) -> Int {
+    if b == 2 {
+        mark: f.owned.len()
+        ^_: eval(^f, ^w, body, program, tables, a, names, lines, constant, settled, default_number, plain_nominal)
+        let_go(^f, ^w, mark)
+        return -1
+    }
+    if b == 0 {
+        p_row: Int{body.list[a]}
+        v_row: Int{body.list[a + 1]}
+        mark: f.owned.len()
+        v: eval(^f, ^w, body, program, tables, v_row, names, lines, constant, settled, default_number, plain_nominal)
+        if placed_type(f, ty) {
+            whole: own(^f, ^w, body, program, v_row, v, mark)
+            to: place_of(^f, ^w, body, program, tables, p_row, names, lines, constant, settled, default_number, plain_nominal)
+            size: f.lay.size[Int{ty}]
+            machine.w_stack(^w, d, size, 8)
+            machine.w_copy_bytes(^w, d, to, size)
+            machine.w_copy_bytes(^w, to, whole, size)
+            if w.vals[whole].drop != machine.DROP_NONE { machine.set_state(^w, whole, 2) }
+            if body.node_kind[p_row] == check.NODE_LOCAL && f.lay.drop[Int{ty}] != machine.DROP_NONE { machine.set_state(^w, to, 1) }
+            let_go(^f, ^w, mark)
+            hold(^f, w, d)
+            return d
+        }
+        direct_local: body.node_kind[p_row] == check.NODE_LOCAL && !is_indirect_param(f, Int{body.node_a[p_row]})
+        if boxed_type(f, ty) {
+            whole: own_boxed(^f, ^w, body, v_row, v, mark)
+            if direct_local {
+                slot: Int{body.node_a[p_row]}
+                take_over(^w, d, slot)
+                take_over(^w, slot, whole)
+            } else {
+                at: place(^f, ^w, body, program, tables, p_row, true, names, lines, constant, settled, default_number, plain_nominal)
+                off: f.off
+                machine.w_load(^w, d, at, off)
+                machine.w_store(^w, at, off, whole)
+                if w.vals[whole].drop != machine.DROP_NONE { machine.set_state(^w, whole, 2) }
+            }
+            let_go(^f, ^w, mark)
+            hold(^f, w, d)
+            return d
+        }
+        if direct_local {
+            slot: Int{body.node_a[p_row]}
+            machine.w_transfer(^w, d, slot, drops_int(f, ty), false, 0)
+            if drops_int(f, ty) { machine.set_state(^w, slot, 2) }
+            hand(^f, ^w, v, slot, mark)
+        } else {
+            at: place(^f, ^w, body, program, tables, p_row, true, names, lines, constant, settled, default_number, plain_nominal)
+            off: f.off
+            tmp: f.more[node]
+            hand(^f, ^w, v, tmp, mark)
+            machine.w_load(^w, d, at, off)
+            machine.w_store(^w, at, off, tmp)
+        }
+        let_go(^f, ^w, mark)
+        hold(^f, w, d)
+        return d
+    }
+    // b == 1: swap(^p1, ^p2)
+    p1: Int{body.list[a]}
+    p2: Int{body.list[a + 1]}
+    ety: body.node_type[p1]
+    if placed_type(f, ety) {
+        to1: place_of(^f, ^w, body, program, tables, p1, names, lines, constant, settled, default_number, plain_nominal)
+        to2: place_of(^f, ^w, body, program, tables, p2, names, lines, constant, settled, default_number, plain_nominal)
+        tmp: f.more[node]
+        size: f.lay.size[Int{ety}]
+        machine.w_stack(^w, tmp, size, 8)
+        machine.w_copy_bytes(^w, tmp, to1, size)
+        machine.w_copy_bytes(^w, to1, to2, size)
+        machine.w_copy_bytes(^w, to2, tmp, size)
+        return -1
+    }
+    t1: f.more[node]
+    t2: t1 + 1
+    loc1: body.node_kind[p1] == check.NODE_LOCAL && !is_indirect_param(f, Int{body.node_a[p1]})
+    loc2: body.node_kind[p2] == check.NODE_LOCAL && !is_indirect_param(f, Int{body.node_a[p2]})
+    if loc1 && loc2 {
+        s1: Int{body.node_a[p1]}
+        s2: Int{body.node_a[p2]}
+        machine.w_transfer(^w, t1, s1, false, false, 0)
+        machine.w_transfer(^w, s1, s2, false, false, 0)
+        machine.w_transfer(^w, s2, t1, false, false, 0)
+    } else if loc1 {
+        at2: place(^f, ^w, body, program, tables, p2, true, names, lines, constant, settled, default_number, plain_nominal)
+        off2: f.off
+        s1: Int{body.node_a[p1]}
+        machine.w_transfer(^w, t1, s1, false, false, 0)
+        machine.w_load(^w, t2, at2, off2)
+        machine.w_transfer(^w, s1, t2, false, false, 0)
+        machine.w_store(^w, at2, off2, t1)
+    } else if loc2 {
+        at1: place(^f, ^w, body, program, tables, p1, true, names, lines, constant, settled, default_number, plain_nominal)
+        off1: f.off
+        s2: Int{body.node_a[p2]}
+        machine.w_load(^w, t1, at1, off1)
+        machine.w_transfer(^w, t2, s2, false, false, 0)
+        machine.w_store(^w, at1, off1, t2)
+        machine.w_transfer(^w, s2, t1, false, false, 0)
+    } else {
+        at1: place(^f, ^w, body, program, tables, p1, true, names, lines, constant, settled, default_number, plain_nominal)
+        off1: f.off
+        at2: place(^f, ^w, body, program, tables, p2, true, names, lines, constant, settled, default_number, plain_nominal)
+        off2: f.off
+        machine.w_load(^w, t1, at1, off1)
+        machine.w_load(^w, t2, at2, off2)
+        machine.w_store(^w, at1, off1, t2)
+        machine.w_store(^w, at2, off2, t1)
+    }
+    return -1
 }
 
 // ---- String, Enum, Option, Pattern & Fallback evaluation

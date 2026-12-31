@@ -855,7 +855,7 @@ priv DirtyOwners: struct {
 
 // Read the original checked bodies on workers. No site can be removed
 // until all of its owner's other sites have been classified.
-priv dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) -> [DirtyOwners] {
+priv dirty_scan: fn(bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, landed: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) -> [DirtyOwners] {
     ^rows: [DirtyOwners]{}
     loop at in first..<end {
         m: ordered[at]
@@ -880,15 +880,15 @@ priv dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, or
     rows
 }
 
-priv dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, parts: ^[[DirtyOwners]]) Err! {
+priv dirty_parts: fn(bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, landed: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, parts: ^[[DirtyOwners]]) Err! {
     end: first + (ordered.len() - first + ways - 1) /% ways
     if end >= ordered.len() {
-        parts.push(dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules))
+        parts.push(dirty_scan(bodies, ordered, first, end, landed, changed_rules))
         return
     }
     dirty_group: #Task(.Group) {
-        head: #Task dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules)
-        dirty_parts(graph, bodies, ordered, end, ways - 1, landed, host_sites, changed_rules, ^parts)!
+        head: #Task dirty_scan(bodies, ordered, first, end, landed, changed_rules)
+        dirty_parts(bodies, ordered, end, ways - 1, landed, changed_rules, ^parts)!
         parts.push(threads.compiler_threads_joined(^^head))
     }
 }
@@ -994,8 +994,8 @@ priv recheck_landed: fn(
     ^parts: [[DirtyOwners]]{}
     tracing: if request.trace_sink == .Val(sink) { sink.functions() } else { false }
     if ordered.len() > 0 {
-        ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 1, 0, 0)
-        dirty_parts(graph, bodies, ordered, 0, ways, landed, host_sites, changed_rules, ^parts)!
+        ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 16, 0, 0)
+        dirty_parts(bodies, ordered, 0, ways, landed, changed_rules, ^parts)!
     }
     site_values: if declarations.len() == 0 && !tracing {
         shared3.landed_site_values(values, earlier_count, landed)
