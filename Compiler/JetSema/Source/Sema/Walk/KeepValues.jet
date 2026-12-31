@@ -29,7 +29,11 @@ CoreValues: struct {
 // Where a value stands: its module, the item there, the field, -1 for a constant.
 CoreValueAt: struct { at_module: Int, item: Int, field: Int }
 
-core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], parts: [CorePart]) -> CoreValues {
+core_value_simple: fn(ty: U32) -> Bool {
+    ty == shared5.TYPE_INT || ty == shared5.TYPE_BOOL || ty == shared5.TYPE_CHAR || shared5.type_sized(ty)
+}
+
+core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundation.TComptimeValue], parts: [CorePart], settled: [Bool]{[Bool]{}}) -> CoreValues {
     ^at: [CoreValueAt]{}
     ^fields: [CoreValueAt]{}
     loop at_module in 0..<graph.modules.len() {
@@ -46,16 +50,14 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
     ^out: CoreValues{constants: at.len()}
     out.ty.extend(facts.program.const_type.copy())
     out.ty.extend(facts.program.field_type[0..<fields.len()])
-    loop _ in out.ty {
-        out.node.push(-1)
-        out.tree.push(-1)
-        out.ran.push([Int]{})
-        out.has_run.push(false)
-    }
+    out.node = [loop _ in out.ty { -1 }]
+    out.tree = [loop _ in out.ty { -1 }]
+    out.ran = [loop _ in out.ty { [Int]{} }]
+    out.has_run = [loop _ in out.ty { false }]
     at.extend(^^fields)
     ^seen: [loop _ in out.ty { false }]
     ^wanted: [Int]{}
-    loop part in parts { loop kept in part.bodies { if !core_values_named(kept.body, 0, out.constants, ^seen, ^wanted) { return CoreValues{} } } }
+    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, settled, out.ty, ^seen, ^wanted) } }
     wanted.sort()
     ^tree_of: [Int:Int]{}
     shared5.body_reset(^worker.body, facts.names.texts.len())
@@ -67,49 +69,53 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
         ^node: Int?{None}
         if graph.modules[place.at_module].program.items[place.item] == {
             .Const(def) -> {
-                if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { return CoreValues{} }
+                if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
                 if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) {
                     out.ran[row] = numbers
                     out.has_run[row] = true
                     skip
                 }
-                if def.resolved_output != None || def.is_comptime { return CoreValues{} }
+                if def.resolved_output != None || def.is_comptime { skip }
                 node = Val(Int{def.value.id})
             }
             .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
             .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
-        written: node ?? return CoreValues{}
+        written: node ?? skip
         tree: tree_of.get(place.at_module) ?? out.trees.len()
         if tree == out.trees.len() {
             tree_of[place.at_module] = tree
             out.trees.push(graph.modules[place.at_module].program.tables.copy())
         }
         first: worker.body.node_kind.len()
+        checked: shared5.value_checked(^worker.body, ^worker.program, facts.files[place.at_module], facts.names, out.trees[tree], U32{written}, out.ty[row])
+        if checked < 0 || worker.body.reports.len() > 0 {
+            worker.body.reports.clear()
+            skip
+        }
         out.tree[row] = tree
-        out.node[row] = shared5.value_checked(^worker.body, ^worker.program, facts.files[place.at_module], facts.names, out.trees[tree], U32{written}, out.ty[row])
-        if out.node[row] < 0 || worker.body.reports.len() > 0 { return CoreValues{} }
-        if !core_values_named(worker.body, first, out.constants, ^seen, ^wanted) { return CoreValues{} }
+        out.node[row] = checked
+        core_values_named(worker.body, first, out.constants, [Bool]{}, out.ty, ^seen, ^wanted)
     }
-    if core_map_index(worker.body, worker.program) { return CoreValues{} }
     out.program.push(worker.program.move())
     out.body.push(worker.body.move())
     out
 }
 
-// Adds to `wanted` what `body` names from row `first` on.
-core_values_named: fn(body: shared5.Body, first: Int, constants: Int, seen: ^[Bool], wanted: ^[Int]) -> Bool {
+// Adds to `wanted` what `body` names from row `first` on. When `settled` is
+// non-empty, skips scalar constants already folded into `CoreKept.constant`.
+core_values_named: fn(body: shared5.Body, first: Int, constants: Int, settled: [Bool], tys: [U32], seen: ^[Bool], wanted: ^[Int]) {
     loop at in first..<body.node_kind.len() {
         kind: body.node_kind[at]
         default: kind == shared5.NODE_DEFAULT && body.node_b[at] == U32{0}
         if kind != shared5.NODE_CONST && !default { skip }
         row: Int{body.node_a[at]} + (if default { constants } else { 0 })
-        if row >= seen.len() || (!default && row >= constants) { return false }
+        if row < 0 || row >= seen.len() || (!default && row >= constants) { skip }
+        if !default && row < settled.len() && settled[row] && core_value_simple(tys[row]) { skip }
         if seen[row] { skip }
         seen[row] = true
         wanted.push(row)
     }
-    true
 }
 
 // The numbers a run gave, None for a value that is anything else.
@@ -117,13 +123,14 @@ core_value_numbers: fn(value: foundation.TComptimeValue) -> [Int]? {
     if value == {
         .Int(number) -> Val([Int]{number})
         .Bool(yes) -> Val([Int]{if yes { 1 } else { 0 }})
+        .Char(ch) -> Val([Int]{ch})
         .Bytes(bytes) -> Val([loop byte in bytes { Int{byte} }])
         .List(items) -> {
             ^out: [Int]{}
             loop item in items { out.push(core_landed_number(item) ?? return None) }
             Val(out)
         }
-        .Float(_, _) | .Char(_) | .String(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
+        .Float(_, _) | .String(_) | .BigInt(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
     }
 }
 }

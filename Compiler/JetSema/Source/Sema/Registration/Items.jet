@@ -16,6 +16,7 @@ use {
     comptime: jet_foundation.comptime
     core_modules_mod: jet_foundation.core_modules
     declarations_mod: jet_foundation.declarations_mod
+    derives_mod: derives
     diagnostic_mod: jet_foundation.diagnostic
     foundation: jet_foundation.common
     lexer: jet_lexer.shared
@@ -836,8 +837,12 @@ priv registration_first_impl: fn(left: shared3.RegistrationRowRef, right: shared
 }
 
 registration_impl_row_key: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], implementation: shared3.RegistrationImpl) -> String {
-    if types.type_structural_head_names(foundation.types_syntax(type_table, type_delta, implementation.target_type)) != None {
-        if types.type_structural_family(foundation.types_syntax(type_table, type_delta, implementation.target_type)) == .Val(family) { return family }
+    kind: foundation.types_kind(type_table, type_delta, implementation.target_type)
+    if kind == foundation.TypeKind.List || kind == foundation.TypeKind.FixedList || kind == foundation.TypeKind.Option || kind == foundation.TypeKind.Map {
+        syntax: foundation.types_syntax(type_table, type_delta, implementation.target_type)
+        if types.type_structural_head_names(syntax) != None {
+            if types.type_structural_family(syntax) == .Val(family) { return family }
+        }
     }
     implementation.target_type_name.copy()
 }
@@ -857,20 +862,40 @@ registration_index_all_nominal_rows: fn(graph: ^shared3.RegistrationGraph) {
     registration_index_all_nominal_names(^graph)
 }
 
-// Graph construction's last step: the canonical spelling of every nominal row
-// registered by then (SemaCanonicalNominals). A spelling's first row wins; any
-// row of one spelling names the same module and leaf.
-registration_index_canonical_nominals: fn(graph: ^shared3.RegistrationGraph) {
-    ^builtin_dotted: false
-    loop idx in 1..<graph.compiler_builtin_names.texts.len() {
-        if graph.compiler_builtin_names.texts[idx].contains(".") {
-            builtin_dotted = true
-            break
-        }
-    }
-    ^total_nominals: 0
-    loop module_index_value in 0..<graph.modules.len() {
-        total_nominals += graph.modules[module_index_value].nominals.len()
+priv CanonicalNominalRowWork: struct {
+    spelling: String,
+    spelling_hash: Int,
+    owner: Int,
+    leaf: String,
+    resolved: shared3.RegistrationResolvedSymbol?,
+    is_plain_type: Bool,
+    is_ordinary_user_type: Bool,
+}
+
+priv CanonicalModuleWork: struct {
+    has_dotted: Bool,
+    names: [String],
+    rows: [CanonicalNominalRowWork],
+}
+
+priv registration_builtin_static_owners: fn() -> names_mod.NameTable {
+    ^owners: names_mod.name_table_sized(foundation.BUILTIN_STATIC_ROWS.len() * 2 + 4)
+    loop row in foundation.BUILTIN_STATIC_ROWS { ^_: names_mod.name_intern(^owners, row.owner) }
+    owners
+}
+
+priv registration_is_special_receiver_leaf_with: fn(graph: shared3.RegistrationGraph, builtin_static_owners: names_mod.NameTable, leaf: String, leaf_hash: Int) -> Bool {
+    if core_modules_mod.core_type_modules(leaf).len() > 0 || core_modules_mod.core_bare_source_declared(leaf) != None { return true }
+    if collections.sema_reserved_type_name(leaf) || shared3.type_compiler_owned_name(leaf) { return true }
+    if foundation.ir_runtime_handle_row(leaf) != None || foundation.ir_native_provider_handle_row(leaf) != None || core_modules_mod.core_record_literal_fields(leaf) != None { return true }
+    if shared3.registration_compiler_builtin_row_hashed(graph, leaf, leaf_hash) != None { return true }
+    names_mod.name_find_hashed(builtin_static_owners, leaf, leaf_hash) != None
+}
+
+priv registration_canonical_nominals_range: fn(graph: shared3.RegistrationGraph, builtin_dotted: Bool, builtin_static_owners: names_mod.NameTable, from: Int, to: Int) -> [CanonicalModuleWork] {
+    ^out: [CanonicalModuleWork]{}
+    out.try_reserve(to - from) !! ()
+    loop module_index_value in from..<to {
         ^dotted: builtin_dotted
         if !dotted {
             loop idx in 1..<graph.modules[module_index_value].symbol_names.texts.len() {
@@ -888,21 +913,18 @@ registration_index_canonical_nominals: fn(graph: ^shared3.RegistrationGraph) {
                 }
             }
         }
-        graph.modules[module_index_value].has_dotted_symbols = dotted
-    }
-    ^table: CanonicalNominals{names: [[String]]{}, rows: names_mod.name_table_sized(total_nominals * 2 + 2), row_slots: [Int]{-1}, owners: [Int]{}, leaves: [String]{}, resolved: [shared3.RegistrationResolvedSymbol?]{}, is_plain_type: [Bool]{}, is_ordinary_user_type: [Bool]{}}
-    loop module_index_value in 0..<graph.modules.len() {
+        nom_count: graph.modules[module_index_value].nominals.len()
         ^names: [String]{}
+        names.try_reserve(nom_count) !! ()
+        ^rows: [CanonicalNominalRowWork]{}
+        rows.try_reserve(nom_count) !! ()
         is_core_mod: names_mod.module_is_core(graph.modules[module_index_value].module_identity)
-        loop row in 0..<graph.modules[module_index_value].nominals.len() {
+        loop row in 0..<nom_count {
             leaf: graph.modules[module_index_value].nominals[row].symbol.name
             spelling: "{names_mod.module_text(graph.module_table, graph.modules[module_index_value].nominals[row].symbol.module_identity)}.{leaf}"
             names.push(spelling.copy())
             owner: shared3.registration_module_index2(graph, graph.modules[module_index_value].nominals[row].symbol.module_identity) ?? skip
             hash: names_mod.name_text_hash(spelling)
-            id: names_mod.name_index(names_mod.name_intern_hashed(^table.rows, spelling, hash))
-            loop table.row_slots.len() <= id { table.row_slots.push(-1) }
-            if table.row_slots[id] >= 0 { skip }
             leaf_hash: names_mod.name_text_hash(leaf)
             owner_id: graph.modules[owner].module_identity
             ^found: registration_lookup_module_probe(graph.modules[owner], owner, owner_id, leaf, leaf_hash)
@@ -931,7 +953,7 @@ registration_index_canonical_nominals: fn(graph: ^shared3.RegistrationGraph) {
                 }
             }
             ^ordinary: false
-            if plain && !is_core_mod && !graph.modules[module_index_value].nominals[row].compiler_owned && !registration_is_special_receiver_leaf(graph, leaf, leaf_hash) {
+            if plain && !is_core_mod && !graph.modules[module_index_value].nominals[row].compiler_owned && !registration_is_special_receiver_leaf_with(graph, builtin_static_owners, leaf, leaf_hash) {
                 if graph.modules[module_index_value].nominals[row].source == .SourceAST(ast_item) {
                     if ast_item == {
                         .Struct(def) -> {
@@ -948,16 +970,116 @@ registration_index_canonical_nominals: fn(graph: ^shared3.RegistrationGraph) {
                     }
                 }
             }
-            table.row_slots[id] = table.owners.len()
-            table.owners.push(owner)
-            table.leaves.push(graph.modules[module_index_value].nominals[row].symbol.name.copy())
-            table.resolved.push(found)
-            table.is_plain_type.push(plain)
-            table.is_ordinary_user_type.push(ordinary)
+            rows.push(CanonicalNominalRowWork{spelling: spelling, spelling_hash: hash, owner: owner, leaf: leaf.copy(), resolved: found.move(), is_plain_type: plain, is_ordinary_user_type: ordinary})
         }
-        table.names.push(names)
+        out.push(CanonicalModuleWork{has_dotted: dotted, names: names.move(), rows: rows.move()})
+    }
+    out.move()
+}
+
+priv registration_canonical_nominals_parts: fn(graph: shared3.RegistrationGraph, builtin_dotted: Bool, builtin_static_owners: names_mod.NameTable, bounds: [Int], part: Int, parts: ^[[CanonicalModuleWork]?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_canonical_nominals_range(graph, builtin_dotted, builtin_static_owners, from, to))
+        return
+    }
+    sema_registration_canonical_nominals: #Task(.Group) {
+        head: #Task registration_canonical_nominals_range(graph, builtin_dotted, builtin_static_owners, from, to)
+        registration_canonical_nominals_parts(graph, builtin_dotted, builtin_static_owners, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv registration_canonical_nominals_merge: fn(graph: ^shared3.RegistrationGraph, total_nominals: Int, parts: ^^[[CanonicalModuleWork]?]) {
+    ^owned_parts: parts.move()
+    ^table: CanonicalNominals{names: [[String]]{}, rows: names_mod.name_table_sized(total_nominals * 2 + 2), row_slots: [Int]{-1}, owners: [Int]{}, leaves: [String]{}, resolved: [shared3.RegistrationResolvedSymbol?]{}, is_plain_type: [Bool]{}, is_ordinary_user_type: [Bool]{}}
+    table.names.try_reserve(graph.modules.len()) !! ()
+    table.owners.try_reserve(total_nominals) !! ()
+    table.leaves.try_reserve(total_nominals) !! ()
+    table.resolved.try_reserve(total_nominals) !! ()
+    table.is_plain_type.try_reserve(total_nominals) !! ()
+    table.is_ordinary_user_type.try_reserve(total_nominals) !! ()
+    ^mod_idx: 0
+    loop p in 0..<owned_parts.len() {
+        ^chunk: threads_mod.compiler_threads_slot_taken(replace(^owned_parts[p], [CanonicalModuleWork]?{None}))
+        chunk.reverse()
+        loop chunk.len() > 0 {
+            ^mod_work: chunk.pop() ?? break
+            graph.modules[mod_idx].has_dotted_symbols = mod_work.has_dotted
+            table.names.push(mod_work.names.move())
+            mod_work.rows.reverse()
+            loop mod_work.rows.len() > 0 {
+                item: mod_work.rows.pop() ?? break
+                id: names_mod.name_index(names_mod.name_intern_hashed(^table.rows, item.spelling, item.spelling_hash))
+                loop table.row_slots.len() <= id { table.row_slots.push(-1) }
+                if table.row_slots[id] >= 0 { skip }
+                table.row_slots[id] = table.owners.len()
+                table.owners.push(item.owner)
+                table.leaves.push(item.leaf.move())
+                table.resolved.push(item.resolved.move())
+                table.is_plain_type.push(item.is_plain_type)
+                table.is_ordinary_user_type.push(item.is_ordinary_user_type)
+            }
+            mod_idx += 1
+        }
     }
     graph.canonical_nominals = Val(table.move())
+}
+
+// Graph construction's last step: the canonical spelling of every nominal row
+// registered by then (SemaCanonicalNominals). A spelling's first row wins; any
+// row of one spelling names the same module and leaf.
+registration_index_canonical_nominals: fn(graph: ^shared3.RegistrationGraph) {
+    ^builtin_dotted: false
+    loop idx in 1..<graph.compiler_builtin_names.texts.len() {
+        if graph.compiler_builtin_names.texts[idx].contains(".") {
+            builtin_dotted = true
+            break
+        }
+    }
+    ^total_nominals: 0
+    loop module_index_value in 0..<graph.modules.len() {
+        total_nominals += graph.modules[module_index_value].nominals.len()
+    }
+    builtin_static_owners: registration_builtin_static_owners()
+    parts: [[CanonicalModuleWork]?]{Val(registration_canonical_nominals_range(graph, builtin_dotted, builtin_static_owners, 0, graph.modules.len()))}
+    registration_canonical_nominals_merge(^graph, total_nominals, ^^parts)
+}
+
+priv registration_index_canonical_nominals_parallel: fn(graph: ^shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) Err! {
+    ^builtin_dotted: false
+    loop idx in 1..<graph.compiler_builtin_names.texts.len() {
+        if graph.compiler_builtin_names.texts[idx].contains(".") {
+            builtin_dotted = true
+            break
+        }
+    }
+    ^total_nominals: 0
+    ^weights: [Int]{}
+    weights.try_reserve(graph.modules.len()) !! ()
+    loop module_index_value in 0..<graph.modules.len() {
+        nom_count: graph.modules[module_index_value].nominals.len()
+        total_nominals += nom_count
+        weights.push(1 + nom_count * 4 + graph.modules[module_index_value].symbol_names.texts.len() /% 8)
+    }
+    builtin_static_owners: registration_builtin_static_owners()
+    workers: threads_mod.compiler_threads_admit(threads, graph.modules.len(), total_nominals, 64, 0, 0)
+    if workers <= 1 {
+        parts: [[CanonicalModuleWork]?]{Val(registration_canonical_nominals_range(graph, builtin_dotted, builtin_static_owners, 0, graph.modules.len()))}
+        registration_canonical_nominals_merge(^graph, total_nominals, ^^parts)
+        return
+    }
+    was_counting: graph.counting
+    graph.counting = false
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [[CanonicalModuleWork]?]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+    registration_canonical_nominals_parts(graph, builtin_dotted, builtin_static_owners, bounds, 0, ^parts)!
+    graph.counting = was_counting
+    registration_canonical_nominals_merge(^graph, total_nominals, ^^parts)
 }
 
 registration_is_special_receiver_leaf: fn(graph: shared3.RegistrationGraph, leaf: String, leaf_hash: Int) -> Bool {
@@ -1093,31 +1215,42 @@ registration_resolve_impl_traits_range: fn(graph: shared3.RegistrationGraph, fro
     out
 }
 
-registration_resolve_impl_traits_spawn: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, bounds: [Int], part: Int, out: ^[[RegistrationImplResolved]]) Err! {
-    if part + 1 >= bounds.len() {
-        return
-    }
+priv registration_resolve_impl_traits_parts: fn(graph: shared3.RegistrationGraph, bounds: [Int], part: Int, parts: ^[[[RegistrationImplResolved]]?]) Err! {
+    if part + 1 >= bounds.len() { return }
     from: bounds[part]
     to: bounds[part + 1]
     if part + 2 >= bounds.len() {
-        out.extend(registration_resolve_impl_traits_range(graph, from, to))
+        parts[part] = Val(registration_resolve_impl_traits_range(graph, from, to))
         return
     }
     sema_registration_impl_traits: #Task(.Group) {
         head: #Task registration_resolve_impl_traits_range(graph, from, to)
-        ^rest: [[RegistrationImplResolved]]{}
-        registration_resolve_impl_traits_spawn(^type_delta, graph, bounds, part + 1, ^rest)!
-        out.extend(threads_mod.compiler_threads_joined(head))
-        out.extend(^^rest)
+        registration_resolve_impl_traits_parts(graph, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+registration_resolve_impl_traits_spawn: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, bounds: [Int], part: Int, out: ^[[RegistrationImplResolved]]) Err! {
+    if part + 1 >= bounds.len() { return }
+    count: bounds.len() - 1
+    ^parts: [[[RegistrationImplResolved]]?]{}
+    parts.try_reserve(count) !! ()
+    loop _ in 0..<count { parts.push(None) }
+    registration_resolve_impl_traits_parts(graph, bounds, part, ^parts)!
+    out.try_reserve(bounds[count] - bounds[part]) !! ()
+    loop p in part..<count {
+        chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [[RegistrationImplResolved]]?{None}))
+        out.extend(chunk)
     }
 }
 
 registration_index_impl_traits: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, threads: threads_mod.CompilerThreads) Err! {
     ^weights: [Int]{}
+    weights.try_reserve(graph.modules.len()) !! ()
     ^total_impls: 0
     loop module_index_value in 0..<graph.modules.len() {
         count: graph.modules[module_index_value].impls.len()
-        weights.push(count)
+        weights.push(1 + count * 4 + graph.modules[module_index_value].nominals.len())
         total_impls += count
     }
     workers: threads_mod.compiler_threads_admit(threads, graph.modules.len(), total_impls, 32, 0, 0)
@@ -4131,7 +4264,7 @@ priv registration_scan_range: fn(ast_names: names_mod.NameTable, inputs: [shared
     ^core_reads: [[shared3.ModuleCoreRead]]{}
     templates.try_reserve(to - from) !! ()
     core_reads.try_reserve(to - from) !! ()
-    ^reads: names_mod.name_table_sized(2)
+    ^reads: names_mod.name_table_sized(64)
     ^non_ascii: false
     loop index in from..<to {
         if entries[index] == None {
@@ -4176,10 +4309,12 @@ priv registration_scan_inputs: fn(ast_names: names_mod.NameTable, inputs: ^[shar
     }
     workers: threads_mod.compiler_threads_admit(threads, inputs.len(), work, shared3.REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
     generic_index: shared3.index3(inputs, edges)
-    ^names: names_mod.name_table_sized(2)
-    ^declared: names_mod.name_table_sized(4)
+    ^names: names_mod.name_table_sized(inputs.len() * 8 + 64)
+    ^declared: names_mod.name_table_sized(64)
     ^leaves: [names_mod.Name]{}
+    leaves.try_reserve(inputs.len() * 8) !! ()
     ^ends: [Int]{0}
+    ends.try_reserve(inputs.len() + 1) !! ()
     loop input in inputs {
         if !shared3.compiler_source(input) {
             shared3.declared_names2(ast_names, input.program.items, input.declared_module, ^declared)
@@ -4199,7 +4334,7 @@ priv registration_scan_inputs: fn(ast_names: names_mod.NameTable, inputs: ^[shar
     // The package-wide walk keeps declaration order.
     if parts.any(fn(part) { part.non_ascii }) { shared3.confusable_check_inputs(ast_names, inputs, ^diagnostics) }
     // Joins pushed the parts backwards. Fold in first-read order.
-    ^reads: names_mod.name_table_sized(2)
+    ^reads: names_mod.name_table_sized(64)
     ^templates: [[shared3.GenericModuleImport]]{}
     templates.try_reserve(inputs.len()) !! ()
     loop parts.len() > 0 {
@@ -4701,6 +4836,7 @@ priv RegistrationSourceAt: struct {
 priv RegistrationInlineJob: struct {
     position: Int,
     index: Int,
+    weight: Int,
     input: shared3.RegistrationModuleInput,
 }
 
@@ -4717,10 +4853,16 @@ priv RegistrationInlinePart: struct {
     names: names_mod.NameTable,
 }
 
-// The heaviest source no worker has yet.
-priv registration_inline_claim: fn(queue: Shared<[RegistrationInlineJob]>) -> RegistrationInlineJob? {
+// Claim the heaviest source no worker has yet; amortize the guard across up to
+// 4 small sources while keeping heavy sources individually stealable.
+priv registration_inline_claim: fn(queue: Shared<[RegistrationInlineJob]>, batch: ^[RegistrationInlineJob]) {
     ^guard: queue.guard_edit()
-    guard.value.pop()
+    loop batch.len() < 4 {
+        job: guard.value.pop() ?? break
+        small: job.weight < 16384
+        batch.push(^^job)
+        if !small { break }
+    }
 }
 
 // One worker: rewrites the sources it claims. A source's late names start
@@ -4730,8 +4872,11 @@ priv registration_inline_part: fn(type_table: foundation.Interner, base_names: n
     ^names: kept.move()
     names_mod.name_table_follow(^names, base_names)
     base: names_mod.name_count(names)
+    ^batch: [RegistrationInlineJob]{}
+    batch.try_reserve(4) !! ()
     loop {
-        ^job: registration_inline_claim(queue) ?? break
+        if batch.len() == 0 { registration_inline_claim(queue, ^batch) }
+        ^job: batch.pop() ?? break
         index: job.index
         text: names_mod.module_text(table, job.input.module_identity)
         settings: shared3.build_facts_settings_at(facts, package_rows[index])
@@ -4770,36 +4915,52 @@ priv registration_inline_place: fn(done: ^[RegistrationInlineDone], slots: ^[Reg
     }
 }
 
-// One prepared input and the final ids of the names its part minted late;
-// an empty `remap` leaves the program as it is.
+// One prepared input and the final ids of the names its part minted late.
 priv RegistrationInlineRename: struct {
+    position: Int,
     input: shared3.RegistrationModuleInput,
     remap: [names_mod.Name],
 }
 
-priv registration_rename_part: fn(base: Int, jobs: ^^[RegistrationInlineRename]) -> [shared3.RegistrationModuleInput] {
+priv RegistrationInlineRenamed: struct {
+    position: Int,
+    input: shared3.RegistrationModuleInput,
+}
+
+priv registration_rename_part: fn(base: Int, jobs: ^^[RegistrationInlineRename]) -> [RegistrationInlineRenamed] {
     ^owned: jobs.move()
-    ^done: [shared3.RegistrationModuleInput]{}
+    ^done: [RegistrationInlineRenamed]{}
+    done.try_reserve(owned.len()) !! ()
     loop owned.len() > 0 {
         ^job: owned.pop() ?? break
         job.input.program = remap_mod.ast_program_remap_names(job.input.program.move(), base, job.remap)
-        done.push(job.input.move())
+        done.push(RegistrationInlineRenamed{position: job.position, input: job.input.move()})
     }
     done.move()
 }
 
-// Renames each part on its own thread. The inputs come back in reverse
-// order, the last part first.
-priv registration_rename_workers: fn(base: Int, parts: ^[[RegistrationInlineRename]], done: ^[shared3.RegistrationModuleInput]) Err! {
+priv registration_rename_place: fn(done: ^[RegistrationInlineRenamed], slots: ^[shared3.RegistrationModuleInput?]) {
+    loop done.len() > 0 {
+        row: done.pop() ?? break
+        position: row.position
+        slots[position] = Val(row.input.move())
+    }
+}
+
+// Renames each non-identity part on its own thread and places inputs back into
+// their exact source-order slots.
+priv registration_rename_workers: fn(base: Int, parts: ^[[RegistrationInlineRename]], slots: ^[shared3.RegistrationModuleInput?]) Err! {
     jobs: parts.pop() ?? return
     if parts.len() == 0 {
-        done.extend(registration_rename_part(base, ^^jobs))
+        ^last: registration_rename_part(base, ^^jobs)
+        registration_rename_place(^last, ^slots)
         return
     }
     sema_registration_rename_group: #Task(.Group) {
         head: #Task registration_rename_part(base, ^^jobs)
-        registration_rename_workers(base, ^parts, ^done)!
-        done.extend(threads_mod.compiler_threads_joined(head))
+        registration_rename_workers(base, ^parts, ^slots)!
+        ^joined: threads_mod.compiler_threads_joined(head)
+        registration_rename_place(^joined, ^slots)
     }
 }
 
@@ -4821,6 +4982,7 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
     }
     ^sources: [RegistrationSourceAt]{}
     if rows.len() == 0 { return Ok(sources.move()) }
+    sources.try_reserve(rows.len()) !! ()
     workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, shared3.REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 {
         loop index in rows {
@@ -4830,18 +4992,20 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
             sources.push(RegistrationSourceAt{index: index, source: source.move()})
         }
     } else {
-        bounds: threads_mod.compiler_threads_partition(weights, workers)
         ^selected: registration_take_inputs(^inputs, rows)
         selected.reverse()
         // Source size cannot predict the cost of a rewrite, so workers claim
         // the heaviest source left rather than a fixed share.
         ^jobs: [RegistrationInlineJob?]{}
+        jobs.try_reserve(rows.len()) !! ()
         ^slots: [RegistrationInlineDone?]{}
+        slots.try_reserve(rows.len()) !! ()
         loop at in 0..<rows.len() {
-            jobs.push(Val(RegistrationInlineJob{position: at, index: rows[at], input: threads_mod.compiler_threads_taken(^selected)}))
+            jobs.push(Val(RegistrationInlineJob{position: at, index: rows[at], weight: weights[at], input: threads_mod.compiler_threads_taken(^selected)}))
             slots.push(None)
         }
         ^claims: [RegistrationInlineJob]{}
+        claims.try_reserve(rows.len()) !! ()
         ^order: threads_mod.compiler_threads_heaviest_first(weights)
         order.reverse()
         loop at in order {
@@ -4849,27 +5013,225 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
         }
         base: names_mod.name_count(ast_names)
         registration_inline_workers(type_table, ast_names, table, templates, facts, package_rows, groups, Shared{claims.move()}, workers, ^spare, ^slots)!
-        // Interning runs in source order on this thread; rewriting a program to
-        // its final ids reads no table, so the parts do it side by side.
-        ^renames: [[RegistrationInlineRename]]{}
-        loop part in 0..<workers {
-            ^part_renames: [RegistrationInlineRename]{}
-            loop at in bounds[part]..<bounds[part + 1] {
-                row: threads_mod.compiler_threads_slot_taken(replace(^slots[at], RegistrationInlineDone?{None}))
+        // Interning runs in source order on this thread; inputs with no late
+        // names (or identity remaps) return directly to their slot without
+        // dispatching through rename workers.
+        ^done_inputs: [shared3.RegistrationModuleInput?]{}
+        done_inputs.try_reserve(rows.len()) !! ()
+        loop _ in 0..<rows.len() { done_inputs.push(None) }
+        ^need_rename: [RegistrationInlineRename]{}
+        ^rename_weights: [Int]{}
+        loop at in 0..<rows.len() {
+            row: threads_mod.compiler_threads_slot_taken(replace(^slots[at], RegistrationInlineDone?{None}))
+            sources.push(RegistrationSourceAt{index: rows[at], source: row.source.move()})
+            if row.late_names.len() == 0 {
+                done_inputs[at] = Val(row.input.move())
+            } else {
                 remap: remap_mod.ast_late_names_intern(^ast_names, row.late_names)
-                late: if shared3.sema_registration_name_remap_is_identity(base, remap) { [names_mod.Name]{} } else { remap }
-                part_renames.push(RegistrationInlineRename{input: row.input.move(), remap: late})
-                sources.push(RegistrationSourceAt{index: rows[at], source: row.source.move()})
+                if shared3.sema_registration_name_remap_is_identity(base, remap) {
+                    done_inputs[at] = Val(row.input.move())
+                } else {
+                    need_rename.push(RegistrationInlineRename{position: at, input: row.input.move(), remap: remap})
+                    rename_weights.push(weights[at])
+                }
             }
-            renames.push(^^part_renames)
         }
-        renames.reverse()
-        registration_rename_workers(base, ^renames, ^selected)!
-        selected.reverse()
+        if need_rename.len() > 0 {
+            if need_rename.len() == 1 {
+                ^job: need_rename.pop() ?? panic("registration_inline_sources: expected rename job")
+                job.input.program = remap_mod.ast_program_remap_names(job.input.program.move(), base, job.remap)
+                done_inputs[job.position] = Val(job.input.move())
+            } else {
+                rename_workers: if need_rename.len() < workers { need_rename.len() } else { workers }
+                ^loads: [Int]{}
+                loop _ in 0..<rename_workers { loads.push(0) }
+                ^owners: [Int]{}
+                loop _ in 0..<rename_weights.len() { owners.push(0) }
+                loop pos in threads_mod.compiler_threads_heaviest_first(rename_weights) {
+                    ^least: 0
+                    loop w in 1..<rename_workers {
+                        if loads[w] < loads[least] { least = w }
+                    }
+                    owners[pos] = least
+                    loads[least] = loads[least] + rename_weights[pos]
+                }
+                ^renames: [[RegistrationInlineRename]]{}
+                loop _ in 0..<rename_workers { renames.push([RegistrationInlineRename]{}) }
+                need_rename.reverse()
+                ^pos: 0
+                loop need_rename.len() > 0 {
+                    job: need_rename.pop() ?? break
+                    renames[owners[pos]].push(^^job)
+                    pos += 1
+                }
+                registration_rename_workers(base, ^renames, ^done_inputs)!
+            }
+        }
+        selected.try_reserve(rows.len()) !! ()
+        loop at in 0..<rows.len() {
+            selected.push(threads_mod.compiler_threads_slot_taken(replace(^done_inputs[at], shared3.RegistrationModuleInput?{None})))
+        }
         registration_put_inputs(^inputs, rows, ^^selected)
     }
     sources.reverse()
     Ok(sources.move())
+}
+
+priv RegistrationForeignScanPart: struct {
+    indexes: [shared3.DeriveItemIndex],
+    held_names: [[String]],
+}
+
+priv registration_foreign_scan_range: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], from: Int, to: Int) -> RegistrationForeignScanPart {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^indexes: [shared3.DeriveItemIndex]{}
+    indexes.try_reserve(to - from) !! ()
+    ^held_names: [[String]]{}
+    held_names.try_reserve(to - from) !! ()
+    loop index in from..<to {
+        indexes.push(shared3.derive_item_index(ast_names, inputs[index].program.items))
+        ^names: [String]{}
+        if entries[index] == None {
+            loop item in inputs[index].program.items { shared3.derive_held_type_names(type_table, ^type_delta, item, ^names) }
+        }
+        held_names.push(^^names)
+    }
+    RegistrationForeignScanPart{indexes: indexes.move(), held_names: held_names.move()}
+}
+
+priv registration_foreign_scan_parts: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], bounds: [Int], part: Int, parts: ^[RegistrationForeignScanPart?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_foreign_scan_range(type_table, ast_names, inputs, entries, from, to))
+        return
+    }
+    sema_registration_foreign_scan: #Task(.Group) {
+        head: #Task registration_foreign_scan_range(type_table, ast_names, inputs, entries, from, to)
+        registration_foreign_scan_parts(type_table, ast_names, inputs, entries, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv registration_foreign_codec_one: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], indexes: [shared3.DeriveItemIndex], trait_name: String) -> shared3.CodecNames {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^readiness: derives_mod.DeriveReadiness{indexes: indexes.copy(), module: 0, trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: shared3.CodecNames{}, global: true}
+    ^ready: shared3.CodecNames{names: names_mod.name_table_sized(inputs.len() * 4 + 4)}
+    derives_mod.derive_codec_ready(type_table, ^type_delta, ast_names, ^readiness, inputs, trait_name, ^ready)
+    ready.move()
+}
+
+priv registration_foreign_codecs_ready_parts: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], indexes: [shared3.DeriveItemIndex], codec_names: [String], at: Int, out: ^[shared3.CodecNames?]) Err! {
+    if at >= codec_names.len() { return }
+    if at + 1 >= codec_names.len() {
+        out[at] = Val(registration_foreign_codec_one(type_table, ast_names, inputs, indexes, codec_names[at]))
+        return
+    }
+    sema_registration_foreign_codecs: #Task(.Group) {
+        head: #Task registration_foreign_codec_one(type_table, ast_names, inputs, indexes, codec_names[at])
+        registration_foreign_codecs_ready_parts(type_table, ast_names, inputs, indexes, codec_names, at + 1, ^out)!
+        out[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv registration_foreign_tables_range: fn(held_names: [[String]], ready_per_codec: [shared3.CodecNames], codec_names: [String], from: Int, to: Int) -> [shared3.CodecNames] {
+    ^out: [shared3.CodecNames]{}
+    out.try_reserve(to - from) !! ()
+    loop index in from..<to {
+        names: held_names[index]
+        if names.len() == 0 {
+            out.push(shared3.CodecNames{})
+        } else {
+            ^table: shared3.CodecNames{names: names_mod.name_table_sized(names.len() + 3)}
+            loop name in names {
+                loop (c_idx, trait_name) in codec_names {
+                    ready: ready_per_codec[c_idx]
+                    if derives_mod.codec_names_has(ready, trait_name, name) || derives_mod.codec_names_tree_has(ready, trait_name, name) {
+                        shared3.codec_names_add(^table, trait_name, name)
+                    }
+                }
+            }
+            out.push(^^table)
+        }
+    }
+    out.move()
+}
+
+priv registration_foreign_tables_parts: fn(held_names: [[String]], ready_per_codec: [shared3.CodecNames], codec_names: [String], bounds: [Int], part: Int, parts: ^[[shared3.CodecNames]?]) Err! {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(registration_foreign_tables_range(held_names, ready_per_codec, codec_names, from, to))
+        return
+    }
+    sema_registration_foreign_tables: #Task(.Group) {
+        head: #Task registration_foreign_tables_range(held_names, ready_per_codec, codec_names, from, to)
+        registration_foreign_tables_parts(held_names, ready_per_codec, codec_names, bounds, part + 1, ^parts)!
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], threads: threads_mod.CompilerThreads) -> [shared3.CodecNames] Err! {
+    if inputs.len() == 0 { return Ok([shared3.CodecNames]{}) }
+    ^codec_names: [String]{}
+    loop codec in derives_mod.DERIVE_CODEC_METHODS { codec_names.push(codec.name.copy()) }
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
+    ^indexes: [shared3.DeriveItemIndex]{}
+    ^held_names: [[String]]{}
+    if workers <= 1 {
+        done: registration_foreign_scan_range(type_table, ast_names, inputs, entries, 0, inputs.len())
+        indexes = done.indexes.move()
+        held_names = done.held_names.move()
+    } else {
+        ^scan_weights: [Int]{}
+        scan_weights.try_reserve(inputs.len()) !! ()
+        loop input in inputs { scan_weights.push(1 + input.program.items.len()) }
+        bounds: threads_mod.compiler_threads_partition(scan_weights, workers)
+        ^scan_parts: [RegistrationForeignScanPart?]{}
+        scan_parts.try_reserve(bounds.len() - 1) !! ()
+        loop _ in 0..<(bounds.len() - 1) { scan_parts.push(None) }
+        registration_foreign_scan_parts(type_table, ast_names, inputs, entries, bounds, 0, ^scan_parts)!
+        indexes.try_reserve(inputs.len()) !! ()
+        held_names.try_reserve(inputs.len()) !! ()
+        loop p in 0..<scan_parts.len() {
+            got: threads_mod.compiler_threads_slot_taken(replace(^scan_parts[p], RegistrationForeignScanPart?{None}))
+            indexes.extend(got.indexes.move())
+            held_names.extend(got.held_names.move())
+        }
+    }
+    ^ready_per_codec: [shared3.CodecNames]{}
+    ready_per_codec.try_reserve(codec_names.len()) !! ()
+    if workers <= 1 || codec_names.len() <= 1 {
+        loop trait_name in codec_names {
+            ready_per_codec.push(registration_foreign_codec_one(type_table, ast_names, inputs, indexes, trait_name))
+        }
+    } else {
+        ^ready_slots: [shared3.CodecNames?]{}
+        loop _ in 0..<codec_names.len() { ready_slots.push(None) }
+        registration_foreign_codecs_ready_parts(type_table, ast_names, inputs, indexes, codec_names, 0, ^ready_slots)!
+        loop c in 0..<ready_slots.len() {
+            ready_per_codec.push(threads_mod.compiler_threads_slot_taken(replace(^ready_slots[c], shared3.CodecNames?{None})))
+        }
+    }
+    if workers <= 1 {
+        return Ok(registration_foreign_tables_range(held_names, ready_per_codec, codec_names, 0, inputs.len()))
+    }
+    ^table_weights: [Int]{}
+    table_weights.try_reserve(inputs.len()) !! ()
+    loop names in held_names { table_weights.push(1 + names.len()) }
+    table_bounds: threads_mod.compiler_threads_partition(table_weights, workers)
+    ^table_parts: [[shared3.CodecNames]?]{}
+    table_parts.try_reserve(table_bounds.len() - 1) !! ()
+    loop _ in 0..<(table_bounds.len() - 1) { table_parts.push(None) }
+    registration_foreign_tables_parts(held_names, ready_per_codec, codec_names, table_bounds, 0, ^table_parts)!
+    ^tables: [shared3.CodecNames]{}
+    tables.try_reserve(inputs.len()) !! ()
+    loop p in 0..<table_parts.len() {
+        tables.extend(threads_mod.compiler_threads_slot_taken(replace(^table_parts[p], [shared3.CodecNames]?{None})))
+    }
+    Ok(tables.move())
 }
 
 registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, core_image: Bool{true}, package_entry: String{""}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
@@ -5023,7 +5385,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         if names_mod.name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[names_mod.name_index(found)] } else { -1 }
     }]
     ^sources: registration_inline_sources(graph_interner, ^ast_names, ^prepared_inputs, table, imported_templates, build_facts, package_rows, peer_groups, jci_entries, ^spare_names, threads)!
-    ^codecs: shared3.derive_foreign_codecs(graph_interner, ^prep_delta, ast_names, prepared_inputs, threads)!
+    ^codecs: registration_foreign_codecs(graph_interner, ast_names, prepared_inputs, jci_entries, threads)!
     registration_trace_end(trace_sink, "register.pre_ast.providers", prepared_inputs.len())
     // Each module interns its symbols into its own id range, fixed before any
     // thread runs, so every id is the same for any thread count
@@ -5503,8 +5865,17 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // new one, -1 for an erased item).
     loop erased_index in 0..<graph.modules.len() {
         if erased_index < graph.jci_mounted.len() && graph.jci_mounted[erased_index] { skip }
+        ^has_erased: false
+        loop item in graph.modules[erased_index].program.items {
+            if registration_item_is_expanded_template(item) {
+                has_erased = true
+                break
+            }
+        }
+        if !has_erased { skip }
         ^item_index: 0
         ^moved: [Int]{}
+        moved.try_reserve(graph.modules[erased_index].program.items.len()) !! ()
         ^removed: false
         loop item_index < graph.modules[erased_index].program.items.len() {
             if registration_item_is_expanded_template(graph.modules[erased_index].program.items[item_index]) {
@@ -5569,7 +5940,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     }
     registration_trace_end(trace_sink, "register.post_index.guest_budget", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.nominals")
-    registration_index_canonical_nominals(^graph)
+    registration_index_canonical_nominals_parallel(^graph, threads)!
     registration_trace_end(trace_sink, "register.post_index.nominals", graph.modules.len())
     registration_trace_begin(trace_sink, "register.post_index.divergence")
     graph = shared3.solve(^type_delta, ^^graph, threads)!
@@ -5620,25 +5991,32 @@ priv EntryThunkTarget: struct {
 registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, package_entry: String) {
     // 1. Propagate `toolchain_entry` and `is_cold` onto compiler-generated
     //    `EntryArgs` / `EntryDispatch` impl methods across all modules.
-    loop mod_idx in 0..<graph.modules.len() {
-        loop item_idx in 0..<graph.modules[mod_idx].program.items.len() {
-            if graph.modules[mod_idx].program.items[item_idx] == .Impl(impl_def) {
-                trait_name: shared3.graph_name_text(graph, impl_def.trait_name)
-                if trait_name == "EntryArgs" || trait_name == "EntryDispatch" {
-                    ^updated_impl: impl_def.copy()
-                    ^changed: false
-                    loop m_idx in 0..<updated_impl.methods.len() {
-                        if updated_impl.methods[m_idx].compiler_generated {
-                            m_name: shared3.graph_name_text(graph, updated_impl.methods[m_idx].name)
-                            updated_impl.methods[m_idx].toolchain_entry = true
-                            if m_name == "__jet_entry_parse" {
-                                updated_impl.methods[m_idx].is_cold = true
+    entry_args_opt: names_mod.name_find(graph.interner.names, "EntryArgs")
+    entry_dispatch_opt: names_mod.name_find(graph.interner.names, "EntryDispatch")
+    if entry_args_opt != None || entry_dispatch_opt != None {
+        has_entry_args: entry_args_opt != None
+        entry_args_id: entry_args_opt ?? names_mod.name_empty()
+        has_entry_dispatch: entry_dispatch_opt != None
+        entry_dispatch_id: entry_dispatch_opt ?? names_mod.name_empty()
+        loop mod_idx in 0..<graph.modules.len() {
+            loop item_idx in 0..<graph.modules[mod_idx].program.items.len() {
+                if graph.modules[mod_idx].program.items[item_idx] == .Impl(impl_def) {
+                    if (has_entry_args && impl_def.trait_name == entry_args_id) || (has_entry_dispatch && impl_def.trait_name == entry_dispatch_id) {
+                        ^updated_impl: impl_def.copy()
+                        ^changed: false
+                        loop m_idx in 0..<updated_impl.methods.len() {
+                            if updated_impl.methods[m_idx].compiler_generated {
+                                m_name: shared3.graph_name_text(graph, updated_impl.methods[m_idx].name)
+                                updated_impl.methods[m_idx].toolchain_entry = true
+                                if m_name == "__jet_entry_parse" {
+                                    updated_impl.methods[m_idx].is_cold = true
+                                }
+                                changed = true
                             }
-                            changed = true
                         }
-                    }
-                    if changed {
-                        graph.modules[mod_idx].program.items[item_idx] = foundation.Item.Impl{value: updated_impl}
+                        if changed {
+                            graph.modules[mod_idx].program.items[item_idx] = foundation.Item.Impl{value: updated_impl}
+                        }
                     }
                 }
             }
@@ -5671,10 +6049,14 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
     if !graph.complete { return }
 
     // 3. Synthesize entry thunks for 1-param `run` and `Output.Executable` entries.
+    run_name_opt: names_mod.name_find(graph.interner.names, "run")
+    pkg_entry_name_opt: if package_entry != "" && package_entry != "run" { names_mod.name_find(graph.interner.names, package_entry) } else { None }
+    made_output_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Output"})
+    output_ty: foundation.types_syntax(graph.interner, type_delta, made_output_ty)
     ^added_any: false
     loop mod_idx in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
-        targets: registration_collect_entry_targets(^type_delta, graph, mod_idx, package_entry)
+        targets: registration_collect_entry_targets(^type_delta, graph, mod_idx, package_entry, run_name_opt, pkg_entry_name_opt, output_ty)
         if targets.len() == 0 { skip }
         ^thunks: [foundation.Func]{}
         loop target in targets {
@@ -5784,23 +6166,48 @@ priv registration_one_param_fn_fallible: fn(graph: shared3.RegistrationGraph, mo
     false
 }
 
-priv registration_collect_entry_targets: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_idx: Int, package_entry: String) -> [EntryThunkTarget] {
-    ^targets: [EntryThunkTarget]{}
-    run_param: registration_find_one_param_fn(^type_delta, graph, mod_idx, "run")
-    if !foundation.type_is_none(run_param) {
-        targets.push(EntryThunkTarget{wrapper: ENTRY_RUN_NAME, callee: "run", param_ty: run_param, target_mod_idx: mod_idx, alias: None, fallible: registration_one_param_fn_fallible(graph, mod_idx, "run")})
-    }
-    if package_entry != "run" {
-        entry_param: registration_find_one_param_fn(^type_delta, graph, mod_idx, package_entry)
-        if !foundation.type_is_none(entry_param) {
-            targets.push(EntryThunkTarget{wrapper: entry_function_wrapper(package_entry), callee: package_entry.copy(), param_ty: entry_param, target_mod_idx: mod_idx, alias: None, fallible: registration_one_param_fn_fallible(graph, mod_idx, package_entry)})
+priv registration_func_fallible: fn(function: foundation.Func, is_run: Bool) -> Bool {
+    if function.return_type == None && is_run { return true }
+    if function.return_type == .Val(ret_ty) {
+        if ret_ty == .Result(_, err) {
+            return err != foundation.Type.Never
         }
     }
-    made_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Output"})
-    output_ty: foundation.types_syntax(graph.interner, type_delta, made_ty)
-    loop item in graph.modules[mod_idx].program.items {
-        if item == .Const(definition) {
-            if definition.ty != Val(output_ty) { skip }
+    false
+}
+
+priv registration_collect_entry_targets: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_idx: Int, package_entry: String, run_name_opt: names_mod.Name?, pkg_entry_name_opt: names_mod.Name?, output_ty: foundation.Type) -> [EntryThunkTarget] {
+    has_run_name: run_name_opt != None
+    run_name_id: run_name_opt ?? names_mod.name_empty()
+    has_pkg_name: pkg_entry_name_opt != None
+    pkg_name_id: pkg_entry_name_opt ?? names_mod.name_empty()
+    ^run_idx: -1
+    ^pkg_idx: -1
+    ^output_const_idxs: [Int]{}
+    loop (idx, item) in graph.modules[mod_idx].program.items {
+        if item == .Func(function) && function.params.len() == 1 {
+            if run_idx < 0 && has_run_name && function.name == run_name_id { run_idx = idx }
+            if pkg_idx < 0 && has_pkg_name && function.name == pkg_name_id { pkg_idx = idx }
+        } else if item == .Const(definition) && definition.ty == .Val(def_ty) && def_ty == output_ty {
+            output_const_idxs.push(idx)
+        }
+    }
+    ^targets: [EntryThunkTarget]{}
+    if run_idx < 0 && pkg_idx < 0 && output_const_idxs.len() == 0 { return targets }
+    if run_idx >= 0 && graph.modules[mod_idx].program.items[run_idx] == .Func(function) {
+        run_param: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
+        if !foundation.type_is_none(run_param) {
+            targets.push(EntryThunkTarget{wrapper: ENTRY_RUN_NAME, callee: "run", param_ty: run_param, target_mod_idx: mod_idx, alias: None, fallible: registration_func_fallible(function, true)})
+        }
+    }
+    if pkg_idx >= 0 && graph.modules[mod_idx].program.items[pkg_idx] == .Func(function) {
+        entry_param: foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
+        if !foundation.type_is_none(entry_param) {
+            targets.push(EntryThunkTarget{wrapper: entry_function_wrapper(package_entry), callee: package_entry.copy(), param_ty: entry_param, target_mod_idx: mod_idx, alias: None, fallible: registration_func_fallible(function, false)})
+        }
+    }
+    loop const_idx in output_const_idxs {
+        if graph.modules[mod_idx].program.items[const_idx] == .Const(definition) {
             if foundation.ast_expr_kind(graph.modules[mod_idx].program.tables, definition.value) != .EnumLit { skip }
             enum_lit_view: foundation.ast_expr_enum_lit(graph.modules[mod_idx].program.tables, definition.value)
             if shared3.graph_name_text(graph, enum_lit_view.variant) != "Executable" { skip }

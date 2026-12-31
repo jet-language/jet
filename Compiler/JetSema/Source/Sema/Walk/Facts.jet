@@ -165,16 +165,16 @@ priv parse_core_range: fn(sources: [shared3.CoreNamed], from: Int, count: Int, w
 }
 
 priv core_parse_sources: fn(named_list: [shared3.CoreNamed], threads: threads_mod.CompilerThreads?) -> [foundation.ParseResult] {
-    ^hits: [foundation.ParseResult?]{}
+    ^out: [foundation.ParseResult]{}
     ^missed_index: [Int]{}
     ^missed: [shared3.CoreNamed]{}
     if true {
         cache: CORE_PARSED_CACHE.guard_read()
         loop (idx, named) in named_list {
             if cache.value.get(named.name) == .Val(parsed) {
-                hits.push(Val(parsed.copy()))
+                out.push(parsed.copy())
             } else {
-                hits.push(None)
+                out.push(foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}})
                 missed_index.push(idx)
                 missed.push(named.copy())
             }
@@ -183,16 +183,12 @@ priv core_parse_sources: fn(named_list: [shared3.CoreNamed], threads: threads_mo
     if missed.len() > 0 {
         limit: if threads == .Val(pool) { threads_mod.compiler_threads_limit(pool) } else { 1 }
         workers: if missed.len() < limit { missed.len() } else { limit }
-        parsed_missed: parse_core_range(missed, 0, missed.len(), workers)
+        ^parsed_missed: parse_core_range(missed, 0, missed.len(), workers)
         ^cache: CORE_PARSED_CACHE.guard_edit()
         loop at in 0..<missed.len() {
             cache.value[missed[at].name.copy()] = parsed_missed[at].copy()
-            hits[missed_index[at]] = Val(parsed_missed[at].copy())
+            out[missed_index[at]] = replace(^parsed_missed[at], foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}})
         }
-    }
-    ^out: [foundation.ParseResult]{}
-    loop idx in 0..<hits.len() {
-        if hits[idx] == .Val(parsed) { out.push(parsed.copy()) }
     }
     out
 }
@@ -223,6 +219,12 @@ CoreFacts: struct {
     // A declared type's symbol and name; none and "" for any other number.
     type_symbol: [foundation.SymbolID],
     type_name: [String],
+    // Per-constant gate and precomputed scalar values (avoids re-scanning all modules in core_kept).
+    const_ok: [Bool]{[Bool]{}},
+    const_settled: [Bool]{[Bool]{}},
+    const_number: [Int]{[Int]{}},
+    // Per-struct-field default gate matching Written/default_of and FromRows.
+    default_ok: [Bool]{[Bool]{}},
 }
 
 // No module of the table: names behind such an alias stay the old checker's.
@@ -252,7 +254,7 @@ core_lending_builtin: fn() -> String { CORE_BUILTIN_DATA.lending.copy() }
 
 // The syntax is lent to the core's own fill, module by module, and put back:
 // nothing of it is copied.
-core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.CompilerThreads?{None}) -> CoreFacts {
+core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.CompilerThreads?{None}, landed: [U32:foundation.TComptimeValue]{[U32:foundation.TComptimeValue]{}}) -> CoreFacts {
     ^names: graph.interner.names.copy()
     ^program: shared5.program_new(^names)
     // Every module of Core gets its number before a file names it.
@@ -320,8 +322,9 @@ core_facts: fn(graph: ^RegistrationGraph, lending: String, threads: threads_mod.
             graph.modules[kept.at_module].program.items[kept.at] = foundation.Item.Const{value: restored}
         }
     }
-    ^facts: CoreFacts{program: program, names: names.copy(), files: files, item_first: item_first, item_row: item_row, func_symbol: [foundation.SymbolID]{}, const_symbol: [foundation.SymbolID]{}, row_symbol: row_symbol.move(), type_id: [foundation.TypeID]{}, type_symbol: [foundation.SymbolID]{}, type_name: [String]{}, method_row: [U32:U32]{}}
-    core_symbols(graph, names, own, ^facts)
+    ^facts: CoreFacts{program: program, names: names.move(), files: files, item_first: item_first, item_row: item_row, func_symbol: [foundation.SymbolID]{}, const_symbol: [foundation.SymbolID]{}, row_symbol: row_symbol.move(), type_id: [foundation.TypeID]{}, type_symbol: [foundation.SymbolID]{}, type_name: [String]{}, method_row: [U32:U32]{}}
+    core_symbols(graph, own, ^facts)
+    core_value_gates(graph, landed, ^facts)
     facts
 }
 
@@ -442,6 +445,7 @@ core_links: fn(graph: RegistrationGraph, program: ^shared5.Program, names: names
     ^groups: [String:CoreGroup]{}
     ^children: [String:U32]{}
     ^next: U32{graph.modules.len() + 1}
+    prelude_name: names_mod.name_find(names, "core.prelude")
     loop at_module in 0..<graph.modules.len() {
         files[at_module].decl = own[at_module].copy()
         ^at: 0
@@ -468,7 +472,7 @@ core_links: fn(graph: RegistrationGraph, program: ^shared5.Program, names: names
             groups[key] = CoreGroup{number: number, count: at - first}
             files[at_module].blocks.push(number)
         }
-        if names_mod.name_find(names, "core.prelude") == .Val(prelude) { files[at_module].blocks.push(shared5.MODULE_CORE | prelude.id) }
+        if prelude_name == .Val(prelude) { files[at_module].blocks.push(shared5.MODULE_CORE | prelude.id) }
     }
     loop at_module in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
@@ -569,18 +573,15 @@ core_target: fn(graph: RegistrationGraph, names: names_mod.NameTable, children: 
 }
 
 // The compiler's own number for each function, constant and declared type.
-core_symbols: fn(graph: RegistrationGraph, names: names_mod.NameTable, own: [[U32:U32]], facts: ^CoreFacts) {
-    loop _ in 0..<facts.program.func_result.len() { facts.func_symbol.push(foundation.symbol_none()) }
-    loop _ in 0..<facts.program.const_type.len() { facts.const_symbol.push(foundation.symbol_none()) }
-    ^settled: [foundation.TypeID]{}
-    loop _ in 0..<facts.program.const_type.len() { settled.push(foundation.type_none()) }
+core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) {
+    facts.func_symbol = [loop _ in 0..<facts.program.func_result.len() { foundation.symbol_none() }]
+    facts.const_symbol = [loop _ in 0..<facts.program.const_type.len() { foundation.symbol_none() }]
+    ^settled: [loop _ in 0..<facts.program.const_type.len() { foundation.type_none() }]
     // Only looks up: what a resolved name would add is in no table.
     ^type_delta: [foundation.InternerDelta]{}
-    loop _ in 0..<facts.program.type_kind.len() {
-        facts.type_id.push(foundation.type_none())
-        facts.type_symbol.push(foundation.symbol_none())
-        facts.type_name.push("")
-    }
+    facts.type_id = [loop _ in 0..<facts.program.type_kind.len() { foundation.type_none() }]
+    facts.type_symbol = [loop _ in 0..<facts.program.type_kind.len() { foundation.symbol_none() }]
+    facts.type_name = [loop _ in 0..<facts.program.type_kind.len() { "" }]
     loop at_module in 0..<graph.modules.len() {
         if own[at_module].len() == 0 { skip }
         loop at in 0..<graph.modules[at_module].functions.len() {
@@ -590,7 +591,7 @@ core_symbols: fn(graph: RegistrationGraph, names: names_mod.NameTable, own: [[U3
             if row > 0 { facts.func_symbol[row - 1] = graph.modules[at_module].functions[at].symbol.id }
         }
         loop at in 0..<graph.modules[at_module].constants.len() {
-            name: names_mod.name_find(names, graph.modules[at_module].constants[at].symbol.name) ?? skip
+            name: names_mod.name_find(facts.names, graph.modules[at_module].constants[at].symbol.name) ?? skip
             decl: own[at_module].get(name.id) ?? skip
             if decl & U32{7} == shared5.DECL_CONST {
                 facts.const_symbol[Int{decl >> 3}] = graph.modules[at_module].constants[at].symbol.id
@@ -598,21 +599,21 @@ core_symbols: fn(graph: RegistrationGraph, names: names_mod.NameTable, own: [[U3
             }
         }
         loop at in 0..<graph.modules[at_module].nominals.len() {
-            name: names_mod.name_find(names, graph.modules[at_module].nominals[at].symbol.name) ?? skip
+            name: names_mod.name_find(facts.names, graph.modules[at_module].nominals[at].symbol.name) ?? skip
             decl: own[at_module].get(name.id) ?? skip
             if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE {
                 // As a value's type names it: by the module that declares it.
                 facts.type_id[Int{decl >> 3}] = type_resolve_declared(^type_delta, graph, graph.modules[at_module].nominals[at].ty, graph.modules[at_module].module_identity)
                 facts.type_symbol[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.id
                 facts.type_name[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.name.copy()
-                core_method_symbols(names, decl >> 3, graph.modules[at_module].nominals[at].methods, ^facts)
+                core_method_symbols(decl >> 3, graph.modules[at_module].nominals[at].methods, ^facts)
             }
         }
         loop at in 0..<graph.modules[at_module].impls.len() {
             if graph.modules[at_module].impls[at].target_module_identity != graph.modules[at_module].module_identity { skip }
-            name: names_mod.name_find(names, graph.modules[at_module].impls[at].target_type_name) ?? skip
+            name: names_mod.name_find(facts.names, graph.modules[at_module].impls[at].target_type_name) ?? skip
             decl: own[at_module].get(name.id) ?? skip
-            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(names, decl >> 3, graph.modules[at_module].impls[at].methods, ^facts) }
+            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(decl >> 3, graph.modules[at_module].impls[at].methods, ^facts) }
         }
     }
     core_type_ids(graph, ^facts)
@@ -624,14 +625,221 @@ core_symbols: fn(graph: RegistrationGraph, names: names_mod.NameTable, own: [[U3
 }
 
 // A name two methods of the type share is no row the core calls.
-core_method_symbols: fn(names: names_mod.NameTable, ty: U32, methods: [RegistrationFunction], facts: ^CoreFacts) {
+core_method_symbols: fn(ty: U32, methods: [RegistrationFunction], facts: ^CoreFacts) {
     loop method in methods {
-        name: names_mod.name_find(names, method.symbol.name) ?? skip
+        name: names_mod.name_find(facts.names, method.symbol.name) ?? skip
         function: facts.program.own_methods.get((Int{ty} << 32) | Int{name.id}) ?? skip
         if function == shared5.METHOD_OTHER { skip }
         facts.func_symbol[Int{function & ~shared5.METHOD_OF_TYPE}] = method.symbol.id
         // What a trait asks of its method, only the full checker says.
         if method.trait_block_index < 0 { facts.method_row[method.symbol.id.id] = function & ~shared5.METHOD_OF_TYPE }
+    }
+}
+
+core_number_in_reach: fn(ty: U32, number: Int) -> Bool {
+    if ty == shared5.TYPE_INT { return true }
+    if ty == shared5.TYPE_BOOL { return number == 0 || number == 1 }
+    if ty == shared5.TYPE_CHAR { return number >= 0 }
+    if !shared5.type_sized(ty) { return false }
+    step: Int{ty - shared5.TYPE_SIZED}
+    bits: 8 << (step >> 1)
+    if (step & 1) == 0 { return number >= 0 && number < (1 << bits) }
+    number >= -(1 << (bits - 1)) && number < (1 << (bits - 1))
+}
+
+core_numbers_fit: fn(program: shared5.Program, ty: U32, numbers: [Int]) -> Bool {
+    list: program.type_kind[Int{ty}] == shared5.KIND_LIST
+    item: if list { program.type_row[Int{ty}] } else { ty }
+    if item != shared5.TYPE_INT && item != shared5.TYPE_BOOL && item != shared5.TYPE_CHAR && !shared5.type_sized(item) { return false }
+    if !list && numbers.len() != 1 { return false }
+    loop num in numbers {
+        if !core_number_in_reach(item, num) { return false }
+    }
+    true
+}
+
+core_unwrap_paren_expr: fn(tables: foundation.ASTTables, node: U32) -> Int {
+    ^cur: node
+    loop cur >= tables.expr_base {
+        row: Int{cur - tables.expr_base}
+        if row >= tables.expr_tag.len() { return -1 }
+        if tables.expr_tag[row] != .Paren { return row }
+        cur = tables.expr_a[row]
+    }
+    -1
+}
+
+core_plain_string_expr: fn(names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, empty_only: Bool) -> Bool {
+    row: core_unwrap_paren_expr(tables, node)
+    if row < 0 || tables.expr_tag[row] != .Str { return false }
+    pcount: Int{tables.expr_b[row]}
+    if pcount == 0 { return true }
+    if pcount != 1 { return false }
+    if tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(nid) {
+        id: Int{nid.id}
+        if id < 0 || id >= names.texts.len() { return false }
+        return if empty_only { names.texts[id].len() == 0 } else { true }
+    }
+    false
+}
+
+core_const_expr_safe: fn(program: shared5.Program, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, depth: Int) -> Bool {
+    if depth <= 0 || ty == shared5.TYPE_NONE { return false }
+    row: core_unwrap_paren_expr(tables, node)
+    if row < 0 { return false }
+    tag: tables.expr_tag[row]
+    if ty == shared5.TYPE_INT || ty == shared5.TYPE_BOOL || shared5.type_sized(ty) {
+        if core_written_number(tables, node) == .Val(num) {
+            return core_number_in_reach(ty, num)
+        }
+        return false
+    }
+    if ty == shared5.TYPE_CHAR { return tag == .Char }
+    if ty == shared5.TYPE_STRING { return core_plain_string_expr(names, tables, node, false) }
+    kind: program.type_kind[Int{ty}]
+    if kind == shared5.KIND_LIST {
+        elem: program.type_row[Int{ty}]
+        if tag == .TypedLit {
+            if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
+                .Empty -> return true
+                .Elements(elems) -> {
+                    loop el in elems {
+                        if !core_const_expr_safe(program, names, tables, el.id, elem, depth - 1) { return false }
+                    }
+                    return true
+                }
+                .Value(inner) -> return core_const_expr_safe(program, names, tables, inner.id, elem, depth - 1)
+                .Fields(_) | .Entries(_) | .ByteText(_) -> return false
+            }
+        }
+        if tag == .ListLit {
+            first: Int{tables.expr_a[row]}
+            count: Int{tables.expr_b[row]}
+            loop idx in first..<(first + count) {
+                if !core_const_expr_safe(program, names, tables, tables.list_expr[idx].id, elem, depth - 1) { return false }
+            }
+            return true
+        }
+        return false
+    }
+    false
+}
+
+core_default_expr_safe: fn(program: shared5.Program, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32) -> Bool {
+    if ty == shared5.TYPE_NONE { return false }
+    row: core_unwrap_paren_expr(tables, node)
+    if row < 0 { return false }
+    tag: tables.expr_tag[row]
+    if ty == shared5.TYPE_INT {
+        if core_written_number(tables, node) == .Val(num) {
+            return num > -CORE_SMALL_INT_HI - 1 && num < CORE_SMALL_INT_HI
+        }
+        return false
+    }
+    if ty == shared5.TYPE_BOOL || shared5.type_sized(ty) {
+        if core_written_number(tables, node) == .Val(num) {
+            return core_number_in_reach(ty, num)
+        }
+        return false
+    }
+    if ty == shared5.TYPE_CHAR { return tag == .Char }
+    if ty == shared5.TYPE_STRING { return core_plain_string_expr(names, tables, node, true) }
+    kind: program.type_kind[Int{ty}]
+    if kind == shared5.KIND_LIST {
+        if tag == .TypedLit && tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty { return true }
+        if tag == .ListLit && tables.expr_b[row] == U32{0} { return true }
+        return false
+    }
+    if kind == shared5.KIND_OPTION {
+        if tag == .Absent { return true }
+        if tag == .Ident {
+            id: Int{tables.expr_a[row]}
+            return id >= 0 && id < names.texts.len() && names.texts[id] == "None"
+        }
+        if tag == .TypedLit && tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) {
+            irow: core_unwrap_paren_expr(tables, inner.id)
+            if irow < 0 { return false }
+            if tables.expr_tag[irow] == .Absent { return true }
+            if tables.expr_tag[irow] == .Ident {
+                id: Int{tables.expr_a[irow]}
+                return id >= 0 && id < names.texts.len() && names.texts[id] == "None"
+            }
+        }
+        return false
+    }
+    false
+}
+
+// Precomputes `const_ok`, `const_settled`, `const_number`, and `default_ok` in one
+// O(C + F) pass so `core_machine_eligible` rejects unsupported constants/defaults
+// upfront and `core_kept` skips re-scanning module constants.
+core_value_gates: fn(graph: RegistrationGraph, landed: [U32:foundation.TComptimeValue], facts: ^CoreFacts) {
+    nc: facts.program.const_type.len()
+    nf: facts.program.field_type.len()
+    facts.const_ok = [loop _ in 0..<nc { false }]
+    facts.const_settled = [loop _ in 0..<nc { false }]
+    facts.const_number = [loop _ in 0..<nc { 0 }]
+    facts.default_ok = [loop _ in 0..<nf { false }]
+    ^c_row: 0
+    ^f_row: 0
+    loop at_module in 0..<graph.modules.len() {
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
+        tables: graph.modules[at_module].program.tables
+        loop item in graph.modules[at_module].program.items {
+            if item == .Const(def) {
+                if c_row < nc && c_row < facts.const_symbol.len() {
+                    cty: facts.program.const_type[c_row]
+                    sym: facts.const_symbol[c_row]
+                    if !def.mutable && !def.is_persist && cty != shared5.TYPE_NONE && !types.symbol_is_none(sym) {
+                        if landed.get(sym.id) == .Val(val) {
+                            if !def.is_comptime {
+                                if core_landed_number(val) == .Val(num) {
+                                    if cty != shared5.TYPE_INT || (num > -CORE_SMALL_INT_HI - 1 && num < CORE_SMALL_INT_HI) {
+                                        facts.const_settled[c_row] = true
+                                        facts.const_number[c_row] = num
+                                    }
+                                }
+                            }
+                            if core_value_numbers(val) == .Val(nums) && core_numbers_fit(facts.program, cty, nums) {
+                                facts.const_ok[c_row] = true
+                            } else if facts.const_settled[c_row] && (cty == shared5.TYPE_INT || cty == shared5.TYPE_BOOL || cty == shared5.TYPE_CHAR || shared5.type_sized(cty)) {
+                                facts.const_ok[c_row] = true
+                            }
+                        }
+                        if !facts.const_ok[c_row] && !def.is_comptime && def.resolved_output == None {
+                            if core_written_number(tables, def.value.id) == .Val(num) {
+                                if cty == shared5.TYPE_INT {
+                                    if num > -CORE_SMALL_INT_HI - 1 && num < CORE_SMALL_INT_HI {
+                                        facts.const_settled[c_row] = true
+                                        facts.const_number[c_row] = num
+                                        facts.const_ok[c_row] = true
+                                    }
+                                } else if (cty == shared5.TYPE_BOOL || shared5.type_sized(cty)) && core_number_in_reach(cty, num) {
+                                    facts.const_settled[c_row] = true
+                                    facts.const_number[c_row] = num
+                                    facts.const_ok[c_row] = true
+                                }
+                            } else if core_const_expr_safe(facts.program, facts.names, tables, def.value.id, cty, 8) {
+                                facts.const_ok[c_row] = true
+                            }
+                        }
+                    }
+                }
+                c_row += 1
+            } else if item == .Struct(def) {
+                loop field in def.fields {
+                    if f_row < nf && f_row < facts.program.field_default.len() && facts.program.field_default[f_row] == U8{1} {
+                        if field.default == .Val(val_expr) {
+                            fty: facts.program.field_type[f_row]
+                            if core_default_expr_safe(facts.program, facts.names, tables, val_expr.id, fty) {
+                                facts.default_ok[f_row] = true
+                            }
+                        }
+                    }
+                    f_row += 1
+                }
+            }
+        }
     }
 }
 

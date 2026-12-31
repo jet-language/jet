@@ -95,6 +95,7 @@ use {
     trait_impls: jet_sema.trait_impls
     trait_laws: jet_sema.trait_laws
     type_i_ds: jet_foundation.type_i_ds
+    type_id_ops: jet_foundation.type_id_ops
     type_relations: jet_sema.type_relations
     types_mod: jet_foundation.types
     unsafe_obligations: jet_sema.unsafe_obligations
@@ -2407,8 +2408,90 @@ comptime_merge_item_delta: fn(program: ^shared3.ProgramTables, checked: ^shared3
     }
     graph: program.registration_graph.in_place()
     ^delta: checked.type_delta.pop() ?? return
-    remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+    ^remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+    if type_id_ops.interner_remap_types_is_identity(remap) { remap.types = [foundation.TypeID]{} }
+    if type_id_ops.interner_remap_names_is_identity(remap) { remap.names = [names_mod.Name]{} }
+    if remap.types.len() == 0 && remap.names.len() == 0 { return }
     finalize.remap_comptime_item_check(^checked, remap)
+}
+
+priv PrecheckRemapJob: struct {
+    index: Int,
+    check: shared3.ComptimeItemCheck,
+    remap: foundation.InternerRemap,
+}
+
+priv comptime_remap_precheck_chunk: fn(jobs: ^^[PrecheckRemapJob]) -> [PrecheckRemapJob] {
+    ^owned: jobs.move()
+    loop i in 0..<owned.len() {
+        finalize.remap_comptime_item_check(^owned[i].check, owned[i].remap)
+    }
+    owned
+}
+
+priv comptime_remap_precheck_parts: fn(buckets: ^[[PrecheckRemapJob]], done: ^[[PrecheckRemapJob]]) {
+    bucket: buckets.pop() ?? return
+    if buckets.len() == 0 {
+        done.push(comptime_remap_precheck_chunk(^^bucket))
+        return
+    }
+    jet_driver_precheck_remap_group: #Task(.Group) {
+        head: #Task comptime_remap_precheck_chunk(^^bucket)
+        comptime_remap_precheck_parts(^buckets, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv comptime_merge_precheck_deltas: fn(program: ^shared3.ProgramTables, prechecks: ^[shared3.ComptimeItemCheck?], threads: threads_mod.CompilerThreads) {
+    ^jobs: [PrecheckRemapJob]{}
+    loop idx in 0..<prechecks.len() {
+        ^remap_opt: foundation.InternerRemap?{None}
+        if prechecks[idx].in_place() == .Val(check) {
+            if check.type_delta.len() == 0 { skip }
+            graph: program.registration_graph.in_place()
+            ^delta: check.type_delta.pop() ?? skip
+            ^remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+            if type_id_ops.interner_remap_types_is_identity(remap) { remap.types = [foundation.TypeID]{} }
+            if type_id_ops.interner_remap_names_is_identity(remap) { remap.names = [names_mod.Name]{} }
+            if remap.types.len() > 0 || remap.names.len() > 0 {
+                remap_opt = Val(remap.move())
+            }
+        }
+        if remap_opt.move() == .Val(remap) {
+            taken: replace(^prechecks[idx], None) ?? skip
+            jobs.push(PrecheckRemapJob{index: idx, check: taken.move(), remap: remap.move()})
+        }
+    }
+    if jobs.len() == 0 { return }
+    ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, 0, 0)
+    if ways <= 1 {
+        loop i in 0..<jobs.len() {
+            finalize.remap_comptime_item_check(^jobs[i].check, jobs[i].remap)
+        }
+        loop {
+            job: jobs.pop() ?? break
+            idx: job.index
+            prechecks[idx] = Val(job.check.move())
+        }
+        return
+    }
+    ^buckets: [loop _ in 0..<ways { [PrecheckRemapJob]{} }]
+    ^b: 0
+    loop {
+        job: jobs.pop() ?? break
+        buckets[b].push(^^job)
+        b = (b + 1) % ways
+    }
+    ^done: [[PrecheckRemapJob]]{}
+    comptime_remap_precheck_parts(^buckets, ^done)
+    loop {
+        ^chunk: done.pop() ?? break
+        loop {
+            job: chunk.pop() ?? break
+            idx: job.index
+            prechecks[idx] = Val(job.check.move())
+        }
+    }
 }
 
 comptime_merge_fn_delta: fn(program: ^shared3.ProgramTables, checked: ^shared3.ComptimeFunctionResult) {
@@ -2417,7 +2500,10 @@ comptime_merge_fn_delta: fn(program: ^shared3.ProgramTables, checked: ^shared3.C
     }
     graph: program.registration_graph.in_place()
     ^delta: checked.type_delta.pop() ?? return
-    remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+    ^remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+    if type_id_ops.interner_remap_types_is_identity(remap) { remap.types = [foundation.TypeID]{} }
+    if type_id_ops.interner_remap_names_is_identity(remap) { remap.names = [names_mod.Name]{} }
+    if remap.types.len() == 0 && remap.names.len() == 0 { return }
     if checked.function.in_place() == .Val(func) { body_remap.fn_body_remap_types(^func, remap) }
     loop idx in 0..<checked.conversions.len() {
         body_remap.fn_body_remap_types(^checked.conversions[idx], remap)
@@ -3400,7 +3486,7 @@ priv comptime_walk: fn(group: Group, inputs: comptime_precheck.ComptimeWalkInput
         // all walk workers are busy, probe large completed batches in parallel
         // so the coordinator does not serialize body-ref walks.
         spare: if walk.outstanding + walk.free < walk.workers { walk.workers - walk.outstanding } else { walk.free }
-        probe_workers: if spare > 1 { spare } else if done.len() >= 4 && walk.workers > 1 { if walk.workers < 4 { walk.workers } else { 4 } } else { 1 }
+        probe_workers: if spare > 1 { spare } else if done.len() >= 2 && walk.workers > 1 { if walk.workers < done.len() { walk.workers } else { done.len() } } else { 1 }
         reached: comptime_keep_frontier(inputs, ^index, ^done, values.len(), ^demand, ^kept, probe_workers)
         push_comptime_walk(inputs, ^walk, version, reached)
     }
@@ -3497,7 +3583,7 @@ priv ComptimeDemand: struct {
 comptime_prefetch_seeds: fn(program: shared3.ProgramTables, index: ^ComptimeRunIndex, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], prepared: [ComptimePrepared], demand: ^ComptimeDemand, threads: threads_mod.CompilerThreads) -> [comptime_precheck.ComptimeFunctionJob] {
     ^jobs: [comptime_precheck.ComptimeFunctionJob]{}
     graph: program.registration_graph
-    ways: threads_mod.compiler_threads_admit(threads, prechecks.len(), prechecks.len(), 16, 0, 0)
+    ways: threads_mod.compiler_threads_admit(threads, prechecks.len(), prechecks.len(), 4, 0, 0)
     ^parts: [[Int]]{}
     comptime_seed_parts(program, pending, prechecks, prepared, 0, ways, ^parts)
     loop {
@@ -3596,11 +3682,11 @@ priv comptime_prefetch_keep_in: fn(program: shared3.ProgramTables, index: ^Compt
     graph: program.registration_graph
     done.reverse()
     ^probes: [ComptimeClosureRow]{}
-    chunks: done.len() /% 2
-    if workers > 1 && chunks > 1 {
+    if workers > 1 && done.len() >= 2 {
         if !index.owners_built { comptime_owners_build(graph, ^index) }
         ^parts: [[ComptimeClosureRow]]{}
-        comptime_probe_parts(graph, index, done, 0, if chunks < workers { chunks } else { workers }, ^parts)
+        probe_ways: if done.len() < workers { done.len() } else { workers }
+        comptime_probe_parts(graph, index, done, 0, probe_ways, ^parts)
         loop {
             part: parts.pop() ?? break
             probes.extend(^^part)
@@ -5057,66 +5143,160 @@ priv rule_resolve: fn(graph: shared3.RegistrationGraph, lookup: RuleLookup, thre
     loop at in 0..<parts.len() { indexes.push(replace(^parts[at].index, shared3.ComptimeRuleIndex{})) }
 }
 
+priv RulePartItem: struct {
+    index: Int,
+    delta: [foundation.InternerDelta],
+    value: foundation.TComptimeValue,
+}
+
 priv RulePart: struct {
-    delta: [foundation.InternerDelta]{[foundation.InternerDelta]{}},
-    start: Int{0},
-    values: [foundation.TComptimeValue]{[foundation.TComptimeValue]{}},
+    items: [RulePartItem]{[RulePartItem]{}},
     worker: [shared3.RuleTargetCache]{[shared3.RuleTargetCache]{}},
 }
 
-priv rule_part: fn(graph: shared3.RegistrationGraph, jobs: [shared3.ComptimeRuleTarget], start: Int, end: Int, held: ^^shared3.RuleTargetCache) -> RulePart {
+priv RuleRemapJob: struct {
+    index: Int,
+    value: foundation.TComptimeValue,
+    remap: foundation.InternerRemap,
+}
+
+priv rule_part: fn(graph: shared3.RegistrationGraph, jobs: [shared3.ComptimeRuleTarget], indices: ^^[Int], held: ^^shared3.RuleTargetCache) -> RulePart {
     ^cache: held
-    ^part: RulePart{start: start}
-    part.values.try_reserve(end - start) !! ()
-    loop at in start..<end {
-        part.values.push(shared3.comptime_rule_function(graph, ^part.delta, ^cache, jobs[at]))
+    ^part: RulePart{}
+    owned_indices: indices.move()
+    part.items.try_reserve(owned_indices.len()) !! ()
+    loop at in owned_indices {
+        ^delta: [foundation.InternerDelta]{}
+        val: shared3.comptime_rule_function(graph, ^delta, ^cache, jobs[at])
+        part.items.push(RulePartItem{index: at, delta: delta.move(), value: val.move()})
     }
     part.worker.push(^^cache)
     part.move()
 }
 
-// Workers keep only their marker registries and catalog. Answers and
-// interner deltas are batch-local.
-priv rule_parts: fn(graph: shared3.RegistrationGraph, jobs: [shared3.ComptimeRuleTarget], start: Int, ways: Int, workers: ^[shared3.RuleTargetCache], parts: ^[RulePart]) Err! {
+// Group jobs by module_row so each module's marker registry is built at most
+// once across all workers, while keeping per-job deltas for deterministic
+// interner merge order.
+priv rule_parts_buckets: fn(graph: shared3.RegistrationGraph, jobs: [shared3.ComptimeRuleTarget], buckets: ^[[Int]], workers: ^[shared3.RuleTargetCache], parts: ^[RulePart]) {
+    indices: buckets.pop() ?? return
     cache: workers.pop() ?? shared3.rule_target_cache_new()
-    end: start + (jobs.len() - start + ways - 1) /% ways
-    if end >= jobs.len() {
-        parts.push(rule_part(graph, jobs, start, jobs.len(), ^^cache))
+    if buckets.len() == 0 {
+        parts.push(rule_part(graph, jobs, ^^indices, ^^cache))
         return
     }
     jet_driver_rule_group: #Task(.Group) {
-        head: #Task rule_part(graph, jobs, start, end, ^^cache)
-        rule_parts(graph, jobs, end, ways - 1, ^workers, ^parts)!
+        head: #Task rule_part(graph, jobs, ^^indices, ^^cache)
+        rule_parts_buckets(graph, jobs, ^buckets, ^workers, ^parts)
         parts.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
-priv rule_remap: fn(input: ^^RulePart, remap: foundation.InternerRemap) -> RulePart {
-    ^part: input
-    loop i in 0..<part.values.len() { foundation.value_remap_types(^part.values[i], remap) }
-    part
+priv rule_remap_chunk: fn(jobs: ^^[RuleRemapJob]) -> [RuleRemapJob] {
+    ^owned: jobs.move()
+    loop i in 0..<owned.len() {
+        foundation.value_remap_types(^owned[i].value, owned[i].remap)
+    }
+    owned
 }
 
-// Assign interner ids in target order. Once assigned, a part needs only
-// its own remap: rewrite its value trees while the next delta lands.
-priv rule_land: fn(table: ^foundation.Interner, parts: ^[RulePart], workers: ^[shared3.RuleTargetCache], ready: ^[RulePart]) Err! {
-    ^part: parts.pop() ?? return
-    if part.worker.pop() == .Val(cache) { workers.push(^^cache) }
-    if part.delta.pop() == .Val(mut_td) {
-        ^delta: mut_td
-        remap: foundation.interner_merge_delta(^table, ^delta)
-        if parts.len() == 0 {
-            ready.push(rule_remap(^^part, remap))
-            return
+priv rule_remap_parts: fn(buckets: ^[[RuleRemapJob]], done: ^[[RuleRemapJob]]) {
+    bucket: buckets.pop() ?? return
+    if buckets.len() == 0 {
+        done.push(rule_remap_chunk(^^bucket))
+        return
+    }
+    jet_driver_rule_remap_group: #Task(.Group) {
+        head: #Task rule_remap_chunk(^^bucket)
+        rule_remap_parts(^buckets, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv rule_materialize_functions: fn(graph: ^shared3.RegistrationGraph, targets: ^[shared3.ComptimeRuleTarget], threads: threads_mod.CompilerThreads, workers_pool: ^[shared3.RuleTargetCache], batch_targets: ^[String:foundation.TComptimeValue]) {
+    if targets.len() == 0 { return }
+    worker_count: threads_mod.compiler_threads_admit(threads, targets.len(), targets.len(), 1, graph.modules.len() * 256, 0)
+    ^mod_slots: [Int:Int]{}
+    ^mod_groups: [[Int]]{}
+    loop i in 0..<targets.len() {
+        m: targets[i].module_row
+        if mod_slots.get(m) == .Val(slot) {
+            mod_groups[slot].push(i)
+        } else {
+            mod_slots[m] = mod_groups.len()
+            mod_groups.push([Int]{i})
         }
-        jet_driver_rule_remap_group: #Task(.Group) {
-            head: #Task rule_remap(^^part, remap)
-            rule_land(^table, ^parts, ^workers, ^ready)!
-            ready.push(threads_mod.compiler_threads_joined(head))
+    }
+    mod_weights: [loop group in mod_groups { group.len() }]
+    mod_order: threads_mod.compiler_threads_heaviest_first(mod_weights)
+    effective_workers: if mod_groups.len() < worker_count { mod_groups.len() } else { worker_count }
+    ^buckets: [loop _ in 0..<effective_workers { [Int]{} }]
+    ^loads: [loop _ in 0..<effective_workers { 0 }]
+    loop slot in mod_order {
+        ^best: 0
+        loop b in 1..<effective_workers {
+            if loads[b] < loads[best] { best = b }
         }
-    } else {
-        rule_land(^table, ^parts, ^workers, ^ready)!
-        ready.push(^^part)
+        loads[best] += mod_groups[slot].len()
+        buckets[best].extend(mod_groups[slot].copy())
+    }
+    ^parts: [RulePart]{}
+    rule_parts_buckets(graph, targets, ^buckets, ^workers_pool, ^parts)
+    ^ordered: [loop _ in 0..<targets.len() { RulePartItem{index: -1, delta: [foundation.InternerDelta]{}, value: foundation.TComptimeValue.Unit} }]
+    loop {
+        ^part: parts.pop() ?? break
+        if part.worker.pop() == .Val(cache) { workers_pool.push(^^cache) }
+        loop {
+            item: part.items.pop() ?? break
+            idx: item.index
+            ordered[idx] = item.move()
+        }
+    }
+    ^remap_jobs: [RuleRemapJob]{}
+    loop i in 0..<ordered.len() {
+        if ordered[i].delta.pop() == .Val(mut_td) {
+            ^delta: mut_td
+            remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+            if !type_id_ops.interner_remap_types_is_identity(remap) {
+                val: replace(^ordered[i].value, foundation.TComptimeValue.Unit)
+                remap_jobs.push(RuleRemapJob{index: i, value: val.move(), remap: remap.move()})
+            }
+        }
+    }
+    if remap_jobs.len() > 0 {
+        remap_ways: threads_mod.compiler_threads_admit(threads, remap_jobs.len(), remap_jobs.len(), 1, 0, 0)
+        if remap_ways <= 1 {
+            loop i in 0..<remap_jobs.len() {
+                foundation.value_remap_types(^remap_jobs[i].value, remap_jobs[i].remap)
+            }
+            loop {
+                done_job: remap_jobs.pop() ?? break
+                idx: done_job.index
+                ordered[idx].value = done_job.value.move()
+            }
+        } else {
+            ^remap_buckets: [loop _ in 0..<remap_ways { [RuleRemapJob]{} }]
+            ^b: 0
+            loop {
+                job: remap_jobs.pop() ?? break
+                remap_buckets[b].push(^^job)
+                b = (b + 1) % remap_ways
+            }
+            ^done_remaps: [[RuleRemapJob]]{}
+            rule_remap_parts(^remap_buckets, ^done_remaps)
+            loop {
+                ^chunk: done_remaps.pop() ?? break
+                loop {
+                    done_job: chunk.pop() ?? break
+                    idx: done_job.index
+                    ordered[idx].value = done_job.value.move()
+                }
+            }
+        }
+    }
+    loop i in 0..<ordered.len() {
+        val: replace(^ordered[i].value, foundation.TComptimeValue.Unit)
+        wire: replace(^targets[i].wire, "")
+        batch_targets[wire] = val.move()
     }
 }
 
@@ -5231,21 +5411,7 @@ comptime_staged_flush: fn(
         shared4.trace_step_begin(request.trace_sink, "comptime.rule_targets.materialize")
         ^targets: [shared3.ComptimeRuleTarget]{}
         rule_resolve(tables.registration_graph, lookup, request.compiler_threads, ^staging.rule_indexes, ^staging.rule_cache[0], ^targets)!
-        ^parts: [RulePart]{}
-        if targets.len() > 0 {
-            workers: threads_mod.compiler_threads_admit(request.compiler_threads, targets.len(), targets.len(), 1, tables.registration_graph.modules.len() * 256, 0)
-            rule_parts(tables.registration_graph, targets, 0, workers, ^staging.rule_workers, ^parts)!
-        }
-        ^ready: [RulePart]{}
-        rule_land(^tables.registration_graph.interner, ^parts, ^staging.rule_workers, ^ready)!
-        loop {
-            ^part: ready.pop() ?? break
-            loop {
-                val: part.values.pop() ?? break
-                wire: replace(^targets[part.start + part.values.len()].wire, "")
-                batch_targets[wire] = val
-            }
-        }
+        rule_materialize_functions(^tables.registration_graph, ^targets, request.compiler_threads, ^staging.rule_workers, ^batch_targets)
         if target_type_ids.len() > 0 {
             before: staging.rule_cache[0].types_described
             batch_types = body_requests.comptime_rule_type_targets(^tables.registration_graph, ^staging.rule_cache[0], ^target_type_ids, request.compiler_threads, lend: true)!
@@ -5397,7 +5563,7 @@ comptime_flush: fn(
     handed: values.len()
     config.target_functions = target_pool.pop() ?? [String: foundation.TComptimeValue]{}
     config.target_types = target_type_pool.pop() ?? [String: foundation.TComptimeValue]{}
-    ^ran: comptime_flush_items(request, batch, ^values, ^checked_functions, ^trace, program, ^counters, ^diagnostics, ^faults, ^native, ^config, ^inc_ct_plan)
+    ^ran: comptime_flush_items(request, ^batch, ^values, ^checked_functions, ^trace, program, ^counters, ^diagnostics, ^faults, ^native, ^config, ^inc_ct_plan)
     staging.query_host = config.compiler_query_host.move()
     target_pool.push(config.target_functions.move())
     target_type_pool.push(config.target_types.move())
@@ -5457,23 +5623,59 @@ priv comptime_fuel: fn(source: shared3.ComptimeItemSource, fallback: Int) -> Int
 // A reader can share a wave with its siblings once their producers have
 // succeeded, never with a producer or after a failed dependency. Host
 // routes and publication stay at the original item boundary below.
-priv comptime_wave: fn(batch: shared4.ComptimeBatch, graph: shared3.RegistrationGraph, failed: names_mod.NameTable, first: Int, ways: Int, fuel: Int) -> [{span: foundation.Span, fuel: Int}] {
-    ^calls: [{span: foundation.Span, fuel: Int}]{}
+priv comptime_wave: fn(batch: shared4.ComptimeBatch, graph: shared3.RegistrationGraph, failed: names_mod.NameTable, first: Int, ways: Int, fuel: Int) -> [{span: foundation.Span, fuel: Int, column: Int}] {
+    ^calls: [{span: foundation.Span, fuel: Int, column: Int}]{}
     loop item in first..<batch.entries.len() {
         entry: batch.entries[item]
         source: entry.source
         if source.impure || entry.request.effect_call != None || entry.request.module_state_read != None ||
-            shared4.comptime_rule_argument(source) >= 0 || comptime_host_module(graph, source.module_identity) { break }
+            comptime_host_module(graph, source.module_identity) { break }
         loop dep in entry.dependencies {
             if names_mod.name_find(failed, dep) != None { return calls }
             loop prior in first..<item {
                 if batch.entries[prior].source.key == dep { return calls }
             }
         }
-        calls.push({span: entry.request.span, fuel: comptime_fuel(source, fuel)})
+        calls.push({span: entry.request.span, fuel: comptime_fuel(source, fuel), column: shared4.comptime_rule_argument(source)})
         if calls.len() == ways { break }
     }
     calls
+}
+
+// Temporarily moves any rule-column payloads out of `batch` with zero copy,
+// dispatches the parallel native wave, and restores every payload immediately.
+priv comptime_launch_wave: fn(
+    batch: ^shared4.ComptimeBatch,
+    graph: shared3.RegistrationGraph,
+    failed: names_mod.NameTable,
+    item: Int,
+    ways: Int,
+    fallback_fuel: Int,
+    loan: ^native_mod.Batch,
+    native: ^native_mod.Program,
+    config: eval.Config,
+) {
+    calls: comptime_wave(batch, graph, failed, item, ways, fallback_fuel)
+    if calls.len() <= 1 { return }
+    ^wave_calls: [{span: foundation.Span, fuel: Int, column_slot: Int}]{}
+    ^wave_columns: [foundation.TComptimeValue]{}
+    ^column_locs: [{entry: Int, arg: Int}]{}
+    loop (offset, call) in calls {
+        slot: if call.column >= 0 {
+            at: item + offset
+            val: replace(^batch.entries[at].source.prepared[call.column].value, foundation.TComptimeValue.Unit)
+            column_locs.push({entry: at, arg: call.column})
+            wave_columns.push(^^val)
+            wave_columns.len() - 1
+        } else { -1 }
+        wave_calls.push({span: call.span, fuel: call.fuel, column_slot: slot})
+    }
+    native_mod.batch_wave(^loan, ^native, config, item, wave_calls, wave_columns)
+    loop {
+        loc: column_locs.pop() ?? break
+        val: wave_columns.pop() ?? panic("a comptime rule wave lost its column")
+        batch.entries[loc.entry].source.prepared[loc.arg].value = val.move()
+    }
 }
 
 // An item that runs while compiling takes the checked closure `rows`: none of
@@ -5490,7 +5692,7 @@ comptime_closure_ran: fn(checked_functions: ^[shared3.ComptimeFunctionResult], r
 // item, set to the item's inputs, gates and step limit.
 comptime_flush_items: fn(
     request: shared4.CompileRequest,
-    batch: shared4.ComptimeBatch,
+    batch: ^shared4.ComptimeBatch,
     values: ^[shared3.ComptimeItemValue],
     checked_functions: ^[shared3.ComptimeFunctionResult],
     trace: ^shared4.CompileTrace,
@@ -5507,36 +5709,35 @@ comptime_flush_items: fn(
     ^failed_keys: names_mod.name_table()
     ^loan: native_mod.Batch{}
     #Defer { native_mod.batch_close(^loan) }
-    ways: threads_mod.compiler_threads_admit(request.compiler_threads, 6, batch.entries.len(), 16, 67108864, 0)
+    ways: threads_mod.compiler_threads_admit(request.compiler_threads, 12, batch.entries.len(), 1, 16777216, 0)
     loop item in 0..<batch.entries.len() {
-        entry: batch.entries[item]
-        source: entry.source
-        dep_failed: loop dep in entry.dependencies {
+        dep_failed: loop dep in batch.entries[item].dependencies {
             if names_mod.name_find(failed_keys, dep) != None { break true }
         } ?? false
         if dep_failed {
-            ^_: names_mod.name_intern(^failed_keys, source.key)
-            if source.kind == shared3.ComptimeItemKind.DSL {
-                flushed.rejected_dsl.push(ComptimeDSLKey{module_identity: source.module_identity, key: source.key.copy()})
+            ^_: names_mod.name_intern(^failed_keys, batch.entries[item].source.key)
+            if batch.entries[item].source.kind == shared3.ComptimeItemKind.DSL {
+                flushed.rejected_dsl.push(ComptimeDSLKey{module_identity: batch.entries[item].source.module_identity, key: batch.entries[item].source.key.copy()})
             }
             flushed.rejected = true
             skip
         }
         counters.item_functions_evaluated += 1
-        comptime_request: entry.request
         if request.trace_sink == .Val(sink) {
-            sink.begin_item("comptime.eval", source.source_file, source.name)
+            sink.begin_item("comptime.eval", batch.entries[item].source.source_file, batch.entries[item].source.name)
         }
-        config.comptime_input_adapter = shared4.jet_inc_comptime_inputs_for(inc_ct_plan, request, source.source_file)
-        config.impure = source.impure
-        config.host_held = comptime_host_module(graph, source.module_identity)
-        config.fuel = comptime_fuel(source, request.eval_config.fuel)
-        config.effect_call = comptime_request.effect_call.copy()
-        argument: shared4.comptime_rule_argument(source)
+        config.comptime_input_adapter = shared4.jet_inc_comptime_inputs_for(inc_ct_plan, request, batch.entries[item].source.source_file)
+        config.impure = batch.entries[item].source.impure
+        config.host_held = comptime_host_module(graph, batch.entries[item].source.module_identity)
+        config.fuel = comptime_fuel(batch.entries[item].source, request.eval_config.fuel)
+        config.effect_call = batch.entries[item].request.effect_call.copy()
         if ways > 1 && loan.flights.len() == 0 {
-            calls: comptime_wave(batch, graph, failed_keys, item, ways, request.eval_config.fuel)
-            if calls.len() > 1 { native_mod.batch_wave(^loan, native, config, item, calls) }
+            comptime_launch_wave(^batch, graph, failed_keys, item, ways, request.eval_config.fuel, ^loan, ^native, config)
         }
+        entry: batch.entries[item]
+        source: entry.source
+        comptime_request: entry.request
+        argument: shared4.comptime_rule_argument(source)
         eval_result: if argument >= 0 {
             native_mod.run_batched(^loan, ^native, item, [foundation.TComptimeValue]{}, ^config, comptime_request.span, source.prepared[argument].value)
         } else {
@@ -6288,11 +6489,7 @@ comptime_run2: fn(
             input: arguments.pop() ?? break
             pending[input.row].prepared[input.column].value = input.payload.move()
         }
-        loop idx in 0..<prechecks.len() {
-            if prechecks[idx].in_place() == .Val(check) {
-                comptime_merge_item_delta(^programs[0], ^check)
-            }
-        }
+        comptime_merge_precheck_deltas(^programs[0], ^prechecks, request.compiler_threads)
         shared4.trace_step_end(request.trace_sink, "comptime.precheck", pending.len())
         comptime_restore_turns(^pending, ^prechecks, ^parked)
         shared4.trace_step_begin(request.trace_sink, "comptime.prepare")

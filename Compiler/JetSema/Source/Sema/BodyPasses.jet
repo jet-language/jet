@@ -231,9 +231,13 @@ check_body_part: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: S
 
 check_body_part_claims: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, pass: BodyPass, trace_sink: trace.CompilerTraceSink?) {
     // The tracing lead must stay on the caller and catch stops at
-    // item boundaries. Other workers already run under a task join.
-    if !part.keep_going && trace_sink == None {
-        check_body_batch(shared_env, shared_prog, ^part, pass)
+    // item boundaries. Other workers run a whole batch per task join.
+    if trace_sink == None {
+        if part.keep_going {
+            check_body_part_claims_keep_going(^type_delta, shared_env, shared_prog, ^part, pass)
+        } else {
+            check_body_batch(shared_env, shared_prog, ^part, pass)
+        }
         return
     }
     loop {
@@ -241,6 +245,100 @@ check_body_part_claims: fn(type_delta: ^[foundation.InternerDelta], shared_env: 
         if claim.position < 0 { break }
         check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, pass.module_index, pass.services)
         queue_claim(^part)
+    }
+}
+
+priv BatchKeepGoingState: struct {
+    claim: shared3.BodyClaim?{None},
+    queued: [QueuedClaim]{[QueuedClaim]{}},
+}
+
+priv BatchRunOutcome: struct {
+    part: BodyPart?{None},
+    failure: TaskFailure?{None},
+}
+
+priv batch_keep_going_set_claim: fn(state: Shared<BatchKeepGoingState>, claim: shared3.BodyClaim) {
+    ^guard: state.guard_edit()
+    guard.value.claim = Val(claim)
+}
+
+priv batch_keep_going_finish_claim: fn(state: Shared<BatchKeepGoingState>, part: ^BodyPart) {
+    queue_claim(^part)
+    ^guard: state.guard_edit()
+    guard.value.claim = None
+    if part.queued.pop() == .Val(done) {
+        guard.value.queued.push(done)
+    }
+}
+
+priv batch_keep_going_drain: fn(state: Shared<BatchKeepGoingState>, out: ^[QueuedClaim]) -> shared3.BodyClaim? {
+    ^guard: state.guard_edit()
+    claim: replace(^guard.value.claim, None)
+    rows: foundation.compiler_take_rows<QueuedClaim>(^guard.value.queued)
+    out.extend(^^rows)
+    claim
+}
+
+priv check_body_batch_tracked_loop: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, pass: BodyPass, state: Shared<BatchKeepGoingState>) {
+    env_guard: shared_env.guard_read()
+    prog_guard: shared_prog.guard_read()
+    ^scratch: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
+    #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
+        loop {
+            claim: check_body_claim(pass.plan, pass.queue, None)
+            if claim.position < 0 { break }
+            if scratch.len() > 0 { body_delta_reset(^scratch[0]) }
+            batch_keep_going_set_claim(state, claim)
+            ^_: check_body_claimed(^scratch, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, pass.module_index, pass.services)
+            batch_keep_going_finish_claim(state, ^part)
+        }
+    }
+    part.preparation = scratch.move()
+}
+
+priv check_body_batch_tracked: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, item: ^^BodyPart, pass: BodyPass, state: Shared<BatchKeepGoingState>) -> BatchRunOutcome {
+    ^part: item.move()
+    if part.apart {
+        #Context(thread_demand: Val(shared3.thread_demand_new())) {
+            check_body_batch_tracked_loop(shared_env, shared_prog, ^part, pass, state)
+        }
+        return BatchRunOutcome{part: Val(part)}
+    }
+    check_body_batch_tracked_loop(shared_env, shared_prog, ^part, pass, state)
+    BatchRunOutcome{part: Val(part)}
+}
+
+priv batch_keep_going_recover: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, claim: shared3.BodyClaim, module_index_value: Int, failure: TaskFailure, part: ^BodyPart) {
+    env_guard: shared_env.guard_read()
+    prog_guard: shared_prog.guard_read()
+    if !prog_guard.value.program.registration_graph.keep_going { threads_mod.compiler_threads_failed(failure) }
+    stopped: shared3.stop_packet(prog_guard.value.program.registration_graph, module_index_value, claim, threads_mod.compiler_threads_failure_text(failure))
+    part.queued.push(QueuedClaim{position: stopped.position, body: shared3.queue_body_native(stopped.body.move()), delta: stopped.delta.move()})
+    part.scopes = check_body_scope_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, env_guard.value)
+    part.preparation = [foundation.InternerDelta]{}
+}
+
+priv check_body_part_claims_keep_going: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, pass: BodyPass) {
+    state: Shared{BatchKeepGoingState{}}
+    loop {
+        item: BodyPart{scopes: replace(^part.scopes, shared3.scope_init(names.module_none(), false)), bodies: [shared3.ClaimedBody]{}, apart: part.apart, keep_going: part.keep_going, preparation: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)}
+        ^outcome: BatchRunOutcome{}
+        sema_body_batch_guard: #Task(.Group) {
+            worker: #Task check_body_batch_tracked(shared_env, shared_prog, ^^item, pass, state)
+            outcome = worker.join() !! BatchRunOutcome{failure: Val(err)}
+        }
+        failed_claim: batch_keep_going_drain(state, ^part.queued)
+        if replace(^outcome.part, None) == .Val(done) {
+            taken: done.move()
+            part.scopes = taken.scopes.move()
+            part.preparation = taken.preparation.move()
+            return
+        }
+        failure: replace(^outcome.failure, None) ?? threads_mod.compiler_threads_failed(TaskFailure.Canceled)
+        if failure == .Canceled { threads_mod.compiler_threads_failed(failure) }
+        claim: failed_claim ?? threads_mod.compiler_threads_failed(failure)
+        batch_keep_going_recover(^type_delta, shared_env, shared_prog, claim, pass.module_index, failure, ^part)
     }
 }
 
@@ -820,51 +918,78 @@ priv stream_light: fn(program: Shared<shared3.SemaBodyProgramShared>, light: Sha
 
 // The reverse stacks are consumed by sema_check_take_body. An invalid
 // top-level item leaves a -1 slot, discarded together with its empty delta.
+priv stream_place_claim: fn(active: ^StreamActive, packet: ^^QueuedClaim) {
+    ^claimed: packet.move()
+    tops: active.bodies.bodies.len()
+    if claimed.position < tops {
+        index: tops - 1 - claimed.position
+        swap(^active.bodies.bodies[index], ^claimed.body)
+        swap(^active.bodies.body_deltas[index], ^claimed.delta)
+    } else {
+        index: tops + active.bodies.methods.len() - 1 - claimed.position
+        swap(^active.bodies.methods[index], ^claimed.body)
+        swap(^active.bodies.method_deltas[index], ^claimed.delta)
+    }
+}
+
 priv stream_publish: fn(active: ^StreamActive, scopes: ^^shared3.ScopeTable, rows: ^[QueuedClaim]) {
     if rows.pop() == .Val(packet) {
-        ^claimed: packet.move()
-        tops: active.bodies.bodies.len()
-        if claimed.position < tops {
-            index: tops - 1 - claimed.position
-            swap(^active.bodies.bodies[index], ^claimed.body)
-            swap(^active.bodies.body_deltas[index], ^claimed.delta)
-        } else {
-            index: tops + active.bodies.methods.len() - 1 - claimed.position
-            swap(^active.bodies.methods[index], ^claimed.body)
-            swap(^active.bodies.method_deltas[index], ^claimed.delta)
-        }
+        stream_place_claim(^active, ^^packet)
     }
     active.remaining -= 1
     if active.idle.len() < active.remaining { active.idle.push(^^scopes) }
 }
 
-priv stream_light_shared: fn(shared: Shared<StreamSharedInputs>, light: Shared<shared3.ScopeTable>, delta: ^[foundation.InternerDelta]) -> shared3.ScopeTable {
-    inputs: shared.guard_read()
-    stream_light(inputs.value.program_shared, light, ^delta)
+priv stream_publish_stop: fn(slot: Shared<StreamSlot>, packet: ^^QueuedClaim) -> [StreamActive] {
+    ^guard: slot.guard_edit()
+    stream_place_claim(^guard.value.active[0], ^^packet)
+    guard.value.active[0].remaining -= 1
+    if guard.value.active[0].remaining == 0 {
+        return foundation.compiler_take_rows<StreamActive>(^guard.value.active)
+    }
+    [StreamActive]{}
 }
 
-priv stream_keep_going_inputs: fn(shared: Shared<StreamSharedInputs>) -> {prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices} {
-    inputs: shared.guard_read()
-    {prog: inputs.value.program_shared.copy(), services: inputs.value.args.services}
-}
-
-priv stream_check_body_in_context: fn(shared: Shared<StreamSharedInputs>, env: Shared<shared3.ScopeEnvironment>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int) {
-    inputs: shared.guard_read()
-    check_body_item_into_in_context(env, inputs.value.program_shared, ^part, claim, module_index_value, inputs.value.args.services)
-}
-
-priv stream_check: fn(shared: Shared<StreamSharedInputs>, slot: Shared<StreamSlot>, ticket: StreamTicket, part: ^BodyPart) -> [StreamActive] {
-    lease: stream_checkout(slot)
+priv stream_light_cold: fn(program: Shared<shared3.SemaBodyProgramShared>, light: Shared<shared3.ScopeTable>) -> shared3.ScopeTable {
     ^delta: [foundation.InternerDelta]{}
-    ^scope: lease.scopes.move() ?? stream_light_shared(shared, lease.light.move() ?? panic("cold stream checkout missing light scope"), ^delta)
+    stream_light(program, light, ^delta)
+}
+
+priv StreamInFlight: struct {
+    active: Bool{false},
+    slot: Int{-1},
+    module_index: Int{-1},
+    claim: shared3.BodyClaim{shared3.BodyClaim{position: -1, job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel}}},
+    checked: Int{0},
+}
+
+priv stream_in_flight_set: fn(in_flight: Shared<StreamInFlight>, ticket: StreamTicket, checked: Int) {
+    ^guard: in_flight.guard_edit()
+    guard.value.active = true
+    guard.value.slot = ticket.slot
+    guard.value.module_index = ticket.module_index
+    guard.value.claim = ticket.claim
+    guard.value.checked = checked
+}
+
+priv stream_in_flight_clear: fn(in_flight: Shared<StreamInFlight>) {
+    ^guard: in_flight.guard_edit()
+    guard.value.active = false
+}
+
+priv stream_in_flight_take: fn(in_flight: Shared<StreamInFlight>) -> StreamInFlight {
+    ^guard: in_flight.guard_edit()
+    replace(^guard.value, StreamInFlight{})
+}
+
+priv stream_check: fn(prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, slot: Shared<StreamSlot>, ticket: StreamTicket, part: ^BodyPart, in_flight: Shared<StreamInFlight>, checked: Int) -> [StreamActive] {
+    lease: stream_checkout(slot)
+    ^scope: lease.scopes.move() ?? stream_light_cold(prog, lease.light.move() ?? panic("cold stream checkout missing light scope"))
     swap(^scope.scratch, ^part.scopes.scratch)
     swap(^scope, ^part.scopes)
-    if part.keep_going {
-        taken: stream_keep_going_inputs(shared)
-        check_body_claim_checked_shared(^delta, lease.environment, taken.prog, ^part, ticket.claim, ticket.module_index, taken.services)
-    } else {
-        stream_check_body_in_context(shared, lease.environment, ^part, ticket.claim, ticket.module_index)
-    }
+    if part.keep_going { stream_in_flight_set(in_flight, ticket, checked) }
+    check_body_item_into_in_context(lease.environment, prog, ^part, ticket.claim, ticket.module_index, services)
+    if part.keep_going { stream_in_flight_clear(in_flight) }
     swap(^scope, ^part.scopes)
     swap(^scope.scratch, ^part.scopes.scratch)
     queue_claim(^part)
@@ -887,6 +1012,17 @@ priv stream_complete: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Co
         entered.push(replace(^guard.value, shared3.scope_environment_init(names.module_none(), "", "", "", shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{})))
     }
     stream_finish(shared, values, notes, taken.finish, ^taken.delta, ^entered, taken.bodies.move(), taken.inc_body.move(), taken.note.move())
+}
+
+priv stream_complete_ticket: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], queue: StreamQueue, notes: Sender<StreamNote>, active: ^^StreamActive) {
+    taken: active.move()
+    if queue.apart[taken.note.slot] {
+        #Context(thread_demand: Val(shared3.thread_demand_new())) {
+            stream_complete(shared, values, notes, ^^taken)
+        }
+        return
+    }
+    stream_complete(shared, values, notes, ^^taken)
 }
 
 // Keep bounded, actual body timings, not the last packet of a batch.
@@ -918,13 +1054,13 @@ priv body_stream_report: fn(stats: StreamNote, phase: String, trace_sink: trace.
     }
 }
 
-priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, ticket: StreamTicket, part: ^BodyPart, stats: ^StreamNote) {
+priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, ticket: StreamTicket, part: ^BodyPart, stats: ^StreamNote, in_flight: Shared<StreamInFlight>) {
     if ticket.claim.position < 0 {
         stream_prepare(shared, values, kind, queue, notes, ticket.slot, ticket.start)
         return
     }
     clock: task_graph.compiler_task_clock_start(queue.clock)
-    ^completed: stream_check(shared, queue.slots[ticket.slot], ticket, ^part)
+    ^completed: stream_check(prog, services, queue.slots[ticket.slot], ticket, ^part, in_flight, stats.checked)
     if clock.on { stream_record(^stats, ticket, task_graph.compiler_task_clock_stop(clock)) }
     stats.checked += 1
     if stats.checked == shared3.CHECK_PROGRESS_STRIDE {
@@ -936,21 +1072,29 @@ priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, values: [shared3.
     }
 }
 
-priv stream_worker_context: fn(shared: Shared<StreamSharedInputs>, part: ^BodyPart) -> {roots: Shared<[Int:String]>, sendable: Shared<[Int:Bool]>} {
+priv stream_worker_context: fn(shared: Shared<StreamSharedInputs>, part: ^BodyPart) -> {roots: Shared<[Int:String]>, sendable: Shared<[Int:Bool]>, prog: Shared<shared3.SemaBodyProgramShared>, services: shared3.HostServices} {
     inputs: shared.guard_read()
     prog: inputs.value.program_shared.guard_read()
     part.keep_going = prog.value.program.registration_graph.keep_going
     if prog.value.program.core.len() == 1 {
         part.scopes.scratch.core.push(shared3.core_worker(prog.value.program.core[0]))
     }
-    {roots: prog.value.root_names.copy(), sendable: prog.value.crossing_sendable.copy()}
+    {roots: prog.value.root_names.copy(), sendable: prog.value.crossing_sendable.copy(), prog: inputs.value.program_shared.copy(), services: inputs.value.args.services}
 }
 
-priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, id: Int) -> StreamNote {
+priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, id: Int, in_flight: Shared<StreamInFlight>, pending_complete: ^^[StreamActive], initial_checked: Int) -> StreamNote {
     ^part: BodyPart{scopes: shared3.scope_init(names.module_none(), false), bodies: [shared3.ClaimedBody]{}}
     ctx: stream_worker_context(shared, ^part)
-    ^stats: StreamNote{slot: -1, worker: id}
-    #Context(reflection_root_names: Val(ctx.roots.move()), crossing_sendable: Val(ctx.sendable.move())) {
+    roots: ctx.roots.copy()
+    sendable: ctx.sendable.copy()
+    prog: ctx.prog.copy()
+    services: ctx.services
+    ^stats: StreamNote{slot: -1, worker: id, checked: initial_checked}
+    ^pending: pending_complete.move()
+    #Context(reflection_root_names: Val(roots.move()), crossing_sendable: Val(sendable.move())) {
+        if pending.len() > 0 {
+            stream_complete_ticket(shared, values, queue, notes, threads_mod.compiler_threads_taken(^pending))
+        }
         loop {
             ticket: stream_next(queue) ?? break
             // Declaration checks use the pass demand context, never the
@@ -962,31 +1106,67 @@ priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.Comp
             part.apart = queue.apart[ticket.slot]
             if part.apart {
                 #Context(thread_demand: Val(shared3.thread_demand_new())) {
-                    stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
+                    stream_run_ticket(shared, prog, services, values, kind, queue, notes, ticket, ^part, ^stats, in_flight)
                 }
             } else {
-                stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
+                stream_run_ticket(shared, prog, services, values, kind, queue, notes, ticket, ^part, ^stats, in_flight)
             }
         }
     }
     if part.scopes.scratch.core.pop() == .Val(done) {
-        inputs: shared.guard_read()
-        prog: inputs.value.program_shared.guard_read()
-        ^marks: prog.value.program.walk_marks[0].guard_edit()
+        prog_guard: prog.guard_read()
+        ^marks: prog_guard.value.program.walk_marks[0].guard_edit()
         shared3.core_worker_finish(^marks.value, ^^done)
     }
     stats
 }
 
-// Catch stops once per worker. A lost publisher must fail the lead,
-// never leave it waiting for a completion that cannot be sent.
+priv stream_keep_going: fn(shared: Shared<StreamSharedInputs>) -> Bool {
+    inputs: shared.guard_read()
+    prog: inputs.value.program_shared.guard_read()
+    prog.value.program.registration_graph.keep_going
+}
+
+priv stream_stop_packet: fn(shared: Shared<StreamSharedInputs>, module_index_value: Int, claim: shared3.BodyClaim, failure: TaskFailure) -> QueuedClaim {
+    inputs: shared.guard_read()
+    prog: inputs.value.program_shared.guard_read()
+    stopped: shared3.stop_packet(prog.value.program.registration_graph, module_index_value, claim, threads_mod.compiler_threads_failure_text(failure))
+    QueuedClaim{position: stopped.position, body: shared3.queue_body_native(stopped.body.move()), delta: stopped.delta.move()}
+}
+
+// Catch stops once per worker. Under keep-going, a body-check stop becomes
+// that item's failure packet and the worker resumes claiming; any other stop
+// fails the lead so it never waits for a completion that cannot be sent.
 priv stream_worker_guard: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: ^^Sender<StreamNote>, id: Int) {
-    ^note: StreamNote{slot: -1}
-    sema_stream_guard: #Task(.Group) {
-        run: #Task stream_worker(shared, values, kind, queue, notes, id)
-        note = run.join() !! StreamNote{slot: -1, done: true, failure: Val(err)}
+    keep_going: stream_keep_going(shared)
+    in_flight: Shared{StreamInFlight{}}
+    ^pending_complete: [StreamActive]{}
+    ^carried_checked: 0
+    loop {
+        ^note: StreamNote{slot: -1}
+        next_complete: foundation.compiler_take_rows<StreamActive>(^pending_complete)
+        sema_stream_guard: #Task(.Group) {
+            run: #Task stream_worker(shared, values, kind, queue, notes, id, in_flight, ^^next_complete, carried_checked)
+            note = run.join() !! StreamNote{slot: -1, done: true, failure: Val(err)}
+        }
+        if note.failure == None {
+            check_body_stream_tell(notes, note) !! ()
+            return
+        }
+        failure: replace(^note.failure, None) ?? return
+        stopped: stream_in_flight_take(in_flight)
+        if !keep_going || failure == .Canceled || !stopped.active {
+            check_body_stream_tell(notes, StreamNote{slot: -1, done: true, failure: Val(failure)}) !! ()
+            return
+        }
+        packet: stream_stop_packet(shared, stopped.module_index, stopped.claim, failure)
+        pending_complete = stream_publish_stop(queue.slots[stopped.slot], ^^packet)
+        carried_checked = stopped.checked + 1
+        if carried_checked >= shared3.CHECK_PROGRESS_STRIDE {
+            check_body_stream_tell(notes, StreamNote{slot: stopped.slot, checked: carried_checked}) !! ()
+            carried_checked = 0
+        }
     }
-    check_body_stream_tell(notes, note) !! ()
 }
 
 // A light copy of the module scope `environment` holds: a parallel body

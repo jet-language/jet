@@ -280,7 +280,8 @@ comptime_body_capture_site: fn(type_delta: ^[foundation.InternerDelta], type_tab
 
 // The prepared locals the site can read: each visible binding with a value.
 comptime_body_prepared_locals: fn(scopes: shared3.ScopeTable) -> [shared3.ComptimePreparedLocal] {
-    prepared: [loop index in 0..<scopes.bindings.len() {
+    start: if scopes.base_binding_count > 0 && scopes.base_binding_count <= scopes.bindings.len() { scopes.base_binding_count } else { 0 }
+    prepared: [loop index in start..<scopes.bindings.len() {
         binding: scopes.bindings[index]
         if !shared3.binding_has_prepared(binding) { skip }
         if shared3.scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
@@ -298,7 +299,8 @@ comptime_body_prepared_locals: fn(scopes: shared3.ScopeTable) -> [shared3.Compti
 // local there, and walking them at every site cost each body a pass over
 // the whole module.
 comptime_body_runtime_locals: fn(scopes: shared3.ScopeTable) -> [String] {
-    names: [loop index in 0..<scopes.bindings.len() {
+    start: if scopes.base_binding_count > 0 && scopes.base_binding_count <= scopes.bindings.len() { scopes.base_binding_count } else { 0 }
+    names: [loop index in start..<scopes.bindings.len() {
         if scopes.bindings[index].frame == 0 || shared3.binding_has_prepared(scopes.bindings[index]) { skip }
         name: scopes.bindings[index].symbol.name
         if shared3.scope_resolve_index(scopes, name) != .Val(index) { skip }
@@ -397,138 +399,219 @@ priv rule_product_declaration: fn(graph: shared3.RegistrationGraph, packed: Int)
     }
 }
 
-// Build each missing module's marker registry once, not once per worker
-// and frontier. Only syntax and marker facts leave this scratch delta.
-priv rule_registries: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], start: Int, end: Int) -> [shared3.MarkerRegistry?] {
-    ^types: [foundation.InternerDelta]{}
-    ^registries: [shared3.MarkerRegistry?]{}
-    loop i in start..<end {
-        m: modules[i]
-        registries.push(shared3.build_marker_registry(^types, graph, graph.modules[m].module_identity, graph.modules[m].program, catalog))
-    }
-    registries
+priv RuleRegistryItem: struct {
+    module_row: Int,
+    registry: shared3.MarkerRegistry?,
 }
 
-priv rule_registry_parts: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], start: Int, ways: Int, parts: ^[[shared3.MarkerRegistry?]]) Err! {
-    if ways == 1 {
-        parts.push(rule_registries(graph, catalog, modules, start, modules.len()))
+// Build each missing module's marker registry once, not once per worker
+// and frontier. Claim heaviest modules first to eliminate tail stragglers.
+priv rule_registry_worker: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], order: [Int], queue: shared3.CoreQueue) -> [RuleRegistryItem] {
+    ^types: [foundation.InternerDelta]{}
+    ^out: [RuleRegistryItem]{}
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        m: modules[order[rank]]
+        out.push(RuleRegistryItem{module_row: m, registry: shared3.build_marker_registry(^types, graph, graph.modules[m].module_identity, graph.modules[m].program, catalog)})
+    }
+    out
+}
+
+priv rule_registry_parts: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleRegistryItem]]) {
+    if ways <= 1 {
+        parts.push(rule_registry_worker(graph, catalog, modules, order, queue))
         return
     }
-    end: start + (modules.len() - start + ways - 1) /% ways
     registry_group: #Task(.Group) {
-        head: #Task rule_registries(graph, catalog, modules, start, end)
-        rule_registry_parts(graph, catalog, modules, end, ways - 1, ^parts)!
+        head: #Task rule_registry_worker(graph, catalog, modules, order, queue)
+        rule_registry_parts(graph, catalog, modules, order, queue, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
 
-priv rule_prepare_registries: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads) Err! {
-    ^modules: [Int]{}
-    ^pending: [Int:Bool]{}
-    loop job in jobs {
-        m: job.canonical >> 32
-        if cache.type_info_cache[0].registry_built[m] || pending.has_key(m) { skip }
-        pending[m] = true
-        modules.push(m)
-    }
-    if modules.len() == 0 { return }
-    ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 1, graph.modules.len() * 256, 0)
-    ^parts: [[shared3.MarkerRegistry?]]{}
-    rule_registry_parts(graph, cache.catalog[0], modules, 0, ways, ^parts)!
-    ^cursor: 0
-    loop {
-        ^part: parts.pop() ?? break
-        loop i in 0..<part.len() {
-            m: modules[cursor]
-            cache.type_info_cache[0].registries[m] = replace(^part[i], None)
-            cache.type_info_cache[0].registry_built[m] = true
-            cursor += 1
-        }
-    }
+priv rule_build_registries: fn(graph: shared3.RegistrationGraph, catalog: applied_rules.TAppliedRuleCatalog, modules: [Int], order: [Int], ways: Int) -> [[RuleRegistryItem]] {
+    queue: shared3.CoreQueue{next: 0}
+    ^parts: [[RuleRegistryItem]]{}
+    rule_registry_parts(graph, catalog, modules, order, queue, ways, ^parts)
+    parts
 }
 
 // The root names the types of one part show, by nominal row, kept across
 // the part (Reflection.jet comptime_reflection_root_name_kept).
 #ContextKey reflection_root_names: Shared<[Int:String]>?{None}
 
-// Read each module's text once for all its types, not once per type.
-priv rule_sources: fn(graph: shared3.RegistrationGraph, modules: [Int], start: Int, end: Int) -> [shared3.ComptimeReflectionSource] {
-    ([loop i in start..<end { shared3.comptime_reflection_doc_source(graph.modules[modules[i]].source, graph.modules[modules[i]].source_file) }])
+priv RuleSourceItem: struct {
+    module_row: Int,
+    source: shared3.ComptimeReflectionSource,
 }
 
-priv rule_source_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], start: Int, ways: Int, parts: ^[[shared3.ComptimeReflectionSource]]) Err! {
-    if ways == 1 {
-        parts.push(rule_sources(graph, modules, start, modules.len()))
+// Read each module's text once for all its types, claiming largest files first.
+priv rule_source_worker: fn(graph: shared3.RegistrationGraph, modules: [Int], order: [Int], queue: shared3.CoreQueue) -> [RuleSourceItem] {
+    ^out: [RuleSourceItem]{}
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        m: modules[order[rank]]
+        out.push(RuleSourceItem{module_row: m, source: shared3.comptime_reflection_doc_source(graph.modules[m].source, graph.modules[m].source_file)})
+    }
+    out
+}
+
+priv rule_source_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleSourceItem]]) {
+    if ways <= 1 {
+        parts.push(rule_source_worker(graph, modules, order, queue))
         return
     }
-    end: start + (modules.len() - start + ways - 1) /% ways
     source_group: #Task(.Group) {
-        head: #Task rule_sources(graph, modules, start, end)
-        rule_source_parts(graph, modules, end, ways - 1, ^parts)!
+        head: #Task rule_source_worker(graph, modules, order, queue)
+        rule_source_parts(graph, modules, order, queue, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
 
-priv rule_prepare_sources: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
+priv rule_build_sources: fn(graph: shared3.RegistrationGraph, modules: [Int], order: [Int], ways: Int) -> [[RuleSourceItem]] {
+    queue: shared3.CoreQueue{next: 0}
+    ^parts: [[RuleSourceItem]]{}
+    rule_source_parts(graph, modules, order, queue, ways, ^parts)
+    parts
+}
+
+priv rule_prepare_run: fn(
+    graph: shared3.RegistrationGraph,
+    catalog: applied_rules.TAppliedRuleCatalog,
+    reg_modules: [Int],
+    reg_order: [Int],
+    reg_ways: Int,
+    src_modules: [Int],
+    src_order: [Int],
+    src_ways: Int,
+    need_impls: Bool,
+    threads: threads_mod.CompilerThreads,
+    reg_parts: ^[[RuleRegistryItem]],
+    src_parts: ^[[RuleSourceItem]],
+    impls_out: ^[shared3.TraitImplIndex],
+) {
+    if threads_mod.compiler_threads_limit(threads) >= 2 && (need_impls || (reg_modules.len() > 0 && src_modules.len() > 0)) {
+        if need_impls {
+            if reg_modules.len() > 0 {
+                sema_rule_prepare_all_group: #Task(.Group) {
+                    impls_task: #Task shared3.trait_impl_index(graph)
+                    reg_task: #Task rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways)
+                    if src_modules.len() > 0 {
+                        src_parts = rule_build_sources(graph, src_modules, src_order, src_ways)
+                    }
+                    reg_parts = threads_mod.compiler_threads_joined(^^reg_task)
+                    impls_out.push(threads_mod.compiler_threads_joined(^^impls_task))
+                }
+            } else {
+                sema_rule_prepare_impls_group: #Task(.Group) {
+                    impls_task: #Task shared3.trait_impl_index(graph)
+                    if src_modules.len() > 0 {
+                        src_parts = rule_build_sources(graph, src_modules, src_order, src_ways)
+                    }
+                    impls_out.push(threads_mod.compiler_threads_joined(^^impls_task))
+                }
+            }
+        } else {
+            sema_rule_prepare_io_group: #Task(.Group) {
+                reg_task: #Task rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways)
+                src_parts = rule_build_sources(graph, src_modules, src_order, src_ways)
+                reg_parts = threads_mod.compiler_threads_joined(^^reg_task)
+            }
+        }
+        return
+    }
+    if reg_modules.len() > 0 { reg_parts = rule_build_registries(graph, catalog, reg_modules, reg_order, reg_ways) }
+    if src_modules.len() > 0 { src_parts = rule_build_sources(graph, src_modules, src_order, src_ways) }
+    if need_impls { impls_out.push(shared3.trait_impl_index(graph)) }
+}
+
+priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
     if cache.type_info_cache[0].sources.len() != graph.modules.len() {
         cache.type_info_cache[0].sources = [loop _ in 0..<graph.modules.len() { shared3.comptime_reflection_no_source() }]
         sources_built = [loop _ in 0..<graph.modules.len() { false }]
     }
-    ^modules: [Int]{}
-    ^pending: [Int:Bool]{}
+    ^reg_modules: [Int]{}
+    ^reg_weights: [Int]{}
+    ^reg_pending: [Int:Bool]{}
+    ^src_modules: [Int]{}
+    ^src_weights: [Int]{}
+    ^src_pending: [Int:Bool]{}
     loop job in jobs {
         m: job.canonical >> 32
-        if sources_built[m] || pending.has_key(m) { skip }
-        pending[m] = true
-        modules.push(m)
+        if !cache.type_info_cache[0].registry_built[m] && !reg_pending.has_key(m) {
+            reg_pending[m] = true
+            reg_modules.push(m)
+            reg_weights.push(1 + graph.modules[m].program.items.len())
+        }
+        if !sources_built[m] && !src_pending.has_key(m) {
+            src_pending[m] = true
+            src_modules.push(m)
+            src_weights.push(1 + graph.modules[m].source.count_bytes())
+        }
     }
-    if modules.len() == 0 { return }
-    ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 1, graph.modules.len() * 256, 0)
-    ^parts: [[shared3.ComptimeReflectionSource]]{}
-    rule_source_parts(graph, modules, 0, ways, ^parts)!
-    ^cursor: 0
+    need_impls: !cache.type_info_cache[0].impls.built
+    if !need_impls && reg_modules.len() == 0 && src_modules.len() == 0 { return }
+    reg_order: threads_mod.compiler_threads_heaviest_first(reg_weights)
+    src_order: threads_mod.compiler_threads_heaviest_first(src_weights)
+    reg_ways: if reg_modules.len() > 0 { threads_mod.compiler_threads_admit(threads, reg_modules.len(), reg_modules.len(), 1, graph.modules.len() * 256, 0) } else { 1 }
+    src_ways: if src_modules.len() > 0 { threads_mod.compiler_threads_admit(threads, src_modules.len(), src_modules.len(), 1, graph.modules.len() * 256, 0) } else { 1 }
+    ^reg_parts: [[RuleRegistryItem]]{}
+    ^src_parts: [[RuleSourceItem]]{}
+    ^impls_out: [shared3.TraitImplIndex]{}
+    rule_prepare_run(graph, cache.catalog[0], reg_modules, reg_order, reg_ways, src_modules, src_order, src_ways, need_impls, threads, ^reg_parts, ^src_parts, ^impls_out)
+    if impls_out.pop() == .Val(built_impls) {
+        cache.type_info_cache[0].impls = built_impls.move()
+    }
     loop {
-        ^part: parts.pop() ?? break
-        loop i in 0..<part.len() {
-            m: modules[cursor]
-            cache.type_info_cache[0].sources[m] = replace(^part[i], shared3.comptime_reflection_no_source())
+        ^part: reg_parts.pop() ?? break
+        loop {
+            item: part.pop() ?? break
+            m: item.module_row
+            cache.type_info_cache[0].registries[m] = item.registry.move()
+            cache.type_info_cache[0].registry_built[m] = true
+        }
+    }
+    loop {
+        ^part: src_parts.pop() ?? break
+        loop {
+            item: part.pop() ?? break
+            m: item.module_row
+            cache.type_info_cache[0].sources[m] = item.source.move()
             sources_built[m] = true
-            cursor += 1
         }
     }
 }
 
-priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache, jobs: [RuleTypeJob], threads: threads_mod.CompilerThreads, sources_built: ^[Bool]) Err! {
-    if !cache.type_info_cache[0].impls.built && threads_mod.compiler_threads_limit(threads) >= 2 {
-        sema_rule_prepare_group: #Task(.Group) {
-            impls_task: #Task shared3.trait_impl_index(graph)
-            rule_prepare_registries(graph, ^cache, jobs, threads)!
-            rule_prepare_sources(graph, ^cache, jobs, threads, ^sources_built)!
-            cache.type_info_cache[0].impls = threads_mod.compiler_threads_joined(^^impls_task)
-        }
-        return
-    }
-    rule_prepare_registries(graph, ^cache, jobs, threads)!
-    rule_prepare_sources(graph, ^cache, jobs, threads, ^sources_built)!
-    if !cache.type_info_cache[0].impls.built { cache.type_info_cache[0].impls = shared3.trait_impl_index(graph) }
-}
-
-priv RuleTypePart: struct {
+priv RuleTypeItem: struct {
+    index: Int,
     delta: [foundation.InternerDelta],
-    infos: [foundation.TComptimeValue?],
-    nested: [[String]],
+    info: foundation.TComptimeValue?,
+    nested: [String],
 }
 
-// Borrow the prepared layout and registries. The coordinator already
-// resolved settlement, aliases and declaration rows before dispatch.
-priv rule_type_part: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], start: Int, end: Int) -> RuleTypePart {
-    ^part: RuleTypePart{delta: [foundation.InternerDelta]{}, infos: [foundation.TComptimeValue?]{}, nested: [[String]]{}}
+priv RuleTypeRemapJob: struct {
+    index: Int,
+    info: foundation.TComptimeValue,
+    remap: foundation.InternerRemap,
+}
+
+// Borrow the prepared layout and registries. Claim heaviest declarations first
+// via work-stealing, keeping per-job deltas so interner merges stay in exact
+// discovery order regardless of thread count.
+priv rule_type_worker: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue) -> [RuleTypeItem] {
+    ^out: [RuleTypeItem]{}
     ^seen: names_mod.name_table_sized(32)
     #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
-    loop i in start..<end {
+    loop {
+        rank: shared3.core_claim(queue)
+        if rank >= order.len() { break }
+        i: order[rank]
         m: jobs[i].canonical >> 32
         n: jobs[i].canonical & 0xffffffff
-        resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^part.delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
+        ^job_delta: [foundation.InternerDelta]{}
+        resolved: shared3.sema_comptime_reflection_type_info_declared(graph, ^job_delta, m, n, graph.modules[m].nominals[n].symbol.name, graph.modules[m].declarations[jobs[i].declaration], [foundation.TypeID]{}, reflection.engine, reflection.registries[m], reflection.impls, reflection.sources[m])
         // Keep edges per declaration, not per worker. A later flush may
         // need only one member of this part, in a different frontier.
         ^nested: [String]{}
@@ -536,58 +619,43 @@ priv rule_type_part: fn(graph: shared3.RegistrationGraph, reflection: shared3.Co
             shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
             names_mod.name_table_truncate(^seen, 1)
         }
-        part.nested.push(^^nested)
-        part.infos.push(^^resolved)
+        out.push(RuleTypeItem{index: i, delta: job_delta.move(), info: resolved.move(), nested: nested.move()})
     }
     }
-    part
+    out
 }
 
-// Return contiguous parts in reverse order so popping merges deltas and
-// discovers the next frontier in input order, independent of scheduling.
-priv rule_type_parts: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], start: Int, ways: Int, parts: ^[RuleTypePart]) Err! {
-    if ways == 1 {
-        parts.push(rule_type_part(graph, reflection, jobs, start, jobs.len()))
+priv rule_type_workers: fn(graph: shared3.RegistrationGraph, reflection: shared3.ComptimeReflectionTypeInfoCache, jobs: [RuleTypeJob], order: [Int], queue: shared3.CoreQueue, ways: Int, parts: ^[[RuleTypeItem]]) {
+    if ways <= 1 {
+        parts.push(rule_type_worker(graph, reflection, jobs, order, queue))
         return
     }
-    end: start + (jobs.len() - start + ways - 1) /% ways
     sema_rule_type_group: #Task(.Group) {
-        head: #Task rule_type_part(graph, reflection, jobs, start, end)
-        rule_type_parts(graph, reflection, jobs, end, ways - 1, ^parts)!
+        head: #Task rule_type_worker(graph, reflection, jobs, order, queue)
+        rule_type_workers(graph, reflection, jobs, order, queue, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
 
-priv rule_type_remap: fn(input: ^^RuleTypePart, remap: foundation.InternerRemap) -> RuleTypePart {
-    ^part: input
-    loop i in 0..<part.infos.len() {
-        if part.infos[i].in_place() == .Val(info) { foundation.value_remap_types(^info, remap) }
+priv rule_type_remap_chunk: fn(jobs: ^^[RuleTypeRemapJob]) -> [RuleTypeRemapJob] {
+    ^owned: jobs.move()
+    loop i in 0..<owned.len() {
+        foundation.value_remap_types(^owned[i].info, owned[i].remap)
     }
-    part
+    owned
 }
 
-// Assign ids serially in discovery order. Each nontrivial rewrite owns
-// its part and overlaps subsequent merges, within the original admission.
-priv rule_type_land: fn(table: ^foundation.Interner, parts: ^[RuleTypePart], ready: ^[RuleTypePart]) Err! {
-    ^part: parts.pop() ?? return
-    if part.delta.pop() == .Val(delta) {
-        ^owned: delta
-        remap: foundation.interner_merge_delta(^table, ^owned)
-        if !type_id_ops.interner_remap_types_is_identity(remap) {
-            if parts.len() == 0 {
-                ready.push(rule_type_remap(^^part, remap))
-                return
-            }
-            remap_group: #Task(.Group) {
-                head: #Task rule_type_remap(^^part, remap)
-                rule_type_land(^table, ^parts, ^ready)!
-                ready.push(threads_mod.compiler_threads_joined(^^head))
-            }
-            return
-        }
+priv rule_type_remap_parts: fn(buckets: ^[[RuleTypeRemapJob]], done: ^[[RuleTypeRemapJob]]) {
+    bucket: buckets.pop() ?? return
+    if buckets.len() == 0 {
+        done.push(rule_type_remap_chunk(^^bucket))
+        return
     }
-    rule_type_land(^table, ^parts, ^ready)!
-    ready.push(^^part)
+    remap_group: #Task(.Group) {
+        head: #Task rule_type_remap_chunk(^^bucket)
+        rule_type_remap_parts(^buckets, ^done)
+        done.push(threads_mod.compiler_threads_joined(^^head))
+    }
 }
 
 // Only misses require the whole-graph layout engine. Land each delta in
@@ -601,29 +669,82 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         ^_: foundation.interner_merge_delta(^graph.interner, ^owned)
     }
     rule_prepare_all(graph, ^cache, jobs, threads, ^sources_built)!
+    weights: [loop job in jobs {
+        m: job.canonical >> 32
+        n: job.canonical & 0xffffffff
+        nom: graph.modules[m].nominals[n]
+        1 + nom.fields.len() + nom.variants.len() + nom.methods.len()
+    }]
+    order: threads_mod.compiler_threads_heaviest_first(weights)
     ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, graph.modules.len() * 256, 0)
-    ^parts: [RuleTypePart]{}
-    rule_type_parts(graph, cache.type_info_cache[0], jobs, 0, ways, ^parts)!
-    ^ready: [RuleTypePart]{}
-    rule_type_land(^graph.interner, ^parts, ^ready)!
-    ^start: 0
+    queue: shared3.CoreQueue{next: 0}
+    ^parts: [[RuleTypeItem]]{}
+    rule_type_workers(graph, cache.type_info_cache[0], jobs, order, queue, ways, ^parts)
+    ^ordered: [loop _ in 0..<jobs.len() { RuleTypeItem{index: -1, delta: [foundation.InternerDelta]{}, info: None, nested: [String]{}} }]
     loop {
-        ^part: ready.pop() ?? break
-        loop i in 0..<part.infos.len() {
-            info: replace(^part.infos[i], None) ?? skip
-            canonical: jobs[start + i].canonical
-            product: shared3.SemaRuleTypeProduct{canonical: canonical, info: Val(info.move()), nested: replace(^part.nested[i], [String]{})}
-            if cache.product_rows.get(canonical) == .Val(slot) {
-                cache.products[slot] = product.move()
-            } else {
-                cache.product_rows[canonical] = cache.products.len()
-                cache.products.push(^^product)
+        ^part: parts.pop() ?? break
+        loop {
+            item: part.pop() ?? break
+            idx: item.index
+            ordered[idx] = item.move()
+        }
+    }
+    ^remap_jobs: [RuleTypeRemapJob]{}
+    loop i in 0..<ordered.len() {
+        if ordered[i].delta.pop() == .Val(delta) {
+            ^owned_delta: delta
+            remap: foundation.interner_merge_delta(^graph.interner, ^owned_delta)
+            if !type_id_ops.interner_remap_types_is_identity(remap) {
+                if replace(^ordered[i].info, None) == .Val(info) {
+                    remap_jobs.push(RuleTypeRemapJob{index: i, info: info.move(), remap: remap.move()})
+                }
             }
         }
-        start += part.infos.len()
+    }
+    if remap_jobs.len() > 0 {
+        remap_ways: threads_mod.compiler_threads_admit(threads, remap_jobs.len(), remap_jobs.len(), 1, 0, 0)
+        if remap_ways <= 1 {
+            loop i in 0..<remap_jobs.len() {
+                foundation.value_remap_types(^remap_jobs[i].info, remap_jobs[i].remap)
+            }
+            loop {
+                done_job: remap_jobs.pop() ?? break
+                idx: done_job.index
+                ordered[idx].info = Val(done_job.info.move())
+            }
+        } else {
+            ^buckets: [loop _ in 0..<remap_ways { [RuleTypeRemapJob]{} }]
+            ^b: 0
+            loop {
+                job: remap_jobs.pop() ?? break
+                buckets[b].push(^^job)
+                b = (b + 1) % remap_ways
+            }
+            ^done_remaps: [[RuleTypeRemapJob]]{}
+            rule_type_remap_parts(^buckets, ^done_remaps)
+            loop {
+                ^chunk: done_remaps.pop() ?? break
+                loop {
+                    done_job: chunk.pop() ?? break
+                    idx: done_job.index
+                    ordered[idx].info = Val(done_job.info.move())
+                }
+            }
+        }
+    }
+    loop i in 0..<ordered.len() {
+        info: replace(^ordered[i].info, None) ?? skip
+        canonical: jobs[i].canonical
+        product: shared3.SemaRuleTypeProduct{canonical: canonical, info: Val(info.move()), nested: replace(^ordered[i].nested, [String]{})}
+        if cache.product_rows.get(canonical) == .Val(slot) {
+            cache.products[slot] = product.move()
+        } else {
+            cache.product_rows[canonical] = cache.products.len()
+            cache.products.push(^^product)
+        }
     }
     // Each worker returns one slot per reflection call, including misses.
-    cache.types_described += start
+    cache.types_described += jobs.len()
     cache.floor = Val(foundation.interner_marks(graph.interner))
 }
 
@@ -1200,18 +1321,22 @@ comptime_carried_prefix_matches: fn(
             guard: shared.guard_read()
             if guard.value.len() > 0 && guard.value[0].values.len() != 0 { return false }
         }
+        ^pairs: [CarriedPair]{}
         loop index in 0..<carried_len {
             if comptime_body_publishes(values[index].kind) { return false }
             if values[index].kind == ComptimeItemKind.Constant {
                 symbol: types_mod.symbol_find(symbols, values[index].key) ?? skip
                 if !seen_const.has_key(symbol.id) {
                     seen_const[symbol.id] = true
-                    carried_val: carried_constants.get(symbol.id) ?? return false
-                    if !comptime_value_equal(values[index].value, carried_val) { return false }
+                    if !carried_constants.has_key(symbol.id) { return false }
+                    pairs.push(CarriedPair{index: index, row: Int{symbol.id}, constant: true})
                 }
             }
         }
-        return seen_const.len() == carried_constants.len()
+        if seen_const.len() != carried_constants.len() { return false }
+        ways: threads_mod.compiler_threads_admit(threads, pairs.len(), pairs.len(), 4, 0, 0)
+        if ways <= 1 { return comptime_carried_pairs_match([ComptimeBodyValue]{}, carried_constants, values, pairs, 0, 1) }
+        return comptime_carried_pairs_threads([ComptimeBodyValue]{}, carried_constants, values, pairs, 0, ways)
     }
     if publication.facts == .Val(shared) {
         guard: shared.guard_read()
@@ -1237,7 +1362,7 @@ comptime_carried_prefix_matches: fn(
             }
         }
         if body_cursor != publication.length || seen_const.len() != carried_constants.len() { return false }
-        ways: threads_mod.compiler_threads_admit(threads, pairs.len(), pairs.len(), 256, 0, 0)
+        ways: threads_mod.compiler_threads_admit(threads, pairs.len(), pairs.len(), 4, 0, 0)
         if ways <= 1 { return comptime_carried_pairs_match(guard.value[0].values, carried_constants, values, pairs, 0, 1) }
         return comptime_carried_pairs_threads(guard.value[0].values, carried_constants, values, pairs, 0, ways)
     }

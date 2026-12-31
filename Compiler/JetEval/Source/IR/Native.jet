@@ -1587,6 +1587,7 @@ Flight: struct {
     stops: Int{0},
     cell: Int{0},
     reply: [U8]?{None},
+    column_pack: Column?{None},
 }
 
 Batch: struct {
@@ -1597,6 +1598,7 @@ Batch: struct {
     limited: Bool{false},
     initialized: Bool{false},
     respawns: Int{0},
+    spawned: Int{0},
 }
 
 batch_close: fn(batch: ^Batch) {
@@ -1662,12 +1664,19 @@ priv native_state: fn(program: Program, config: shared.Config, span: foundation.
 // Stop at the first frame: even a pure call may ask for a tracked input.
 priv native_fly: fn(job: ^^Flight) -> Flight {
     ^flight: job.move()
+    ^arg_word: 0
+    ^column_pack: replace(^flight.column_pack, None)
+    if column_pack.in_place() == .Val(pack) {
+        arg_word = native_pack_commit(^flight.state, ^pack) ?? return flight
+    }
+    column_pack = None
     if flight.size >= 0 {
         cell: native_cell(^flight.state, ^flight.cells, flight.size) ?? return flight
         flight.cell = cell
     }
     ^frame: native_operands(flight.entry, flight.state.step_limit)
     frame[1] = flight.cell
+    frame[2] = arg_word
     if native_issue(^flight.state, frame) {
         flight.reply = session_host.x64_comptime_receive(^flight.state.child)
         if flight.reply == None { shared.ended(^flight.state) }
@@ -1924,23 +1933,77 @@ priv native_try_answer_const_flight: fn(flight: ^Flight, program: ^Program) -> B
     true
 }
 
-// When multiple flights in a wave pause at pure HOST_CONSTANT reads (such as
-// sibling constants reading CORE_DECLARATIONS), answer them together from one
-// shared packed template and resume their child executions in parallel.
-priv native_advance_const_flights: fn(flights: ^[Flight], program: ^Program) {
+priv native_is_pure_wave_host: fn(reply: [U8], allow_method: Bool) -> Bool {
+    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_HOST { return false }
+    kind: comptime_wire.x64_comptime_word(reply, 8)
+    if kind == comptime_wire.X64_COMPTIME_HOST_CONSTANT || kind == comptime_wire.X64_COMPTIME_HOST_FIELD || kind == comptime_wire.X64_COMPTIME_HOST_LITERAL {
+        return true
+    }
+    allow_method && kind == comptime_wire.X64_COMPTIME_HOST_METHOD
+}
+
+priv native_try_answer_pure_flight: fn(flight: ^Flight, program: ^Program, config: ^shared.Config) -> Bool {
+    reply: flight.reply.copy() ?? return false
+    if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_HOST { return false }
+    kind: comptime_wire.x64_comptime_word(reply, 8)
+    if kind == comptime_wire.X64_COMPTIME_HOST_CONSTANT {
+        if native_try_answer_const_flight(^flight, ^program) { return true }
+        if ir_failed(flight.state) {
+            session_host.x64_comptime_reap(^flight.state.child, true)
+            flight.reply = None
+            return false
+        }
+    }
+    if kind != comptime_wire.X64_COMPTIME_HOST_CONSTANT && kind != comptime_wire.X64_COMPTIME_HOST_METHOD && kind != comptime_wire.X64_COMPTIME_HOST_FIELD && kind != comptime_wire.X64_COMPTIME_HOST_LITERAL {
+        return false
+    }
+    if kind == comptime_wire.X64_COMPTIME_HOST_METHOD && config.build_host_adapter != None {
+        return false
+    }
+    operands: comptime_wire.x64_comptime_word(reply, 16)
+    count: comptime_wire.x64_comptime_word(reply, 24)
+    result: comptime_wire.x64_comptime_word(reply, 32)
+    forget(^flight.state)
+    answer: host2(^flight.state, ^program, kind, operands, count, result, ^config)
+    if answer == .Val(word) && !ir_failed(flight.state) {
+        flight.reply = None
+        if !command(^flight.state, comptime_wire.X64_COMPTIME_RETURN, [Int]{word}, [U8]{}) {
+            shared.ended(^flight.state)
+            return false
+        }
+        return true
+    }
+    session_host.x64_comptime_reap(^flight.state.child, true)
+    if !ir_failed(flight.state) {
+        shared.ir_problem(^flight.state, "a host route of compile-time code has no answer")
+    }
+    flight.reply = None
+    false
+}
+
+// When multiple flights in a wave pause at pure batch-shared HOST routes (such
+// as sibling rules calling Type.type_info / CallTargetRef.function_info or
+// sibling constants reading HOST_CONSTANT), answer them in item order and
+// resume their child executions in parallel.
+priv native_advance_const_flights: fn(flights: ^[Flight], program: ^Program, config: ^shared.Config) {
     if flights.len() < 2 { return }
-    loop _ in 0..<4 {
-        ^const_indices: [Int]{}
-        loop (idx, flight) in flights {
-            if flight.reply == .Val(reply) && comptime_wire.x64_comptime_word(reply, 0) == comptime_wire.X64_COMPTIME_HOST && comptime_wire.x64_comptime_word(reply, 8) == comptime_wire.X64_COMPTIME_HOST_CONSTANT {
-                const_indices.push(idx)
+    allow_method: config.build_host_adapter == None
+    loop _ in 0..<4096 {
+        ^paused_indices: [Int]{}
+        // `flights` is stored in reverse item order (top of stack is next).
+        // Walk from top down so host type interning follows exact item order.
+        ^pos: flights.len()
+        loop pos > 0 {
+            pos -= 1
+            if flights[pos].reply == .Val(reply) && native_is_pure_wave_host(reply, allow_method) {
+                paused_indices.push(pos)
             }
         }
-        if const_indices.len() < 2 { return }
+        if paused_indices.len() < 2 { return }
         ^resumed_mask: [loop _ in 0..<flights.len() { false }]
         ^resumed_count: 0
-        loop idx in const_indices {
-            if native_try_answer_const_flight(^flights[idx], ^program) {
+        loop idx in paused_indices {
+            if native_try_answer_pure_flight(^flights[idx], ^program, ^config) {
                 resumed_mask[idx] = true
                 resumed_count += 1
             }
@@ -1963,16 +2026,52 @@ priv native_advance_const_flights: fn(flights: ^[Flight], program: ^Program) {
     }
 }
 
+priv native_pack_column_only: fn(types: ^shared3.Module, p: shared3.Program, row: Int, column: foundation.TComptimeValue) -> Column? {
+    if row < 0 || row >= types.types.len() || types.types[row].kind != .Aggregate { return None }
+    ^dummy: shared.IRState{
+        child: session_host.X64ComptimeChild{},
+        pages: [[U8]]{},
+        page_rows: [Int:Int]{},
+        step_limit: 0,
+        stdout: "",
+        stderr: "",
+        max_depth: 0,
+        runtime_execution: false,
+        eval_entry: false,
+        impure: false,
+        host_held: false,
+        span: foundation.Span{start: 0, end: 0},
+        failure: None,
+        internal_problem: None,
+        exit_code: None,
+    }
+    ^pack: native_pack_new()
+    root: shared3.static_new(^pack.data, types.types[row].size)
+    if !native_column_store(^dummy, ^types, p, ^pack, root, 0, row, column, true) {
+        return None
+    }
+    Val(pack.move())
+}
+
 // The driver has checked the dependency and effect barriers for this
 // contiguous window. A generation change needs the ordinary reload path.
 // A failed optional replica reduces width, never changes a user's result.
-batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: Int, calls: [{span: foundation.Span, fuel: Int}]) {
+batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, first: Int, calls: [{span: foundation.Span, fuel: Int, column_slot: Int}], columns: [foundation.TComptimeValue]) {
     if calls.len() < 2 || batch.flights.len() > 0 || program.runtime_execution || config.impure || config.host_held || config.eval_entry || build_debug.debug_on() { return }
     if program.failure != "" || program.facts.len() > 0 { return }
-    end: first + calls.len()
-    loop at in first..<end {
-        if at >= program.entries.len() || program.entries[at] == 0 || program.params[at].len() != 0 { return }
+    ^valid_len: 0
+    loop (offset, call) in calls {
+        at: first + offset
+        if at >= program.entries.len() || program.entries[at] == 0 { break }
+        if call.column_slot >= 0 {
+            is_list: if call.column_slot < columns.len() && columns[call.column_slot] == .List(_) { true } else { false }
+            if !is_list || program.params[at].len() != 1 { break }
+        } else if program.params[at].len() != 0 {
+            break
+        }
+        valid_len += 1
     }
+    if valid_len < 2 { return }
     session: config.native.copy() ?? return
     if batch.held.len() == 0 {
         lent: lend(session, false) ?? return
@@ -1989,16 +2088,15 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
             session_host.x64_comptime_close(^rep.child)
         }
     }
-    want: calls.len() - 1
+    raw_want: valid_len - 1
+    want: if raw_want > 11 { 11 } else { raw_want }
     existing: batch.idle.len() + to_catchup.len()
     ^need: 0
-    if !batch.limited {
-        if !batch.initialized {
-            batch.initialized = true
-            if want > existing { need = want - existing }
-        } else if existing == 0 && batch.respawns < 1 {
-            batch.respawns += 1
-            need = if want > 3 { 3 } else { want }
+    if !batch.limited && want > existing {
+        budget: 15 - batch.spawned
+        if budget > 0 {
+            diff: want - existing
+            need = if diff > budget { budget } else { diff }
         }
     }
     // Spawn bare replicas sequentially (Loader maps the stub at its fixed vaddr),
@@ -2010,6 +2108,7 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
             batch.limited = true
             break
         }
+        batch.spawned += 1
         to_catchup.push(Replica{child: child.move(), residents_loaded: 0, last_batch_high: 0, cells: Cells{}, stops: 0})
     }
     if to_catchup.len() > 0 {
@@ -2026,8 +2125,23 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
         }
     }
     if batch.idle.len() == 0 { return }
+    lanes_avail: 1 + batch.idle.len()
+    max_wave: if valid_len < lanes_avail { valid_len } else { lanes_avail }
+    ^packs: [Column?]{}
+    loop offset in 0..<max_wave {
+        call: calls[offset]
+        if call.column_slot >= 0 {
+            at: first + offset
+            packed: native_pack_column_only(^program.types, program.layouts, program.params[at][0], columns[call.column_slot]) ?? break
+            packs.push(Val(packed.move()))
+        } else {
+            packs.push(None)
+        }
+    }
+    if packs.len() < 2 { return }
     ^jobs: [Flight]{}
-    loop (offset, call) in calls {
+    loop offset in 0..<packs.len() {
+        call: calls[offset]
         item: first + offset
         row: program.results[item]
         size: if row >= 0 && program.types.types[row].kind == .Aggregate { program.sizes[item] } else { -1 }
@@ -2047,6 +2161,7 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
             residents_loaded: lane.residents_loaded,
             last_batch_high: lane.last_batch_high,
             stops: lane.stops,
+            column_pack: replace(^packs[offset], None),
         })
     }
     jobs.reverse()
@@ -2056,7 +2171,7 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
 run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.TComptimeValue], config: ^shared.Config, span: foundation.Span, column: foundation.TComptimeValue{foundation.TComptimeValue.Unit}) -> shared.IRResult {
     sealed: !program.runtime_execution && !config.impure && !config.host_held
     if batch.flights.len() > 0 {
-        if batch.flights.len() > 1 { native_advance_const_flights(^batch.flights, ^program) }
+        if sealed && batch.flights.len() > 1 { native_advance_const_flights(^batch.flights, ^program, ^config) }
         flight: batch.flights.pop() ?? panic("a sealed comptime call lost its child")
         if !sealed || flight.item != item || flight.state.step_limit != config.fuel { panic("out-of-order sealed comptime call") }
         ^running: flight.state.move()

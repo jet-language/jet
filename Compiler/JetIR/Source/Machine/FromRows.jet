@@ -125,6 +125,13 @@ Feed: struct {
     matches: [Int]{[Int]{}},
     // per STMT_ARM: bit 0 = last arm, bit 1 = has STMT_GUARD
     arm_flags: [Int]{[Int]{}},
+    // per-node reference count and cached value (+1, 0 = uncached) for shared table subjects
+    node_refs: [Int]{[Int]{}},
+    cached: [Int]{[Int]{}},
+    // per STMT_IF: slice in `hoist_nodes` of shared subject nodes evaluated once before condition
+    hoist_start: [Int]{[Int]{}},
+    hoist_end: [Int]{[Int]{}},
+    hoist_nodes: [Int]{[Int]{}},
     // packed inline String literal words (3 words per literal): [w0, w1, w2]
     text_words: [Int]{[Int]{}},
     // the types' bytes, kept from body to body
@@ -1012,7 +1019,156 @@ tape_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         value: Int{body.stmt_value[s]}
         if body.stmt_kind[s] == check.STMT_VALUE && body.node_kind[value] != check.NODE_CHOICE && f.gives[value] < 0 { return ROW_STATEMENT }
     } }
-    if f.frames.len() > 0 { ROW_STATEMENT } else { 0 }
+    if f.frames.len() > 0 { return ROW_STATEMENT }
+    if !hoist_plan(^f, body, program) { return ROW_INNER_IF }
+    0
+}
+
+needs_hoist: fn(body: check.Body, n: Int) -> Bool {
+    kind: body.node_kind[n]
+    if kind == check.NODE_CHOICE { return false }
+    if kind == check.NODE_LOCAL && body.node_type[n] == body.local_type[Int{body.node_a[n]}] { return false }
+    true
+}
+
+hoist_collect: fn(f: ^Feed, body: check.Body, program: check.Program, n: Int, hoisted: ^[Bool]) {
+    if n < 0 || n >= body.node_kind.len() || hoisted[n] { return }
+    kind: body.node_kind[n]
+    ty: body.node_type[n]
+    a: Int{body.node_a[n]}
+    b: Int{body.node_b[n]}
+    if kind == check.NODE_MOVE || kind == check.NODE_COPY || kind == check.NODE_CONVERT || kind == check.NODE_OVERFLOW || kind == check.NODE_FIELD || kind == check.NODE_PATTERN || kind == check.NODE_FALLBACK {
+        hoist_collect(^f, body, program, a, ^hoisted)
+    } else if kind == check.NODE_INDEX {
+        hoist_collect(^f, body, program, a, ^hoisted)
+        hoist_collect(^f, body, program, b, ^hoisted)
+    } else if check.binary_kind(kind) {
+        hoist_collect(^f, body, program, a, ^hoisted)
+        if Int{kind - check.NODE_BINARY} < 20 { hoist_collect(^f, body, program, b, ^hoisted) }
+    } else if kind == check.NODE_LIST || kind == check.NODE_TEXT {
+        loop k in a..<(a + b) { hoist_collect(^f, body, program, Int{body.list[k]}, ^hoisted) }
+    } else if kind == check.NODE_CALL {
+        if f.more[n] >= 0 {
+            hoist_collect(^f, body, program, a, ^hoisted)
+            if b > 0 { hoist_collect(^f, body, program, b - 1, ^hoisted) }
+        } else {
+            cnt: Int{program.func_start[b + 1] - program.func_start[b]}
+            loop k in a..<(a + cnt) { hoist_collect(^f, body, program, Int{body.list[k]}, ^hoisted) }
+        }
+    } else if kind == check.NODE_METHOD {
+        cnt: method_count(body, program, n) + 1
+        loop k in b..<(b + cnt) { hoist_collect(^f, body, program, Int{body.list[k]}, ^hoisted) }
+    } else if kind == check.NODE_VALUE {
+        if ty == check.TYPE_NEVER || (ty == check.TYPE_BOOL && b == 0) {
+        } else if b == 3 || simple(ty) {
+            hoist_collect(^f, body, program, a, ^hoisted)
+        } else if program.type_kind[Int{ty}] == check.KIND_OPTION {
+            if b == 1 { hoist_collect(^f, body, program, a, ^hoisted) }
+        } else if program.type_kind[Int{ty}] == check.KIND_LIST || program.type_kind[Int{ty}] == check.KIND_STRUCT {
+            loop k in a..<(a + b) { hoist_collect(^f, body, program, Int{body.list[k]}, ^hoisted) }
+        } else if program.type_kind[Int{ty}] == check.KIND_ENUM {
+            pcnt: Int{program.payload_start[b + 1] - program.payload_start[b]}
+            loop k in a..<(a + pcnt) { hoist_collect(^f, body, program, Int{body.list[k]}, ^hoisted) }
+        }
+    }
+    if f.node_refs[n] >= 2 && needs_hoist(body, n) && !hoisted[n] {
+        hoisted[n] = true
+        f.hoist_nodes.push(n)
+    }
+}
+
+// Counts references to each node; if any non-local node is shared across table
+// arms (`body.table_row`), plans one-shot hoisting at its first STMT_IF.
+hoist_plan: fn(f: ^Feed, body: check.Body, program: check.Program) -> Bool {
+    ncount: body.node_kind.len()
+    scount: body.stmt_kind.len()
+    f.node_refs.clear()
+    loop _ in 0..<ncount { f.node_refs.push(0) }
+    f.hoist_start.clear()
+    f.hoist_end.clear()
+    f.hoist_nodes.clear()
+    loop _ in 0..<scount {
+        f.hoist_start.push(0)
+        f.hoist_end.push(0)
+    }
+    loop n in 0..<ncount {
+        kind: body.node_kind[n]
+        ty: body.node_type[n]
+        a: Int{body.node_a[n]}
+        b: Int{body.node_b[n]}
+        if kind == check.NODE_MOVE || kind == check.NODE_COPY || kind == check.NODE_CONVERT || kind == check.NODE_OVERFLOW || kind == check.NODE_FIELD || kind == check.NODE_PATTERN {
+            f.node_refs[a] += 1
+        } else if kind == check.NODE_INDEX || kind == check.NODE_CHOICE || check.binary_kind(kind) {
+            f.node_refs[a] += 1
+            f.node_refs[b] += 1
+        } else if kind == check.NODE_FALLBACK {
+            f.node_refs[a] += 1
+            if b > 0 { f.node_refs[b - 1] += 1 }
+        } else if kind == check.NODE_LIST || kind == check.NODE_TEXT {
+            loop k in a..<(a + b) { f.node_refs[Int{body.list[k]}] += 1 }
+        } else if kind == check.NODE_CALL {
+            if f.more[n] >= 0 {
+                f.node_refs[a] += 1
+                if b > 0 { f.node_refs[b - 1] += 1 }
+            } else {
+                cnt: Int{program.func_start[b + 1] - program.func_start[b]}
+                loop k in a..<(a + cnt) { f.node_refs[Int{body.list[k]}] += 1 }
+            }
+        } else if kind == check.NODE_METHOD {
+            cnt: method_count(body, program, n) + 1
+            loop k in b..<(b + cnt) { f.node_refs[Int{body.list[k]}] += 1 }
+        } else if kind == check.NODE_VALUE {
+            if ty == check.TYPE_NEVER || (ty == check.TYPE_BOOL && b == 0) {
+            } else if b == 3 || simple(ty) {
+                f.node_refs[a] += 1
+            } else if program.type_kind[Int{ty}] == check.KIND_OPTION {
+                if b == 1 { f.node_refs[a] += 1 }
+            } else if program.type_kind[Int{ty}] == check.KIND_LIST || program.type_kind[Int{ty}] == check.KIND_STRUCT {
+                loop k in a..<(a + b) { f.node_refs[Int{body.list[k]}] += 1 }
+            } else if program.type_kind[Int{ty}] == check.KIND_ENUM {
+                pcnt: Int{program.payload_start[b + 1] - program.payload_start[b]}
+                loop k in a..<(a + pcnt) { f.node_refs[Int{body.list[k]}] += 1 }
+            }
+        }
+    }
+    loop s in 0..<scount {
+        kind: body.stmt_kind[s]
+        value: Int{body.stmt_value[s]}
+        local: Int{body.stmt_local[s]}
+        if kind == {
+            check.STMT_LET | check.STMT_CALL | check.STMT_VALUE | check.STMT_MATCH | check.STMT_GUARD | check.STMT_LOOP -> f.node_refs[value] += 1
+            check.STMT_RETURN -> if !(body.returns == check.TYPE_UNIT && value == 0) { f.node_refs[value] += 1 }
+            check.STMT_SET -> {
+                f.node_refs[value] += 1
+                f.node_refs[local] += 1
+            }
+            check.STMT_IF -> f.node_refs[f.test[s]] += 1
+            check.STMT_RANGE -> {
+                f.node_refs[Int{body.list[value]}] += 1
+                f.node_refs[Int{body.list[value + 1]}] += 1
+            }
+            else -> {}
+        }
+    }
+    ^has_shared: false
+    loop n in 0..<ncount {
+        if f.node_refs[n] >= 2 && needs_hoist(body, n) {
+            has_shared = true
+            break
+        }
+    }
+    if !has_shared { return true }
+    ^hoisted: [loop _ in 0..<ncount { false }]
+    loop s in 0..<scount {
+        if body.stmt_kind[s] != check.STMT_IF { skip }
+        f.hoist_start[s] = f.hoist_nodes.len()
+        hoist_collect(^f, body, program, f.test[s], ^hoisted)
+        f.hoist_end[s] = f.hoist_nodes.len()
+    }
+    loop n in 0..<ncount {
+        if f.node_refs[n] >= 2 && needs_hoist(body, n) && !hoisted[n] { return false }
+    }
+    true
 }
 
 // `loop item in list`: the test, the length, the data, the place, the bytes in
@@ -1122,6 +1278,8 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
     f.matches.clear()
     f.sites.clear()
     f.args.clear()
+    f.cached.clear()
+    loop _ in 0..<body.node_kind.len() { f.cached.push(0) }
     machine.w_constant(^w, f.one, 1)
     loop k in 0..<f.words.len() >> 1 { machine.w_constant(^w, f.words[k * 2 + 1], f.words[k * 2]) }
     // what `^^` hands over is this body's to end
@@ -1233,6 +1391,12 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     f.frames[h + 1] = s
                 } else { frame(^f, FRAME_IF, s, 0, 0) }
                 outer_cond: f.owned.len()
+                loop hi in f.hoist_start[s]..<f.hoist_end[s] {
+                    hn: f.hoist_nodes[hi]
+                    step_line(^f, ^w, body, tables, hn)
+                    hv: eval(^f, ^w, body, program, tables, hn)
+                    f.cached[hn] = hv + 1
+                }
                 step_line(^f, ^w, body, tables, f.test[s])
                 v: eval(^f, ^w, body, program, tables, f.test[s])
                 arm_mark: f.owned.len()
