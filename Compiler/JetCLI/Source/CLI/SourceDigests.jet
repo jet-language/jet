@@ -8,6 +8,38 @@ use {
     shared4: jet_driver.shared4
     build_options: jet_foundation.build_options
     syntax_registry: jetpack_foundation.syntax_registry
+    threads_mod: jet_foundation.threads
+}
+
+priv DigestSourceRef: struct {
+    root_index: Int,
+    file_index: Int,
+}
+
+priv source_digests_range: fn(snapshot: shared4.AuthorizedSourceSnapshot, entry_root: String, refs: [DigestSourceRef], start: Int, end: Int) -> [emission.X64DebugSource] {
+    ^out: [emission.X64DebugSource]{}
+    out.try_reserve(end - start) !! ()
+    loop index in start..<end {
+        at: refs[index]
+        source: snapshot.roots[at.root_index].files[at.file_index]
+        out.push(emission.X64DebugSource{path: shared4.display_path(entry_root, source.path), digest: lexer.source_digest(source.source.bytes())})
+    }
+    out
+}
+
+priv source_digests_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, entry_root: String, refs: [DigestSourceRef], bounds: [Int], part: Int, parts: ^[[emission.X64DebugSource]?]) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(source_digests_range(snapshot, entry_root, refs, from, to))
+        return
+    }
+    digest_group: #Task(.Group) {
+        head: #Task source_digests_range(snapshot, entry_root, refs, from, to)
+        source_digests_parts(snapshot, entry_root, refs, bounds, part + 1, ^parts)
+        parts[part] = Val(threads_mod.compiler_threads_joined(head))
+    }
 }
 
 // Each source of `snapshot`'s roots that holds code (their `.jet` files; not
@@ -19,14 +51,36 @@ use {
 // record a source, besides its path. `package.jet` holds none of the program's
 // code and isn't recorded: changing one configuration in it leaves the images
 // of the others as they were, byte for byte.
-source_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [emission.X64DebugSource] {
+source_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [emission.X64DebugSource] {
     entry_root: shared4.entry_root_path(snapshot)
-    ^digests: [emission.X64DebugSource]{}
-    loop root in snapshot.roots {
-        loop source in root.files {
-            if !holds_code(source.path) { skip }
-            digests.push(emission.X64DebugSource{path: shared4.display_path(entry_root, source.path), digest: lexer.source_digest(source.source.bytes())})
+    ^refs: [DigestSourceRef]{}
+    ^weights: [Int]{}
+    ^total_bytes: 0
+    loop root_index in 0..<snapshot.roots.len() {
+        root: snapshot.roots[root_index]
+        loop file_index in 0..<root.files.len() {
+            if !holds_code(root.files[file_index].path) { skip }
+            w: 1 + root.files[file_index].source.count_bytes()
+            refs.push(DigestSourceRef{root_index: root_index, file_index: file_index})
+            weights.push(w)
+            total_bytes += w
         }
+    }
+    if refs.len() == 0 { return [emission.X64DebugSource]{} }
+    workers: threads_mod.compiler_threads_admit(threads, refs.len(), total_bytes, 65536, 0, 0)
+    if workers <= 1 {
+        return source_digests_range(snapshot, entry_root, refs, 0, refs.len())
+    }
+    bounds: threads_mod.compiler_threads_partition(weights, workers)
+    ^parts: [[emission.X64DebugSource]?]{}
+    parts.try_reserve(bounds.len() - 1) !! ()
+    loop _ in 0..<(bounds.len() - 1) { parts.push(None) }
+    source_digests_parts(snapshot, entry_root, refs, bounds, 0, ^parts)
+    ^digests: [emission.X64DebugSource]{}
+    digests.try_reserve(refs.len()) !! ()
+    loop p in 0..<parts.len() {
+        chunk: threads_mod.compiler_threads_slot_taken(replace(^parts[p], [emission.X64DebugSource]?{None}))
+        digests.extend(chunk)
     }
     digests
 }
@@ -39,7 +93,7 @@ holds_code: fn(path: String) -> Bool { digest_files.basename(path) != syntax_reg
 
 // The source record an image built under `options` carries: none without
 // `debug_info`, whose image has no debug sections.
-build_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions) -> [emission.X64DebugSource] {
+build_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [emission.X64DebugSource] {
     if build_options.options_value(options, "debug_info") == "false" { return [emission.X64DebugSource]{} }
-    source_digests(snapshot)
+    source_digests(snapshot, threads)
 }

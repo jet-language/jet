@@ -2800,19 +2800,23 @@ link_file_offset: fn(c: common.LinkContext, l: common.LinkLayout, class: Int, ad
 // segment (LinkLayout.cold_start) keeps its bytes' offsets from the rest's
 // as in memory, so the one `.text` section still holds all the code and
 // the page between them is int3 in the file.
-link_write_code: fn(c: ^common.LinkContext, image: ^[U8], l: common.LinkLayout, pieces: ^common.LinkPieces) {
+link_write_code_read: fn(c: common.LinkContext, image: ^[U8], l: common.LinkLayout, pieces: ^common.LinkPieces, errors: ^[String]) {
     if !l.packed {
         return
     }
     at: common.link_align(image.len(), common.LINK_PAGE)
     if l.text_end > l.text_start {
         want: at + l.text_end - l.text_start
-        if want > image.len() { image.try_reserve(want - image.len()) !! () }
+        // Reserve headroom for trailing command record and plugin ELF parts
+        // (Host.jet / ELF.jet x64_executable_append_parts) so appending them
+        // never reallocates and copies a 200-318 MB image.
+        headroom: if want > 1048576 { 4194304 } else { 65536 }
+        if want + headroom > image.len() { image.try_reserve(want + headroom - image.len()) !! () }
     }
     common.link_pad_to(^image, at, 0)
     loop row in l.order[common.LINK_TEXT] {
         common.link_pad_to(^image, at + c.live_addr[row] - l.text_start, 0xcc)
-        link_place_row(^c, ^image, ^pieces, row)
+        common.link_place_row_errors(c, ^image, ^pieces, row, ^errors)
     }
     // p_offset of the second program header, the code's, and of the
     // third, the zone-only code's when it has a segment.
@@ -2832,6 +2836,12 @@ link_write_code: fn(c: ^common.LinkContext, image: ^[U8], l: common.LinkLayout, 
             }
         }
     }
+}
+
+link_write_code: fn(c: ^common.LinkContext, image: ^[U8], l: common.LinkLayout, pieces: ^common.LinkPieces) {
+    ^errors: [String]{}
+    link_write_code_read(c, ^image, l, ^pieces, ^errors)
+    c.errors.extend(^^errors)
 }
 
 // Append live row `row` to `out`, which is at the row's file offset: its
@@ -3076,6 +3086,53 @@ LinkEmitPart: struct {
 LinkEmitted: struct {
     context: common.LinkContext,
     pieces: common.LinkPieces,
+}
+
+priv LinkEmitJob: struct {
+    is_slice: Bool,
+    slot: Int,
+    from: Int,
+    to: Int,
+    weight: Int,
+}
+
+priv LinkEmitQueue: struct {
+    next: Atomic<Int>,
+    order: [Int],
+}
+
+priv LinkEmitJobDone: struct {
+    is_slice: Bool,
+    slot: Int,
+    slice_done: LinkSliceDone,
+    part_done: LinkEmitPart,
+}
+
+priv link_emit_worker: fn(c: common.LinkContext, slices: [LinkSectionSlice], rows: [Int], jobs: [LinkEmitJob], queue: LinkEmitQueue) -> [LinkEmitJobDone] {
+    ^done: [LinkEmitJobDone]{}
+    loop {
+        rank: queue.next.add(1)
+        if rank >= queue.order.len() { break }
+        job: jobs[queue.order[rank]]
+        if job.is_slice {
+            done.push(LinkEmitJobDone{is_slice: true, slot: job.slot, slice_done: link_emit_slice_one(c, slices[job.slot]), part_done: LinkEmitPart{bytes: [[U8]]{}, errors: [[String]]{}}})
+        } else {
+            done.push(LinkEmitJobDone{is_slice: false, slot: job.slot, slice_done: LinkSliceDone{bytes: [U8]{}, errors: [String]{}}, part_done: link_emit_part(c, rows, job.from, job.to)})
+        }
+    }
+    done
+}
+
+priv link_emit_steal_spawn: fn(c: common.LinkContext, slices: [LinkSectionSlice], rows: [Int], jobs: [LinkEmitJob], queue: LinkEmitQueue, workers: Int, out: ^[LinkEmitJobDone]) {
+    if workers <= 1 {
+        out.extend(link_emit_worker(c, slices, rows, jobs, queue))
+        return
+    }
+    link_steal_group: #Task(.Group) {
+        head: #Task link_emit_worker(c, slices, rows, jobs, queue)
+        link_emit_steal_spawn(c, slices, rows, jobs, queue, workers - 1, ^out)
+        out.extend(threads_mod.compiler_threads_joined(head))
+    }
 }
 
 priv LinkEmitBoth: struct {
@@ -3345,7 +3402,18 @@ link_build_symtab: fn(c: common.LinkContext, class_headers: [Int], threads: thre
     LinkSymtabOut{symtab: symtab.move(), strtab: strtab.move(), first_global: first_global}
 }
 
-link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, pieces: ^common.LinkPieces, side: Bool, threads: threads_mod.CompilerThreads) -> [String] {
+priv LinkPreparedTail: struct {
+    headers: [common.LinkSectionHeader],
+    sections: [[U8]],
+    frame: [U8],
+    symtab: [U8],
+    strtab: [U8],
+    first_global: Int,
+    errors: [String],
+}
+
+priv link_prepare_sections_tail: fn(c: common.LinkContext, l: common.LinkLayout, debug_value: common.LinkDebug, pieces_in: ^^common.LinkPieces, side: Bool, threads: threads_mod.CompilerThreads) -> LinkPreparedTail {
+    ^pieces: pieces_in
     ^headers: [common.LinkSectionHeader]{}
     ^class_headers: [Int]{}
     // Index common.LINK_CLASSES holds the `.text.cold` section header index when split.
@@ -3393,26 +3461,41 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
         section_group: #Task(.Group) {
             t_symtab: #Task link_build_symtab(c, class_headers, threads)
             t_frame: #Task link_debug_frame_if(c, threads)
-            debug_out: common.link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
-            sections = debug_out.sections.move()
-            errors = debug_out.errors.move()
-            frame_out: threads_mod.compiler_threads_joined(t_frame)
-            frame = frame_out.bytes.move()
-            frame_errors = frame_out.errors.move()
+            ^debug_out: common.link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
+            sections = replace(^debug_out.sections, [[U8]]{})
+            errors = replace(^debug_out.errors, [String]{})
+            ^frame_out: threads_mod.compiler_threads_joined(t_frame)
+            frame = replace(^frame_out.bytes, [U8]{})
+            frame_errors = replace(^frame_out.errors, [String]{})
             symtab_out = threads_mod.compiler_threads_joined(t_symtab)
         }
     } else {
-        debug_out: common.link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
-        sections = debug_out.sections.move()
-        errors = debug_out.errors.move()
-        frame_out: link_debug_frame_if(c, threads)
-        frame = frame_out.bytes.move()
-        frame_errors = frame_out.errors.move()
+        ^debug_out: common.link_debug_bytes_read(c, debug_value, ^pieces, l.text_start, l.text_end, threads)
+        sections = replace(^debug_out.sections, [[U8]]{})
+        errors = replace(^debug_out.errors, [String]{})
+        ^frame_out: link_debug_frame_if(c, threads)
+        frame = replace(^frame_out.bytes, [U8]{})
+        frame_errors = replace(^frame_out.errors, [String]{})
         symtab_out = link_build_symtab(c, class_headers, threads)
     }
     errors.extend(^^frame_errors)
-    ^tail_bytes: frame.len() + symtab_out.symtab.len() + symtab_out.strtab.len() + 4096
+    LinkPreparedTail{headers: headers, sections: sections, frame: frame, symtab: replace(^symtab_out.symtab, [U8]{}), strtab: replace(^symtab_out.strtab, [U8]{}), first_global: symtab_out.first_global, errors: errors}
+}
+
+priv link_append_prepared_tail: fn(out: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool, side: Bool, prepared_in: ^^LinkPreparedTail) {
+    ^prepared: prepared_in
+    ^headers: replace(^prepared.headers, [common.LinkSectionHeader]{})
+    ^sections: replace(^prepared.sections, [[U8]]{})
+    frame: replace(^prepared.frame, [U8]{})
+    symtab: replace(^prepared.symtab, [U8]{})
+    strtab: replace(^prepared.strtab, [U8]{})
+    ^tail_bytes: frame.len() + symtab.len() + strtab.len() + 4096
     loop group in 0..<sections.len() { tail_bytes += sections[group].len() }
+    if !side && l.packed && l.text_end > l.text_start {
+        packed_extra: (l.text_end - l.text_start) + common.LINK_PAGE
+        headroom: if out.len() + tail_bytes + packed_extra > 1048576 { 4194304 } else { 65536 }
+        tail_bytes += packed_extra + headroom
+    }
     // try_reserve counts what is still to come. The sum with what is there
     // asked for twice the image, and moved it.
     out.try_reserve(tail_bytes) !! ()
@@ -3422,7 +3505,7 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
         out.extend(foundation.compiler_take_rows<U8>(^sections[group]))
         headers.push(common.LinkSectionHeader{name: name.copy(), kind: common.LINK_SHT_PROGBITS, flags: 0, addr: 0, offset: start, size: size, link: 0, info: 0, align: 1, entry_size: 0})
     }
-    if c.eh_debug {
+    if eh_debug {
         frame_len: frame.len()
         common.elf64_pad(^out, 4)
         start: out.len()
@@ -3431,16 +3514,27 @@ link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLa
     }
     common.elf64_pad(^out, 8)
     symtab_at: out.len()
-    symtab_len: symtab_out.symtab.len()
-    out.extend(foundation.compiler_take_rows<U8>(^symtab_out.symtab))
+    symtab_len: symtab.len()
+    out.extend(^^symtab)
     strtab_index: headers.len() + 2
-    headers.push(common.LinkSectionHeader{name: ".symtab", kind: common.LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symtab_at, size: symtab_len, link: strtab_index, info: symtab_out.first_global, align: 8, entry_size: 24})
+    headers.push(common.LinkSectionHeader{name: ".symtab", kind: common.LINK_SHT_SYMTAB, flags: 0, addr: 0, offset: symtab_at, size: symtab_len, link: strtab_index, info: prepared.first_global, align: 8, entry_size: 24})
     strtab_at: out.len()
-    strtab_len: symtab_out.strtab.len()
-    out.extend(foundation.compiler_take_rows<U8>(^symtab_out.strtab))
+    strtab_len: strtab.len()
+    out.extend(^^strtab)
     headers.push(common.LinkSectionHeader{name: ".strtab", kind: 3, flags: 0, addr: 0, offset: strtab_at, size: strtab_len, link: 0, info: 0, align: 1, entry_size: 0})
     shoff: common.link_write_section_headers(^out, 0, headers)
     common.link_elf_sections(^out, shoff, headers.len() + 2)
+}
+
+link_write_sections_read: fn(c: common.LinkContext, out: ^[U8], l: common.LinkLayout, debug_value: common.LinkDebug, pieces: ^common.LinkPieces, side: Bool, threads: threads_mod.CompilerThreads) -> [String] {
+    taken: common.LinkPieces{
+        bytes: replace(^pieces.bytes, [[U8]]{}),
+        chunks: replace(^pieces.chunks, [[[U8]]]{}),
+        errors: replace(^pieces.errors, [[String]]{}),
+    }
+    ^prepared: link_prepare_sections_tail(c, l, debug_value, ^^taken, side, threads)
+    errors: replace(^prepared.errors, [String]{})
+    link_append_prepared_tail(^out, l, debug_value, c.eh_debug, side, ^^prepared)
     errors
 }
 
@@ -3581,6 +3675,120 @@ link_crc32_multiply: fn(a: Int, b: Int) -> Int {
     assert(link_crc32_combine(link_hex.crc32(bytes[0..<4098]), link_hex.crc32(bytes[4098..<4099]), 1) == whole)
     assert(link_crc32_combine(whole, link_hex.crc32([U8]{}), 0) == whole)
     assert(link_crc32_combine(0, whole, 4099) == whole)
+}
+
+priv link_needs_trace_lines: fn(c: common.LinkContext) -> Bool {
+    global: common.link_global_named(c, "jet_rt_context_trace_into")
+    if global < 0 { return false }
+    final: common.link_final(c, global)
+    c.g_kind[final] == common.LINK_G_FILE && c.g_section[final] >= 0 && common.link_live_row(c, c.g_section[final]) >= 0
+}
+
+priv link_split_debug_pieces: fn(pieces: ^common.LinkPieces, debug_value: common.LinkDebug) -> common.LinkPieces {
+    if pieces.bytes.len() == 0 { return common.link_no_pieces() }
+    n: pieces.bytes.len()
+    ^out: common.LinkPieces{
+        bytes: [loop _ in 0..<n { [U8]{} }],
+        chunks: [loop _ in 0..<n { [[U8]]{} }],
+        errors: [loop _ in 0..<n { [String]{} }],
+    }
+    loop rows in debug_value.rows {
+        loop row in rows {
+            out.bytes[row] = foundation.compiler_take_rows<U8>(^pieces.bytes[row])
+            out.chunks[row] = foundation.compiler_take_rows<[U8]>(^pieces.chunks[row])
+            out.errors[row] = foundation.compiler_take_rows<String>(^pieces.errors[row])
+        }
+    }
+    out
+}
+
+priv link_finish_debug_file: fn(hdr: [U8], note: [U8], prepared_in: ^^LinkPreparedTail, l: common.LinkLayout, debug_value: common.LinkDebug, eh_debug: Bool) -> [U8] {
+    ^out: [U8]{}
+    out.try_reserve(hdr.len() + note.len() + 65536) !! ()
+    out.extend(hdr[0..<hdr.len()])
+    common.link_put64(^out, 32, 0)
+    loop at in 54..<58 { out[at] = U8{0} }
+    out.extend(note[0..<note.len()])
+    link_append_prepared_tail(^out, l, debug_value, eh_debug, true, ^^prepared_in)
+    out
+}
+
+priv LinkImageAssembled: struct {
+    image: [U8],
+    debug_file: [U8],
+    build_id: [U8],
+    errors: [String],
+}
+
+priv link_assemble_image_and_tail: fn(c: common.LinkContext, layout: common.LinkLayout, entry: Int, debug_value: common.LinkDebug, pieces: ^common.LinkPieces, debug_link: String?, threads: threads_mod.CompilerThreads, tail: Int) -> LinkImageAssembled {
+    side: debug_link != None
+    debug_pieces: link_split_debug_pieces(^pieces, debug_value)
+    ^image: [U8]{}
+    ^errors: [String]{}
+    ^prepared_box: [LinkPreparedTail]{}
+    if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) > 1 {
+        beside: threads_mod.compiler_threads_beside(threads, 1)
+        assemble_group: #Task(.Group) {
+            t_tail: #Task ^^debug_pieces { link_prepare_sections_tail(c, layout, debug_value, ^^debug_pieces, side, beside) }
+            ^wrote: common.link_write_read(c, layout, entry, ^pieces, beside, tail)
+            image = replace(^wrote.bytes, [U8]{})
+            errors = replace(^wrote.errors, [String]{})
+            prepared_box.push(threads_mod.compiler_threads_joined(t_tail))
+        }
+    } else {
+        ^wrote: common.link_write_read(c, layout, entry, ^pieces, threads, tail)
+        image = replace(^wrote.bytes, [U8]{})
+        errors = replace(^wrote.errors, [String]{})
+        prepared_box.push(link_prepare_sections_tail(c, layout, debug_value, ^^debug_pieces, side, threads))
+    }
+    ^prepared: threads_mod.compiler_threads_taken(^prepared_box)
+    errors.extend(replace(^prepared.errors, [String]{}))
+    ^debug_file: [U8]{}
+    ^build_id: [U8]{}
+    if {
+        debug_link == .Val(name) -> {
+            ^lines: [U8]{}
+            if link_needs_trace_lines(c) {
+                loop (group, gname) in debug_value.names {
+                    if gname == ".debug_jetline" {
+                        lines = prepared.sections[group].copy()
+                        break
+                    }
+                }
+            }
+            note_at: layout.note_at - c.base
+            ^hdr: [U8]{}
+            hdr.extend(image[0..<common.LINK_EHDR_SIZE])
+            ^note: [U8]{}
+            note.extend(image[note_at..<note_at + LINK_BUILD_ID_NOTE_SIZE])
+            ^code_errors: [String]{}
+            if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) > 1 {
+                crc: link_image_note_section(^image, layout, c.base, ^^lines, name)
+                split_finish_group: #Task(.Group) {
+                    t_side: #Task ^^prepared { link_finish_debug_file(hdr, note, ^^prepared, layout, debug_value, c.eh_debug) }
+                    link_write_code_read(c, ^image, layout, ^pieces, ^code_errors)
+                    debug_file = threads_mod.compiler_threads_joined(t_side)
+                }
+                errors.extend(^^code_errors)
+                build_id = link_build_id(^image, ^debug_file, note_at)
+                link_debug_link_crc(^image, crc, debug_file, threads)
+            } else {
+                debug_file = link_finish_debug_file(hdr, note, ^^prepared, layout, debug_value, c.eh_debug)
+                crc: link_image_note_section(^image, layout, c.base, ^^lines, name)
+                link_write_code_read(c, ^image, layout, ^pieces, ^code_errors)
+                errors.extend(^^code_errors)
+                build_id = link_build_id(^image, ^debug_file, note_at)
+                link_debug_link_crc(^image, crc, debug_file, threads)
+            }
+        }
+        else -> {
+            link_append_prepared_tail(^image, layout, debug_value, c.eh_debug, false, ^^prepared)
+            ^code_errors: [String]{}
+            link_write_code_read(c, ^image, layout, ^pieces, ^code_errors)
+            errors.extend(^^code_errors)
+        }
+    }
+    LinkImageAssembled{image: image, debug_file: debug_file, build_id: build_id, errors: errors}
 }
 
 // The linked `.debug_jetline` a split image keeps: its program reads
@@ -4293,35 +4501,31 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     // The sections' bytes, relocated on the threads, then written in order.
     ^emitted: common.link_emit_pieces(c, common.link_emitted_rows(layout, debug_value), threads)
     c = emitted.context.move()
-    // Include the inline debug tail in the first allocation rather than
-    // growing a partially written image by the same estimate later.
+    // Include the inline debug tail (and plugin/command headroom) in the first
+    // allocation rather than growing a 200-318 MB image later.
     ^tail: 0
-    if debug_link == None && c.live_secs.len() > 256 {
-        loop sz in debug_value.sizes { tail += sz }
-        ^sym_est: 1 + c.g_name.len()
-        loop obj in 0..<c.obj_name.len() { sym_est += c.obj_first_global[obj] }
-        // The unwind tables may leave the loaded part for `.debug_frame`, and
-        // the command record joins the finished image (add_section).
-        tail += sym_est * 64 + (if c.eh_debug { c.eh_size } else { 0 }) + 1048576
-    }
-    ^image: common.link_write(^c, layout, entry, ^emitted.pieces, threads, tail)
-    ^debug_file: [U8]{}
-    ^build_id: [U8]{}
-    if {
-        debug_link == .Val(name) -> {
-            lines: link_trace_lines(^c, debug_value, emitted.pieces, layout)
-            debug_file = link_debug_file(^c, image, layout, debug_value, ^emitted.pieces, threads)
-            crc: link_image_note_section(^image, layout, c.base, ^^lines, name)
-            link_write_code(^c, ^image, layout, ^emitted.pieces)
-            build_id = link_build_id(^image, ^debug_file, layout.note_at - c.base)
-            link_debug_link_crc(^image, crc, debug_file, threads)
-        }
-        else -> {
-            common.link_write_sections(^c, ^image, layout, debug_value, ^emitted.pieces, false, threads)
-            link_write_code(^c, ^image, layout, ^emitted.pieces)
+    if c.live_secs.len() > 256 {
+        if debug_link == None {
+            loop sz in debug_value.sizes { tail += sz }
+            ^sym_est: 1 + c.g_name.len()
+            loop obj in 0..<c.obj_name.len() { sym_est += c.obj_first_global[obj] }
+            // The unwind tables may leave the loaded part for `.debug_frame`,
+            // and command_record + plugin ELF parts join the finished image.
+            tail += sym_est * 64 + (if c.eh_debug { c.eh_size } else { 0 }) + 4194304
+        } else {
+            loop (g, gname) in debug_value.names {
+                if gname == ".debug_jetline" { tail += debug_value.sizes[g] }
+            }
+            tail += 2097152
         }
     }
-    if c.errors.len() > 0 { return link_resident_failure(c.errors.move()) }
+    ^emitted_pieces: replace(^emitted.pieces, common.link_no_pieces())
+    ^assembled: link_assemble_image_and_tail(c, layout, entry, debug_value, ^emitted_pieces, debug_link, threads, tail)
+    c.errors.extend(replace(^assembled.errors, [String]{}))
+    image: replace(^assembled.image, [U8]{})
+    debug_file: replace(^assembled.debug_file, [U8]{})
+    build_id: replace(^assembled.build_id, [U8]{})
+    if c.errors.len() > 0 { return link_resident_failure(replace(^c.errors, [String]{})) }
     ^facts: X64ResidentLinkFacts?{None}
     if request == .Val(wanted) {
         ^symbols: [X64ResidentSymbol]{}
@@ -4363,9 +4567,11 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     // on a detached task that owns them alone, so the write doesn't wait.
     if c.live_secs.len() > 4096 && threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) > 1 {
         spent: #Task ^^c { c.live_secs.len() }
+        spent_pieces: #Task ^^emitted_pieces { emitted_pieces.bytes.len() }
         spent.detach()
+        spent_pieces.detach()
     }
-    X64ResidentLinkResult{image: common.X64ExecutableResult{bytes: image.move(), errors: [String]{}}, facts: facts.move(), debug_file: debug_file.move(), build_id: build_id.move()}
+    X64ResidentLinkResult{image: common.X64ExecutableResult{bytes: image, errors: [String]{}}, facts: facts, debug_file: debug_file, build_id: build_id}
 }
 
 common: module {
@@ -5558,8 +5764,14 @@ link_phdr: fn(out: ^[U8], offset: Int, kind: Int, flags: Int, start: Int, file_s
     elf64_u64(^out, align)
 }
 
-link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, tail: Int{0}) -> [U8] {
+LinkWriteOut: struct {
+    bytes: [U8],
+    errors: [String],
+}
+
+link_write_read: fn(c: LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, tail: Int{0}) -> LinkWriteOut {
     ^out: [U8]{}
+    ^errors: [String]{}
     ^est: if l.has_rw { l.file_end - c.base - l.rw_shift } else { l.r_end - c.base }
     if l.packed && l.text_end > l.text_start { est += (l.text_end - l.text_start) + LINK_PAGE }
     if est > 0 { out.try_reserve(est + tail + 4096) !! () }
@@ -5605,21 +5817,22 @@ link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces, 
     base: c.base
     if l.note_at != 0 { link_build_id_note(^out) }
     link_zone_write(c, ^out, l, base)
-    link_write_contents(^c, ^out, l, base, ^pieces, threads)
-    out
+    link_write_contents_read(c, ^out, l, base, ^pieces, ^errors, threads)
+    LinkWriteOut{bytes: out, errors: errors}
 }
 
-// Append the loaded sections, unwind tables and GOT of layout `l` to `out`,
-// whose first byte is the one at address `origin` and which ends at or
-// before the first of them; a packed layout's code is link_write_code's. A
-// section is its piece in `pieces` when the pieces were built
-// (link_emit_pieces), else emitted in place.
-link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+link_write: fn(c: ^LinkContext, l: LinkLayout, entry: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, tail: Int{0}) -> [U8] {
+    ^wrote: link_write_read(c, l, entry, ^pieces, threads, tail)
+    c.errors.extend(replace(^wrote.errors, [String]{}))
+    replace(^wrote.bytes, [U8]{})
+}
+
+link_write_contents_read: fn(c: LinkContext, out: ^[U8], l: LinkLayout, origin: Int, pieces: ^LinkPieces, errors: ^[String], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     loop class in link_file_classes() {
         if class == LINK_EH {
             if !c.eh_debug {
                 link_pad_to(^out, c.eh_start - origin, 0)
-                link_emit_eh(^c, ^out, threads)
+                link_emit_eh_errors(c, ^out, ^errors, threads)
             }
             skip
         }
@@ -5627,7 +5840,7 @@ link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int,
         shift: if class >= LINK_TDATA { l.rw_shift } else { 0 }
         loop row in l.order[class] {
             link_pad_to(^out, c.live_addr[row] - origin - shift, if class == LINK_TEXT { 0xcc } else { 0 })
-            link_place_row(^c, ^out, ^pieces, row)
+            link_place_row_errors(c, ^out, ^pieces, row, ^errors)
         }
         if class == LINK_RELRO {
             // The GOT follows the read-only-after-relocation data.
@@ -5639,6 +5852,17 @@ link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int,
         }
     }
     if l.has_rw { link_pad_to(^out, l.file_end - origin - l.rw_shift, 0) }
+}
+
+// Append the loaded sections, unwind tables and GOT of layout `l` to `out`,
+// whose first byte is the one at address `origin` and which ends at or
+// before the first of them; a packed layout's code is link_write_code's. A
+// section is its piece in `pieces` when the pieces were built
+// (link_emit_pieces), else emitted in place.
+link_write_contents: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, origin: Int, pieces: ^LinkPieces, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    ^errors: [String]{}
+    link_write_contents_read(c, ^out, l, origin, ^pieces, ^errors, threads)
+    c.errors.extend(^^errors)
 }
 
 // Each live row's bytes with its relocations applied and its reports, by
@@ -5730,32 +5954,47 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
         }
     }
     live: c.live_secs.len()
-    // Share the admission across the two concurrent groups. A group that
-    // can't fill its share leaves the other group the spare seats.
-    admitted: if small_rows.len() == 0 { 0 } else { threads_mod.compiler_threads_admit(threads, small_rows.len(), small_total, LINK_EMIT_MIN_WEIGHT_PER_THREAD, 0, 0) }
-    share: (workers * small_total).div_nonneg(total)
-    max_small: if split_slices.len() > 0 && workers > 1 { workers - 1 } else { workers }
-    small_workers: if {
-        split_slices.len() == 0 || admitted <= 1 -> admitted
-        share < 1 -> 1
-        share < admitted && share < max_small -> share
-        admitted < max_small -> admitted
-        else -> max_small
+    // Unified LPT work-stealing across all split slices and small-row batches:
+    // every worker claims the heaviest remaining job until both groups finish,
+    // eliminating static split imbalance between split sections and small rows.
+    ^small_batches: 0
+    ^bounds: [Int]{0, small_rows.len()}
+    if small_rows.len() > 0 {
+        want_batches: workers * 4
+        batch_count: if small_rows.len() < want_batches { small_rows.len() } else { want_batches }
+        bounds = if batch_count <= 1 { [Int]{0, small_rows.len()} } else { threads_mod.compiler_threads_partition(small_weights, batch_count) }
+        small_batches = bounds.len() - 1
     }
-    bounds: if small_workers <= 1 { [Int]{0, small_rows.len()} } else { threads_mod.compiler_threads_partition(small_weights, small_workers) }
-    ^slice_results: [LinkSliceDone]{}
-    ^parts: [LinkEmitPart]{}
-    if {
-        split_slices.len() > 0 && small_rows.len() > 0 -> {
-            both: link_emit_both(c, split_slices, workers - small_workers, small_rows, bounds)
-            slice_results = both.slices.move()
-            parts = both.parts.move()
-        }
-        split_slices.len() > 0 -> {
-            slice_results = link_emit_slice_jobs(c, split_slices, workers)
-        }
-        small_rows.len() > 0 -> {
-            parts = link_emit_parts(c, small_rows, bounds, 0)
+    ^jobs: [LinkEmitJob]{}
+    jobs.try_reserve(split_slices.len() + small_batches) !! ()
+    loop i in 0..<split_slices.len() {
+        slice: split_slices[i]
+        w: 1 + ((slice.byte_end - slice.byte_start) >> 6) + (slice.rel_end - slice.rel_start)
+        jobs.push(LinkEmitJob{is_slice: true, slot: i, from: 0, to: 0, weight: w})
+    }
+    loop b in 0..<small_batches {
+        ^bw: 0
+        loop j in bounds[b]..<bounds[b + 1] { bw += small_weights[j] }
+        jobs.push(LinkEmitJob{is_slice: false, slot: b, from: bounds[b], to: bounds[b + 1], weight: bw})
+    }
+    ^order: [loop i in 0..<jobs.len() { i }]
+    order.sort_by(fn(left: Int, right: Int) { (jobs[right].weight <=> jobs[left].weight).then(left <=> right) })
+    queue: LinkEmitQueue{next: 0, order: order}
+    active_workers: if jobs.len() < workers { jobs.len() } else { workers }
+    ^completed: [LinkEmitJobDone]{}
+    if active_workers > 0 {
+        completed.try_reserve(jobs.len()) !! ()
+        link_emit_steal_spawn(c, split_slices, small_rows, jobs, queue, active_workers, ^completed)
+    }
+    ^slice_results: [loop _ in 0..<split_slices.len() { LinkSliceDone{bytes: [U8]{}, errors: [String]{}} }]
+    ^parts: [loop _ in 0..<small_batches { LinkEmitPart{bytes: [[U8]]{}, errors: [[String]]{}} }]
+    completed.reverse()
+    loop completed.len() > 0 {
+        ^item: completed.pop() ?? break
+        if item.is_slice {
+            slice_results[item.slot] = replace(^item.slice_done, LinkSliceDone{bytes: [U8]{}, errors: [String]{}})
+        } else {
+            parts[item.slot] = replace(^item.part_done, LinkEmitPart{bytes: [[U8]]{}, errors: [[String]]{}})
         }
     }
     ^pieces: LinkPieces{bytes: [[U8]]{}, chunks: [[[U8]]]{}, errors: [[String]]{}}
@@ -5770,11 +6009,11 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
     slice_results.reverse()
     ^s_idx: 0
     loop slice_results.len() > 0 {
-        done: slice_results.pop() ?? break
+        ^done: slice_results.pop() ?? break
         row: split_slices[s_idx].row
         s_idx += 1
-        pieces.chunks[row].push(done.bytes.move())
-        pieces.errors[row].extend(done.errors.move())
+        pieces.chunks[row].push(replace(^done.bytes, [U8]{}))
+        pieces.errors[row].extend(replace(^done.errors, [String]{}))
     }
     parts.reverse()
     ^part: 0
@@ -5788,7 +6027,7 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
         }
         part += 1
     }
-    LinkEmitted{context: c.move(), pieces: pieces.move()}
+    LinkEmitted{context: c, pieces: pieces}
 }
 
 // Output `.debug_*` sections: names in first-seen order, and per name the

@@ -1141,10 +1141,14 @@ registration_index_callables: fn(graph: ^shared3.RegistrationGraph) {
         }
     }
     types.decl_table_index(^decls)
-    graph.decls = decls.move()
-    graph.callables = callables.move()
-    registration_index_all_nominal_names(^graph)
-    registration_index_module_names(^graph)
+    graph.decls = decls
+    graph.callables = callables
+    if names_mod.name_count(graph.nominal_row_names) <= 1 {
+        registration_index_all_nominal_names(^graph)
+    }
+    if graph.module_name_rows_count != graph.modules.len() {
+        registration_index_module_names(^graph)
+    }
     // Entry thunks can rebuild the callable table but never add impls.
     if graph.impl_identity_buckets.len() > 0 { return }
     ^impl_count: 0
@@ -2354,34 +2358,40 @@ registration_prepare_source: fn(type_table: foundation.Interner, ast_names: ^nam
 // Emits no persistent `TypeID`s or `Symbol`s so `ast_names` mutations can be
 // merged deterministically across threads before phase 2 registers declarations.
 priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, job: ^^RegistrationPrepareJob, position: Int) -> RegistrationPhase1 {
-    owned_job: job.move()
-    ^owned: owned_job.input.move()
-    module_text_value: owned_job.module_text.move()
-    prepared: owned_job.prepared.move() ?? registration_prepare_source(type_table, ^ast_names, ^owned, module_text_value, owned_job.templates, owned_job.settings, [shared3.InlinePeer]{})
-    ^diagnostics: prepared.diagnostics.move()
+    ^owned_job: job
+    ^owned: replace(^owned_job.input, shared3.RegistrationModuleInput{package_identity: "", module_identity: names_mod.module_none(), module_name: "", core_source_alias: "", module_path: "", source_file: "", source_segments: [shared3.SourceSegment]{}, source_origin: shared3.SourceOrigin.Snapshot, program: items_mod.ast_program(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}})
+    module_text_value: replace(^owned_job.module_text, "")
+    pre_items_len: owned.program.items.len()
+    had_module_item: loop item in owned.program.items {
+        if item == .Module(_) { break true }
+    } ?? false
+    pre_derive_index: replace(^owned_job.derive_index, shared3.DeriveItemIndex?{None})
+    ^prepared: replace(^owned_job.prepared, RegistrationSource?{None}) ?? registration_prepare_source(type_table, ^ast_names, ^owned, module_text_value, owned_job.templates, owned_job.settings, [shared3.InlinePeer]{})
+    ^diagnostics: replace(^prepared.diagnostics, [foundation.Diagnostic]{})
     foreign_diag_pos: prepared.foreign_diag_pos
     ^type_delta: [foundation.InternerDelta]{}
-    codecs: owned_job.codecs.move()
+    codecs: replace(^owned_job.codecs, shared3.CodecNames{})
     source_bytes: owned.source.bytes()
     initial_items: owned.program.items.len()
+    pre_loop_empty: owned.loop_values.len() == 0 && owned.expanded_items.len() == 0
     ^module_row: shared3.RegistrationModule{
-        package_identity: owned.package_identity.move(),
+        package_identity: replace(^owned.package_identity, ""),
         module_identity: owned.module_identity,
-        module_name: owned.module_name.move(),
-        core_source_alias: owned.core_source_alias.move(),
-        module_path: owned.module_path.move(),
-        declared_module: owned.declared_module.move(),
+        module_name: replace(^owned.module_name, ""),
+        core_source_alias: replace(^owned.core_source_alias, ""),
+        module_path: replace(^owned.module_path, ""),
+        declared_module: replace(^owned.declared_module, ""),
         package: owned.meta.package.copy(),
         memory_kernel: owned.meta.memory_kernel,
         toolchain: owned.meta.toolchain,
         native_admission: owned.meta.native_admission.copy(),
-        source_file: owned.source_file.move(),
-        source_segments: owned.source_segments.move(),
-        source_origin: owned.source_origin.move(),
-        program: owned.program.move(),
-        source: owned.source.move(),
-        source_bytes: source_bytes.move(),
-        load_error_spans: owned.load_error_spans.move(),
+        source_file: replace(^owned.source_file, ""),
+        source_segments: replace(^owned.source_segments, [shared3.SourceSegment]{}),
+        source_origin: owned.source_origin,
+        program: replace(^owned.program, items_mod.ast_program()),
+        source: replace(^owned.source, ""),
+        source_bytes: source_bytes,
+        load_error_spans: replace(^owned.load_error_spans, [foundation.Span]{}),
         symbols: [types.Symbol]{},
         declarations: [foundation.Item]{},
         symbol_names: names_mod.name_table_sized(2 * initial_items + 4),
@@ -2397,10 +2407,10 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
         import_binding_names: names_mod.name_table_sized(16),
         import_binding_values: [Int]{-1},
         declared_trait_impls: type_metadata.declared_new(),
-        namespace: owned.namespace.move(),
+        namespace: replace(^owned.namespace, ""),
         peer_group: owned.peer_group,
-        inline_bindings: prepared.bindings.move(),
-        namespace_private: owned.namespace_private.move(),
+        inline_bindings: replace(^prepared.bindings, shared3.InlinePreparedBindings{}),
+        namespace_private: replace(^owned.namespace_private, [String]{}),
     }
     // Trait-bounded variadics become one closed function per called arity.
     shared3.expand5(type_table, ^type_delta, ^ast_names, ^module_row.program)
@@ -2409,22 +2419,27 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
     shared3.validate_allow(ast_names, module_row.program, ^diagnostics)
     // Root `#loop` declarations expand first, so every
     // generated impl, conversion, and test registers as a written item.
-    shared3.derive_expand_template_loops(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, owned.loop_values.move(), owned.loop_values_pending, names_mod.module_is_core(module_row.module_identity), ^diagnostics)
+    loop_vals: replace(^owned.loop_values, [foundation.NamedCtValue]{})
+    shared3.derive_expand_template_loops(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^^loop_vals, owned.loop_values_pending, names_mod.module_is_core(module_row.module_identity), ^diagnostics)
     // Each `ExpandItems`-declaring binding gives way to its generated items
     // and comptime data constant (ExpandItems.jet), before enums are numbered.
     if owned.derive_memo.capture == .Val(_) { shared3.core_expand_capture(owned.expanded_items, ^module_row.expand_captures) }
-    shared3.apply3(type_table, ^type_delta, ^ast_names, ^module_row.program, owned.expanded_items.move(), ^diagnostics)
+    expanded_vals: replace(^owned.expanded_items, [foundation.NamedCtValue]{})
+    shared3.apply3(type_table, ^type_delta, ^ast_names, ^module_row.program, ^^expanded_vals, ^diagnostics)
     // A number family's impl becomes one impl per standard size, after the
     // root `#loop`s so a family impl one generates expands too.
-    module_row.program.items = shared3.derive_expand_family_impls(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, module_row.program.items.move(), module_row.program.imports, ^diagnostics)
+    items_in_family: replace(^module_row.program.items, [foundation.Item]{})
+    module_row.program.items = shared3.derive_expand_family_impls(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^^items_in_family, module_row.program.imports, ^diagnostics)
     // External `Type.method: fn` headers become one-method impls
     // Normalize module declarations before registration.
     // Reject reserved type declarations before automatic capability expansion:
     // an invalid nominal must not produce methods that cascade from E0106.
     ^item_index: 0
+    ^removed_reserved: false
     loop item_index < module_row.program.items.len() {
         if !registration_reserved_type_rule(module_text_value, module_row.program.items[item_index], shared3.registration_root_name(ast_names, module_row.program.items[item_index]), ^diagnostics) {
             ^_: module_row.program.items.remove(item_index, .Slot)
+            removed_reserved = true
         } else { item_index += 1 }
     }
     // A `#Layout(U8)` enum gains its `to_int` and `from_int` methods
@@ -2448,8 +2463,13 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
     // declaration, impl, or known-time value is registered. The Core
     // library's check keeps a Core module's template expansions; a compile
     // bound to that Core takes them in place of expanding.
-    ^derive_memo: owned.derive_memo.move()
-    shared3.derive_expand_builtin_items_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports)
+    ^derive_memo: replace(^owned.derive_memo, shared3.DeriveMemo{})
+    reuse_facts: if pre_loop_empty && !had_module_item && !removed_reserved && module_row.check_rules.len() == 0 && module_row.program.items.len() == pre_items_len && initial_items == pre_items_len {
+        pre_derive_index
+    } else {
+        shared3.DeriveItemIndex?{None}
+    }
+    shared3.derive_expand_builtin_items_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports, known_facts: reuse_facts)
     module_row.derive_unread = derive_memo.unread
     shared3.derive_memo_capture(^^derive_memo, ^module_row.derive_captures)
     shared3.schema_mark_published(ast_names, module_row.program.tables, ^module_row.program.items)
@@ -2865,6 +2885,8 @@ RegistrationPrepareJob: struct {
     prepared: RegistrationSource?{None},
     // The graph's decode failure (sema_decode_shape_of).
     decode_shape: shared3.DecodeShape,
+    // Pre-built derive item index from `pre_ast.providers` when valid for reuse.
+    derive_index: shared3.DeriveItemIndex?{None},
 }
 
 // A prepared module row, its symbol range and the diagnostics its
@@ -5114,25 +5136,17 @@ priv registration_foreign_scan_parts: fn(type_table: foundation.Interner, ast_na
     }
 }
 
-priv registration_foreign_codec_one: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], indexes: [shared3.DeriveItemIndex], trait_name: String) -> shared3.CodecNames {
-    ^type_delta: [foundation.InternerDelta]{}
-    ^readiness: derives_mod.DeriveReadiness{indexes: indexes.copy(), module: 0, trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: shared3.CodecNames{}, global: true}
-    ^ready: shared3.CodecNames{names: names_mod.name_table_sized(inputs.len() * 4 + 4)}
-    derives_mod.derive_codec_ready(type_table, ^type_delta, ast_names, ^readiness, inputs, trait_name, ^ready)
-    ready.move()
+priv RegistrationForeignCodecs: struct {
+    tables: [shared3.CodecNames],
+    indexes: [shared3.DeriveItemIndex],
 }
 
-priv registration_foreign_codecs_ready_parts: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], indexes: [shared3.DeriveItemIndex], codec_names: [String], at: Int, out: ^[shared3.CodecNames?]) Err! {
-    if at >= codec_names.len() { return }
-    if at + 1 >= codec_names.len() {
-        out[at] = Val(registration_foreign_codec_one(type_table, ast_names, inputs, indexes, codec_names[at]))
-        return
-    }
-    sema_registration_foreign_codecs: #Task(.Group) {
-        head: #Task registration_foreign_codec_one(type_table, ast_names, inputs, indexes, codec_names[at])
-        registration_foreign_codecs_ready_parts(type_table, ast_names, inputs, indexes, codec_names, at + 1, ^out)!
-        out[at] = Val(threads_mod.compiler_threads_joined(head))
-    }
+priv registration_foreign_codec_one: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], indexes: [shared3.DeriveItemIndex], trait_name: String, threads: threads_mod.CompilerThreads) -> shared3.CodecNames {
+    ^type_delta: [foundation.InternerDelta]{}
+    ^readiness: derives_mod.DeriveReadiness{trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: shared3.CodecNames{}, global: true}
+    ^ready: shared3.CodecNames{names: names_mod.name_table_sized(inputs.len() * 4 + 4)}
+    derives_mod.derive_codec_ready(type_table, ^type_delta, ast_names, indexes, ^readiness, inputs, trait_name, ^ready, threads: threads)
+    ready
 }
 
 priv registration_foreign_tables_range: fn(held_names: [[String]], ready_per_codec: [shared3.CodecNames], codec_names: [String], from: Int, to: Int) -> [shared3.CodecNames] {
@@ -5173,17 +5187,17 @@ priv registration_foreign_tables_parts: fn(held_names: [[String]], ready_per_cod
     }
 }
 
-priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], threads: threads_mod.CompilerThreads) -> [shared3.CodecNames] Err! {
-    if inputs.len() == 0 { return Ok([shared3.CodecNames]{}) }
+priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], threads: threads_mod.CompilerThreads) -> RegistrationForeignCodecs Err! {
+    if inputs.len() == 0 { return Ok(RegistrationForeignCodecs{tables: [shared3.CodecNames]{}, indexes: [shared3.DeriveItemIndex]{}}) }
     ^codec_names: [String]{}
     loop codec in derives_mod.DERIVE_CODEC_METHODS { codec_names.push(codec.name.copy()) }
     workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
     ^indexes: [shared3.DeriveItemIndex]{}
     ^held_names: [[String]]{}
     if workers <= 1 {
-        done: registration_foreign_scan_range(type_table, ast_names, inputs, entries, 0, inputs.len())
-        indexes = done.indexes.move()
-        held_names = done.held_names.move()
+        ^done: registration_foreign_scan_range(type_table, ast_names, inputs, entries, 0, inputs.len())
+        indexes = replace(^done.indexes, [shared3.DeriveItemIndex]{})
+        held_names = replace(^done.held_names, [[String]]{})
     } else {
         ^scan_weights: [Int]{}
         scan_weights.try_reserve(inputs.len()) !! ()
@@ -5196,27 +5210,18 @@ priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names:
         indexes.try_reserve(inputs.len()) !! ()
         held_names.try_reserve(inputs.len()) !! ()
         loop p in 0..<scan_parts.len() {
-            got: threads_mod.compiler_threads_slot_taken(replace(^scan_parts[p], RegistrationForeignScanPart?{None}))
-            indexes.extend(got.indexes.move())
-            held_names.extend(got.held_names.move())
+            ^got: threads_mod.compiler_threads_slot_taken(replace(^scan_parts[p], RegistrationForeignScanPart?{None}))
+            indexes.extend(replace(^got.indexes, [shared3.DeriveItemIndex]{}))
+            held_names.extend(replace(^got.held_names, [[String]]{}))
         }
     }
     ^ready_per_codec: [shared3.CodecNames]{}
     ready_per_codec.try_reserve(codec_names.len()) !! ()
-    if workers <= 1 || codec_names.len() <= 1 {
-        loop trait_name in codec_names {
-            ready_per_codec.push(registration_foreign_codec_one(type_table, ast_names, inputs, indexes, trait_name))
-        }
-    } else {
-        ^ready_slots: [shared3.CodecNames?]{}
-        loop _ in 0..<codec_names.len() { ready_slots.push(None) }
-        registration_foreign_codecs_ready_parts(type_table, ast_names, inputs, indexes, codec_names, 0, ^ready_slots)!
-        loop c in 0..<ready_slots.len() {
-            ready_per_codec.push(threads_mod.compiler_threads_slot_taken(replace(^ready_slots[c], shared3.CodecNames?{None})))
-        }
+    loop trait_name in codec_names {
+        ready_per_codec.push(registration_foreign_codec_one(type_table, ast_names, inputs, indexes, trait_name, threads))
     }
     if workers <= 1 {
-        return Ok(registration_foreign_tables_range(held_names, ready_per_codec, codec_names, 0, inputs.len()))
+        return Ok(RegistrationForeignCodecs{tables: registration_foreign_tables_range(held_names, ready_per_codec, codec_names, 0, inputs.len()), indexes: indexes})
     }
     ^table_weights: [Int]{}
     table_weights.try_reserve(inputs.len()) !! ()
@@ -5231,7 +5236,7 @@ priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names:
     loop p in 0..<table_parts.len() {
         tables.extend(threads_mod.compiler_threads_slot_taken(replace(^table_parts[p], [shared3.CodecNames]?{None})))
     }
-    Ok(tables.move())
+    Ok(RegistrationForeignCodecs{tables: tables, indexes: indexes})
 }
 
 registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, core_image: Bool{true}, package_entry: String{""}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
@@ -5385,7 +5390,9 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         if names_mod.name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[names_mod.name_index(found)] } else { -1 }
     }]
     ^sources: registration_inline_sources(graph_interner, ^ast_names, ^prepared_inputs, table, imported_templates, build_facts, package_rows, peer_groups, jci_entries, ^spare_names, threads)!
-    ^codecs: registration_foreign_codecs(graph_interner, ast_names, prepared_inputs, jci_entries, threads)!
+    ^foreign_codecs: registration_foreign_codecs(graph_interner, ast_names, prepared_inputs, jci_entries, threads)!
+    ^codecs: replace(^foreign_codecs.tables, [shared3.CodecNames]{})
+    ^derive_indexes: replace(^foreign_codecs.indexes, [shared3.DeriveItemIndex]{})
     registration_trace_end(trace_sink, "register.pre_ast.providers", prepared_inputs.len())
     // Each module interns its symbols into its own id range, fixed before any
     // thread runs, so every id is the same for any thread count
@@ -5406,6 +5413,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     prepared_inputs.reverse()
     imported_templates.reverse()
     codecs.reverse()
+    derive_indexes.reverse()
     jci_entries.reverse()
     ^input_is_jci: [Bool]{}
     input_is_jci.try_reserve(prepared_inputs.len()) !! ()
@@ -5417,9 +5425,10 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     job_settings.try_reserve(prepared_inputs.len() - jci_hits) !! ()
     jci_jobs.try_reserve(jci_hits) !! ()
     loop prepared_inputs.len() > 0 {
-        input: prepared_inputs.pop() ?? break
+        ^input: prepared_inputs.pop() ?? break
         templates: imported_templates.pop() ?? break
         module_codecs: codecs.pop() ?? break
+        module_derive_index: derive_indexes.pop()
         jci_entry: jci_entries.pop() ?? None
         index: input_is_jci.len()
         settings_row: package_rows[index]
@@ -5429,11 +5438,11 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
                 entry: entry,
                 module_identity: input.module_identity,
                 settings_row: settings_row,
-                source: input.source.move(),
-                source_file: input.source_file.move(),
-                source_segments: input.source_segments.move(),
+                source: replace(^input.source, ""),
+                source_file: replace(^input.source_file, ""),
+                source_segments: replace(^input.source_segments, [shared3.SourceSegment]{}),
                 source_origin: input.source_origin,
-                load_error_spans: input.load_error_spans.move(),
+                load_error_spans: replace(^input.load_error_spans, [foundation.Span]{}),
             })
             skip
         }
@@ -5441,8 +5450,8 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         input_text: names_mod.module_text(table, input.module_identity)
         ^source_header: RegistrationSource?{None}
         if sources.len() > 0 && sources[sources.len() - 1].index == index {
-            row: threads_mod.compiler_threads_taken(^sources)
-            source_header = Val(row.source.move())
+            ^row: threads_mod.compiler_threads_taken(^sources)
+            source_header = Val(replace(^row.source, RegistrationSource{diagnostics: [foundation.Diagnostic]{}, foreign_diag_pos: 0, bindings: shared3.InlinePreparedBindings{}}))
         }
         settings: if source_header == None { shared3.build_facts_settings_at(build_facts, settings_row) } else { [shared3.BuildSetting]{} }
         job_settings.push(settings_row)
@@ -5450,7 +5459,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         ^symbols: types.symbol_keys(symbols_cursor, bound)
         symbols_cursor += bound
         symbols.module_identity = input.module_identity.copy()
-        jobs.push(RegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), settings: settings, codecs: module_codecs.move(), prepared: source_header.move(), decode_shape: decode_shape.copy()})
+        jobs.push(RegistrationPrepareJob{input: input, module_text: input_text, symbols: symbols, templates: templates, settings: settings, codecs: module_codecs, prepared: source_header, decode_shape: decode_shape.copy(), derive_index: module_derive_index})
     }
     registration_trace_end(trace_sink, "register.pre_ast", jobs.len())
     registration_trace_begin(trace_sink, "register.prepare_rows")
@@ -5918,10 +5927,11 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // collisions) is checked once every declaration is registered, before any
     // body is checked.
     shared3.check_surfaces(^type_delta, ^graph)
+    shared3.registration_flush_delta(^graph, ^type_delta)
     // Every performance role elaborates into its canonical typed budgets once
     // every declaration is registered.
     budget_findings: shared3.budget_validate_graph(^type_delta, graph)
-    loop finding in budget_findings.move() {
+    loop finding in budget_findings {
         shared3.registration_push_graph_diagnostic(^graph, finding.module_index, finding.diagnostic.copy())
         graph.complete = false
     }
@@ -5933,7 +5943,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     }
     loop row_index in 0..<graph.modules.len() {
         findings: shared3.service_env_diagnostics(graph.interner.names, graph.modules[row_index].program.tables, graph.modules[row_index].program.items, output_kinds)
-        loop diagnostic in findings.move() {
+        loop diagnostic in findings {
             shared3.registration_push_graph_diagnostic(^graph, row_index, diagnostic)
             graph.complete = false
         }
@@ -5954,7 +5964,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     shared3.registration_flush_delta(^graph, ^type_delta)
     registration_trace_end(trace_sink, "register.post_index.views", graph.modules.len())
     registration_trace_end(trace_sink, "register.post_index", graph.modules.len())
-    graph.move()
+    graph
 }
 
 ENTRY_RUN_NAME: "__jet_entry_run"

@@ -85,10 +85,10 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
         tree: tree_of.get(place.at_module) ?? out.trees.len()
         if tree == out.trees.len() {
             tree_of[place.at_module] = tree
-            out.trees.push(graph.modules[place.at_module].program.tables.copy())
+            out.trees.push(core_tables_slim(graph.modules[place.at_module].program.tables))
         }
         first: worker.body.node_kind.len()
-        checked: shared5.value_checked(^worker.body, ^worker.program, facts.files[place.at_module], facts.names, out.trees[tree], U32{written}, out.ty[row])
+        checked: shared5.value_checked(^worker.body, ^worker.program, facts.files[place.at_module], facts.names, graph.modules[place.at_module].program.tables, U32{written}, out.ty[row])
         if checked < 0 || worker.body.reports.len() > 0 {
             worker.body.reports.clear()
             skip
@@ -99,6 +99,86 @@ core_values: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundat
     }
     out.program.push(worker.program.move())
     out.body.push(worker.body.move())
+    out
+}
+
+// Direct-path variant of `core_values`: moves `facts.program` in place (zero
+// deep-copy of `Program`'s maps/tables) and only initializes `Body` scratch
+// tables when at least one non-settled constant or default needs checking.
+core_values_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [U32:foundation.TComptimeValue], parts: [CorePart], settled: [Bool]{[Bool]{}}) -> CoreValues {
+    ^at: [CoreValueAt]{}
+    ^fields: [CoreValueAt]{}
+    loop at_module in 0..<graph.modules.len() {
+        if names_mod.module_is_core(graph.modules[at_module].module_identity) { skip }
+        loop i in 0..<graph.modules[at_module].program.items.len() {
+            if graph.modules[at_module].program.items[i] == .Const(_) { at.push(CoreValueAt{at_module: at_module, item: i, field: -1}) }
+            if graph.modules[at_module].program.items[i] == .Struct(def) { loop k in 0..<def.fields.len() { fields.push(CoreValueAt{at_module: at_module, item: i, field: k}) } }
+        }
+    }
+    if at.len() != facts.program.const_type.len() || fields.len() > facts.program.field_name.len() || fields.len() > facts.program.field_type.len() || at.len() != facts.const_symbol.len() { return CoreValues{} }
+    ^prog: replace(^facts.program, shared5.program_empty())
+    ^out: CoreValues{constants: at.len()}
+    out.ty.extend(prog.const_type.copy())
+    out.ty.extend(prog.field_type[0..<fields.len()])
+    out.node = [loop _ in out.ty { -1 }]
+    out.tree = [loop _ in out.ty { -1 }]
+    out.ran = [loop _ in out.ty { [Int]{} }]
+    out.has_run = [loop _ in out.ty { false }]
+    at.extend(^^fields)
+    ^seen: [loop _ in out.ty { false }]
+    ^wanted: [Int]{}
+    loop part in parts { loop kept in part.bodies { core_values_named(kept.body, 0, out.constants, settled, out.ty, ^seen, ^wanted) } }
+    wanted.sort()
+    ^tree_of: [Int:Int]{}
+    ^body: shared5.body_new()
+    ^body_ready: false
+    ^next: 0
+    loop next < wanted.len() {
+        row: wanted[next]
+        next += 1
+        place: at[row]
+        ^node: Int?{None}
+        if graph.modules[place.at_module].program.items[place.item] == {
+            .Const(def) -> {
+                if def.mutable || def.is_persist || types.symbol_is_none(facts.const_symbol[row]) { skip }
+                if landed.get(facts.const_symbol[row].id) == .Val(value) && core_value_numbers(value) == .Val(numbers) && core_numbers_fit(prog, out.ty[row], numbers) {
+                    out.ran[row] = numbers
+                    out.has_run[row] = true
+                    skip
+                }
+                if def.resolved_output != None || def.is_comptime { skip }
+                node = Val(Int{def.value.id})
+            }
+            .Struct(def) -> { if def.fields[place.field].default == .Val(value) { node = Val(Int{value.id}) } }
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+        written: node ?? skip
+        if !body_ready {
+            if facts.plain_nominal.len() > 0 {
+                body.plain_nominal = facts.plain_nominal.copy()
+            } else {
+                shared5.plain_nominals(^body, prog)
+            }
+            shared5.body_reset(^body, facts.names.texts.len())
+            body_ready = true
+        }
+        tree: tree_of.get(place.at_module) ?? out.trees.len()
+        if tree == out.trees.len() {
+            tree_of[place.at_module] = tree
+            out.trees.push(core_tables_slim(graph.modules[place.at_module].program.tables))
+        }
+        first: body.node_kind.len()
+        checked: shared5.value_checked(^body, ^prog, facts.files[place.at_module], facts.names, graph.modules[place.at_module].program.tables, U32{written}, out.ty[row])
+        if checked < 0 || body.reports.len() > 0 {
+            body.reports.clear()
+            skip
+        }
+        out.tree[row] = tree
+        out.node[row] = checked
+        core_values_named(body, first, out.constants, [Bool]{}, out.ty, ^seen, ^wanted)
+    }
+    out.program.push(prog)
+    out.body.push(body)
     out
 }
 

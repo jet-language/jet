@@ -1241,6 +1241,7 @@ reach_sources: fn(root: String, entry: String, overlays: [source_documents.Sourc
     }
     ^held: [String]{}
     ^next_index: 0
+    ^dir_cache: RootDirCache{}
     loop next_index < pending.len() {
         relative: pending[next_index].copy()
         next_index += 1
@@ -1255,7 +1256,8 @@ reach_sources: fn(root: String, entry: String, overlays: [source_documents.Sourc
         if stat.is_dir { skip }
         if !stat.is_file { return Err(status_read.read_error("`{path}` is not a regular file")) }
         limit: source_read_limit(budget, stat.size, path) !! return Err(err)
-        read: read_rooted_source(root, relative, limit) !! return Err(status_read.read_error("cannot read `{path}`: {err.message}"))
+        rel_parts: rooted_parse_relative(relative, limit) !! return Err(status_read.read_error("cannot read `{path}`: {err.message}"))
+        read: read_rooted_under_cached(^dir_cache, root, rel_parts, limit) !! return Err(status_read.read_error("cannot read `{path}`: {err.message}"))
         if !build_read_same_file(stat, read.stat) {
             return Err(status_read.read_error("`{path}` changed while it was held"))
         }
@@ -2141,12 +2143,110 @@ native_code_listed: fn(pid: Int, listing: String) -[FS, Env]> {
     ^_: shared5.trace_append(file.replace("%p", "{pid}"), listing)
 }
 
+RootDirCache: struct {
+    roots: [String:Int]{[String:Int]{}},
+    subdirs: [String:Int]{[String:Int]{}},
+    dirs: [cli_files.Directory]{[cli_files.Directory]{}},
+}
+
+priv rooted_parse_relative: fn(relative: String, limit: Int) -> [String] status_read.ReadError! {
+    if limit < 0 || limit > MAX_SOURCE_BYTES {
+        return Err(status_read.read_error("file read bound exceeds the tree hashing bound"))
+    }
+    if relative.starts_with("/") {
+        return Err(status_read.read_error("file authority path must be relative and normalized"))
+    }
+    ^parts: [String]{}
+    loop part in relative.split("/") {
+        if part == {
+            "" | "." -> skip
+            ".." -> return Err(status_read.read_error("file authority path must be relative and normalized"))
+            else -> {}
+        }
+        loop byte in part.bytes() {
+            if byte == (U8{0}) { return Err(status_read.read_error("file authority path contains NUL")) }
+        }
+        parts.push(part)
+    }
+    if parts.len() == 0 { return Err(status_read.read_error("file authority path is empty")) }
+    Ok(parts)
+}
+
+priv build_read_subchain_current: fn(root_dir: cli_files.Directory, directories: [cli_files.Directory], names: [String]) -[FS.Read]> Bool status_read.ReadError! {
+    loop index in 0..<names.len() {
+        named: if index == 0 {
+            root_dir.entry_stat(names[index]) !! return Err(status_read.read_error(shared5.io_error_text(err)))
+        } else {
+            directories[index - 1].entry_stat(names[index]) !! return Err(status_read.read_error(shared5.io_error_text(err)))
+        }
+        held: directories[index].stat() !! return Err(status_read.read_error(shared5.io_error_text(err)))
+        if !named.is_dir || named.is_symlink || named.id != held.id {
+            return Err(status_read.read_error("file authority directory moved while it was held"))
+        }
+    }
+    Ok(true)
+}
+
+priv root_cache_open_subdir: fn(root_dir: cli_files.Directory, parts: [String]) -[FS.Read]> cli_files.Directory status_read.ReadError! {
+    ^rel_dirs: [cli_files.Directory]{}
+    ^rel_names: [String]{}
+    loop index in 0..<(parts.len() - 1) {
+        opened: if index == 0 {
+            root_dir.open_directory(parts[index]) !! return Err(build_rooted_open_error(err))
+        } else {
+            rel_dirs[index - 1].open_directory(parts[index]) !! return Err(build_rooted_open_error(err))
+        }
+        rel_dirs.push(opened)
+        rel_names.push(parts[index].copy())
+    }
+    if build_read_subchain_current(root_dir, rel_dirs, rel_names) == .Err(error) {
+        return Err(error)
+    }
+    leaf_dir: rel_dirs.pop() ?? return Err(status_read.read_error("file authority directory could not be held"))
+    Ok(leaf_dir)
+}
+
+priv read_rooted_under_cached: fn(cache: ^RootDirCache, root: String, parts: [String], limit: Int) -[FS.Read]> HeldSource status_read.ReadError! {
+    leaf_name: parts[parts.len() - 1]
+    root_slot: if cache.roots.get(root) == .Val(existing) {
+        existing
+    } else {
+        ^root_dirs: [cli_files.Directory]{}
+        ^root_names: [String]{}
+        initial: hold_root_chain(root, ^root_dirs, ^root_names)!
+        if build_read_chain_current(root_dirs, root_names, initial) == .Err(error) {
+            return Err(error)
+        }
+        root_dir: root_dirs.pop() ?? return Err(status_read.read_error("file authority root could not be held"))
+        slot: cache.dirs.len()
+        cache.dirs.push(root_dir)
+        cache.roots[root.copy()] = slot
+        slot
+    }
+    if parts.len() == 1 {
+        return Ok(read_held_source(cache.dirs[root_slot], leaf_name, limit)!)
+    }
+    ^rel_parts: [String]{}
+    loop index in 0..<(parts.len() - 1) { rel_parts.push(parts[index].copy()) }
+    sub_key: "{root_slot}:{rel_parts.join("/")}"
+    dir_slot: if cache.subdirs.get(sub_key) == .Val(existing) {
+        existing
+    } else {
+        leaf_dir: root_cache_open_subdir(cache.dirs[root_slot], parts)!
+        slot: cache.dirs.len()
+        cache.dirs.push(leaf_dir)
+        cache.subdirs[sub_key] = slot
+        slot
+    }
+    Ok(read_held_source(cache.dirs[dir_slot], leaf_name, limit)!)
+}
+
 // CheckReads.read_nofollow_at_root's raw transport. Keep every directory
 // pinned and recheck its parent entry; no canonicalize-then-read window can
 // follow a replaced intermediate component outside the authorized build root.
 build_read_rooted: fn(root: String, relative: String, limit: Int) -[FS.Read]> [U8] status_read.ReadError! {
-    read: read_rooted_source(root, relative, limit)!
-    Ok(read.bytes.move())
+    ^read: read_rooted_source(root, relative, limit)!
+    Ok(replace(^read.bytes, [U8]{}))
 }
 
 HeldSource: struct {
@@ -2376,8 +2476,8 @@ CoreInventory: struct {
 priv core_inventory: fn() -> CoreInventory {
     ^covered: [String:Bool]{}
     covered[shared5.CORE_MANIFEST_PATH] = true
-    loop file in shared5.CORE_BUNDLE.sources { covered[file.path] = true }
-    loop asset in shared5.CORE_BUNDLE.assets { covered[asset.path] = true }
+    loop row in foundation.ROWS { covered[row.path] = true }
+    loop path in shared5.CORE_ASSET_PATHS { covered[path] = true }
     paths: find("toolchain:Core/**/*")
     ^extra: [shared5.CoreAsset]{}
     loop path in paths {
@@ -2390,16 +2490,119 @@ priv core_inventory: fn() -> CoreInventory {
 
 CORE_INVENTORY: #run core_inventory()
 
-priv core_inventory_matches: fn(root: String) -[FS.Read]> Bool {
+priv CoreWalkPart: struct {
+    paths: [String],
+    problem: String?,
+}
+
+priv source_key_walk_subdirs_chunk: fn(root: String, subdirs: [String], start: Int, end: Int) -[FS.Read]> CoreWalkPart {
     ^paths: [String]{}
-    if source_key_walk(root, "Core", ^paths) != None { return false }
-    paths.sort()
-    if paths != CORE_INVENTORY.paths { return false }
-    loop file in CORE_INVENTORY.extra {
+    loop index in start..<end {
+        if source_key_walk(root, subdirs[index], ^paths) == .Val(problem) {
+            return CoreWalkPart{paths: paths, problem: Val(problem)}
+        }
+    }
+    CoreWalkPart{paths: paths, problem: None}
+}
+
+priv source_key_walk_subdirs_parallel: fn(root: String, subdirs: [String], bounds: [Int], at: Int, out: ^[CoreWalkPart?]) -[FS.Read]> {
+    if at + 1 >= bounds.len() { return }
+    if at + 2 >= bounds.len() {
+        out[at] = Val(source_key_walk_subdirs_chunk(root, subdirs, bounds[at], bounds[at + 1]))
+        return
+    }
+    walk_group: #Task(.Group) {
+        head: #Task source_key_walk_subdirs_chunk(root, subdirs, bounds[at], bounds[at + 1])
+        source_key_walk_subdirs_parallel(root, subdirs, bounds, at + 1, ^out)
+        out[at] = Val(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+priv source_key_walk_parallel: fn(root: String, relative: String, paths: ^[String], max_parts: Int) -[FS.Read]> String? {
+    if max_parts <= 1 { return source_key_walk(root, relative, ^paths) }
+    folder: shared5.authority_path(root, relative)
+    listed: cli_files.list_dir(folder) !! return Val("can't list `{folder}`: {shared5.io_error_text(err)}")
+    ^subdirs: [String]{}
+    loop entry in listed {
+        if entry.name.starts_with(".") { skip }
+        path: "{relative}/{entry.name}"
+        info: cli_files.stat(shared5.authority_path(root, path)) !! return Val("can't read `{path}`: {shared5.io_error_text(err)}")
+        if info.is_symlink || (!info.is_dir && !info.is_file) {
+            return Val("`{path}` is not a file or a folder, so the source key can't name it")
+        }
+        if !info.is_dir {
+            paths.push(path)
+        } else {
+            subdirs.push(path)
+        }
+    }
+    if subdirs.len() == 0 { return None }
+    parts: if max_parts < subdirs.len() { max_parts } else { subdirs.len() }
+    if parts <= 1 {
+        loop subdir in subdirs {
+            if source_key_walk(root, subdir, ^paths) == .Val(problem) { return Val(problem) }
+        }
+        return None
+    }
+    ^bounds: [Int]{}
+    loop at in 0..<(parts + 1) {
+        bounds.push(subdirs.len() * at /% parts)
+    }
+    ^results: [CoreWalkPart?]{}
+    results.try_reserve(parts) !! ()
+    loop _ in 0..<parts { results.push(None) }
+    source_key_walk_subdirs_parallel(root, subdirs, bounds, 0, ^results)
+    loop p in 0..<results.len() {
+        ^got: threads_mod.compiler_threads_slot_taken(replace(^results[p], CoreWalkPart?{None}))
+        if got.problem == .Val(problem) { return Val(problem) }
+        paths.extend(replace(^got.paths, [String]{}))
+    }
+    None
+}
+
+priv core_inventory_extra_chunk: fn(root: String, start: Int, end: Int) -[FS.Read]> Bool {
+    loop index in start..<end {
+        file: CORE_INVENTORY.extra[index]
         bytes: cli_files.read_bytes(shared5.authority_path(root, file.path)) !! return false
         if bytes != file.bytes { return false }
     }
     true
+}
+
+priv core_inventory_extra_parallel: fn(root: String, bounds: [Int], at: Int) -[FS.Read]> Bool {
+    last: bounds.len() - 2
+    if at > last { return true }
+    if at == last {
+        return core_inventory_extra_chunk(root, bounds[at], bounds[at + 1])
+    }
+    ^ok: false
+    extra_group: #Task(.Group) {
+        head: #Task core_inventory_extra_chunk(root, bounds[at], bounds[at + 1])
+        rest_ok: core_inventory_extra_parallel(root, bounds, at + 1)
+        head_ok: threads_mod.compiler_threads_joined(head)
+        ok = head_ok && rest_ok
+    }
+    ok
+}
+
+priv core_inventory_matches: fn(root: String, max_threads: Int?{None}) -[FS.Read, Env]> Bool {
+    cores: max_threads ?? cli_sys.cpu_count()
+    parts: if cores < 32 { cores } else { 32 }
+    ^paths: [String]{}
+    if source_key_walk_parallel(root, "Core", ^paths, parts) != None { return false }
+    paths.sort()
+    if paths != CORE_INVENTORY.paths { return false }
+    extra_len: CORE_INVENTORY.extra.len()
+    if extra_len == 0 { return true }
+    extra_parts: if parts < extra_len { parts } else { extra_len }
+    if extra_parts <= 1 {
+        return core_inventory_extra_chunk(root, 0, extra_len)
+    }
+    ^bounds: [Int]{}
+    loop at in 0..<(extra_parts + 1) {
+        bounds.push(extra_len * at /% extra_parts)
+    }
+    core_inventory_extra_parallel(root, bounds, 0)
 }
 
 // Decide once for the seal, packets, registration image and native link.
@@ -2434,7 +2637,7 @@ priv bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, know
         if row.text.file != shared5.authority_path(root, row.path) { return false }
         from_tree = true
     }
-    bound: known ?? shared5.verified_core_binding(toolchain)
+    bound: known ?? shared5.verified_core_binding(toolchain, max_threads: Val(threads_mod.compiler_threads_limit(request.compiler_threads)))
     if bound && from_tree {
         ^sources: shared5.builtin_core_rows()
         sources.extend(runtime_interface_mod.sources2())
@@ -4090,7 +4293,7 @@ ExecutableRequest: struct {
 }
 
 // The request of the executable compile of `snapshot` (compile_executable).
-executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.AuthorizedSourceSnapshot, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?, release_aside: Bool) -> ExecutableRequest Err! {
+executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.AuthorizedSourceSnapshot, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?, release_aside: Bool, known_moment_hooks: [tool_stages.MomentHook]?{None}) -> ExecutableRequest Err! {
     ^selected: request.move()
     selected.trace_sink = trace_boxed(trace_sink)
     // The compile sends each comptime input it reads; the records
@@ -4161,7 +4364,7 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     }
     // A package with moment hooks records its moments for them
     // (Host.jet jet_cli_build_result).
-    compiled_request.compiler_events = options.compiler_events || tool_stages.moment_hooks(snapshot).len() > 0
+    compiled_request.compiler_events = options.compiler_events || (known_moment_hooks ?? tool_stages.moment_hooks(snapshot)).len() > 0
     // `dead_code: remove` lowers only the entry package's reached
     // bodies; `keep` lowers them all, so the image can carry them
     // (Host.jet jet_cli_ir_checks).
@@ -4228,11 +4431,11 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
 // that compiles again at once (`jet repl`) passes false: nothing joins those
 // tasks, so its next compile would run beside the last one's state, and the
 // heap keeps the pages that overlap took.
-compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}, release_aside: Bool{true}, build_log: ^^Sender<shared4.ComptimeInputRecord>?{None}) -> ExecutableCompiled Err! {
-    if prepared.move() == {
+compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}, release_aside: Bool{true}, build_log: ^^Sender<shared4.ComptimeInputRecord>?{None}, known_moment_hooks: [tool_stages.MomentHook]?{None}) -> ExecutableCompiled Err! {
+    if prepared == {
         .Refused(output) -> ExecutableCompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
-            asked: executable_request(^^request, snapshot, entry, options, trace_sink, color, core_bound, release_aside)!
+            asked: executable_request(^^request, snapshot, entry, options, trace_sink, color, core_bound, release_aside, known_moment_hooks: known_moment_hooks)!
             if asked.refusal.move() == .Val(output) { return ExecutableCompiled.Refused{output: output} }
             ^compiled_request: asked.request.move()
             if asked.built_in {
@@ -4266,13 +4469,13 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
     }
 }
 
-verified_core_binding: fn(toolchain: String?) -> Bool {
+verified_core_binding: fn(toolchain: String?, max_threads: Int?{None}) -> Bool {
     if !runtime_embedded() { return false }
     root: toolchain.copy() ?? return true
     ^matches: false
     verify: #Task(.Group) {
-        inventory: #Task core_inventory_matches(root)
-        sources: core_tree_matches(root)
+        inventory: #Task core_inventory_matches(root, max_threads)
+        sources: core_tree_matches(root, max_threads)
         complete: threads_mod.compiler_threads_joined(inventory)
         matches = sources && complete
     }

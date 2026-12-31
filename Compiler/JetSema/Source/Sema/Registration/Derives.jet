@@ -4198,8 +4198,6 @@ derive_has_codec_method: fn(index: shared3.DeriveItemIndex, type_name_value: Str
 // candidate's name is in `candidate_names`, its node at its id in
 // `candidate_nodes` (-1 for none).
 DeriveReadiness: struct {
-    indexes: [shared3.DeriveItemIndex],
-    module: Int,
     trait_name: String,
     candidate_names: names_mod.NameTable,
     candidate_nodes: [Int],
@@ -4299,19 +4297,19 @@ DERIVE_TIME_COMPARABLE_TYPES: #run derive_core_source_impl_structs(CORE_TIME_SOU
 // Whether `name` implements the trait, answered over this module's
 // declarations. A name this module does not declare answers from the other
 // modules' codecs (sema_derive_foreign_ready).
-derive_implements: fn(ast_names: names_mod.NameTable, readiness: ^DeriveReadiness, items: [foundation.Item], name: String) -> Bool {
-    if derive_key_supplies(readiness.indexes[readiness.module], name, readiness.trait_name) {
+derive_implements: fn(ast_names: names_mod.NameTable, index: shared3.DeriveItemIndex, readiness: DeriveReadiness, relied_on: ^[Int], items: [foundation.Item], name: String) -> Bool {
+    if derive_key_supplies(index, name, readiness.trait_name) {
         return true
     }
     if derive_candidate(readiness, name) == .Val(node) {
-        readiness.relied_on.push(node)
+        relied_on.push(node)
         return true
     }
     if shared3.derive_builtin_supports(name, readiness.trait_name) { return true }
-    if derive_has_trait_impl(readiness.indexes[readiness.module], name, readiness.trait_name) {
+    if derive_has_trait_impl(index, name, readiness.trait_name) {
         return true
     }
-    position: derive_nominal_row(readiness.indexes[readiness.module], name) ?? return derive_foreign_ready(^readiness, name)
+    position: derive_nominal_row(index, name) ?? return derive_foreign_ready(readiness, ^relied_on, name)
     if items[position] == {
         .Struct(definition) -> shared3.derive_has_name(ast_names, definition.derives, readiness.trait_name)
         .Enum(definition) -> shared3.derive_has_name(ast_names, definition.derives, readiness.trait_name)
@@ -4323,14 +4321,137 @@ derive_implements: fn(ast_names: names_mod.NameTable, readiness: ^DeriveReadines
 // A codec of a type another module declares: the graph's fixed point
 // candidate of that name (`global`), else the codec the other modules give it.
 // No other capability reaches across modules.
-derive_foreign_ready: fn(readiness: ^DeriveReadiness, name: String) -> Bool {
+derive_foreign_ready: fn(readiness: DeriveReadiness, relied_on: ^[Int], name: String) -> Bool {
     if !owned_traits.owned_trait_codec(readiness.trait_name) { return false }
     leaf: foundation.symbol_key_leaf(name)
     if readiness.global && derive_candidate(readiness, leaf) == .Val(node) {
-        readiness.relied_on.push(node)
+        relied_on.push(node)
         return true
     }
     codec_names_has(readiness.foreign, readiness.trait_name, leaf) || codec_names_tree_has(readiness.foreign, readiness.trait_name, leaf)
+}
+
+priv derive_syntax_native_ordering_ready: fn(ty: foundation.Type) -> Bool {
+    if ty == {
+        .Int | .IntN(_, _) | .Bool | .String | .Char | .Float | .Float32 -> true
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) -> derive_syntax_native_ordering_ready(inner)
+        .Result(ok, err) -> derive_syntax_native_ordering_ready(ok) && derive_syntax_native_ordering_ready(err)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if !derive_syntax_native_ordering_ready(field.ty) { return false }
+            }
+            true
+        }
+        .Never -> false
+        .Named(name) -> name == "U8" || name == "Ordering"
+        .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+priv derive_syntax_type_ready_check: fn(ast_names: names_mod.NameTable, index: shared3.DeriveItemIndex, readiness: DeriveReadiness, relied_on: ^[Int], items: [foundation.Item], ty: foundation.Type, type_params: [foundation.TypeParam]) -> Bool {
+    comparable: readiness.trait_name == "Comparable"
+    codec: owned_traits.owned_trait_codec(readiness.trait_name)
+    if ty == {
+        .List(inner) | .Option(inner) | .FixedList(inner, _) -> if comparable { derive_syntax_native_ordering_ready(ty) } else { derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, inner, type_params) }
+        .Result(ok, err) -> {
+            if codec { return false }
+            if comparable { derive_syntax_native_ordering_ready(ty) } else { derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, ok, type_params) && derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, err, type_params) }
+        }
+        .Map(key, _, value) -> !comparable && (!codec || key == foundation.Type.String) && derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, key, type_params) && derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, value, type_params)
+        .Tuple(fields) -> {
+            if codec { return false }
+            if comparable { return derive_syntax_native_ordering_ready(ty) }
+            loop field in fields {
+                if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, field.ty, type_params) { return false }
+            }
+            true
+        }
+        .Union(members) -> {
+            if comparable { return derive_syntax_native_ordering_ready(ty) }
+            loop member in members {
+                if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, member, type_params) { return false }
+            }
+            true
+        }
+        .Apply(name, args) -> {
+            if comparable { return false }
+            if !derive_implements(ast_names, index, readiness, ^relied_on, items, name) { return false }
+            loop arg in args {
+                if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, arg, type_params) { return false }
+            }
+            true
+        }
+        .Tagged(_, inner) | .Case(_, inner) -> {
+            if codec { return false }
+            if comparable { derive_syntax_native_ordering_ready(ty) } else { derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, inner, type_params) }
+        }
+        .InlineRange(inner, _, _) -> derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, inner, type_params)
+        .Quantity(inner, _) -> !codec && derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, inner, type_params)
+        .Named(name) -> {
+            loop param in type_params {
+                if names_mod.ast_name_text(ast_names, param.name) == name { return codec || param.bounds.contains(readiness.trait_name) }
+            }
+            derive_implements(ast_names, index, readiness, ^relied_on, items, name)
+        }
+        .Never -> {
+            loop param in type_params {
+                if names_mod.ast_name_text(ast_names, param.name) == "Never" { return codec || param.bounds.contains(readiness.trait_name) }
+            }
+            derive_implements(ast_names, index, readiness, ^relied_on, items, "Never")
+        }
+        .Float | .Float32 -> !comparable
+        .Int | .Bool | .String | .Char | .IntN(_, _) -> true
+        .Measure(_) -> !codec
+        .Shared(_) | .TraitObject(_) | .Fn(_, _, _, _, _, _) -> false
+    }
+}
+
+priv derive_fields_ready_check: fn(ast_names: names_mod.NameTable, index: shared3.DeriveItemIndex, readiness: DeriveReadiness, relied_on: ^[Int], items: [foundation.Item], item: foundation.Item) -> Bool {
+    if item == {
+        .Struct(definition) -> {
+            loop field in definition.fields {
+                if field.computed != None { skip }
+                if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, field.ty, definition.type_params) {
+                    return false
+                }
+            }
+            true
+        }
+        .Enum(definition) -> {
+            loop shared in definition.fields {
+                if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, shared.ty, definition.type_params) {
+                    return false
+                }
+            }
+            loop variant in definition.variants {
+                if variant.payload == {
+                    .Unit -> {}
+                    .Single(ty, _) -> {
+                        if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, ty, definition.type_params) {
+                            return false
+                        }
+                    }
+                    .Named(fields) -> {
+                        loop field in fields {
+                            if !derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, field.ty, definition.type_params) {
+                                return false
+                            }
+                        }
+                    }
+                }
+            }
+            true
+        }
+        .TypeAlias(definition) -> {
+            derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, definition.target, definition.type_params)
+        }
+        .Distinct(definition) -> {
+            if owned_traits.owned_trait_codec(readiness.trait_name) {
+                derive_syntax_type_ready_check(ast_names, index, readiness, ^relied_on, items, definition.base, [foundation.TypeParam]{})
+            } else { false }
+        }
+        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
+    }
 }
 
 derive_native_ordering_ready: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
@@ -4350,55 +4471,69 @@ derive_native_ordering_ready: fn(type_table: foundation.Interner, type_delta: [f
     }
 }
 
-derive_type_ready: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, readiness: ^DeriveReadiness, items: [foundation.Item], ty: foundation.TypeID, type_params: [foundation.TypeParam]) -> Bool {
+derive_type_ready: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, index: shared3.DeriveItemIndex, readiness: ^DeriveReadiness, items: [foundation.Item], ty: foundation.TypeID, type_params: [foundation.TypeParam]) -> Bool {
     comparable: readiness.trait_name == "Comparable"
     // A codec has no wire form for a Result, a tuple, a tagged or quantity
     // carrier, a compile-time measure, or a map keyed by anything but `String`.
     codec: owned_traits.owned_trait_codec(readiness.trait_name)
     if foundation.types_view(type_table, type_delta, ty) == {
-        .List(inner) | .Option(inner) | .FixedList(inner, _) -> if comparable { derive_native_ordering_ready(type_table, type_delta, ty) } else { derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, inner, type_params) }
+        .List(inner) | .Option(inner) | .FixedList(inner, _) -> if comparable { derive_native_ordering_ready(type_table, type_delta, ty) } else { derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, inner, type_params) }
         .Result(ok, err) -> {
             if codec { return false }
-            if comparable { derive_native_ordering_ready(type_table, type_delta, ty) } else { derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, ok, type_params) && derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, err, type_params) }
+            if comparable { derive_native_ordering_ready(type_table, type_delta, ty) } else { derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, ok, type_params) && derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, err, type_params) }
         }
-        .Map(key, _, value) -> !comparable && (!codec || key == foundation.TYPE_ID_STRING) && derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, key, type_params) && derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, value, type_params)
+        .Map(key, _, value) -> !comparable && (!codec || key == foundation.TYPE_ID_STRING) && derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, key, type_params) && derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, value, type_params)
         .Tuple(fields) -> {
             if codec { return false }
             if comparable { return derive_native_ordering_ready(type_table, type_delta, ty) }
             loop field in fields {
-                if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, field.ty, type_params) { return false }
+                if !derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, field.ty, type_params) { return false }
             }
             true
         }
         .Union(members) -> {
             if comparable { return derive_native_ordering_ready(type_table, type_delta, ty) }
             loop member in members {
-                if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, member, type_params) { return false }
+                if !derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, member, type_params) { return false }
             }
             true
         }
         .Apply(name, args) -> {
             if comparable { return false }
-            if !derive_implements(ast_names, ^readiness, items, name) { return false }
+            ^relied: replace(^readiness.relied_on, [Int]{})
+            ok_head: derive_implements(ast_names, index, readiness, ^relied, items, name)
+            readiness.relied_on = relied
+            if !ok_head { return false }
             loop arg in args {
-                if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, arg, type_params) { return false }
+                if !derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, arg, type_params) { return false }
             }
             true
         }
         .Tagged(_, inner) | .Case(_, inner) -> {
             if codec { return false }
-            if comparable { derive_native_ordering_ready(type_table, type_delta, ty) } else { derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, inner, type_params) }
+            if comparable { derive_native_ordering_ready(type_table, type_delta, ty) } else { derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, inner, type_params) }
         }
-        .InlineRange(inner, _, _) -> derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, inner, type_params)
-        .Quantity(inner, _) -> !codec && derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, inner, type_params)
-        .Named(_) | .Never -> {
-            name: foundation.type_written_head(foundation.types_syntax(type_table, type_delta, ty))
+        .InlineRange(inner, _, _) -> derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, inner, type_params)
+        .Quantity(inner, _) -> !codec && derive_type_ready(type_table, type_delta, ast_names, index, ^readiness, items, inner, type_params)
+        .Named(name) -> {
             // A wire-reaching type parameter gains the codec bound on the
             // generated impl (S55), so it never blocks a codec.
             loop param in type_params {
                 if names_mod.ast_name_text(ast_names, param.name) == name { return codec || param.bounds.contains(readiness.trait_name) }
             }
-            derive_implements(ast_names, ^readiness, items, name)
+            ^relied: replace(^readiness.relied_on, [Int]{})
+            ok: derive_implements(ast_names, index, readiness, ^relied, items, name)
+            readiness.relied_on = relied
+            ok
+        }
+        .Never -> {
+            loop param in type_params {
+                if names_mod.ast_name_text(ast_names, param.name) == "Never" { return codec || param.bounds.contains(readiness.trait_name) }
+            }
+            ^relied: replace(^readiness.relied_on, [Int]{})
+            ok: derive_implements(ast_names, index, readiness, ^relied, items, "Never")
+            readiness.relied_on = relied
+            ok
         }
         .Float | .Float32 -> !comparable
         .Int | .Bool | .String | .Char | .IntN(_, _) -> true
@@ -4407,61 +4542,11 @@ derive_type_ready: fn(type_table: foundation.Interner, type_delta: [foundation.I
     }
 }
 
-derive_fields_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, readiness: ^DeriveReadiness, items: [foundation.Item], item: foundation.Item) -> Bool {
-    if item == {
-        .Struct(definition) -> {
-            loop field in definition.fields {
-                if field.computed != None { skip }
-                ty_id: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, ty_id, definition.type_params) {
-                    return false
-                }
-            }
-            true
-        }
-        .Enum(definition) -> {
-            loop shared in definition.fields {
-                ty_id2: foundation.types_intern_syntax(type_table, ^type_delta, shared.ty)
-                if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, ty_id2, definition.type_params) {
-                    return false
-                }
-            }
-            loop variant in definition.variants {
-                if variant.payload == {
-                    .Unit -> {}
-                    .Single(ty, _) -> {
-                        ty_id3: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                        if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, ty_id3, definition.type_params) {
-                            return false
-                        }
-                    }
-                    .Named(fields) -> {
-                        loop field in fields {
-                            ty_id4: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                            if !derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, ty_id4, definition.type_params) {
-                                return false
-                            }
-                        }
-                    }
-                }
-            }
-            true
-        }
-        // A type alias, a node of the graph's codec fixed point only
-        // (sema_derive_codec_ready), has the codec of the type it names; a
-        // distinct type, a codec node only, codes as its base.
-        .TypeAlias(definition) -> {
-            interned_ty_5: foundation.types_intern_syntax(type_table, ^type_delta, definition.target)
-            derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, interned_ty_5, definition.type_params)
-        }
-        .Distinct(definition) -> {
-            if owned_traits.owned_trait_codec(readiness.trait_name) {
-                base_ty_id: foundation.types_intern_syntax(type_table, ^type_delta, definition.base)
-                derive_type_ready(type_table, type_delta, ast_names, ^readiness, items, base_ty_id, [foundation.TypeParam]{})
-            } else { false }
-        }
-        .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
-    }
+derive_fields_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, index: shared3.DeriveItemIndex, readiness: ^DeriveReadiness, items: [foundation.Item], item: foundation.Item) -> Bool {
+    ^relied: replace(^readiness.relied_on, [Int]{})
+    ok: derive_fields_ready_check(ast_names, index, readiness, ^relied, items, item)
+    readiness.relied_on = relied
+    ok
 }
 
 // Every node that relied on a failed node fails in turn, transitively.
@@ -4530,21 +4615,24 @@ derive_foreign_scan_spawn: fn(type_table: foundation.Interner, type_delta: ^[fou
     }
 }
 
-// One codec's graph-wide fixed point, into `ready`: a type has it when it
-// asks for it explicitly or writes it (`readiness.foreign`), or when the
-// structural auto-derive selects it over every module at once, as
-// sema_derive_auto_selected does over one, a type alias when the type it
-// names does. Each candidate's fields are read against its own module.
-derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, readiness: ^DeriveReadiness, inputs: [shared3.RegistrationModuleInput], trait_name: String, ready: ^shared3.CodecNames) {
-    readiness.trait_name = trait_name.copy()
-    readiness.candidate_names = names_mod.name_table_sized(inputs.len() * 4 + 4)
-    readiness.candidate_nodes = [Int]{-1}
-    readiness.foreign = shared3.CodecNames{names: names_mod.name_table_sized(16)}
+priv DeriveCodecCandidateRow: struct {
+    name: String,
+    module_index: Int,
+    position: Int,
+}
+
+priv DeriveCodecCollectPart: struct {
+    written: [String],
+    candidates: [DeriveCodecCandidateRow],
+}
+
+priv derive_codec_collect_range: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, indexes: [shared3.DeriveItemIndex], inputs: [shared3.RegistrationModuleInput], trait_name: String, from: Int, to: Int) -> DeriveCodecCollectPart {
+    ^type_delta: [foundation.InternerDelta]{}
     ^written: [String]{}
-    ^names: [String]{}
-    ^node_modules: [Int]{}
-    ^node_positions: [Int]{}
-    loop (module_index, input) in inputs {
+    ^candidates: [DeriveCodecCandidateRow]{}
+    loop module_index in from..<to {
+        input: inputs[module_index]
+        mod_index: indexes[module_index]
         loop (position, item) in input.program.items {
             ^name: ""
             ^requested: false
@@ -4579,31 +4667,55 @@ derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation
                     skip
                 }
             }
-            if asked || derive_has_trait_impl(readiness.indexes[module_index], name, trait_name) {
+            if asked || derive_has_trait_impl(mod_index, name, trait_name) {
                 written.push(name)
                 skip
             }
-            if !requested || derive_candidate(readiness, name) != None || derive_has_codec_method(readiness.indexes[module_index], name, trait_name) {
+            if !requested || derive_has_codec_method(mod_index, name, trait_name) {
                 skip
             }
-            derive_candidate_add(^readiness, name, names.len())
-            names.push(name)
-            node_modules.push(module_index)
-            node_positions.push(position)
+            candidates.push(DeriveCodecCandidateRow{name: name, module_index: module_index, position: position})
         }
+    }
+    DeriveCodecCollectPart{written: written, candidates: candidates}
+}
+
+// One codec's graph-wide fixed point, into `ready`: a type has it when it
+// asks for it explicitly or writes it (`readiness.foreign`), or when the
+// structural auto-derive selects it over every module at once, as
+// sema_derive_auto_selected does over one, a type alias when the type it
+// names does. Each candidate's fields are read against its own module.
+derive_codec_ready: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, indexes: [shared3.DeriveItemIndex], readiness: ^DeriveReadiness, inputs: [shared3.RegistrationModuleInput], trait_name: String, ready: ^shared3.CodecNames, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    readiness.trait_name = trait_name.copy()
+    readiness.candidate_names = names_mod.name_table_sized(inputs.len() * 4 + 4)
+    readiness.candidate_nodes = [Int]{-1}
+    readiness.foreign = shared3.CodecNames{names: names_mod.name_table_sized(16)}
+    ^written: [String]{}
+    ^names: [String]{}
+    ^node_modules: [Int]{}
+    ^node_positions: [Int]{}
+    ^part: derive_codec_collect_range(type_table, ast_names, indexes, inputs, trait_name, 0, inputs.len())
+    written = replace(^part.written, [String]{})
+    loop i in 0..<part.candidates.len() {
+        if derive_candidate(readiness, part.candidates[i].name) != None { skip }
+        derive_candidate_add(^readiness, part.candidates[i].name, names.len())
+        names.push(replace(^part.candidates[i].name, ""))
+        node_modules.push(part.candidates[i].module_index)
+        node_positions.push(part.candidates[i].position)
     }
     loop leaf in written { shared3.codec_names_add(^readiness.foreign, trait_name, leaf) }
     ^failed: [Bool]{}
     ^dependents: [[Int]]{}
+    failed.try_reserve(names.len()) !! ()
+    dependents.try_reserve(names.len()) !! ()
     loop _ in names {
         failed.push(false)
         dependents.push([Int]{})
     }
     loop (node, module_index) in node_modules {
-        readiness.module = module_index
-        readiness.relied_on = [Int]{}
-        if derive_fields_ready(type_table, ^type_delta, ast_names, ^readiness, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
-            loop dependency in readiness.relied_on {
+        ^relied_on: [Int]{}
+        if derive_fields_ready_check(ast_names, indexes[module_index], readiness, ^relied_on, inputs[module_index].program.items, inputs[module_index].program.items[node_positions[node]]) {
+            loop dependency in relied_on {
                 if dependency != node { dependents[dependency].push(node) }
             }
         } else { failed[node] = true }
@@ -5908,9 +6020,10 @@ derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
 // unless `#!Codable` refuses it.
 // The result holds the names of the selected declarations.
 derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], index: DeriveItemIndex, trait_name: String, foreign: CodecNames) -> names_mod.NameTable {
-    ^readiness: DeriveReadiness{indexes: [DeriveItemIndex]{index}, module: 0, trait_name: trait_name.copy(), candidate_names: names_mod.name_table_sized(items.len() + 1), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: foreign.copy(), global: false}
+    ^readiness: DeriveReadiness{trait_name: trait_name.copy(), candidate_names: names_mod.name_table_sized(items.len() + 1), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: foreign.copy(), global: false}
     ^names: [String]{}
-    nodes: [loop item in items {
+    ^node_positions: [Int]{}
+    loop (position, item) in items {
         ^name: ""
         ^requested: false
         if item == {
@@ -5936,18 +6049,18 @@ derive_auto_selected: fn(type_table: foundation.Interner, type_delta: ^[foundati
         }
         derive_candidate_add(^readiness, name, names.len())
         names.push(name)
-        item.copy()
-    }]
+        node_positions.push(position)
+    }
     ^failed: [Bool]{}
     ^dependents: [[Int]]{}
     loop _ in names {
         failed.push(false)
         dependents.push([Int]{})
     }
-    loop (node, item) in nodes {
-        readiness.relied_on = [Int]{}
-        if derive_fields_ready(type_table, ^type_delta, ast_names, ^readiness, items, item) {
-            loop dependency in readiness.relied_on {
+    loop (node, position) in node_positions {
+        ^relied_on: [Int]{}
+        if derive_fields_ready_check(ast_names, index, readiness, ^relied_on, items, items[position]) {
+            loop dependency in relied_on {
                 if dependency != node { dependents[dependency].push(node) }
             }
         } else { failed[node] = true }
@@ -5965,13 +6078,13 @@ derive_foreign_codecs: fn(type_table: foundation.Interner, type_delta: ^[foundat
     ^held_names: [[String]]{}
     workers: threads_mod.compiler_threads_admit(threads, inputs.len(), inputs.len(), 32, 0, 0)
     if workers <= 1 {
-        done: derive_foreign_scan_range(type_table, ast_names, inputs, 0, inputs.len())
-        indexes = done.indexes.move()
-        held_names = done.held_names.move()
+        ^done: derive_foreign_scan_range(type_table, ast_names, inputs, 0, inputs.len())
+        indexes = replace(^done.indexes, [DeriveItemIndex]{})
+        held_names = replace(^done.held_names, [[String]]{})
     } else { derive_foreign_scan_spawn(type_table, ^type_delta, ast_names, inputs, 0, workers, ^indexes, ^held_names)! }
-    ^readiness: DeriveReadiness{indexes: indexes.move(), module: 0, trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: CodecNames{}, global: true}
+    ^readiness: DeriveReadiness{trait_name: "", candidate_names: names_mod.name_table_sized(4), candidate_nodes: [Int]{-1}, relied_on: [Int]{}, foreign: CodecNames{}, global: true}
     ^ready: CodecNames{names: names_mod.name_table_sized(inputs.len() * 4 + 4)}
-    loop codec in DERIVE_CODEC_METHODS { derive_codec_ready(type_table, ^type_delta, ast_names, ^readiness, inputs, codec.name, ^ready) }
+    loop codec in DERIVE_CODEC_METHODS { derive_codec_ready(type_table, ^type_delta, ast_names, indexes, ^readiness, inputs, codec.name, ^ready, threads: threads) }
     tables: [loop names in held_names {
         ^table: CodecNames{names: names_mod.name_table_sized(names.len() + 3)}
         loop name in names {
@@ -5982,9 +6095,38 @@ derive_foreign_codecs: fn(type_table: foundation.Interner, type_delta: ^[foundat
                 }
             }
         }
-        table.move()
+        table
     }]
     tables
+}
+
+priv derive_held_syntax_type_names: fn(ty: foundation.Type, names: ^[String]) {
+    if ty == {
+        .Never -> names.push("Never")
+        .Named(name) -> names.push(foundation.symbol_key_leaf(name))
+        .Apply(name, args) -> {
+            names.push(foundation.symbol_key_leaf(name))
+            loop arg in args { derive_held_syntax_type_names(arg, ^names) }
+        }
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> {
+            derive_held_syntax_type_names(inner, ^names)
+        }
+        .Map(key, _, value) -> {
+            derive_held_syntax_type_names(key, ^names)
+            derive_held_syntax_type_names(value, ^names)
+        }
+        .Result(ok, err) -> {
+            derive_held_syntax_type_names(ok, ^names)
+            derive_held_syntax_type_names(err, ^names)
+        }
+        .Tuple(fields) -> {
+            loop field in fields { derive_held_syntax_type_names(field.ty, ^names) }
+        }
+        .Union(members) -> {
+            loop member in members { derive_held_syntax_type_names(member, ^names) }
+        }
+        .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> {}
+    }
 }
 
 // The nominal leaf names a declaration's stored fields, variant payloads,
@@ -5993,35 +6135,22 @@ derive_held_type_names: fn(type_table: foundation.Interner, type_delta: ^[founda
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                ty_id: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                if field.computed == None { codec_type_names(type_table, type_delta, ty_id, ^names) }
+                if field.computed == None { derive_held_syntax_type_names(field.ty, ^names) }
             }
         }
         .Enum(definition) -> {
             loop variant in definition.variants {
                 if variant.payload == {
                     .Unit -> {}
-                    .Single(ty, _) -> {
-                        interned_ty_7: foundation.types_intern_syntax(type_table, ^type_delta, ty)
-                        codec_type_names(type_table, type_delta, interned_ty_7, ^names)
-                    }
+                    .Single(ty, _) -> derive_held_syntax_type_names(ty, ^names)
                     .Named(fields) -> {
-                        loop field in fields {
-                            interned_ty_8: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
-                            codec_type_names(type_table, type_delta, interned_ty_8, ^names)
-                        }
+                        loop field in fields { derive_held_syntax_type_names(field.ty, ^names) }
                     }
                 }
             }
         }
-        .Distinct(definition) -> {
-            interned_ty_9: foundation.types_intern_syntax(type_table, ^type_delta, definition.base)
-            codec_type_names(type_table, type_delta, interned_ty_9, ^names)
-        }
-        .TypeAlias(definition) -> {
-            interned_ty_10: foundation.types_intern_syntax(type_table, ^type_delta, definition.target)
-            codec_type_names(type_table, type_delta, interned_ty_10, ^names)
-        }
+        .Distinct(definition) -> derive_held_syntax_type_names(definition.base, ^names)
+        .TypeAlias(definition) -> derive_held_syntax_type_names(definition.target, ^names)
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
 }
@@ -6042,8 +6171,27 @@ derive_expand_builtin_items: fn(type_table: foundation.Interner, type_delta: ^[f
 // sema_derive_expand_builtin_items, its template expansions taken from or
 // kept in `memo`. `tables` are the module's whose `items` these are, and
 // `imports` the templates copied into them (SemaDeriveImports).
-derive_expand_builtin_items_with: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports) {
-    facts: derive_item_index(ast_names, items)
+derive_expand_builtin_items_with: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports, known_facts: DeriveItemIndex?{None}) {
+    ^has_nominal: false
+    loop item in items {
+        if item == {
+            .Struct(_) | .Enum(_) | .Distinct(_) -> {
+                has_nominal = true
+                break
+            }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    if !has_nominal { return }
+    if known_facts == .Val(kf) {
+        derive_expand_builtin_items_indexed(type_table, ^type_delta, ^ast_names, ^tables, ^items, ^diagnostics, ^memo, ^imports, kf)
+    } else {
+        facts: derive_item_index(ast_names, items)
+        derive_expand_builtin_items_indexed(type_table, ^type_delta, ^ast_names, ^tables, ^items, ^diagnostics, ^memo, ^imports, facts)
+    }
+}
+
+priv derive_expand_builtin_items_indexed: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic], memo: ^DeriveMemo, imports: ^DeriveImports, facts: DeriveItemIndex) {
     auto_equatable: derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Equatable", CodecNames{})
     auto_comparable: derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Comparable", CodecNames{})
     ^generated: [foundation.Item]{}

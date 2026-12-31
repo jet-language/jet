@@ -15,6 +15,7 @@ use {
     type_i_ds: jet_foundation.type_i_ds
     type_id_ops: jet_foundation.type_id_ops
     types_mod: jet_foundation.types
+    views_mod: jet_foundation.views
 }
 
 // References are cold between liveness and the end of the effect solve.
@@ -3123,23 +3124,182 @@ priv(package) sema_body_signature_changed: fn(old: foundation.FnBody, fresh: fou
     old.receiver_footprint != fresh.receiver_footprint || !function_view_maps_equal(old.return_view_provenance, fresh.return_view_provenance)
 }
 
+priv UnkeyedSplicePlan: struct {
+    mode: Int,
+    pos: Int{0},
+    del_len: Int{0},
+    add_start: Int{0},
+    add_end: Int{0},
+}
+
+priv plan_unkeyed_splice_eq: fn<T>(held: [T], before: [T], fresh: [T], has_prior: Bool, eq: fn(T, T) -> Bool) -> UnkeyedSplicePlan? {
+    if !has_prior {
+        if fresh.len() == 0 { return Val(UnkeyedSplicePlan{mode: 0}) }
+        if held.len() == 0 { return Val(UnkeyedSplicePlan{mode: 1}) }
+        return None
+    }
+    b_len: before.len()
+    f_len: fresh.len()
+    min_len: if b_len < f_len { b_len } else { f_len }
+    ^prefix: 0
+    loop prefix < min_len && eq(before[prefix], fresh[prefix]) { prefix += 1 }
+    if prefix == b_len && prefix == f_len { return Val(UnkeyedSplicePlan{mode: 0}) }
+    ^suffix: 0
+    loop suffix < min_len - prefix && eq(before[b_len - 1 - suffix], fresh[f_len - 1 - suffix]) { suffix += 1 }
+    b_mid_len: b_len - prefix - suffix
+    f_mid_start: prefix
+    f_mid_end: f_len - suffix
+    if b_mid_len == 0 {
+        if held.len() == 0 && b_len == 0 { return Val(UnkeyedSplicePlan{mode: 1}) }
+        return None
+    }
+    if b_mid_len > held.len() { return None }
+    ^match_pos: -1
+    ^matches: 0
+    limit: held.len() - b_mid_len + 1
+    loop start in 0..<limit {
+        ^ok: true
+        loop k in 0..<b_mid_len {
+            if !eq(held[start + k], before[prefix + k]) {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            match_pos = start
+            matches += 1
+            if matches > 1 { return None }
+        }
+    }
+    if matches != 1 { return None }
+    // Verify common prefix appears in order before `match_pos` and common
+    // suffix appears in order after `match_pos + b_mid_len`.
+    ^p_at: 0
+    loop i in 0..<match_pos {
+        if p_at < prefix && eq(held[i], before[p_at]) { p_at += 1 }
+    }
+    if p_at != prefix { return None }
+    ^s_at: 0
+    s_base: b_len - suffix
+    loop i in (match_pos + b_mid_len)..<held.len() {
+        if s_at < suffix && eq(held[i], before[s_base + s_at]) { s_at += 1 }
+    }
+    if s_at != suffix { return None }
+    Val(UnkeyedSplicePlan{mode: 2, pos: match_pos, del_len: b_mid_len, add_start: f_mid_start, add_end: f_mid_end})
+}
+
+priv diag_eq: fn(a: foundation.Diagnostic, b: foundation.Diagnostic) -> Bool { a == b }
+
+priv copy_event_eq: fn(a: Event, b: Event) -> Bool { a == b }
+
+priv dsl_evaluation_equal: fn(left: DSLEvaluation, right: DSLEvaluation) -> Bool {
+    left.module_identity == right.module_identity &&
+        left.key == right.key &&
+        left.type_name == right.type_name &&
+        left.source_file == right.source_file &&
+        views_mod.ast_expr_equal(left.source_tables, left.source_expression, right.source_tables, right.source_expression) &&
+        left.expression == right.expression &&
+        left.ty == right.ty &&
+        left.reachable_function_keys == right.reachable_function_keys &&
+        left.dependencies == right.dependencies &&
+        left.span == right.span &&
+        left.code == right.code &&
+        left.what == right.what &&
+        left.fix == right.fix
+}
+
+priv comptime_request_equal: fn(left: ComptimeRequest, right: ComptimeRequest) -> Bool {
+    if left.callee_key != right.callee_key || left.module_identity != right.module_identity || left.args != right.args || left.span != right.span {
+        return false
+    }
+    if left.dsl == {
+        .None -> right.dsl == None
+        .Val(ld) -> if right.dsl == .Val(rd) { dsl_evaluation_equal(ld, rd) } else { false }
+    }
+}
+
+priv apply_unkeyed_splice: fn<T>(held: ^[T], fresh: ^[T], plan: UnkeyedSplicePlan) {
+    if plan.mode == 0 { return }
+    if plan.mode == 1 {
+        held = foundation.compiler_take_rows<T>(^fresh)
+        return
+    }
+    ^old_rows: foundation.compiler_take_rows<T>(^held)
+    ^new_rows: foundation.compiler_take_rows<T>(^fresh)
+    old_rows.reverse()
+    new_rows.reverse()
+    ^out: [T]{}
+    out.try_reserve(old_rows.len() - plan.del_len + (plan.add_end - plan.add_start)) !! ()
+    loop _ in 0..<plan.pos {
+        item: old_rows.pop() ?? break
+        out.push(item)
+    }
+    loop _ in 0..<plan.del_len { ^_: old_rows.pop() }
+    loop _ in 0..<plan.add_start { ^_: new_rows.pop() }
+    loop _ in plan.add_start..<plan.add_end {
+        item: new_rows.pop() ?? break
+        out.push(item)
+    }
+    loop old_rows.len() > 0 {
+        item: old_rows.pop() ?? break
+        out.push(item)
+    }
+    held = out
+}
+
 // A demand pass returns the same checked rows as a module pass, but only
 // for the selected functions. Prove their old contribution against the
-// unstamped table. If an unkeyed aggregate changes, replace this module
-// instead; never retain a partial merge or guess which diagnostics to drop.
+// unstamped table. If an unkeyed aggregate changes unambiguously (unique
+// contiguous owner slice or empty baseline), splice it atomically; otherwise
+// replace this module instead; never retain a partial merge or guess which
+// diagnostics to drop.
 priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [String], replay: [ModuleBodyRows], prior: Int, fresh: ^ModuleBodyRows) -> Bool {
     if result.faults.len() > 0 || !fresh.complete || fresh.eval_answers.len() > 0 { return false }
-    // A keyed module has no unkeyed contributions. Read its old rows in
-    // place. A replay additionally proves the old aggregates and bodies.
-    if prior < 0 {
-        if fresh.diagnostics.len() > 0 || fresh.comptime_requests.len() > 0 || fresh.exact_int_reachable || fresh.copy_events.len() > 0 { return false }
+    has_prior: prior >= 0
+    // Validate unkeyed aggregates BEFORE mutating `result`.
+    if !has_prior {
         if fresh.incomplete_reasons.len() > 0 || fresh.injected_function_keys.len() > 0 || fresh.tests.len() > 0 { return false }
     } else {
         if !replay[prior].complete || replay[prior].functions.len() != fresh.functions.len() || replay[prior].eval_answers.len() > 0 { return false }
-        if replay[prior].diagnostics != fresh.diagnostics { return false }
-        if !comptime_requests_equal(replay[prior].comptime_requests, fresh.comptime_requests) || replay[prior].exact_int_reachable != fresh.exact_int_reachable || replay[prior].copy_events != fresh.copy_events { return false }
         if replay[prior].incomplete_reasons != fresh.incomplete_reasons || replay[prior].injected_function_keys != fresh.injected_function_keys || replay[prior].tests != fresh.tests { return false }
     }
+    // `exact_int_reachable` is a monotonic OR across all bodies in the module.
+    next_exact_int: if !has_prior {
+        if !result.exact_int_reachable {
+            fresh.exact_int_reachable
+        } else if fresh.exact_int_reachable {
+            true
+        } else {
+            return false
+        }
+    } else if replay[prior].exact_int_reachable == fresh.exact_int_reachable {
+        result.exact_int_reachable
+    } else if fresh.exact_int_reachable {
+        true
+    } else {
+        return false
+    }
+    diag_plan: plan_unkeyed_splice_eq<foundation.Diagnostic>(
+        result.diagnostics,
+        if has_prior { replay[prior].diagnostics } else { [foundation.Diagnostic]{} },
+        fresh.diagnostics,
+        has_prior,
+        diag_eq,
+    ) ?? return false
+    req_plan: plan_unkeyed_splice_eq<ComptimeRequest>(
+        result.comptime_requests,
+        if has_prior { replay[prior].comptime_requests } else { [ComptimeRequest]{} },
+        fresh.comptime_requests,
+        has_prior,
+        comptime_request_equal,
+    ) ?? return false
+    copy_plan: plan_unkeyed_splice_eq<Event>(
+        result.copy_events,
+        if has_prior { replay[prior].copy_events } else { [Event]{} },
+        fresh.copy_events,
+        has_prior,
+        copy_event_eq,
+    ) ?? return false
     slots: slots2(result.functions)
     ^owned: [Int:Bool]{}
     loop key in keys {
@@ -3190,6 +3350,11 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
     before: if prior < 0 { [loop slot in held if owned.has_key(slot) { slot }] } else { [loop source in replay[prior].comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }] }
     after: [loop source in fresh.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
     if !replace_owner_rows<ComptimeBodySource>(^result.comptime_body_sources, ^fresh.comptime_body_sources, owned, held, before, after, false) { return false }
+    // All keyed and unkeyed proofs succeeded; commit unkeyed splices atomically.
+    result.exact_int_reachable = next_exact_int
+    apply_unkeyed_splice<foundation.Diagnostic>(^result.diagnostics, ^fresh.diagnostics, diag_plan)
+    apply_unkeyed_splice<ComptimeRequest>(^result.comptime_requests, ^fresh.comptime_requests, req_plan)
+    apply_unkeyed_splice<Event>(^result.copy_events, ^fresh.copy_events, copy_plan)
     loop fresh.functions.len() > 0 {
         body: fresh.functions.pop() ?? break
         slot: comptime_key_row(slots, body.key) ?? -1

@@ -61,10 +61,10 @@ LinkListsPruneOut: struct {
     tables: [Int:Int],
 }
 
-link_jetline_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int) -> LinkJetlineTaskOut {
-    ^owned: bytes.move()
-    ok: common.link_jetline_link(^owned, text_start, text_end)
-    LinkJetlineTaskOut{bytes: owned.move(), ok: ok}
+link_jetline_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> LinkJetlineTaskOut {
+    ^owned: bytes
+    ok: common.link_jetline_link(^owned, text_start, text_end, threads)
+    LinkJetlineTaskOut{bytes: owned, ok: ok}
 }
 
 priv LinkLiveUnits: struct {
@@ -111,7 +111,7 @@ link_lists_prune_task: fn(bytes: ^^[U8], referred: [Int], ranges: Bool, live_tab
     LinkListsPruneOut{bytes: owned.move(), tables: tables.move()}
 }
 
-link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug, groups: ^[[U8]], info: Int, abbrev: Int, line: Int, lists: Int, ranges: Int, addr: Int, text_start: Int, text_end: Int, multi: Bool) {
+link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug, groups: ^[[U8]], info: Int, abbrev: Int, line: Int, lists: Int, ranges: Int, addr: Int, text_start: Int, text_end: Int, multi: Bool, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
     live: link_debug_live_units(c, debug_value, info, line, addr, groups, text_start, text_end)
     if live.all_live {
         return
@@ -119,9 +119,9 @@ link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug
     ^live_list_tables: [Int:Bool]{}
     ^live_range_tables: [Int:Bool]{}
     planned: if addr >= 0 {
-        link_info_plan_live(groups[info], groups[abbrev], groups[addr], text_start, text_end, live.info_units, ^live_list_tables, ^live_range_tables)
+        link_info_plan_live(groups[info], groups[abbrev], groups[addr], text_start, text_end, live.info_units, ^live_list_tables, ^live_range_tables, threads)
     } else {
-        link_info_plan_live(groups[info], groups[abbrev], [U8]{}, text_start, text_end, live.info_units, ^live_list_tables, ^live_range_tables)
+        link_info_plan_live(groups[info], groups[abbrev], [U8]{}, text_start, text_end, live.info_units, ^live_list_tables, ^live_range_tables, threads)
     }
     plan: planned ?? return
     ^line_offsets: [Int:Int]{}
@@ -132,21 +132,21 @@ link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug
         lists_in: if lists >= 0 { foundation.compiler_take_rows<U8>(^groups[lists]) } else { [U8]{} }
         prune_group: #Task(.Group) {
             t_line: #Task ^^line_in {
-                link_line_prune_task(line_in, text_start, text_end, live.line_units)
+                link_line_prune_task(^^line_in, text_start, text_end, live.line_units)
             }
             t_lists: #Task ^^lists_in {
-                link_lists_prune_task(lists_in, plan.list_refs, false, live_list_tables)
+                link_lists_prune_task(^^lists_in, plan.list_refs, false, live_list_tables)
             }
             if ranges >= 0 { common.link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true, live_tables: live_range_tables) }
-            line_done: threads_mod.compiler_threads_joined(t_line)
+            ^line_done: threads_mod.compiler_threads_joined(t_line)
             if line >= 0 {
-                groups[line] = line_done.bytes.move()
-                line_offsets = line_done.offsets.move()
+                groups[line] = replace(^line_done.bytes, [U8]{})
+                line_offsets = replace(^line_done.offsets, [Int:Int]{})
             }
-            lists_done: threads_mod.compiler_threads_joined(t_lists)
+            ^lists_done: threads_mod.compiler_threads_joined(t_lists)
             if lists >= 0 {
-                groups[lists] = lists_done.bytes.move()
-                list_tables = lists_done.tables.move()
+                groups[lists] = replace(^lists_done.bytes, [U8]{})
+                list_tables = replace(^lists_done.tables, [Int:Int]{})
             }
         }
     } else {
@@ -154,7 +154,7 @@ link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug
         if lists >= 0 { common.link_lists_prune(^groups[lists], plan.list_refs, ^list_tables, live_tables: live_list_tables) }
         if ranges >= 0 { common.link_lists_prune(^groups[ranges], plan.range_refs, ^range_tables, ranges: true, live_tables: live_range_tables) }
     }
-    link_info_rewrite(^groups[info], plan, line_offsets, list_tables, range_tables)
+    link_info_rewrite(^groups[info], plan, line_offsets, list_tables, range_tables, threads)
 }
 
 // A debug group needs contiguous bytes for pruning. Hand one worker its
@@ -480,8 +480,168 @@ link_info_sums: fn(drops: [Int]) -> [Int] {
     sums
 }
 
-priv link_info_plan_live: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int, live_info_units: [Int:Bool], live_list_tables: ^[Int:Bool], live_range_tables: ^[Int:Bool]) -> LinkInfoPlan? {
+priv LinkInfoUnitSpan: struct {
+    unit: Int,
+    end: Int,
+    abbrev_off: Int,
+    all_live: Bool,
+}
+
+priv LinkInfoUnitPlan: struct {
+    ok: Bool,
+    unit: Int,
+    drops: [Int],
+    refs: [Int],
+    lines: [Int],
+    list_bases: [Int],
+    range_bases: [Int],
+    list_refs: [Int],
+    range_refs: [Int],
+    live_list_base: Int,
+    live_range_base: Int,
+}
+
+priv link_info_plan_unit: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int, span: LinkInfoUnitSpan) -> LinkInfoUnitPlan {
+    unit: span.unit
+    end: span.end
+    empty_fail: LinkInfoUnitPlan{ok: false, unit: unit, drops: [Int]{}, refs: [Int]{}, lines: [Int]{}, list_bases: [Int]{}, range_bases: [Int]{}, list_refs: [Int]{}, range_refs: [Int]{}, live_list_base: -1, live_range_base: -1}
+    table: link_debug_abbrevs(abbrev, span.abbrev_off) ?? return empty_fail
     ^plan: LinkInfoPlan{drops: [Int]{}, units: [Int]{}, refs: [Int]{}, ref_units: [Int]{}, lines: [Int]{}, list_bases: [Int]{}, range_bases: [Int]{}, list_refs: [Int]{}, range_refs: [Int]{}}
+    ^pos: unit + 12
+    ^bases: LinkUnitBases{addr: -1, lists: -1, ranges: -1}
+    // Fast path: when this compile unit's object has zero dropped sections
+    // and all of its `.debug_addr` slots lie in `[text_start, text_end)`,
+    // no subprogram in this unit is dropped and every unit-relative ref4
+    // shifts by 0. Parse only the CU DIE to capture its table-base offsets
+    // (in case an earlier unit shrank) and skip its children whole.
+    if span.all_live && pos < end {
+        cu_code: common.link_debug_uleb(info, ^pos)
+        if cu_code > 0 {
+            if table.entries.get(cu_code) == .Val(cu_entry) {
+                cu_attrs: link_info_attributes(info, table, cu_entry, pos, unit, addr, ^bases, ^plan, true)
+                if cu_attrs.next >= 0 && cu_attrs.next <= end {
+                    return LinkInfoUnitPlan{
+                        ok: true,
+                        unit: unit,
+                        drops: replace(^plan.drops, [Int]{}),
+                        refs: replace(^plan.refs, [Int]{}),
+                        lines: replace(^plan.lines, [Int]{}),
+                        list_bases: replace(^plan.list_bases, [Int]{}),
+                        range_bases: replace(^plan.range_bases, [Int]{}),
+                        list_refs: replace(^plan.list_refs, [Int]{}),
+                        range_refs: replace(^plan.range_refs, [Int]{}),
+                        live_list_base: bases.lists,
+                        live_range_base: bases.ranges,
+                    }
+                }
+            }
+        }
+        return empty_fail
+    }
+    // The level of the next DIE: the unit's children are at 1.
+    ^depth: 0
+    ^drop_start: -1
+    loop pos < end {
+        die: pos
+        code: common.link_debug_uleb(info, ^pos)
+        if code < 0 { return empty_fail }
+        if code == 0 {
+            depth -= 1
+            if depth < 0 { return empty_fail }
+            if drop_start >= 0 && depth == 1 {
+                plan.drops.push(drop_start)
+                plan.drops.push(pos)
+                drop_start = -1
+            }
+            skip
+        }
+        entry: table.entries.get(code) ?? return empty_fail
+        candidate: drop_start < 0 && depth == 1 && table.tags[entry] == 0x2e
+        body: pos
+        attrs: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, drop_start < 0 && !candidate)
+        pos = attrs.next
+        low_pc: attrs.low_pc
+        if pos < 0 || pos > end { return empty_fail }
+        if candidate {
+            if {
+                low_pc >= 0 && (low_pc < text_start || low_pc >= text_end) -> {
+                    if table.children[entry] { drop_start = die } else {
+                        plan.drops.push(die)
+                        plan.drops.push(pos)
+                    }
+                }
+                else -> {
+                    ^_: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, true)
+                }
+            }
+        }
+        if table.children[entry] { depth += 1 }
+    }
+    if pos != end || depth != 0 || drop_start >= 0 { return empty_fail }
+    // Validate CU-relative ref4 targets against this unit's own drops.
+    // Targets below `first_drop` (type DIEs emitted before subprograms)
+    // cannot fall inside a drop.
+    if plan.drops.len() > 0 {
+        sums: link_info_sums(plan.drops)
+        first_drop: plan.drops[0]
+        loop place in plan.refs {
+            target: common.link_debug_le(info, place, 4)
+            abs_target: unit + target
+            if target < 0 { return empty_fail }
+            if abs_target < first_drop { skip }
+            if link_info_dropped_before(plan.drops, sums, abs_target) < 0 {
+                return empty_fail
+            }
+        }
+    }
+    LinkInfoUnitPlan{
+        ok: true,
+        unit: unit,
+        drops: replace(^plan.drops, [Int]{}),
+        refs: replace(^plan.refs, [Int]{}),
+        lines: replace(^plan.lines, [Int]{}),
+        list_bases: replace(^plan.list_bases, [Int]{}),
+        range_bases: replace(^plan.range_bases, [Int]{}),
+        list_refs: replace(^plan.list_refs, [Int]{}),
+        range_refs: replace(^plan.range_refs, [Int]{}),
+        live_list_base: -1,
+        live_range_base: -1,
+    }
+}
+
+priv link_info_plan_range: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int, units: [LinkInfoUnitSpan], from: Int, to: Int) -> [LinkInfoUnitPlan] {
+    ^out: [LinkInfoUnitPlan]{}
+    out.try_reserve(to - from) !! ()
+    loop i in from..<to {
+        item: link_info_plan_unit(info, abbrev, addr, text_start, text_end, units[i])
+        ok: item.ok
+        out.push(item)
+        if !ok { break }
+    }
+    out
+}
+
+priv link_info_plan_parts: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int, units: [LinkInfoUnitSpan], bounds: [Int], part: Int) -> [LinkInfoUnitPlan] {
+    last: bounds.len() - 2
+    if part > last { return [LinkInfoUnitPlan]{} }
+    if part == last {
+        return link_info_plan_range(info, abbrev, addr, text_start, text_end, units, bounds[part], bounds[part + 1])
+    }
+    ^done: [LinkInfoUnitPlan]{}
+    info_plan_group: #Task(.Group) {
+        head: #Task link_info_plan_range(info, abbrev, addr, text_start, text_end, units, bounds[part], bounds[part + 1])
+        rest: link_info_plan_parts(info, abbrev, addr, text_start, text_end, units, bounds, part + 1)
+        first: threads_mod.compiler_threads_joined(head)
+        done.extend(^^first)
+        done.extend(^^rest)
+    }
+    done
+}
+
+priv link_info_plan_live: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_end: Int, live_info_units: [Int:Bool], live_list_tables: ^[Int:Bool], live_range_tables: ^[Int:Bool], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> LinkInfoPlan? {
+    ^units: [LinkInfoUnitSpan]{}
+    ^weights: [Int]{}
+    ^work: 0
     ^at: 0
     loop at < info.len() {
         unit: at
@@ -491,115 +651,276 @@ priv link_info_plan_live: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: I
         if common.link_debug_le(info, unit + 4, 2) != 5 || (Int{info[unit + 6]}) != 1 || (Int{info[unit + 7]}) != 8 {
             return None
         }
-        table: link_debug_abbrevs(abbrev, common.link_debug_le(info, unit + 8, 4)) ?? return None
-        plan.units.push(unit)
-        ^pos: unit + 12
-        ^bases: LinkUnitBases{addr: -1, lists: -1, ranges: -1}
-        // Fast path: when this compile unit's object has zero dropped sections
-        // and all of its `.debug_addr` slots lie in `[text_start, text_end)`,
-        // no subprogram in this unit is dropped and every unit-relative ref4
-        // shifts by 0. Parse only the CU DIE to capture its table-base offsets
-        // (in case an earlier unit shrank) and skip its children whole.
-        if live_info_units.get(unit) != None && pos < end {
-            cu_code: common.link_debug_uleb(info, ^pos)
-            if cu_code > 0 {
-                if table.entries.get(cu_code) == .Val(cu_entry) {
-                    cu_attrs: link_info_attributes(info, table, cu_entry, pos, unit, addr, ^bases, ^plan, true)
-                    if cu_attrs.next >= 0 && cu_attrs.next <= end {
-                        if bases.lists >= 0 { live_list_tables[bases.lists] = true }
-                        if bases.ranges >= 0 { live_range_tables[bases.ranges] = true }
-                        at = end
-                        skip
-                    }
-                }
-            }
-            return None
-        }
-        // The level of the next DIE: the unit's children are at 1.
-        ^depth: 0
-        ^drop_start: -1
-        loop pos < end {
-            die: pos
-            code: common.link_debug_uleb(info, ^pos)
-            if code < 0 { return None }
-            if code == 0 {
-                depth -= 1
-                if depth < 0 { return None }
-                if drop_start >= 0 && depth == 1 {
-                    plan.drops.push(drop_start)
-                    plan.drops.push(pos)
-                    drop_start = -1
-                }
-                skip
-            }
-            entry: table.entries.get(code) ?? return None
-            candidate: drop_start < 0 && depth == 1 && table.tags[entry] == 0x2e
-            body: pos
-            attrs: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, drop_start < 0 && !candidate)
-            pos = attrs.next
-            low_pc: attrs.low_pc
-            if pos < 0 || pos > end { return None }
-            if candidate {
-                if {
-                    low_pc >= 0 && (low_pc < text_start || low_pc >= text_end) -> {
-                        if table.children[entry] { drop_start = die } else {
-                            plan.drops.push(die)
-                            plan.drops.push(pos)
-                        }
-                    }
-                    else -> {
-                        ^_: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, true)
-                    }
-                }
-            }
-            if table.children[entry] { depth += 1 }
-        }
-        if pos != end || depth != 0 || drop_start >= 0 { return None }
+        abbrev_off: common.link_debug_le(info, unit + 8, 4)
+        all_live: live_info_units.get(unit) != None
+        units.push(LinkInfoUnitSpan{unit: unit, end: end, abbrev_off: abbrev_off, all_live: all_live})
+        w: if all_live { 1 } else { 1 + ((end - unit) >> 6) }
+        weights.push(w)
+        work += w
         at = end
     }
-    sums: link_info_sums(plan.drops)
-    loop (k, place) in plan.refs {
-        if link_info_dropped_before(plan.drops, sums, plan.ref_units[k] + common.link_debug_le(info, place, 4)) < 0 {
-            return None
-        }
+    workers: if units.len() > 1 { threads_mod.compiler_threads_admit(threads, units.len(), work, 512, 0, 0) } else { 1 }
+    ^unit_plans: if workers <= 1 {
+        link_info_plan_range(info, abbrev, addr, text_start, text_end, units, 0, units.len())
+    } else {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        link_info_plan_parts(info, abbrev, addr, text_start, text_end, units, bounds, 0)
+    }
+    if unit_plans.len() != units.len() { return None }
+    ^drop_total: 0
+    ^ref_total: 0
+    ^list_ref_total: 0
+    ^range_ref_total: 0
+    loop u in unit_plans {
+        if !u.ok { return None }
+        drop_total += u.drops.len()
+        ref_total += u.refs.len()
+        list_ref_total += u.list_refs.len()
+        range_ref_total += u.range_refs.len()
+    }
+    ^plan: LinkInfoPlan{drops: [Int]{}, units: [Int]{}, refs: [Int]{}, ref_units: [Int]{}, lines: [Int]{}, list_bases: [Int]{}, range_bases: [Int]{}, list_refs: [Int]{}, range_refs: [Int]{}}
+    if drop_total > 0 { plan.drops.try_reserve(drop_total) !! () }
+    if units.len() > 0 { plan.units.try_reserve(units.len()) !! () }
+    if ref_total > 0 {
+        plan.refs.try_reserve(ref_total) !! ()
+        plan.ref_units.try_reserve(ref_total) !! ()
+    }
+    if list_ref_total > 0 { plan.list_refs.try_reserve(list_ref_total) !! () }
+    if range_ref_total > 0 { plan.range_refs.try_reserve(range_ref_total) !! () }
+    unit_plans.reverse()
+    loop unit_plans.len() > 0 {
+        ^u: unit_plans.pop() ?? break
+        if u.live_list_base >= 0 { live_list_tables[u.live_list_base] = true }
+        if u.live_range_base >= 0 { live_range_tables[u.live_range_base] = true }
+        plan.units.push(u.unit)
+        plan.drops.extend(replace(^u.drops, [Int]{}))
+        u_refs: replace(^u.refs, [Int]{})
+        u_ref_count: u_refs.len()
+        plan.refs.extend(^^u_refs)
+        loop _ in 0..<u_ref_count { plan.ref_units.push(u.unit) }
+        plan.lines.extend(replace(^u.lines, [Int]{}))
+        plan.list_bases.extend(replace(^u.list_bases, [Int]{}))
+        plan.range_bases.extend(replace(^u.range_bases, [Int]{}))
+        plan.list_refs.extend(replace(^u.list_refs, [Int]{}))
+        plan.range_refs.extend(replace(^u.range_refs, [Int]{}))
     }
     Val(plan)
+}
+
+priv LinkInfoUnitSlice: struct {
+    unit: Int,
+    end: Int,
+    drop_from: Int,
+    drop_to: Int,
+    ref_from: Int,
+    ref_to: Int,
+    line_from: Int,
+    line_to: Int,
+    list_from: Int,
+    list_to: Int,
+    range_from: Int,
+    range_to: Int,
+}
+
+priv link_info_rewrite_unit: fn(info: [U8], plan: LinkInfoPlan, slice: LinkInfoUnitSlice, lines: [Int:Int], lists: [Int:Int], ranges: [Int:Int]) -> [U8] {
+    unit: slice.unit
+    end: slice.end
+    len: end - unit
+    ^buf: [U8]{}
+    buf.try_reserve(len) !! ()
+    link_debug_append_range(^buf, info, unit, end)
+    loop k in slice.line_from..<slice.line_to {
+        at: plan.lines[k] - unit
+        offset: common.link_debug_le(buf, at, 4)
+        updated: lines.get(offset) ?? offset
+        if updated != offset { common.patch_u32(^buf, at, updated) }
+    }
+    loop k in slice.list_from..<slice.list_to {
+        at: plan.list_bases[k] - unit
+        offset: common.link_debug_le(buf, at, 4)
+        updated: lists.get(offset) ?? offset
+        if updated != offset { common.patch_u32(^buf, at, updated) }
+    }
+    loop k in slice.range_from..<slice.range_to {
+        at: plan.range_bases[k] - unit
+        offset: common.link_debug_le(buf, at, 4)
+        updated: ranges.get(offset) ?? offset
+        if updated != offset { common.patch_u32(^buf, at, updated) }
+    }
+    if slice.drop_from == slice.drop_to {
+        return buf
+    }
+    ^u_drops: [Int]{}
+    u_drops.try_reserve(slice.drop_to - slice.drop_from) !! ()
+    loop k in slice.drop_from..<slice.drop_to { u_drops.push(plan.drops[k]) }
+    u_sums: link_info_sums(u_drops)
+    first_drop: u_drops[0]
+    loop k in slice.ref_from..<slice.ref_to {
+        at: plan.refs[k] - unit
+        target: common.link_debug_le(buf, at, 4)
+        abs_target: unit + target
+        if abs_target < first_drop { skip }
+        moved: link_info_dropped_before(u_drops, u_sums, abs_target)
+        if moved > 0 { common.patch_u32(^buf, at, target - moved) }
+    }
+    dropped: u_sums[u_sums.len() - 1]
+    common.patch_u32(^buf, 0, len - 4 - dropped)
+    ^kept: [U8]{}
+    kept.try_reserve(len - dropped) !! ()
+    ^from: 0
+    loop k in 0..<(u_drops.len() >> 1) {
+        link_debug_append_range(^kept, buf, from, u_drops[2 * k] - unit)
+        from = u_drops[2 * k + 1] - unit
+    }
+    link_debug_append_range(^kept, buf, from, len)
+    kept
+}
+
+priv link_info_rewrite_range: fn(info: [U8], plan: LinkInfoPlan, slices: [LinkInfoUnitSlice], lines: [Int:Int], lists: [Int:Int], ranges: [Int:Int], from: Int, to: Int) -> [U8] {
+    ^est: 0
+    loop i in from..<to { est += slices[i].end - slices[i].unit }
+    ^out: [U8]{}
+    if est > 0 { out.try_reserve(est) !! () }
+    loop i in from..<to {
+        chunk: link_info_rewrite_unit(info, plan, slices[i], lines, lists, ranges)
+        out.extend(^^chunk)
+    }
+    out
+}
+
+priv link_info_rewrite_parts: fn(info: [U8], plan: LinkInfoPlan, slices: [LinkInfoUnitSlice], lines: [Int:Int], lists: [Int:Int], ranges: [Int:Int], bounds: [Int], part: Int) -> [[U8]] {
+    last: bounds.len() - 2
+    if part > last { return [[U8]]{} }
+    if part == last {
+        return [[U8]]{link_info_rewrite_range(info, plan, slices, lines, lists, ranges, bounds[part], bounds[part + 1])}
+    }
+    ^done: [[U8]]{}
+    info_rewrite_group: #Task(.Group) {
+        head: #Task link_info_rewrite_range(info, plan, slices, lines, lists, ranges, bounds[part], bounds[part + 1])
+        rest: link_info_rewrite_parts(info, plan, slices, lines, lists, ranges, bounds, part + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
 }
 
 // `info` without `plan.drops`: unit lengths shrink by their drops, ref4
 // values follow the DIEs they name, and stmt_list values the moved
 // `.debug_line` units and loclists and rnglists bases the moved offsets
 // tables (link_lists_prune; an offset not in the maps stays).
-link_info_rewrite: fn(info: ^[U8], plan: LinkInfoPlan, lines: [Int:Int], lists: [Int:Int], ranges: [Int:Int]) {
+link_info_rewrite: fn(info: ^[U8], plan: LinkInfoPlan, lines: [Int:Int], lists: [Int:Int], ranges: [Int:Int], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
+    if plan.drops.len() == 0 {
+        loop at in plan.lines {
+            offset: common.link_debug_le(info, at, 4)
+            updated: lines.get(offset) ?? offset
+            if updated != offset { common.patch_u32(^info, at, updated) }
+        }
+        loop at in plan.list_bases {
+            offset: common.link_debug_le(info, at, 4)
+            updated: lists.get(offset) ?? offset
+            if updated != offset { common.patch_u32(^info, at, updated) }
+        }
+        loop at in plan.range_bases {
+            offset: common.link_debug_le(info, at, 4)
+            updated: ranges.get(offset) ?? offset
+            if updated != offset { common.patch_u32(^info, at, updated) }
+        }
+        return
+    }
+    if plan.units.len() > 1 && info.len() >= 65536 && threads_mod.compiler_threads_limit(threads) > 1 {
+        ^slices: [LinkInfoUnitSlice]{}
+        slices.try_reserve(plan.units.len()) !! ()
+        ^weights: [Int]{}
+        ^work: 0
+        ^d_at: 0
+        ^r_at: 0
+        ^l_at: 0
+        ^lb_at: 0
+        ^rb_at: 0
+        loop unit in plan.units {
+            end: unit + 4 + common.link_debug_le(info, unit, 4)
+            d_from: d_at
+            loop d_at < plan.drops.len() && plan.drops[d_at] < end { d_at += 2 }
+            r_from: r_at
+            loop r_at < plan.refs.len() && plan.refs[r_at] < end { r_at += 1 }
+            l_from: l_at
+            loop l_at < plan.lines.len() && plan.lines[l_at] < end { l_at += 1 }
+            lb_from: lb_at
+            loop lb_at < plan.list_bases.len() && plan.list_bases[lb_at] < end { lb_at += 1 }
+            rb_from: rb_at
+            loop rb_at < plan.range_bases.len() && plan.range_bases[rb_at] < end { rb_at += 1 }
+            slices.push(LinkInfoUnitSlice{unit: unit, end: end, drop_from: d_from, drop_to: d_at, ref_from: r_from, ref_to: r_at, line_from: l_from, line_to: l_at, list_from: lb_from, list_to: lb_at, range_from: rb_from, range_to: rb_at})
+            w: 1 + ((end - unit) >> 6) + (r_at - r_from)
+            weights.push(w)
+            work += w
+        }
+        workers: threads_mod.compiler_threads_admit(threads, slices.len(), work, 512, 0, 0)
+        if workers > 1 {
+            bounds: threads_mod.compiler_threads_partition(weights, workers)
+            ^parts: link_info_rewrite_parts(info, plan, slices, lines, lists, ranges, bounds, 0)
+            ^total_len: 0
+            loop p in parts { total_len += p.len() }
+            ^kept: [U8]{}
+            kept.try_reserve(total_len) !! ()
+            parts.reverse()
+            loop parts.len() > 0 {
+                chunk: parts.pop() ?? break
+                kept.extend(^^chunk)
+            }
+            info = kept
+            return
+        }
+    }
     sums: link_info_sums(plan.drops)
+    // Track current unit's first drop offset to skip type-DIE ref4s in O(1).
+    ^cur_unit: -1
+    ^cur_drop_idx: 0
+    ^cur_unit_dropped: 0
+    ^cur_first_drop: 0
+    ^cur_has_drops: false
     loop (k, at) in plan.refs {
         unit: plan.ref_units[k]
+        if unit != cur_unit {
+            cur_unit = unit
+            unit_end: unit + 4 + common.link_debug_le(info, unit, 4)
+            loop cur_drop_idx * 2 < plan.drops.len() && plan.drops[cur_drop_idx * 2] < unit { cur_drop_idx += 1 }
+            cur_unit_dropped = sums[cur_drop_idx]
+            cur_has_drops = (cur_drop_idx << 1) < plan.drops.len() && plan.drops[cur_drop_idx << 1] < unit_end
+            cur_first_drop = if cur_has_drops { plan.drops[cur_drop_idx << 1] } else { unit_end }
+        }
+        if !cur_has_drops { skip }
         target: common.link_debug_le(info, at, 4)
-        moved: link_info_dropped_before(plan.drops, sums, unit + target) - link_info_dropped_before(plan.drops, sums, unit)
-        common.patch_u32(^info, at, target - moved)
+        abs_target: unit + target
+        if abs_target < cur_first_drop { skip }
+        moved: link_info_dropped_before(plan.drops, sums, abs_target) - cur_unit_dropped
+        if moved > 0 { common.patch_u32(^info, at, target - moved) }
     }
     loop at in plan.lines {
         offset: common.link_debug_le(info, at, 4)
-        common.patch_u32(^info, at, lines.get(offset) ?? offset)
+        updated: lines.get(offset) ?? offset
+        if updated != offset { common.patch_u32(^info, at, updated) }
     }
     loop at in plan.list_bases {
         offset: common.link_debug_le(info, at, 4)
-        common.patch_u32(^info, at, lists.get(offset) ?? offset)
+        updated: lists.get(offset) ?? offset
+        if updated != offset { common.patch_u32(^info, at, updated) }
     }
     loop at in plan.range_bases {
         offset: common.link_debug_le(info, at, 4)
-        common.patch_u32(^info, at, ranges.get(offset) ?? offset)
+        updated: ranges.get(offset) ?? offset
+        if updated != offset { common.patch_u32(^info, at, updated) }
     }
-    if plan.drops.len() == 0 {
-        return
-    }
+    ^u_drop_idx: 0
     loop unit in plan.units {
         end: unit + 4 + common.link_debug_le(info, unit, 4)
-        dropped: link_info_dropped_before(plan.drops, sums, end) - link_info_dropped_before(plan.drops, sums, unit)
-        common.patch_u32(^info, unit, end - unit - 4 - dropped)
+        loop u_drop_idx * 2 < plan.drops.len() && plan.drops[u_drop_idx * 2] < unit { u_drop_idx += 1 }
+        start_dropped: sums[u_drop_idx]
+        loop u_drop_idx * 2 < plan.drops.len() && plan.drops[u_drop_idx * 2] < end { u_drop_idx += 1 }
+        dropped: sums[u_drop_idx] - start_dropped
+        if dropped > 0 { common.patch_u32(^info, unit, end - unit - 4 - dropped) }
     }
     ^kept: [U8]{}
-    kept.try_reserve(info.len()) !! ()
+    kept.try_reserve(info.len() - sums[sums.len() - 1]) !! ()
     ^from: 0
     loop k in 0..<(plan.drops.len() >> 1) {
         link_debug_append_range(^kept, info, from, plan.drops[2 * k])
@@ -762,10 +1083,107 @@ link_range_end: fn(lists: [U8], from: Int, end: Int) -> Int {
     -1
 }
 
+priv LinkJetlineChunkOut: struct {
+    body: [U8],
+    appendix: [U8],
+    ok: Bool,
+}
+
+priv link_jetline_intern_inline: fn(texts: ^[U8], moved: ^[U32], table: [U8], entry: Int, strings: Int, rows: Int) -> Bool {
+    ^at: entry
+    sites: common.link_debug_uleb(table, ^at)
+    if sites < 0 { return false }
+    loop _ in 0..<sites {
+        name: strings + common.link_debug_uleb(table, ^at)
+        file: strings + common.link_debug_uleb(table, ^at)
+        if !link_jetline_string(^texts, ^moved, table, name, strings, rows) || !link_jetline_string(^texts, ^moved, table, file, strings, rows) {
+            return false
+        }
+        if !link_debug_skip_ulebs(table, ^at, 3, table.len()) { return false }
+    }
+    runs: common.link_debug_uleb(table, ^at)
+    runs >= 0 && link_debug_skip_ulebs(table, ^at, runs * 3, table.len())
+}
+
+priv link_jetline_inline_entry_ro: fn(out: ^[U8], moved: [U32], table: [U8], entry: Int, position: Int, strings: Int) -> Bool {
+    ^at: entry
+    sites: common.link_debug_uleb(table, ^at)
+    common.uleb(^out, position)
+    common.uleb(^out, sites)
+    loop _ in 0..<sites {
+        name_off: common.link_debug_uleb(table, ^at)
+        file_off: common.link_debug_uleb(table, ^at)
+        common.uleb(^out, Int{moved[name_off]} - 1)
+        common.uleb(^out, Int{moved[file_off]} - 1)
+        from: at
+        if !link_debug_skip_ulebs(table, ^at, 3, table.len()) { return false }
+        link_debug_append_range(^out, table, from, at)
+    }
+    from: at
+    runs: common.link_debug_uleb(table, ^at)
+    if runs < 0 || !link_debug_skip_ulebs(table, ^at, runs * 3, table.len()) { return false }
+    link_debug_append_range(^out, table, from, at)
+    true
+}
+
+priv link_jetline_encode_range: fn(table: [U8], order: [Int], entries: [Int], moved: [U32], records: Int, strings: Int, rows: Int, inlines: Int, base: Int, from: Int, to: Int) -> LinkJetlineChunkOut {
+    ^body: [U8]{}
+    ^appendix: [U8]{}
+    ^previous: if from == 0 {
+        base
+    } else {
+        prev_rec: order[from - 1]
+        common.link_debug_addr(table, prev_rec) + common.link_debug_le(table, prev_rec + 8, 4)
+    }
+    loop position in from..<to {
+        record: order[position]
+        start: common.link_debug_addr(table, record)
+        size: common.link_debug_le(table, record + 8, 4)
+        name_off: common.link_debug_le(table, record + 12, 4)
+        file_off: common.link_debug_le(table, record + 16, 4)
+        row_from: rows + common.link_debug_le(table, record + 24, 4)
+        row_to: row_from + common.link_debug_le(table, record + 28, 4)
+        if row_from > inlines || row_to > inlines {
+            return LinkJetlineChunkOut{body: [U8]{}, appendix: [U8]{}, ok: false}
+        }
+        entry: if entries.len() > 0 { entries[(record - records) /% 32] } else { 0 }
+        if entry > 0 {
+            if !link_jetline_inline_entry_ro(^appendix, moved, table, entry, position, strings) {
+                return LinkJetlineChunkOut{body: [U8]{}, appendix: [U8]{}, ok: false}
+            }
+        }
+        common.sleb(^body, start - previous)
+        common.uleb(^body, size)
+        common.uleb(^body, Int{moved[name_off]} - 1)
+        common.uleb(^body, Int{moved[file_off]} - 1)
+        common.uleb(^body, common.link_debug_le(table, record + 20, 4))
+        common.uleb(^body, row_to - row_from)
+        link_debug_append_range(^body, table, row_from, row_to)
+        previous = start + size
+    }
+    LinkJetlineChunkOut{body: body, appendix: appendix, ok: true}
+}
+
+priv link_jetline_encode_parts: fn(table: [U8], order: [Int], entries: [Int], moved: [U32], records: Int, strings: Int, rows: Int, inlines: Int, base: Int, bounds: [Int], part: Int) -> [LinkJetlineChunkOut] {
+    last: bounds.len() - 2
+    if part > last { return [LinkJetlineChunkOut]{} }
+    if part == last {
+        return [LinkJetlineChunkOut]{link_jetline_encode_range(table, order, entries, moved, records, strings, rows, inlines, base, bounds[part], bounds[part + 1])}
+    }
+    ^done: [LinkJetlineChunkOut]{}
+    jetline_encode_group: #Task(.Group) {
+        head: #Task link_jetline_encode_range(table, order, entries, moved, records, strings, rows, inlines, base, bounds[part], bounds[part + 1])
+        rest: link_jetline_encode_parts(table, order, entries, moved, records, strings, rows, inlines, base, bounds, part + 1)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // One object block's live records (`count` from `records`), with their
 // inline entries in [inlines, end), as one linked block appended to
 // `linked`; nothing when none is live.
-link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, strings: Int, rows: Int, inlines: Int, end: Int, text_start: Int, text_end: Int) -> Bool {
+link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, strings: Int, rows: Int, inlines: Int, end: Int, text_start: Int, text_end: Int, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> Bool {
     ^live: [Int]{}
     ^starts: [Int]{}
     if count > 64 {
@@ -795,18 +1213,59 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
         if index < 0 || index >= count || !link_jetline_inline_end(table, ^cursor, end) { return false }
         entries[index] = entry
     }
-    order: if sorted { live.move() } else { common.link_sort_by(live, starts) }
+    order: if sorted { live } else { common.link_sort_by(live, starts) }
     ^texts: [U8]{}
     if rows > strings { texts.try_reserve(rows - strings) !! () }
     // The new offset of the string at each old offset, plus one (0: not
     // kept yet): each string is kept once.
     ^moved: [loop _ in 0..<(rows - strings) { U32{0} }]
     if !link_jetline_string(^texts, ^moved, table, strings, strings, rows) { return false }
+    base: common.link_debug_addr(table, order[0])
+    workers: if order.len() >= 1024 { threads_mod.compiler_threads_admit(threads, order.len(), order.len(), 512, 0, 0) } else { 1 }
+    if workers > 1 {
+        // Assign string offsets in exact canonical order first so parallel
+        // record/inline encoding produces bit-for-bit identical bytes.
+        loop record in order {
+            name: strings + common.link_debug_le(table, record + 12, 4)
+            file: strings + common.link_debug_le(table, record + 16, 4)
+            if !link_jetline_string(^texts, ^moved, table, name, strings, rows) || !link_jetline_string(^texts, ^moved, table, file, strings, rows) {
+                return false
+            }
+            entry: if entries.len() > 0 { entries[(record - records) /% 32] } else { 0 }
+            if entry > 0 {
+                if !link_jetline_intern_inline(^texts, ^moved, table, entry, strings, rows) { return false }
+            }
+        }
+        ^bounds: [Int]{}
+        loop p in 0..<(workers + 1) { bounds.push((order.len() * p).div_nonneg(workers)) }
+        ^chunks: link_jetline_encode_parts(table, order, entries, moved, records, strings, rows, inlines, base, bounds, 0)
+        ^body_len: 0
+        ^appendix_len: 0
+        loop chunk in chunks {
+            if !chunk.ok { return false }
+            body_len += chunk.body.len()
+            appendix_len += chunk.appendix.len()
+        }
+        block: linked.len()
+        linked.try_reserve(20 + body_len + appendix_len + texts.len()) !! ()
+        common.elf64_u32(^linked, 0)
+        common.elf64_u32(^linked, order.len())
+        common.elf64_u32(^linked, 20 + body_len + appendix_len)
+        common.elf64_u64(^linked, base)
+        loop i in 0..<chunks.len() {
+            linked.extend(replace(^chunks[i].body, [U8]{}))
+        }
+        loop i in 0..<chunks.len() {
+            linked.extend(replace(^chunks[i].appendix, [U8]{}))
+        }
+        linked.extend(^^texts)
+        common.patch_length(^linked, block)
+        return true
+    }
     ^body: [U8]{}
     if inlines > rows { body.try_reserve(inlines - rows + order.len() * 16) !! () }
     ^appendix: [U8]{}
     if end > inlines { appendix.try_reserve(end - inlines) !! () }
-    base: common.link_debug_addr(table, order[0])
     ^previous: base
     loop (position, record) in order {
         start: common.link_debug_addr(table, record)
@@ -932,26 +1391,27 @@ link_debug_bytes_read: fn(c: LinkContext, debug_value: LinkDebug, pieces: ^LinkP
     multi: threads_mod.compiler_threads_admit(threads, 4, 4, 1, 0, 0) > 1
     if multi && jetline >= 0 && info >= 0 && abbrev >= 0 {
         jetline_in: foundation.compiler_take_rows<U8>(^groups[jetline])
+        jetline_threads: threads_mod.compiler_threads_beside(threads, 1)
         jetline_group: #Task(.Group) {
             t_jetline: #Task ^^jetline_in {
-                link_jetline_task(jetline_in, text_start, text_end)
+                link_jetline_task(^^jetline_in, text_start, text_end, jetline_threads)
             }
-            link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, true)
-            jetline_done: threads_mod.compiler_threads_joined(t_jetline)
-            groups[jetline] = jetline_done.bytes.move()
+            link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, true, threads)
+            ^jetline_done: threads_mod.compiler_threads_joined(t_jetline)
+            groups[jetline] = replace(^jetline_done.bytes, [U8]{})
             if !jetline_done.ok {
                 errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
             }
         }
-        return LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
+        return LinkDebugBytesOut{sections: groups, errors: errors}
     }
-    if jetline >= 0 && !link_jetline_link(^groups[jetline], text_start, text_end) {
+    if jetline >= 0 && !link_jetline_link(^groups[jetline], text_start, text_end, threads) {
         errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
     }
     if info >= 0 && abbrev >= 0 {
-        link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, multi)
+        link_debug_prune_groups(c, debug_value, ^groups, info, abbrev, line, lists, ranges, addr, text_start, text_end, multi, threads)
     }
-    LinkDebugBytesOut{sections: groups.move(), errors: errors.move()}
+    LinkDebugBytesOut{sections: groups, errors: errors}
 }
 
 // The bytes of each debug group in `debug.names` order, relocated, with
@@ -1136,12 +1596,49 @@ link_lists_prune: fn(lists: ^[U8], referred: [Int], moved: ^[Int:Int], ranges: B
 // offset: a block without it (an older object's or pack's) has none.
 X64_JETLINE_INLINES: 0x80000000
 
+priv LinkJetlineBlockSpec: struct {
+    records: Int,
+    count: Int,
+    strings: Int,
+    rows: Int,
+    inlines: Int,
+    inlines_end: Int,
+}
+
+priv link_jetline_blocks_range: fn(table: [U8], specs: [LinkJetlineBlockSpec], from: Int, to: Int, text_start: Int, text_end: Int, threads: threads_mod.CompilerThreads) -> LinkJetlineTaskOut {
+    ^linked: [U8]{}
+    loop i in from..<to {
+        spec: specs[i]
+        if !link_jetline_block(^linked, table, spec.records, spec.count, spec.strings, spec.rows, spec.inlines, spec.inlines_end, text_start, text_end, threads) {
+            return LinkJetlineTaskOut{bytes: [U8]{}, ok: false}
+        }
+    }
+    LinkJetlineTaskOut{bytes: linked, ok: true}
+}
+
+priv link_jetline_blocks_parts: fn(table: [U8], specs: [LinkJetlineBlockSpec], bounds: [Int], part: Int, text_start: Int, text_end: Int, threads: threads_mod.CompilerThreads) -> [LinkJetlineTaskOut] {
+    last: bounds.len() - 2
+    if part > last { return [LinkJetlineTaskOut]{} }
+    if part == last {
+        return [LinkJetlineTaskOut]{link_jetline_blocks_range(table, specs, bounds[part], bounds[part + 1], text_start, text_end, threads)}
+    }
+    ^done: [LinkJetlineTaskOut]{}
+    jetline_blocks_group: #Task(.Group) {
+        head: #Task link_jetline_blocks_range(table, specs, bounds[part], bounds[part + 1], text_start, text_end, threads)
+        rest: link_jetline_blocks_parts(table, specs, bounds, part + 1, text_start, text_end, threads)
+        done.push(threads_mod.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // `table`'s object blocks as linked blocks (the format above), the dropped
 // functions' records left out; false when a block's records, strings, rows
 // or inline entries run past it.
-link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int) -> Bool {
-    ^linked: [U8]{}
-    linked.try_reserve(table.len()) !! ()
+link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> Bool {
+    ^specs: [LinkJetlineBlockSpec]{}
+    ^weights: [Int]{}
+    ^work: 0
     ^at: 0
     loop at < table.len() {
         length: link_debug_le(table, at, 4)
@@ -1158,10 +1655,42 @@ link_jetline_link: fn(table: ^[U8], text_start: Int, text_end: Int) -> Bool {
         if length < (if flagged { 16 } else { 12 }) || end > table.len() || count < 0 || at + 16 + 32 * count > strings || strings > rows || rows > inlines || inlines > inlines_end {
             return false
         }
-        if !link_jetline_block(^linked, table, at + 16, count, strings, rows, inlines, inlines_end, text_start, text_end) {
+        specs.push(LinkJetlineBlockSpec{records: at + 16, count: count, strings: strings, rows: rows, inlines: inlines, inlines_end: inlines_end})
+        w: 1 + count + ((end - at) >> 6)
+        weights.push(w)
+        work += w
+        at = end
+    }
+    if specs.len() == 0 {
+        table = [U8]{}
+        return true
+    }
+    workers: if specs.len() > 1 { threads_mod.compiler_threads_admit(threads, specs.len(), work, 512, 0, 0) } else { 1 }
+    if workers > 1 {
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        inner_threads: threads_mod.compiler_threads_beside(threads, workers - 1)
+        ^parts: link_jetline_blocks_parts(table, specs, bounds, 0, text_start, text_end, inner_threads)
+        ^total_len: 0
+        loop p in parts {
+            if !p.ok { return false }
+            total_len += p.bytes.len()
+        }
+        ^linked: [U8]{}
+        linked.try_reserve(total_len) !! ()
+        parts.reverse()
+        loop parts.len() > 0 {
+            ^p: parts.pop() ?? break
+            linked.extend(replace(^p.bytes, [U8]{}))
+        }
+        table = linked
+        return true
+    }
+    ^linked: [U8]{}
+    linked.try_reserve(table.len()) !! ()
+    loop spec in specs {
+        if !link_jetline_block(^linked, table, spec.records, spec.count, spec.strings, spec.rows, spec.inlines, spec.inlines_end, text_start, text_end, threads) {
             return false
         }
-        at = end
     }
     table = linked
     true

@@ -1066,11 +1066,29 @@ priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.Grap
 
 // With no owner key, even a missing row in the new check might mean
 // removal. Replay just the old owners to isolate those contributions.
-priv landed_keyed: fn(result: shared3.GraphModuleResult) -> Bool {
-    result.complete && result.incomplete_reasons.len() == 0 && result.faults.len() == 0 &&
-        result.diagnostics.len() == 0 && result.eval_answers.len() == 0 &&
-        result.comptime_requests.len() == 0 && !result.exact_int_reachable &&
-        result.copy_events.len() == 0 && result.injected_function_keys.len() == 0 && result.tests.len() == 0
+// `exact_int_reachable` is a monotonic OR across bodies, and `#Test` rows
+// (whose keys appear only in `tests` and `injected_function_keys`) are never
+// checked by an owner wave unless one of the dirty `keys` is itself a test.
+priv landed_keyed: fn(result: shared3.GraphModuleResult, keys: [String]) -> Bool {
+    if !result.complete || result.incomplete_reasons.len() > 0 || result.faults.len() > 0 ||
+        result.diagnostics.len() > 0 || result.eval_answers.len() > 0 ||
+        result.comptime_requests.len() > 0 || result.copy_events.len() > 0 {
+        return false
+    }
+    if result.injected_function_keys.len() == 0 && result.tests.len() == 0 {
+        return true
+    }
+    if result.injected_function_keys.len() != result.tests.len() {
+        return false
+    }
+    loop test_fact in result.tests {
+        if !result.injected_function_keys.contains(test_fact.function.key) { return false }
+        if keys.contains(test_fact.function.key) { return false }
+    }
+    loop key in keys {
+        if result.injected_function_keys.contains(key) { return false }
+    }
+    true
 }
 
 // Match sema_core_body_capturing on the registration graph before a
@@ -1320,7 +1338,7 @@ recheck_landed_owners: fn(
                 if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break true }
             } ?? false
             if held { skip }
-            if !landed_keyed(bodies.modules[m]) { replay.push(m) }
+            if !landed_keyed(bodies.modules[m], owners[i]) { replay.push(m) }
             exact.push(m)
             positions.push(i)
             loop key in owners[i] { ^_: names_mod.name_intern(^wave, key) }
@@ -1364,7 +1382,7 @@ recheck_landed_owners: fn(
                     loop (row, m) in exact {
                         if old_weights.len() < replay.len() && replay[old_weights.len()] == m { old_weights.push(weights[row]) }
                     }
-                    before_unchanged: bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier == earlier_count
+                    before_unchanged: bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier <= earlier_count
                     ^suffix: [shared3.ComptimeItemValue]{}
                     loop values.len() > earlier_count {
                         added: values.pop() ?? break
@@ -1955,7 +1973,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
         added: values.pop() ?? break
         suffix.push(^^added)
     }
-    earlier_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
+    earlier_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true)!
     suffix.reverse()
     values.extend(^^suffix)
     graph = earlier_graph.move()

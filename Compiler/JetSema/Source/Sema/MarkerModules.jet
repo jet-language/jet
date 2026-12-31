@@ -15,6 +15,7 @@ use {
     items_mod: jet_foundation.items
     key_rows
     marker_hooks: jet_foundation.marker_hooks
+    marker_rules
     names: jet_foundation.names
     prelude_rows
     registration_facts: jet_foundation.registration_facts
@@ -626,7 +627,164 @@ priv marker_module_trusted: fn(graph: shared3.RegistrationGraph, index: Int) -> 
     !graph.core_seal && (names.module_is_core(graph.modules[index].module_identity) || graph.modules[index].package_identity == "jet:canonical-prelude" || graph.modules[index].package_identity == shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY)
 }
 
-marker_module_check_range: fn(graph: shared3.RegistrationGraph, applied: applied_rules.TAppliedRuleCatalog, catalog: shared3.MarkerRegistry, from: Int, to: Int) -> MarkerCheckPart {
+priv marker_module_target_in_scope_indexed: fn(ast_names: names.NameTable, edges: [shared3.RegistrationImportEdge], edge_indices: [Int], module_identity: names.ModuleID, name: String, scope: String) -> shared3.MarkerModuleTarget {
+    if !name.contains(".") {
+        return shared3.MarkerModuleTarget{status: "found", module_identity: module_identity, name: name.copy(), require_export: false}
+    }
+    ^target: names.ModuleID?{None}
+    ^ambiguous: false
+    ^private: false
+    ^length: 0
+    loop edge_index in edge_indices {
+        edge: edges[edge_index]
+        alias_name: if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) { module_alias } else { edge.declaration.alias }
+        alias: if edge.source_scope == "" {
+            casing.sema_casing_marker_qualifier(ast_names.texts[Int{alias_name.id}])
+        } else {
+            casing.sema_casing_marker_qualifier("{edge.source_scope}.{ast_names.texts[Int{alias_name.id}]}")
+        }
+        prefix: "{alias}."
+        if !name.starts_with(prefix) { skip }
+        if alias.len() > length {
+            target = None
+            ambiguous = false
+            private = false
+            length = alias.len()
+        }
+        if alias.len() == length {
+            if target == .Val(identity) && identity != edge.target_module_identity {
+                ambiguous = true
+            } else if target == None { target = Val(edge.target_module_identity) }
+            lexical: edge.source_scope == "" || scope == edge.source_scope || scope.starts_with("{edge.source_scope}.")
+            if !lexical && !edge.source_scope_exported { private = true }
+        }
+    }
+    tail: if length > 0 { name.slice(length + 1, name.len()) } else { name.copy() }
+    if ambiguous {
+        return shared3.MarkerModuleTarget{status: "ambiguous", module_identity: names.module_none(), name: tail, require_export: true}
+    }
+    if private && target == .Val(identity) {
+        return shared3.MarkerModuleTarget{status: "private", module_identity: identity, name: tail, require_export: true}
+    }
+    if target == .Val(identity) {
+        return shared3.MarkerModuleTarget{status: "found", module_identity: identity, name: tail, require_export: true}
+    }
+    shared3.MarkerModuleTarget{status: "found", module_identity: module_identity, name: tail, require_export: false}
+}
+
+priv marker_module_resolve_scoped_indexed: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, own: [Int]?, edge_indices: [Int], name: String, scope: String) -> shared3.MarkerModuleResolution {
+    ^prefix: scope
+    loop {
+        candidate: marker_module_scoped_name(prefix, name)
+        target: marker_module_target_in_scope_indexed(graph.interner.names, graph.edges, edge_indices, module_identity, candidate, scope)
+        if target.status != "found" {
+            return shared3.MarkerModuleResolution{status: target.status.copy(), declaring_module_identity: target.module_identity.copy(), declaration: None}
+        }
+        index: shared3.registration_module_index2(graph, target.module_identity) ?? return shared3.MarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity.copy(), declaration: None}
+        listed: if target.module_identity == module_identity { Val(own.copy() ?? graph.modules[index].marker_rows.copy()) } else { Val(graph.modules[index].marker_rows.copy()) }
+        resolved: marker_module_resolve_in(graph.interner.names, graph.modules[index].program.items, listed, target)
+        if resolved.status != "unknown" || target.require_export || prefix == "" {
+            if resolved.status == "unknown" && shared3.marker_module_core_bare(graph, name) == .Val(core_resolved) {
+                return core_resolved
+            }
+            return resolved
+        }
+        parts: prefix.split(".").to_list()
+        prefix = parts.slice(0, parts.len() - 1).join(".")
+    }
+}
+
+priv marker_module_resolve_application_indexed: fn(graph: shared3.RegistrationGraph, module_row_index: Int, own: [Int]?, edge_indices: [Int], marker: foundation.Marker) -> shared3.MarkerModuleResolution {
+    if marker.declaration_module == .Val(identity) && marker.declaration_span == .Val(span) {
+        if shared3.registration_module_index2(graph, identity) == .Val(index) {
+            if marker_module_candidate_by_span(graph.modules[index].program.items, span, true) == .Val(row) {
+                return shared3.MarkerModuleResolution{status: "found", declaring_module_identity: identity, declaration: Val(row.declaration.copy()), exported: row.exported}
+            }
+        }
+        return shared3.MarkerModuleResolution{status: "unknown", declaring_module_identity: identity, declaration: None}
+    }
+    module_identity: graph.modules[module_row_index].module_identity
+    scope: if graph.modules[module_row_index].marker_rows.len() == 0 {
+        ""
+    } else {
+        marker_module_scope_in(graph.interner.names, graph.modules[module_row_index].program.items, own, marker.name_span)
+    }
+    marker_module_resolve_scoped_indexed(graph, module_identity, own, edge_indices, shared3.graph_name_text(graph, marker.name), scope)
+}
+
+priv MarkerCheckShared: struct {
+    applied: applied_rules.TAppliedRuleCatalog,
+    catalog: shared3.MarkerRegistry,
+    edges_by_module: [[Int]],
+    marker_edges_by_module: [[Int]],
+}
+
+priv marker_module_build_edge_index: fn(graph: shared3.RegistrationGraph) -> {all: [[Int]], with_markers: [[Int]]} {
+    count: graph.modules.len()
+    ^all: [[Int]]{}
+    ^with_markers: [[Int]]{}
+    all.try_reserve(count) !! ()
+    with_markers.try_reserve(count) !! ()
+    loop _ in 0..<count {
+        all.push([Int]{})
+        with_markers.push([Int]{})
+    }
+    loop edge_index in 0..<graph.edges.len() {
+        src: shared3.registration_module_index2(graph, graph.edges[edge_index].source_module_identity) ?? skip
+        all[src].push(edge_index)
+        tgt: shared3.registration_module_index2(graph, graph.edges[edge_index].target_module_identity) ?? skip
+        if graph.modules[tgt].marker_rows.len() > 0 {
+            with_markers[src].push(edge_index)
+        }
+    }
+    {all: all, with_markers: with_markers}
+}
+
+priv marker_module_check_builtin_sites_apps: fn(ast_names: names.NameTable, catalog: shared3.MarkerRegistry, applications: [foundation.AppliedRuleApplication], diagnostics: ^[foundation.Diagnostic]) {
+    ^reported: key_rows.KeyRows{}
+    loop application in applications {
+        site: application.site ?? skip
+        index: shared3.builtin_index2(ast_names, catalog, application.marker) ?? skip
+        if !shared3.first_application(ast_names, ^reported, application) { skip }
+        if shared3.fact_allows(ast_names, catalog.applied_rules[index], application, applications) {
+            skip
+        }
+        diagnostics.push(shared3.applied_site_error(ast_names, application.marker, catalog.applied_rules[index], site))
+    }
+}
+
+priv marker_module_has_possible_repeat: fn(ast_names: names.NameTable, registry: shared3.MarkerRegistry, applications: [foundation.AppliedRuleApplication]) -> Bool {
+    if applications.len() <= 1 { return false }
+    ^keys: key_rows.KeyRows{}
+    ^seen: [Int:Bool]{}
+    loop application in applications {
+        if application.target == None { skip }
+        builtin_index: shared3.builtin_index2(ast_names, registry, application.marker)
+        ^repeatable: false
+        if builtin_index == {
+            .Val(index) -> {
+                repeatable = registry.applied_rules[index].repeatable
+            }
+            .None -> {
+                user_index_option: shared3.user_rule_index(ast_names, registry, application.marker)
+                if user_index_option == .Val(user_index) {
+                    repeatable = registry.marker_rules[user_index].repeatable
+                } else {
+                    skip
+                }
+            }
+        }
+        if repeatable { skip }
+        target_key: key_rows.key_span2(^keys, application.target)
+        decl_key: marker_rules.declaration_key(ast_names, ^keys, application.marker)
+        pair_key: key_rows.key_pair(^keys, decl_key, target_key)
+        if seen.has_key(pair_key) { return true }
+        seen[pair_key] = true
+    }
+    false
+}
+
+priv marker_module_check_range_indexed: fn(graph: shared3.RegistrationGraph, applied: applied_rules.TAppliedRuleCatalog, catalog: shared3.MarkerRegistry, edges_by_module: [[Int]], marker_edges_by_module: [[Int]], from: Int, to: Int) -> MarkerCheckPart {
     ^type_delta: [foundation.InternerDelta]{}
     ^diagnostics: [foundation.Diagnostic]{}
     ^unknown_rules: [[foundation.Diagnostic]]{}
@@ -641,26 +799,45 @@ marker_module_check_range: fn(graph: shared3.RegistrationGraph, applied: applied
             unknown_rules.push(unknown)
             skip
         }
-        markers: shared3.collect_program(graph.interner.names, graph.modules[module_row_index].program)
-        own: Val(graph.modules[module_row_index].marker_rows.copy())
+        has_marker_rows: graph.modules[module_row_index].marker_rows.len() > 0
+        // Single AST walk per module: compute applications once and reuse
+        // across marker collection, builtin-site checks, and repeatability pre-check.
+        applications: shared3.applications2(graph.interner.names, graph.modules[module_row_index].program)
+        ^markers: [foundation.Marker]{}
+        ^has_trait: false
+        loop item in graph.modules[module_row_index].program.items {
+            if item == .Trait(_) { has_trait = true }
+            marker_rules.collect_item(item, ^markers)
+        }
+        ^collect_keys: key_rows.KeyRows{}
+        loop existing in markers { ^_: shared3.first_occurrence(graph.interner.names, ^collect_keys, existing) }
+        loop application in applications {
+            if shared3.first_occurrence(graph.interner.names, ^collect_keys, application.marker) {
+                markers.push(application.marker.copy())
+            }
+        }
+        own: if has_marker_rows { Val(graph.modules[module_row_index].marker_rows.copy()) } else { Val([Int]{}) }
+        mod_edges: edges_by_module[module_row_index]
+        mod_marker_edges: marker_edges_by_module[module_row_index]
         ^seen: key_rows.KeyRows{}
         ^unresolved: [foundation.Marker]{}
         ^source_declared: false
         loop marker in markers {
             if !shared3.first_occurrence(graph.interner.names, ^seen, marker) { skip }
             if marker.declaration_module != None { source_declared = true }
-            if marker.declaration_module == None && shared3.catalog_rule_index(catalog.applied_rules, shared3.graph_name_text(graph, marker.name)) != None {
+            marker_text: shared3.graph_name_text(graph, marker.name)
+            if marker.declaration_module == None && shared3.catalog_rule_index(catalog.applied_rules, marker_text) != None {
                 skip
             }
-            if marker.declaration_module == None && marker_module_case_error(shared3.graph_name_text(graph, marker.name), marker.name_span) == .Val(error) {
+            if marker.declaration_module == None && marker_module_case_error(marker_text, marker.name_span) == .Val(error) {
                 diagnostics.push(error)
                 skip
             }
-            resolved: marker_module_resolve_application_in(graph, graph.modules[module_row_index].module_identity, own, marker)
+            resolved: marker_module_resolve_application_indexed(graph, module_row_index, own, mod_edges, marker)
             if resolved.status == "found" {
                 shared3.charge_note(graph, graph.modules[module_row_index].module_identity, marker, ^diagnostics, 0)
             }
-            if shared3.graph_name_text(graph, marker.name).contains(".") || marker.declaration_module != None {
+            if marker_text.contains(".") || marker.declaration_module != None {
                 // An unknown marker (E1023) waits for the module's
                 // declaration errors (ModuleChecks.jet).
                 error: marker_module_resolution_error(graph.interner.names, resolved.status, marker) ?? skip
@@ -669,21 +846,21 @@ marker_module_check_range: fn(graph: shared3.RegistrationGraph, applied: applied
                 }
             } else if resolved.status == "unknown" {
                 ^qualified_elsewhere: false
-                scope: marker_module_scope_in(graph.interner.names, graph.modules[module_row_index].program.items, own, marker.name_span)
-                loop edge_index in 0..<graph.edges.len() {
-                    if graph.edges[edge_index].source_module_identity != graph.modules[module_row_index].module_identity {
-                        skip
-                    }
-                    if graph.edges[edge_index].source_scope != "" && scope != graph.edges[edge_index].source_scope && !scope.starts_with("{graph.edges[edge_index].source_scope}.") {
-                        skip
-                    }
-                    target: shared3.registration_module_index2(graph, graph.edges[edge_index].target_module_identity) ?? skip
-                    if graph.modules[target].marker_rows.len() == 0 { skip }
-                    imported: marker_module_resolve_in(graph.interner.names, graph.modules[target].program.items, Val(graph.modules[target].marker_rows.copy()), shared3.MarkerModuleTarget{status: "found", module_identity: graph.edges[edge_index].target_module_identity, name: shared3.graph_name_text(graph, marker.name), require_export: false})
-                    if imported.status == "found" {
-                        diagnostics.push(shared3.error2("E0085", marker.name_span, "library marker `#{shared3.graph_name_text(graph, marker.name)}` must be qualified", "markers from another module must name their import; a module's own markers may stay bare", "write `#{casing.sema_casing_marker_qualifier(shared3.graph_name_text(graph, graph.edges[edge_index].declaration.alias))}.{shared3.graph_name_text(graph, marker.name)}` through its import's local name"))
-                        qualified_elsewhere = true
-                        break
+                if mod_marker_edges.len() > 0 {
+                    scope: if has_marker_rows {
+                        marker_module_scope_in(graph.interner.names, graph.modules[module_row_index].program.items, own, marker.name_span)
+                    } else { "" }
+                    loop edge_index in mod_marker_edges {
+                        if graph.edges[edge_index].source_scope != "" && scope != graph.edges[edge_index].source_scope && !scope.starts_with("{graph.edges[edge_index].source_scope}.") {
+                            skip
+                        }
+                        target: shared3.registration_module_index2(graph, graph.edges[edge_index].target_module_identity) ?? skip
+                        imported: marker_module_resolve_in(graph.interner.names, graph.modules[target].program.items, Val(graph.modules[target].marker_rows.copy()), shared3.MarkerModuleTarget{status: "found", module_identity: graph.edges[edge_index].target_module_identity, name: marker_text.copy(), require_export: false})
+                        if imported.status == "found" {
+                            diagnostics.push(shared3.error2("E0085", marker.name_span, "library marker `#{marker_text}` must be qualified", "markers from another module must name their import; a module's own markers may stay bare", "write `#{casing.sema_casing_marker_qualifier(shared3.graph_name_text(graph, graph.edges[edge_index].declaration.alias))}.{marker_text}` through its import's local name"))
+                            qualified_elsewhere = true
+                            break
+                        }
                     }
                 }
                 if !qualified_elsewhere { unresolved.push(marker) }
@@ -699,22 +876,35 @@ marker_module_check_range: fn(graph: shared3.RegistrationGraph, applied: applied
                 if source_declared || registry.marker_rules.len() > 0 {
                     shared3.validate_user_sites(graph.interner, ^type_delta, graph.interner.names, registry, graph.modules[module_row_index].program, ^diagnostics)
                 }
-                shared3.validate_repeatability(graph.interner.names, registry, graph.modules[module_row_index].program, ^diagnostics)
+                if marker_module_has_possible_repeat(graph.interner.names, registry, applications) {
+                    shared3.validate_repeatability(graph.interner.names, registry, graph.modules[module_row_index].program, ^diagnostics)
+                }
                 repeat_checked = true
             }
         }
-        marker_module_check_groups(graph, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, "", true, catalog, ^diagnostics)
-        marker_module_check_trait_collisions(graph.interner.names, graph.modules[module_row_index].program.tables, catalog, graph.modules[module_row_index].program.items, ^diagnostics)
-        shared3.check_markers(graph.interner.names, catalog, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, ^diagnostics)
-        marker_module_check_builtin_sites(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
-        if !repeat_checked {
+        if has_marker_rows {
+            marker_module_check_groups(graph, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, "", true, catalog, ^diagnostics)
+        }
+        if has_trait || has_marker_rows {
+            marker_module_check_trait_collisions(graph.interner.names, graph.modules[module_row_index].program.tables, catalog, graph.modules[module_row_index].program.items, ^diagnostics)
+        }
+        if has_marker_rows {
+            shared3.check_markers(graph.interner.names, catalog, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, ^diagnostics)
+        }
+        marker_module_check_builtin_sites_apps(graph.interner.names, catalog, applications, ^diagnostics)
+        if !repeat_checked && marker_module_has_possible_repeat(graph.interner.names, catalog, applications) {
             shared3.validate_repeatability(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
         }
         shared3.attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_row_index].source_segments)
         shared3.attach_diagnostic_source_locations(^unknown, 0, graph.modules[module_row_index].source_segments)
         unknown_rules.push(unknown)
     }
-    MarkerCheckPart{diagnostics: diagnostics.move(), unknown_rules: unknown_rules.move()}
+    MarkerCheckPart{diagnostics: diagnostics, unknown_rules: unknown_rules}
+}
+
+marker_module_check_range: fn(graph: shared3.RegistrationGraph, applied: applied_rules.TAppliedRuleCatalog, catalog: shared3.MarkerRegistry, from: Int, to: Int) -> MarkerCheckPart {
+    edge_index: marker_module_build_edge_index(graph)
+    marker_module_check_range_indexed(graph, applied, catalog, edge_index.all, edge_index.with_markers, from, to)
 }
 
 // Bytes predict expensive modules but not the number of marker sites. Let
@@ -722,31 +912,32 @@ marker_module_check_range: fn(graph: shared3.RegistrationGraph, applied: applied
 priv MarkerCheckQueue: struct { next: Atomic<Int>, order: [Int] }
 priv MarkerChecked: struct { index: Int, part: MarkerCheckPart }
 
-priv marker_module_check_worker: fn(graph: shared3.RegistrationGraph, applied: applied_rules.TAppliedRuleCatalog, catalog: shared3.MarkerRegistry, queue: MarkerCheckQueue) -> [MarkerChecked] {
+priv marker_module_check_worker: fn(graph: shared3.RegistrationGraph, shared_ctx: Shared<MarkerCheckShared>, queue: MarkerCheckQueue) -> [MarkerChecked] {
+    guard: shared_ctx.guard_read()
     ^done: [MarkerChecked]{}
     loop {
         rank: queue.next.add(1)
         if rank >= queue.order.len() { break }
         index: queue.order[rank]
-        done.push(MarkerChecked{index: index, part: marker_module_check_range(graph, applied, catalog, index, index + 1)})
+        done.push(MarkerChecked{index: index, part: marker_module_check_range_indexed(graph, guard.value.applied, guard.value.catalog, guard.value.edges_by_module, guard.value.marker_edges_by_module, index, index + 1)})
     }
     done
 }
 
-priv marker_module_check_parts: fn(graph: shared3.RegistrationGraph, applied: applied_rules.TAppliedRuleCatalog, catalog: shared3.MarkerRegistry, queue: MarkerCheckQueue, workers: Int, parts: ^[MarkerCheckPart]) Err! {
+priv marker_module_check_parts: fn(graph: shared3.RegistrationGraph, shared_ctx: Shared<MarkerCheckShared>, queue: MarkerCheckQueue, workers: Int, parts: ^[MarkerCheckPart]) Err! {
     ^done: [MarkerChecked]{}
     if workers == 1 {
-        done = marker_module_check_worker(graph, applied, catalog, queue)
+        done = marker_module_check_worker(graph, shared_ctx, queue)
     } else {
         sema_marker_check_group: #Task(.Group) {
-            head: #Task marker_module_check_worker(graph, applied, catalog, queue)
-            marker_module_check_parts(graph, applied, catalog, queue, workers - 1, ^parts)!
+            head: #Task marker_module_check_worker(graph, shared_ctx.copy(), queue)
+            marker_module_check_parts(graph, shared_ctx, queue, workers - 1, ^parts)!
             done = threads_mod.compiler_threads_joined(head)
         }
     }
     loop done.len() > 0 {
-        row: done.pop() ?? break
-        parts[row.index] = row.part.move()
+        ^row: done.pop() ?? break
+        parts[row.index] = replace(^row.part, MarkerCheckPart{diagnostics: [foundation.Diagnostic]{}, unknown_rules: [[foundation.Diagnostic]]{}})
     }
 }
 
@@ -1161,13 +1352,15 @@ marker_module_check_threads: fn(type_delta: ^[foundation.InternerDelta], graph: 
         return single.diagnostics.move()
     }
     order: [loop index in threads_mod.compiler_threads_heaviest_first(weights) { live[index] }]
-    queue: MarkerCheckQueue{next: 0, order: order.move()}
+    queue: MarkerCheckQueue{next: 0, order: order}
+    ^edge_index: marker_module_build_edge_index(graph)
+    shared_ctx: Shared{MarkerCheckShared{applied: applied.copy(), catalog: catalog.copy(), edges_by_module: replace(^edge_index.all, [[Int]]{}), marker_edges_by_module: replace(^edge_index.with_markers, [[Int]]{})}}
     ^parts: [MarkerCheckPart]{}
     parts.try_reserve(graph.modules.len()) !! ()
     loop _ in 0..<graph.modules.len() {
         parts.push(MarkerCheckPart{diagnostics: [foundation.Diagnostic]{}, unknown_rules: [[foundation.Diagnostic]]{}})
     }
-    marker_module_check_parts(graph, applied, catalog, queue, workers, ^parts)!
+    marker_module_check_parts(graph, shared_ctx, queue, workers, ^parts)!
     parts.reverse()
     ^diagnostics: [foundation.Diagnostic]{}
     loop parts.len() > 0 {

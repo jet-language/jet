@@ -397,15 +397,158 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // alone, with the Core seal's effect and failure facts (CoreSeal.jet
     // sema_core_stand_in): its body is the image's.
     ^stand_in: shared3.core_stand_in(program, owner_key, func.span)
+    ^kept_fast: false
     if stand_in == None && scopes.scratch.core.len() == 1 && program.core.len() == 1 && !raw_protocol_return && initial_own.len() == 0 && complete && diagnostics.len() == 0 && number_known.len() == 0 {
         if program.registration_graph.keep_direct {
             stand_in = shared3.core_take_kept(^scopes.scratch.core, program, updated, tables, func, owner_key, function_kind, generics.merged.len(), ^type_delta, ^call_facts, ^name_references)
+            if stand_in != None { kept_fast = true }
         } else if program.registration_graph.keep_lending != "" {
             shared3.core_candidate(^scopes.scratch.core, program, updated, func, owner_key, function_kind, generics.merged.len())
         } else {
             row: shared3.core_function_row(^scopes.scratch.core, program, updated, func, owner_key, function_kind, generics.merged.len(), ^type_delta)
             if row >= 0 {
                 stand_in = shared3.core_take(^scopes.scratch.core, program, updated, tables, func, row, owner_key, ^call_facts, ^name_references)
+            }
+        }
+    }
+    // Fast-exit for direct-core kept functions: Walk already verified body,
+    // types, ownership, and MARK_KNOWN head invariants. Build the minimal
+    // `FnBody{stand_in: true}` shell directly, skipping `body_check_init`,
+    // root-table copies, `scope_enter`, `ownership_declare_binding`,
+    // `scope_regions_in_program`, `TFunc`, and `body_flat_function`.
+    is_result_return: if func.return_type == .Val(rt) {
+        if rt == .Result(_, _) { true } else { false }
+    } else { false }
+    if kept_fast && func.pre.len() == 0 && func.post.len() == 0 && func.declared_return_view_provenance == None && func.web_marker == None && !func.is_unsafe && !func.is_reactive && !func.is_comptime && !func.compiler_generated && (func.markers.len() == 0 || (func.markers.len() == 1 && func.is_inline && !func.is_inline_always)) && !is_result_return && generics.merged.len() == 0 && generics.own.len() == 0 {
+        if stand_in == .Val(replacement) {
+            graph: program.registration_graph
+            ast_names: graph.interner.names
+            is_method_fast: if function_kind == {
+                .Method(_, _) | .TraitMethod(_, _, _, _, _) -> true
+                .TopLevel -> false
+            }
+            ^header_ok: Int{func.name.id} < ast_names.texts.len()
+            if header_ok {
+                loop param in func.params {
+                    if param.default != None || param.variadic || param.script_variable || param.default_run || param.declared_view_from_names != None || Int{param.name.id} >= ast_names.texts.len() || (!is_method_fast && param.name == names_mod.NAME_SELF) {
+                        header_ok = false
+                        break
+                    }
+                    if param.public_label == .Val(lbl) && Int{lbl.name.id} >= ast_names.texts.len() {
+                        header_ok = false
+                        break
+                    }
+                }
+            }
+            if header_ok {
+                if shared3.shared_source_line_at(updated.source_segments, func.name_span) == .Val(source_line_value) {
+                    scopes.scratch.node_hint = 0
+                    written_ret_id: if func.return_type == .Val(each_type) { foundation.types_intern_syntax(graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
+                    ^effective_return: shared3.checked_return_type(graph.interner, ^type_delta, written_ret_id, false)
+                    effective_return = shared3.function_resolve_declared(^type_delta, updated, program, effective_return, module_identity, generics.merged)
+                    ^fast_params: [body_mod.Parameter]{}
+                    fast_params.try_reserve(func.params.len()) !! ()
+                    ^p_idx: 0
+                    loop p_idx < func.params.len() {
+                        if !function_explicit_receiver(function_kind, p_idx, func.params[p_idx]) {
+                            normalize_callable: func.params[p_idx].ty == .Fn(_, _, _, _, _, _) || func.params[p_idx].ty == .Tagged(_, _)
+                            element_id: if normalize_callable {
+                                foundation.types_intern_syntax(graph.interner, ^type_delta, types.type_with_effective_parameter_fn_return(func.params[p_idx].ty))
+                            } else {
+                                foundation.types_intern_syntax(graph.interner, ^type_delta, func.params[p_idx].ty)
+                            }
+                            parameter_ty_id: shared3.function_resolve_declared(^type_delta, updated, program, element_id, module_identity, generics.merged)
+                            param_name: names_mod.name_text(ast_names, func.params[p_idx].name).copy()
+                            ^local: checked_mod.symbol_local(param_name.copy(), func.params[p_idx].name_span, foundation.symbol_none(), parameter_ty_id)
+                            local.mutable = func.params[p_idx].convention == foundation.AccessConvention.Write
+                            public_label: func.params[p_idx].public_label.map(fn(label) { label.name }) ?? func.params[p_idx].name
+                            fast_params.push(body_mod.Parameter{
+                                local: local,
+                                name: param_name,
+                                span: func.params[p_idx].name_span,
+                                ty: parameter_ty_id,
+                                convention: func.params[p_idx].convention,
+                                public_label: names_mod.name_text(ast_names, public_label).copy(),
+                                zone: func.params[p_idx].zone,
+                                default: None,
+                                variadic: false,
+                            })
+                        }
+                        p_idx += 1
+                    }
+                    check_func_name: names_mod.name_text(ast_names, func.name).copy()
+                    ^written_row: [String]?{None}
+                    if func.declared_effects == .Val(row) {
+                        row_names: [loop entry in row { entry.name.copy() }]
+                        written_row = Val(row_names)
+                    }
+                    effect_scope: effect_scope_mod.scope_descriptor(check_func_name, owner_key, func.params.len() > 0 && names_mod.name_text(ast_names, func.params[0].name) == "path", written_row)
+                    source_file: shared3.shared_source_file_at(updated.source_segments, fallback_source_file, updated.source_origin, func.span)
+                    visibility: if func.is_pub { foundation.NameVisibility.Public } else { foundation.NameVisibility.Private }
+                    failure_carrier: shared3.failure_carrier2(graph.interner, ^type_delta, effective_return)
+                    ^flat: foundation.FnBody{
+                        name: check_func_name,
+                        module_name: module_name.copy(),
+                        module_identity: module_identity,
+                        key: owner_key.copy(),
+                        source_file: source_file,
+                        source_span: func.span,
+                        failure_carrier: failure_carrier,
+                        effects: replacement.effects.copy(),
+                        web_bucket: None,
+                        web_marker: None,
+                        endpoint: "",
+                        system_run: "",
+                        role: "",
+                        visibility: visibility,
+                        foreign: None,
+                        params: fast_params,
+                        web_param_reconstructions: [foundation.TWebParamReconstruction]{},
+                        ret: effective_return,
+                        return_view_provenance: None,
+                        generic_params: [foundation.TGenericParam]{},
+                        is_main: false,
+                        line: source_line_value,
+                        synthetic: false,
+                        is_cold: false,
+                        toolchain_entry: false,
+                        is_unsafe: false,
+                        unsafe_gate: None,
+                        is_pure: func.is_pure,
+                        memo_bound: None,
+                        memo_unbounded: false,
+                        is_reactive: false,
+                        reactive_upgrades: [String]{},
+                        is_inline: func.is_inline,
+                        is_inline_always: false,
+                        is_scalar: false,
+                        kernel_proof: None,
+                        uses_stack_sentry: false,
+                        max_depth: func.max_depth,
+                        body: [Int]{},
+                        kind: function_kind,
+                        effect_scope: effect_scope,
+                        stand_in: true,
+                        tree: body_mod.tree_sealed(body_mod.tree_new(), true, false),
+                    }
+                    if shared3.has_receiver2(func) {
+                        if shared3.registration_module_index2(graph, flat.module_identity) == .Val(module_index_value) {
+                            flat.receiver_footprint = shared3.for_method_span(graph.modules[module_index_value], func.span)
+                        }
+                    }
+                    function_pass_hand_delta(^scopes, ^type_delta)
+                    return shared3.FunctionResult{
+                        value: Val(flat),
+                        complete: true,
+                        exact_int_reachable: false,
+                        copy_events: [shared3.Event]{},
+                        comptime_body_sources: [shared3.ComptimeBodySource]{},
+                        generic_crossing_facts: shared3.generic_crossing_facts_empty(owner_key),
+                        failure: Val(replacement.failure.copy()),
+                        incomplete_reasons: [String]{},
+                        prelude_demands: Val([shared3.PreludeConversionDemand]{}),
+                    }
+                }
             }
         }
     }

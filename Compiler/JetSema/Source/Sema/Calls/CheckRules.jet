@@ -1066,6 +1066,7 @@ CallRuleBatch: struct {
     sites: [CallRuleBatchSite],
     rows: [Int],
     lowers: Bool{false},
+    shard: Int{-1},
 }
 
 CallRuleBatchSite: struct {
@@ -1082,25 +1083,63 @@ CallRuleBatchSite: struct {
 // `modules` are the pass's checked modules, whose recorded calls fill the
 // FunctionInfos the calls name.
 call_rule_batches: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, pending: ^[shared3.ComptimeBodySource], pass: Int, sources: ^[shared3.ComptimeItemSource], modules: [shared3.GraphModuleResult]) -> [CallRuleBatch] {
-    ^batches: [CallRuleBatch]{}
+    ^grouped: [CallRuleBatch]{}
     loop index in 0..<pending.len() {
         site: pending[index].rule ?? skip
         // A run holds few rules, so a batch is found by a scan.
         ^row: 0
-        loop row < batches.len() && (batches[row].module_identity != site.module_identity || batches[row].marker != site.marker || batches[row].lowers != site.lowers) {
+        loop row < grouped.len() && (grouped[row].module_identity != site.module_identity || grouped[row].marker != site.marker || grouped[row].lowers != site.lowers) {
             row += 1
         }
-        if row == batches.len() {
+        if row == grouped.len() {
             member: if site.lowers { "lower" } else { "check" }
-            batches.push(CallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[CALL_RULE_PAIRED_WORD] == 1, sites: [CallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers})
+            grouped.push(CallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[CALL_RULE_PAIRED_WORD] == 1, sites: [CallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers})
         }
-        batches[row].rows.push(index)
-        batches[row].sites.push(CallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key.copy(), destination_key: pending[index].destination_key.copy(), place: shared3.comptime_body_source_place(pending[index])})
+        grouped[row].rows.push(index)
+        grouped[row].sites.push(CallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key.copy(), destination_key: pending[index].destination_key.copy(), place: shared3.comptime_body_source_place(pending[index])})
+    }
+    // Shard large non-paired rule batches into independent parallel items
+    // while preserving exact original call index order on landing.
+    ^batches: [CallRuleBatch]{}
+    grouped.reverse()
+    loop grouped.len() > 0 {
+        raw: grouped.pop() ?? break
+        total: raw.rows.len()
+        if !raw.paired && total >= 16 {
+            raw_k: (total + 7) /% 8
+            k: if raw_k > 12 { 12 } else { raw_k }
+            loop s in 0..<k {
+                start: (s * total) /% k
+                end: ((s + 1) * total) /% k
+                if start >= end { skip }
+                ^shard_rows: [Int]{}
+                shard_rows.try_reserve(end - start) !! ()
+                ^shard_sites: [CallRuleBatchSite]{}
+                shard_sites.try_reserve(end - start) !! ()
+                loop pos in start..<end {
+                    shard_rows.push(raw.rows[pos])
+                    shard_sites.push(raw.sites[pos].copy())
+                }
+                batches.push(CallRuleBatch{
+                    module_identity: raw.module_identity,
+                    marker: raw.marker.copy(),
+                    span: pending[raw.rows[start]].span,
+                    key: "{raw.key}.{s}",
+                    paired: false,
+                    sites: shard_sites,
+                    rows: shard_rows,
+                    lowers: raw.lowers,
+                    shard: s,
+                })
+            }
+        } else {
+            batches.push(raw)
+        }
     }
     loop batch in batches {
         ^columns: CallRuleColumns{rules: [foundation.TComptimeValue]{}, words: [U8]{}, names: names.name_column_table(batch.rows.len()), types: [foundation.TComptimeValue]{}, values: [foundation.TComptimeValue]{}, functions: [foundation.TComptimeValue]{}, written: [foundation.TComptimeValue]{}, exprs: [foundation.TComptimeValue]{}}
         loop row in batch.rows { call_rule_columns_add(^columns, replace(^pending[row].rule, None), modules) }
-        sources.push(call_rule_batch_source(^type_delta, graph, batch, pass, columns))
+        sources.push(call_rule_batch_source(^type_delta, graph, batch, pass, ^^columns))
     }
     batches
 }
@@ -1232,15 +1271,29 @@ call_rule_batch_source: fn(type_delta: ^[foundation.InternerDelta], graph: share
     texts: foundation.TComptimeValue.List{values: [loop text in columns.names.texts { foundation.TComptimeValue.String{value: "{text}"} }]}
     answer: shared3.call_rule_answer_type(graph.interner, ^type_delta, batch.lowers)
     written_part_list_ty: shared3.fact_list_of(graph.interner, ^type_delta, core_heads.CORE_COMPILER_WRITTEN_PART)
+    ^expr: call_rule_batch_expression(batch)
+    ^tables: call_rule_batch_tables(batch)
+    if batch.paired && batch.sites.len() >= 2 {
+        ^fast_opt: call_rule_batch_paired_fast()
+        if fast_opt.in_place() == .Val(fast) {
+            expr = fast.expr
+            tables = replace(^fast.tables, foundation.ASTTables{})
+        }
+    }
+    dest_key: if batch.shard >= 0 {
+        if batch.lowers { "rules.{batch.marker}.lower.{pass}.{batch.shard}" } else { "rules.{batch.marker}.{pass}.{batch.shard}" }
+    } else {
+        if batch.lowers { "rules.{batch.marker}.lower.{pass}" } else { "rules.{batch.marker}.{pass}" }
+    }
     shared3.ComptimeItemSource{
         module_identity: batch.module_identity,
         key: batch.key.copy(),
-        destination_key: if batch.lowers { "rules.{batch.marker}.lower.{pass}" } else { "rules.{batch.marker}.{pass}" },
+        destination_key: dest_key,
         name: if batch.lowers { "{batch.marker}.lower" } else { "{batch.marker}.check" },
         source_file: file,
         kind: shared3.ComptimeItemKind.BodyExpression,
-        expression: call_rule_batch_expression(batch),
-        tables: [foundation.ASTTables]{call_rule_batch_tables(batch)},
+        expression: expr,
+        tables: [foundation.ASTTables]{tables},
         expected_type: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: answer}),
         span: batch.span,
         dependencies: [String]{},
@@ -1277,6 +1330,32 @@ call_rule_batch_tables: fn(batch: CallRuleBatch) -> foundation.ASTTables {
         batch.paired -> prelude_rows.CALL_RULE_BATCH_PAIRED_LOOP_TABLES
         else -> prelude_rows.CALL_RULE_BATCH_LOOP_TABLES
     }
+}
+
+priv PairedBatchFast: struct {
+    expr: foundation.ExprNode,
+    tables: foundation.ASTTables,
+}
+
+// Constructs each CompilerCall once per heard site in a paired batch instead
+// of rebuilding it for `.row(...)`, `.check(...)`, and every matched prior.
+priv call_rule_batch_paired_fast: fn() -> PairedBatchFast? {
+    w: "__jet_w"
+    t: "__jet_t"
+    call: call_rule_call_text("row")
+    unpack: "        ^{w}: [Int]{{}}\n        ^__jet_word: 0\n        ^__jet_shift: 0\n        loop __jet_byte in __jet_b {{\n            __jet_part: Int{{__jet_byte}}\n            __jet_word += (__jet_part & 127) << __jet_shift\n            __jet_shift += 7\n            if __jet_part < 128 {{\n                {w}.push(__jet_word)\n                __jet_word = 0\n                __jet_shift = 0\n            }}\n        }}\n        ^__jet_rows: [Int]{{}}\n        ^__jet_at: 0\n        loop __jet_at < {w}.len() {{\n            __jet_rows.push(__jet_at)\n            __jet_keys: __jet_at + {shared3.CALL_RULE_ARGS_WORD} + {shared3.CALL_RULE_ARG_WORDS} * {w}[__jet_at + {shared3.CALL_RULE_COUNT_WORD}]\n            __jet_types: __jet_keys + 1 + {w}[__jet_keys]\n            __jet_at = __jet_types + 1 + {w}[__jet_types] + {w}[__jet_at + {shared3.CALL_RULE_LOOPS_WORD}]\n        }}\n"
+    body: "        __jet_calls: [loop row in __jet_rows {{ {call} }}]\n        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop (idx, row) in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row(__jet_calls[idx]) == .Val(key) {{\n                at: row + {shared3.CALL_RULE_ARGS_WORD} + {shared3.CALL_RULE_ARG_WORDS} * {w}[row + {shared3.CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) {{ first = earlier }}\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None {{ __jet_seen[own] = idx }}\n            }}\n            __jet_first.push(first)\n        }}\n        [loop (at, row) in __jet_rows {{ __jet_r[{w}[row]].check(__jet_calls[at], if __jet_first[at] < 0 {{ None }} else {{ Val(__jet_calls[__jet_first[at]].copy()) }})! }}]\n"
+    text: "RULE_BATCH: if {{\n    true -> {{\n        __jet_r: {CALL_RULE_RULES_LOCAL}\n        __jet_b: {CALL_RULE_WORDS_LOCAL}\n        {t}: {CALL_RULE_TEXTS_LOCAL}\n        __jet_y: {shared3.CALL_RULE_TYPES_LOCAL}\n        __jet_v: {CALL_RULE_VALUES_LOCAL}\n        __jet_f: {shared3.CALL_RULE_FUNCTIONS_LOCAL}\n        __jet_p: {CALL_RULE_WRITTEN_LOCAL}\n        __jet_x: {shared3.CALL_RULE_EXPRS_LOCAL}\n{unpack}{body}    }}\n    else -> [{{finding: CompilerRejection?, derivation: CompilerDerivation?}}?]{{}}\n}}\n"
+    parsed: entry.parse_generated_source(text.bytes())
+    loop diagnostic in parsed.diagnostics {
+        if diagnostic.severity == diagnostic_mod.ERROR { return None }
+    }
+    if parsed.program.items.len() == 1 {
+        if parsed.program.items[0] == .Const(definition) {
+            return Val(PairedBatchFast{expr: definition.value, tables: parsed.program.tables.copy()})
+        }
+    }
+    None
 }
 
 // The text of the collecting loop, as the language writes it, as one

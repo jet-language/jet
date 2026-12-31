@@ -1725,13 +1725,16 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
         at: shared3.keyed_function(built.program, key) ?? skip
         built.program.kept.push(at)
     }
-    if core_kept_out.len() > 0 {
-        loop at in 0..<built.program.functions.len() {
-            key: shared3.name2(built.program, built.program.functions[at].key)
-            if key.starts_with("#copy<") || key.starts_with("#unique<") || key.starts_with("#settle<") {
-                built.program.kept.push(at)
-            }
+    if core_kept_out.len() > 0 && built.program.interner.len() > 0 {
+        ^by_id: [U32:Int]{}
+        loop (ty_row, ty) in built.program.types {
+            if !foundation.type_is_none(ty.ty) && by_id.get(ty.ty.id) == None { by_id[ty.ty.id] = ty_row }
         }
+        ^seen_fn: [Int:Bool]{}
+        loop r in built.program.kept { seen_fn[r] = true }
+        ^kept_rows: replace(^built.program.kept, [Int]{})
+        shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, ^kept_rows, ^seen_fn)
+        built.program.kept = kept_rows
     }
     loop hook in waves.program.checks.hooks.move() {
         at: shared3.keyed_function(built.program, hook.key) ?? skip
@@ -6393,6 +6396,9 @@ priv kept_register_type: fn(m: ^Module, p: Program, b: ^Builder, kept: shared3_m
     }
     if m.types[ty_row].kind == .Aggregate && copy_needs(^m, p, ty_row) {
         ^_: build_own.copy_helper(^m, p, ^b, ty_row)
+    }
+    if m.types[ty_row].kind == .Pointer && m.types[ty_row].drop.id != U32{0} && (program.type_kind[ty] == walk_mod.KIND_OPTION || program.type_kind[ty] == walk_mod.KIND_ENUM) {
+        ^_: build_own.box_copy_helper(^m, p, ^b, ty_row)
     }
 }
 

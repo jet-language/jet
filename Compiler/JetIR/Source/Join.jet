@@ -45,8 +45,8 @@ JOIN_GLUES: 2147483648
 // From here on the calls of Core's methods (FromCalls.jet method_of).
 JOIN_METHODS: 1099511627776
 
-// The routines the walk's own table lacks (Feed's from_word to str_builder_finish).
-JOIN_ROUTINES: [String]{"jet_int_owned_from_i64", "jet_int_checked_fixed", "jet_int_owned_to_i64", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_free", "jet_rt_list_bounds_stop", "jet_rt_string_clone_into", "jet_char_len", "jet_rt_string_builder_push", "jet_rt_string_builder_push_int", "jet_rt_string_builder_push_bool", "jet_rt_string_builder_push_char", "jet_rt_string_builder_push_i64", "jet_rt_string_builder_push_u64", "jet_rt_string_builder_finish_into"}
+// The routines the walk's own table lacks (Feed's from_word to panic_msg).
+JOIN_ROUTINES: [String]{"jet_int_owned_from_i64", "jet_int_checked_fixed", "jet_int_owned_to_i64", "jet_rt_alloc_value", "jet_rt_alloc_value_grow", "jet_rt_mem_move", "jet_rt_free", "jet_rt_list_bounds_stop", "jet_rt_string_clone_into", "jet_char_len", "jet_rt_string_builder_push", "jet_rt_string_builder_push_int", "jet_rt_string_builder_push_bool", "jet_rt_string_builder_push_char", "jet_rt_string_builder_push_i64", "jet_rt_string_builder_push_u64", "jet_rt_string_builder_finish_into", "jet_rt_string_data", "jet_rt_string_byte_len", "jet_rt_panic_message"}
 
 // Retained selection runs on O0 (`m.fast_o0`); O1/O2 stay on the full
 // optimizing backend.
@@ -82,6 +82,8 @@ JoinInputs: struct {
     base_types: [Int]{[Int]{}},
     fn_row: [Int]{[Int]{}},
     method_row: [Int]{[Int]{}},
+    // Pre-interned IR data row for >23B string literals, keyed by CoreKept.names index.
+    text_data: [Int:Int]{[Int:Int]{}},
 }
 
 // Legacy per-part seat struct (retained for PatchEmitter layout compatibility).
@@ -94,6 +96,88 @@ JoinSeat: struct {
 join_names: fn(m: ^Module, kept: [shared3_mod.CoreKept]) {
     if kept.len() == 0 { return }
     loop name in JOIN_ROUTINES { ^_: intern_name(^m, name) }
+    ^seen_lit: [Int:Bool]{}
+    one: kept[0]
+    loop part in one.parts {
+        loop given in part.bodies {
+            tree_i: one.module_tree[given.at_module]
+            if tree_i < 0 { skip }
+            loop n in 0..<given.body.node_kind.len() {
+                if given.body.node_kind[n] != walk.NODE_TEXT || given.body.node_b[n] != U32{0} { skip }
+                nid: feed.text_literal_name_id(one.trees[tree_i], given.body.node_expr[n])
+                if nid < 0 || nid >= one.names.len() || seen_lit.has_key(nid) { skip }
+                seen_lit[nid] = true
+                if one.names[nid].bytes().len() > 23 {
+                    ^_: intern_text(^m, one.names[nid])
+                }
+            }
+        }
+    }
+}
+
+join_push_type_list_helpers: fn(m: Module, kept: shared3_mod.CoreKept, prog: walk.Program, base_n: Int, by_id: [U32:Int], tys: [U32], seen_base: ^[Int:Bool], seen_part: ^[Int:Bool], out: ^[Int], seen_fn: ^[Int:Bool]) {
+    loop raw_ty in tys {
+        ty: Int{raw_ty}
+        if ty < 0 || ty >= prog.type_kind.len() { skip }
+        if ty < base_n {
+            if seen_base.has_key(ty) { skip }
+            seen_base[ty] = true
+        } else {
+            if seen_part.has_key(ty) { skip }
+            seen_part[ty] = true
+        }
+        tid: join_type_id(m, kept, prog, ty)
+        if foundation.type_is_none(tid) { skip }
+        ty_row: by_id.get(tid.id) ?? skip
+        rk: row_key2(m, ty_row)
+        tkind: prog.type_kind[ty]
+        if tkind == walk.KIND_LIST {
+            if keyed_function(m, "#unique<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
+                seen_fn[h] = true
+                out.push(h)
+            }
+            if keyed_function(m, "#copy<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
+                seen_fn[h] = true
+                out.push(h)
+            }
+            if keyed_function(m, "#settle<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
+                seen_fn[h] = true
+                out.push(h)
+            }
+        } else if m.types[ty_row].kind == .Aggregate {
+            if keyed_function(m, "#copy<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
+                seen_fn[h] = true
+                out.push(h)
+            }
+            if keyed_function(m, "#settle<{rk}>") == .Val(h) && !seen_fn.has_key(h) {
+                seen_fn[h] = true
+                out.push(h)
+            }
+        } else if m.types[ty_row].kind == .Pointer && (tkind == walk.KIND_OPTION || tkind == walk.KIND_ENUM) {
+            if keyed_function(m, "#clone<box|{rk}>") == .Val(h) && !seen_fn.has_key(h) {
+                seen_fn[h] = true
+                out.push(h)
+            }
+        }
+    }
+}
+
+// Appends only the ownership/clone helpers actually referenced by `kept`'s
+// types into `out`, avoiding rooting hundreds of unreferenced helpers.
+join_push_type_helpers: fn(m: Module, kept: shared3_mod.CoreKept, by_id: [U32:Int], out: ^[Int], seen_fn: ^[Int:Bool]) {
+    base_n: kept.type_id.len()
+    ^seen_base: [Int:Bool]{}
+    loop part in kept.parts {
+        if part.program.len() == 0 { skip }
+        prog: part.program[0]
+        ^seen_part: [Int:Bool]{}
+        loop body in part.bodies {
+            if body.function < 0 || body.function >= kept.key.len() || kept.key[body.function] == "" { skip }
+            if keyed_function(m, kept.key[body.function]) == None { skip }
+            join_push_type_list_helpers(m, kept, prog, base_n, by_id, body.body.local_type, ^seen_base, ^seen_part, ^out, ^seen_fn)
+            join_push_type_list_helpers(m, kept, prog, base_n, by_id, body.body.node_type, ^seen_base, ^seen_part, ^out, ^seen_fn)
+        }
+    }
 }
 
 // The functions the kept bodies call, for the liveness of the module.
@@ -124,15 +208,12 @@ join_roots: fn(m: Module, kept: [shared3_mod.CoreKept]) -> [Int] {
             }
         }
     }
-    if kept.len() > 0 {
-        loop (row, f) in m.functions {
-            key: name2(m, f.key)
-            if key.len() >= 7 && key.bytes()[0] == U8{35} {
-                if key.starts_with("#copy<") || key.starts_with("#clone<") || key.starts_with("#unique<") || key.starts_with("#settle<") {
-                    roots.push(row)
-                }
-            }
-        }
+    if kept.len() > 0 && m.interner.len() > 0 {
+        ^by_id: [U32:Int]{}
+        loop (row, ty) in m.types { if !foundation.type_is_none(ty.ty) && by_id.get(ty.ty.id) == None { by_id[ty.ty.id] = row } }
+        ^seen_fn: [Int:Bool]{}
+        loop r in roots { seen_fn[r] = true }
+        loop one in kept { join_push_type_helpers(m, one, by_id, ^roots, ^seen_fn) }
     }
     roots
 }
@@ -268,6 +349,22 @@ join_inputs: fn(m: Module, kept: ^^[shared3_mod.CoreKept], live: [Bool], values:
         if (live.len() > 0 && !live[row]) || m.functions[row].asm { skip }
         out.method_row[mid] = row
     }
+    loop part in kept[0].parts {
+        loop given in part.bodies {
+            tree_i: kept[0].module_tree[given.at_module]
+            if tree_i < 0 { skip }
+            loop n in 0..<given.body.node_kind.len() {
+                if given.body.node_kind[n] != walk.NODE_TEXT || given.body.node_b[n] != U32{0} { skip }
+                nid: feed.text_literal_name_id(kept[0].trees[tree_i], given.body.node_expr[n])
+                if nid < 0 || nid >= kept[0].names.len() || out.text_data.has_key(nid) { skip }
+                if kept[0].names[nid].bytes().len() > 23 {
+                    if names_mod.name_column_get(m.data_rows_keys, m.data_rows, kept[0].names[nid]) == .Val(drow) {
+                        out.text_data[nid] = drow
+                    }
+                }
+            }
+        }
+    }
     out.live = live.copy()
     out.values = values.move()
     out.kept = kept.move()
@@ -293,6 +390,9 @@ join_feed: fn(m: Module, fast: IRX64FastModule) -> feed.Feed {
     f.str_builder_push_i64 = flat_routine(fast, interned_name(m, JOIN_ROUTINES[14]) ?? 0)
     f.str_builder_push_u64 = flat_routine(fast, interned_name(m, JOIN_ROUTINES[15]) ?? 0)
     f.str_builder_finish = flat_routine(fast, interned_name(m, JOIN_ROUTINES[16]) ?? 0)
+    f.str_data = flat_routine(fast, interned_name(m, JOIN_ROUTINES[17]) ?? 0)
+    f.str_byte_len = flat_routine(fast, interned_name(m, JOIN_ROUTINES[18]) ?? 0)
+    f.panic_msg = flat_routine(fast, interned_name(m, JOIN_ROUTINES[19]) ?? 0)
     f.poll = Int{machine.symbol(JOIN_POLL, machine.SYM_FUNCTION)}
     f.trap = Int{machine.symbol(JOIN_POLL + 1, machine.SYM_FUNCTION)}
     f.turn = Int{machine.symbol(JOIN_POLL + 2, machine.SYM_FUNCTION)}
@@ -520,7 +620,7 @@ join_made: fn(patch: ^JoinWorkspace, m: Module, fast: IRX64FastModule, row: Int,
     flat_routines(^patch.flat, m, fast)
     patch.flat.stops = m.stop_points
     patch.flat.own = if f.stack_check { Int{machine.symbol(JOIN_SELF, machine.SYM_FUNCTION)} } else { -1 }
-    why: feed.rows_take(^patch.f[0], ^patch.flat, given.body, program, tables, given.function, first, kept.names, kept.source[given.at_module], kept.constant, kept.settled, fast.join.values.default_kind, fast.join.values.default_number, kept.plain_nominal)
+    why: feed.rows_take(^patch.f[0], ^patch.flat, given.body, program, tables, given.function, first, kept.names, kept.source[given.at_module], kept.constant, kept.settled, fast.join.values.default_kind, fast.join.values.default_number, kept.plain_nominal, fast.join.text_data)
     if why != 0 {
         patch.why = why
         log.push("rows {join_reason_name(why)} {lines} 0 {given.check_ns} 0 0 0 {key}")

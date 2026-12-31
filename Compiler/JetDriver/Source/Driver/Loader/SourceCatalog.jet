@@ -13,6 +13,39 @@ use {
     parser: jet_parser.shared
     sha256: jet_foundation.sha256
     source_file: jet_foundation.source_file
+    threads: jet_foundation.threads
+}
+
+priv CatalogHashTarget: struct {
+    unit_index: Int,
+    root_index: Int,
+    file_index: Int,
+}
+
+priv catalog_hash_range: fn(snapshot: shared4.AuthorizedSourceSnapshot, targets: [CatalogHashTarget], start: Int, end: Int) -> [String] {
+    ^out: [String]{}
+    out.try_reserve(end - start) !! ()
+    loop index in start..<end {
+        target: targets[index]
+        source: snapshot.roots[target.root_index].files[target.file_index].source
+        out.push("sha256:{sha256.hex2(source)}")
+    }
+    out
+}
+
+priv catalog_hash_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, targets: [CatalogHashTarget], bounds: [Int], part: Int, parts: ^[[String]?]) {
+    if part + 1 >= bounds.len() { return }
+    from: bounds[part]
+    to: bounds[part + 1]
+    if part + 2 >= bounds.len() {
+        parts[part] = Val(catalog_hash_range(snapshot, targets, from, to))
+        return
+    }
+    catalog_hash_group: #Task(.Group) {
+        head: #Task catalog_hash_range(snapshot, targets, from, to)
+        catalog_hash_parts(snapshot, targets, bounds, part + 1, ^parts)
+        parts[part] = Val(threads.compiler_threads_joined(head))
+    }
 }
 
 // Script admissions are host-opened roots, not invented package manifests.
@@ -388,6 +421,9 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
 
     entry_root: entry_root_path(snapshot)
     ^source_units: [SourceUnit]{}
+    ^hash_targets: [CatalogHashTarget]{}
+    ^hash_weights: [Int]{}
+    ^hash_total: 0
     loop root_index in 0..<snapshot.roots.len() {
         root: snapshot.roots[root_index]
         package: packages[root_index]
@@ -409,6 +445,11 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
                 skip
             }
             unit_path: display_path(entry_root, file.path)
+            unit_index: source_units.len()
+            byte_len: file.source.count_bytes()
+            hash_targets.push(CatalogHashTarget{unit_index: unit_index, root_index: root_index, file_index: file_index})
+            hash_weights.push(1 + byte_len)
+            hash_total += 1 + byte_len
             source_units.push(
                 SourceUnit{
                     root_index: root_index,
@@ -418,11 +459,36 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
                     module_name: casing.file_module_name(file.relative_path),
                     path: unit_path.copy(),
                     relative_path: file.relative_path.copy(),
-                    source_segments: unparsed_source_segments_hashed(^^unit_path, file.source.count_bytes(), shared3.SourceOrigin.Snapshot, "sha256:{sha256.hex2(file.source)}"),
+                    source_segments: unparsed_source_segments_hashed(^^unit_path, byte_len, shared3.SourceOrigin.Snapshot, ""),
                     source_origin: shared3.SourceOrigin.Snapshot,
                     in_namespace: package.manifest_path != None && !package.inline_package && !declares_workspace(file.source),
                 },
             )
+        }
+    }
+    if hash_targets.len() > 0 {
+        hash_workers: threads.compiler_threads_admit(request.compiler_threads, hash_targets.len(), hash_total, 65536, 0, 0)
+        if hash_workers <= 1 {
+            loop target in hash_targets {
+                source: snapshot.roots[target.root_index].files[target.file_index].source
+                source_units[target.unit_index].source_segments[0].source_hash = "sha256:{sha256.hex2(source)}"
+            }
+        } else {
+            bounds: threads.compiler_threads_partition(hash_weights, hash_workers)
+            ^hash_parts: [[String]?]{}
+            hash_parts.try_reserve(bounds.len() - 1) !! ()
+            loop _ in 0..<(bounds.len() - 1) { hash_parts.push(None) }
+            catalog_hash_parts(snapshot, hash_targets, bounds, 0, ^hash_parts)
+            ^pos: 0
+            loop p in 0..<hash_parts.len() {
+                ^chunk: threads.compiler_threads_slot_taken(replace(^hash_parts[p], [String]?{None}))
+                chunk.reverse()
+                loop chunk.len() > 0 {
+                    digest: chunk.pop() ?? break
+                    source_units[hash_targets[pos].unit_index].source_segments[0].source_hash = digest
+                    pos += 1
+                }
+            }
         }
     }
     loop generated in request.generated_modules {
@@ -577,7 +643,7 @@ add_source_file: fn(files: ^[source_file.SourceFile], file: source_file.SourceFi
     push_source_file(^files, file)
 }
 
-add_source_file_indexed: fn(files: ^[source_file.SourceFile], added_paths: ^names.NameTable, added_row: ^[Int], added_ids: ^[U64:Int], file: source_file.SourceFile, diagnostics: ^[foundation.Diagnostic]) {
+add_source_file_indexed_owned: fn(files: ^[source_file.SourceFile], added_paths: ^names.NameTable, added_row: ^[Int], added_ids: ^[U64:Int], file: ^^source_file.SourceFile, diagnostics: ^[foundation.Diagnostic]) {
     if file.id.value != source_file.file_id(file.path).value {
         diagnostics.push(diagnostic_without_span("E0003", "a source-file identity does not match its canonical path", "source-file identities are stable functions of the path", "rebuild the source-file identity with source_file_id(path)"))
         return
@@ -598,7 +664,12 @@ add_source_file_indexed: fn(files: ^[source_file.SourceFile], added_paths: ^name
     row: files.len()
     added_row[pid] = row
     added_ids[file.id.value] = row
-    push_source_file(^files, file)
+    files.push(file)
+}
+
+add_source_file_indexed: fn(files: ^[source_file.SourceFile], added_paths: ^names.NameTable, added_row: ^[Int], added_ids: ^[U64:Int], file: source_file.SourceFile, diagnostics: ^[foundation.Diagnostic]) {
+    owned: file.copy()
+    add_source_file_indexed_owned(^files, ^added_paths, ^added_row, ^added_ids, ^^owned, ^diagnostics)
 }
 
 collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [SourceUnit], modules: [LoadedModule], generated_sources: [source_file.SourceFile]) -> SourceFileCollection {
@@ -664,6 +735,67 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
             diagnostics.push(diagnostic_without_span("E0003", "a loaded module's provenance does not match its pinned source root and package", "source-unit identity, package identity, and bytes stay attached to one root", "rebuild the loaded module from its catalog source unit"))
             skip
         }
+        // Fast path for unchanged single-segment Snapshot files: validate
+        // provenance against the exact snapshot entry in place without
+        // deep-copying the file text multiple times or byte-comparing a
+        // string against a copy of itself.
+        if unit.source_origin == shared3.SourceOrigin.Snapshot && unit.source_segments.len() == 1 && unit.source_segments[0].origin == shared3.SourceOrigin.Snapshot {
+            if unit.file_index < 0 || unit.file_index >= root.files.len() {
+                diagnostics.push(diagnostic_without_span("E0003", "a snapshot source unit names no authorized source file", "physical source bytes must come from the exact checked file record", "retain the catalog file index"))
+                skip
+            }
+            file: root.files[unit.file_index]
+            if display_path(entry_root, file.path) != unit.path {
+                diagnostics.push(diagnostic_without_span("E0003", "a snapshot source unit's path differs from its authorized file", "physical bytes and source identity remain attached to one checked file", "rebuild the source unit from its exact authorized file"))
+                skip
+            }
+            segment: unit.source_segments[0]
+            physical: physical_path2(entry_root, segment.source_file)
+            ^same_record: false
+            if names.name_find(auth_paths, physical) == .Val(found_name) {
+                aid: names.name_index(found_name)
+                if !auth_ambiguous[aid] && auth_root[aid] == unit.root_index && auth_slot[aid] == unit.file_index {
+                    same_record = true
+                }
+            }
+            if same_record {
+                aggregate_length: file.source.count_bytes()
+                segment_length: segment.generated.end - segment.generated.start
+                record_entry: source_file.SourceFile{id: source_file.file_id(unit.path), path: unit.path.copy(), source: file.source.copy()}
+                add_source_file_indexed_owned(^files, ^added_paths, ^added_row, ^added_ids, ^^record_entry, ^diagnostics)
+                if segment.generated.start < 0 || segment.generated.end < segment.generated.start || segment.generated.end > aggregate_length || segment.source_start < 0 || segment.source_file == "" {
+                    diagnostics.push(diagnostic_without_span("E0003", "source provenance is outside its aggregate source span or has no source origin", "generated spans and raw byte anchors are checked independently", "regenerate the source segment from its exact aggregate and origin bytes"))
+                    skip
+                }
+                if segment.line_starts.len() == 0 || segment.line_starts[0] != 0 {
+                    diagnostics.push(diagnostic_without_span("E0003", "source provenance has no line-zero byte offset", "line starts are fragment-local UTF-8 byte offsets", "provide line_starts beginning with zero"))
+                }
+                ^previous_line_start: 0
+                ^first_line_start: true
+                loop line_start in segment.line_starts {
+                    if !first_line_start && (line_start <= previous_line_start || line_start > segment_length) {
+                        diagnostics.push(diagnostic_without_span("E0003", "source provenance line starts are outside the exact generated fragment", "line starts are increasing fragment-local UTF-8 byte offsets", "regenerate line_starts from the exact source fragment"))
+                        break
+                    }
+                    first_line_start = false
+                    previous_line_start = line_start
+                }
+                if file.identity.len() == 0 || !valid_authority_relative_path(file.relative_path) || file.path != authority_path(root.canonical_path, file.relative_path) {
+                    diagnostics.push(diagnostic_without_span("E0003", "a source segment's physical origin is not bound to its canonical root", "source bytes and path identity come from the same checked open", "provide the exact authorized source record"))
+                    skip
+                }
+                if segment.source_start > aggregate_length || segment_length > aggregate_length - segment.source_start {
+                    diagnostics.push(diagnostic_without_span("E0003", "a snapshot source segment does not match its exact raw source bytes", "provenance maps aggregate bytes to an in-bounds immutable physical source slice", "regenerate the aggregate from the authorized source fragment"))
+                    skip
+                }
+                if segment.generated.start != 0 || segment.source_start != 0 || segment.generated.end != aggregate_length {
+                    if !source_segment_matches(file.source, segment, file.source) {
+                        diagnostics.push(diagnostic_without_span("E0003", "a snapshot source segment does not match its exact raw source bytes", "provenance maps aggregate bytes to an in-bounds immutable physical source slice", "regenerate the aggregate from the authorized source fragment"))
+                    }
+                }
+                skip
+            }
+        }
         ^aggregate_file: source_file.SourceFile?{None}
         if unit.source_origin == {
             .Snapshot -> {
@@ -685,7 +817,7 @@ collect_source_files: fn(snapshot: AuthorizedSourceSnapshot, source_units: [Sour
                     added: find_generated_source_indexed(generated_sources, gen_paths, gen_slot, segment.source_file, ^diagnostics) ?? break
                     text = "{text}{" ".repeat(segment.generated.start - text.count_bytes())}{added.source}"
                 }
-                aggregate_file = Val(source_file.SourceFile{id: source_file.file_id(unit.path), path: unit.path.copy(), source: text.move()})
+                aggregate_file = Val(source_file.SourceFile{id: source_file.file_id(unit.path), path: unit.path.copy(), source: text})
             }
             .CompilerGenerated -> {
                 if unit.file_index != -1 || names.name_find(auth_paths, physical_path2(entry_root, unit.path)) != None {
