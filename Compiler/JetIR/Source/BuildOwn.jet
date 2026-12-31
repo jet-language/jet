@@ -372,8 +372,12 @@ box_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: I
 // a shared one is copied, the copy's members gaining an owner, and the old
 // box loses one.
 box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    pod_bytes: shared3.pod_box_bytes(m, row)
+    if pod_bytes >= 8 {
+        return box_unique_pod_helper(^m, p, ^b, pod_bytes)
+    }
     helper_key: "#box.unique<{shared3.row_key2(m, row)}>"
-    known: shared3.keyed_function(m, helper_key) ?? -1
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: shared3.reserve_slot(^m, helper_key)
     ^a: shared3.builder_new(shared3.hashed_function(^m, "unique", helper_key, "jet_ir_box_unique_", "", 0))
@@ -431,13 +435,53 @@ box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     shared3.emit2(^a.f, shared3.Op2.Drop, -1, boxed, -1, -1, a.line)
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         shared3.function_bind(^m, helper_key, -1)
         shared3.fail(^b, a.error_span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Return, -1, replica, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+priv box_unique_pod_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, box_bytes: Int) -> Int {
+    drop_key: "#drop<shape:box:pod|{box_bytes}>"
+    helper_key: "#box.unique<shape:box:pod|{box_bytes}>"
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "unique", helper_key, "jet_ir_box_unique_", "", 0))
+    param_row: shared3.shape_box_row(^m, p, drop_key)
+    boxed: shared3.new_slot(^a, param_row, shared3.SlotKind.Param, shared3.intern_name(^m, "boxed"))
+    a.f.result = param_row
+    null: shared3.null_like(m, ^a, boxed)
+    absent: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, boxed, null)
+    shared3.open_if(^a.f, absent, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, boxed, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    sole: shared3.runtime3(^m, ^a, "jet_rt_block_unique", [Int]{boxed}, bool_row)
+    shared3.open_if(^a.f, sole, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, boxed, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    bytes: shared3.word_const(^m, ^a, box_bytes)
+    replica: shared3.box_replica_sized(p, ^m, ^a, bytes, boxed, param_row)
+    a.fresh[replica] = false
+    target: shared3.address_at(^m, ^a, replica, 0)
+    source: shared3.address_at(^m, ^a, boxed, 0)
+    copied: shared3.emit2(^a.f, shared3.Op2.CopyBytes, -1, target, source, box_bytes, a.line)
+    shared3.copy_bytes_ownership(^a.f, copied, shared3.CopyOwnership.Borrow)
+    shared3.emit2(^a.f, shared3.Op2.Drop, -1, boxed, -1, -1, a.line)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, replica, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -446,8 +490,12 @@ box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
 // box, copies its bytes, and recursively copies any boxed or copy-needing
 // members (no COW sharing; source box is left untouched).
 box_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    pod_bytes: shared3.pod_box_bytes(m, row)
+    if pod_bytes >= 8 {
+        return shared3.box_copy_pod_helper(^m, p, ^b, pod_bytes)
+    }
     helper_key: "#clone<box|{shared3.row_key2(m, row)}>"
-    known: shared3.keyed_function(m, helper_key) ?? -1
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: shared3.reserve_slot(^m, helper_key)
     ^a: shared3.builder_new(shared3.hashed_function(^m, "clone", helper_key, "jet_ir_box_copy_", "", 0))
@@ -476,13 +524,13 @@ box_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     if replica_guarded { _: a.statement_guards.pop() }
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         shared3.function_bind(^m, helper_key, -1)
         shared3.fail(^b, a.error_span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Return, -1, replica, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -556,13 +604,13 @@ trait_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     }
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         shared3.function_bind(^m, helper_key, -1)
         shared3.fail(^b, a.error_span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -586,8 +634,14 @@ buffer_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
 // window (capacity < 0), or empty header (length 0) is already writable in
 // place and returns immediately without touching any refcount.
 unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    if !m.alloc_types && m.types[row].drop.id != U32{0} {
+        drop_key: shared3.name2(m, m.types[row].drop)
+        if drop_key.starts_with("#drop<shape:list:") && shared3.shape_is_copy_clean(drop_key) {
+            return unique_shape_helper(^m, p, ^b, drop_key)
+        }
+    }
     helper_key: "#unique<{shared3.row_key2(m, row)}>"
-    known: shared3.keyed_function(m, helper_key) ?? -1
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     entry: shared3.counted_entry(^m, p, row) ?? return -1
     id: shared3.reserve_slot(^m, helper_key)
@@ -625,13 +679,60 @@ unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
     shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 8, length, a.line)
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         shared3.function_bind(^m, helper_key, -1)
         shared3.fail(^b, a.error_span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+priv unique_shape_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, drop_key: String) -> Int {
+    shape: drop_key.slice(6, drop_key.len() - 1)
+    helper_key: "#unique<{shape}>"
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "unique", helper_key, "jet_ir_unique_", "", 0))
+    param_row: shared3.shape_agg_row(^m, p, 24, 8, drop_key)
+    header: shared3.new_slot(^a, param_row, shared3.SlotKind.Param, shared3.intern_name(^m, "header"))
+    length: shared3.load_word(p, ^m, ^a, header, 0)
+    capacity: shared3.load_word(p, ^m, ^a, header, 8)
+    data: shared3.load_word(p, ^m, ^a, header, 16)
+    zero: shared3.word_const(^m, ^a, 0)
+    writable: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, capacity, zero)
+    shared3.open_if(^a.f, writable, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    empty: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, length, zero)
+    shared3.open_if(^a.f, empty, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    word_row: shared3.word_row2(^m)
+    stride: shared3.shape_list_stride(drop_key)
+    width: shared3.word_const(^m, ^a, stride)
+    bytes: shared3.word_op(p, ^m, ^a, shared3.Op2.Mul, length, width)
+    ^replica: -1
+    if m.user_values {
+        replica = shared3.runtime3(^m, ^a, "jet_rt_alloc_value_grow", [Int]{bytes, data, header}, word_row)
+    } else {
+        align: shared3.word_const(^m, ^a, 8)
+        replica = shared3.runtime3(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, word_row)
+    }
+    shared3.copy_shape_buffer(^m, p, ^a, param_row, drop_key, replica, data, bytes, length)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 16, replica, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 8, length, a.line)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -639,8 +740,14 @@ unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
 // row `row` storage of its own (built on first use; -1 when its body cannot
 // be built, which a later use builds again to report the same failure).
 copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    if !m.alloc_types && m.types[row].drop.id != U32{0} {
+        drop_key: shared3.name2(m, m.types[row].drop)
+        if shared3.shape_is_copy_clean(drop_key) {
+            return shared3.copy_shape_helper(^m, p, ^b, drop_key)
+        }
+    }
     helper_key: "#copy<{shared3.row_key2(m, row)}>"
-    known: shared3.keyed_function(m, helper_key) ?? -1
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: shared3.reserve_slot(^m, helper_key)
     ^a: shared3.builder_new(shared3.hashed_function(^m, "copy", helper_key, "jet_ir_copy_", "", 0))
@@ -648,13 +755,13 @@ copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
     copy_fixup_body(^m, p, ^a, row, at)
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         shared3.function_bind(^m, helper_key, -1)
         shared3.fail(^b, a.error_span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -1085,14 +1192,14 @@ part_close_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     close_partial(^m, p, ^a, row, value, armed, parts, 0, members_only, span)
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -2)
         shared3.helper_failed(^m, key, a.error)
         shared3.fail(^b, span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -1428,19 +1535,29 @@ wrapper_free_helper: fn(m: ^Module, p: Program, b: ^Builder, ty_row: Int) -> Int
 // a stop edge after a wrapper has been fixed up while later members are
 // still being copied.
 wrapper_drop_helper: fn(m: ^Module, p: Program, b: ^Builder, ty_row: Int) -> Int {
-    helper_key: if glue_drops(m, ty_row) {
-        "#wrapper.drop<{row_key2(m, ty_row)}>"
+    width: align8(m.types[ty_row].size)
+    ^canonical_row: ty_row
+    helper_key: if !glue_drops(m, ty_row) {
+        "#wrapper.drop<bytes:{width}>"
+    } else if !m.alloc_types && m.types[ty_row].drop.id != U32{0} && name2(m, m.types[ty_row].drop).starts_with("#drop<shape:") {
+        dk: name2(m, m.types[ty_row].drop)
+        canonical_row = if dk.starts_with("#drop<shape:box:") {
+            shape_box_row(^m, p, dk)
+        } else {
+            shape_agg_row(^m, p, m.types[ty_row].size, m.types[ty_row].align, dk)
+        }
+        "#wrapper.drop<shape:{width}|{dk}>"
     } else {
-        "#wrapper.drop<bytes:{align8(m.types[ty_row].size)}>"
+        "#wrapper.drop<{row_key2(m, ty_row)}>"
     }
-    known: keyed_function(m, helper_key) ?? -1
+    known: direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: reserve_slot(^m, helper_key)
     ^a: builder_new(hashed_function(^m, "wrapper.drop", helper_key, "jet_ir_wrapper_drop_", "", 0))
     a.stopping = true
     pointer_row: pointer_row2(^m)
     wrapper: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "wrapper"))
-    wrapper_release(p, ^m, ^a, wrapper, ty_row)
+    wrapper_release(p, ^m, ^a, wrapper, canonical_row)
     last_helper_finish(^m, ^b, a, id, helper_key)
 }
 
@@ -1465,13 +1582,567 @@ counted_entry: fn(m: ^Module, p: Program, row: Int) -> Int? {
 }
 
 // The drop routine key of an aggregate type row: the module function its
-// glue is built as (ir_drop_glues), named by the row's content key.
-drop_key2: fn(m: Module, row: Int) -> String { "#drop<{row_key2(m, row)}>" }
+// glue is built as (ir_drop_glues), named by its canonical physical-layout
+// shape key when deduplicated or by the row's content key.
+drop_key2: fn(m: Module, row: Int) -> String {
+    if row >= 0 && row < m.types.len() && m.types[row].drop.id != U32{0} {
+        existing: name2(m, m.types[row].drop)
+        if existing.starts_with("#drop<") { return existing }
+    }
+    "#drop<{row_key2(m, row)}>"
+}
 
 // ir_drop_key of `row`, a name of `m`.
 drop_name: fn(m: ^Module, row: Int) -> names.Name {
     key: drop_key2(m, row)
     name_of(^m, key)
+}
+
+// ---------------------------------------------------------------------------
+// Canonical physical-layout deduplication for synthesized ownership glue
+// (#drop, #copy, #unique, #move, #clone<box|...>, #box.unique, #box.free).
+// Every canonical glue function uses canonical shape carrier type rows so all
+// parallel build parts emit bit-for-bit identical IR (T1 == T20).
+
+shape_parse_int: fn(text: String) -> Int {
+    if text.len() == 0 { return -1 }
+    ^n: 0
+    loop byte in text.bytes() {
+        d: Int{byte} - 48
+        if d < 0 || d > 9 { return -1 }
+        n = n * 10 + d
+    }
+    n
+}
+
+shape_split_entries: fn(text: String) -> [String] {
+    ^out: [String]{}
+    bytes: text.bytes()
+    ^start: 0
+    ^depth: 0
+    loop i in 0..<bytes.len() {
+        b: bytes[i]
+        if b == U8{40} || b == U8{60} {
+            depth += 1
+        } else if b == U8{41} || b == U8{62} {
+            depth -= 1
+        } else if b == U8{59} && depth == 0 {
+            out.push(text.slice(start, i))
+            start = i + 1
+        }
+    }
+    if start < bytes.len() { out.push(text.slice(start, bytes.len())) }
+    out
+}
+
+shape_list_label: fn(stride: Int) -> String {
+    if stride == {
+        1 -> "[U8]"
+        2 -> "[U16]"
+        4 -> "[U32]"
+        8 -> "[I64]"
+        else -> "[B{stride}]"
+    }
+}
+
+shape_agg_row: fn(m: ^Module, p: Program, size: Int, align: Int, drop_key: String) -> Int {
+    key: if drop_key == "" { "shape:agg:{size}:{align}" } else { "shape:agg:{size}:{align}:{drop_key}" }
+    tid: type_make2(^m, p, foundation.TypeView.Named{name: "#{key}"})
+    drop: if drop_key == "" { names.name_empty() } else { name_of(^m, drop_key) }
+    intern_type(^m, key, layout2(TypeKind2.Aggregate, tid, size, align, Class.Pointer, false, 64, drop))
+}
+
+shape_box_row: fn(m: ^Module, p: Program, drop_key: String) -> Int {
+    key: "shape:box:{drop_key}"
+    tid: type_make2(^m, p, foundation.TypeView.Named{name: "#{key}"})
+    ^layout: layout2(TypeKind2.Pointer, tid, 8, 8, Class.Pointer, false, 64, name_of(^m, drop_key))
+    layout.clone = name_of(^m, box_share())
+    intern_type(^m, key, layout)
+}
+
+shape_ptr_row: fn(m: ^Module, p: Program, drop_sym: String, clone_sym: String) -> Int {
+    key: "shape:ptr:{drop_sym}:{clone_sym}"
+    tid: type_make2(^m, p, foundation.TypeView.Named{name: "#{key}"})
+    ^layout: layout2(TypeKind2.Pointer, tid, 8, 8, Class.Pointer, false, 64, name_of(^m, drop_sym))
+    if clone_sym != "" { layout.clone = name_of(^m, clone_sym) }
+    intern_type(^m, key, layout)
+}
+
+shape_optint_row: fn(m: ^Module, p: Program) -> Int {
+    key: "shape:optint"
+    tid: type_make2(^m, p, foundation.TypeView.Named{name: "#shape:optint"})
+    ^layout: layout2(TypeKind2.Word, tid, 8, 8, Class.Integer, true, 64, name_of(^m, "jet_rt_int_drop"))
+    layout.clone = name_of(^m, "jet_rt_int_clone")
+    layout.option_word = true
+    intern_type(^m, key, layout)
+}
+
+is_optint_row: fn(m: Module, row: Int) -> Bool {
+    m.types[row].kind == .Word
+        && m.types[row].option_word
+        && !m.types[row].option_null
+        && name_is(m, m.types[row].drop, "jet_rt_int_drop")
+        && name_is(m, m.types[row].clone, "jet_rt_int_clone")
+}
+
+is_pod_row: fn(m: ^Module, p: Program, row: Int) -> Bool {
+    row >= 0 && m.types[row].drop.id == U32{0} && !copy_needs(^m, p, row) && !move_needs(^m, p, row)
+}
+
+shape_is_copy_clean: fn(drop_key: String) -> Bool {
+    drop_key.starts_with("#drop<shape:list:pod:")
+        || drop_key.starts_with("#drop<shape:list:int:")
+        || drop_key.starts_with("#drop<shape:list:str:")
+        || drop_key.starts_with("#drop<shape:list:optint:")
+        || drop_key.starts_with("#drop<shape:list:pbox|")
+        || drop_key.starts_with("#drop<shape:list:rptr|")
+        || drop_key.starts_with("#drop<shape:list:aggc|")
+        || drop_key.starts_with("#drop<shape:aggc|")
+}
+
+// The element stride of a canonical `#drop<shape:list:...>` key.
+shape_list_stride: fn(drop_key: String) -> Int {
+    body: drop_key.slice(12, drop_key.len() - 1)
+    if {
+        body.starts_with("list:pod:") -> shape_parse_int(body.slice(9, body.len()).partition(":").head)
+        body.starts_with("list:int:") -> shape_parse_int(body.slice(9, body.len()).partition(":").head)
+        body.starts_with("list:str:") -> shape_parse_int(body.slice(9, body.len()).partition(":").head)
+        body.starts_with("list:optint:") -> shape_parse_int(body.slice(12, body.len()).partition(":").head)
+        body.starts_with("list:pbox|") -> shape_parse_int(body.slice(10, body.len()).partition("|").head)
+        body.starts_with("list:rptr|") -> shape_parse_int(body.slice(10, body.len()).partition("|").head)
+        body.starts_with("list:aggc|") || body.starts_with("list:aggd|") -> shape_parse_int(body.slice(10, body.len()).partition("|").head)
+        else -> 8
+    }
+}
+
+// Fixed byte size of a canonical POD box row (`Option<POD>` or
+// `Result<POD, POD>` marked by `mark_box_pod`), else -1.
+pod_box_bytes: fn(m: Module, row: Int) -> Int {
+    if m.alloc_types || row < 0 || !box_row2(m, row) || m.types[row].drop.id == U32{0} { return -1 }
+    dk: name2(m, m.types[row].drop)
+    if dk.starts_with("#drop<shape:box:pod|") && dk.ends_with(">") {
+        return shape_parse_int(dk.slice(20, dk.len() - 1))
+    }
+    -1
+}
+
+box_copy_pod_helper: fn(m: ^Module, p: Program, b: ^Builder, box_bytes: Int) -> Int {
+    drop_key: "#drop<shape:box:pod|{box_bytes}>"
+    helper_key: "#clone<box|shape:box:pod|{box_bytes}>"
+    known: direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, helper_key)
+    ^a: builder_new(hashed_function(^m, "clone", helper_key, "jet_ir_box_copy_", "", 0))
+    param_row: shape_box_row(^m, p, drop_key)
+    boxed: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "boxed"))
+    a.f.result = param_row
+    null: null_like(m, ^a, boxed)
+    absent: bool_op(p, ^m, ^a, Op2.Eq, boxed, null)
+    open_if(^a.f, absent, a.line)
+    emit2(^a.f, Op2.Return, -1, boxed, -1, -1, a.line)
+    end2(^a.f, a.line)
+    bytes: word_const(^m, ^a, box_bytes)
+    replica: box_alloc_sized(p, ^m, ^a, bytes, param_row)
+    a.fresh[replica] = false
+    target: address_at(^m, ^a, replica, 0)
+    source: address_at(^m, ^a, boxed, 0)
+    copied: emit2(^a.f, Op2.CopyBytes, -1, target, source, box_bytes, a.line)
+    copy_bytes_ownership(^a.f, copied, CopyOwnership.Borrow)
+    if a.error != "" {
+        emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        function_bind(^m, helper_key, -1)
+        fail(^b, a.error_span, a.error)
+        return -1
+    }
+    emit2(^a.f, Op2.Return, -1, replica, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+// Canonical `#drop<shape:list:...>` key for a List with element row `entry`,
+// or "" when non-canonical.
+list_drop_shape: fn(m: ^Module, p: Program, entry: Int) -> String {
+    if m.alloc_types || entry < 0 { return "" }
+    stride: list_stride(m, entry)
+    if !glue_drops(m, entry) {
+        if !copy_needs(^m, p, entry) && !move_needs(^m, p, entry) {
+            return "#drop<shape:list:pod:{stride}:{shape_list_label(stride)}>"
+        }
+        return ""
+    }
+    if m.types[entry].kind == .Int {
+        return "#drop<shape:list:int:{stride}:[Int]>"
+    }
+    if text_row2(m, entry) {
+        return "#drop<shape:list:str:{stride}:[String]>"
+    }
+    if is_optint_row(m, entry) {
+        return "#drop<shape:list:optint:{stride}:[Int?]>"
+    }
+    entry_drop: name2(m, m.types[entry].drop)
+    if m.types[entry].kind == .Pointer {
+        if entry_drop.starts_with("#drop<shape:box:pod|") {
+            return "#drop<shape:list:pbox|{stride}|{entry_drop}>"
+        }
+        if !entry_drop.starts_with("#drop<") && !box_row2(m, entry) && !trait_row(m, entry) && !move_needs(^m, p, entry) {
+            entry_clone: name2(m, m.types[entry].clone)
+            if entry_clone != "" && !clone_shares2(entry_clone) {
+                return "#drop<shape:list:rptr|{stride}|{entry_drop}|{entry_clone}>"
+            }
+        }
+        return ""
+    }
+    if m.types[entry].kind == .Aggregate && entry_drop.starts_with("#drop<shape:") {
+        sz: m.types[entry].size
+        al: m.types[entry].align
+        if shape_is_copy_clean(entry_drop) {
+            return "#drop<shape:list:aggc|{stride}|{sz}|{al}|{entry_drop}>"
+        }
+        return "#drop<shape:list:aggd|{stride}|{sz}|{al}|{entry_drop}>"
+    }
+    ""
+}
+
+// Canonical `#drop<shape:aggc|...>` or `#drop<shape:aggd|...>` key for a
+// struct or tuple row `row` with `members`, or "" when non-canonical.
+agg_drop_shape: fn(m: ^Module, p: Program, row: Int, members: [Member]) -> String {
+    if m.alloc_types || m.types[row].kind != .Aggregate || m.types[row].size < 8 { return "" }
+    ^entries: [String]{}
+    ^copy_clean: true
+    loop member in members {
+        if member.boxed { return "" }
+        mt: member.ty
+        if !glue_drops(m, mt) {
+            if copy_needs(^m, p, mt) || move_needs(^m, p, mt) { copy_clean = false }
+            skip
+        }
+        if entries.len() >= 8 { return "" }
+        off: member.offset
+        if m.types[mt].kind == .Int {
+            entries.push("{off}@int")
+        } else if text_row2(m, mt) {
+            entries.push("{off}@str")
+        } else if is_optint_row(m, mt) {
+            entries.push("{off}@optint")
+        } else {
+            cdrop: name2(m, m.types[mt].drop)
+            if m.types[mt].kind == .Aggregate {
+                if !cdrop.starts_with("#drop<shape:") { return "" }
+                entries.push("{off}@agg({m.types[mt].size},{m.types[mt].align},{cdrop})")
+                if !cdrop.starts_with("#drop<shape:list:pod:") { copy_clean = false }
+            } else if m.types[mt].kind == .Pointer {
+                copy_clean = false
+                if cdrop.starts_with("#drop<shape:box:pod|") {
+                    entries.push("{off}@ptr({cdrop})")
+                } else if !cdrop.starts_with("#drop<") {
+                    tag: if is_handle2(m, mt) { "hdl" } else { "ptr" }
+                    entries.push("{off}@{tag}({cdrop})")
+                } else {
+                    return ""
+                }
+            } else {
+                return ""
+            }
+        }
+    }
+    if entries.len() == 0 { return "" }
+    if entries.len() > 3 { copy_clean = false }
+    tag: if copy_clean { "aggc" } else { "aggd" }
+    "#drop<shape:{tag}|{m.types[row].size}|{m.types[row].align}|{entries.join(";")}>"
+}
+
+// Canonical element type row for one member descriptor (`int`, `str`, `optint`,
+// `agg(sz,al,drop)`, `ptr(drop)`, `hdl(drop)`).
+priv shape_member_row: fn(m: ^Module, p: Program, spec: String) -> Int {
+    if spec == "int" { return type_row2(^m, foundation.TYPE_ID_INT) ?? 0 }
+    if spec == "str" { return type_row2(^m, foundation.TYPE_ID_STRING) ?? 0 }
+    if spec == "optint" { return shape_optint_row(^m, p) }
+    if spec.starts_with("agg(") && spec.ends_with(")") {
+        inner: spec.slice(4, spec.len() - 1)
+        p1: inner.partition(",")
+        p2: p1.tail.partition(",")
+        return shape_agg_row(^m, p, shape_parse_int(p1.head), shape_parse_int(p2.head), p2.tail)
+    }
+    if (spec.starts_with("ptr(") || spec.starts_with("hdl(")) && spec.ends_with(")") {
+        cdrop: spec.slice(4, spec.len() - 1)
+        if cdrop.starts_with("#drop<shape:box:") { return shape_box_row(^m, p, cdrop) }
+        return shape_ptr_row(^m, p, cdrop, "")
+    }
+    word_row2(^m)
+}
+
+// Copies and fixes up elements in a canonical List buffer (`drop_key` is
+// copy-clean `#drop<shape:list:...>`).
+copy_shape_buffer: fn(m: ^Module, p: Program, b: ^Builder, param_row: Int, drop_key: String, replica: Int, data: Int, bytes: Int, length: Int) {
+    body: drop_key.slice(12, drop_key.len() - 1)
+    fix: !body.starts_with("list:pod:")
+    partial: ir_guard_buffer(^m, ^b, param_row, replica, length, fix)
+    _: runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
+    if fix {
+        stride: shape_list_stride(drop_key)
+        index: count_open(p, ^m, ^b, length)
+        address: element_address(p, ^m, ^b, replica, index, stride)
+        copy_shape_list_elem(^m, p, ^b, body, address)
+        if partial >= 0 {
+            one: word_const(^m, ^b, 1)
+            completed: word_op(p, ^m, ^b, Op2.Add, index, one)
+            emit2(^b.f, Op2.Store, -1, partial, 0, completed, b.line)
+        }
+        count_close(p, ^m, ^b, index)
+    }
+    ir_unguard_buffer(^m, ^b, partial)
+}
+
+priv copy_shape_list_elem: fn(m: ^Module, p: Program, b: ^Builder, body: String, address: Int) {
+    if body.starts_with("list:str:") {
+        str_row: type_row2(^m, foundation.TYPE_ID_STRING) ?? 0
+        elem: load_at2(m, ^b, address, 0, str_row)
+        _: runtime3(^m, ^b, TEXT_CLONE, [Int]{elem, elem}, -1)
+        return
+    }
+    if body.starts_with("list:int:") {
+        int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+        val: load_at2(m, ^b, address, 0, int_row)
+        copied: runtime3(^m, ^b, "jet_rt_int_clone", [Int]{val}, int_row)
+        if copied < 0 || failed2(b) { return }
+        b.fresh[copied] = false
+        _: emit2(^b.f, Op2.Store, -1, address, 0, copied, b.line)
+        return
+    }
+    if body.starts_with("list:optint:") {
+        opt_row: shape_optint_row(^m, p)
+        val: load_at2(m, ^b, address, 0, opt_row)
+        copied: runtime3(^m, ^b, "jet_rt_int_clone", [Int]{val}, opt_row)
+        if copied < 0 || failed2(b) { return }
+        b.fresh[copied] = false
+        _: emit2(^b.f, Op2.Store, -1, address, 0, copied, b.line)
+        return
+    }
+    if body.starts_with("list:pbox|") {
+        box_drop: body.slice(10, body.len()).partition("|").tail
+        box_bytes: shape_parse_int(box_drop.slice(20, box_drop.len() - 1))
+        box_row: shape_box_row(^m, p, box_drop)
+        val: load_at2(m, ^b, address, 0, box_row)
+        helper: box_copy_pod_helper(^m, p, ^b, box_bytes)
+        if helper < 0 { return }
+        copied: fresh_temp(m, ^b, box_row)
+        start: args2(^b.f, [Int]{val})
+        _: read_call(m, ^b, copied, helper, start, 1)
+        stop_check(^m, ^b)
+        if failed2(b) { return }
+        b.fresh[copied] = false
+        _: emit2(^b.f, Op2.Store, -1, address, 0, copied, b.line)
+        return
+    }
+    if body.starts_with("list:rptr|") {
+        p1: body.slice(10, body.len()).partition("|")
+        p2: p1.tail.partition("|")
+        ptr_row: shape_ptr_row(^m, p, p2.head, p2.tail)
+        val: load_at2(m, ^b, address, 0, ptr_row)
+        copied: runtime3(^m, ^b, p2.tail, [Int]{val}, ptr_row)
+        if copied < 0 || failed2(b) { return }
+        b.fresh[copied] = false
+        _: emit2(^b.f, Op2.Store, -1, address, 0, copied, b.line)
+        return
+    }
+    if body.starts_with("list:aggc|") {
+        p1: body.slice(10, body.len()).partition("|")
+        p2: p1.tail.partition("|")
+        p3: p2.tail.partition("|")
+        csz: shape_parse_int(p2.head)
+        cal: shape_parse_int(p3.head)
+        cdrop: p3.tail
+        child_row: shape_agg_row(^m, p, csz, cal, cdrop)
+        elem: load_at2(m, ^b, address, 0, child_row)
+        helper: copy_shape_helper(^m, p, ^b, cdrop)
+        if helper < 0 { return }
+        start: args2(^b.f, [Int]{elem})
+        emit2(^b.f, Op2.Call, -1, helper, start, 1, b.line)
+        stop_check(^m, ^b)
+    }
+}
+
+// Builds or returns the canonical `#copy<shape:...>` helper for a copy-clean
+// `#drop<shape:...>` key.
+copy_shape_helper: fn(m: ^Module, p: Program, b: ^Builder, drop_key: String) -> Int {
+    shape: drop_key.slice(6, drop_key.len() - 1)
+    helper_key: "#copy<{shape}>"
+    known: direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: reserve_slot(^m, helper_key)
+    ^a: builder_new(hashed_function(^m, "copy", helper_key, "jet_ir_copy_", "", 0))
+    body: drop_key.slice(12, drop_key.len() - 1)
+    if body.starts_with("list:") {
+        param_row: shape_agg_row(^m, p, 24, 8, drop_key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        length: load_word(p, ^m, ^a, at, 0)
+        data: load_word(p, ^m, ^a, at, 16)
+        zero: word_const(^m, ^a, 0)
+        empty: bool_op(p, ^m, ^a, Op2.Eq, length, zero)
+        emit2(^a.f, Op2.Store, -1, at, 8, zero, a.line)
+        open_if(^a.f, empty, a.line)
+        emit2(^a.f, Op2.Store, -1, at, 16, zero, a.line)
+        else2(^a.f, a.line)
+        word_row: word_row2(^m)
+        stride: shape_list_stride(drop_key)
+        replica: temp2(m, ^a, word_row)
+        width: word_const(^m, ^a, stride)
+        bytes: word_op(p, ^m, ^a, Op2.Mul, length, width)
+        align: word_const(^m, ^a, 8)
+        alloc_sym: if m.user_values { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
+        copied: runtime3(^m, ^a, alloc_sym, [Int]{bytes, align}, word_row)
+        emit2(^a.f, Op2.Copy, replica, copied, -1, -1, a.line)
+        copy_shape_buffer(^m, p, ^a, param_row, drop_key, replica, data, bytes, length)
+        emit2(^a.f, Op2.Store, -1, at, 16, replica, a.line)
+        emit2(^a.f, Op2.Store, -1, at, 8, length, a.line)
+        end2(^a.f, a.line)
+    } else if body.starts_with("aggc|") {
+        p1: body.slice(5, body.len()).partition("|")
+        p2: p1.tail.partition("|")
+        sz: shape_parse_int(p1.head)
+        al: shape_parse_int(p2.head)
+        param_row: shape_agg_row(^m, p, sz, al, drop_key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        entries: shape_split_entries(p2.tail)
+        guard_mark: a.statement_guards.len()
+        loop (idx, entry) in entries {
+            more: idx + 1 < entries.len()
+            guard: more && m.stop_points && !a.stopping
+            ep: entry.partition("@")
+            off: shape_parse_int(ep.head)
+            spec: ep.tail
+            if spec == "str" {
+                str_row: type_row2(^m, foundation.TYPE_ID_STRING) ?? 0
+                addr: load_at2(m, ^a, at, off, str_row)
+                _: runtime3(^m, ^a, TEXT_CLONE, [Int]{addr, addr}, -1)
+                if guard { hold_statement_guard(^a, addr, -1, true) }
+            } else if spec == "int" {
+                int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+                val: load_at2(m, ^a, at, off, int_row)
+                copied: runtime3(^m, ^a, "jet_rt_int_clone", [Int]{val}, int_row)
+                if copied >= 0 && !failed2(a) {
+                    a.fresh[copied] = false
+                    _: emit2(^a.f, Op2.Store, -1, at, off, copied, a.line)
+                    if guard {
+                        held: load_at2(m, ^a, at, off, int_row)
+                        if held >= 0 { hold_statement_guard(^a, held, -1, true) }
+                    }
+                }
+            } else if spec == "optint" {
+                opt_row: shape_optint_row(^m, p)
+                val: load_at2(m, ^a, at, off, opt_row)
+                copied: runtime3(^m, ^a, "jet_rt_int_clone", [Int]{val}, opt_row)
+                if copied >= 0 && !failed2(a) {
+                    a.fresh[copied] = false
+                    _: emit2(^a.f, Op2.Store, -1, at, off, copied, a.line)
+                    if guard {
+                        held: load_at2(m, ^a, at, off, opt_row)
+                        if held >= 0 { hold_statement_guard(^a, held, -1, true) }
+                    }
+                }
+            } else if spec.starts_with("agg(") && spec.ends_with(")") {
+                inner: spec.slice(4, spec.len() - 1)
+                ap1: inner.partition(",")
+                ap2: ap1.tail.partition(",")
+                child_row: shape_agg_row(^m, p, shape_parse_int(ap1.head), shape_parse_int(ap2.head), ap2.tail)
+                addr: load_at2(m, ^a, at, off, child_row)
+                child_helper: copy_shape_helper(^m, p, ^a, ap2.tail)
+                if child_helper >= 0 {
+                    start: args2(^a.f, [Int]{addr})
+                    emit2(^a.f, Op2.Call, -1, child_helper, start, 1, a.line)
+                    stop_check(^m, ^a)
+                    if guard { hold_statement_guard(^a, addr, -1, true) }
+                }
+            }
+        }
+        loop a.statement_guards.len() > guard_mark { _: a.statement_guards.pop() }
+    }
+    if a.error != "" {
+        emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        function_bind(^m, helper_key, -1)
+        fail(^b, a.error_span, a.error)
+        return -1
+    }
+    emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+// Emits the canonical drop glue body purely from `#drop<shape:...>` key `key`.
+priv drop_shape_body: fn(m: ^Module, p: Program, a: ^Builder, key: String) {
+    body: key.slice(12, key.len() - 1)
+    if body.starts_with("box:pod|") {
+        bytes: shape_parse_int(body.slice(8, body.len()))
+        param_row: shape_box_row(^m, p, key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        present: option_is_some(p, ^m, ^a, at)
+        open_if(^a.f, present, a.line)
+        bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+        last: runtime3(^m, ^a, "jet_rt_block_release", [Int]{at}, bool_row)
+        open_if(^a.f, last, a.line)
+        size_val: word_const(^m, ^a, bytes)
+        free2(p, ^m, ^a, at, size_val)
+        end2(^a.f, a.line)
+        end2(^a.f, a.line)
+        return
+    }
+    if body.starts_with("list:") {
+        param_row: shape_agg_row(^m, p, 24, 8, key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        stride: shape_list_stride(key)
+        ^elem_row: -1
+        if body.starts_with("list:int:") {
+            elem_row = type_row2(^m, foundation.TYPE_ID_INT) ?? 0
+        } else if body.starts_with("list:str:") {
+            elem_row = type_row2(^m, foundation.TYPE_ID_STRING) ?? 0
+        } else if body.starts_with("list:optint:") {
+            elem_row = shape_optint_row(^m, p)
+        } else if body.starts_with("list:pbox|") {
+            elem_row = shape_box_row(^m, p, body.slice(10, body.len()).partition("|").tail)
+        } else if body.starts_with("list:rptr|") {
+            p1: body.slice(10, body.len()).partition("|")
+            p2: p1.tail.partition("|")
+            elem_row = shape_ptr_row(^m, p, p2.head, p2.tail)
+        } else if body.starts_with("list:aggc|") || body.starts_with("list:aggd|") {
+            p1: body.slice(10, body.len()).partition("|")
+            p2: p1.tail.partition("|")
+            p3: p2.tail.partition("|")
+            elem_row = shape_agg_row(^m, p, shape_parse_int(p2.head), shape_parse_int(p3.head), p3.tail)
+        }
+        capacity: load_word(p, ^m, ^a, at, 8)
+        zero: word_const(^m, ^a, 0)
+        counted: bool_op(p, ^m, ^a, Op2.Gt, capacity, zero)
+        open_if(^a.f, counted, a.line)
+        data: load_word(p, ^m, ^a, at, 16)
+        if elem_row >= 0 {
+            length: load_word(p, ^m, ^a, at, 0)
+            index: count_open(p, ^m, ^a, length)
+            address: element_address(p, ^m, ^a, data, index, stride)
+            value: load_at2(m, ^a, address, 0, elem_row)
+            emit2(^a.f, Op2.Drop, -1, value, -1, -1, a.line)
+            count_close(p, ^m, ^a, index)
+        }
+        width: word_const(^m, ^a, stride)
+        bytes: word_op(p, ^m, ^a, Op2.Mul, capacity, width)
+        free2(p, ^m, ^a, data, bytes)
+        end2(^a.f, a.line)
+        return
+    }
+    if body.starts_with("aggc|") || body.starts_with("aggd|") {
+        p1: body.slice(5, body.len()).partition("|")
+        p2: p1.tail.partition("|")
+        param_row: shape_agg_row(^m, p, shape_parse_int(p1.head), shape_parse_int(p2.head), key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        loop entry in shape_split_entries(p2.tail) {
+            ep: entry.partition("@")
+            off: shape_parse_int(ep.head)
+            elem_row: shape_member_row(^m, p, ep.tail)
+            value: load_at2(m, ^a, at, off, elem_row)
+            drop_part(p, ^m, ^a, value)
+        }
+    }
 }
 
 // The function name of a shared last-owner routine (BuildTraits.jet).
@@ -1490,7 +2161,9 @@ glue_rows: fn(m: Module) -> [Int:Int] {
     lasts: interned_name(m, LAST_OWNER) != None
     loop (row, ty) in m.types {
         if ty.drop == names.name_empty() { skip }
-        rows[Int{ty.drop.id}] = row
+        if !row_key2(m, row).contains(":shape:") && rows.get(Int{ty.drop.id}) == None {
+            rows[Int{ty.drop.id}] = row
+        }
         if !lasts { skip }
         loop kind in ([String]{"box", "buffer", "trait"}) {
             if interned_name(m, last_key2(m, kind, row)) == .Val(id) { rows[id] = row }
@@ -1503,6 +2176,15 @@ glue_rows: fn(m: Module) -> [Int:Int] {
 mark_counted: fn(m: ^Module, row: Int) -> Int {
     if m.types[row].drop.id != U32{0} { return row }
     m.types[row].drop = drop_name(^m, row)
+    row
+}
+
+// Like `mark_counted`, assigning a canonical physical-layout `#drop<shape:list:...>`
+// key when `elem_row` has a canonical shape (outside `--checked-alloc`).
+mark_counted_in: fn(m: ^Module, p: Program, row: Int, elem_row: Int) -> Int {
+    if m.types[row].drop.id != U32{0} { return row }
+    shape: list_drop_shape(^m, p, elem_row)
+    m.types[row].drop = if shape != "" { name_of(^m, shape) } else { drop_name(^m, row) }
     row
 }
 
@@ -1529,6 +2211,23 @@ mark_members: fn(m: ^Module, row: Int, members: [Member]) -> Int {
     row
 }
 
+// Like `mark_members`, assigning a canonical `#drop<shape:aggc|...>` or
+// `#drop<shape:aggd|...>` key when every dropping member has a canonical shape.
+mark_members_in: fn(m: ^Module, p: Program, row: Int, members: [Member]) -> Int {
+    if m.types[row].drop.id != U32{0} { return row }
+    ^has_drop: false
+    loop member in members {
+        if member.boxed || glue_drops(m, member.ty) {
+            has_drop = true
+            break
+        }
+    }
+    if !has_drop { return row }
+    shape: if !m.alloc_types { agg_drop_shape(^m, p, row, members) } else { "" }
+    m.types[row].drop = if shape != "" { name_of(^m, shape) } else { drop_name(^m, row) }
+    row
+}
+
 // ---------------------------------------------------------------------------
 // Counted boxes: an Option, Result, union or payload enum value is a heap box
 // whose count word (Refcount.jet) counts its holders. A copy is one more
@@ -1543,6 +2242,20 @@ box_share: fn() -> String { "#box.share" }
 mark_box: fn(m: ^Module, row: Int) -> Int {
     if m.types[row].drop.id == U32{0} {
         m.types[row].drop = drop_name(^m, row)
+        m.types[row].clone = name_of(^m, box_share())
+    }
+    row
+}
+
+// Like `mark_box`, for a fixed-size POD box (no member drop/copy/move) of
+// `bytes` bytes, sharing one canonical `#drop<shape:box:pod|{bytes}>` glue.
+mark_box_pod: fn(m: ^Module, row: Int, bytes: Int) -> Int {
+    if m.types[row].drop.id == U32{0} {
+        m.types[row].drop = if !m.alloc_types && bytes >= 8 {
+            name_of(^m, "#drop<shape:box:pod|{bytes}>")
+        } else {
+            drop_name(^m, row)
+        }
         m.types[row].clone = name_of(^m, box_share())
     }
     row
@@ -1704,10 +2417,26 @@ last_owner_call: fn(b: ^Builder, helper: Int, values: [Int]) {
 // members: used on a stop edge while a box replica's members are still
 // being fixed up (ir_box_unique_helper).
 box_free_helper: fn(m: ^Module, p: Program, b: ^Builder, row: Int) -> Int {
+    pod_bytes: pod_box_bytes(m, row)
+    if pod_bytes >= 8 {
+        drop_key: "#drop<shape:box:pod|{pod_bytes}>"
+        helper_key: "#box.free<shape:box:pod|{pod_bytes}>"
+        known: direct_keyed_function(m, helper_key) ?? -1
+        if known >= 0 { return known }
+        id: reserve_slot(^m, helper_key)
+        ^a: builder_new(hashed_function(^m, "box.free", helper_key, "jet_ir_box_free_", "", 0))
+        a.stopping = true
+        param_row: shape_box_row(^m, p, drop_key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        a.f.param_moved.push(true)
+        size_val: word_const(^m, ^a, pod_bytes)
+        free2(p, ^m, ^a, at, size_val)
+        return last_helper_finish(^m, ^b, a, id, helper_key)
+    }
     // The stop edge consumes the unfinished box itself. Keep its owned
     // row in the signature even when several rows have the same width.
     helper_key: "#box.free<{row_key2(m, row)}>"
-    known: keyed_function(m, helper_key) ?? -1
+    known: direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: reserve_slot(^m, helper_key)
     ^a: builder_new(hashed_function(^m, "box.free", helper_key, "jet_ir_box_free_", "", 0))
@@ -1916,8 +2645,23 @@ clone2: fn(p: Program, m: ^Module, b: ^Builder, slot: Int, row: Int) -> Int {
 // Frees a trait box of `box_bytes` bytes without dropping its payload: used
 // on a stop edge while a copied trait box's payload is still being fixed up.
 trait_free_helper: fn(m: ^Module, p: Program, b: ^Builder, row: Int, box_bytes: Int) -> Int {
+    if !m.alloc_types && box_bytes >= 8 {
+        drop_key: "#drop<shape:box:pod|{box_bytes}>"
+        helper_key: "#trait.free<shape:{box_bytes}>"
+        known: direct_keyed_function(m, helper_key) ?? -1
+        if known >= 0 { return known }
+        id: reserve_slot(^m, helper_key)
+        ^a: builder_new(hashed_function(^m, "trait.free", helper_key, "jet_ir_trait_free_", "", 0))
+        a.stopping = true
+        param_row: shape_box_row(^m, p, drop_key)
+        at: new_slot(^a, param_row, SlotKind.Param, intern_name(^m, "value"))
+        a.f.param_moved.push(true)
+        size_val: word_const(^m, ^a, box_bytes)
+        free2(p, ^m, ^a, at, size_val)
+        return last_helper_finish(^m, ^b, a, id, helper_key)
+    }
     helper_key: "#trait.free<{row_key2(m, row)}|{box_bytes}>"
-    known: keyed_function(m, helper_key) ?? -1
+    known: direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: reserve_slot(^m, helper_key)
     ^a: builder_new(hashed_function(^m, "trait.free", helper_key, "jet_ir_trait_free_", "", 0))
@@ -1952,6 +2696,13 @@ drop_glue2: fn(m: ^Module, p: Program, row: Int) {
     id: reserve_slot(^m, key)
     ^a: builder_new(hashed_function(^m, "drop", key, "jet_ir_drop_", "", 0))
     a.stopping = true
+    if key.starts_with("#drop<shape:") && key.ends_with(">") {
+        drop_shape_body(^m, p, ^a, key)
+        if a.error != "" { emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line) }
+        emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        return
+    }
     at: new_slot(^a, row, SlotKind.Param, intern_name(^m, "value"))
     if box_row2(m, row) { box_drop_body(^m, p, ^a, row, at) } else if trait_row(m, row) {
         trait_drop_body(^m, p, ^a, row, at)
@@ -1994,7 +2745,7 @@ drop_glue2: fn(m: ^Module, p: Program, row: Int) {
     }
     if a.error != "" { emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line) }
     emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
 }
 
 // Drops `value`, a member read out of its holder: a handle that moved out
@@ -2376,14 +3127,14 @@ close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Boo
     } else { close_parts(^m, p, ^a, row, value, [MovedPart]{}, 0, -1, span) }
     if a.error != "" {
         emit2(^a.f, Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -2)
         helper_failed(^m, key, a.error)
         fail(^b, span, a.error)
         return -1
     }
     emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
     id
 }
 
@@ -2446,7 +3197,7 @@ task_settle_glue: fn(m: ^Module, row: Int) -> Int {
     child: new_slot(^a, row, SlotKind.Param, intern_name(^m, "child"))
     _: runtime3(^m, ^a, "jet_rt_native_task_settle", [Int]{child}, -1)
     emit2(^a.f, Op2.Return, -1, -1, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
     id
 }
 

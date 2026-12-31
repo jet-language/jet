@@ -649,12 +649,36 @@ LoopProof: struct {
     lowered: Int,
 }
 
-// A word of a static object (IRModule.relocs) that holds an address: data
-// row `target` plus `addend` bytes.
+// What a static data object's relocation word points at: another IR data row,
+// a module function's machine code, or an external runtime symbol named in
+// IRModule.names.
+DataRelocKind: enum {
+    Data,
+    Function,
+    Runtime,
+}
+
+// A word of a static object (IRModule.relocs) that holds an address:
+//   - Data:     data row `target` plus `addend` bytes
+//   - Function: module function row `target` plus `addend` bytes
+//   - Runtime:  runtime symbol name id `target` (in `IRModule.names`) plus `addend` bytes
 DataReloc: struct {
     offset: Int,
     target: Int,
     addend: Int,
+    kind: DataRelocKind{DataRelocKind.Data},
+}
+
+data_reloc_data: fn(offset: Int, target: Int, addend: Int{0}) -> DataReloc {
+    DataReloc{offset: offset, target: target, addend: addend, kind: DataRelocKind.Data}
+}
+
+data_reloc_function: fn(offset: Int, function: Int, addend: Int{0}) -> DataReloc {
+    DataReloc{offset: offset, target: function, addend: addend, kind: DataRelocKind.Function}
+}
+
+data_reloc_runtime: fn(m: ^Module, offset: Int, symbol: String, addend: Int{0}) -> DataReloc {
+    DataReloc{offset: offset, target: intern_name(^m, symbol), addend: addend, kind: DataRelocKind.Runtime}
 }
 
 // The program: interned types and names, read-only data rows, functions.
@@ -1372,10 +1396,106 @@ failed_helper_message: fn(m: Module, key: String) -> String {
     helper_error(m, key) ?? "the helper `{key}` failed to build"
 }
 
+// The function id `m` binds directly to `key` without canonical glue aliasing.
+direct_keyed_function: fn(m: Module, key: String) -> Int? {
+    names.name_column_value(m.names, m.function_rows, key)
+}
+
+// Resolves a per-type glue key (`#unique<row>`, `#copy<row>`, `#clone<row>`,
+// `#drop<row>`, `#move<row>`, `#box.unique<row>`, `#box.free<row>`) to its
+// canonical layout-deduplicated glue function when `row`'s drop carries a
+// canonical `#drop<shape:...>` key. Keeps Join.jet, OptRange.jet, and every
+// key-based lookup 100% compatible without extra per-type aliases.
+priv canonical_keyed_function: fn(m: Module, key: String) -> Int? {
+    if key.len() < 8 || !key.starts_with("#") || !key.ends_with(">") { return None }
+    ^prefix_len: 0
+    ^kind: 0
+    if {
+        key.starts_with("#unique<") -> {
+            prefix_len = 8
+            kind = 1
+        }
+        key.starts_with("#copy<") -> {
+            prefix_len = 6
+            kind = 2
+        }
+        key.starts_with("#clone<box|") -> {
+            prefix_len = 11
+            kind = 3
+        }
+        key.starts_with("#clone<") -> {
+            prefix_len = 7
+            kind = 3
+        }
+        key.starts_with("#drop<") -> {
+            prefix_len = 6
+            kind = 4
+        }
+        key.starts_with("#box.unique<") -> {
+            prefix_len = 12
+            kind = 5
+        }
+        key.starts_with("#box.free<") -> {
+            prefix_len = 10
+            kind = 6
+        }
+        else -> return None
+    }
+    row_key: key.slice(prefix_len, key.len() - 1)
+    if row_key.starts_with("shape:") { return None }
+    row: names.name_column_get(m.type_rows_keys, m.type_rows, row_key) ?? return None
+    if row < 0 || row >= m.types.len() || m.types[row].drop.id == U32{0} { return None }
+    drop_key: name2(m, m.types[row].drop)
+    if !drop_key.starts_with("#drop<shape:") || !drop_key.ends_with(">") { return None }
+    shape: drop_key.slice(6, drop_key.len() - 1)
+    if kind == 4 { return names.name_column_value(m.names, m.function_rows, drop_key) }
+    if kind == 1 {
+        if shape.starts_with("shape:list:") {
+            return names.name_column_value(m.names, m.function_rows, "#unique<{shape}>")
+        }
+        return None
+    }
+    if kind == 2 {
+        if shape.starts_with("shape:list:pod:")
+            || shape.starts_with("shape:list:int:")
+            || shape.starts_with("shape:list:str:")
+            || shape.starts_with("shape:list:optint:")
+            || shape.starts_with("shape:list:pbox|")
+            || shape.starts_with("shape:list:rptr|")
+            || shape.starts_with("shape:list:aggc|")
+            || shape.starts_with("shape:aggc|") {
+            return names.name_column_value(m.names, m.function_rows, "#copy<{shape}>")
+        }
+        return None
+    }
+    if kind == 3 {
+        if shape.starts_with("shape:box:pod|") {
+            return names.name_column_value(m.names, m.function_rows, "#clone<box|{shape}>")
+        }
+        return None
+    }
+    if kind == 5 {
+        if shape.starts_with("shape:box:pod|") {
+            return names.name_column_value(m.names, m.function_rows, "#box.unique<{shape}>")
+        }
+        return None
+    }
+    if kind == 6 {
+        if shape.starts_with("shape:box:pod|") {
+            return names.name_column_value(m.names, m.function_rows, "#box.free<{shape}>")
+        }
+        return None
+    }
+    None
+}
+
 // The function id `m` binds to `key`, whatever its sign (the builder keeps
 // markers of its own below 0), if `m` ever bound it.
 keyed_function: fn(m: Module, key: String) -> Int? {
-    names.name_column_value(m.names, m.function_rows, key)
+    if names.name_column_value(m.names, m.function_rows, key) == .Val(found) {
+        return Val(found)
+    }
+    canonical_keyed_function(m, key)
 }
 
 // ir_keyed_function of key `key`, a name of `m`.

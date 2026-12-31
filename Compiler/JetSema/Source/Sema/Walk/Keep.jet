@@ -48,6 +48,38 @@ CoreKept: struct {
     // instead of duplicating ASTTables across every parallel worker CorePart.
     trees: [foundation.ASTTables]{[foundation.ASTTables]{}},
     module_tree: [Int]{[Int]{}},
+    // Shared plain-nominal table (computed once from Program, instead of copied per body).
+    plain_nominal: [U8]{[U8]{}},
+}
+
+// Copies only the compact per-body columns that JetIR/Join + Machine read,
+// omitting the ~400KB+ `name_local` / `plain_nominal` / scratch ownership tables.
+core_body_slim: fn(body: shared5.Body) -> shared5.Body {
+    ^slim: shared5.body_new()
+    slim.node_kind = body.node_kind.copy()
+    slim.node_type = body.node_type.copy()
+    slim.node_a = body.node_a.copy()
+    slim.node_b = body.node_b.copy()
+    slim.node_expr = body.node_expr.copy()
+    slim.node_root = body.node_root.copy()
+    slim.node_taken = body.node_taken.copy()
+    slim.list = body.list.copy()
+    slim.stmt_kind = body.stmt_kind.copy()
+    slim.stmt_value = body.stmt_value.copy()
+    slim.stmt_local = body.stmt_local.copy()
+    slim.stmt_syntax = body.stmt_syntax.copy()
+    slim.stmt_block = body.stmt_block.copy()
+    slim.local_name = body.local_name.copy()
+    slim.local_type = body.local_type.copy()
+    slim.local_flags = body.local_flags.copy()
+    slim.clean_flag = body.clean_flag.copy()
+    slim.fact_kind = body.fact_kind.copy()
+    slim.fact_a = body.fact_a.copy()
+    slim.fact_b = body.fact_b.copy()
+    slim.function = body.function
+    slim.returns = body.returns
+    slim.fails = body.fails
+    slim
 }
 
 // Store the original syntax identity, never worker-local type numbers.
@@ -100,7 +132,7 @@ core_keep: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
             part.trees.push(tables.copy())
             part.tree_module.push(at_module)
         }
-        part.bodies.push(CoreKeptBody{body: worker.body.copy(), function: row, at_module: at_module, tree: part.trees.len() - 1, start: func.span.start, end: func.span.end, check_ns: spent})
+        part.bodies.push(CoreKeptBody{body: core_body_slim(worker.body), function: row, at_module: at_module, tree: part.trees.len() - 1, start: func.span.start, end: func.span.end, check_ns: spent})
     }
     if part.bodies.len() == 0 { return [CoreKept]{} }
     part.program.push(worker.program.move())
@@ -149,7 +181,7 @@ core_kept: fn(graph: RegistrationGraph, facts: CoreFacts, landed: [U32:foundatio
         }
     }
     values: core_values(graph, facts, landed, parts, settled)
-    CoreKept{values: values, parts: parts, key: key, method: method, type_id: facts.type_id.copy(), names: facts.names.texts.copy(), source: source.move(), constant: constant.move(), settled: settled.move(), trees: trees.move(), module_tree: module_tree.move()}
+    CoreKept{values: values, parts: parts, key: key, method: method, type_id: facts.type_id.copy(), names: facts.names.texts.copy(), source: source, constant: constant, settled: settled, trees: trees, module_tree: module_tree, plain_nominal: facts.plain_nominal.copy()}
 }
 
 // A number, Char, or Bool the compile worked out.
@@ -191,6 +223,14 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
     if func.span.start < 0 || func.span.end <= func.span.start || func.span.end > program.core[0].files[at_module].source.len() { return None }
     row: core_function_row(^worker, program, environment, func, owner_key, kind, generics, ^type_delta)
     if row < 0 || row >= program.core[0].func_symbol.len() { return None }
+    if !core_machine_sig_eligible(worker[0].program, program.core[0], row) {
+        ^_: core_left(^worker, func, 1108)
+        return None
+    }
+    if !core_ast_eligible(tables, program.core[0].names.texts, func.body) {
+        ^_: core_left(^worker, func, 1109)
+        return None
+    }
     shared5.body_reset(^worker[0].body, program.core[0].names.texts.len())
     begun: tasks.cpu_ns()
     taken: shared5.check_one(^worker[0].body, ^worker[0].program, program.core[0].files[at_module], program.core[0].names, tables, row, func)
@@ -214,7 +254,7 @@ core_take_kept: fn(worker: ^[CoreWorker], program: ProgramTables, environment: S
         return None
     }
     stand_in: core_finish_stand_in(^worker, program, environment, tables, func, row, owner_key, ^calls, ^references) ?? return None
-    worker[0].kept.bodies.push(CoreKeptBody{body: worker[0].body.copy(), function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: spent})
+    worker[0].kept.bodies.push(CoreKeptBody{body: core_body_slim(worker[0].body), function: row, at_module: at_module, tree: 0, start: func.span.start, end: func.span.end, check_ns: spent})
     Val(stand_in)
 }
 
@@ -281,7 +321,8 @@ core_kept_from_direct: fn(graph: RegistrationGraph, facts: ^CoreFacts, landed: [
     names: replace(^facts.names.texts, [String]{})
     constant: replace(^facts.const_number, [Int]{})
     settled: replace(^facts.const_settled, [Bool]{})
-    [CoreKept]{CoreKept{values: values, parts: parts.move(), key: key, method: method, type_id: type_id, names: names, source: source.move(), constant: constant, settled: settled, trees: trees.move(), module_tree: module_tree.move()}}
+    plain_nominal: replace(^facts.plain_nominal, [U8]{})
+    [CoreKept]{CoreKept{values: values, parts: parts, key: key, method: method, type_id: type_id, names: names, source: source, constant: constant, settled: settled, trees: trees, module_tree: module_tree, plain_nominal: plain_nominal}}
 }
 
 // Small tagged Int upper bound (matching Machine/Ops.jet HI).
@@ -531,8 +572,280 @@ core_machine_steady: fn(body: shared5.Body, node: Int) -> Bool {
     true
 }
 
-core_machine_nonzero: fn(body: shared5.Body, tables: foundation.ASTTables, node: Int) -> Bool {
+core_machine_nonzero: fn(body: shared5.Body, facts: CoreFacts, tables: foundation.ASTTables, node: Int) -> Bool {
+    if body.node_kind[node] == shared5.NODE_CONST {
+        a: Int{body.node_a[node]}
+        return a < facts.const_settled.len() && facts.const_settled[a] && facts.const_number[a] > 0
+    }
     body.node_kind[node] == shared5.NODE_LITERAL && body.node_b[node] == U32{0} && tables.ints[Int{body.node_a[node]}] > 0
+}
+
+// Fast O(params) signature pre-filter before resetting or walking a body.
+core_machine_sig_eligible: fn(program: shared5.Program, facts: CoreFacts, function: Int) -> Bool {
+    if program.func_marks[function] & ~shared5.MARK_ROW != shared5.MARK_KNOWN { return false }
+    res: program.func_result[function]
+    if res == shared5.TYPE_NONE || program.type_kind[Int{res}] == shared5.KIND_RESULT { return false }
+    if res != shared5.TYPE_UNIT && !core_machine_type(program, facts, res, 16) { return false }
+    loop at in Int{program.func_start[function]}..<Int{program.func_start[function + 1]} {
+        pt: program.param_type[at]
+        pty: pt & shared5.PARAM_TYPE
+        if !core_machine_type(program, facts, pty, 16) || !core_machine_param_mode_ok(program, facts, pt) { return false }
+    }
+    true
+}
+
+// Fast zero-allocation AST pre-filter before `check_one` so bodies containing
+// constructs guaranteed unsupported by `FromRows`/`Machine` pay near-zero cost
+// before falling back to legacy `pass3`.
+core_ast_eligible: fn(tables: foundation.ASTTables, names: [String], stmts: [foundation.StmtNode]) -> Bool {
+    core_ast_stmts_ok(tables, names, stmts, 0, stmts.len(), 64)
+}
+
+core_ast_stmts_ok: fn(tables: foundation.ASTTables, names: [String], stmts: [foundation.StmtNode], start: Int, count: Int, depth: Int) -> Bool {
+    if depth <= 0 { return true }
+    loop idx in start..<(start + count) {
+        if !core_ast_stmt_ok(tables, names, stmts[idx].id, depth - 1) { return false }
+    }
+    true
+}
+
+core_ast_pattern_ok: fn(tables: foundation.ASTTables, pat_id: U32, depth: Int) -> Bool {
+    if depth <= 0 || pat_id < tables.pattern_base { return true }
+    row: Int{pat_id - tables.pattern_base}
+    if row < 0 || row >= tables.pattern_tag.len() { return true }
+    if tables.pattern_tag[row] == {
+        .Absent | .Present -> true
+        .Variant -> {
+            base: Int{tables.pattern_a[row]}
+            first: Int{tables.extra[base + 1]}
+            arity: Int{tables.extra[base + 2]}
+            loop idx in first..<(first + arity) {
+                if tables.list_pat_slot[idx] == {
+                    .Wildcard | .Bind(_, _) -> {}
+                    .Range(_, _) | .Nested(_) | .Named(_, _, _) | .Rest(_) | .Value(_) -> { return false }
+                }
+            }
+            true
+        }
+        .Or -> {
+            base: Int{tables.pattern_a[row]}
+            first: Int{tables.extra[base]}
+            count: Int{tables.extra[base + 1]}
+            loop idx in first..<(first + count) {
+                if !core_ast_pattern_ok(tables, tables.list_pattern[idx].id, depth - 1) { return false }
+            }
+            true
+        }
+        .Ok | .Err | .Range | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
+    }
+}
+
+core_ast_stmt_ok: fn(tables: foundation.ASTTables, names: [String], stmt_id: U32, depth: Int) -> Bool {
+    if depth <= 0 || stmt_id < tables.stmt_base { return true }
+    row: Int{stmt_id - tables.stmt_base}
+    if row < 0 || row >= tables.stmt_tag.len() { return true }
+    if tables.stmt_tag[row] == {
+        .Expr -> core_ast_expr_ok(tables, names, tables.stmt_a[row], depth - 1)
+        .Val -> {
+            binding: tables.bindings[Int{tables.stmt_a[row]}]
+            if binding.markers.len() > 0 || binding.is_comptime || binding.uninit || binding.pattern != None { return false }
+            core_ast_expr_ok(tables, names, binding.init.id, depth - 1)
+        }
+        .Assign -> {
+            base: Int{tables.stmt_a[row]}
+            op_w: tables.extra[base + 1]
+            if op_w != U32{0} {
+                op: Int{op_w - U32{1}}
+                if op == 3 || op == 7 || op == 19 { return false }
+            }
+            core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 4], depth - 1)
+        }
+        .Return -> {
+            val_id: tables.extra[Int{tables.stmt_a[row]}]
+            if val_id == U32{0} { true } else { core_ast_expr_ok(tables, names, val_id, depth - 1) }
+        }
+        .Switch -> {
+            base: Int{tables.stmt_a[row]}
+            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            arms_start: Int{tables.extra[base + 1]}
+            arms_len: Int{tables.extra[base + 2]}
+            loop ai in arms_start..<(arms_start + arms_len) {
+                if tables.list_switch_arm[ai].through != None { return false }
+                if !core_ast_expr_ok(tables, names, tables.list_switch_arm[ai].cond.id, depth - 1) { return false }
+                if !core_ast_stmts_ok(tables, names, tables.list_switch_arm[ai].body, 0, tables.list_switch_arm[ai].body.len(), depth - 1) { return false }
+            }
+            else_start: tables.extra[base + 3]
+            if else_start != foundation.AST_NO_RANGE {
+                if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{else_start}, Int{tables.extra[base + 4]}, depth - 1) { return false }
+            }
+            true
+        }
+        .Jump -> {
+            base: Int{tables.stmt_a[row]}
+            tables.extra[base + 1] == U32{0} && tables.extra[base + 2] == U32{0}
+        }
+        .Loop -> {
+            base: Int{tables.stmt_a[row]}
+            if tables.extra[base + 6] != U32{0} { return false }
+            head_ok: if tables.loop_heads[Int{tables.extra[base + 0]}] == {
+                .Forever -> true
+                .While(cond) -> core_ast_expr_ok(tables, names, cond.id, depth - 1)
+                .For(_, _, second, kind, _) -> if kind == {
+                    .Range(start, end, step, _) -> step == None && second == None && core_ast_expr_ok(tables, names, start.id, depth - 1) && core_ast_expr_ok(tables, names, end.id, depth - 1)
+                    .In(collection, step, failure_mark) -> step == None && failure_mark == None && core_ast_expr_ok(tables, names, collection.id, depth - 1)
+                    .InMut(_, _, _) -> false
+                }
+                .Counted(_, _, _) -> false
+            }
+            head_ok && core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1)
+        }
+        .Marked | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> false
+    }
+}
+
+core_ast_expr_ok: fn(tables: foundation.ASTTables, names: [String], expr_id: U32, depth: Int) -> Bool {
+    if depth <= 0 || expr_id < tables.expr_base { return true }
+    row: Int{expr_id - tables.expr_base}
+    if row < 0 || row >= tables.expr_tag.len() { return true }
+    if tables.expr_tag[row] == {
+        .Int | .Bool | .Char | .Ident | .Absent | .CompareChain -> true
+        .Paren | .Field | .Present -> core_ast_expr_ok(tables, names, tables.expr_a[row], depth - 1)
+        .Unary -> core_ast_expr_ok(tables, names, tables.expr_b[row], depth - 1)
+        .Binary -> {
+            base: Int{tables.expr_a[row]}
+            op: Int{tables.extra[base]}
+            if op == 3 || op == 7 || op == 19 { return false }
+            core_ast_expr_ok(tables, names, tables.extra[base + 1], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 2], depth - 1)
+        }
+        .Index -> {
+            base: Int{tables.expr_a[row]}
+            core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) && core_ast_expr_ok(tables, names, tables.extra[base + 1], depth - 1)
+        }
+        .ListLit -> {
+            first: Int{tables.expr_a[row]}
+            count: Int{tables.expr_b[row]}
+            loop idx in first..<(first + count) {
+                if !core_ast_expr_ok(tables, names, tables.list_expr[idx].id, depth - 1) { return false }
+            }
+            true
+        }
+        .Str -> {
+            pstart: Int{tables.expr_a[row]}
+            pcount: Int{tables.expr_b[row]}
+            if pcount == 1 && tables.list_str_part[pstart] == .Lit(nid) {
+                id: Int{nid.id}
+                return id >= 0 && id < names.len() && names[id].len() <= 23
+            }
+            loop pi in pstart..<(pstart + pcount) {
+                if tables.list_str_part[pi] == {
+                    .Lit(_) -> {}
+                    .Interp(e, fmt) -> {
+                        if fmt != None || !core_ast_expr_ok(tables, names, e.id, depth - 1) { return false }
+                    }
+                    .Byte(_) -> { return false }
+                }
+            }
+            true
+        }
+        .Call -> {
+            c: tables.calls[Int{tables.expr_a[row]}]
+            loop arg in c.args {
+                if !core_ast_expr_ok(tables, names, arg.expr.id, depth - 1) { return false }
+            }
+            true
+        }
+        .MethodCall -> {
+            base: Int{tables.expr_a[row]}
+            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            astart: Int{tables.extra[base + 6]}
+            alen: Int{tables.extra[base + 7]}
+            loop ai in astart..<(astart + alen) {
+                if !core_ast_expr_ok(tables, names, tables.list_call_arg[ai].expr.id, depth - 1) { return false }
+            }
+            true
+        }
+        .TypedLit -> {
+            if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
+                .Empty -> true
+                .Value(v) -> core_ast_expr_ok(tables, names, v.id, depth - 1)
+                .Elements(elems) -> {
+                    loop el in elems {
+                        if !core_ast_expr_ok(tables, names, el.id, depth - 1) { return false }
+                    }
+                    true
+                }
+                .Fields(fields) -> {
+                    loop fld in fields {
+                        if !core_ast_expr_ok(tables, names, fld.value.id, depth - 1) { return false }
+                    }
+                    true
+                }
+                .Entries(_) | .ByteText(_) -> false
+            }
+        }
+        .EnumLit -> {
+            base: Int{tables.expr_a[row]}
+            astart: Int{tables.extra[base + 4]}
+            alen: Int{tables.extra[base + 5]}
+            loop ai in astart..<(astart + alen) {
+                ok: if tables.list_enum_lit_arg[ai] == {
+                    .Positional(v) -> core_ast_expr_ok(tables, names, v.id, depth - 1)
+                    .Named(_, e) -> core_ast_expr_ok(tables, names, e.id, depth - 1)
+                }
+                if !ok { return false }
+            }
+            true
+        }
+        .PatternTest -> core_ast_expr_ok(tables, names, tables.expr_a[row], depth - 1) && core_ast_pattern_ok(tables, tables.expr_b[row], depth - 1)
+        .OrFallback -> {
+            base: Int{tables.expr_a[row]}
+            if tables.extra[base + 2] == U32{0} { return false }
+            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            if tables.or_fallbacks[Int{tables.extra[base + 1]}] == .Value(fb) {
+                core_ast_expr_ok(tables, names, fb.id, depth - 1)
+            } else {
+                false
+            }
+        }
+        .If -> {
+            base: Int{tables.expr_a[row]}
+            if !core_ast_expr_ok(tables, names, tables.extra[base + 0], depth - 1) { return false }
+            if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, depth - 1) { return false }
+            if !core_ast_expr_ok(tables, names, tables.extra[base + 3], depth - 1) { return false }
+            if !core_ast_stmts_ok(tables, names, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, depth - 1) { return false }
+            core_ast_expr_ok(tables, names, tables.extra[base + 6], depth - 1)
+        }
+        .Float | .Lambda | .MapLit | .Slice | .Range | .Try | .Ok | .Err | .OptField | .OptMethodCall | .Deref | .RawOf | .PtrFromAddr | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit | .Pipe | .Todo | .ComptimeName | .Tainted | .NoElse | .Unit | .Copy | .Place | .UnitLit | .TypeValue | .TupleLit | .StructLit | .CallValue -> false
+    }
+}
+
+core_machine_unsafe_rhs_pattern: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, tables: foundation.ASTTables, node: Int) -> Bool {
+    kind: body.node_kind[node]
+    if kind == shared5.NODE_PATTERN {
+        subj: Int{body.node_a[node]}
+        subj_ty: body.node_type[subj]
+        if core_machine_stands(body, subj) || !core_machine_has_drop(program, facts, subj_ty, 16) { return false }
+        erow: core_unwrap_paren_expr(tables, body.node_expr[node])
+        if erow < 0 || tables.expr_tag[erow] != .PatternTest { return true }
+        pat_id: tables.expr_b[erow]
+        if pat_id < tables.pattern_base { return true }
+        prow: Int{pat_id - tables.pattern_base}
+        if prow < 0 || prow >= tables.pattern_tag.len() { return true }
+        bound: if tables.pattern_tag[prow] == .Or {
+            pbase: Int{tables.pattern_a[prow]}
+            core_machine_pattern_single(program, tables, tables.list_pattern[Int{tables.extra[pbase]}].id, subj_ty)
+        } else {
+            core_machine_pattern_single(program, tables, pat_id, subj_ty)
+        }
+        return bound > 0
+    }
+    if shared5.binary_kind(kind) {
+        return core_machine_unsafe_rhs_pattern(body, program, facts, tables, Int{body.node_a[node]}) || core_machine_unsafe_rhs_pattern(body, program, facts, tables, Int{body.node_b[node]})
+    }
+    if kind == shared5.NODE_VALUE && body.node_type[node] == shared5.TYPE_BOOL && body.node_b[node] == U32{1} {
+        return core_machine_unsafe_rhs_pattern(body, program, facts, tables, Int{body.node_a[node]})
+    }
+    false
 }
 
 core_machine_method: fn(body: shared5.Body, program: shared5.Program, facts: CoreFacts, n: Int, wild: ^Bool) -> Bool {
@@ -1024,7 +1337,8 @@ core_machine_eligible: fn(body: shared5.Body, program: shared5.Program, facts: C
             } else if !core_machine_simple(under) {
                 return false
             }
-            if op >= 4 && op <= 6 && under != shared5.TYPE_INT && !core_machine_nonzero(body, tables, b) { return false }
+            if op >= 4 && op <= 6 && under != shared5.TYPE_INT && !core_machine_nonzero(body, facts, tables, b) { return false }
+            if op >= 20 && core_machine_unsafe_rhs_pattern(body, program, facts, tables, b) { return false }
             if op < 20 && wild && core_machine_disturbed(body, program, a, b) { return false }
             skip
         }

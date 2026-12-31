@@ -75,14 +75,34 @@ place_open: fn(m: ^shared3.Module, b: ^shared3.Builder, enter: String, target: I
 }
 
 // The IR function moving a value of type row `row` in the running move:
-// built once per row, so every row's move is built once however often a
-// type graph reaches it (-1 when its body cannot be built, which a later use
-// builds again to report the same failure). A box's takes the box and hands
-// back the one holding its value after; an aggregate's takes its address and
-// moves its parts in place.
+// built once per canonical physical-layout shape (or per row when non-canonical),
+// so every row's move is built once however often a type graph reaches it (-1
+// when its body cannot be built, which a later use builds again to report the
+// same failure). A box's takes the box and hands back the one holding its value
+// after; an aggregate's takes its address and moves its parts in place.
 move_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int) -> Int {
+    if !m.alloc_types {
+        pod_bytes: shared3.pod_box_bytes(m, row)
+        if pod_bytes >= 8 {
+            return move_pod_box_helper(^m, p, ^b, pod_bytes)
+        }
+        if shared3.move_list(m, p, row) && m.types[row].drop.id != U32{0} {
+            drop_key: shared3.name2(m, m.types[row].drop)
+            if drop_key.starts_with("#drop<shape:list:") && shared3.shape_is_copy_clean(drop_key) {
+                return move_list_shape_helper(^m, p, ^b, drop_key)
+            }
+        }
+        if m.types[row].kind == .Aggregate && !move_text(m, row) && !shared3.enum_inline(m, p, row) && !shared3.move_list(m, p, row) {
+            if shared3.inline_members(^m, p, row) == .Val(members) {
+                magg_key: move_agg_shape(^m, p, row, members)
+                if magg_key != "" {
+                    return move_agg_shape_helper(^m, p, ^b, magg_key)
+                }
+            }
+        }
+    }
     helper_key: "#move<{shared3.row_key2(m, row)}>"
-    known: shared3.keyed_function(m, helper_key) ?? -1
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: shared3.reserve_slot(^m, helper_key)
     ^a: shared3.builder_new(shared3.hashed_function(^m, "move", helper_key, "jet_ir_move_", "", 0))
@@ -107,13 +127,282 @@ move_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
     }
     if a.error != "" {
         shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
-        m.functions[id] = a.f.move()
+        swap(^m.functions[id], ^a.f)
         shared3.function_bind(^m, helper_key, -1)
         shared3.fail(^b, a.error_span, a.error)
         return -1
     }
     shared3.emit2(^a.f, shared3.Op2.Return, -1, if boxed { value } else { -1 }, -1, -1, a.line)
-    m.functions[id] = a.f.move()
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+priv move_pod_box_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, box_bytes: Int) -> Int {
+    drop_key: "#drop<shape:box:pod|{box_bytes}>"
+    helper_key: "#move<shape:box:pod|{box_bytes}>"
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "move", helper_key, "jet_ir_move_", "", 0))
+    param_row: shared3.shape_box_row(^m, p, drop_key)
+    boxed: shared3.new_slot(^a, param_row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    a.f.result = param_row
+    a.stop_handback = boxed
+    null: shared3.null_like(m, ^a, boxed)
+    present: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, boxed, null)
+    shared3.open_if(^a.f, present, a.line)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    needed: shared3.runtime3(^m, ^a, "jet_rt_move_needed", [Int]{boxed}, bool_row)
+    shared3.open_if(^a.f, needed, a.line)
+    bytes: shared3.word_const(^m, ^a, box_bytes)
+    align: shared3.word_const(^m, ^a, 8)
+    replica: shared3.runtime3(^m, ^a, "jet_rt_alloc_value", [Int]{bytes, align}, param_row)
+    target: shared3.address_at(^m, ^a, replica, 0)
+    source: shared3.address_at(^m, ^a, boxed, 0)
+    copied: shared3.emit2(^a.f, shared3.Op2.CopyBytes, -1, target, source, box_bytes, a.line)
+    shared3.copy_bytes_ownership(^a.f, copied, shared3.CopyOwnership.Borrow)
+    shared3.emit2(^a.f, shared3.Op2.Drop, -1, boxed, -1, -1, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Move, boxed, replica, -1, -1, a.line)
+    shared3.end2(^a.f, a.line)
+    shared3.end2(^a.f, a.line)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, boxed, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+// Canonical `#move<shape:magg|...>` key for an `aggc` drop key, or "" when
+// the `aggc` has no moving fields (e.g. only Int/Int?).
+priv move_aggc_key_of: fn(drop_key: String) -> String {
+    body: drop_key.slice(12, drop_key.len() - 1)
+    if !body.starts_with("aggc|") { return "" }
+    p1: body.slice(5, body.len()).partition("|")
+    p2: p1.tail.partition("|")
+    ^entries: [String]{}
+    loop entry in shared3.shape_split_entries(p2.tail) {
+        ep: entry.partition("@")
+        spec: ep.tail
+        if spec == "str" {
+            entries.push("{ep.head}@str")
+        } else if spec.starts_with("agg(") && spec.ends_with(")") {
+            inner: spec.slice(4, spec.len() - 1)
+            ap1: inner.partition(",")
+            ap2: ap1.tail.partition(",")
+            if ap2.tail.starts_with("#drop<shape:list:") && shared3.shape_is_copy_clean(ap2.tail) {
+                entries.push("{ep.head}@list({ap2.tail})")
+            }
+        }
+    }
+    if entries.len() == 0 { return "" }
+    "#move<shape:magg|{p1.head}|{p2.head}|{entries.join(";")}>"
+}
+
+priv move_list_shape_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, drop_key: String) -> Int {
+    shape: drop_key.slice(6, drop_key.len() - 1)
+    helper_key: "#move<{shape}>"
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "move", helper_key, "jet_ir_move_", "", 0))
+    param_row: shared3.shape_agg_row(^m, p, 24, 8, drop_key)
+    list: shared3.new_slot(^a, param_row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    body: drop_key.slice(12, drop_key.len() - 1)
+    stride: shared3.shape_list_stride(drop_key)
+    is_pod: body.starts_with("list:pod:")
+    word_row: shared3.word_row2(^m)
+    length: shared3.load_word(p, ^m, ^a, list, 0)
+    capacity: shared3.load_word(p, ^m, ^a, list, 8)
+    data: shared3.load_word(p, ^m, ^a, list, 16)
+    zero: shared3.word_const(^m, ^a, 0)
+    present: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, data, zero)
+    shared3.open_if(^a.f, present, a.line)
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    needed: shared3.runtime3(^m, ^a, "jet_rt_move_needed", [Int]{data}, bool_row)
+    shared3.open_if(^a.f, needed, a.line)
+    replica: shared3.temp2(m, ^a, word_row)
+    shared3.emit2(^a.f, shared3.Op2.Const, replica, 0, -1, -1, a.line)
+    filled: shared3.bool_op(p, ^m, ^a, shared3.Op2.Gt, length, zero)
+    counted: shared3.bool_op(p, ^m, ^a, shared3.Op2.Gt, capacity, zero)
+    shared3.open_if(^a.f, filled, a.line)
+    width: shared3.word_const(^m, ^a, stride)
+    bytes: shared3.word_op(p, ^m, ^a, shared3.Op2.Mul, length, width)
+    align: shared3.word_const(^m, ^a, 8)
+    fresh: shared3.runtime3(^m, ^a, "jet_rt_alloc_value", [Int]{bytes, align}, word_row)
+    shared3.emit2(^a.f, shared3.Op2.Copy, replica, fresh, -1, -1, a.line)
+    shared3.copy_shape_buffer(^m, p, ^a, param_row, drop_key, replica, data, bytes, length)
+    shared3.end2(^a.f, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, list, 16, replica, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Store, -1, list, 8, length, a.line)
+    shared3.open_if(^a.f, counted, a.line)
+    if is_pod {
+        free_w: shared3.word_const(^m, ^a, stride)
+        free_b: shared3.word_op(p, ^m, ^a, shared3.Op2.Mul, capacity, free_w)
+        shared3.free2(p, ^m, ^a, data, free_b)
+    } else {
+        old_hdr: shared3.temp2(m, ^a, param_row)
+        shared3.emit2(^a.f, shared3.Op2.StackAddress, old_hdr, 24, 8, -1, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Store, -1, old_hdr, 0, length, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Store, -1, old_hdr, 8, capacity, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Store, -1, old_hdr, 16, data, a.line)
+        _: shared3.emit2(^a.f, shared3.Op2.Drop, -1, old_hdr, -1, -1, a.line)
+    }
+    shared3.end2(^a.f, a.line)
+    if body.starts_with("list:str:") {
+        str_row: shared3.type_row2(^m, foundation.TYPE_ID_STRING) ?? 0
+        index: shared3.count_open(p, ^m, ^a, length)
+        address: shared3.element_address(p, ^m, ^a, replica, index, stride)
+        elem: shared3.load_at2(m, ^a, address, 0, str_row)
+        _: shared3.runtime3(^m, ^a, "jet_rt_string_move_into", [Int]{elem, elem}, -1)
+        shared3.count_close(p, ^m, ^a, index)
+    } else if body.starts_with("list:pbox|") {
+        box_drop: body.slice(10, body.len()).partition("|").tail
+        box_bytes: shared3.shape_parse_int(box_drop.slice(20, box_drop.len() - 1))
+        box_row: shared3.shape_box_row(^m, p, box_drop)
+        elem_helper: move_pod_box_helper(^m, p, ^a, box_bytes)
+        if elem_helper >= 0 {
+            index: shared3.count_open(p, ^m, ^a, length)
+            address: shared3.element_address(p, ^m, ^a, replica, index, stride)
+            part: shared3.load_at2(m, ^a, address, 0, box_row)
+            start: shared3.args2(^a.f, [Int]{part})
+            shared3.emit2(^a.f, shared3.Op2.Call, part, elem_helper, start, 1, a.line)
+            _: shared3.emit2(^a.f, shared3.Op2.Store, -1, address, 0, part, a.line)
+            shared3.count_close(p, ^m, ^a, index)
+        }
+    } else if body.starts_with("list:aggc|") {
+        p1: body.slice(10, body.len()).partition("|")
+        p2: p1.tail.partition("|")
+        p3: p2.tail.partition("|")
+        csz: shared3.shape_parse_int(p2.head)
+        cal: shared3.shape_parse_int(p3.head)
+        cdrop: p3.tail
+        magg_key: if cdrop.starts_with("#drop<shape:list:") {
+            ""
+        } else {
+            move_aggc_key_of(cdrop)
+        }
+        if cdrop.starts_with("#drop<shape:list:") {
+            child_row: shared3.shape_agg_row(^m, p, csz, cal, cdrop)
+            elem_helper: move_list_shape_helper(^m, p, ^a, cdrop)
+            if elem_helper >= 0 {
+                index: shared3.count_open(p, ^m, ^a, length)
+                address: shared3.element_address(p, ^m, ^a, replica, index, stride)
+                part: shared3.load_at2(m, ^a, address, 0, child_row)
+                start: shared3.args2(^a.f, [Int]{part})
+                shared3.emit2(^a.f, shared3.Op2.Call, -1, elem_helper, start, 1, a.line)
+                shared3.count_close(p, ^m, ^a, index)
+            }
+        } else if magg_key != "" {
+            child_row: shared3.shape_agg_row(^m, p, csz, cal, "")
+            elem_helper: move_agg_shape_helper(^m, p, ^a, magg_key)
+            if elem_helper >= 0 {
+                index: shared3.count_open(p, ^m, ^a, length)
+                address: shared3.element_address(p, ^m, ^a, replica, index, stride)
+                part: shared3.load_at2(m, ^a, address, 0, child_row)
+                start: shared3.args2(^a.f, [Int]{part})
+                shared3.emit2(^a.f, shared3.Op2.Call, -1, elem_helper, start, 1, a.line)
+                shared3.count_close(p, ^m, ^a, index)
+            }
+        }
+    }
+    shared3.end2(^a.f, a.line)
+    shared3.end2(^a.f, a.line)
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
+    id
+}
+
+priv move_agg_shape: fn(m: ^shared3.Module, p: shared3.Program, row: Int, members: [shared3.Member]) -> String {
+    if m.types[row].kind != .Aggregate || m.types[row].size < 8 { return "" }
+    ^entries: [String]{}
+    loop member in members {
+        if member.boxed { return "" }
+        mt: member.ty
+        if !shared3.move_needs(^m, p, mt) { skip }
+        if entries.len() >= 8 { return "" }
+        off: member.offset
+        if move_text(m, mt) {
+            entries.push("{off}@str")
+        } else if shared3.pod_box_bytes(m, mt) >= 8 {
+            bytes: shared3.pod_box_bytes(m, mt)
+            entries.push("{off}@pbox:{bytes}")
+        } else if shared3.move_list(m, p, mt) && m.types[mt].drop.id != U32{0} {
+            dk: shared3.name2(m, m.types[mt].drop)
+            if dk.starts_with("#drop<shape:list:") && shared3.shape_is_copy_clean(dk) {
+                entries.push("{off}@list({dk})")
+            } else {
+                return ""
+            }
+        } else {
+            return ""
+        }
+    }
+    if entries.len() == 0 { return "" }
+    "#move<shape:magg|{m.types[row].size}|{m.types[row].align}|{entries.join(";")}>"
+}
+
+priv move_agg_shape_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, helper_key: String) -> Int {
+    known: shared3.direct_keyed_function(m, helper_key) ?? -1
+    if known >= 0 { return known }
+    id: shared3.reserve_slot(^m, helper_key)
+    ^a: shared3.builder_new(shared3.hashed_function(^m, "move", helper_key, "jet_ir_move_", "", 0))
+    body: helper_key.slice(12, helper_key.len() - 1)
+    p1: body.slice(5, body.len()).partition("|")
+    p2: p1.tail.partition("|")
+    sz: shared3.shape_parse_int(p1.head)
+    al: shared3.shape_parse_int(p2.head)
+    param_row: shared3.shape_agg_row(^m, p, sz, al, "")
+    value: shared3.new_slot(^a, param_row, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    loop entry in shared3.shape_split_entries(p2.tail) {
+        ep: entry.partition("@")
+        off: shared3.shape_parse_int(ep.head)
+        spec: ep.tail
+        if spec == "str" {
+            str_row: shared3.type_row2(^m, foundation.TYPE_ID_STRING) ?? 0
+            part: shared3.load_at2(m, ^a, value, off, str_row)
+            _: shared3.runtime3(^m, ^a, "jet_rt_string_move_into", [Int]{part, part}, -1)
+        } else if spec.starts_with("pbox:") {
+            bytes: shared3.shape_parse_int(spec.slice(5, spec.len()))
+            box_row: shared3.shape_box_row(^m, p, "#drop<shape:box:pod|{bytes}>")
+            helper: move_pod_box_helper(^m, p, ^a, bytes)
+            if helper >= 0 {
+                part: shared3.load_at2(m, ^a, value, off, box_row)
+                start: shared3.args2(^a.f, [Int]{part})
+                shared3.emit2(^a.f, shared3.Op2.Call, part, helper, start, 1, a.line)
+                _: shared3.emit2(^a.f, shared3.Op2.Store, -1, value, off, part, a.line)
+            }
+        } else if spec.starts_with("list(") && spec.ends_with(")") {
+            dk: spec.slice(5, spec.len() - 1)
+            list_row: shared3.shape_agg_row(^m, p, 24, 8, dk)
+            helper: move_list_shape_helper(^m, p, ^a, dk)
+            if helper >= 0 {
+                part: shared3.load_at2(m, ^a, value, off, list_row)
+                start: shared3.args2(^a.f, [Int]{part})
+                shared3.emit2(^a.f, shared3.Op2.Call, -1, helper, start, 1, a.line)
+            }
+        }
+    }
+    if a.error != "" {
+        shared3.emit2(^a.f, shared3.Op2.Unreachable, -1, -1, -1, -1, a.line)
+        swap(^m.functions[id], ^a.f)
+        shared3.function_bind(^m, helper_key, -1)
+        shared3.fail(^b, a.error_span, a.error)
+        return -1
+    }
+    shared3.emit2(^a.f, shared3.Op2.Return, -1, -1, -1, -1, a.line)
+    swap(^m.functions[id], ^a.f)
     id
 }
 

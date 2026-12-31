@@ -473,7 +473,18 @@ x64_tables_finish: fn(m: shared3.Module, tables: ^shared3.IRX64Tables) {
         start: m.reloc_start[row]
         loop at in start..<(start + m.reloc_count[row]) {
             reloc: m.relocs[at]
-            tables.data[row].relocs.push(emission.X64DataReloc{offset: reloc.offset, target: emission.X64DataID{value: reloc.target}, addend: reloc.addend})
+            if reloc.kind == {
+                .Data -> {
+                    tables.data[row].relocs.push(emission.x64_data_reloc_data(reloc.offset, reloc.target, reloc.addend))
+                }
+                .Function -> {
+                    tables.has_fn_data_relocs = true
+                    tables.data[row].relocs.push(emission.x64_data_reloc_function(reloc.offset, reloc.target, reloc.addend))
+                }
+                .Runtime -> {
+                    tables.data[row].relocs.push(emission.x64_data_reloc_runtime(reloc.offset, shared3.name_at(m, reloc.target), reloc.addend))
+                }
+            }
         }
     }
     if tables.debug_types.len() == 0 { x64_debug_types(m, ^tables) }
@@ -1023,10 +1034,10 @@ IRX64ReachedPair: struct {
     debug: [emission.X64FunctionDebug],
 }
 
-x64_reached_pair: fn(functions_in: ^^[emission.X64CompiledFunction], debug_in: ^^[emission.X64FunctionDebug], roots: [Int], main: Bool) -> IRX64ReachedPair {
+x64_reached_pair: fn(functions_in: ^^[emission.X64CompiledFunction], debug_in: ^^[emission.X64FunctionDebug], roots: [Int], main: Bool, data: [emission.X64Data]{[emission.X64Data]{}}) -> IRX64ReachedPair {
     ^functions: functions_in.move()
     ^debug_value: debug_in.move()
-    x64_reached_only(^functions, ^debug_value, roots, main)
+    x64_reached_only(^functions, ^debug_value, roots, main, data)
     IRX64ReachedPair{functions: functions.move(), debug: debug_value.move()}
 }
 
@@ -1077,7 +1088,10 @@ priv x64_program_output: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bo
     // drops here, after the object is written, as `owned` goes.
     ways: x64_release_ways(owned.program, threads)
     ^programs: [emission.X64ObjectModule]{}
-    if ways > 1 || owned.parallel_selection {
+    if owned.tables.has_fn_data_relocs {
+        x64_reached_only(^functions, ^debug_value, kept_roots, has_main, owned.tables.data)
+        programs.push(x64_object_module(^owned, debug_info))
+    } else if ways > 1 || owned.parallel_selection {
         ir_x64_object_prep: #Task(.Group) {
             reached: #Task x64_reached_pair(^^functions, ^^debug_value, kept_roots, has_main)
             programs.push(x64_object_module(^owned, debug_info))
@@ -1177,7 +1191,7 @@ x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program {
 x64_main_rows: fn(owned: ^IRX64Result, functions: ^[emission.X64CompiledFunction], debug_value: ^[emission.X64FunctionDebug]) -> [String] {
     errors: x64_main_rows_collect(^owned, ^functions, ^debug_value)
     if errors.len() > 0 { return errors }
-    x64_reached_only(^functions, ^debug_value, owned.program.kept, owned.program.entry >= 0)
+    x64_reached_only(^functions, ^debug_value, owned.program.kept, owned.program.entry >= 0, owned.tables.data)
     [String]{}
 }
 
@@ -1248,11 +1262,12 @@ x64_zone_sites: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[em
 
 // Keeps the rows of `functions` (with their `debug` rows) whose function the
 // first row, `main` when `main` holds, or a `dead_code: keep` root (`roots`,
-// IRModule.kept) reaches through function relocations. The optimizer keeps
-// every body it inlined (ir_optimize_module), so a function whose calls were
-// all inlined has none left; a program object is one `.text`, which the
-// static link keeps whole, so its dead functions go here.
-x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[emission.X64FunctionDebug], roots: [Int], main: Bool) {
+// IRModule.kept) reaches through function relocations or transitively through
+// relocated data objects (`data`, e.g. IRTypeDesc/IRGenDict/IRTraitWitness).
+// The optimizer keeps every body it inlined (ir_optimize_module), so a
+// function whose calls were all inlined has none left; a program object is
+// one `.text`, which the static link keeps whole, so its dead functions go here.
+x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[emission.X64FunctionDebug], roots: [Int], main: Bool, data: [emission.X64Data]{[emission.X64Data]{}}) {
     if functions.len() != debug_value.len() {
         panic("the object writer has {functions.len()} functions and {debug_value.len()} debug rows")
     }
@@ -1281,7 +1296,13 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
             id_first[at] = index
         }
     }
+    ^data_reached: [Bool]{}
+    if data.len() > 0 {
+        data_reached.try_reserve(data.len()) !! ()
+        loop _ in 0..<data.len() { data_reached.push(false) }
+    }
     ^work: [Int]{}
+    ^data_work: [Int]{}
     if main && functions.len() > 0 {
         work.push(functions[0].id.value)
         reached[functions[0].id.value + 1] = true
@@ -1291,22 +1312,47 @@ x64_reached_only: fn(functions: ^[emission.X64CompiledFunction], debug_value: ^[
         reached[id + 1] = true
         work.push(id)
     }
-    loop work.len() > 0 {
-        id: work.pop() ?? {
-            break
+    loop work.len() > 0 || data_work.len() > 0 {
+        loop work.len() > 0 {
+            id: work.pop() ?? break
+            ^row: id_first[id + 1]
+            loop row >= 0 {
+                loop reloc in functions[row].relocs {
+                    if reloc.kind == emission.X64_RELOC_FUNCTION {
+                        at: reloc.target + 1
+                        if at >= 0 && at < reached.len() && !reached[at] {
+                            reached[at] = true
+                            work.push(reloc.target)
+                        }
+                    } else if reloc.kind == emission.X64_RELOC_DATA && data_reached.len() > 0 {
+                        d: reloc.target
+                        if d >= 0 && d < data_reached.len() && !data_reached[d] {
+                            data_reached[d] = true
+                            data_work.push(d)
+                        }
+                    }
+                }
+                row = id_next[row]
+            }
         }
-        ^row: id_first[id + 1]
-        loop row >= 0 {
-            loop reloc in functions[row].relocs {
-                if reloc.kind == emission.X64_RELOC_FUNCTION {
-                    at: reloc.target + 1
+        loop data_work.len() > 0 {
+            d: data_work.pop() ?? break
+            loop reloc in data[d].relocs {
+                if reloc.kind == .Data {
+                    next_d: reloc.target.value
+                    if next_d >= 0 && next_d < data_reached.len() && !data_reached[next_d] {
+                        data_reached[next_d] = true
+                        data_work.push(next_d)
+                    }
+                } else if reloc.kind == .Function {
+                    fn_id: reloc.function.value
+                    at: fn_id + 1
                     if at >= 0 && at < reached.len() && !reached[at] {
                         reached[at] = true
-                        work.push(reloc.target)
+                        work.push(fn_id)
                     }
                 }
             }
-            row = id_next[row]
         }
     }
     ^all_kept: true
@@ -1712,6 +1758,27 @@ x64_glue_name: fn(m: shared3.Module, f: shared3.Function, glue: [Int:Int]) -> St
     assert_eq(x64_debug_name(m, unique, -1, rows), "")
 }
 
+#Test("Dead stripping keeps functions reached transitively through relocated data objects") {
+    ^functions: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "main", code: [U8]{U8{0xc3}}, relocs: [emission.X64Reloc]{emission.x64_reloc_data(0, 0)}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "witness_fn", code: [U8]{U8{0xc3}}, relocs: [emission.X64Reloc]{}, align: 16},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 2}, name: "dead_fn", code: [U8]{U8{0xc3}}, relocs: [emission.X64Reloc]{}, align: 16},
+    }
+    ^debug_rows: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    data: [emission.X64Data]{
+        emission.X64Data{id: emission.X64DataID{value: 0}, bytes: [loop _ in 0..<8 { U8{0} }], align: 8, relocs: [emission.X64DataReloc]{emission.x64_data_reloc_data(0, 1, 0)}, read_only: true},
+        emission.X64Data{id: emission.X64DataID{value: 1}, bytes: [loop _ in 0..<8 { U8{0} }], align: 8, relocs: [emission.X64DataReloc]{emission.x64_data_reloc_function(0, 1, 0)}, read_only: true},
+    }
+    x64_reached_only(^functions, ^debug_rows, [Int]{}, true, data)
+    assert_eq(functions.len(), 2)
+    assert_eq(functions[0].id.value, 0)
+    assert_eq(functions[1].id.value, 1)
+}
+
 // A lifted module member's name as its source spells it, its module path
 // and its own name (`__jet_small_dbump`, an instance `small` of a generic
 // module: `small.bump`, encoded by ast_comptime_generated_path), and a
@@ -2062,6 +2129,9 @@ IRX64Tables: struct {
     last_text_row: Int{-1},
     // Module-wide interned runtime symbol names for indexed X64Reloc targets.
     runtime_symbols: [String]{[String]{}},
+    // True when any static data object carries a `.Function` relocation so
+    // `x64_program_output` traverses data relocations in `x64_reached_only`.
+    has_fn_data_relocs: Bool{false},
 }
 
 // The data rows a function's selection names besides the IR data rows, a
@@ -2352,11 +2422,44 @@ x64_program_live: fn(m: Module, names: [String], poll: Int, trap: Int, turn: Int
             x64_enqueue(^live, ^work, row)
         }
     }
-    loop work.len() > 0 {
-        row: work.pop() ?? break
-        f: m.functions[row]
-        loop (at, op) in f.op {
-            if op == .Call || op == .FunctionAddress { x64_enqueue(^live, ^work, f.a[at]) }
+    ^data_live: [Bool]{}
+    ^data_work: [Int]{}
+    if m.relocs.len() > 0 {
+        data_live.try_reserve(m.data_start.len()) !! ()
+        loop _ in 0..<m.data_start.len() { data_live.push(false) }
+    }
+    loop work.len() > 0 || data_work.len() > 0 {
+        loop work.len() > 0 {
+            row: work.pop() ?? break
+            f: m.functions[row]
+            loop (at, op) in f.op {
+                if op == .Call || op == .FunctionAddress {
+                    x64_enqueue(^live, ^work, f.a[at])
+                } else if (op == .DataAddress || op == .ConstText) && data_live.len() > 0 {
+                    d: f.a[at]
+                    if d >= 0 && d < data_live.len() && !data_live[d] {
+                        data_live[d] = true
+                        data_work.push(d)
+                    }
+                }
+            }
+        }
+        loop data_work.len() > 0 {
+            d: data_work.pop() ?? break
+            if !data_is_object(m, d) { skip }
+            start: m.reloc_start[d]
+            loop at in start..<(start + m.reloc_count[d]) {
+                reloc: m.relocs[at]
+                if reloc.kind == .Data {
+                    next_d: reloc.target
+                    if next_d >= 0 && next_d < data_live.len() && !data_live[next_d] {
+                        data_live[next_d] = true
+                        data_work.push(next_d)
+                    }
+                } else if reloc.kind == .Function {
+                    x64_enqueue(^live, ^work, reloc.target)
+                }
+            }
         }
     }
     live

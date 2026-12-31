@@ -287,7 +287,17 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         }
         // A box pointer, null when absent; its payload lies at offset 0.
         boxed: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-        return Val(shared3.mark_box(^m, boxed))
+        // Mark concrete first so any cyclic self-reference through `inner`
+        // observes a non-POD drop before `pointee_row_in` finishes, then
+        // upgrade to a canonical POD box only when `inner` is acyclic & POD.
+        marked: shared3.mark_box(^m, boxed)
+        if !m.alloc_types {
+            if pointee_row_in(^m, p, inner, laying) == .Val(inner_row) && shared3.is_pod_row(^m, p, inner_row) {
+                m.types[boxed].drop = names_mod.name_empty()
+                return Val(shared3.mark_box_pod(^m, boxed, shared3.align8(m.types[inner_row].size)))
+            }
+        }
+        return Val(marked)
     }
     if kind == foundation.TypeKind.Result {
         ok: tid_a(m, p, ty)
@@ -299,9 +309,22 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         if !pointee_lays_out(^m, p, ok, laying) || !pointee_lays_out(^m, p, err, laying) {
             return None
         }
-        key: if shared3.allocator_view_type(m, p, ok) { "view:{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}" } else { foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)) }
+        is_view: shared3.allocator_view_type(m, p, ok)
+        key: if is_view { "view:{foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty))}" } else { foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)) }
         boxed: shared3.intern_type(^m, key, shared3.layout2(shared3.TypeKind2.Pointer, tid, 8, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-        return Val(shared3.mark_box(^m, boxed))
+        marked: shared3.mark_box(^m, boxed)
+        if !m.alloc_types && !is_view {
+            if pointee_row_in(^m, p, ok, laying) == .Val(ok_row) && shared3.is_pod_row(^m, p, ok_row) {
+                if pointee_row_in(^m, p, err, laying) == .Val(err_row) && shared3.is_pod_row(^m, p, err_row) {
+                    ok_sz: m.types[ok_row].size
+                    err_sz: m.types[err_row].size
+                    payload_sz: if ok_sz > err_sz { ok_sz } else { err_sz }
+                    m.types[boxed].drop = names_mod.name_empty()
+                    return Val(shared3.mark_box_pod(^m, boxed, 8 + shared3.align8(payload_sz)))
+                }
+            }
+        }
+        return Val(marked)
     }
     if kind == foundation.TypeKind.List {
         element: tid_a(m, p, ty)
@@ -311,10 +334,14 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, 24, 8, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
         // The element's row, for the list's DWARF type. Outside a struct's
         // layout it is the row the check above just laid out.
+        ^elem_row: -1
         if laying.len() == 0 && m.list_elements.get(interned) == None {
-            m.list_elements[interned] = shared3.value_type_in(^m, p, element, laying) ?? -1
+            elem_row = shared3.value_type_in(^m, p, element, laying) ?? -1
+            m.list_elements[interned] = elem_row
+        } else if !m.alloc_types && m.types[interned].drop.id == U32{0} {
+            elem_row = pointee_row_in(^m, p, element, laying) ?? -1
         }
-        return Val(shared3.mark_counted(^m, interned))
+        return Val(shared3.mark_counted_in(^m, p, interned, elem_row))
     }
     if kind == foundation.TypeKind.Map {
         key: tid_a(m, p, ty)
@@ -338,7 +365,7 @@ value_type_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
         laid: tuple_members_in(^m, p, fields, laying) ?? return None
         members: laid.members.move()
         interned: shared3.intern_type(^m, foundation.type_carrier_identity(shared3.tid_syntax(m, p, ty)), shared3.layout2(shared3.TypeKind2.Aggregate, tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-        marked: shared3.mark_members(^m, interned, members)
+        marked: shared3.mark_members_in(^m, p, interned, members)
         debug_members_keep(^m, interned, members)
         return Val(marked)
     }
@@ -587,7 +614,7 @@ struct_row_laid: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeI
     key: p.types[row].key
     keyed_tid: if args.len() == 0 { shared3.type_make2(^m, p, foundation.TypeView.Named{name: key.copy()}) } else { shared3.type_make2(^m, p, foundation.TypeView.Apply{name: key.copy(), args: shared3.type_args2(m, p, ty)}) }
     interned: shared3.intern_type(^m, "struct:{identity}", shared3.layout2(shared3.TypeKind2.Aggregate, keyed_tid, laid.size, laid.alignment, shared3.Class.Pointer, false, 64, names_mod.name_empty()))
-    marked: shared3.mark_members(^m, interned, members)
+    marked: shared3.mark_members_in(^m, p, interned, members)
     if p.types[row].predicates.len() > 0 && m.debug_members.get(interned) == None {
         m.field_ranges.extend(shared3.range_collect_struct_predicates(m, interned, p.types[row].predicates, members))
     }
@@ -1382,6 +1409,41 @@ pointee_lays_out: fn(m: ^shared3.Module, p: shared3.Program, written: foundation
         return value_type_laid(^m, p, written, written, inner) != None
     }
     shared3.value_type_in(^m, p, written, laying) != None
+}
+
+// Like `pointee_lays_out`, returning the already-memoized row of `written`
+// when it is not currently on the active `laying` cycle (None on a cycle).
+pointee_row_in: fn(m: ^shared3.Module, p: shared3.Program, written: foundation.TypeID, laying: [String]) -> Int? {
+    if laying.len() > 0 {
+        if shared3.nominal_name(m, p, shared3.untag2(m, p, written)) == .Val(name) {
+            if shared3.type_def(p, name) == .Val(row) {
+                at: laying_decl_at(laying, p.types[row].key)
+                if at >= 0 {
+                    laying_touch(^m, at)
+                    return None
+                }
+            }
+        }
+        if type_row_in(^m, p, written, written) == .Val(scalar) { return Val(scalar) }
+        boundary: "?{written.id}"
+        loop (index, entry) in laying {
+            if entry == boundary {
+                laying_touch(^m, index)
+                return None
+            }
+        }
+        depth: laying.len()
+        outer: m.layout_low
+        m.layout_low = depth
+        ^inner: laying
+        inner.push(boundary)
+        found: value_type_laid(^m, p, written, written, inner)
+        touched: m.layout_low
+        m.layout_low = if touched < outer { touched } else { outer }
+        if touched < depth { return None }
+        return found
+    }
+    shared3.value_type_in(^m, p, written, laying)
 }
 
 // Whether an Option of `written` (which lays out) is one inline word: its

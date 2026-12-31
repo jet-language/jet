@@ -760,7 +760,8 @@ x64_object_data_place: fn(data: [emission.X64Data], row: Int, placed: ^[Bool], o
         order.push(at)
         relocs: data[at].relocs
         loop index in 0..<relocs.len() {
-            pending.push(relocs[relocs.len() - 1 - index].target.value)
+            reloc: relocs[relocs.len() - 1 - index]
+            if reloc.kind == .Data { pending.push(reloc.target.value) }
         }
     }
 }
@@ -863,6 +864,40 @@ x64_object_data_order: fn(data: [emission.X64Data], functions: [emission.X64Comp
     assert(!placed[5])
     ^split: [Bool]{false, false, false, false, false, false}
     assert_eq(x64_object_data_order(data, functions, [Int]{5}, ^split, [Int]{0, 1, 2}), [Int]{2, 4, 1, 5, 3, 0})
+}
+
+#Test("Relocated data objects emit R_X86_64_64 for Data, Function, and Runtime targets") {
+    zero24: [loop _ in 0..<24 { U8{0} }]
+    data: [emission.X64Data]{
+        emission.X64Data{id: emission.X64DataID{value: 0}, bytes: [U8]{U8{1}, U8{2}, U8{3}, U8{4}, U8{5}, U8{6}, U8{7}, U8{8}}, align: 8, relocs: [emission.X64DataReloc]{}, read_only: true},
+        emission.X64Data{
+            id: emission.X64DataID{value: 1},
+            bytes: zero24.copy(),
+            align: 8,
+            relocs: [emission.X64DataReloc]{
+                emission.x64_data_reloc_data(0, 0, 0),
+                emission.x64_data_reloc_function(8, 1, 0),
+                emission.x64_data_reloc_runtime(16, "jet_rt_mem_move", 0),
+            },
+            read_only: true,
+        },
+    }
+    functions: [emission.X64CompiledFunction]{
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 0}, name: "caller", code: [U8]{U8{0x48}, U8{0x8d}, U8{0x05}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0xc3}}, relocs: [emission.X64Reloc]{emission.x64_reloc_data(3, 1)}, align: link_mod.X64_FUNCTION_ALIGN},
+        emission.X64CompiledFunction{id: emission.X64FunctionID{value: 1}, name: "witness", code: [U8]{U8{0xc3}}, relocs: [emission.X64Reloc]{}, align: link_mod.X64_FUNCTION_ALIGN},
+    }
+    debug_rows: [emission.X64FunctionDebug]{
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+        emission.X64FunctionDebug{lines: [emission.X64LineRow]{}, body: 0, cfi: [U8]{}, ranges: [emission.X64VariableRange]{}},
+    }
+    sources: [emission.X64FunctionSource]{emission.x64_function_source_none(), emission.x64_function_source_none()}
+    exports: [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: 0}, symbol: "main", guards: [Int]{}}}
+    loop own in [Bool]{false, true} {
+        program: emission.X64ObjectModule{data: data.copy(), debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: sources.copy()}
+        object: common.x64_object_functions_threads(program, functions.copy(), debug_rows.copy(), exports.copy(), [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), false, own)
+        assert_eq(object.errors, [String]{})
+        assert(object.bytes.len() > 64)
+    }
 }
 
 // The little-endian field of `width` bytes at `at`.
@@ -1038,22 +1073,26 @@ priv x64_object_fill_data_sections: fn(items: [emission.X64Data], order: [Int], 
 priv X64DataRelocations: struct {
     rows: [common.X64ObjectRela],
     ends: [Int],
+    runtime_at: [Int],
+    runtime_symbols: [String],
     errors: [String],
 }
 
 // Validate and lower disjoint ranges. Join in input order, not placement
 // order: the file and the first error must be independent of worker count.
-priv x64_object_data_relocations: fn(items: [emission.X64Data], placed: [Bool], offsets: [Int], symbols: [Int], own: Bool, from: Int, end: Int, workers: Int) -> X64DataRelocations {
-    ^out: X64DataRelocations{rows: [common.X64ObjectRela]{}, ends: [Int]{}, errors: [String]{}}
+priv x64_object_data_relocations: fn(items: [emission.X64Data], placed: [Bool], offsets: [Int], symbols: [Int], text_offsets: [Int], function_rows: [Int], function_symbols: [Int], provider_hooks: [Int], own: Bool, from: Int, end: Int, workers: Int) -> X64DataRelocations {
+    ^out: X64DataRelocations{rows: [common.X64ObjectRela]{}, ends: [Int]{}, runtime_at: [Int]{}, runtime_symbols: [String]{}, errors: [String]{}}
     if workers > 1 {
         left: workers /% 2
         mid: from + (end - from) * left /% workers
         relocation_group: #Task(.Group) {
-            first: #Task x64_object_data_relocations(items, placed, offsets, symbols, own, from, mid, left)
-            rest: x64_object_data_relocations(items, placed, offsets, symbols, own, mid, end, workers - left)
+            first: #Task x64_object_data_relocations(items, placed, offsets, symbols, text_offsets, function_rows, function_symbols, provider_hooks, own, from, mid, left)
+            ^rest: x64_object_data_relocations(items, placed, offsets, symbols, text_offsets, function_rows, function_symbols, provider_hooks, own, mid, end, workers - left)
             out = threads_mod.compiler_threads_joined(first)
             base: out.rows.len()
             loop at in rest.ends { out.ends.push(base + at) }
+            loop at in rest.runtime_at { out.runtime_at.push(base + at) }
+            out.runtime_symbols.extend(replace(^rest.runtime_symbols, [String]{}))
             out.rows.extend(rest.rows.move())
             out.errors.extend(rest.errors.move())
         }
@@ -1066,11 +1105,41 @@ priv x64_object_data_relocations: fn(items: [emission.X64Data], placed: [Bool], 
                 out.errors.push("data {index}: relocation offset {reloc.offset} is not an aligned word in bounds")
                 skip
             }
-            if reloc.target.value < 0 || reloc.target.value >= offsets.len() {
-                out.errors.push("data {index}: relocation target {reloc.target.value} is not in the object")
-                skip
+            if reloc.kind == {
+                .Data -> {
+                    if reloc.target.value < 0 || reloc.target.value >= offsets.len() {
+                        out.errors.push("data {index}: relocation target {reloc.target.value} is not in the object")
+                        skip
+                    }
+                    out.rows.push(common.X64ObjectRela{at: offsets[index] + reloc.offset, symbol: symbols[reloc.target.value], kind: common.ELF64_R_X86_64_64, addend: offsets[reloc.target.value] + reloc.addend})
+                }
+                .Function -> {
+                    fn_id: reloc.function.value
+                    row: if fn_id >= -1 && fn_id + 1 < function_rows.len() { function_rows[fn_id + 1] } else { -1 }
+                    if row < 0 {
+                        out.errors.push("data {index}: relocation function {fn_id} is not in the object")
+                        skip
+                    }
+                    if own && provider_hooks[fn_id + 1] >= 0 {
+                        out.runtime_at.push(out.rows.len())
+                        out.runtime_symbols.push(RUNTIME_PROVIDER_HOOKS[provider_hooks[fn_id + 1]].copy())
+                        out.rows.push(common.X64ObjectRela{at: offsets[index] + reloc.offset, symbol: 0, kind: common.ELF64_R_X86_64_64, addend: reloc.addend})
+                    } else if own {
+                        out.rows.push(common.X64ObjectRela{at: offsets[index] + reloc.offset, symbol: function_symbols[row], kind: common.ELF64_R_X86_64_64, addend: reloc.addend})
+                    } else {
+                        out.rows.push(common.X64ObjectRela{at: offsets[index] + reloc.offset, symbol: ELF64_OBJECT_SYMBOL_TEXT, kind: common.ELF64_R_X86_64_64, addend: text_offsets[row] + reloc.addend})
+                    }
+                }
+                .Runtime -> {
+                    if reloc.symbol == "" {
+                        out.errors.push("data {index}: runtime relocation has no symbol")
+                        skip
+                    }
+                    out.runtime_at.push(out.rows.len())
+                    out.runtime_symbols.push(reloc.symbol.copy())
+                    out.rows.push(common.X64ObjectRela{at: offsets[index] + reloc.offset, symbol: 0, kind: common.ELF64_R_X86_64_64, addend: reloc.addend})
+                }
             }
-            out.rows.push(common.X64ObjectRela{at: offsets[index] + reloc.offset, symbol: symbols[reloc.target.value], kind: common.ELF64_R_X86_64_64, addend: offsets[reloc.target.value] + reloc.addend})
         }
         if own { out.ends.push(out.rows.len()) }
     }
@@ -1325,10 +1394,12 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
     // The data relocations in data order; with own sections each object's
     // end in them is in `data_rela_ends`.
     lanes: threads_mod.compiler_threads_admit(threads, data_count, data_count, 512, 0, 0)
-    relocated: x64_object_data_relocations(program.data, placed, data_offsets, data_symbols, own_sections, 0, data_count, lanes)
+    ^relocated: x64_object_data_relocations(program.data, placed, data_offsets, data_symbols, offsets, function_rows, function_symbols, provider_hooks, own_sections, 0, data_count, lanes)
     if relocated.errors.len() > 0 { return X64ObjectLaid{errors: relocated.errors.move()} }
     ^data_relas: relocated.rows.move()
     data_rela_ends: relocated.ends.move()
+    data_runtime_at: replace(^relocated.runtime_at, [Int]{})
+    data_runtime_symbols: replace(^relocated.runtime_symbols, [String]{})
 
     // Symbols: null, section symbols, private functions, exported functions,
     // exported data, then undefined runtime symbols. ELF requires all locals
@@ -1542,6 +1613,20 @@ x64_object_lay: fn(program: emission.X64ObjectModule, functions: [emission.X64Co
         own.extend(rows.sections.move())
     }
     if errors.len() > 0 { return X64ObjectLaid{errors: errors.move()} }
+    loop (k, rela_idx) in data_runtime_at {
+        sym_name: data_runtime_symbols[k]
+        id: x64_object_symbol(^symbol_names, ^import_of, ^export_of, sym_name)
+        sym_idx: if export_of[id] >= 0 {
+            export_of[id]
+        } else {
+            if import_of[id] < 0 {
+                import_of[id] = imports.len()
+                imports.push(sym_name.copy())
+            }
+            first_import + import_of[id]
+        }
+        data_relas[rela_idx].symbol = sym_idx
+    }
     if has_cold {
         own.push(common.X64ObjectSection{name: ".text.cold", kind: 1, flags: 6, bytes: [U8]{}, pieces: cold_text.move(), fill: 0xcc, link: 0, info: 0, align: 16, entry_size: 0})
         own.push(common.X64ObjectSection{name: ".rela.text.cold", kind: 4, flags: 0x40, bytes: [U8]{}, relas: rela_cold.move(), link: ELF64_OBJECT_SYMTAB, info: ELF64_OBJECT_FIRST_OWN, align: 8, entry_size: common.ELF64_RELA_SIZE})

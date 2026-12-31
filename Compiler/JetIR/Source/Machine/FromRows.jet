@@ -219,20 +219,73 @@ feed_file: fn(f: ^Feed, source: [U8]) {
     f.line = 0
 }
 
+// The line of `offset` in `lines` (O(1) adjacent fast path, O(log L) binary search).
+line_of_in: fn(lines: [Int], hint: ^Int, offset: Int) -> Int {
+    n: lines.len()
+    if n == 0 { return 1 }
+    ^at: hint
+    if at < 0 { at = 0 } else if at >= n { at = n - 1 }
+    if lines[at] <= offset && (at + 1 >= n || lines[at + 1] > offset) { return at + 1 }
+    if at + 1 < n && lines[at + 1] <= offset && (at + 2 >= n || lines[at + 2] > offset) {
+        hint = at + 1
+        return at + 2
+    }
+    ^lo: 0
+    ^hi: n
+    loop hi - lo > 1 {
+        mid: (lo + hi) >> 1
+        if lines[mid] <= offset { lo = mid } else { hi = mid }
+    }
+    hint = lo
+    lo + 1
+}
+
 // The line of `offset`, from the one asked for last: the rows come in order.
 line_of: fn(f: ^Feed, offset: Int) -> Int {
-    ^at: f.line
-    loop at + 1 < f.lines.len() && f.lines[at + 1] <= offset { at += 1 }
-    loop at > 0 && f.lines[at] > offset { at -= 1 }
-    f.line = at
-    at + 1
+    line_of_in(f.lines, ^f.line, offset)
+}
+
+expr_line_in: fn(lines: [Int], hint: ^Int, tables: foundation.ASTTables, node: U32) -> Int {
+    if node < tables.expr_base { return hint + 1 }
+    row: Int{node - tables.expr_base}
+    if row >= tables.expr_span_start.len() { return hint + 1 }
+    line_of_in(lines, ^hint, Int{tables.expr_span_start[row]})
 }
 
 expr_line: fn(f: ^Feed, tables: foundation.ASTTables, node: U32) -> Int {
-    if node < tables.expr_base { return f.line + 1 }
-    row: Int{node - tables.expr_base}
-    if row >= tables.expr_span_start.len() { return f.line + 1 }
-    line_of(^f, Int{tables.expr_span_start[row]})
+    expr_line_in(f.lines, ^f.line, tables, node)
+}
+
+plain_of: fn(plain_nominal: [U8], body: check.Body, ty: U32) -> Bool {
+    if ty < check.TYPE_USER { return check.type_plain(ty) }
+    if plain_nominal.len() > 0 { return Int{ty} < plain_nominal.len() && plain_nominal[Int{ty}] != U8{0} }
+    check.plain_value(body, ty)
+}
+
+// Whether `node` (inside the conditional RHS of `&&`/`||`) contains a
+// binding `NODE_PATTERN` whose subject is an owned temporary that `both`
+// would drop before `w_close`.
+has_unsafe_rhs_pattern: fn(f: Feed, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int) -> Bool {
+    kind: body.node_kind[node]
+    if kind == check.NODE_PATTERN {
+        subj: Int{body.node_a[node]}
+        subj_ty: body.node_type[subj]
+        if stands(body, subj) || f.lay.drop[Int{subj_ty}] == machine.DROP_NONE { return false }
+        expr: body.node_expr[node]
+        if expr < tables.expr_base { return true }
+        erow: unwrap_paren(tables, expr)
+        if erow >= tables.expr_tag.len() || tables.expr_tag[erow] != .PatternTest { return true }
+        pat_id: tables.expr_b[erow]
+        if pat_id < tables.pattern_base { return true }
+        return pattern_bind_count(program, tables, pat_id, subj_ty) > 0
+    }
+    if check.binary_kind(kind) {
+        return has_unsafe_rhs_pattern(f, body, program, tables, Int{body.node_a[node]}) || has_unsafe_rhs_pattern(f, body, program, tables, Int{body.node_b[node]})
+    }
+    if kind == check.NODE_VALUE && body.node_type[node] == check.TYPE_BOOL && body.node_b[node] == U32{1} {
+        return has_unsafe_rhs_pattern(f, body, program, tables, Int{body.node_a[node]})
+    }
+    false
 }
 
 simple: fn(ty: U32) -> Bool { ty == check.TYPE_INT || ty == check.TYPE_BOOL || ty == check.TYPE_CHAR || check.type_sized(ty) }
@@ -339,7 +392,7 @@ INDEX: U32{14}
 // ---- step 1
 
 // Reads every row of the checked body once: 0, or why the old path keeps it.
-rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, function: Int, line: Int) -> Int {
+rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, function: Int, line: Int, names: [String], source: [U8], constant: [Int], settled: [Bool], default_kind: [Int], default_number: [Int], plain_nominal: [U8]) -> Int {
     if program.func_marks[function] & ~check.MARK_ROW != check.MARK_KNOWN { return ROW_MARKED }
     if body.fails != check.TYPE_NONE { return ROW_TYPE }
     // `.in_place()` pattern mutation writes through a borrowed payload address; refuse cleanly.
@@ -389,13 +442,13 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 if why != 0 { return why }
                 f.value.push(made_of(f, ^w, ty))
                 if placed_type(f, ty) || boxed_type(f, ty) {
-                    if !copy_room(^f, ^w, body, n, ty) { return ROW_CALL }
+                    if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
                 }
                 skip
             }
             f.value.push(a)
             if placed_type(f, ty) || boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
             }
             skip
         }
@@ -404,9 +457,11 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             loop fact < body.fact_kind.len() && body.fact_kind[fact] != check.FACT_CALLS { fact += 1 }
             if fact == body.fact_kind.len() || body.fact_a[fact] != body.node_b[n] || body.fact_b[fact] != body.node_expr[n] {
                 if ty != check.TYPE_UNIT || program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_CALL }
+                elem: program.type_row[Int{body.node_type[a]}]
+                if b == 0 && f.lay.drop[Int{elem}] != machine.DROP_NONE { return ROW_CALL }
                 f.value.push(-1)
                 f.more[n] = w.vals.len()
-                if b > 0 { push_room(^f, ^w, program.type_row[Int{body.node_type[a]}]) }
+                if b > 0 { push_room(^f, ^w, elem) } else { ^_: word_of(^f, ^w, 0) }
                 skip
             }
             fact += 1
@@ -446,7 +501,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         }
         if kind == check.NODE_TEXT {
             if ty != check.TYPE_STRING { return ROW_VALUE }
-            why: text_take(^f, ^w, body, program, tables, n, a, b)
+            why: text_take(^f, ^w, body, program, tables, n, a, b, names, source)
             if why != 0 { return why }
             skip
         }
@@ -465,7 +520,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if !rooted(body, n) || !stands(body, a) { return ROW_PLACE }
             f.value.push(made_of(f, ^w, ty))
             if placed_type(f, ty) || boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
             }
             skip
         }
@@ -473,7 +528,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             if !rooted(body, n) || !stands(body, a) || program.type_kind[Int{body.node_type[a]}] != check.KIND_LIST { return ROW_PLACE }
             f.value.push(made_of(f, ^w, ty))
             if placed_type(f, ty) || boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
             }
             index_room(^f, ^w, n, ty)
             skip
@@ -523,15 +578,15 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         }
         if kind == check.NODE_DEFAULT {
             // a field's own default; one of a parameter stands in the callee's file
-            if b != 0 || a >= f.default_kind.len() { return ROW_VALUE }
+            if b != 0 || a >= default_kind.len() { return ROW_VALUE }
             tkind: program.type_kind[Int{ty}]
             if simple(ty) || is_unit_enum(f, program, ty) {
-                if f.default_kind[a] != DEFAULT_NUMBER { return ROW_VALUE }
-                if ty == check.TYPE_INT && (f.default_number[a] >= machine.HI || f.default_number[a] <= machine.LO) { return ROW_BIG }
+                if default_kind[a] != DEFAULT_NUMBER { return ROW_VALUE }
+                if ty == check.TYPE_INT && (default_number[a] >= machine.HI || default_number[a] <= machine.LO) { return ROW_BIG }
                 f.value.push(made_of(f, ^w, ty))
                 skip
             }
-            if f.default_kind[a] != DEFAULT_EMPTY { return ROW_VALUE }
+            if default_kind[a] != DEFAULT_EMPTY { return ROW_VALUE }
             if tkind != check.KIND_LIST && ty != check.TYPE_STRING && tkind != check.KIND_OPTION { return ROW_VALUE }
             f.value.push(made_of(f, ^w, ty))
             if tkind == check.KIND_LIST || ty == check.TYPE_STRING { ^_: word_of(^f, ^w, 0) }
@@ -576,6 +631,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             } else {
                 if !simple(under) { return ROW_VALUE }
                 if op >= 20 {
+                    if has_unsafe_rhs_pattern(f, body, program, tables, b) { return ROW_PLACE }
                     v: value_made(^w, ty)
                     machine.w_made(^w, v)
                     if op == 21 { ^_: value_made(^w, ty) }
@@ -583,7 +639,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                     skip
                 }
                 if op == 3 || op == 7 || op == 19 { return ROW_VALUE }
-                if op >= 4 && op <= 6 && under != check.TYPE_INT && !nonzero(f, body, tables, b) { return ROW_DIVIDE }
+                if op >= 4 && op <= 6 && under != check.TYPE_INT && !nonzero(body, tables, b, constant) { return ROW_DIVIDE }
                 if f.wild && disturbed(body, program, a, b) { return ROW_ORDER }
             }
         } else if kind == check.NODE_CONVERT {
@@ -617,7 +673,7 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 }
                 skip
             } else if b == 3 && body.node_type[a] == check.TYPE_STRING {
-                mkind: string_method_kind(f, tables, body.node_expr[n], ty)
+                mkind: string_method_kind(tables, body.node_expr[n], ty, names, source)
                 if mkind == 0 { return ROW_VALUE }
                 if mkind == 3 && f.str_char_len == 0 { return ROW_CALL }
                 f.value.push(value_made(^w, ty))
@@ -643,21 +699,21 @@ rows_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 f.value.push(v)
                 skip
             }
-        } else if kind == check.NODE_CONST && (!simple(ty) || !f.settled[a]) {
+        } else if kind == check.NODE_CONST && (!simple(ty) || !settled[a]) {
             // its bytes stand in the program: the value, or the address and the value
             if placed_type(f, ty) {
                 f.value.push(pointer_made(^w))
-                if !copy_room(^f, ^w, body, n, ty) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
                 skip
             }
             f.value.push(made_of(f, ^w, ty))
             ^_: pointer_made(^w)
             if boxed_type(f, ty) {
-                if !copy_room(^f, ^w, body, n, ty) { return ROW_CALL }
+                if !copy_room(^f, ^w, body, n, ty, plain_nominal) { return ROW_CALL }
             }
             skip
         } else if kind == check.NODE_CONST {
-            if ty == check.TYPE_INT && (f.constant[a] >= machine.HI || f.constant[a] <= machine.LO) { return ROW_BIG }
+            if ty == check.TYPE_INT && (constant[a] >= machine.HI || constant[a] <= machine.LO) { return ROW_BIG }
         } else { return ROW_VALUE }
         f.value.push(value_made(^w, ty))
     }
@@ -731,8 +787,8 @@ rooted: fn(body: check.Body, n: Int) -> Bool {
 
 // Room for a copy of place `n`, where a new owner gets one: the checker says so
 // (node_taken 2 and 3), or it counts as plain and is copied by being read.
-copy_room: fn(f: ^Feed, w: ^machine.Work, body: check.Body, n: Int, ty: U32) -> Bool {
-    if body.node_taken[n] < U8{2} && !check.plain_value(body, ty) {
+copy_room: fn(f: ^Feed, w: ^machine.Work, body: check.Body, n: Int, ty: U32, plain_nominal: [U8]) -> Bool {
+    if body.node_taken[n] < U8{2} && !plain_of(plain_nominal, body, ty) {
         // a name given away may stand on `owned` as a value of this step
         if body.node_taken[n] == U8{1} {
             if boxed_type(f, ty) {
@@ -867,8 +923,8 @@ changes: fn(body: check.Body, program: check.Program, from: Int, to: Int) -> Boo
 }
 
 // A written number other than 0: the only divisor of a fixed width so far.
-nonzero: fn(f: Feed, body: check.Body, tables: foundation.ASTTables, node: Int) -> Bool {
-    if body.node_kind[node] == check.NODE_CONST { return f.constant[Int{body.node_a[node]}] > 0 }
+nonzero: fn(body: check.Body, tables: foundation.ASTTables, node: Int, constant: [Int]) -> Bool {
+    if body.node_kind[node] == check.NODE_CONST { return constant[Int{body.node_a[node]}] > 0 }
     body.node_kind[node] == check.NODE_LITERAL && body.node_b[node] == U32{0} && tables.ints[Int{body.node_a[node]}] > 0
 }
 
@@ -1271,7 +1327,7 @@ range_how: fn(tables: foundation.ASTTables, syntax: U32) -> Int {
 depth: fn(w: machine.Work) -> Int { w.open.len() >> 2 }
 
 // The rows of a taken body, to the walk.
-rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables) {
+rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) {
     f.owned.clear()
     f.frames.clear()
     f.if_marks.clear()
@@ -1297,35 +1353,35 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         local: Int{body.stmt_local[s]}
         if kind == {
             check.STMT_LET -> {
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 lty: body.local_type[local]
                 if placed_type(f, lty) {
-                    let_placed(^f, ^w, body, program, tables, value, local)
+                    let_placed(^f, ^w, body, program, tables, value, local, names, lines, constant, settled, default_number, plain_nominal)
                 } else if boxed_type(f, lty) {
-                    let_boxed(^f, ^w, body, program, tables, value, local)
+                    let_boxed(^f, ^w, body, program, tables, value, local, names, lines, constant, settled, default_number, plain_nominal)
                 } else {
-                    into(^f, ^w, body, program, tables, value, local)
+                    into(^f, ^w, body, program, tables, value, local, names, lines, constant, settled, default_number, plain_nominal)
                     if drops_int(f, lty) && body.local_flags[local] & check.LOCAL_BORROWED == U8{0} { f.owned.push(local) }
                 }
             }
             check.STMT_SET -> if body.node_kind[local] != check.NODE_LOCAL || placed_type(f, body.node_type[local]) {
-                step_line(^f, ^w, body, tables, value)
-                set_placed(^f, ^w, body, program, tables, s, value, local)
+                step_line(^f, ^w, body, tables, lines, value)
+                set_placed(^f, ^w, body, program, tables, s, value, local, names, lines, constant, settled, default_number, plain_nominal)
             } else if boxed_type(f, body.node_type[local]) {
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 slot: Int{body.node_a[local]}
                 mark: f.owned.len()
-                v: eval(^f, ^w, body, program, tables, value)
+                v: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                 whole: own_boxed(^f, ^w, body, value, v, mark)
                 end_value(^w, slot)
                 take_over(^w, slot, whole)
                 forget(^f, mark)
             } else {
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 slot: Int{body.node_a[local]}
                 op: set_op(body, tables, s)
                 mark: f.owned.len()
-                v: eval(^f, ^w, body, program, tables, value)
+                v: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                 if op == 0 {
                     end_value(^w, slot)
                     hand(^f, ^w, v, slot, mark)
@@ -1337,21 +1393,21 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 }
             }
             check.STMT_CALL -> {
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 mark: f.owned.len()
-                ^_: eval(^f, ^w, body, program, tables, value)
+                ^_: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                 let_go(^f, ^w, mark)
             }
             check.STMT_VALUE -> {
                 // the choice this arm belongs to is the value of a later step
-                step_line(^f, ^w, body, tables, value)
-                if body.node_kind[value] != check.NODE_CHOICE { into(^f, ^w, body, program, tables, value, f.gives[value]) }
+                step_line(^f, ^w, body, tables, lines, value)
+                if body.node_kind[value] != check.NODE_CHOICE { into(^f, ^w, body, program, tables, value, f.gives[value], names, lines, constant, settled, default_number, plain_nominal) }
             }
             check.STMT_RETURN -> {
                 if body.returns == check.TYPE_UNIT && value == 0 { leave(^f, ^w, -1) } else {
-                    step_line(^f, ^w, body, tables, value)
+                    step_line(^f, ^w, body, tables, lines, value)
                     mark: f.owned.len()
-                    v: eval(^f, ^w, body, program, tables, value)
+                    v: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                     if body.returns == check.TYPE_UNIT {
                         leave_value(^f, ^w, v, mark)
                     } else if placed_type(f, body.returns) {
@@ -1393,12 +1449,12 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 outer_cond: f.owned.len()
                 loop hi in f.hoist_start[s]..<f.hoist_end[s] {
                     hn: f.hoist_nodes[hi]
-                    step_line(^f, ^w, body, tables, hn)
-                    hv: eval(^f, ^w, body, program, tables, hn)
+                    step_line(^f, ^w, body, tables, lines, hn)
+                    hv: eval(^f, ^w, body, program, tables, hn, names, lines, constant, settled, default_number, plain_nominal)
                     f.cached[hn] = hv + 1
                 }
-                step_line(^f, ^w, body, tables, f.test[s])
-                v: eval(^f, ^w, body, program, tables, f.test[s])
+                step_line(^f, ^w, body, tables, lines, f.test[s])
+                v: eval(^f, ^w, body, program, tables, f.test[s], names, lines, constant, settled, default_number, plain_nominal)
                 arm_mark: f.owned.len()
                 h2: f.frames.len()
                 f.frames[h2 - FRAME + 2] = arm_mark
@@ -1419,9 +1475,9 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 machine.w_otherwise(^w)
             }
             check.STMT_MATCH -> {
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 outer_mark: f.owned.len()
-                subj: eval(^f, ^w, body, program, tables, value)
+                subj: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                 arm_mark: f.owned.len()
                 machine.w_open(^w, machine.O_BLOCK, -1)
                 block_depth: depth(w) - 1
@@ -1470,9 +1526,9 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
             }
             check.STMT_GUARD -> {
                 h: f.frames.len() - FRAME
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 gmark: f.owned.len()
-                g: eval(^f, ^w, body, program, tables, value)
+                g: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                 let_go(^f, ^w, gmark)
                 if machine.w_branch(^w, g, false, false) {
                     f.frames[h + 3] += 1
@@ -1484,16 +1540,16 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 }
             }
             check.STMT_LOOP -> if body.node_type[value] != check.TYPE_BOOL {
-                step_line(^f, ^w, body, tables, value)
-                each_open(^f, ^w, body, program, tables, s, value, local)
+                step_line(^f, ^w, body, tables, lines, value)
+                each_open(^f, ^w, body, program, tables, s, value, local, names, lines, constant, settled, default_number, plain_nominal)
             } else {
-                step_line(^f, ^w, body, tables, value)
+                step_line(^f, ^w, body, tables, lines, value)
                 machine.w_open(^w, machine.O_BLOCK, -1)
                 machine.w_open(^w, machine.O_LOOP, -1)
                 out: depth(w)
                 frame(^f, FRAME_LOOP, s, out - 1, out - 2)
                 cond_mark: f.owned.len()
-                v: eval(^f, ^w, body, program, tables, value)
+                v: eval(^f, ^w, body, program, tables, value, names, lines, constant, settled, default_number, plain_nominal)
                 machine.w_unary(^w, machine.O_NOT, f.extra[s], v, 0)
                 if f.owned.len() > cond_mark {
                     if machine.w_branch(^w, f.extra[s], false, false) {
@@ -1513,7 +1569,7 @@ rows_feed: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
                 frame(^f, FRAME_LOOP, s, out - 1, out - 2)
                 turn(^f, ^w)
             }
-            check.STMT_RANGE -> range_open(^f, ^w, body, program, tables, s, value, local)
+            check.STMT_RANGE -> range_open(^f, ^w, body, program, tables, s, value, local, names, lines, constant, settled, default_number, plain_nominal)
             check.STMT_END -> {
                 h: f.frames.len() - FRAME
                 begun: f.frames[h + 1]
@@ -1581,7 +1637,7 @@ frame: fn(f: ^Feed, kind: Int, s: Int, skip_to: Int, break_to: Int) {
 }
 
 // The line of the step whose value is row `node`.
-step_line: fn(f: ^Feed, w: ^machine.Work, body: check.Body, tables: foundation.ASTTables, node: Int) { w.code_line = I64{expr_line(^f, tables, body.node_expr[node])} }
+step_line: fn(f: ^Feed, w: ^machine.Work, body: check.Body, tables: foundation.ASTTables, lines: [Int], node: Int) { w.code_line = I64{expr_line_in(lines, ^f.line, tables, body.node_expr[node])} }
 
 // Ends value `v` unless this way gave it away.
 end_value: fn(w: ^machine.Work, v: Int) {
@@ -1634,9 +1690,9 @@ leave_value: fn(f: ^Feed, w: ^machine.Work, v: Int, mark: Int) {
 }
 
 // Row `node` worked out into local `to`, which owns nothing now.
-into: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, to: Int) {
+into: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, to: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) {
     mark: f.owned.len()
-    v: eval(^f, ^w, body, program, tables, node)
+    v: eval(^f, ^w, body, program, tables, node, names, lines, constant, settled, default_number, plain_nominal)
     ty: body.node_type[node]
     if placed_type(f, ty) {
         whole: own(^f, ^w, body, program, node, v, mark)
@@ -1659,14 +1715,14 @@ hand: fn(f: ^Feed, w: ^machine.Work, v: Int, to: Int, mark: Int) {
 }
 
 // Opens `loop name in from..<to`; its body stands in a block that `skip` leaves.
-range_open: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, s: Int, pair: Int, name: Int) {
+range_open: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, s: Int, pair: Int, name: Int, names: [String], lines: [Int], constant: [Int], settled: [Bool], default_number: [Int], plain_nominal: [U8]) {
     from: Int{body.list[pair]}
     to: Int{body.list[pair + 1]}
-    step_line(^f, ^w, body, tables, from)
+    step_line(^f, ^w, body, tables, lines, from)
     outer: f.owned.len()
-    start: eval(^f, ^w, body, program, tables, from)
+    start: eval(^f, ^w, body, program, tables, from, names, lines, constant, settled, default_number, plain_nominal)
     made: f.owned.len()
-    end: eval(^f, ^w, body, program, tables, to)
+    end: eval(^f, ^w, body, program, tables, to, names, lines, constant, settled, default_number, plain_nominal)
     routine: w.routine[machine.R_CLONE]
     own: made > outer
     machine.w_transfer(^w, name, start, own, !own, routine)
@@ -1739,13 +1795,13 @@ is_zero_arg_method: fn(tables: foundation.ASTTables, expr: U32) -> Bool {
 }
 
 // 0 = none, 1 = is_empty(), 2 = count_bytes(), 3 = len()
-string_method_kind: fn(f: Feed, tables: foundation.ASTTables, expr: U32, ty: U32) -> Int {
+string_method_kind: fn(tables: foundation.ASTTables, expr: U32, ty: U32, names: [String], source: [U8]) -> Int {
     if !is_zero_arg_method(tables, expr) { return 0 }
     row: unwrap_paren(tables, expr)
     base: Int{tables.expr_a[row]}
     name_id: Int{tables.extra[base + 1]}
-    if name_id < f.names.len() {
-        m: f.names[name_id]
+    if name_id < names.len() {
+        m: names[name_id]
         if m == "is_empty" && ty == check.TYPE_BOOL { return 1 }
         if m == "count_bytes" && ty == check.TYPE_INT { return 2 }
         if m == "len" && ty == check.TYPE_INT { return 3 }
@@ -1753,9 +1809,9 @@ string_method_kind: fn(f: Feed, tables: foundation.ASTTables, expr: U32, ty: U32
     }
     start: Int{tables.expr_span_start[row]}
     end: Int{tables.expr_span_end[row]}
-    if ty == check.TYPE_BOOL && bytes_eq_ascii(f.source, start, end, "is_empty") { return 1 }
-    if ty == check.TYPE_INT && bytes_eq_ascii(f.source, start, end, "count_bytes") { return 2 }
-    if ty == check.TYPE_INT && bytes_eq_ascii(f.source, start, end, "len") { return 3 }
+    if ty == check.TYPE_BOOL && bytes_eq_ascii(source, start, end, "is_empty") { return 1 }
+    if ty == check.TYPE_INT && bytes_eq_ascii(source, start, end, "count_bytes") { return 2 }
+    if ty == check.TYPE_INT && bytes_eq_ascii(source, start, end, "len") { return 3 }
     0
 }
 
@@ -1792,7 +1848,7 @@ decode_quoted_string: fn(source: [U8], start: Int, end: Int) -> [U8]? {
     Val(out)
 }
 
-text_literal_bytes: fn(f: Feed, tables: foundation.ASTTables, expr: U32) -> [U8]? {
+text_literal_bytes: fn(tables: foundation.ASTTables, expr: U32, names: [String], source: [U8]) -> [U8]? {
     if expr < tables.expr_base { return None }
     row: unwrap_paren(tables, expr)
     if row >= tables.expr_tag.len() || tables.expr_tag[row] != .Str { return None }
@@ -1801,12 +1857,12 @@ text_literal_bytes: fn(f: Feed, tables: foundation.ASTTables, expr: U32) -> [U8]
     if parts != 1 { return None }
     if tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(name) {
         id: Int{name.id}
-        if id < f.names.len() {
+        if id < names.len() {
             ^out: [U8]{}
-            loop byte in f.names[id].bytes() { out.push(byte) }
+            loop byte in names[id].bytes() { out.push(byte) }
             return Val(out)
         }
-        return decode_quoted_string(f.source, Int{tables.expr_span_start[row]}, Int{tables.expr_span_end[row]})
+        return decode_quoted_string(source, Int{tables.expr_span_start[row]}, Int{tables.expr_span_end[row]})
     }
     None
 }
@@ -1835,9 +1891,9 @@ str_push_routine: fn(f: Feed, ty: U32) -> Int {
     0
 }
 
-text_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, n: Int, a: Int, b: Int) -> Int {
+text_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, n: Int, a: Int, b: Int, names: [String], source: [U8]) -> Int {
     if b == 0 {
-        bytes: text_literal_bytes(f, tables, body.node_expr[n]) ?? return ROW_VALUE
+        bytes: text_literal_bytes(tables, body.node_expr[n], names, source) ?? return ROW_VALUE
         if bytes.len() > 23 { return ROW_VALUE }
         tag: if bytes.len() > 0 { 192 + bytes.len() } else { 0 }
         w0: pack_i64_word(bytes, 0, bytes.len(), -1)
@@ -1854,14 +1910,14 @@ text_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         return 0
     }
     // Interpolation via value-sink String builder (BuildTypes.jet text_builder).
-    if f.str_builder_push == 0 || f.str_builder_finish == 0 || f.names.len() == 0 { return ROW_CALL }
+    if f.str_builder_push == 0 || f.str_builder_finish == 0 || names.len() == 0 { return ROW_CALL }
     expr: body.node_expr[n]
     if expr < tables.expr_base { return ROW_VALUE }
     row: unwrap_paren(tables, expr)
     if row >= tables.expr_tag.len() || tables.expr_tag[row] != .Str { return ROW_VALUE }
     begin: Int{tables.expr_span_start[row]}
     end_byte: Int{tables.expr_span_end[row]}
-    if begin >= 0 && end_byte - begin >= 6 && end_byte <= f.source.len() && f.source[begin] == (U8{34}) && f.source[begin + 1] == (U8{34}) && f.source[begin + 2] == (U8{34}) { return ROW_VALUE }
+    if begin >= 0 && end_byte - begin >= 6 && end_byte <= source.len() && source[begin] == (U8{34}) && source[begin + 1] == (U8{34}) && source[begin + 2] == (U8{34}) { return ROW_VALUE }
     if f.wild && crossed(body, program, a, b, n) { return ROW_ORDER }
     first: Int{tables.expr_a[row]}
     end: first + Int{tables.expr_b[row]}
@@ -1872,8 +1928,8 @@ text_take: fn(f: ^Feed, w: ^machine.Work, body: check.Body, program: check.Progr
         if tables.list_str_part[idx] == {
             .Lit(name) -> {
                 id: Int{name.id}
-                if id >= f.names.len() { return ROW_VALUE }
-                raw: f.names[id].bytes()
+                if id >= names.len() { return ROW_VALUE }
+                raw: names[id].bytes()
                 if raw.len() == 0 { skip }
                 ^chunk: [U8]{}
                 loop byte in raw { chunk.push(byte) }
