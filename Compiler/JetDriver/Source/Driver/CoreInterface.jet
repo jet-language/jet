@@ -149,11 +149,11 @@ units2: fn(rows: ^^[shared4.CoreSource], threads: threads_mod.CompilerThreads) -
     ^jobs: [Job]{}
     ^weights: [Int]{}
     ^work: 0
-    loop row in rows.move() {
+    loop row in ^^rows {
         text: row.try_source() ?? return Made{units: [shared4.Unit2]{}, problem: Val("can't read the Core library source `{row.source_file()}`")}
         weights.push(text.bytes().len())
         work += text.bytes().len()
-        jobs.push(Job{path: row.path.move(), module_name: row.module_name.move(), owned_members: row.owned_members.move(), runtime: row.runtime, text: text})
+        jobs.push(Job{path: ^^row.path, module_name: ^^row.module_name, owned_members: ^^row.owned_members, runtime: row.runtime, text: text})
     }
     workers: threads_mod.compiler_threads_admit(threads, jobs.len(), work, BYTES_PER_THREAD, 0, 0)
     if workers <= 1 { return part2(jobs, catalog, threads)! }
@@ -173,10 +173,10 @@ units2: fn(rows: ^^[shared4.CoreSource], threads: threads_mod.CompilerThreads) -
     }
     ^made: Made{units: [shared4.Unit2]{}, problem: None}
     done: parts2(^parts, catalog)!
-    loop part in done.move() {
-        loop unit in part.units.move() { made.units.push(unit) }
+    loop part in ^^done {
+        loop unit in ^^part.units { made.units.push(unit) }
         if part.problem != None {
-            made.problem = part.problem.move()
+            made.problem = ^^part.problem
             return made
         }
     }
@@ -207,7 +207,7 @@ parts2: fn(parts: ^[[Job]], catalog: shared3.UnitsCatalogNames) -> [Made] Err! {
 // first unit whose rows can't be made.
 part2: fn(jobs: ^^[Job], catalog: shared3.UnitsCatalogNames, threads: threads_mod.CompilerThreads) -> Made Err! {
     ^made: Made{units: [shared4.Unit2]{}, problem: None}
-    loop job in jobs.move() {
+    loop job in ^^jobs {
         rows2(job, catalog, threads, ^made)!
         if made.problem != None { return made }
     }
@@ -235,9 +235,9 @@ rows2: fn(row: ^^Job, catalog: shared3.UnitsCatalogNames, threads: threads_mod.C
         text_bytes: text.bytes().len(),
         text_hash: text_hash,
         lines: whole.lines,
-        demand: whole.demand.move(),
-        words: whole.words.move() ?? shared4.unit_no_words(),
-        bodies: open.bodies.move(),
+        demand: ^^whole.demand,
+        words: ^^whole.words ?? shared4.unit_no_words(),
+        bodies: ^^open.bodies,
         heads: [U8]{},
         holds: false,
     }
@@ -246,8 +246,8 @@ rows2: fn(row: ^^Job, catalog: shared3.UnitsCatalogNames, threads: threads_mod.C
     // A heads parse gives back the rows it took; one that fell back to
     // the whole text gave the same words, demand and lines, but no
     // bodies, so its bodies come from the text parsed whole again.
-    words: parsed.words.move() ?? shared4.unit_no_words()
-    ^bodies: parsed.lazy.move()
+    words: ^^parsed.words ?? shared4.unit_no_words()
+    ^bodies: ^^parsed.lazy
     if !parsed.from_heads { bodies = core_open_parse(text, threads)!.bodies }
     ^codec_out: body_codec_rows.body_codec_out()
     codec_out.indexed = true
@@ -260,16 +260,16 @@ rows2: fn(row: ^^Job, catalog: shared3.UnitsCatalogNames, threads: threads_mod.C
         ^held_parse: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}
         ^held_names: names_mod.name_table_compilation()
         if whole.holds == parsed.holds {
-            held_parse = core_whole_parse(whole.parsed.move(), whole.dropped.move(), whole.dropped_at)
-            held_names = loaded.move()
+            held_parse = core_whole_parse(^^whole.parsed, ^^whole.dropped, whole.dropped_at)
+            held_names = ^^loaded
         } else {
             hold: if parsed.holds { Val(shared4.ReachHoldRow{module_name: row.module_name.copy(), owned_members: row.owned_members.copy(), runtime: row.runtime}) } else { shared4.ReachHoldRow?{None} }
             held_parse = shared4.reach_parse_source(core_ready_source(text, threads)!, hold, threads)!.parsed
-            held_names = held_parse.names.move()
+            held_names = ^^held_parse.names
             held_parse.names = names_mod.name_table_compilation()
         }
-        ^open_parsed: open.parsed.move()
-        open_names: open_parsed.names.move()
+        ^open_parsed: ^^open.parsed
+        open_names: ^^open_parsed.names
         open_parsed.names = names_mod.name_table_compilation()
         ready = core_ready_write(^codec_out, ^^held_names, ^^open_names, row, parsed.parsed.program.items, bodies, words.held, ^^held_parse, ^^open_parsed) !! {
             made.problem = Val(err.message.copy())
@@ -279,27 +279,27 @@ rows2: fn(row: ^^Job, catalog: shared3.UnitsCatalogNames, threads: threads_mod.C
     }
     ^heads: [U8]{}
     if parsed.from_heads && parsed.parsed.diagnostics.len() == 0 {
-        codec_out.names = own.move()
+        codec_out.names = ^^own
         heads = core_heads_bytes(^codec_out, parsed.parsed.program)
     }
     made.units.push(
         shared4.Unit2{
-            path: row.path.move(),
-            module_name: row.module_name.move(),
+            path: ^^row.path,
+            module_name: ^^row.module_name,
             text_bytes: text.bytes().len(),
             text_hash: text_hash,
             lines: parsed.lines,
-            demand: parsed.demand.move(),
-            words: words.move(),
-            bodies: bodies.move(),
-            heads: heads.move(),
+            demand: ^^parsed.demand,
+            words: ^^words,
+            bodies: ^^bodies,
+            heads: ^^heads,
             holds: parsed.holds,
-            regions: ready.regions.move(),
-            held_parses: ready.held.move(),
-            used_import_names: ready.used_import_names.move(),
-            fragments: ready.bytes.move(),
-            mentions: mentions.move(),
-            strings: codec_out.strings.move(),
+            regions: ^^ready.regions,
+            held_parses: ^^ready.held,
+            used_import_names: ^^ready.used_import_names,
+            fragments: ^^ready.bytes,
+            mentions: ^^mentions,
+            strings: ^^codec_out.strings,
         },
     )
 }
@@ -309,13 +309,13 @@ rows2: fn(row: ^^Job, catalog: shared3.UnitsCatalogNames, threads: threads_mod.C
 // items (`dropped_at`): the parse its lexed text gave, each item moved,
 // none parsed again.
 core_whole_parse: fn(parsed: ^^foundation.ParseResult, dropped: ^^[foundation.Item], dropped_at: [Int]) -> foundation.ParseResult {
-    ^whole: parsed.move()
+    ^whole: ^^parsed
     // Held last first, so each pop gives the next one.
-    ^left_out: dropped.move()
+    ^left_out: ^^dropped
     left_out.reverse()
     ^items: [foundation.Item]{}
     ^next_dropped: 0
-    loop item in whole.program.items.move() {
+    loop item in ^^whole.program.items {
         loop next_dropped < dropped_at.len() && dropped_at[next_dropped] == items.len() {
             items.push(left_out.pop() ?? break)
             next_dropped += 1
@@ -323,7 +323,7 @@ core_whole_parse: fn(parsed: ^^foundation.ParseResult, dropped: ^^[foundation.It
         items.push(item)
     }
     loop left_out.len() > 0 { items.push(left_out.pop() ?? break) }
-    whole.program.items = items.move()
+    whole.program.items = ^^items
     whole
 }
 
@@ -364,7 +364,7 @@ core_ready_write: fn(codec_out: ^codec.BodyCodecOut, whole_names: ^^names_mod.Na
         has_body.push(false)
     }
     loop body in bodies { has_body[core_region(ends, body.end - 1)] = true }
-    loop item in whole.program.items.move() {
+    loop item in ^^whole.program.items {
         end: core_item_end(item) ?? 0
         if end == 0 && ends.len() > 0 {
             return Err(Error{message: "an item of the Core unit {row.path} has no span, though its heads cut regions"})
@@ -412,8 +412,8 @@ core_ready_write: fn(codec_out: ^codec.BodyCodecOut, whole_names: ^^names_mod.Na
             parts[0].rule_facts.push(views.ast_copy_applied_rule(whole.program.tables, whole.program.tables, fact, ^parts[0].tables))
         }
     }
-    ^write: CoreReadyWrite{regions: [CoreFragment]{}, held: [CoreFragment]{}, bytes: [U8]{}, used_import_names: whole.program.used_import_names.move()}
-    codec_out.names = whole_names.move()
+    ^write: CoreReadyWrite{regions: [CoreFragment]{}, held: [CoreFragment]{}, bytes: [U8]{}, used_import_names: ^^whole.program.used_import_names}
+    codec_out.names = ^^whole_names
     loop (region, part) in parts {
         if !has_body[region] {
             write.regions.push(CoreFragment{at: write.bytes.len(), size: 0})
@@ -422,7 +422,7 @@ core_ready_write: fn(codec_out: ^codec.BodyCodecOut, whole_names: ^^names_mod.Na
         fragment: core_ready_put(^codec_out, ^write.bytes, part, row.path) !! return Err(err)
         write.regions.push(fragment)
     }
-    codec_out.names = open_names.move()
+    codec_out.names = ^^open_names
     loop declaration in held {
         ^part: items_mod.ast_program()
         loop item in open.program.items {
@@ -576,7 +576,7 @@ core_ready_part: fn(records: ^^[CoreReadyRecord], pools: [shared4.CoreReadyPool]
     ^input: codec.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, indexed: true}
     ^held_pool: -1
     // Popped in input order.
-    ^pending: records.move()
+    ^pending: ^^records
     pending.reverse()
     loop pending.len() > 0 {
         record: pending.pop() ?? break
@@ -641,7 +641,7 @@ core_open_parse: fn(text: String, threads: threads_mod.CompilerThreads) -> CoreO
         braces.push(token.span.start)
         opens.push(token.kind == lexer.TOKEN_LBRACE)
     }
-    parsed: entry_mod.parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, lexed.runs, threads)!
+    parsed: entry_mod.parse_lexed_with_source_threads(^^lexed.lexed, source, lexed.line_starts, lexed.runs, threads)!
     ^spans: [foundation.Span]{}
     loop item in parsed.program.items {
         if item == {
@@ -958,7 +958,7 @@ bytes2: fn(units: [shared4.Unit2]) -> [U8] {
         put(^out, blocks[index].len())
         at += blocks[index].len() + unit.fragments.len()
     }
-    loop (index, block) in blocks.move() {
+    loop (index, block) in ^^blocks {
         out.extend(block)
         out.extend(units[index].fragments.copy())
     }
@@ -1211,7 +1211,7 @@ read_mentions: fn(bytes: [U8], cursor: ^Cursor) -> shared3.UnitSourceMentions? {
         digit_span: read_span(bytes, ^cursor)
         suffixes.push(mentions_mod.UnitSuffixMention{text: text, from_span: from_span, digit_span: digit_span})
     }
-    Val(shared3.UnitSourceMentions{names: names.move(), spans: spans.move(), unqualified: unqualified.move(), suffixes: suffixes.move()})
+    Val(shared3.UnitSourceMentions{names: ^^names, spans: ^^spans, unqualified: ^^unqualified, suffixes: ^^suffixes})
 }
 
 read_span: fn(bytes: [U8], cursor: ^Cursor) -> foundation.Span? {
@@ -1311,7 +1311,7 @@ core_restore_missing: fn(ast_names: names_mod.NameTable, done: CoreRestore, name
 // parse, to `fresh`, but for the rows inside a body of `stripped` (the
 // interiors of the bodies the module doesn't keep, in text order).
 core_restore_join: fn(fresh: ^foundation.Program, part: ^^foundation.Program, stripped: [foundation.Span]) {
-    loop item in part.items.move() { fresh.items.push(views.ast_copy_item(part.tables, part.tables, item, ^fresh.tables)) }
+    loop item in ^^part.items { fresh.items.push(views.ast_copy_item(part.tables, part.tables, item, ^fresh.tables)) }
     loop span in part.block_spans {
         if !core_stripped(stripped, span.start) { fresh.block_spans.push(span) }
     }
@@ -1427,12 +1427,12 @@ CoreRestore: struct {
 // A whole restoring parse's side tables (`fresh`) in place of the module's
 // own parse's in `program`, its held declarations' rows kept after them.
 core_restore_whole: fn(program: ^foundation.Program, fresh: ^^foundation.Program, row: shared4.CoreLazyModule) {
-    ^spans: fresh.block_spans.move()
+    ^spans: ^^fresh.block_spans
     loop index in row.block_spans..<program.block_spans.len() {
         spans.push(program.block_spans[index])
     }
-    program.block_spans = spans.move()
-    ^arms: fresh.else_arms.move()
+    program.block_spans = ^^spans
+    ^arms: ^^fresh.else_arms
     ^old_arms: foundation.compiler_take_rows<items_mod.ElseArmSpan>(^program.else_arms)
     ^kept_arms: [items_mod.ElseArmSpan]{}
     loop old_arms.len() > row.else_arms {
@@ -1440,8 +1440,8 @@ core_restore_whole: fn(program: ^foundation.Program, fresh: ^^foundation.Program
     }
     kept_arms.reverse()
     foundation.compiler_transfer_rows<items_mod.ElseArmSpan>(^arms, ^kept_arms)
-    program.else_arms = arms.move()
-    ^sites: fresh.debug_sites.move()
+    program.else_arms = ^^arms
+    ^sites: ^^fresh.debug_sites
     ^old_sites: foundation.compiler_take_rows<items_mod.DebugTraceSite>(^program.debug_sites)
     ^kept_sites: [items_mod.DebugTraceSite]{}
     loop old_sites.len() > row.debug_sites {
@@ -1449,24 +1449,24 @@ core_restore_whole: fn(program: ^foundation.Program, fresh: ^^foundation.Program
     }
     kept_sites.reverse()
     foundation.compiler_transfer_rows<items_mod.DebugTraceSite>(^sites, ^kept_sites)
-    program.debug_sites = sites.move()
-    ^applied: [loop rule in fresh.applied_rules.move() { views.ast_copy_applied_rule(fresh.tables, fresh.tables, rule, ^program.tables) }]
+    program.debug_sites = ^^sites
+    ^applied: [loop rule in ^^fresh.applied_rules { views.ast_copy_applied_rule(fresh.tables, fresh.tables, rule, ^program.tables) }]
     core_append_held_tail<foundation.AppliedRuleApplication>(^applied, ^program.applied_rules, row.applied_rules)
-    program.applied_rules = applied.move()
-    ^facts: [loop fact in fresh.rule_facts.move() { views.ast_copy_applied_rule(fresh.tables, fresh.tables, fact, ^program.tables) }]
+    program.applied_rules = ^^applied
+    ^facts: [loop fact in ^^fresh.rule_facts { views.ast_copy_applied_rule(fresh.tables, fresh.tables, fact, ^program.tables) }]
     core_append_held_tail<foundation.AppliedRuleApplication>(^facts, ^program.rule_facts, row.rule_facts)
-    program.rule_facts = facts.move()
-    ^closes: fresh.tables.call_closes.move()
+    program.rule_facts = ^^facts
+    ^closes: ^^fresh.tables.call_closes
     loop index in row.call_closes..<program.tables.call_closes.len() {
         closes.push(program.tables.call_closes[index])
     }
-    program.tables.call_closes = closes.move()
-    ^fenced_all: fresh.fenced_statements.move()
+    program.tables.call_closes = ^^closes
+    ^fenced_all: ^^fresh.fenced_statements
     core_append_held_tail<foundation.FencedStatement>(^fenced_all, ^program.fenced_statements, row.fenced_statements)
-    program.fenced_statements = fenced_all.move()
-    ^policies_all: fresh.policy_declarations.move()
+    program.fenced_statements = ^^fenced_all
+    ^policies_all: ^^fresh.policy_declarations
     core_append_held_tail<foundation.PolicyDeclaration>(^policies_all, ^program.policy_declarations, row.policy_declarations)
-    program.policy_declarations = policies_all.move()
+    program.policy_declarations = ^^policies_all
 }
 
 priv core_append_held_tail: fn<T>(dst: ^[T], old: ^[T], own_count: Int) {
@@ -1494,7 +1494,7 @@ core_restore_regions: fn(program: ^foundation.Program, fresh: ^^foundation.Progr
     loop index in row.block_spans..<program.block_spans.len() {
         spans.push(program.block_spans[index])
     }
-    program.block_spans = spans.move()
+    program.block_spans = ^^spans
 
     own_arms: [loop index in 0..<row.else_arms { core_region(ends, program.else_arms[index].table.start) }]
     fresh_arms: [loop arm in fresh.else_arms { core_region(ends, arm.table.start) }]
@@ -1503,7 +1503,7 @@ core_restore_regions: fn(program: ^foundation.Program, fresh: ^^foundation.Progr
         arms.push(if pick >= 0 { program.else_arms[pick].copy() } else { fresh.else_arms[-pick - 1].copy() })
     }
     loop index in row.else_arms..<program.else_arms.len() { arms.push(program.else_arms[index].copy()) }
-    program.else_arms = arms.move()
+    program.else_arms = ^^arms
 
     own_sites: [loop index in 0..<row.debug_sites { core_region(ends, program.debug_sites[index].name_start) }]
     fresh_sites: [loop site in fresh.debug_sites { core_region(ends, site.name_start) }]
@@ -1514,7 +1514,7 @@ core_restore_regions: fn(program: ^foundation.Program, fresh: ^^foundation.Progr
     loop index in row.debug_sites..<program.debug_sites.len() {
         sites.push(program.debug_sites[index].copy())
     }
-    program.debug_sites = sites.move()
+    program.debug_sites = ^^sites
 
     own_closes: [loop index in 0..<row.call_closes { core_region(ends, program.tables.call_closes[index].name_start) }]
     fresh_closes: [loop close in fresh.tables.call_closes { core_region(ends, close.name_start) }]
@@ -1525,7 +1525,7 @@ core_restore_regions: fn(program: ^foundation.Program, fresh: ^^foundation.Progr
     loop index in row.call_closes..<program.tables.call_closes.len() {
         closes.push(program.tables.call_closes[index])
     }
-    program.tables.call_closes = closes.move()
+    program.tables.call_closes = ^^closes
 
     own_fenced: [loop index in 0..<row.fenced_statements { core_region(ends, program.fenced_statements[index].span.start) }]
     fresh_fenced: [loop fenced in fresh.fenced_statements { core_region(ends, fenced.span.start) }]
@@ -1534,7 +1534,7 @@ core_restore_regions: fn(program: ^foundation.Program, fresh: ^^foundation.Progr
         fenced_rows.push(if pick >= 0 { program.fenced_statements[pick].copy() } else { fresh.fenced_statements[-pick - 1].copy() })
     }
     core_append_held_tail<foundation.FencedStatement>(^fenced_rows, ^program.fenced_statements, row.fenced_statements)
-    program.fenced_statements = fenced_rows.move()
+    program.fenced_statements = ^^fenced_rows
 
     own_policies: [loop index in 0..<row.policy_declarations { core_region(ends, program.policy_declarations[index].span.start) }]
     fresh_policies: [loop policy in fresh.policy_declarations { core_region(ends, policy.span.start) }]
@@ -1543,10 +1543,10 @@ core_restore_regions: fn(program: ^foundation.Program, fresh: ^^foundation.Progr
         policies.push(if pick >= 0 { program.policy_declarations[pick].copy() } else { fresh.policy_declarations[-pick - 1].copy() })
     }
     core_append_held_tail<foundation.PolicyDeclaration>(^policies, ^program.policy_declarations, row.policy_declarations)
-    program.policy_declarations = policies.move()
+    program.policy_declarations = ^^policies
 
-    program.applied_rules = core_restore_rules(fresh.tables, ^program.tables, ^program.applied_rules, row.applied_rules, fresh.applied_rules.move(), ends, restored)
-    program.rule_facts = core_restore_rules(fresh.tables, ^program.tables, ^program.rule_facts, row.rule_facts, fresh.rule_facts.move(), ends, restored)
+    program.applied_rules = core_restore_rules(fresh.tables, ^program.tables, ^program.applied_rules, row.applied_rules, ^^fresh.applied_rules, ends, restored)
+    program.rule_facts = core_restore_rules(fresh.tables, ^program.tables, ^program.rule_facts, row.rule_facts, ^^fresh.rule_facts, ends, restored)
 }
 
 // jet_driver_core_side_order over rule applications, each by its
@@ -1556,7 +1556,7 @@ core_restore_rules: fn(fresh_tables: foundation.ASTTables, dst_tables: ^foundati
     own_regions: [loop index in 0..<own_count { if own[index].target == .Val(target) { core_region(ends, target.start) } else { -1 } }]
     ^fresh_rows: [foundation.AppliedRuleApplication]{}
     ^fresh_regions: [Int]{}
-    loop rule in fresh.move() {
+    loop rule in ^^fresh {
         if rule.target == .Val(target) {
             fresh_regions.push(core_region(ends, target.start))
             fresh_rows.push(rule)
@@ -1564,7 +1564,7 @@ core_restore_rules: fn(fresh_tables: foundation.ASTTables, dst_tables: ^foundati
     }
     ^rules: [loop pick in core_side_order(own_regions, restored, fresh_regions) { if pick >= 0 { own[pick].copy() } else { views.ast_copy_applied_rule(fresh_tables, fresh_tables, fresh_rows[-pick - 1], ^dst_tables) } }]
     core_append_held_tail<foundation.AppliedRuleApplication>(^rules, ^own, own_count)
-    rules.move()
+    ^^rules
 }
 
 // Files the end of each function and trait method of `item` whose body is
@@ -1790,11 +1790,11 @@ CoreReady: struct {
 // A file-local heads decode leaves the same ids in the deferred fragment
 // pools as in the program. Rewrite them before handing the unit to reach.
 core_ready_remap: fn(input: ^^CoreReady?, base: Int, remap: [names_mod.Name]) -> CoreReady? {
-    ^ready: input.move() ?? return None
+    ^ready: ^^input ?? return None
     loop at in 0..<ready.pool.names.len() {
         ready.pool.names[at] = foundation.ast_remap_name(ready.pool.names[at], base, remap)
     }
-    Val(ready.move())
+    Val(^^ready)
 }
 
 // A run of the interface's bytes read into memory of the load's own
@@ -1876,7 +1876,7 @@ core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^
         }
         weights.push(bytes.len())
         work += bytes.len()
-        records.push(CoreReadyRecord{bytes: bytes.move(), found: found, owner: place.owner, slot: place.slot, pool: place.pool})
+        records.push(CoreReadyRecord{bytes: ^^bytes, found: found, owner: place.owner, slot: place.slot, pool: place.pool})
     }
     workers: threads_mod.compiler_threads_admit(threads, records.len(), work, CORE_READY_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 { return core_ready_part(^^records, places.pools) }
@@ -1909,10 +1909,10 @@ core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^
 // The program `bytes` (jet_driver_core_heads_bytes) hold, or None when they
 // don't read back as one whole program.
 core_heads_program: fn(bytes: [U8], names: ^^[names_mod.Name], strings: ^^[String]) -> {program: foundation.Program?, names: [names_mod.Name], strings: [String]} {
-    ^input: codec.BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, indexed: true, names: names.move(), strings: strings.move()}
+    ^input: codec.BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, indexed: true, names: ^^names, strings: ^^strings}
     program: codec.body_codec_get_program(bytes, ^input)
     out: if input.failed || input.at != input.end { foundation.Program?{None} } else { Val(program) }
-    {program: out, names: input.names.move(), strings: input.strings.move()}
+    {program: out, names: ^^input.names, strings: ^^input.strings}
 }
 
 // What a load has read of its host's `core.interface`
@@ -2095,7 +2095,7 @@ core_restore_bodies: fn(ast_names: names_mod.NameTable, request: CompileRequest,
                 .None -> places.rows.push(CoreReadyPlace{at: 0, size: 0, owner: plans.len(), slot: region})
             }
         }
-        plans.push(CoreRestorePlan{row: at, read: read.move(), wanted: wanted.move(), wanted_ends: wanted_ends.move(), stripped: stripped.move()})
+        plans.push(CoreRestorePlan{row: at, read: ^^read, wanted: ^^wanted, wanted_ends: ^^wanted_ends, stripped: ^^stripped})
     }
     // The regions' ready parses in `places` order, each with its plan and
     // region; popped in that order.
@@ -2109,16 +2109,16 @@ core_restore_bodies: fn(ast_names: names_mod.NameTable, request: CompileRequest,
         ^fresh: items_mod.ast_program()
         loop parts.len() > 0 && parts[parts.len() - 1].owner == owner {
             read: parts.pop() ?? break
-            part: read.part.move() ?? return core_restore_missing(ast_names, done, name, modules[row.loaded].program.items, plan.wanted[read.slot])
+            part: ^^read.part ?? return core_restore_missing(ast_names, done, name, modules[row.loaded].program.items, plan.wanted[read.slot])
             done.fragments += 1
             done.fragment_bytes += part.size
-            core_restore_join(^fresh, part.program.move(), plan.stripped)
+            core_restore_join(^fresh, ^^part.program, plan.stripped)
         }
         ^funcs: [Int:foundation.Func]{}
         ^sigs: [Int:foundation.TraitMethodSig]{}
-        items: fresh.items.move()
+        items: ^^fresh.items
         fresh.items = [foundation.Item]{}
-        loop item in items.move() { core_restore_index(fresh.tables, item, ^funcs, ^sigs) }
+        loop item in ^^items { core_restore_index(fresh.tables, item, ^funcs, ^sigs) }
         done.bodies += core_restore_items(^modules[row.loaded].program, fresh.tables, funcs, sigs)
         done.problem = core_restore_check(ast_names, modules[row.loaded], plan.wanted_ends)
         if done.problem != None { return done }

@@ -76,7 +76,7 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
     final_tables: state.tables.pop() ?? lexer.token_tables()
     ^final_ast: nodes.ast_tables()
     nodes.ast_tables_transfer(^final_ast, ^state.ast[0])
-    ParsedDSLHole{parsed: Val(ParsedDSLHoleExpr{expr: parsed.expr.copy(), names: final_tables.names.move(), tables: final_ast}), diagnostics: [foundation.Diagnostic]{}}
+    ParsedDSLHole{parsed: Val(ParsedDSLHoleExpr{expr: parsed.expr.copy(), names: ^^final_tables.names, tables: final_ast}), diagnostics: [foundation.Diagnostic]{}}
 }
 
 // Re-parses a non-DSL `Type{ ... }` body that fell back to `TypedLitBody.DSL`
@@ -179,11 +179,11 @@ parse_unit_threads: fn(input: ^^lexer.Lexed, source: ^[U8], line_starts: ^[Int],
     if threads_mod.compiler_threads_limit(threads) > 1 {
         return parse_lexed_with_source_threads(^^input, source, line_starts, runs, threads)!
     }
-    ^lexed: input.move()
+    ^lexed: ^^input
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
-    tokens: lexed.tokens.move()
+    tokens: ^^lexed.tokens
     prepared: shared.prepare_tokens(^^tokens, ^lexed.tables)
-    parse_prepared_unit(^^prepared, lexed.diagnostics, source_end, ^line_starts, ^source, false, lexed.tables.move(), true, false)
+    parse_prepared_unit(^^prepared, lexed.diagnostics, source_end, ^line_starts, ^source, false, ^^lexed.tables, true, false)
 }
 
 // The file worker parsed against a private compilation table. Lexer and
@@ -233,12 +233,12 @@ collect_late_names: fn(tok_tables: lexer.TokenTables) -> {base: Int, names: [Str
 // nothing, so it stays infallible for the `Never!` callers of the parse
 // entry points above.
 parse_lexed_lines: fn(input: ^^lexer.Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool, join_effects: Bool{true}, declares_hooks: Bool{false}, source_offset: Int{0}) -> foundation.ParseResult {
-    ^lexed: input.move()
+    ^lexed: ^^input
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { source_offset }
-    tokens: lexed.tokens.move()
+    tokens: ^^lexed.tokens
     lexed.tokens = [lexer.Token]{}
     prepared: shared.prepare_tokens(tokens, ^lexed.tables)
-    shared.parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move(), join_effects, declares_hooks, source_offset)
+    shared.parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, ^^lexed.tables, join_effects, declares_hooks, source_offset)
 }
 
 // Parallel source-to-AST parse: lexes into per-chunk `LexedChunk`s directly
@@ -253,10 +253,10 @@ parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, t
     }
     if chunk_count == 1 && lexed_chunks.chunks.pop() == .Val(popped) {
         ^only: popped
-        ^diagnostics: only.diagnostics.move()
+        ^diagnostics: ^^only.diagnostics
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^only.bidi_diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^only.terminator_diagnostics)
-        return parse_lexed_lines(lexer.Lexed{tokens: only.tokens.move(), tables: only.tables.move(), diagnostics: diagnostics.move()}, source, only.line_starts.move(), false, join_effects)
+        return parse_lexed_lines(lexer.Lexed{tokens: ^^only.tokens, tables: ^^only.tables, diagnostics: ^^diagnostics}, source, ^^only.line_starts, false, join_effects)
     }
     if lexed_chunks.has_fences {
         return if allow_reserved_identifiers { parse_lexed_lines(terminators.lex_generated(source), source, shared.line_starts2(source), false, join_effects) } else { parse_lexed_lines(terminators.lex(source), source, shared.line_starts2(source), false, join_effects) }
@@ -279,14 +279,14 @@ parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, t
     inputs.try_reserve(chunk_count) !! ()
     ^line_base: 0
     ^index: 0
-    loop raw_chunk in lexed_chunks.chunks.move() {
-        ^chunk: raw_chunk.move()
+    loop raw_chunk in ^^lexed_chunks.chunks {
+        ^chunk: ^^raw_chunk
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^lexer_diagnostics, ^chunk.diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^bidi_diagnostics, ^chunk.bidi_diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^terminator_diagnostics, ^chunk.terminator_diagnostics)
         chunk_line_count: chunk.line_starts.len()
         empty_colon: shared.ColonLocal{candidates: [shared.ColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true}
-        inputs.push(ChunkPrepared{tokens: chunk.tokens.move(), tables: chunk.tables.move(), source: [U8]{}, source_offset: chunk.start, line_starts: chunk.line_starts.move(), line_base: line_base, colon: empty_colon, marker_scopes: [shared.MarkerScope2]{}, whole: false, fences: false})
+        inputs.push(ChunkPrepared{tokens: ^^chunk.tokens, tables: ^^chunk.tables, source: [U8]{}, source_offset: chunk.start, line_starts: ^^chunk.line_starts, line_base: line_base, colon: empty_colon, marker_scopes: [shared.MarkerScope2]{}, whole: false, fences: false})
         slots.push(ChunkSlot{index: index, is_last: index + 1 == chunk_count, tok_start: 0, tok_end: 0, byte_start: chunk.start, byte_end: chunk.end, line_idx_start: line_base, line_idx_end: line_base + chunk_line_count, needs_colon: true})
         line_base += chunk_line_count
         index += 1
@@ -298,7 +298,7 @@ parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, t
     ready.try_reserve(chunk_count) !! ()
     prepare_direct_slots(source, slots, 0, ^inputs, ^ready)!
     outcome: finish_prepared_slots(^^ready, source, source_end, false, lexer_diagnostics, [foundation.FencedStatement]{}, join_effects)!
-    if outcome.ok { return outcome.result.move() }
+    if outcome.ok { return ^^outcome.result }
     if allow_reserved_identifiers { shared.parse_generated_layout(source) } else { shared.parse_source_layout(source) }
 }
 
@@ -309,11 +309,11 @@ parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, t
 // post-passes in parallel. Any file with fences routes through whole-file
 // `FencedNames` expansion so `ParserFenceBudget` remains exact.
 parse_lexed_lines_threads: fn(input: ^^lexer.Lexed, source: [U8], line_starts: [Int], runs: [Int], allow_environment_reads: Bool, threads: threads_mod.CompilerThreads, join_effects: Bool{true}) -> foundation.ParseResult Err! {
-    lexed: input.move()
+    lexed: ^^input
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
-    tokens: lexed.tokens.move()
-    tables: lexed.tables.move()
-    diagnostics: lexed.diagnostics.move()
+    tokens: ^^lexed.tokens
+    tables: ^^lexed.tables
+    diagnostics: ^^lexed.diagnostics
     if runs.len() <= 2 || tables.has_fences {
         return parse_tokens_threads(tokens, tables, diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
     }
@@ -326,9 +326,9 @@ parse_lexed_lines_threads: fn(input: ^^lexer.Lexed, source: [U8], line_starts: [
 // `tokens`/`tables` if any chunk reports fences, whole-file rules, or errors.
 // Runs that fit the workers are the chunk bounds as they are.
 parse_runs_threads: fn(input: ^^[lexer.Token], tables_input: ^^lexer.TokenTables, lexer_diagnostics: ^^[foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], runs: [Int], allow_environment_reads: Bool, threads: threads_mod.CompilerThreads) -> foundation.ParseResult Err! {
-    tokens: input.move()
-    ^tables: tables_input.move()
-    diagnostics: lexer_diagnostics.move()
+    tokens: ^^input
+    ^tables: ^^tables_input
+    diagnostics: ^^lexer_diagnostics
     count: tokens.len()
     workers: threads_mod.compiler_threads_admit(threads, count, count, CHUNK_MIN_TOKENS, (source.len() /% 16 + 1) * CHUNK_SCRATCH_PER_SOURCE_BYTE, 0)
     if workers <= 1 {
@@ -344,9 +344,9 @@ parse_runs_threads: fn(input: ^^[lexer.Token], tables_input: ^^lexer.TokenTables
 // parser_parse_runs_threads over the chunk token `bounds` (`[0, b1, …,
 // tokens.len()]`, each on a run start).
 parse_run_chunks: fn(input: ^^[lexer.Token], tables_input: ^^lexer.TokenTables, lexer_diagnostics: ^^[foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], bounds: [Int], threads: threads_mod.CompilerThreads, allow_environment_reads: Bool{false}) -> foundation.ParseResult Err! {
-    tokens: input.move()
-    ^tables: tables_input.move()
-    diagnostics: lexer_diagnostics.move()
+    tokens: ^^input
+    ^tables: ^^tables_input
+    diagnostics: ^^lexer_diagnostics
     if bounds.len() <= 2 {
         return parse_tokens_threads(^^tokens, ^^tables, ^^diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
     }
@@ -363,7 +363,7 @@ parse_run_chunks: fn(input: ^^[lexer.Token], tables_input: ^^lexer.TokenTables, 
     ready.try_reserve(chunk_count) !! ()
     prepare_sliced_slots(tokens, tables, source, line_starts, true, slots, 0, ^ready)!
     outcome: finish_prepared_slots(^^ready, source, source_end, allow_environment_reads, diagnostics, [foundation.FencedStatement]{})!
-    if outcome.ok { return outcome.result.move() }
+    if outcome.ok { return ^^outcome.result }
     if outcome.fences {
         return parse_tokens_threads(^^tokens, ^^tables, ^^diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
     }
@@ -374,15 +374,15 @@ parse_run_chunks: fn(input: ^^[lexer.Token], tables_input: ^^lexer.TokenTables, 
 // The one-run route: colon declarations and whole-file fence expansion first,
 // then chunked parsing when `parser_chunk_bounds` admits multiple chunks.
 parse_tokens_threads: fn(input: ^^[lexer.Token], tables_input: ^^lexer.TokenTables, lexer_diagnostics: ^^[foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: threads_mod.CompilerThreads) -> foundation.ParseResult Err! {
-    ^tables: tables_input.move()
+    ^tables: ^^tables_input
     prepared: shared.prepare_tokens(input, ^tables)
     parse_expansion_threads(prepared, tables, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
 }
 
 parse_expansion_threads: fn(input: ^^shared.FenceExpansion, tables_input: ^^lexer.TokenTables, lexer_diagnostics: ^^[foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, threads: threads_mod.CompilerThreads) -> foundation.ParseResult Err! {
-    tables: tables_input.move()
-    diagnostics: lexer_diagnostics.move()
-    prepared: input.move()
+    tables: ^^tables_input
+    diagnostics: ^^lexer_diagnostics
+    prepared: ^^input
     bounds: if prepared.diagnostics.len() > 0 { [Int]{} } else { chunk_bounds(prepared.tokens, tables, source, threads) }
     if bounds.len() <= 2 {
         return shared.parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, tables)
@@ -404,22 +404,22 @@ parse_tokens: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> foundation
 }
 
 priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: ^[Int], source: ^[U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables, join_effects: Bool, declares_hooks: Bool, source_offset: Int{0}) -> foundation.ParseResult {
-    ^prepared: input.move()
+    ^prepared: ^^input
     if prepared.diagnostics.len() > 0 {
         ^diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }])
         loop diagnostic in prepared.diagnostics { diagnostics.push(diagnostic) }
         return foundation.ParseResult{program: items_mod.ast_program(), diagnostics: diagnostics}
     }
-    tokens: prepared.tokens.move()
+    tokens: ^^prepared.tokens
     prepared.tokens = [lexer.Token]{}
     word_ids: shared.word_ids_for(tables)
-    ^state: shared.State{tokens: tokens.move(), tables: [lexer.TokenTables]{tables.move()}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: replace(^line_starts, [Int]{}), sources: [[U8]]{replace(^source, [U8]{})}, source_offset: source_offset, allow_environment_reads: allow_environment_reads, words: word_ids}
+    ^state: shared.State{tokens: ^^tokens, tables: [lexer.TokenTables]{^^tables}, position: 0, diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic.copy() }]), source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: replace(^line_starts, [Int]{}), sources: [[U8]]{replace(^source, [U8]{})}, source_offset: source_offset, allow_environment_reads: allow_environment_reads, words: word_ids}
     if !declares_hooks { state.marker_scopes = shared.marker_scopes2(state.tokens, state.tables[0]) }
     state.bound_size_rows = shared.bound_size_rows(state.tokens, state.tables[0])
     ^program: parse_program(^state)
     program.has_scope_member = state.has_scope_member
-    program.block_spans = state.block_spans.move()
-    program.else_arms = state.else_arms.move()
+    program.block_spans = ^^state.block_spans
+    program.else_arms = ^^state.else_arms
     loop declaration in state.block_policy_declarations {
         program.policy_declarations.push(declaration)
     }
@@ -427,19 +427,19 @@ priv parse_prepared_unit: fn(input: ^^shared.FenceExpansion, lexer_diagnostics: 
         program.applied_rules.push(application.copy())
         program.rule_facts.push(application)
     }
-    program.fenced_statements = prepared.fenced_statements.move()
+    program.fenced_statements = ^^prepared.fenced_statements
     program.used_import_names = used_import_names(state.tokens, state.tables[0], program.imports, program.items)
     // After the names an import reads: a re-export spells its target.
-    program.items = shared.reexport_declarations(^state.tables[0], program.tables, program.items.move(), ^program.imports)
+    program.items = shared.reexport_declarations(^state.tables[0], program.tables, ^^program.items, ^program.imports)
     if join_effects { join_effect_impls_with_tables(^state.tables[0], ^program, ^state.diagnostics) }
     source = state.sources.pop() ?? panic("parser lost its source buffer")
-    line_starts = state.line_starts.move()
+    line_starts = ^^state.line_starts
     program.debug_sites = debug_trace_sites_at(state.tokens, state.tables[0], source, source_offset)
     program.tables.call_closes = call_closes2(state.tokens, state.tables[0])
     final_tables: state.tables.pop() ?? lexer.token_tables()
     late: collect_late_names(final_tables)
-    parsed_names: if final_tables.global_mask == 0 { final_tables.names.move() } else { names.name_table_compilation() }
-    foundation.ParseResult{program: program.move(), diagnostics: state.diagnostics.move(), names: parsed_names, late_name_base: late.base, late_names: late.names.move()}
+    parsed_names: if final_tables.global_mask == 0 { ^^final_tables.names } else { names.name_table_compilation() }
+    foundation.ParseResult{program: ^^program, diagnostics: ^^state.diagnostics, names: parsed_names, late_name_base: late.base, late_names: ^^late.names}
 }
 
 // Parallel parsing of one source. The token stream is cut at top-level item
@@ -643,7 +643,7 @@ chunk_scan: fn(tokens: [lexer.Token], file_rules: [Int], from: Int, to: Int) -> 
     if depth != 0 {
         return ChunkScan{whole: true, fences: fences, closed_item: false, candidates: [Int]{}}
     }
-    ChunkScan{whole: false, fences: fences, closed_item: closed_item, candidates: candidates.move()}
+    ChunkScan{whole: false, fences: fences, closed_item: closed_item, candidates: ^^candidates}
 }
 
 // The chunk bounds over `candidates` (ascending token indexes): a cut at the
@@ -714,10 +714,10 @@ chunk_remap_literal: fn(old_row: Int, old_tables: lexer.TokenTables, new_tables:
                     nested.push(lexer.Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
                 }
             }
-            parts.push(lexer.StringPart{kind: part.kind, span: part.span, text: chunk_remap_name(part.text, old_tables, ^new_tables.names, ^name_map), byte: part.byte, tokens: nested.move()})
+            parts.push(lexer.StringPart{kind: part.kind, span: part.span, text: chunk_remap_name(part.text, old_tables, ^new_tables.names, ^name_map), byte: part.byte, tokens: ^^nested})
         }
     }
-    new_tables.literals.push(lexer.TokenLiteral{integer: literal.integer.copy(), decimal: literal.decimal.copy(), suffix: suffix, interpolations: literal.interpolations, string_parts: parts.move(), head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
+    new_tables.literals.push(lexer.TokenLiteral{integer: literal.integer.copy(), decimal: literal.decimal.copy(), suffix: suffix, interpolations: literal.interpolations, string_parts: ^^parts, head: head, head_decoded: head_decoded, deferred: literal.deferred.copy(), escapes: literal.escapes.copy()})
     new_tables.literals.len() - 1
 }
 
@@ -743,7 +743,7 @@ slice_chunk_tokens_and_tables: fn(tokens: [lexer.Token], tok_start: Int, tok_end
         lit: if tok.literal >= 0 { chunk_remap_literal(tok.literal, old_tables, ^local_tables, ^name_map) } else { tok.literal }
         local_tokens.push(lexer.Token{kind: tok.kind, span: tok.span, text: text, decoded: decoded, literal: lit})
     }
-    {tokens: local_tokens.move(), tables: local_tables.move()}
+    {tokens: ^^local_tokens, tables: ^^local_tables}
 }
 
 // Computes non-overlapping column-0 byte cut points `[0, b1, …, source.len()]`
@@ -841,15 +841,15 @@ chunk_validate_tokens: fn(tokens: [lexer.Token], tables: lexer.TokenTables, is_f
 // boundaries/rules, and collects chunk-local `ParserMarkerScope`s.
 prepare_sliced_slot: fn(tokens: [lexer.Token], tables: lexer.TokenTables, source: [U8], line_starts: [Int], expect_leading_semi: Bool, slot: ChunkSlot) -> ChunkPrepared {
     sliced: slice_chunk_tokens_and_tables(tokens, slot.tok_start, slot.tok_end, tables)
-    ^chunk_tokens: sliced.tokens.move()
-    chunk_tables: sliced.tables.move()
+    ^chunk_tokens: ^^sliced.tokens
+    chunk_tables: ^^sliced.tables
     chunk_source: if source.len() > 0 && slot.byte_end > slot.byte_start { source.slice(slot.byte_start, slot.byte_end) } else { [U8]{} }
     chunk_lines: if line_starts.len() > 0 && slot.line_idx_end > slot.line_idx_start { line_starts.slice(slot.line_idx_start, slot.line_idx_end) } else { [Int]{} }
     colon: if slot.needs_colon { shared.local2(^chunk_tokens, chunk_tables) } else { shared.ColonLocal{candidates: [shared.ColonInstance]{}, declared_modules: [Int]{}, declared_others: [Int]{}, clean: true} }
     checked: chunk_validate_tokens(chunk_tokens, chunk_tables, slot.index == 0, slot.is_last, expect_leading_semi)
     whole: checked.whole || !colon.clean || shared.bound_size_rows(chunk_tokens, chunk_tables) != 0
     scopes: if whole || checked.fences { [shared.MarkerScope2]{} } else { shared.marker_scopes_chunk(chunk_tokens, chunk_tables) }
-    ChunkPrepared{tokens: chunk_tokens.move(), tables: chunk_tables.move(), source: chunk_source.move(), source_offset: slot.byte_start, line_starts: chunk_lines.move(), line_base: slot.line_idx_start, colon: colon.move(), marker_scopes: scopes.move(), whole: whole, fences: checked.fences}
+    ChunkPrepared{tokens: ^^chunk_tokens, tables: ^^chunk_tables, source: ^^chunk_source, source_offset: slot.byte_start, line_starts: ^^chunk_lines, line_base: slot.line_idx_start, colon: ^^colon, marker_scopes: ^^scopes, whole: whole, fences: checked.fences}
 }
 
 // Prepares the chunks `slots[from..]`, one task per chunk and the last chunk
@@ -874,15 +874,15 @@ prepare_sliced_slots: fn(tokens: [lexer.Token], tables: lexer.TokenTables, sourc
 // `ColonDeclarations`, validates boundaries/rules, and collects chunk-local
 // `ParserMarkerScope`s.
 prepare_direct_slot: fn(source: [U8], slot: ChunkSlot, input: ^^ChunkPrepared) -> ChunkPrepared {
-    data: input.move()
-    ^chunk_tokens: data.tokens.move()
-    chunk_tables: data.tables.move()
+    data: ^^input
+    ^chunk_tokens: ^^data.tokens
+    chunk_tables: ^^data.tables
     chunk_source: if source.len() > 0 && slot.byte_end > slot.byte_start { source.slice(slot.byte_start, slot.byte_end) } else { [U8]{} }
     colon: shared.local2(^chunk_tokens, chunk_tables)
     checked: chunk_validate_tokens(chunk_tokens, chunk_tables, slot.index == 0, slot.is_last, true)
     whole: checked.whole || !colon.clean || shared.bound_size_rows(chunk_tokens, chunk_tables) != 0
     scopes: if whole || checked.fences { [shared.MarkerScope2]{} } else { shared.marker_scopes_chunk(chunk_tokens, chunk_tables) }
-    ChunkPrepared{tokens: chunk_tokens.move(), tables: chunk_tables.move(), source: chunk_source.move(), source_offset: data.source_offset, line_starts: data.line_starts.move(), line_base: data.line_base, colon: colon.move(), marker_scopes: scopes.move(), whole: whole, fences: checked.fences}
+    ChunkPrepared{tokens: ^^chunk_tokens, tables: ^^chunk_tables, source: ^^chunk_source, source_offset: data.source_offset, line_starts: ^^data.line_starts, line_base: data.line_base, colon: ^^colon, marker_scopes: ^^scopes, whole: whole, fences: checked.fences}
 }
 
 // Prepares the chunks `slots[from..]` from their lexed rows `inputs` (held
@@ -986,7 +986,7 @@ chunk_scan_imports: fn(tokens: [lexer.Token], tables: lexer.TokenTables, imports
             }
         }
     }
-    ChunkImportScan{ident_seen: ident_seen.move(), marker_qualifiers: marker_qualifiers.move(), low_level_tier: low_level}
+    ChunkImportScan{ident_seen: ^^ident_seen, marker_qualifiers: ^^marker_qualifiers, low_level_tier: low_level}
 }
 
 chunk_scan_interp_idents: fn(tokens: [lexer.Token], tables: lexer.TokenTables, indexed_spans: [foundation.Span], has_spans: Bool, ident_seen: ^[Bool]) {
@@ -1015,18 +1015,18 @@ chunk_scan_interp_idents: fn(tokens: [lexer.Token], tables: lexer.TokenTables, i
 // `chosen_by_chunk` (empty without cross-chunk candidates) holds each chunk's
 // chosen module heads.
 parse_slot_part: fn(marker_scopes: [shared.MarkerScope2], source_end: Int, allow_environment_reads: Bool, chosen_by_chunk: [[Int]], chunk: Int, input: ^^ChunkPrepared) -> ChunkOutput {
-    data: input.move()
-    chunk_tokens: if chunk < chosen_by_chunk.len() && chosen_by_chunk[chunk].len() > 0 { shared.colon_insert_module_heads(data.tokens.move(), chosen_by_chunk[chunk]) } else { data.tokens.move() }
+    data: ^^input
+    chunk_tokens: if chunk < chosen_by_chunk.len() && chosen_by_chunk[chunk].len() > 0 { shared.colon_insert_module_heads(^^data.tokens, chosen_by_chunk[chunk]) } else { ^^data.tokens }
     word_ids: shared.word_ids_for(data.tables)
-    ^state: shared.State{tokens: chunk_tokens.move(), tables: [lexer.TokenTables]{data.tables.move()}, position: 0, diagnostics: [foundation.Diagnostic]{}, source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: data.line_starts.move(), sources: [[U8]]{data.source.move()}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids}
+    ^state: shared.State{tokens: ^^chunk_tokens, tables: [lexer.TokenTables]{^^data.tables}, position: 0, diagnostics: [foundation.Diagnostic]{}, source_end: source_end, block_spans: [foundation.Span]{}, pending_type_gt: false, pending_type_gt_span: foundation.Span{start: source_end, end: source_end}, statement_start: -1, line_starts: ^^data.line_starts, sources: [[U8]]{^^data.source}, source_offset: data.source_offset, line_base: data.line_base, allow_environment_reads: allow_environment_reads, words: word_ids}
     if marker_scopes.len() > 0 { state.marker_scopes = marker_scopes.copy() }
     program: parse_program(^state)
     debug_sites: debug_trace_sites_at(state.tokens, state.tables[0], state.sources[0], state.source_offset)
     call_closes: call_closes2(state.tokens, state.tables[0])
     import_scan: chunk_scan_imports(state.tokens, state.tables[0], program.imports, program.items)
     has_reexport: shared.has_reexport_candidate(state.tables[0], program.items)
-    kept_tables: state.tables.move()
-    ChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, tables: kept_tables.move()}
+    kept_tables: ^^state.tables
+    ChunkOutput{program: ^^program, diagnostics: ^^state.diagnostics, block_spans: ^^state.block_spans, else_arms: ^^state.else_arms, block_policy_declarations: ^^state.block_policy_declarations, statement_rules: ^^state.statement_rules, has_scope_member: state.has_scope_member, debug_sites: ^^debug_sites, call_closes: ^^call_closes, import_scan: ^^import_scan, has_reexport: has_reexport, tables: ^^kept_tables}
 }
 
 // Parses the prepared chunks `ready` (held last first, chunk `chunk` on top),
@@ -1063,7 +1063,7 @@ reduce_used_import_names: fn(tables: lexer.TokenTables, imports: [foundation.Imp
     loop idx in 0..<outputs.len() {
         if outputs[idx].import_scan.low_level_tier { any_low_level = true }
     }
-    loop candidate in candidates.move() {
+    loop candidate in ^^candidates {
         if names.name_find(used_set, candidate) != None { skip }
         ^found: false
         loop idx in 0..<outputs.len() {
@@ -1104,8 +1104,8 @@ reduce_used_import_names: fn(tables: lexer.TokenTables, imports: [foundation.Imp
 // isn't `ok` hands them back in its result's program for the caller's
 // one-thread parse.
 finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [foundation.Diagnostic], fenced_input: ^^[foundation.FencedStatement], join_effects: Bool{true}) -> ChunksOutcome Err! {
-    ^ready: ready_input.move()
-    fenced_statements: fenced_input.move()
+    ^ready: ^^ready_input
+    fenced_statements: ^^fenced_input
     chunk_count: ready.len()
     ^whole: false
     ^fences: false
@@ -1168,7 +1168,7 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], source: [U8], source_e
         }
         if output.program.file_cap != None {
             if file_cap != None { failed = true }
-            file_cap = output.program.file_cap.move()
+            file_cap = ^^output.program.file_cap
             output.program.file_cap = None
         }
         if output.has_reexport { any_reexport = true }
@@ -1188,8 +1188,8 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], source: [U8], source_e
         return ChunksOutcome{ok: false, fences: false, result: chunks_unjoined(^^fenced_statements)}
     }
     ^program: items_mod.ast_program()
-    if first_tables == .Val(tables) { program.tables = tables.move() }
-    program.file_cap = file_cap.move()
+    if first_tables == .Val(tables) { program.tables = ^^tables }
+    program.file_cap = ^^file_cap
     program.has_scope_member = false
     if total_imports > 0 { program.imports.try_reserve(total_imports) !! () }
     if total_items > 0 { program.items.try_reserve(total_items) !! () }
@@ -1214,7 +1214,7 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], source: [U8], source_e
                 chunk_remap.push(tokens_mod.token_intern_name(^outputs[0].tables[0], text))
             }
             foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^outputs[index].program.applied_rules, ^outputs[index].statement_rules)
-            outputs[index].program = remap.ast_program_remap_names(outputs[index].program.move(), chunk_late.base, chunk_remap)
+            outputs[index].program = remap.ast_program_remap_names(outputs[index].program.copy(), chunk_late.base, chunk_remap)
             foundation.compiler_transfer_rows<foundation.AppliedRuleApplication>(^outputs[index].statement_rules, ^outputs[index].program.applied_rules)
         }
     }
@@ -1249,18 +1249,18 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], source: [U8], source_e
         foundation.compiler_transfer_rows<items_mod.DebugTraceSite>(^debug_sites, ^outputs[index].debug_sites)
         foundation.compiler_transfer_rows<nodes.CallClose>(^call_closes, ^outputs[index].call_closes)
     }
-    program.block_spans = block_spans.move()
-    program.else_arms = else_arms.move()
+    program.block_spans = ^^block_spans
+    program.else_arms = ^^else_arms
     loop declaration in block_policy_declarations { program.policy_declarations.push(declaration) }
     loop application in statement_rules {
         program.applied_rules.push(application.copy())
         program.rule_facts.push(application)
     }
-    program.fenced_statements = fenced_statements.move()
+    program.fenced_statements = ^^fenced_statements
     if outputs.len() > 0 && outputs[0].tables.len() > 0 {
         program.used_import_names = reduce_used_import_names(outputs[0].tables[0], program.imports, program.items, outputs)
         if any_reexport {
-            program.items = shared.reexport_declarations(^outputs[0].tables[0], program.tables, program.items.move(), ^program.imports)
+            program.items = shared.reexport_declarations(^outputs[0].tables[0], program.tables, ^^program.items, ^program.imports)
         }
         if join_effects { join_effect_impls_with_tables(^outputs[0].tables[0], ^program, ^diagnostics) }
     }
@@ -1269,29 +1269,29 @@ finish_prepared_slots: fn(ready_input: ^^[ChunkPrepared], source: [U8], source_e
     if outputs.len() > 0 {
         if outputs[0].tables.pop() == .Val(t0) {
             late = collect_late_names(t0)
-            if t0.global_mask == 0 { parsed_names = t0.names.move() }
+            if t0.global_mask == 0 { parsed_names = ^^t0.names }
         }
     }
-    program.debug_sites = debug_sites.move()
-    program.tables.call_closes = call_closes.move()
-    ChunksOutcome{ok: true, fences: false, result: foundation.ParseResult{program: program.move(), diagnostics: diagnostics.move(), names: parsed_names.move(), late_name_base: late.base, late_names: late.names.copy()}}
+    program.debug_sites = ^^debug_sites
+    program.tables.call_closes = ^^call_closes
+    ChunksOutcome{ok: true, fences: false, result: foundation.ParseResult{program: ^^program, diagnostics: ^^diagnostics, names: ^^parsed_names, late_name_base: late.base, late_names: late.names.copy()}}
 }
 
 // The result of chunks that didn't join: no program, only the fenced
 // statements given back to the caller's one-thread parse.
 chunks_unjoined: fn(fenced: ^^[foundation.FencedStatement]) -> foundation.ParseResult {
     ^program: items_mod.ast_program()
-    program.fenced_statements = fenced.move()
-    foundation.ParseResult{program: program.move(), diagnostics: [foundation.Diagnostic]{}}
+    program.fenced_statements = ^^fenced
+    foundation.ParseResult{program: ^^program, diagnostics: [foundation.Diagnostic]{}}
 }
 
 // Parses the fence-expanded stream as the chunks `bounds` names, on one
 // thread per chunk with compact per-chunk `TokenTables` and `source` slices,
 // and joins the chunk programs in chunk order.
 parse_chunked: fn(input: ^^shared.FenceExpansion, bounds: [Int], lexer_diagnostics: [foundation.Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^lexer.TokenTables) -> foundation.ParseResult Err! {
-    ^prepared: input.move()
-    tokens: prepared.tokens.move()
-    owned_tables: tables.move()
+    ^prepared: ^^input
+    tokens: ^^prepared.tokens
+    owned_tables: ^^tables
     byte_bounds: chunk_byte_bounds(tokens, bounds, source)
     chunk_count: bounds.len() - 1
     ^slots: [ChunkSlot]{}
@@ -1304,12 +1304,12 @@ parse_chunked: fn(input: ^^shared.FenceExpansion, bounds: [Int], lexer_diagnosti
     ^ready: [ChunkPrepared]{}
     ready.try_reserve(chunk_count) !! ()
     prepare_sliced_slots(tokens, owned_tables, source, line_starts, false, slots, 0, ^ready)!
-    outcome: finish_prepared_slots(^^ready, source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())!
-    if outcome.ok { return outcome.result.move() }
+    outcome: finish_prepared_slots(^^ready, source, source_end, allow_environment_reads, lexer_diagnostics, ^^prepared.fenced_statements)!
+    if outcome.ok { return ^^outcome.result }
     // Recovery after an error skips to the next plausible item, which can
     // lie past the chunk's end: the one-thread parse owns every diagnostic.
-    prepared.fenced_statements = outcome.result.program.fenced_statements.move()
-    prepared.tokens = tokens.move()
+    prepared.fenced_statements = ^^outcome.result.program.fenced_statements
+    prepared.tokens = ^^tokens
     shared.parse_prepared(prepared, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, ^^owned_tables)
 }
 
@@ -2311,7 +2311,7 @@ parse_config_default: fn(source: [U8]) -> lexer.Lexed? {
         tokens.push(token)
     }
     ^state: State{
-        tokens: tokens.move(),
+        tokens: ^^tokens,
         position: 0,
         diagnostics: [foundation.Diagnostic]{},
         source_end: source.len(),
@@ -2320,13 +2320,13 @@ parse_config_default: fn(source: [U8]) -> lexer.Lexed? {
         pending_type_gt: false,
         pending_type_gt_span: foundation.Span{start: 0, end: 0},
         statement_start: -1,
-        tables: [lexer.TokenTables]{lexed.tables.move()},
+        tables: [lexer.TokenTables]{^^lexed.tables},
     }
     ty: parse_type(^state, 0)
     if state.diagnostics.len() > 0 || current_kind(^state) != lexer.TOKEN_LBRACE { return None }
     _: parse_declared_default(^state, ty.ty, ty.span, "`}}` after the default")
     if state.diagnostics.len() > 0 || current_kind(^state) != lexer.TOKEN_EOF { return None }
-    Val(lexer.Lexed{tokens: state.tokens.move(), tables: state.tables.pop() ?? lexer.token_tables(), diagnostics: [foundation.Diagnostic]{}})
+    Val(lexer.Lexed{tokens: ^^state.tokens, tables: state.tables.pop() ?? lexer.token_tables(), diagnostics: [foundation.Diagnostic]{}})
 }
 
 parse_source: fn(source: [U8]) -> foundation.ParseResult {

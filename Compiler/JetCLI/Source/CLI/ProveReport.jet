@@ -250,12 +250,12 @@ prove_front: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMember],
     }
     ^by_member: [loop _ in 0..<members.len() { [ProveFrontItem]{} }]
     ^unowned: [ProveFrontItem]{}
-    loop item in errors.move() {
+    loop item in ^^errors {
         if prove_is_member_item(item, members) { by_member[item.owner].push(item) } else { unowned.push(item) }
     }
     ^items: [ProveFrontItem]{}
     ^contracts: [ProveContract]{}
-    loop (index, member_items) in by_member.move() {
+    loop (index, member_items) in ^^by_member {
         if {
             member_items.len() > 0 -> {
                 loop item in member_items { items.push(item) }
@@ -265,7 +265,7 @@ prove_front: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMember],
             }
         }
     }
-    loop item in unowned.move() { items.push(item) }
+    loop item in ^^unowned { items.push(item) }
     ProveFront{items: items, warnings: warnings, contracts: contracts}
 }
 
@@ -718,7 +718,7 @@ prove_test_items: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMem
                 seen.expected = false
                 failed_contract = true
             }
-            seen.message = matched_detail ?? prefix.move()
+            seen.message = matched_detail ?? ^^prefix
             if failed_contract && !contract_tests.contains(test) { contract_tests.push(^^test) }
         }
         observed.push(seen)
@@ -799,7 +799,7 @@ prove_test_items: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMem
         )
     }
     // A stop no failed test claimed is still a failed execution.
-    loop stop in stops.move() {
+    loop stop in ^^stops {
         if stop.used { skip }
         id: shared5.prove_evidence_id(identity, "unit", entry.path, "0:0-0:0", "2:{stop.code}:{stop.message}")
         code: if foundation.diagnostic_registry_row(stop.code) != None { stop.code.copy() } else { "E3001" }
@@ -808,10 +808,10 @@ prove_test_items: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMem
                 id: id,
                 kind: 2,
                 state: 1,
-                name: stop.code.move(),
-                message: stop.message.move(),
+                name: ^^stop.code,
+                message: ^^stop.message,
                 code: code,
-                path: stop.path.move(),
+                path: ^^stop.path,
                 line: stop.line,
             },
         )
@@ -1096,13 +1096,13 @@ prove_report: fn(identity: shared5.ProveIdentity, members: [shared5.ProveMember]
         id: shared5.prove_evidence_id(identity, "replay", identity.root, "0:0-0:0", "replay {artifact.artifact_id}")
         attachment: "{{\"replayArtifactId\":{json_mod.quote2(artifact.artifact_id)}}}"
         body: "{{\"attachment\":{attachment},\"budget\":null,\"contract\":null,\"count\":1,\"diagnosticIndexes\":[],\"facet\":\"replay\",\"id\":{json_mod.quote2(id)},\"kind\":\"replay\",\"outcome\":\"passed\",\"producer\":\"jet-replay\",\"property\":null,\"reason\":\"parity_not_available\",\"solver\":null,\"source\":{root_source},\"state\":\"executed\""
-        rows.push(ProveRow{id: id.move(), kind: "replay", producer: "jet-replay", outcome: "passed", state: "executed", body: body.move()})
+        rows.push(ProveRow{id: ^^id, kind: "replay", producer: "jet-replay", outcome: "passed", state: "executed", body: ^^body})
     }
     loop stale_item in stale_saves {
         id: shared5.prove_evidence_id(identity, "replay", identity.root, "0:0-0:0", "stale saved replay {stale_item.artifact_id}")
         attachment: "{{\"replayArtifactId\":{json_mod.quote2(stale_item.artifact_id)},\"staleReason\":{json_mod.quote2(stale_item.reason)}}}"
         body: "{{\"attachment\":{attachment},\"budget\":null,\"contract\":null,\"count\":1,\"diagnosticIndexes\":[],\"facet\":\"replay\",\"id\":{json_mod.quote2(id)},\"kind\":\"replay\",\"outcome\":\"unavailable\",\"producer\":\"jet-replay\",\"property\":null,\"reason\":\"stale_saved_replay\",\"solver\":null,\"source\":{root_source},\"state\":\"unavailable\""
-        rows.push(ProveRow{id: id.move(), kind: "replay", producer: "jet-replay", outcome: "unavailable", state: "unavailable", body: body.move()})
+        rows.push(ProveRow{id: ^^id, kind: "replay", producer: "jet-replay", outcome: "unavailable", state: "unavailable", body: ^^body})
     }
     ^deterministic: ProveBudgetCount{}
     ^statistical: ProveBudgetCount{}
@@ -1464,7 +1464,7 @@ prove_stop_text_fields: fn(code: String, message: String, path: String, line: In
         body: text.trim_start()
         // The indent is copied, so tabs line the caret up as the line shows.
         indent: String.from_bytes(text.bytes().slice(0, text.count_bytes() - body.count_bytes())) !! panic("jet_cli_prove_stop_text_fields: leading whitespace of UTF-8 text is UTF-8")
-        shown = "      {text}\n      {indent}{"^".repeat(prove_width(Val(body.move())))}\n"
+        shown = "      {text}\n      {indent}{"^".repeat(prove_width(Val(^^body)))}\n"
     }
     // A failed property says how to replay it and what it shrank to.
     ^replay: ""
@@ -1564,7 +1564,7 @@ prove_artifact_folders_safe: fn(root: String, parts: [String]) -[FS]> shared5.Re
 prove_artifact_name: fn(identity: shared5.ProveIdentity) -> String {
     base: shared5.file_name2(identity.root)
     if base == "" || base == "." || base == ".." { return identity.kind.copy() }
-    stem: if base.rindex(".") == .Val(at) && at > 0 { String.from_bytes(base.bytes().slice(0, at)) !! base.move() } else { base.move() }
+    stem: if base.rindex(".") == .Val(at) && at > 0 { String.from_bytes(base.bytes().slice(0, at)) !! ^^base } else { ^^base }
     stem.replace(".", "_")
 }
 
@@ -1577,7 +1577,7 @@ prove_artifact_refusal: fn(what: String) -> shared5.Refusal {
 // names the file, relative to the project folder, so the fix can be followed.
 prove_registered: fn(code: String, target: String, detail: String) -> shared5.Refusal {
     row: foundation.diagnostic_registry_row(code) ?? return shared5.Refusal{code: code.copy(), what: code.copy(), why: "", fix: "", exit_code: verbs.EXIT_USER_ERROR2, detail: Val(detail.copy())}
-    shared5.Refusal{code: code.copy(), what: row.what.move(), why: row.why.move(), fix: row.fix.replace("TARGET", target), exit_code: verbs.EXIT_USER_ERROR2, detail: Val(detail.copy())}
+    shared5.Refusal{code: code.copy(), what: ^^row.what, why: ^^row.why, fix: row.fix.replace("TARGET", target), exit_code: verbs.EXIT_USER_ERROR2, detail: Val(detail.copy())}
 }
 
 prove_unsafe: fn(path: String) -> shared5.Refusal {
@@ -1720,7 +1720,7 @@ prove_run: fn(target: Target, lenses: [String], capture: Capture?, replay: Strin
             if saved_artifact.sensitive {
                 scratch: cli_files.temp_dir("jet-prove-replay") !! return refused3(prove_evidence_refusal("couldn't create the replay journal folder: {io_error_text(err)}"), color, json)
                 saved_journal = replay_journal_open_artifact(saved_artifact, scratch.path) !! return refused3(err, color, json)
-                _saved_folder = Val(scratch.move())
+                _saved_folder = Val(^^scratch)
             }
             ran: prove_tests(identity, members, groups, cwd, front.contracts, Val(saved_artifact.unix_ns /% 1000000), saved_journal) !! return refused3(err, color, json)
             saved_exit: prove_compute_exit(failed, ran, budget_failed, solver_failed, proved, solver, floor, target.root)
@@ -1744,7 +1744,7 @@ prove_run: fn(target: Target, lenses: [String], capture: Capture?, replay: Strin
     ^cap_journal: ReplayJournal{capture: "", records: "", trace: ""}
     ^_cap_folder: cli_files.TempDir?{None}
     ^cap_run: ReplayRun?{None}
-    if failed == 0 && session.move() == .Val(run) {
+    if failed == 0 && ^^session == .Val(run) {
         if {
             run.replayed == .Val(borrowed_explicit) -> {
                 if {
@@ -1757,9 +1757,9 @@ prove_run: fn(target: Target, lenses: [String], capture: Capture?, replay: Strin
                         if run.sensitive {
                             scratch: cli_files.temp_dir("jet-prove-replay") !! return refused3(prove_evidence_refusal("couldn't create the replay journal folder: {io_error_text(err)}"), color, json)
                             exp_journal = replay_journal_open(run, scratch.path) !! return refused3(err, color, json)
-                            _exp_folder = Val(scratch.move())
+                            _exp_folder = Val(^^scratch)
                         }
-                        explicit_artifact: run.replayed.move() ?? return ice2("missing explicit replay artifact")
+                        explicit_artifact: ^^run.replayed ?? return ice2("missing explicit replay artifact")
                         ran: prove_tests(identity, members, groups, cwd, front.contracts, Val(run.time_ms), exp_journal) !! return refused3(err, color, json)
                         exp_exit: prove_compute_exit(failed, ran, budget_failed, solver_failed, proved, solver, floor, target.root)
                         if exp_exit != EXIT_ICE2 {
@@ -1786,10 +1786,10 @@ prove_run: fn(target: Target, lenses: [String], capture: Capture?, replay: Strin
                 if run.sensitive {
                     scratch: cli_files.temp_dir("jet-prove-replay") !! return refused3(prove_evidence_refusal("couldn't create the replay journal folder: {io_error_text(err)}"), color, json)
                     cap_journal = replay_journal_open(run, scratch.path) !! return refused3(err, color, json)
-                    _cap_folder = Val(scratch.move())
+                    _cap_folder = Val(^^scratch)
                 }
                 cap_time_ms: run.time_ms
-                cap_run = Val(run.move())
+                cap_run = Val(^^run)
                 ran: prove_tests(identity, members, groups, cwd, front.contracts, Val(cap_time_ms), cap_journal) !! return refused3(err, color, json)
                 loop link in ran.consumed { extra_consumed.push(link) }
                 tests = ran
@@ -1817,7 +1817,7 @@ prove_run: fn(target: Target, lenses: [String], capture: Capture?, replay: Strin
     // A run that already failed gets no E2942: its failures name their fixes.
     below: if exit_code == verbs.EXIT_OK2 { claims_below_floor(grade, floor, target.root) } else { None }
     if below != None { exit_code = verbs.EXIT_USER_ERROR2 }
-    if cap_run.move() == .Val(run) {
+    if ^^cap_run == .Val(run) {
         if exit_code != EXIT_ICE2 && capture == .Val(request) {
             written: replay_capture_write(identity, request, run, cap_journal, exit_code) !! return refused3(err, color, json)
             proof_produced.push(run_receipt.RecordLink{kind: "replay", artifact_id: "{written.artifact_id}"})
@@ -1866,8 +1866,8 @@ prove_groups: fn(members: [ProveMember], color: Bool, json: Bool) -> [ProveGroup
     loop (index, member) in members {
         if owned[index] { skip }
         compiled: compile_entry(member.path, color, None, shared4.CompileMode.Check, None, None) !! return Err(ProveStop{output: ice2("the front end failed before returning diagnostics for `{member.path}`")})
-        if compiled.move() == {
-            .Refused(refusal) -> return Err(ProveStop{output: refusal.move()})
+        if ^^compiled == {
+            .Refused(refusal) -> return Err(ProveStop{output: ^^refusal})
             .Compiled(result, snapshot) -> {
                 diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
                 if errors2(diagnostics).len() == 0 {
@@ -2001,8 +2001,8 @@ prove_identity: fn(target: Target, members: [ProveMember], groups: [ProveGroup],
             build_digest: build_digest,
             core_abi: core_abi,
             profile: build_options.JET_BUILD_DEFAULT_PROFILE,
-            mir_hash: mir_hash.move(),
-            mir_json: mir_json.move(),
+            mir_hash: ^^mir_hash,
+            mir_json: ^^mir_json,
         },
     )
 }

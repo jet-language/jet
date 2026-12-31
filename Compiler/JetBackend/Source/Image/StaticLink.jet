@@ -216,7 +216,7 @@ link_sec_info: fn(c: common.LinkContext, obj: Int, s: Int) -> Int {
 // stay with their section; the final writer reads them in output order.
 priv link_program_sections: fn(c: ^common.LinkContext, input: ^^[common.X64ObjectSection]) {
     if input.len() == 0 { return }
-    c.direct = input.move()
+    c.direct = ^^input
     c.direct_base = c.bufs.len()
     c.sec_buf.push(-1)
     ^names: [U8]{U8{0}}
@@ -243,7 +243,7 @@ priv link_program_sections: fn(c: ^common.LinkContext, input: ^^[common.X64Objec
             c.bufs.push(^^bytes)
         }
     }
-    c.bufs[0] = names.move()
+    c.bufs[0] = ^^names
 }
 
 priv link_direct_rela_slot: fn(c: common.LinkContext, rb: Int) -> Int {
@@ -1461,7 +1461,7 @@ priv link_scan_relocs_chunk: fn(c: common.LinkContext, linker: [Bool], obj: Int,
             }
         }
     }
-    LinkRelocScanChunk{targets: targets.move(), undefs: undefs.move(), got_relocs: got_relocs.move(), got_keys: got_keys.move(), has_fault_caller: has_fault_caller}
+    LinkRelocScanChunk{targets: ^^targets, undefs: ^^undefs, got_relocs: ^^got_relocs, got_keys: ^^got_keys, has_fault_caller: has_fault_caller}
 }
 
 priv link_scan_relocs_parts: fn(c: common.LinkContext, linker: [Bool], obj: Int, s: Int, rb: Int, table: Int, bounds: [Int], at: Int) -> [LinkRelocScanChunk] {
@@ -1709,7 +1709,7 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
         sources.push(emission.x64_function_source_none())
         exports.push(runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: id}, symbol: name, guards: [Int]{}})
     }
-    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: sources.move()}
+    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{}, types: [emission.X64DebugType]{}}, functions: ^^sources}
     object: common.x64_object_functions_threads(program, functions, debug, exports, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), false, true)
     assert_eq(object.errors, [String]{})
     ^c: common.link_context([[U8]]{object.bytes.copy()}, common.LINK_BASE)
@@ -1774,17 +1774,17 @@ priv debug_test_object: fn(library: Bool, called: String, variable: String) -> [
         exports.push(runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: k}, symbol: debug_test_name(library, k), guards: [Int]{}})
     }
     types: [emission.X64DebugType]{emission.X64DebugType{name: "Int", size: 8, kind: emission.X64DebugTypeKind.Base}}
-    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{"test.jet"}, types: types}, functions: sources.move()}
+    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{"test.jet"}, types: types}, functions: ^^sources}
     built: common.x64_object_functions_threads(program, functions, rows, exports, [runtime_object.X64DataExport]{}, threads_mod.compiler_threads_single(), true, true)
     assert_eq(built.errors, [String]{})
-    built.bytes.move()
+    ^^built.bytes
 }
 
 priv debug_test_link: fn(bufs: ^^[[U8]]) -> [U8] {
     names: [loop k in 0..<bufs.len() { "{k}.o" }]
     linked: x64_link_executable(names, bufs, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
     assert_eq(linked.errors, [String]{})
-    linked.bytes.move()
+    ^^linked.bytes
 }
 
 // How often `text` stands in `image`.
@@ -1843,7 +1843,7 @@ priv debug_test_count: fn(image: [U8], text: String) -> Int {
             emission.X64Data{id: emission.X64DataID{value: 1}, bytes: [U8]{1, 2, 3}, align: 8, relocs: [emission.X64DataReloc]{}, read_only: true},
             emission.X64Data{id: emission.X64DataID{value: 2}, bytes: [loop _ in 0..<524288 { U8{42} }], align: 16, relocs: [emission.X64DataReloc]{}, read_only: true},
         }
-        program: emission.X64ObjectModule{data: data.move(), debug: emission.X64ModuleDebug{directory: "", files: [String]{"main.jet"}, types: [emission.X64DebugType]{}}, functions: sources.move()}
+        program: emission.X64ObjectModule{data: ^^data, debug: emission.X64ModuleDebug{directory: "", files: [String]{"main.jet"}, types: [emission.X64DebugType]{}}, functions: ^^sources}
         lanes: if variant == 2 { parallel.copy() } else { threads_mod.compiler_threads_single() }
         built_objs.push(common.x64_object_functions_threads(program, functions, debug_value, exports, [runtime_object.X64DataExport]{}, lanes, true, false, variant == 1, variant == 2))
     }
@@ -1857,7 +1857,7 @@ priv debug_test_count: fn(image: [U8], text: String) -> Int {
     assert_eq(memory.bytes.len(), 0)
     assert_eq(memory.split_bufs.len(), 0)
     assert(memory.sections.len() > 0)
-    query: x64_link_live_undefined([String]{"prog.o"}, [[U8]]{[U8]{}}, memory.sections.move())
+    query: x64_link_live_undefined([String]{"prog.o"}, [[U8]]{[U8]{}}, ^^memory.sections)
     assert_eq(query.symbols, [String]{})
     assert_eq(query.bufs[0].len(), 0)
     assert_eq(common.x64_object_sections_file(query.sections.copy(), false).bytes, flat_obj.bytes)
@@ -1871,13 +1871,13 @@ priv debug_test_count: fn(image: [U8], text: String) -> Int {
         }
     }
     bad_object: common.x64_object_sections_file(bad.copy(), false)
-    rejected: x64_link_executable([String]{"prog.o"}, [[U8]]{bad_object.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
+    rejected: x64_link_executable([String]{"prog.o"}, [[U8]]{^^bad_object.bytes}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{})
     refused: x64_link_executable([String]{"prog.o"}, [[U8]]{[U8]{}}, common.LINK_BASE, threads_mod.compiler_threads_single(), true, [String]{}, ^^bad)
     assert(rejected.errors.len() > 0)
     assert_eq(refused.errors, rejected.errors)
-    in_memory: x64_link_executable_split([String]{"prog.o"}, query.bufs.move(), common.LINK_BASE, parallel, "prog.debug", [String]{}, query.sections.move())
-    flat_link: x64_link_executable_split([String]{"prog.o"}, [[U8]]{flat_obj.bytes.move()}, common.LINK_BASE, threads_mod.compiler_threads_single(), "prog.debug", [String]{})
-    direct_link: x64_link_executable_split_direct([String]{"prog.o"}, [[U8]]{split_obj.bytes.move()}, split_obj.split_bufs.move(), split_obj.split_sec_buf, common.LINK_BASE, threads_mod.compiler_threads_single(), "prog.debug", [String]{})
+    in_memory: x64_link_executable_split([String]{"prog.o"}, ^^query.bufs, common.LINK_BASE, parallel, "prog.debug", [String]{}, ^^query.sections)
+    flat_link: x64_link_executable_split([String]{"prog.o"}, [[U8]]{^^flat_obj.bytes}, common.LINK_BASE, threads_mod.compiler_threads_single(), "prog.debug", [String]{})
+    direct_link: x64_link_executable_split_direct([String]{"prog.o"}, [[U8]]{^^split_obj.bytes}, ^^split_obj.split_bufs, split_obj.split_sec_buf, common.LINK_BASE, threads_mod.compiler_threads_single(), "prog.debug", [String]{})
     assert_eq(flat_link.errors, [String]{})
     assert_eq(direct_link.errors, [String]{})
     assert_eq(direct_link.build_id, flat_link.build_id)
@@ -2089,7 +2089,7 @@ priv link_reloc32: fn(c: common.LinkContext, errors: ^[String], out: ^[U8], s: I
                 assert_eq(out, [U8]{1, 2, 3, 4})
             } else {
                 assert_eq(errors, [String]{})
-                assert_eq(common.link_u32([[U8]]{out.move()}, 0, 0), value & 0xffffffff)
+                assert_eq(common.link_u32([[U8]]{^^out}, 0, 0), value & 0xffffffff)
             }
         }
     }
@@ -2471,7 +2471,7 @@ priv link_emit_eh_range: fn(c: common.LinkContext, kept: [Int], start: Int, end:
         cie: c.ep_cie[piece]
         if cie >= 0 { common.link_put32(^out, pos + 4, ep_out + 4 - c.ep_out[cie]) }
     }
-    LinkEhEmitChunk{bytes: out.move(), errors: errors.move()}
+    LinkEhEmitChunk{bytes: ^^out, errors: ^^errors}
 }
 
 priv link_emit_eh_parts: fn(c: common.LinkContext, kept: [Int], bounds: [Int], at: Int) -> [LinkEhEmitChunk] {
@@ -2508,8 +2508,8 @@ link_emit_eh_errors: fn(c: common.LinkContext, out: ^[U8], errors: ^[String], th
         chunks.reverse()
         loop chunks.len() > 0 {
             chunk: chunks.pop() ?? break
-            out.extend(chunk.bytes.move())
-            errors.extend(chunk.errors.move())
+            out.extend(^^chunk.bytes)
+            errors.extend(^^chunk.errors)
         }
         loop _ in 0..<4 { out.push(U8{0}) }
         return
@@ -2676,7 +2676,7 @@ link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerTh
             id == 0 -> {
                 cie: link_eh_cie(eh, at) ?? {
                     errors.push("an unwind CIE has no .debug_frame form")
-                    return LinkFrameOut{bytes: [U8]{}, errors: errors.move()}
+                    return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
                 }
                 cies.add(at, cie).drop("record offsets are unique")
                 records.push(LinkEhRecord{at: at, end: end, cie_at: at, begin: 0, range: 0, instructions: 0})
@@ -2685,7 +2685,7 @@ link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerTh
                 cie_at: at + 4 - id
                 cie: cies.get(cie_at) ?? {
                     errors.push("an unwind FDE names no CIE before it")
-                    return LinkFrameOut{bytes: [U8]{}, errors: errors.move()}
+                    return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
                 }
                 ^p: at + 8
                 begin: link_eh_address(eh, ^p, cie.encoding, true)
@@ -2711,7 +2711,7 @@ link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerTh
             record.cie_at == record.at -> {
                 cie: cies.get(record.at) ?? {
                     errors.push("an unwind CIE has no .debug_frame form")
-                    return LinkFrameOut{bytes: [U8]{}, errors: errors.move()}
+                    return LinkFrameOut{bytes: [U8]{}, errors: ^^errors}
                 }
                 common.elf64_u32(^out, 0xffffffff)
                 // Version 4, augmentation "", address size, segment selector size 0.
@@ -2753,13 +2753,13 @@ link_debug_frame_read: fn(c: common.LinkContext, threads: threads_mod.CompilerTh
         }
         link_frame_finish(^out, start, size)
     }
-    LinkFrameOut{bytes: out.move(), errors: errors.move()}
+    LinkFrameOut{bytes: ^^out, errors: ^^errors}
 }
 
 link_debug_frame: fn(c: ^common.LinkContext) -> [U8] {
     frame_out: link_debug_frame_read(c)
-    c.errors.extend(frame_out.errors.move())
-    frame_out.bytes.move()
+    c.errors.extend(^^frame_out.errors)
+    ^^frame_out.bytes
 }
 
 // Whether the unwind tables can leave the loaded image for the side debug
@@ -3036,7 +3036,7 @@ LinkSliceDone: struct {
 link_emit_slice_one: fn(c: common.LinkContext, slice: LinkSectionSlice) -> LinkSliceDone {
     ^errs: [String]{}
     bytes: link_emit_slice(c, slice, ^errs)
-    LinkSliceDone{bytes: bytes.move(), errors: errs.move()}
+    LinkSliceDone{bytes: ^^bytes, errors: ^^errs}
 }
 
 priv link_emit_slice_range: fn(c: common.LinkContext, slices: [LinkSectionSlice], start: Int, end: Int) -> [LinkSliceDone] {
@@ -3184,7 +3184,7 @@ link_emit_part: fn(c: common.LinkContext, rows: [Int], start: Int, end: Int) -> 
         bytes.push(piece)
         reports.push(errors)
     }
-    LinkEmitPart{bytes: bytes.move(), errors: reports.move()}
+    LinkEmitPart{bytes: ^^bytes, errors: ^^reports}
 }
 
 // Address of the local file symbol `fsym` (a GOT entry for a local).
@@ -3240,7 +3240,7 @@ link_local_syms_range: fn(c: common.LinkContext, class_headers: [Int], obj: Int,
         if header < 0 { skip }
         common.link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, common.link_sec_addr(c, s) + common.link_u64(c.bufs, sym_b, at + 8), common.link_u64(c.bufs, sym_b, at + 16))
     }
-    LinkLocalSymPart{symtab: symtab.move(), strtab: strtab.move()}
+    LinkLocalSymPart{symtab: ^^symtab, strtab: ^^strtab}
 }
 
 link_local_syms_parts: fn(c: common.LinkContext, class_headers: [Int], obj: Int, bounds: [Int], at: Int) -> [LinkLocalSymPart] {
@@ -3284,7 +3284,7 @@ link_global_syms_range: fn(c: common.LinkContext, class_headers: [Int], start: I
         kind: if class == common.LINK_TEXT { 2 } else { 1 }
         common.link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, common.link_global_addr(c, g), c.g_size[g])
     }
-    LinkLocalSymPart{symtab: symtab.move(), strtab: strtab.move()}
+    LinkLocalSymPart{symtab: ^^symtab, strtab: ^^strtab}
 }
 
 link_global_syms_parts: fn(c: common.LinkContext, class_headers: [Int], bounds: [Int], at: Int) -> [LinkLocalSymPart] {
@@ -3304,7 +3304,7 @@ link_global_syms_parts: fn(c: common.LinkContext, class_headers: [Int], bounds: 
 }
 
 priv link_rebase_sym_part: fn(part: ^^LinkLocalSymPart, base: Int) -> LinkLocalSymPart {
-    ^chunk: part.move()
+    ^chunk: ^^part
     loop row in 0..<(chunk.symtab.len() /% 24) {
         at: row * 24
         name: Int{chunk.symtab[at]} + (Int{chunk.symtab[at + 1]} << 8) + (Int{chunk.symtab[at + 2]} << 16) + (Int{chunk.symtab[at + 3]} << 24)
@@ -3330,14 +3330,14 @@ priv link_rebase_sym_parts: fn(parts: ^[LinkLocalSymPart], base: Int) -> [LinkLo
 }
 
 link_append_sym_parts: fn(symtab: ^[U8], strtab: ^[U8], parts: ^^[LinkLocalSymPart]) {
-    ^owned: parts.move()
+    ^owned: ^^parts
     owned.reverse()
     ^rebased: link_rebase_sym_parts(^owned, strtab.len())
     rebased.reverse()
     loop rebased.len() > 0 {
         part: rebased.pop() ?? break
-        symtab.extend(part.symtab.move())
-        strtab.extend(part.strtab.move())
+        symtab.extend(^^part.symtab)
+        strtab.extend(^^part.strtab)
     }
 }
 
@@ -3399,7 +3399,7 @@ link_build_symtab: fn(c: common.LinkContext, class_headers: [Int], threads: thre
             common.link_image_symbol(^symtab, ^strtab, 0, c.g_name[g], (bind << 4) | kind, header, common.link_global_addr(c, g), c.g_size[g])
         }
     }
-    LinkSymtabOut{symtab: symtab.move(), strtab: strtab.move(), first_global: first_global}
+    LinkSymtabOut{symtab: ^^symtab, strtab: ^^strtab, first_global: first_global}
 }
 
 priv LinkPreparedTail: struct {
@@ -4314,7 +4314,7 @@ X64ResidentLinkResult: struct {
 }
 
 link_resident_failure: fn(errors: ^^[String]) -> X64ResidentLinkResult {
-    X64ResidentLinkResult{image: common.X64ExecutableResult{bytes: [U8]{}, errors: errors.move()}, facts: None, debug_file: [U8]{}, build_id: [U8]{}}
+    X64ResidentLinkResult{image: common.X64ExecutableResult{bytes: [U8]{}, errors: ^^errors}, facts: None, debug_file: [U8]{}, build_id: [U8]{}}
 }
 
 // Link `bufs` into a static executable. Each buffer is a relocatable object
@@ -4328,7 +4328,7 @@ link_resident_failure: fn(errors: ^^[String]) -> X64ResidentLinkResult {
 // with what it reaches, as if the entry called it.
 x64_link_executable: fn(names: [String], bufs: ^^[[U8]], base: Int, threads: threads_mod.CompilerThreads, debug_info: Bool, roots: [String], sections: ^^[common.X64ObjectSection]{[common.X64ObjectSection]{}}) -> common.X64ExecutableResult {
     linked: link_executable_image(names, bufs, base, None, threads, debug_info, None, roots, sections: sections)
-    linked.image.move()
+    ^^linked.image
 }
 
 // What x64_link_live_undefined found, with the inputs it was given.
@@ -4360,13 +4360,13 @@ x64_link_live_undefined: fn(names: [String], bufs: ^^[[U8]], sections: ^^[common
         loop i in 0..<c.direct.len() {
             b: c.direct_base + i
             bytes: foundation.compiler_take_rows<U8>(^c.bufs[b])
-            c.direct[i].bytes = bytes.move()
+            c.direct[i].bytes = ^^bytes
         }
         c.bufs[0] = [U8]{}
     }
-    ^inputs: c.bufs.move()
+    ^inputs: ^^c.bufs
     loop inputs.len() > names.len() { _: inputs.pop() }
-    X64LiveUndefined{symbols: c.undefined.move(), bufs: inputs, sections: c.direct.move()}
+    X64LiveUndefined{symbols: ^^c.undefined, bufs: inputs, sections: ^^c.direct}
 }
 
 // x64_link_executable with the DWARF, `.symtab` and section headers in a
@@ -4375,12 +4375,12 @@ x64_link_live_undefined: fn(names: [String], bufs: ^^[[U8]], sections: ^^[common
 // (link_image_note_section): a debugger looks for it beside the image.
 x64_link_executable_split: fn(names: [String], bufs: ^^[[U8]], base: Int, threads: threads_mod.CompilerThreads, debug_link: String, roots: [String], sections: ^^[common.X64ObjectSection]{[common.X64ObjectSection]{}}) -> common.X64SplitExecutableResult {
     linked: link_executable_image(names, bufs, base, None, threads, true, Val(debug_link), roots, sections: sections)
-    common.X64SplitExecutableResult{bytes: linked.image.bytes.move(), debug_file: linked.debug_file.move(), build_id: linked.build_id.move(), errors: linked.image.errors.move(), undefined: linked.image.undefined.move()}
+    common.X64SplitExecutableResult{bytes: ^^linked.image.bytes, debug_file: ^^linked.debug_file, build_id: ^^linked.build_id, errors: ^^linked.image.errors, undefined: ^^linked.image.undefined}
 }
 
 x64_link_executable_split_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[U8]], split_sec_buf: [Int], base: Int, threads: threads_mod.CompilerThreads, debug_link: String, roots: [String]) -> common.X64SplitExecutableResult {
     linked: link_executable_image(names, bufs, base, None, threads, true, Val(debug_link), roots, split_bufs, split_sec_buf)
-    common.X64SplitExecutableResult{bytes: linked.image.bytes.move(), debug_file: linked.debug_file.move(), build_id: linked.build_id.move(), errors: linked.image.errors.move(), undefined: linked.image.undefined.move()}
+    common.X64SplitExecutableResult{bytes: ^^linked.image.bytes, debug_file: ^^linked.debug_file, build_id: ^^linked.build_id, errors: ^^linked.image.errors, undefined: ^^linked.image.undefined}
 }
 
 x64_link_executable_direct: fn(names: [String], bufs: ^^[[U8]], split_bufs: ^^[[U8]], split_sec_buf: [Int], base: Int, threads: threads_mod.CompilerThreads, debug_info: Bool, roots: [String]) -> common.X64ExecutableResult {
@@ -4402,7 +4402,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
             return link_resident_failure([String]{"resident runtime input is outside the actual link inputs"})
         }
     }
-    extra: split_bufs.move()
+    extra: ^^split_bufs
     if extra.len() > 0 {
         base_buf: c.bufs.len()
         c.bufs.extend(^^extra)
@@ -4411,7 +4411,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     }
     link_program_sections(^c, sections)
     common.link_load_inputs(^c, names, threads)
-    if c.errors.len() > 0 { return link_resident_failure(c.errors.move()) }
+    if c.errors.len() > 0 { return link_resident_failure(^^c.errors) }
     if request == .Val(wanted) {
         ^seen: names_mod.name_table_sized(64)
         loop symbol in wanted.callable_exports {
@@ -4431,7 +4431,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     entry_g: common.link_resolve_program(^c)
     entry_section: common.link_entry_section(^c, entry_g)
     if entry_section < 0 || (request != .None && c.errors.len() > 0) {
-        return link_resident_failure(c.errors.move())
+        return link_resident_failure(^^c.errors)
     }
     ^entries: [Int]{entry_section}
     if request == .Val(wanted) {
@@ -4472,8 +4472,8 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     }
     common.link_collect(^c, entries, common.link_linker_names(), kept, threads)
     if c.errors.len() > 0 {
-        ^failed: link_resident_failure(c.errors.move())
-        failed.image.undefined = c.undefined.move()
+        ^failed: link_resident_failure(^^c.errors)
+        failed.image.undefined = ^^c.undefined
         return failed
     }
     // A split link moves the unwind tables to the side debug file when
@@ -4500,7 +4500,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
     debug_value: common.link_debug_sections(^c, debug_info)
     // The sections' bytes, relocated on the threads, then written in order.
     ^emitted: common.link_emit_pieces(c, common.link_emitted_rows(layout, debug_value), threads)
-    c = emitted.context.move()
+    c = ^^emitted.context
     // Include the inline debug tail (and plugin/command headroom) in the first
     // allocation rather than growing a 200-318 MB image later.
     ^tail: 0
@@ -4561,7 +4561,7 @@ link_executable_image: fn(names: [String], bufs: ^^[[U8]], base: Int, request: ^
         if layout.has_tls {
             tls = Val(X64ResidentSegment{address: c.tls_start, file_size: layout.tdata_end - c.tls_start, memory_size: c.tls_end - c.tls_start, align: c.tls_align, flags: 4})
         }
-        facts = Val(X64ResidentLinkFacts{base: c.base, entry: entry, segments: segments.move(), tls: tls, preinit_start: layout.preinit_start, preinit_end: layout.preinit_end, init_start: layout.init_start, init_end: layout.init_end, fini_start: layout.fini_start, fini_end: layout.fini_end, symbols: symbols.move()})
+        facts = Val(X64ResidentLinkFacts{base: c.base, entry: entry, segments: ^^segments, tls: tls, preinit_start: layout.preinit_start, preinit_end: layout.preinit_end, init_start: layout.init_start, init_end: layout.init_end, fini_start: layout.fini_start, fini_end: layout.fini_end, symbols: ^^symbols})
     }
     // The link's tables and inputs are read no more. A large link drops them
     // on a detached task that owns them alone, so the write doesn't wait.
@@ -4820,7 +4820,7 @@ LinkContext: struct {
 
 link_context: fn(bufs: ^^[[U8]], base: Int) -> LinkContext {
     LinkContext{
-        bufs: bufs.move(),
+        bufs: ^^bufs,
         sec_buf: [Int]{},
         archives: [LinkArchive]{},
         archive_buffer: [Int]{},
@@ -5938,7 +5938,7 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: threads_mod.Compile
     }
     // A single giant row may itself supply a full set of jobs.
     workers: threads_mod.compiler_threads_admit(threads, total, total, LINK_EMIT_MIN_WEIGHT_PER_THREAD, 0, 0)
-    if workers <= 1 { return LinkEmitted{context: c.move(), pieces: link_no_pieces()} }
+    if workers <= 1 { return LinkEmitted{context: ^^c, pieces: link_no_pieces()} }
     // Separate giant splittable sections from ordinary section rows.
     ^split_slices: [LinkSectionSlice]{}
     ^small_rows: [Int]{}

@@ -105,7 +105,7 @@ stmt_record_static_view_return: fn(provenance: ^foundation.ViewProvenanceMap, sl
         entry_index += 1
     }
     sources: [foundation.ViewSourcePath]{source}
-    provenance.entries.push(foundation.ViewProvenanceEntry{slot: slot.copy(), value: foundation.ViewProvenance{sources: sources.move(), mutable: mutable}})
+    provenance.entries.push(foundation.ViewProvenanceEntry{slot: slot.copy(), value: foundation.ViewProvenance{sources: ^^sources, mutable: mutable}})
     true
 }
 
@@ -174,7 +174,7 @@ stmt_call_return_views_of_member: fn(ast_names: names.NameTable, tables: foundat
                 slot.push(fact.slot[slot_index].copy())
                 slot_index += 1
             }
-            result.push(shared3.CallReturnViewFact{slot: slot.move(), access: fact.access, places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy()})
+            result.push(shared3.CallReturnViewFact{slot: ^^slot, access: fact.access, places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy()})
         }
         index += 1
     }
@@ -239,7 +239,7 @@ priv stmt_rolled_back_view_facts: fn(name: String, state: shared3.OwnershipState
                 loop source in local_fact.sources { sources.push(source.copy()) }
             }
         }
-        result.push(shared3.CallReturnViewFact{slot: slot.move(), access: fact.access, places: [shared3.OwnershipPlace]{fact.source.copy()}, sources: sources})
+        result.push(shared3.CallReturnViewFact{slot: ^^slot, access: fact.access, places: [shared3.OwnershipPlace]{fact.source.copy()}, sources: sources})
     }
     if result.len() == 0 {
         loop local_fact in context.local_view_provenance {
@@ -302,7 +302,7 @@ stmt_local_view_facts_inner: fn(type_delta: [foundation.InternerDelta], type_tab
                         }
                     }
                 }
-                result.push(shared3.CallReturnViewFact{slot: local_fact.output_path.copy(), access: local_fact.access, places: places.move(), sources: local_fact.sources.copy()})
+                result.push(shared3.CallReturnViewFact{slot: local_fact.output_path.copy(), access: local_fact.access, places: ^^places, sources: local_fact.sources.copy()})
             }
             // A range binding records its owner in the ownership state rather
             // than the call-provenance table. Preserve its nested output slot.
@@ -324,7 +324,7 @@ stmt_local_view_facts_inner: fn(type_delta: [foundation.InternerDelta], type_tab
                     loop part in fact.output_path {
                         slot.push(if part.starts_with(".") { part.slice(1, part.len()) } else { part.copy() })
                     }
-                    result.push(shared3.CallReturnViewFact{slot: slot.move(), access: fact.access, places: [shared3.OwnershipPlace]{fact.source.copy()}, sources: [foundation.ViewSourcePath]{}})
+                    result.push(shared3.CallReturnViewFact{slot: ^^slot, access: fact.access, places: [shared3.OwnershipPlace]{fact.source.copy()}, sources: [foundation.ViewSourcePath]{}})
                 }
             }
             if aggregate && result.len() == 0 && !foundation.type_is_none(symbol.ty) {
@@ -993,9 +993,9 @@ stmt_keep_stored_views: fn(type_table: foundation.Interner, type_delta: [foundat
     carrier_depth: state.declarations[carrier_row].scope_depth
     first: state.views.len()
     ^kept: true
-    loop fact in facts.move() {
+    loop fact in ^^facts {
         path: shared3.stmt_view_owner_path(fact.slot)
-        loop place in fact.places.move() {
+        loop place in ^^fact.places {
             if place.root_id == carrier_id || stmt_root_is_view(type_table, type_delta, scopes, place.root_id) { skip }
             if !shared3.ownership_record_view_fact_inner(^state, name, name_span, place, path, fact.access, scopes, -1) { kept = false }
         }
@@ -1241,13 +1241,13 @@ stmt_failure_rail_facts: fn(facts: ^^[CallReturnViewFact]) -> [CallReturnViewFac
     loop owned.len() > 0 {
         fact: owned.pop() ?? break
         ^slot: [String]{VIEW_FAILURE_SLOT}
-        ^tail: fact.slot.move()
+        ^tail: ^^fact.slot
         tail.reverse()
         loop tail.len() > 0 {
             part: tail.pop() ?? break
             slot.push(part)
         }
-        result.push(CallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span.copy()})
+        result.push(CallReturnViewFact{slot: slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources, temporaries: ^^fact.temporaries, span: fact.span.copy()})
     }
     result
 }
@@ -1274,7 +1274,7 @@ stmt_error_value_facts: fn(facts: ^^[CallReturnViewFact]) -> [CallReturnViewFact
     loop owned.len() > 0 {
         fact: owned.pop() ?? break
         if !stmt_failure_slot(fact.slot) { skip }
-        ^tail: fact.slot.move()
+        ^tail: ^^fact.slot
         tail.reverse()
         // The failure step comes off first.
         ^_: tail.pop()
@@ -1283,7 +1283,7 @@ stmt_error_value_facts: fn(facts: ^^[CallReturnViewFact]) -> [CallReturnViewFact
             part: tail.pop() ?? break
             slot.push(part)
         }
-        result.push(CallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span.copy()})
+        result.push(CallReturnViewFact{slot: slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources, temporaries: ^^fact.temporaries, span: fact.span.copy()})
     }
     result
 }
@@ -2040,12 +2040,12 @@ stmt_refuse_call_stored_views: fn(type_delta: [foundation.InternerDelta], tables
             return true
         }
         element: index < elements.len() && elements[index]
-        loop fact in stored.move() {
+        loop fact in ^^stored {
             ^slot: [String]{}
             stmt_place_slot_path(program.registration_graph.interner.names, tables, check.tables_own, carrier, check.context, ^slot)
             if element { slot.push("[]") }
-            loop part in fact.slot.move() { slot.push(part) }
-            kept.push(CallReturnViewFact{slot: slot.move(), access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move()})
+            loop part in ^^fact.slot { slot.push(part) }
+            kept.push(CallReturnViewFact{slot: ^^slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources})
         }
     }
     if stmt_keep_stored_views(program.registration_graph.interner, type_delta, root, overlay.ast_over_expr_source_span(tables, check.tables_own, carrier), carrier_id, ^^kept, check.scopes, ^check.state) {
@@ -2066,11 +2066,11 @@ stmt_keep_place_stored_views: fn(type_delta: [foundation.InternerDelta], tables:
     root_index: scope_resolve_index(check.scopes, root) ?? return
     carrier_id: check.scopes.bindings[root_index].symbol.id
     ^kept: [CallReturnViewFact]{}
-    loop fact in facts.move() {
+    loop fact in ^^facts {
         ^slot: [String]{}
         stmt_lvalue_slot_path(program.registration_graph.interner.names, tables, check.tables_own, target, check.context, ^slot)
-        loop part in fact.slot.move() { slot.push(part) }
-        kept.push(CallReturnViewFact{slot: slot.move(), access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move()})
+        loop part in ^^fact.slot { slot.push(part) }
+        kept.push(CallReturnViewFact{slot: ^^slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources})
     }
     if stmt_keep_stored_views(program.registration_graph.interner, type_delta, root, overlay.ast_over_expr_span(tables, check.tables_own, value), carrier_id, ^^kept, check.scopes, ^check.state) {
         stmt_note_carried_view_take(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context, ^check.state)
@@ -2131,9 +2131,9 @@ stmt_record_assignment_views: fn(type_table: foundation.Interner, type_delta: [f
     carrier_depth: state.declarations[carrier_row].scope_depth
     stmt_store_local_view_provenance(carrier_id, facts, ^context)
     ^owner_facts: [OwnershipCallViewFact]{}
-    loop fact in facts.move() {
+    loop fact in ^^facts {
         ^places: [OwnershipPlace]{}
-        loop place in fact.places.move() {
+        loop place in ^^fact.places {
             if place.root_id != carrier_id { places.push(place) }
         }
         if places.len() > 0 {

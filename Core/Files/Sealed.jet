@@ -70,7 +70,7 @@ priv JetcBytes: struct {
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
+            ^bytes: ^^self.bytes
             core.crypto.wipe(^bytes)
         }
     }
@@ -281,13 +281,13 @@ priv jetc_parent: fn(destination: String) -> JetcParent FileCryptoError! {
     if linux {
         checked: jetc_walk_directory(path)!
         close(directory)
-        directory = checked.move()
+        directory = ^^checked
     }
     metadata: jetc_stat(directory, .DestinationIO)!
     if !metadata.is_dir { return Err(.DestinationIO) }
     Ok(
         JetcParent{
-            directory: directory.move(),
+            directory: ^^directory,
             path: path,
             destination: destination.copy(),
             name: name,
@@ -312,7 +312,7 @@ priv jetc_temp: fn(parent: JetcParent, prefix: String) -> JetcTemp FileCryptoErr
     if parent.linux {
         file: jetc_fd(rt.jetc_tmpfile(parent.directory.fd), .DestinationIO)!
         if jetc_stat(file, .DestinationIO)!.nlink != 0 { return Err(.DestinationIO) }
-        return Ok(JetcTemp{file: file.move(), path: None})
+        return Ok(JetcTemp{file: ^^file, path: None})
     }
     pid: rt.atomic_pid()
     loop attempt in 0..<128 {
@@ -352,7 +352,7 @@ priv jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoErro
             if result.errno == 4 && sys.family() == "unix" { skip }
             return Err(error)
         }
-        return Ok(JetcBytes{bytes: result.bytes.move()})
+        return Ok(JetcBytes{bytes: ^^result.bytes})
     }
 }
 
@@ -425,7 +425,7 @@ priv jetc_revalidate: fn(parent: JetcParent) FileCryptoError! {
 }
 
 // Publishes through the caller's temporary, which stays its one owner: a
-// rebound `JetcTemp.move()` parameter became a second owner that closed the same
+// rebound `^^JetcTemp` parameter became a second owner that closed the same
 // descriptor (and removed the same path) again at scope end.
 priv jetc_publish: fn(output: ^JetcTemp, parent: JetcParent, operation: String) -[FS]> FileCryptoError! {
     jetc_cancel_checkpoint()!
@@ -545,7 +545,7 @@ priv jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) -
     if !constant_time_equal_bytes(prefix.bytes, writer.prefix) { return Err(.OpenFailed) }
     ^reader: jetc.ChunkReader{
         header_hash: writer.header_hash.copy(),
-        key: writer.key.move(),
+        key: ^^writer.key,
         nonce_prefix: writer.nonce_prefix.copy(),
         remaining: metadata.len - writer.prefix.len(),
         index: 1,

@@ -31,21 +31,21 @@ use {
 // are the object writer's. The image is the executable's image part, bound
 // or not.
 x64_bind_functions_at: fn(name: String, program: ^^emission.X64ObjectModule, functions: ^^[emission.X64CompiledFunction], debug_value: ^^[emission.X64FunctionDebug], threads: threads_mod.CompilerThreads, image: ^^[U8], program_base: Int, gap_at: Int, gap: Int) -> memory_link.X64BindResult {
-    ^c: common.link_context([[U8]]{[U8]{}, image.move()}, common.LINK_RUN_BASE)
+    ^c: common.link_context([[U8]]{[U8]{}, ^^image}, common.LINK_RUN_BASE)
     ^exe: memory_link.x64_executable_whole([U8]{})
     if link_direct_bind(^c, ^exe, program, functions, debug_value, program_base, gap_at, gap, threads) {
         exe.image = c.bufs.remove(1, .Slot) ?? [U8]{}
-        return memory_link.X64BindResult{executable: exe.move(), errors: [String]{}}
+        return memory_link.X64BindResult{executable: ^^exe, errors: [String]{}}
     }
     taken: c.bufs.remove(1, .Slot) ?? [U8]{}
     exports: [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: -1}, symbol: "main"}}
     object: common.x64_object_functions_threads(^^program, ^^functions, ^^debug_value, exports, [runtime_object.X64DataExport]{}, threads, false, false)
     if object.errors.len() > 0 {
         ^failed: memory_link.x64_executable_whole([U8]{})
-        failed.image = taken.move()
-        return memory_link.X64BindResult{executable: failed.move(), errors: object.errors.move(), unwritten: true}
+        failed.image = ^^taken
+        return memory_link.X64BindResult{executable: ^^failed, errors: ^^object.errors, unwritten: true}
     }
-    memory_link.x64_bind_runtime_image_at(name, object.bytes.move(), ^^taken, program_base, gap_at, gap)
+    memory_link.x64_bind_runtime_image_at(name, ^^object.bytes, ^^taken, program_base, gap_at, gap)
 }
 
 // Bind the program of `functions` as x64_bind_functions_at does, by the
@@ -60,10 +60,10 @@ x64_bind_functions_debug_at: fn(name: String, program: ^^emission.X64ObjectModul
     object: common.x64_object_functions_threads(^^program, ^^functions, ^^debug_value, exports, [runtime_object.X64DataExport]{}, threads, true, false)
     if object.errors.len() > 0 {
         ^failed: memory_link.x64_executable_whole([U8]{})
-        failed.image = image.move()
-        return memory_link.X64BindResult{executable: failed.move(), errors: object.errors.move(), unwritten: true}
+        failed.image = ^^image
+        return memory_link.X64BindResult{executable: ^^failed, errors: ^^object.errors, unwritten: true}
     }
-    memory_link.link_bind_image(name, object.bytes.move(), ^^image, gap_at, gap, Val(program_base), true)
+    memory_link.link_bind_image(name, ^^object.bytes, ^^image, gap_at, gap, Val(program_base), true)
 }
 
 priv link_direct_append_bytes: fn(dst: ^[U8], src: [U8]) {
@@ -368,7 +368,7 @@ link_direct_bind: fn(c: ^common.LinkContext, exe: ^common.X64Executable, program
         common.link_image_symbol(^globals, ^symbol_names, 1, def_name, if section == 1 { 0x12 } else { 0x11 }, header, link_direct_startup_address(startup, def_name, startup_at, bss_at), 0)
     }
     memory_link.link_bind_symbols(^out, origin, ^headers, locals, globals, symbol_names, ^elf)
-    exe.tail = out.move()
+    exe.tail = ^^out
     exe.patch_at.push(0)
     exe.patch_bytes.push(elf)
     true

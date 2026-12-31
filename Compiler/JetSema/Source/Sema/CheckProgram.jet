@@ -57,16 +57,16 @@ pass_fact_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shar
 
 // Moves a thread's computed fact into its field of `facts`.
 pass_fact_join: fn(fact: ^^PassFact, facts: ^shared3.PassFacts) {
-    owned: fact.move()
+    owned: ^^fact
     if {
         owned.job == PASS_FACT_BOXED_EDGES -> {
-            facts.boxed_edges = owned.facts.boxed_edges.move()
+            facts.boxed_edges = ^^owned.facts.boxed_edges
         }
-        owned.job == PASS_FACT_COPY -> { facts.copy_facts = owned.facts.copy_facts.move() }
+        owned.job == PASS_FACT_COPY -> { facts.copy_facts = ^^owned.facts.copy_facts }
         owned.job == PASS_FACT_FIXED_LENGTH -> {
-            facts.fixed_length_write_params = owned.facts.fixed_length_write_params.move()
+            facts.fixed_length_write_params = ^^owned.facts.fixed_length_write_params
         }
-        else -> { facts.memory_plan = owned.facts.memory_plan.move() }
+        else -> { facts.memory_plan = ^^owned.facts.memory_plan }
     }
 }
 
@@ -131,21 +131,21 @@ ModuleCheckRun: struct {
 // jobs of its method half. With `threads` it admits a method wave for the
 // parallel method jobs the body stream did not check.
 check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, memory_plan: shared3.Plan, module_index_value: Int, values: [shared3.ComptimeItemValue], check_bodies: Bool, pending_obligations: Bool, prepared: ^^shared3.PreparedBodies, threads: threads_mod.CompilerThreads?, hoisted_core: ^[shared3.CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> ModuleCheckRun {
-    ^ready: prepared.move()
+    ^ready: ^^prepared
     module_identity: shared3.check_registered_module_identity(environment, program, module_index_value)
     item_count: shared3.check_registered_module_item_count(environment, program, module_index_value)
     ^scopes: shared3.scope_init(module_identity)
     count_work: if trace_sink == .Val(_) { true } else { false }
     ^items_scanned: 0
-    started: ready.started.move()
+    started: ^^ready.started
     ready.started = None
     precomputed: started != None
     // The view summary jobs the declaration check found ahead, if any.
     ^view_jobs: [Int]?{None}
     ^rebuilt_started: shared3.DeclarationCheck?{None}
-    if started.move() == .Val(check) {
+    if ^^started == .Val(check) {
         ^taken_check: check
-        view_jobs = taken_check.view_summary_jobs.move()
+        view_jobs = ^^taken_check.view_summary_jobs
         taken_check.view_summary_jobs = None
         rebuilt_started = Val(taken_check)
     }
@@ -213,8 +213,8 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
         // Selection reads only registration, not the post-top-level scope.
         // Reuse the stream's exact ordinals even if we must recheck bodies.
         selected_methods: replace(^ready.selected_methods, None)
-        if selected_methods.move() == .Val(jobs) {
-            all_method_jobs = jobs.move()
+        if ^^selected_methods == .Val(jobs) {
+            all_method_jobs = ^^jobs
             impl_rows_scanned = ready.impl_rows_scanned
         } else {
             all_method_jobs = shared3.check_registered_method_jobs(^type_delta, environment, program, module_index_value, ^impl_rows_scanned, count_work)
@@ -222,8 +222,8 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
         if ready.methods_prepared && !scopes_changed {
             // The body stream checked the module's parallel method jobs against
             // the post-summary scope, which the top-level checks left as it was.
-            method_ready.bodies = ready.methods.move()
-            method_ready.body_deltas = ready.method_deltas.move()
+            method_ready.bodies = ^^ready.methods
+            method_ready.body_deltas = ^^ready.method_deltas
             ready.methods = [shared3.QueuedBody]{}
             ready.method_deltas = [foundation.InternerDelta?]{}
         } else if threads == .Val(pool) {
@@ -235,26 +235,26 @@ check_registration_module_head: fn(type_delta: ^[foundation.InternerDelta], envi
                 threads_mod.compiler_threads_admit(pool, jobs.len(), work, shared3.BODY_MIN_BYTES_PER_THREAD, scopes.bindings.len() * shared3.BODY_SCOPE_BYTES_PER_BINDING, 0)
             } else { 1 }
             if workers > 1 {
-                wave_jobs = jobs.move()
-                wave_weights = weights.move()
+                wave_jobs = ^^jobs
+                wave_weights = ^^weights
                 wave_workers = workers
             }
         }
     }
     ModuleCheckRun{
-        module_result: module_result.move(),
-        scopes: scopes.move(),
-        method_ready: method_ready.move(),
-        all_method_jobs: all_method_jobs.move(),
-        prelude_demands: prelude_demands.move(),
+        module_result: ^^module_result,
+        scopes: ^^scopes,
+        method_ready: ^^method_ready,
+        all_method_jobs: ^^all_method_jobs,
+        prelude_demands: ^^prelude_demands,
         module_identity: module_identity,
         check_bodies: check_bodies,
         count_work: count_work,
         items_scanned: items_scanned,
         functions_checked: functions_checked,
         impl_rows_scanned: impl_rows_scanned,
-        wave_jobs: wave_jobs.move(),
-        wave_weights: wave_weights.move(),
+        wave_jobs: ^^wave_jobs,
+        wave_weights: ^^wave_weights,
         wave_workers: wave_workers,
         hoisted_core: used_hoisted_core,
     }
@@ -278,12 +278,12 @@ priv reserve_body_rows: fn(result: ^shared3.GraphModuleResult, bodies: [shared3.
 // The module check's method bodies, its prelude error conversions and its
 // foreign items, after sema_check_registration_module_head.
 check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owned_run: ^^ModuleCheckRun, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, memory_plan: shared3.Plan, module_index_value: Int, pending_obligations: Bool, hoisted_core: ^[shared3.CoreWorker], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> shared3.GraphModuleResult {
-    run: owned_run.move()
-    ^module_result: run.module_result.move()
-    ^scopes: run.scopes.move()
-    ^method_ready: run.method_ready.move()
-    all_method_jobs: run.all_method_jobs.move()
-    ^prelude_demands: run.prelude_demands.move()
+    run: ^^owned_run
+    ^module_result: ^^run.module_result
+    ^scopes: ^^run.scopes
+    ^method_ready: ^^run.method_ready
+    all_method_jobs: ^^run.all_method_jobs
+    ^prelude_demands: ^^run.prelude_demands
     ^method_jobs: 0
     // The rows of the name references and call facts that generated bodies
     // record: a derived method keeps its template's spans and an injected
@@ -340,7 +340,7 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
         sink.progress("counters.{counter_phase}.method_jobs", method_jobs, -1)
         sink.progress("counters.{counter_phase}.impl_rows_scanned", run.impl_rows_scanned, -1)
     }
-    module_result.move()
+    ^^module_result
 }
 
 // Compare whole words, preferring the longest qualifier. A public name meets
@@ -403,7 +403,7 @@ check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: 
 // rows their checks filled are freed, so finalizing a checked program again
 // never holds its old bodies beside the new ones.
 stage_declaration_modules: fn(modules: ^^[shared3.GraphModuleResult]) -> [shared3.GraphModuleResult] {
-    ^kept: modules.move()
+    ^kept: ^^modules
     loop index in 0..<kept.len() {
         kept[index].functions = [foundation.FnBody]{}
         kept[index].call_facts = [shared3.CallSiteFact]{}
@@ -466,9 +466,9 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
     // One program, the empty graph of a snapshot and no checked types; its
     // symbols are the snapshot's own.
     ^program: program_tables_snapshot(^type_delta)
-    program.registration_graph.symbols = symbols.move()
-    environment.else_arms = Shared{input.else_arms.move()}
-    environment.debug_sites = Shared{input.debug_sites.move()}
+    program.registration_graph.symbols = ^^symbols
+    environment.else_arms = Shared{^^input.else_arms}
+    environment.debug_sites = Shared{^^input.debug_sites}
     environment.fixed_length_write_params = Shared{fixed_length_write_params2(type_table, ^type_delta, type_table.names, input.tables, input.items)}
     if type_delta.len() > 0 {
         if type_delta.pop() == .Val(d) {
@@ -476,7 +476,7 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
             if type_id_ops.delta_has_rows(mut_d) { _: foundation.interner_merge_delta(^type_table, ^mut_d) }
         }
     }
-    program.registration_graph.interner = type_table.move()
+    program.registration_graph.interner = ^^type_table
 
     item_index = 0
     loop item_index < input.items.len() {
@@ -510,11 +510,11 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
                         remap_check_rows(remap, ^comptime_requests, requests_from, ^checked.comptime_body_sources, ^checked.recorded_calls)
                     }
                 }
-                comptime_body_sources.extend(checked.comptime_body_sources.move())
-                generic_crossing_facts.push(checked.generic_crossing_facts.move())
+                comptime_body_sources.extend(^^checked.comptime_body_sources)
+                generic_crossing_facts.push(^^checked.generic_crossing_facts)
                 exact_int_reachable = exact_int_reachable || checked.exact_int_reachable
-                copy_events.extend(checked.copy_events.move())
-                if !checked.complete || !append_function(^functions, checked.value.move()) {
+                copy_events.extend(^^checked.copy_events)
+                if !checked.complete || !append_function(^functions, ^^checked.value) {
                     complete = false
                 }
             }
@@ -526,7 +526,7 @@ check_program: fn(ast_names: names.NameTable, input: ^^foundation.Program, modul
     // failure-domain obligation is emitted as reported.
     if failure_settle_obligations(^diagnostics, names.name_table_sized(4)) { complete = false }
     attach_diagnostic_source_locations(^diagnostics, 0, source_segments)
-    Result4{module_name: module_name.copy(), functions: functions.move(), call_facts: call_facts.move(), comptime_requests: comptime_requests.move(), comptime_body_sources: comptime_body_sources.move(), generic_crossing_facts: generic_crossing_facts.move(), name_references: name_references.move(), exact_int_reachable: exact_int_reachable, copy_events: copy_events.move(), diagnostics: diagnostics.move(), complete: complete, interner: program.registration_graph.interner.move()}
+    Result4{module_name: module_name.copy(), functions: ^^functions, call_facts: ^^call_facts, comptime_requests: ^^comptime_requests, comptime_body_sources: ^^comptime_body_sources, generic_crossing_facts: ^^generic_crossing_facts, name_references: ^^name_references, exact_int_reachable: exact_int_reachable, copy_events: ^^copy_events, diagnostics: ^^diagnostics, complete: complete, interner: ^^program.registration_graph.interner}
 }
 
 // The environment of a pass over `program`, whose tables keep the pass's one
@@ -538,9 +538,9 @@ check_pass_environment: fn(program: ^ProgramTables, fixed_length_write_params: ^
     ^environment: scope_environment_init(names.module_none(), "", "", "", SourceOrigin.Snapshot, [SourceSegment]{}, [ScopeDeclaration]{})
     // Every module's functions, so the length-preserving fact covers calls
     // into other modules, bundle-wide.
-    environment.fixed_length_write_params = Shared{fixed_length_write_params.move()}
-    environment.comptime_body_publication = body_values.move()
-    environment.move()
+    environment.fixed_length_write_params = Shared{^^fixed_length_write_params}
+    environment.comptime_body_publication = ^^body_values
+    ^^environment
 }
 
 PASS_FACT_TABLES: 3
@@ -586,7 +586,7 @@ pass_facts_new: fn() -> PassFacts {
 // same as computed serially, for any thread count.
 pass_facts: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, threads: threads_mod.CompilerThreads, jobs: Int, facts: ^PassFacts) -> RegistrationGraph {
     workers: threads_mod.compiler_threads_admit(threads, jobs, graph.modules.len(), SIDE_MIN_MODULES_PER_THREAD, 0, 0)
-    owned: graph.move()
+    owned: ^^graph
     if workers <= 1 {
         loop job in 0..<jobs { pass_fact_run(^type_delta, job, owned, threads, ^facts) }
         return owned
@@ -620,7 +620,7 @@ check_registration_module: fn(type_delta: ^[foundation.InternerDelta], environme
     if run.wave_workers > 1 {
         if threads == .Val(_) {
             if run.hoisted_core && run.scopes.scratch.core.len() == 1 { swap(^hoisted_core, ^run.scopes.scratch.core) }
-            lent: run.scopes.move()
+            lent: ^^run.scopes
             run.scopes = scope_init(names.module_none())
             run.method_ready = check_bodies_parallel(^type_delta, ^environment, program, host_services(host_hooks), memory_plan, ^body_program, module_index_value, lent, foundation.compiler_take_rows<BodyJob>(^run.wave_jobs), run.wave_weights, run.wave_workers, trace_sink)!
             run.scopes = threads_mod.compiler_threads_taken(^run.method_ready.scopes)

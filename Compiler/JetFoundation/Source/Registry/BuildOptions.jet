@@ -908,7 +908,7 @@ build_option_flags: fn(argv: [String]) -> Resolved {
                 return Resolved.Refused{code: "E2104", what: "`{earlier.written}` and `{written}` disagree", fix: if level { "pass one of {flag}" } else { "pass `{flag}` once" }}
             }
         }
-        flags.push(BuildOptionChoice{name: row.name.move(), value: value, layer: BuildOptionLayer.Flag, written: written, site: "", pinned: false})
+        flags.push(BuildOptionChoice{name: ^^row.name, value: value, layer: BuildOptionLayer.Flag, written: written, site: "", pinned: false})
     }
     Resolved.Resolved{options: BuildOptions{command: "", profile: "", written: flags, values: [BuildOptionChoice]{}}, notes: [String]{}}
 }
@@ -1155,9 +1155,9 @@ options_given: fn(options: BuildOptions) -> BuildProfileValues {
 // then each row's name and value, which the driver makes a `BuildOptions` of.
 option_texts: fn(profile: ^^String, values: ^^[BuildOptionChoice]) -> [String] {
     ^texts: [String]{profile}
-    loop choice in values.move() {
-        texts.push(choice.name.move())
-        texts.push(choice.value.move())
+    loop choice in ^^values {
+        texts.push(^^choice.name)
+        texts.push(^^choice.value)
     }
     texts
 }
@@ -1180,7 +1180,7 @@ build_option_unchanged: fn(row: shared4.BuildOptionRow, base: String, sent: Stri
 // over the profile, `own` goes over both, and the command's flags over all.
 // `own` can't change what `b.pin` holds (E2113). Resolved again.
 with_output: fn(options: BuildOptions, profile: String, choices: ^^[BuildOptionChoice]?, own: ^^[BuildOptionChoice]) -> Resolved {
-    ^written: choices.move() ?? options_layer(options, BuildOptionLayer.Profile)
+    ^written: ^^choices ?? options_layer(options, BuildOptionLayer.Profile)
     loop choice in options.written {
         if choice.layer != BuildOptionLayer.Code { skip }
         if choice.pinned {
@@ -1212,11 +1212,11 @@ options_of_output: fn(options: BuildOptions, name: String) -> BuildOptions {
     ^chosen: options.copy()
     // One output's options hold no other output's.
     outputs: replace(^chosen.output_options, [BuildOutputOptions]{})
-    loop row in outputs.move() {
+    loop row in ^^outputs {
         if row.output == name {
-            chosen.profile = row.profile.move()
-            chosen.written = row.written.move()
-            chosen.values = row.values.move()
+            chosen.profile = ^^row.profile
+            chosen.written = ^^row.written
+            chosen.values = ^^row.values
             // As the command's own `output_kind: static_lib` does (JetCLI Front.jet).
             chosen.library = chosen.command == "build" && options_value(chosen, "output_kind") == "static_lib"
         }
@@ -1289,8 +1289,8 @@ OutputChangeRefusal: struct {
 hook_changes_apply: fn(options: ^BuildOptions, name: String, changes: ^^[OutputChange]) -> [String] OutputChangeRefusal! {
     ^adds: [OutputChange]{}
     ^sites: [String]{}
-    loop taken in changes.move() {
-        change: taken.move()
+    loop taken in ^^changes {
+        change: ^^taken
         row: shared4.build_option_row(change.option) ?? skip
         site: output_change_site(change)
         call: output_change_written(change)
@@ -1326,9 +1326,9 @@ hook_changes_apply: fn(options: ^BuildOptions, name: String, changes: ^^[OutputC
         ^at: options.written.len()
         loop at > 0 && options.written[at - 1].layer == BuildOptionLayer.Flag { at -= 1 }
         before: options_value(options, row.name)
-        options.changed.push(OutputChanged{option: change.option.move(), before: before, after: change.value.copy(), moment: change.moment.move(), hook: change.hook.move(), place: change.place.move()})
+        options.changed.push(OutputChanged{option: ^^change.option, before: before, after: change.value.copy(), moment: ^^change.moment, hook: ^^change.hook, place: ^^change.place})
         sites.push("{site}")
-        options.written.insert(at, BuildOptionChoice{name: row.name.move(), value: change.value.move(), layer: BuildOptionLayer.Code, written: call, site: site, pinned: false})
+        options.written.insert(at, BuildOptionChoice{name: ^^row.name, value: ^^change.value, layer: BuildOptionLayer.Code, written: call, site: site, pinned: false})
     }
     ^notes: [String]{}
     loop taken in options_reread(^options)! {
@@ -1338,12 +1338,12 @@ hook_changes_apply: fn(options: ^BuildOptions, name: String, changes: ^^[OutputC
     // A flag took the place of a change above, so the change did nothing.
     ^kept: [OutputChanged]{}
     earlier: replace(^options.changed, [OutputChanged]{})
-    loop taken in earlier.move() {
+    loop taken in ^^earlier {
         row: shared4.build_option_row(taken.option) ?? skip
         if output_changed_adds(row) || options_value(options, taken.option) == taken.after { kept.push(taken) }
     }
-    loop taken in adds.move() {
-        change: taken.move()
+    loop taken in ^^adds {
+        change: ^^taken
         site: output_change_site(change)
         call: output_change_written(change)
         before: options_value(options, change.option)
@@ -1357,13 +1357,13 @@ hook_changes_apply: fn(options: ^BuildOptions, name: String, changes: ^^[OutputC
         // rules (options_resolve) judge it too.
         ^joined: [BuildOptionChoice]{}
         layers: replace(^options.written, [BuildOptionChoice]{})
-        loop choice in layers.move() {
+        loop choice in ^^layers {
             if choice.name != change.option { joined.push(choice) }
         }
         joined.push(BuildOptionChoice{name: change.option.copy(), value: after.copy(), layer: BuildOptionLayer.Code, written: call, site: site, pinned: false})
         options.written = joined
         _: options_reread(^options)!
-        kept.push(OutputChanged{option: change.option.move(), before: before, after: after, moment: change.moment.move(), hook: change.hook.move(), place: change.place.move()})
+        kept.push(OutputChanged{option: ^^change.option, before: before, after: after, moment: ^^change.moment, hook: ^^change.hook, place: ^^change.place})
     }
     options.changed = kept
     Ok(notes)
@@ -1375,7 +1375,7 @@ priv options_reread: fn(options: ^BuildOptions) -> [String] OutputChangeRefusal!
         .Refused(code, what, fix) -> Err(OutputChangeRefusal{code: code, what: what, fix: fix})
         .Resolved(resolved, notes) -> {
             given: resolved
-            options.values = given.values.move()
+            options.values = ^^given.values
             Ok(notes)
         }
     }

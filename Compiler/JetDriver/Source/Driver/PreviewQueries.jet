@@ -55,7 +55,7 @@ PreviewQueryResult: struct {
 }
 
 preview_query_failed: fn(diagnostics: ^^[foundation.Diagnostic], problem: ^^String?, stdout: String{""}, stderr: String{""}) -> PreviewQueryResult {
-    {frames: [PreviewFrame]{}, failure: "", diagnostics: diagnostics.move(), complete: false, internal_problem: problem.move(), stdout: stdout.copy(), stderr: stderr.copy()}
+    {frames: [PreviewFrame]{}, failure: "", diagnostics: ^^diagnostics, complete: false, internal_problem: ^^problem, stdout: stdout.copy(), stderr: stderr.copy()}
 }
 
 // The harness for the entry text `source`: its top-level `previews` function
@@ -98,18 +98,18 @@ preview_harness_text: fn(fallible: Bool) -> String {
 // text with jet_driver_preview_harness appended): check the program, then
 // evaluate the harness once.
 query_preview_frames: fn(owned_request: ^^shared4.CompileRequest) -> PreviewQueryResult Err! {
-    ^request: owned_request.move()
+    ^request: ^^owned_request
     selection: shared4.lowering_inputs_selection(^request, shared4.CompileMode.RootRun, None, Val(PREVIEW_ENTRY), true, false, None)!
-    compiled: selection.compile.move()
+    compiled: ^^selection.compile
     if !compiled.complete || compiled.internal_problem != None {
-        return preview_query_failed(compiled.diagnostics.move(), compiled.internal_problem.move())
+        return preview_query_failed(^^compiled.diagnostics, ^^compiled.internal_problem)
     }
-    inputs: selection.inputs.move() ?? return preview_query_failed(compiled.diagnostics.move(), Val("the checked preview run lost its checked functions"))
+    inputs: ^^selection.inputs ?? return preview_query_failed(^^compiled.diagnostics, Val("the checked preview run lost its checked functions"))
     ^config: evaluated_values.runtime_config(request.eval_config)
     run: shared4.invocation_run(inputs, [foundation.TComptimeValue]{}, ^config, foundation.Span{start: 0, end: 0})
-    ^errors: compiled.diagnostics.move()
-    evaluated: run.result.move() ?? return preview_query_failed(errors, run.problem.move())
-    if evaluated.error.move() == .Val(error) { errors.push(error.diagnostic.move()) }
+    ^errors: ^^compiled.diagnostics
+    evaluated: ^^run.result ?? return preview_query_failed(errors, ^^run.problem)
+    if ^^evaluated.error == .Val(error) { errors.push(^^error.diagnostic) }
     if evaluated.internal_problem != None || !evaluated.complete {
         problem: if evaluated.internal_problem == .Val(internal) {
             Val("the preview run failed internally: {internal.message}")
@@ -118,7 +118,7 @@ query_preview_frames: fn(owned_request: ^^shared4.CompileRequest) -> PreviewQuer
         }
         return preview_query_failed(errors, problem, evaluated.stdout, evaluated.stderr)
     }
-    value: evaluated.value.move() ?? return preview_query_failed(errors, Val("the preview run returned no frame list"), evaluated.stdout, evaluated.stderr)
+    value: ^^evaluated.value ?? return preview_query_failed(errors, Val("the preview run returned no frame list"), evaluated.stdout, evaluated.stderr)
     rows: if value == .List(values) {
         values
     } else {
@@ -148,7 +148,7 @@ query_preview_frames: fn(owned_request: ^^shared4.CompileRequest) -> PreviewQuer
             html: cells[8].copy(),
         })
     }
-    PreviewQueryResult{frames: frames, failure: failure, diagnostics: errors.move(), complete: true, internal_problem: None, stdout: evaluated.stdout.copy(), stderr: evaluated.stderr.copy()}
+    PreviewQueryResult{frames: frames, failure: failure, diagnostics: ^^errors, complete: true, internal_problem: None, stdout: evaluated.stdout.copy(), stderr: evaluated.stderr.copy()}
 }
 
 // The text cells of one harness row.

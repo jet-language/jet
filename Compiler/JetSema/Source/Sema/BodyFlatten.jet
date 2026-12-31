@@ -130,7 +130,7 @@ body_flat_row: fn(value: shared3.TExpr, kind: ^^foundation.NodeKind, flat: ^shar
         body_publish_node(^flat.plan, flat.tree.nodes.len(), -1, id, ty, value.span, kind)
     }
     shared3.body_flat_type(^flat, id, ty)
-    body_mod.push_node(^flat.tree, body_mod.Node{id: id, kind: kind.move(), span: value.span})
+    body_mod.push_node(^flat.tree, body_mod.Node{id: id, kind: ^^kind, span: value.span})
     if flat.into_arena { return flat.tree.node_base + flat.tree.nodes.len() - 1 }
     id
 }
@@ -188,7 +188,7 @@ body_flat_binary_chain: fn(type_table: foundation.Interner, type_delta: [foundat
                 next = replace(^lhs, shared3.TExpr{ty: foundation.TYPE_ID_INT, kind: shared3.TExprKind.IntLit{value: 0, width: None}, span: dummy_span})
             }
             levels.push(^^operand)
-            operand = next.move()
+            operand = ^^next
         } else { break }
     }
     ^child: shared3.body_flat_expr(type_table, type_delta, operand, ^flat)
@@ -983,7 +983,7 @@ body_publish_gather_node: fn(source: ^foundation.Tree, use_row: BodyNodeUse, id:
         edges.cursor = use_row.start
         body_edges_expr_kind(^kind, ^edges)
     }
-    body_mod.Node{id: id, span: use_row.span, kind: kind.move()}
+    body_mod.Node{id: id, span: use_row.span, kind: ^^kind}
 }
 
 body_publish_gather_stmt: fn(source: ^foundation.Tree, use_row: BodyStmtUse, take: Bool, edges: ^BodyEdges) -> foundation.StmtKind {
@@ -1016,7 +1016,7 @@ body_tree_compact: fn(source: ^foundation.Tree, plan: ^BodyPublication, order: ^
                 slot = tree.wide_nodes.len()
                 tree.wide_nodes.push(wide_val)
             }
-            tree.nodes.push(body_mod.NodeRow{id: plan.types[at].id, kind: row_kind.move(), span: entry.span})
+            tree.nodes.push(body_mod.NodeRow{id: plan.types[at].id, kind: ^^row_kind, span: entry.span})
         } else {
             body_mod.push_node(^tree, body_publish_gather_node(^source, entry, plan.types[at].id, take, ^plan.edges))
         }
@@ -1090,7 +1090,7 @@ body_publish_borrowed: fn(source: ^foundation.Tree, plan: ^BodyPublication, tree
     first: shared3.TExpr{ty: ty, id: 11, kind: .Flat{index: 42}, span: span}
     second: shared3.TExpr{ty: ty, type_id: retyped, id: 3, kind: .Flat{index: 42}, span: other}
     duplicate: shared3.TExpr{ty: retyped, id: 11, kind: .Flat{index: 41}, span: other}
-    ^borrowed: shared3.BodyFlat{tree: body_mod.tree_new(), arena: source.move(), into_arena: false}
+    ^borrowed: shared3.BodyFlat{tree: body_mod.tree_new(), arena: ^^source, into_arena: false}
     root: shared3.body_flat_expr(table, [foundation.InternerDelta]{}, first, ^borrowed)
     assert_eq(root, 11)
     assert(body_mod.kind_at(borrowed.tree, 1) == foundation.NodeKind.InlineBlock{body: [Int]{1}})
@@ -1098,7 +1098,7 @@ body_publish_borrowed: fn(source: ^foundation.Tree, plan: ^BodyPublication, tree
     assert(body_mod.stmt_at(borrowed.arena, 1) == foundation.StmtKind.Return{value: Val(41), span: span})
     assert(body_mod.stmt_at(borrowed.arena, 2) == foundation.StmtKind.ContextBlock{guards: [foundation.ContextGuard]{}, body: [Int]{8}, span: span})
 
-    ^flat: shared3.BodyFlat{tree: borrowed.arena.move(), arena: body_mod.tree_new(), into_arena: false, publishing: true}
+    ^flat: shared3.BodyFlat{tree: ^^borrowed.arena, arena: body_mod.tree_new(), into_arena: false, publishing: true}
     flat.plan.arena_stmts = flat.tree.stmts.len()
     first_id: shared3.body_flat_expr(table, [foundation.InternerDelta]{}, first, ^flat)
     assert(flat.plan.may_demand_conversion)
@@ -1783,8 +1783,8 @@ body_flat_type: fn(flat: ^BodyFlat, id: Int, ty: foundation.TypeID) {
 
 // The FnBody of checked function `value`, whose Flat nodes are rows of `arena`.
 body_flat_function: fn(type_delta: [foundation.InternerDelta], value: ^^TFunc, arena: ^^foundation.Tree, program: ProgramTables, context: ^CheckContext) -> foundation.FnBody {
-    owned_value: value.move()
-    ^flat: BodyFlat{tree: arena.move(), arena: body_mod.tree_new(), into_arena: false, publishing: true}
+    owned_value: ^^value
+    ^flat: BodyFlat{tree: ^^arena, arena: body_mod.tree_new(), into_arena: false, publishing: true}
     // The check's local lookup chains die with the checker. Lend their
     // worker-owned buffers to the child remap and the ordinal sort.
     context.arena.local_first = [Int:Int]{}
@@ -1802,63 +1802,63 @@ body_flat_function: fn(type_delta: [foundation.InternerDelta], value: ^^TFunc, a
     function_scratch_reset<Int>(^flat.plan.edges.values)
     swap(^flat.plan.edges.values, ^context.arena.local_rows)
     stmts_fitted: flat.plan.arena_stmts > 0
-    tree.symbols = flat.tree.symbols.move()
-    tree.templates = flat.tree.templates.move()
-    tree.computed = flat.tree.computed.move()
+    tree.symbols = ^^flat.tree.symbols
+    tree.templates = ^^flat.tree.templates
+    tree.computed = ^^flat.tree.computed
     precise_bind(^tree, program)
     loop_facts(type_delta, ^tree, owned_value.is_scalar, program, context)
     tree = body_mod.tree_sealed(tree, true, stmts_fitted)
     flags: if owned_value.synthetic { body_flat_func_flags(program.registration_graph, owned_value.module_identity, owned_value.name, owned_value.source_span) } else { {is_cold: false, toolchain_entry: false} }
     foundation.FnBody{
-        name: owned_value.name.move(),
-        module_name: owned_value.module_name.move(),
+        name: ^^owned_value.name,
+        module_name: ^^owned_value.module_name,
         module_identity: owned_value.module_identity.copy(),
-        key: owned_value.key.move(),
-        source_file: owned_value.source_file.move(),
+        key: ^^owned_value.key,
+        source_file: ^^owned_value.source_file,
         source_span: owned_value.source_span.copy(),
-        failure_carrier: owned_value.failure_carrier.move(),
-        effects: owned_value.effects.move(),
+        failure_carrier: ^^owned_value.failure_carrier,
+        effects: ^^owned_value.effects,
         web_bucket: owned_value.web_bucket.copy(),
         web_marker: owned_value.web_marker.copy(),
-        endpoint: owned_value.endpoint.move(),
-        system_run: owned_value.system_run.move(),
+        endpoint: ^^owned_value.endpoint,
+        system_run: ^^owned_value.system_run,
         role: owned_value.role.copy(),
         visibility: owned_value.visibility.copy(),
-        foreign: owned_value.foreign.move(),
+        foreign: ^^owned_value.foreign,
         params: params,
-        web_param_reconstructions: owned_value.web_param_reconstructions.move(),
+        web_param_reconstructions: ^^owned_value.web_param_reconstructions,
         ret: owned_value.ret.copy(),
-        return_view_provenance: owned_value.return_view_provenance.move(),
-        generic_params: owned_value.generic_params.move(),
+        return_view_provenance: ^^owned_value.return_view_provenance,
+        generic_params: ^^owned_value.generic_params,
         is_main: owned_value.is_main,
         line: owned_value.line,
         synthetic: owned_value.synthetic,
         is_cold: flags.is_cold,
         toolchain_entry: flags.toolchain_entry,
         is_unsafe: owned_value.is_unsafe,
-        unsafe_gate: owned_value.unsafe_gate.move(),
+        unsafe_gate: ^^owned_value.unsafe_gate,
         is_pure: owned_value.is_pure,
         memo_bound: owned_value.memo_bound.copy(),
         memo_unbounded: owned_value.memo_unbounded,
         is_reactive: owned_value.is_reactive,
-        reactive_upgrades: owned_value.reactive_upgrades.move(),
+        reactive_upgrades: ^^owned_value.reactive_upgrades,
         is_inline: owned_value.is_inline,
         is_inline_always: owned_value.is_inline_always,
         is_scalar: owned_value.is_scalar,
-        kernel_proof: owned_value.kernel_proof.move(),
+        kernel_proof: ^^owned_value.kernel_proof,
         uses_stack_sentry: owned_value.uses_stack_sentry,
         max_depth: owned_value.max_depth,
         body: body,
-        kind: owned_value.kind.move(),
-        origin_facts: owned_value.origin_facts.move(),
-        typed_goals: owned_value.typed_goals.move(),
-        catch_alls: owned_value.catch_alls.move(),
-        index_proofs: owned_value.index_proofs.move(),
+        kind: ^^owned_value.kind,
+        origin_facts: ^^owned_value.origin_facts,
+        typed_goals: ^^owned_value.typed_goals,
+        catch_alls: ^^owned_value.catch_alls,
+        index_proofs: ^^owned_value.index_proofs,
         pre: pre,
-        effect_scope: owned_value.effect_scope.move(),
-        effect_scope_regions: owned_value.effect_scope_regions.move(),
-        unchecked_bounds: owned_value.unchecked_bounds.move(),
-        local_obligations: owned_value.local_obligations.move(),
+        effect_scope: ^^owned_value.effect_scope,
+        effect_scope_regions: ^^owned_value.effect_scope_regions,
+        unchecked_bounds: ^^owned_value.unchecked_bounds,
+        local_obligations: ^^owned_value.local_obligations,
         local_obligations_truncated: owned_value.local_obligations_truncated,
         tree: tree,
     }

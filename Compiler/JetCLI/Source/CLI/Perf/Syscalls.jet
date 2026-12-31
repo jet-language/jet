@@ -168,7 +168,7 @@ perf_syscalls_follow: fn(trace: loader.X64Trace, run: ^PerfTracedRun) -[FS.Read,
                 was: if former == thread { -1 } else { places.get(former) ?? -1 }
                 if was >= 0 && !tracees[was].gone {
                     ^_: open_calls.pop(at)
-                    if open_calls.pop(was) == .Val(entry) { open_calls[at] = entry.move() }
+                    if open_calls.pop(was) == .Val(entry) { open_calls[at] = ^^entry }
                     tracees[was].gone = true
                     live -= 1
                 }
@@ -281,7 +281,7 @@ perf_call_finish: fn(trace: loader.X64Trace, tracee: PerfTracee, entry: ^^PerfCa
     value: result.copy() ?? 0
     failed: result != None && value < 0 && value >= -4095
     ^parts: [String]{}
-    loop (index, shown) in entry.shown.move() {
+    loop (index, shown) in ^^entry.shown {
         if index >= args.len() || index >= kinds.len() { break }
         kind: kinds[index]
         arg: args[index]
@@ -412,9 +412,9 @@ perf_file_mode: fn(mode: Int) -> String {
 // mask took follow in hex. `zero` for no bits at all.
 perf_flags: fn(value: Int, masks: [Int], names: ^^[String], zero: ^^String) -> String {
     ^rest: value & 0xffffffff
-    if rest == 0 { return zero.move() }
+    if rest == 0 { return ^^zero }
     ^parts: [String]{}
-    loop (index, name) in names.move() {
+    loop (index, name) in ^^names {
         mask: masks[index]
         if rest & mask == mask {
             parts.push(name)
@@ -1155,7 +1155,7 @@ perf_traced_section: fn(calls: ^^[PerfTracedCall], processes: Int, left: Int, re
     ^sums: [PerfTracedSum]{}
     ^places: [String:Int]{}
     ^rows: [canonical_json.CanonicalJSON]{}
-    loop call in calls.move() {
+    loop call in ^^calls {
         key: "{call.pid} {call.number}"
         ^at: places.get(key) ?? -1
         if at < 0 {
@@ -1168,11 +1168,11 @@ perf_traced_section: fn(calls: ^^[PerfTracedCall], processes: Int, left: Int, re
         rows.push(
             canonical_json.CanonicalJSON.Object(
                 [canonical_json.JSONField]{
-                    {key: "args", value: canonical_json.CanonicalJSON.String(call.args.move())},
-                    {key: "name", value: canonical_json.CanonicalJSON.String(call.name.move())},
+                    {key: "args", value: canonical_json.CanonicalJSON.String(^^call.args)},
+                    {key: "name", value: canonical_json.CanonicalJSON.String(^^call.name)},
                     {key: "number", value: canonical_json.CanonicalJSON.Integer("{call.number}")},
                     {key: "pid", value: canonical_json.CanonicalJSON.Integer("{call.pid}")},
-                    {key: "result", value: canonical_json.CanonicalJSON.String(call.result.move())},
+                    {key: "result", value: canonical_json.CanonicalJSON.String(^^call.result)},
                     {key: "tid", value: canonical_json.CanonicalJSON.Integer("{call.tid}")},
                 },
             ),
@@ -1180,13 +1180,13 @@ perf_traced_section: fn(calls: ^^[PerfTracedCall], processes: Int, left: Int, re
     }
     sums.sort_by(fn(one: PerfTracedSum, other: PerfTracedSum) { (one.pid <=> other.pid).then(other.count <=> one.count).then(one.name <=> other.name) })
     ^totals: [canonical_json.CanonicalJSON]{}
-    loop sum in sums.move() {
+    loop sum in ^^sums {
         totals.push(
             canonical_json.CanonicalJSON.Object(
                 [canonical_json.JSONField]{
                     {key: "count", value: canonical_json.CanonicalJSON.Integer("{sum.count}")},
                     {key: "errors", value: canonical_json.CanonicalJSON.Integer("{sum.errors}")},
-                    {key: "name", value: canonical_json.CanonicalJSON.String(sum.name.move())},
+                    {key: "name", value: canonical_json.CanonicalJSON.String(^^sum.name)},
                     {key: "number", value: canonical_json.CanonicalJSON.Integer("{sum.number}")},
                     {key: "pid", value: canonical_json.CanonicalJSON.Integer("{sum.pid}")},
                 },
@@ -1196,14 +1196,14 @@ perf_traced_section: fn(calls: ^^[PerfTracedCall], processes: Int, left: Int, re
     traced: refused == 0
     value: canonical_json.CanonicalJSON.Object(
         [canonical_json.JSONField]{
-            {key: "calls", value: canonical_json.CanonicalJSON.Array(rows.move())},
+            {key: "calls", value: canonical_json.CanonicalJSON.Array(^^rows)},
             {key: "errno", value: if traced { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.Integer("{refused}") }},
             {key: "left", value: canonical_json.CanonicalJSON.Integer("{left}")},
             {key: "processes", value: canonical_json.CanonicalJSON.Integer("{processes}")},
             {key: "ptrace_scope", value: shared5.perf_counts_number(scope)},
             {key: "reason", value: if traced { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String(perf_syscalls_refusal(refused, scope)) }},
             {key: "status", value: canonical_json.CanonicalJSON.String(if traced { "traced" } else { "unavailable" })},
-            {key: "syscalls", value: canonical_json.CanonicalJSON.Array(totals.move())},
+            {key: "syscalls", value: canonical_json.CanonicalJSON.Array(^^totals)},
         },
     )
     shared5_mod.TraceReceiptSection{name: "syscalls", type_name: "JetPerfSyscalls", digest: canonical_json.json_sha256(value), value: value}

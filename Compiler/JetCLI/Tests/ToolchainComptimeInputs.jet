@@ -27,7 +27,7 @@ toolchain_inputs_test_write: fn(path: String, text: String) {
 // The comptime input host of the file `file`, over the real transport, with
 // the toolchain tree `tree`.
 toolchain_inputs_test_adapter: fn(file: String, tree: ^^shared4.ToolchainTree?, log: Sender<shared4.ComptimeInputRecord>) -> comptime_inputs.ComptimeInputs {
-    comptime_inputs.ComptimeInputs{inputs: identity.shared_build_inputs(shared5.BuildInputs{}), base_dir: cli_files.dirname(file), log: Val(log.copy()), file: file.copy(), toolchain: tree.move()}
+    comptime_inputs.ComptimeInputs{inputs: identity.shared_build_inputs(shared5.BuildInputs{}), base_dir: cli_files.dirname(file), log: Val(log.copy()), file: file.copy(), toolchain: ^^tree}
 }
 
 toolchain_inputs_test_text: fn(adapter: ^comptime_inputs.ComptimeInputs, builtin: String, path: String) -> foundation.TComptimeValue {
@@ -62,7 +62,7 @@ toolchain_inputs_test_refused: fn(adapter: ^comptime_inputs.ComptimeInputs, buil
     if toolchain_inputs_test_text(^member, "embed_file", "toolchain:Data/table.txt") == .String(text) {
         assert_eq(text, "row\n")
     } else { panic("embed_file gives text") }
-    ^dep: toolchain_inputs_test_adapter("{root}/Dep/Nested/lib.jet", member.toolchain.move(), log)
+    ^dep: toolchain_inputs_test_adapter("{root}/Dep/Nested/lib.jet", ^^member.toolchain, log)
     if toolchain_inputs_test_text(^dep, "find", "toolchain:Data/rows/*.txt") == .List(values) {
         assert_eq(values.len(), 2)
         if values[0] == .String(first) { assert_eq(first, "Data/rows/a.txt") } else {
@@ -70,10 +70,10 @@ toolchain_inputs_test_refused: fn(adapter: ^comptime_inputs.ComptimeInputs, buil
         }
     } else { panic("find gives a list") }
     // One tree, its packages named once.
-    tree: dep.toolchain.move() ?? panic("toolchain tree missing")
+    tree: ^^dep.toolchain ?? panic("toolchain tree missing")
     assert_eq(tree.packages.len(), 1)
     assert_eq(tree.packages[0].directories, [String]{"{root}/Compiler", "{root}/Compiler/Member", "{root}/Dep"})
-    member.toolchain = Val(tree.move())
+    member.toolchain = Val(^^tree)
     read: shared5.comptime_inputs_read(logged)
     names: [loop record in read { record.path.copy() }]
     assert_eq(names, [String]{"toolchain:Data/table.txt", "toolchain:Data/rows/a.txt", "toolchain:Data/rows/b.txt", "toolchain:Data/rows/*.txt"})
@@ -81,16 +81,16 @@ toolchain_inputs_test_refused: fn(adapter: ^comptime_inputs.ComptimeInputs, buil
     assert_eq(read[3].file, "{root}/Data/rows/*.txt")
     assert_eq(read[3].glob, "Data/rows/*.txt")
     assert_eq(toolchain_inputs_test_refused(^member, "embed_file", "toolchain:Data/escape.txt"), "E0955")
-    ^vendored: toolchain_inputs_test_adapter("{root}/Vendored/main.jet", member.toolchain.move(), log)
+    ^vendored: toolchain_inputs_test_adapter("{root}/Vendored/main.jet", ^^member.toolchain, log)
     assert_eq(toolchain_inputs_test_refused(^vendored, "embed_file", "toolchain:Data/table.txt"), "E0945")
     assert_eq(toolchain_inputs_test_refused(^vendored, "find", "toolchain:Data/rows/*.txt"), "E0945")
-    ^tool: toolchain_inputs_test_adapter("{root}/Compiler/Tool/main.jet", vendored.toolchain.move(), log)
+    ^tool: toolchain_inputs_test_adapter("{root}/Compiler/Tool/main.jet", ^^vendored.toolchain, log)
     assert_eq(toolchain_inputs_test_refused(^tool, "embed_file", "toolchain:Data/table.txt"), "E0945")
-    ^outside: toolchain_inputs_test_adapter("{made}-outside/main.jet", tool.toolchain.move(), log)
+    ^outside: toolchain_inputs_test_adapter("{made}-outside/main.jet", ^^tool.toolchain, log)
     assert_eq(toolchain_inputs_test_refused(^outside, "embed_file", "toolchain:Data/table.txt"), "E0945")
     ^untreed: toolchain_inputs_test_adapter("{root}/Compiler/Member/main.jet", None, log)
     assert_eq(toolchain_inputs_test_refused(^untreed, "embed_bytes", "toolchain:Data/table.txt"), "E0945")
-    member.toolchain = outside.toolchain.move()
+    member.toolchain = ^^outside.toolchain
     assert_eq(toolchain_inputs_test_refused(^member, "embed_file", "beside.txt"), "E0955")
     cli_files.remove_all(made) !! panic("test root cleanup")
     cli_files.remove_all("{made}-outside") !! panic("test outside cleanup")

@@ -34,8 +34,8 @@ ComptimeBodyResult: struct {
 
 // `result` with the registration graph moved back into it.
 comptime_body_returning: fn(result: ^^ComptimeBodyResult, registration: ^^shared3.RegistrationGraph) -> ComptimeBodyResult {
-    ^owned: result.move()
-    owned.registration = Val(registration.move())
+    ^owned: ^^result
+    owned.registration = Val(^^registration)
     owned
 }
 
@@ -48,10 +48,10 @@ comptime_body_result: fn(
     soft_stop: Bool,
 ) -> ComptimeBodyResult {
     ComptimeBodyResult{
-        graph: graph.move(),
-        values: values.move(),
-        functions: functions.move(),
-        trace: trace.move(),
+        graph: ^^graph,
+        values: ^^values,
+        functions: ^^functions,
+        trace: ^^trace,
         complete: complete,
         soft_stop: soft_stop,
         internal_problem: None,
@@ -297,13 +297,13 @@ comptime_body_stage: fn(
     // recheck reads only their declarations, so their checked bodies, the
     // graph's merged rows and its name facts are freed here, before it checks
     // every body again.
-    retired: graph.move()
+    retired: ^^graph
     shared3.ComptimeDeclarationStage{
-        modules: check_program.stage_declaration_modules(retired.modules.move()),
+        modules: check_program.stage_declaration_modules(^^retired.modules),
         imports: stage.imports.copy(),
         package_policies: stage.package_policies.copy(),
         names: shared3.name_facts_empty(),
-        sources: sources.move(),
+        sources: ^^sources,
         diagnostics: stage.diagnostics.copy(),
         complete: stage.complete,
     }
@@ -356,11 +356,11 @@ comptime_body_pass: fn(
     carried_staging: ^[shared4.ComptimeStaging],
     core_cache: ^shared3.CoreBodiesCache,
 ) -> ComptimeBodyResult Err! {
-    ^registration: graph.move()
-    ^current_graph: initial_graph.move()
-    ^values: initial_values.move()
-    ^functions: initial_functions.move()
-    ^trace: initial_trace.move()
+    ^registration: ^^graph
+    ^current_graph: ^^initial_graph
+    ^values: ^^initial_values
+    ^functions: ^^initial_functions
+    ^trace: ^^initial_trace
     if current_graph.modules.len() != registration.modules.len() {
         return comptime_body_returning(
             comptime_body_failure(
@@ -459,7 +459,7 @@ comptime_body_pass: fn(
     }
     if run_sources.len() == 0 && default_aliases.len() > 0 {
         ^trail: shared3.graph_trail_init()
-        values.extend(ahead.values.move())
+        values.extend(^^ahead.values)
         landed: param_defaults.run_default_aliases_land(default_aliases, ^values)
         if landed == 0 && ahead_count == 0 {
             stall: comptime_body_stall(diagnostics, current_graph.modules, registration.module_table, pending[0].name, pending[0].source_file)
@@ -486,12 +486,12 @@ comptime_body_pass: fn(
             pass,
             ^core_cache,
         )!
-        registration = rechecked_cached.graph.move()
+        registration = ^^rechecked_cached.graph
         comptime_precheck.graph_trail_undo(^registration, ^trail)
         return comptime_body_pass(
             registration,
             stage,
-            rechecked_cached.result.move(),
+            ^^rechecked_cached.result,
             values,
             functions,
             trace,
@@ -515,7 +515,7 @@ comptime_body_pass: fn(
         ^ahead_run: shared4.comptime_run_result([shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, shared4.empty_compile_trace(), true, false)
         ahead_run.functions = foundation.compiler_take_rows<shared3.ComptimeFunctionResult>(^functions)
         ahead_run.values = foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values)
-        ahead_run.move()
+        ^^ahead_run
     } else {
         trace_body_begin(request.trace_sink, "comptime.body.run", run_sources, pass)
         ^memory_plan: [shared3.Plan]{}
@@ -528,27 +528,27 @@ comptime_body_pass: fn(
         reuse_staging: shared4.comptime_reuse_layouts(^carried_staging, current_graph.modules.len(), body_types, body_impls, values.len())
         lent_declared: if reuse_staging { [shared3.GraphModuleResult]{} } else { replace(^current_graph.modules, [shared3.GraphModuleResult]{}) }
         returned: shared4.run_comptime_carried(registration, lent_declared, None, ^^run_sources, foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values), ^functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache, prior_failed: shared4.has_errors2(diagnostics))!
-        ^evaluated: returned.run.move()
+        ^evaluated: ^^returned.run
         if !reuse_staging { current_graph.modules = replace(^evaluated.declared, [shared3.GraphModuleResult]{}) }
         carried_staging = replace(^evaluated.carried_staging, [shared4.ComptimeStaging]{})
         shared4.comptime_diagnostics_add(^diagnostics, run_diagnostics)
         shared4.trace_step_end(request.trace_sink, "comptime.body.run", run_source_count)
-        registration = returned.graph.move()
+        registration = ^^returned.graph
         comptime_trace_append(^trace, ^evaluated.trace)
-        evaluated.move()
+        ^^evaluated
     }
     if run.soft_stop {
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
-        return comptime_body_returning(comptime_body_result(current_graph, run.values.move(), run.functions.move(), ^^trace, false, true), registration)
+        return comptime_body_returning(comptime_body_result(current_graph, ^^run.values, ^^run.functions, ^^trace, false, true), registration)
     }
     if !run.complete {
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
-        return comptime_body_returning(comptime_body_failure(current_graph, run.values.move(), run.functions.move(), ^^trace, run.internal_problem), registration)
+        return comptime_body_returning(comptime_body_failure(current_graph, ^^run.values, ^^run.functions, ^^trace, run.internal_problem), registration)
     }
-    run.values.extend(ahead.values.move())
+    run.values.extend(^^ahead.values)
     if run.values.len() <= earlier_count {
         rollback_functions(^functions, ^run.functions, earlier_fn_count)
-        values = run.values.move()
+        values = ^^run.values
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
         // Keep-going can finish a batch with every pending item refused.
         // An error of the batch or of an earlier stage explains the missing
@@ -566,9 +566,9 @@ comptime_body_pass: fn(
         )
     }
     param_defaults.run_default_cache_merge(^default_cache, batch_primaries)
-    ^earlier_functions: functions.move()
-    values = run.values.move()
-    functions = run.functions.move()
+    ^earlier_functions: ^^functions
+    values = ^^run.values
+    functions = ^^run.functions
     ^_: param_defaults.run_default_aliases_land(default_aliases, ^values)
     rejected: land_rules(^registration, batches, ^values, earlier_count)
     // A pass that ran only rules, none of which rejected a call or kept a
@@ -587,11 +587,11 @@ comptime_body_pass: fn(
     prior_checks: prior_functions(earlier_functions, functions, earlier_fn_count)
     splice: local_splice.local_value_splice(^td_splice, registration, ^run.trail, ^current_graph, body_sources, earlier_count, prior_checks, ^values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink)!
     shared4.trace_step_end(request.trace_sink, "comptime.body.splice", body_sources.len())
-    registration = splice.graph.move()
+    registration = ^^splice.graph
     if splice.spliced {
-        if full_input.move() == .Val(unspliced) {
+        if ^^full_input == .Val(unspliced) {
             full: recheck_comptime_bodies(registration, ^run.trail, stage, unspliced, body_sources, values, functions, request, pass, ^core_cache)!
-            registration = full.graph.move()
+            registration = ^^full.graph
             differences: recheck_differences(current_graph, full.result, registration.module_table)
             if differences.len() > 0 {
                 lines: differences.join("\n")
@@ -641,12 +641,12 @@ comptime_body_pass: fn(
         pass,
         ^core_cache,
     )!
-    registration = rechecked.graph.move()
+    registration = ^^rechecked.graph
     comptime_precheck.graph_trail_undo(^registration, ^run.trail)
     comptime_body_pass(
         registration,
         stage,
-        rechecked.result.move(),
+        ^^rechecked.result,
         values,
         functions,
         trace,
@@ -901,7 +901,7 @@ priv ReasonSpliceJob: struct {
 }
 
 priv reason_splice_chunk: fn(failures: [Int:Int], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, jobs: ^^[ReasonSpliceJob]) -> [ReasonSpliceJob] {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     loop i in 0..<owned.len() {
         local_splice.landed_splice_reasons(^owned[i].checked, ^owned[i].keys, failures, values, landed, host_sites)
     }
@@ -1024,7 +1024,7 @@ priv recheck_landed: fn(
                 m: pending_modules[slot]
                 checked_row: replace(^bodies.modules[m], shared3.graph_module_result_empty())
                 keys_row: replace(^pending_keys[slot], [String]{})
-                buckets[i % reason_ways].push(ReasonSpliceJob{slot: slot, module_row: m, checked: checked_row.move(), keys: keys_row.move()})
+                buckets[i % reason_ways].push(ReasonSpliceJob{slot: slot, module_row: m, checked: ^^checked_row, keys: ^^keys_row})
             }
             ^done_reasons: [[ReasonSpliceJob]]{}
             reason_splice_parts(failures, values, landed, host_sites, ^buckets, ^done_reasons)
@@ -1032,8 +1032,8 @@ priv recheck_landed: fn(
                 ^chunk: done_reasons.pop() ?? break
                 loop {
                     job: chunk.pop() ?? break
-                    ^_: replace(^bodies.modules[job.module_row], job.checked.move())
-                    pending_keys[job.slot] = job.keys.move()
+                    ^_: replace(^bodies.modules[job.module_row], ^^job.checked)
+                    pending_keys[job.slot] = ^^job.keys
                 }
             }
         }
@@ -1044,7 +1044,7 @@ priv recheck_landed: fn(
             owners.push(replace(^pending_keys[slot], [String]{}))
         }
     }
-    if dirty_modules.len() == 0 && declaration_modules.len() == 0 { return graph.move() }
+    if dirty_modules.len() == 0 && declaration_modules.len() == 0 { return ^^graph }
     declaration_modules.sort()
     ^td_dirty: [foundation.InternerDelta]{}
     dirtied = true
@@ -1076,16 +1076,16 @@ carried_lend: fn(carried: ^[shared3.PassFacts]) -> LentFacts {
     if carried.len() == 0 { return lent }
     facts: replace(^carried[0], shared3.pass_facts_new())
     carried.clear()
-    lent.memory_plan.push(facts.memory_plan.move())
-    lent.graph_facts = Val(shared3.ComptimeGraphFacts{boxed_edges: facts.boxed_edges.move(), copy_facts: facts.copy_facts.move()})
-    lent.fixed_length_write_params = facts.fixed_length_write_params.move()
+    lent.memory_plan.push(^^facts.memory_plan)
+    lent.graph_facts = Val(shared3.ComptimeGraphFacts{boxed_edges: ^^facts.boxed_edges, copy_facts: ^^facts.copy_facts})
+    lent.fixed_length_write_params = ^^facts.fixed_length_write_params
     lent.values_carried = facts.values_carried
-    lent.body_values = facts.body_values.move()
-    lent.constant_values = facts.constant_values.move()
+    lent.body_values = ^^facts.body_values
+    lent.constant_values = ^^facts.constant_values
     lent.checked_types_carried = facts.checked_types_carried
-    lent.checked_types = facts.checked_types.move()
-    lent.checked_type_names = facts.checked_type_names.move()
-    lent.checked_type_name_rows = facts.checked_type_name_rows.move()
+    lent.checked_types = ^^facts.checked_types
+    lent.checked_type_names = ^^facts.checked_type_names
+    lent.checked_type_name_rows = ^^facts.checked_type_name_rows
     lent.has_computed_fields = facts.has_computed_fields
     lent
 }
@@ -1094,12 +1094,12 @@ carried_lend: fn(carried: ^[shared3.PassFacts]) -> LentFacts {
 // `carried`, with the graph facts the run handed back (`returned`), which a
 // run hands back on every exit.
 carried_return: fn(carried: ^[shared3.PassFacts], lent: ^^LentFacts, returned: ^^shared3.ComptimeGraphFacts) {
-    ^owned: lent.move()
+    ^owned: ^^lent
     if owned.memory_plan.len() == 0 { return }
     plan: replace(^owned.memory_plan[0], shared3.plan_new())
     owned.memory_plan.clear()
-    graph_facts: returned.move()
-    carried.push(shared3.PassFacts{memory_plan: plan.move(), fixed_length_write_params: owned.fixed_length_write_params.move(), boxed_edges: graph_facts.boxed_edges.move(), copy_facts: graph_facts.copy_facts.move(), values_carried: owned.values_carried, body_values: owned.body_values.move(), constant_values: owned.constant_values.move(), checked_types_carried: owned.checked_types_carried, checked_types: owned.checked_types.move(), checked_type_names: owned.checked_type_names.move(), checked_type_name_rows: owned.checked_type_name_rows.move(), has_computed_fields: owned.has_computed_fields})
+    graph_facts: ^^returned
+    carried.push(shared3.PassFacts{memory_plan: ^^plan, fixed_length_write_params: ^^owned.fixed_length_write_params, boxed_edges: ^^graph_facts.boxed_edges, copy_facts: ^^graph_facts.copy_facts, values_carried: owned.values_carried, body_values: ^^owned.body_values, constant_values: ^^owned.constant_values, checked_types_carried: owned.checked_types_carried, checked_types: ^^owned.checked_types, checked_type_names: ^^owned.checked_type_names, checked_type_name_rows: ^^owned.checked_type_name_rows, has_computed_fields: owned.has_computed_fields})
 }
 
 // JET_RECHECK_VERIFY (JetDriverCompileRequest.recheck_verify) for the values
@@ -1190,12 +1190,12 @@ comptime_diagnostics_add: fn(diagnostics: ^[foundation.Diagnostic], incoming: [f
         merged.push(earlier.pop() ?? break)
     }
     merged.reverse()
-    diagnostics = merged.move()
+    diagnostics = ^^merged
 }
 
 // A run returns its one graph on every exit, with later edits in its trail.
 comptime_take_registration: fn(finished: ^^shared3.RegistrationGraph?, partial: ^^shared3.RegistrationGraph?) -> shared3.RegistrationGraph {
-    finished.move() ?? (partial.move() ?? panic("a comptime run lost its registration graph"))
+    ^^finished ?? (^^partial ?? panic("a comptime run lost its registration graph"))
 }
 
 // Whether the body recheck or the checked-text validation evaluates over
@@ -1261,8 +1261,8 @@ validate_dsl: fn(
     diagnostics: ^[foundation.Diagnostic],
     core_cache: ^shared3.CoreBodiesCache,
 ) -> ComptimeBodyResult Err! {
-    ^registration: graph.move()
-    ^checked_graph: initial_graph.move()
+    ^registration: ^^graph
+    ^checked_graph: ^^initial_graph
     ^sources: [shared3.ComptimeItemSource]{}
     ^known: shared3.ComptimeKeySet{}
     loop module_index in 0..<checked_graph.modules.len() {
@@ -1275,9 +1275,9 @@ validate_dsl: fn(
     if sources.len() == 0 {
         return comptime_body_returning(comptime_body_result(checked_graph, ^^initial_values, ^^initial_functions, ^^initial_trace, true, false), registration)
     }
-    held_values: initial_values.move()
-    held_functions: initial_functions.move()
-    ^trace: initial_trace.move()
+    held_values: ^^initial_values
+    held_functions: ^^initial_functions
+    ^trace: ^^initial_trace
     ^memory_plan: [shared3.Plan]{}
     ^run_diagnostics: [foundation.Diagnostic]{}
     lent_declared: replace(^checked_graph.modules, [shared3.GraphModuleResult]{})
@@ -1293,20 +1293,20 @@ validate_dsl: fn(
         ^memory_plan,
         ^core_cache,
     )!
-    checked_graph.modules = run.declared.move()
+    checked_graph.modules = ^^run.declared
     comptime_diagnostics_add(^diagnostics, run_diagnostics)
-    finished_registration: run.graph.move()
+    finished_registration: ^^run.graph
     run.graph = None
-    partial_registration: run.partial_graph.move()
+    partial_registration: ^^run.partial_graph
     run.partial_graph = None
     registration = comptime_take_registration(finished_registration, partial_registration)
     comptime_precheck.graph_trail_undo(^registration, ^run.trail)
     comptime_trace_append(^trace, ^run.trace)
     if run.soft_stop {
-        return comptime_body_returning(comptime_body_result(checked_graph, run.values.move(), run.functions.move(), ^^trace, false, true), registration)
+        return comptime_body_returning(comptime_body_result(checked_graph, ^^run.values, ^^run.functions, ^^trace, false, true), registration)
     }
     if !run.complete {
-        ^result: comptime_body_result(checked_graph, run.values.move(), run.functions.move(), ^^trace, false, false)
+        ^result: comptime_body_result(checked_graph, ^^run.values, ^^run.functions, ^^trace, false, false)
         result.internal_problem = run.internal_problem.copy()
         if result.internal_problem == None && !has_errors2(diagnostics) {
             result.internal_problem = Val("checked text evaluation did not return a complete validation or diagnostic")
@@ -1317,8 +1317,8 @@ validate_dsl: fn(
         return comptime_body_returning(
             comptime_body_failure(
                 checked_graph,
-                run.values.move(),
-                run.functions.move(),
+                ^^run.values,
+                ^^run.functions,
                 ^^trace,
                 Val(problem),
             ),
@@ -1326,7 +1326,7 @@ validate_dsl: fn(
         )
     }
     registration = merged_names(^checked_graph, registration, request.compiler_threads)!
-    comptime_body_returning(comptime_body_result(checked_graph, run.values.move(), run.functions.move(), ^^trace, true, false), registration)
+    comptime_body_returning(comptime_body_result(checked_graph, ^^run.values, ^^run.functions, ^^trace, true, false), registration)
 }
 
 // The same publication frontier spans user bodies, generated bodies and
@@ -1362,7 +1362,7 @@ land_body_comptime: fn(
     dirtied: ^Bool,
     landed_diagnostics: ^[foundation.Diagnostic],
 ) -> shared3.RegistrationGraph Err! {
-    ^registration: graph.move()
+    ^registration: ^^graph
     if landing.stopped { return registration }
     trace_step_begin(request.trace_sink, "comptime.land.body.open")
     is_open: finalize.body_comptime_open(bodies, stage, functions, registration.keep_going)
@@ -1446,21 +1446,21 @@ land_body_comptime: fn(
             // No evaluator or staging needed for ahead values and aliases.
             if ahead.values.len() == 0 && default_aliases.len() == 0 { break }
             ^landed: foundation.compiler_take_rows<shared3.ComptimeItemValue>(^values)
-            landed.extend(ahead.values.move())
+            landed.extend(^^ahead.values)
             ^_: param_defaults.run_default_aliases_land(default_aliases, ^landed)
             if landed.len() == old_values_len {
-                values = landed.move()
+                values = ^^landed
                 break
             }
             registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
-            values = landed.move()
+            values = ^^landed
             if dirtied { break }
             skip
         }
         ^run_diagnostics: [foundation.Diagnostic]{}
         held_demand: local_splice.demand_snapshot(^registration)
         ^lent: carried_lend(^bodies.carried)
-        graph_facts: lent.graph_facts.move()
+        graph_facts: ^^lent.graph_facts
         lent.graph_facts = None
         reuse_staging: comptime_reuse_layouts(^landing.staging, bodies.modules.len(), body_types, body_impls, values.len())
         lent_declared: if reuse_staging { [shared3.GraphModuleResult]{} } else { replace(^bodies.modules, [shared3.GraphModuleResult]{}) }
@@ -1482,23 +1482,23 @@ land_body_comptime: fn(
             prior_failed: body_failed,
         )!
         trace_step_end(request.trace_sink, "comptime.body.run", run_source_count)
-        ^run: returned.run.move()
-        if !reuse_staging { bodies.modules = run.declared.move() }
-        landing.staging = run.carried_staging.move()
-        carried_return(^bodies.carried, lent, run.graph_facts.move())
-        registration = returned.graph.move()
+        ^run: ^^returned.run
+        if !reuse_staging { bodies.modules = ^^run.declared }
+        landing.staging = ^^run.carried_staging
+        carried_return(^bodies.carried, lent, ^^run.graph_facts)
+        registration = ^^returned.graph
         ^_: shared3.demand_swap(^registration, held_demand)
         if run.soft_stop || !run.complete || run.values.len() <= old_values_len || has_errors2(run_diagnostics) {
             // A partial run must not publish a prefix of this frontier.
             loop run.values.len() > old_values_len { ^_: run.values.pop() }
             rollback_functions(^functions, ^run.functions, old_fn_len)
-            values = run.values.move()
+            values = ^^run.values
             comptime_precheck.graph_trail_undo(^registration, ^run.trail)
             landing.staging = [ComptimeStaging]{}
             landing.stopped = true
             break
         }
-        run.values.extend(ahead.values.move())
+        run.values.extend(^^ahead.values)
         declarations_changed: loop vi in old_values_len..<run.values.len() {
             if run.values[vi].kind != shared3.ComptimeItemKind.BodyExpression { break true }
         } ?? false
@@ -1507,8 +1507,8 @@ land_body_comptime: fn(
         // The speculative graph edits were undone. Publish any new
         // constant types on the finalization's own rollback trail.
         if declarations_changed { shared3.comptime_graph_apply_values(^registration, run.values, ^graph_trail, old_values_len) }
-        ^next_values: run.values.move()
-        ^next_functions: run.functions.move()
+        ^next_values: ^^run.values
+        ^next_functions: ^^run.functions
         ^_: param_defaults.run_default_aliases_land(default_aliases, ^next_values)
         ^_: land_rules(^registration, batches, ^next_values, old_values_len)
         param_defaults.run_default_cache_merge(^landing.defaults, batch_primaries)
@@ -1520,8 +1520,8 @@ land_body_comptime: fn(
         trace_step_begin(request.trace_sink, "comptime.body.dirty")
         registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
         trace_step_end(request.trace_sink, "comptime.body.dirty", next_values.len() - old_values_len)
-        values = next_values.move()
-        functions = next_functions.move()
+        values = ^^next_values
+        functions = ^^next_functions
         comptime_trace_append(^trace, ^run.trace)
         // Run generated waves before examining any replacement's new sites.
         if dirtied { break }
@@ -1548,14 +1548,14 @@ verify_landed_values: fn(
     request: CompileRequest,
     core_cache: ^shared3.CoreBodiesCache,
 ) -> VerifiedValues Err! {
-    ^registration: graph.move()
+    ^registration: ^^graph
     held: shared3.demand_swap(^registration, start)
-    registration.core_stand_ins = stand_ins.move()
+    registration.core_stand_ins = ^^stand_ins
     ^trail: shared3.graph_trail_init()
     shared3.comptime_graph_apply_values(^registration, values, ^trail)
     ^td_f: [foundation.InternerDelta]{}
     full: finalize.graph2(^td_f, registration, ^trail, stage, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, false, None)!
-    registration = full.graph.move()
+    registration = ^^full.graph
     comptime_precheck.graph_trail_undo(^registration, ^trail)
     registration.core_stand_ins = None
     ^_: shared3.demand_swap(^registration, held)
@@ -1568,6 +1568,6 @@ verify_landed_values: fn(
     } else {
         String?{None}
     }
-    VerifiedValues{registration: registration.move(), problem: problem}
+    VerifiedValues{registration: ^^registration, problem: problem}
 }
 }

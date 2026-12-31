@@ -756,7 +756,7 @@ priv device_cell_replace: fn(store: String, cell: Shared<LiveCell>, expected: [U
     }
     ^held: cell.guard_edit()
     if held.value.bytes != expected { return false }
-    held.value.bytes = replacement.move()
+    held.value.bytes = ^^replacement
     true
 }
 
@@ -1047,7 +1047,7 @@ priv links_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
     }
     ^cell: LINKS_CELL.guard_edit()
     if cell.value.bytes != expected { return false }
-    cell.value.bytes = replacement.move()
+    cell.value.bytes = ^^replacement
     true
 }
 
@@ -2169,7 +2169,7 @@ priv(package) page_stream: module {
     start: fn(view: ^^fn() -[Net, FS.Read, State]> UINode?, after_ns: Int, to: ^^AppPageTo) -> AppPageStart {
         app_install_live_hooks()
         reads: reactive.live_page.open()
-        held_view: Shared{AppPageView{run: view.move()}}
+        held_view: Shared{AppPageView{run: ^^view}}
         ^shown: app_page_draw(reads, held_view) ?? return AppPageStart.Missing
         { sender: ends, receiver: ended }: channel<AppPageRead>(capacity: C_PAGE_ENDS)
         // A task of its own keeps the time: a server runs a handler shielded,
@@ -2698,7 +2698,7 @@ priv(package) transactions: module {
         ^runs: CALLS.guard_edit()
         loop index in 0..<runs.value.runs.len() {
             if runs.value.runs[index].id == call {
-                runs.value.runs[index].joins.push(CallJoin{ready: ready.move(), end: end.move(), outbox: outbox.move()})
+                runs.value.runs[index].joins.push(CallJoin{ready: ^^ready, end: ^^end, outbox: ^^outbox})
                 return
             }
         }
@@ -2894,14 +2894,14 @@ priv(package) transactions: module {
         // The blobs the call kept stay once it ends (`uploads_finish`).
         uploads_committed(call)
         if ended.joins.len() == 0 {
-            loop job in ended.jobs.move() { job_start(job, "", None, 0) }
+            loop job in ^^ended.jobs { job_start(job, "", None, 0) }
             return {accepted: true, partial: None}
         }
         // The jobs' runs share the first store's outbox.
         first: ended.joins.remove(0, .Slot) ?? return {accepted: true, partial: None}
-        outbox: jobs_store(first.outbox.move(), false)
+        outbox: jobs_store(^^first.outbox, false)
         ^at: 0
-        loop job in ended.jobs.move() {
+        loop job in ^^ended.jobs {
             job_start(job, keys[at].copy(), Val(outbox.copy()), 0)
             at += 1
         }
@@ -3476,7 +3476,7 @@ App: struct {
             panic("background work runs every positive duration, not every {every.ns}ns")
         }
         ^held: APP_GRAPH.guard_edit()
-        held.value.backgrounds.push(AppBackground{every_ns: every.ns, at_login: at_login, run: Shared{AppBackgroundRun{run: run.move()}}})
+        held.value.backgrounds.push(AppBackground{every_ns: every.ns, at_login: at_login, run: Shared{AppBackgroundRun{run: ^^run}}})
         self.copy()
     }
 
@@ -3497,7 +3497,7 @@ App: struct {
     /// ```
     tray: fn(self, icon: String, make_items: ^^fn() -> [MenuItem] Notice!) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.tray = Val(AppTray{icon: icon.copy(), menu: Shared{AppTrayMenu{menu: make_items.move()}}})
+        held.value.tray = Val(AppTray{icon: icon.copy(), menu: Shared{AppTrayMenu{menu: ^^make_items}}})
         self.copy()
     }
 
@@ -3520,7 +3520,7 @@ App: struct {
     /// ```
     menu_bar: fn(self, menus: ^^fn() -> [Menu] Notice!) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.menu_bar = Val(Shared{AppMenuBar{menus: menus.move()}})
+        held.value.menu_bar = Val(Shared{AppMenuBar{menus: ^^menus}})
         self.copy()
     }
 
@@ -3544,7 +3544,7 @@ App: struct {
     /// graph.title // => Crew
     /// ```
     lifecycle: fn(self, on_resume: ^^fn() Notice!) -> App {
-        resumer: Shared{AppResume{run: on_resume.move()}}
+        resumer: Shared{AppResume{run: ^^on_resume}}
         ^held: APP_LIFECYCLE.guard_edit()
         if held.value.scope == None { held.value.scope = Val(event.scope()) }
         held.value.adapted = true
@@ -3667,7 +3667,7 @@ App: struct {
     #Recorded
     __screen: fn<V>(self, path: String, state_key: String, query: [String], is_signed_in: Bool, open: ^^fn(App, [String:String]) -> UINode?) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.screens.push(AppScreen{path: path.copy(), state: state_key.copy(), query: query.copy(), signed_in: is_signed_in, open: Shared{AppOpen{run: open.move()}}})
+        held.value.screens.push(AppScreen{path: path.copy(), state: state_key.copy(), query: query.copy(), signed_in: is_signed_in, open: Shared{AppOpen{run: ^^open}}})
         self.copy()
     }
 
@@ -3679,7 +3679,7 @@ App: struct {
     // `window_ns` from one address, which a server keeps, doesn't apply.
     __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int) -> App {
         ^held: APP_GRAPH.guard_edit()
-        held.value.endpoints[path] = AppEndpoint{answer: Val(Shared{AppAnswer{run: answer.move()}})}
+        held.value.endpoints[path] = AppEndpoint{answer: Val(Shared{AppAnswer{run: ^^answer}})}
         self.copy()
     }
 
@@ -4771,7 +4771,7 @@ priv AppMenuRun: struct {
 /// ```
 item: fn(label: String, run: ^^fn() Notice!, key: String{""}, enabled: Bool{true}) -> MenuItem {
     _: app_menu_shortcut(key)
-    MenuItem{label: label.copy(), kind: .Item, key: key.copy(), enabled: enabled, run: Shared{AppMenuRun{run: run.move()}}}
+    MenuItem{label: label.copy(), kind: .Item, key: key.copy(), enabled: enabled, run: Shared{AppMenuRun{run: ^^run}}}
 }
 
 /// A separator line between items.
@@ -6574,7 +6574,7 @@ priv AppDropRun: struct {
 // `types`, to `on_drop`.
 priv app_drop_target: fn(body: UINode, types: [FileType], on_drop: ^^fn([PickedFile]) Notice!) -> UINode {
     held: APP_DROPS.guard_edit()
-    held.value.push(AppDrop{types: types.copy(), run: Shared{AppDropRun{run: on_drop.move()}}})
+    held.value.push(AppDrop{types: types.copy(), run: Shared{AppDropRun{run: ^^on_drop}}})
     body.__taking_files(held.value.len())
 }
 
@@ -6588,7 +6588,7 @@ priv app_undroppable: fn(body: UINode) -> UINode {
 // to `on_drop` (`UINode.__taking_web_files`): a drop of files on it clicks
 // a handler that takes them from the page (`app_drop_web_run`).
 priv app_drop_web: fn(body: UINode, types: [FileType], on_drop: ^^fn([PickedFile]) Notice!) -> UINode {
-    target: AppDrop{types: types.copy(), run: Shared{AppDropRun{run: on_drop.move()}}}
+    target: AppDrop{types: types.copy(), run: Shared{AppDropRun{run: ^^on_drop}}}
     body.__taking_web_files(ui.button("", fn() { app_drop_web_run(target) }))
 }
 
@@ -6919,7 +6919,7 @@ priv APP_DRAG_SLOP: 4
 
 // `on_drop` taking the encoded value it is given, decoded as a `V`.
 priv app_zone_decoding: fn<V: Decode>(on_drop: ^^fn(V) Notice!) -> (fn(Dyn) Notice!) {
-    run: on_drop.move()
+    run: ^^on_drop
     fn(tree: Dyn) Notice! {
         value: tree.decode<V>() !! return Err(Notice{text: "Couldn't take what was dropped.", detail_text: "Drop decode failed: {err:Debug}"})
         run(value)!
@@ -6937,7 +6937,7 @@ priv app_drag_source: fn(body: UINode, value: Dyn, kind: Type, label: String) ->
 // `run`.
 priv app_zone_target: fn(body: UINode, label: String, kind: Type, run: ^^fn(Dyn) Notice!) -> UINode {
     held: APP_ZONES.guard_edit()
-    held.value.push(AppZone{label: label.copy(), kind: kind.copy(), run: Shared{AppZoneRun{run: run.move()}}})
+    held.value.push(AppZone{label: label.copy(), kind: kind.copy(), run: Shared{AppZoneRun{run: ^^run}}})
     body.__taking_drops(held.value.len())
 }
 
@@ -6983,7 +6983,7 @@ priv app_drag_web: fn(body: UINode, value: Dyn, kind: Type, label: String) -> UI
 // `run` (`UINode.__taking_drops_in_page`), through a handler that takes
 // what the move picked up.
 priv app_zone_web: fn(body: UINode, label: String, kind: Type, run: ^^fn(Dyn) Notice!) -> UINode {
-    target: AppZone{label: label.copy(), kind: kind.copy(), run: Shared{AppZoneRun{run: run.move()}}}
+    target: AppZone{label: label.copy(), kind: kind.copy(), run: Shared{AppZoneRun{run: ^^run}}}
     taker: ui.button("", fn() { app_web_take(target) })
     body.__taking_drops_in_page(taker, app_web_kind(kind), label)
 }
@@ -9600,7 +9600,7 @@ priv __enqueue_strict: fn(name: String, args: [String LiveKeyError!], retries: I
 // Queued in a call, the job runs once the call commits (`transactions`);
 // queued outside one, it runs at once, on a task of its own.
 priv __enqueue: fn(name: String, args: [String], retries: Int, run: ^^fn(RemoteArgs) -> String [FieldError]!) {
-    job: CallJob{name: name.copy(), args: "[{args.join(",")}]", retries: retries, run: Shared{CallJobCall{call: run.move()}}}
+    job: CallJob{name: name.copy(), args: "[{args.join(",")}]", retries: retries, run: Shared{CallJobCall{call: ^^run}}}
     call: transactions.current() ?? return job_start(job, "", None, 0)
     transactions.enqueue(call, job)
 }
@@ -9992,7 +9992,7 @@ priv(package) jobs: module {
                 return
             }
         }
-        runtime.value.runners.push(CallJobRunner{name: name.copy(), retries: retries, run: Shared{CallJobCall{call: run.move()}}})
+        runtime.value.runners.push(CallJobRunner{name: name.copy(), retries: retries, run: Shared{CallJobCall{call: ^^run}}})
     }
 
     // Names a store whose outbox keeps jobs, so a serving server takes the
@@ -10344,7 +10344,7 @@ priv(package) schedules: module {
         ^runtime: SCHEDULES.guard_edit()
         id: runtime.value.next_id
         runtime.value.next_id += 1
-        runtime.value.entries.push(ScheduleEntry{id: id, name: name.copy(), stop: stop, runner: runner.move()})
+        runtime.value.entries.push(ScheduleEntry{id: id, name: name.copy(), stop: stop, runner: ^^runner})
         id
     }
 
@@ -10861,7 +10861,7 @@ priv sync_cell_replace: fn(expected: [U8], replacement: ^^[U8]) -> Bool {
     }
     ^cell: SYNC_CELL.guard_edit()
     if cell.value.bytes != expected { return false }
-    cell.value.bytes = replacement.move()
+    cell.value.bytes = ^^replacement
     true
 }
 
@@ -11668,7 +11668,7 @@ priv app_caller_findings: fn(nodes: [AppSettledFunction]) -> [AppCallerFinding] 
         if walk.visited.get(identity) != None || walk.certain_visited.get(identity) != None { skip }
         app_settled_caller_walk_root(nodes, rows, protected_routes, row, AppCallerAccount.Uncertain, ^walk)
     }
-    walk.reports.move()
+    ^^walk.reports
 }
 
 priv app_settled_call: fn(call: CompilerCall) -> AppSettledCall {

@@ -889,7 +889,7 @@ reach_impl: fn(ast_names: names_mod.NameTable, reach: ^shared4.Reach, module_nam
         if owned.auto_derive_family == .Val(family) {
             triggers.push(shared4.reach_word(^reach, family))
         }
-        trait_module = owned.declared_in.move()
+        trait_module = ^^owned.declared_in
     } else {
         parts: written.partition(".")
         trait_module = module_name.copy()
@@ -901,9 +901,9 @@ reach_impl: fn(ast_names: names_mod.NameTable, reach: ^shared4.Reach, module_nam
                 break
             }
         }
-        trait_name = parts.tail.move()
+        trait_name = ^^parts.tail
     }
-    reach.impls.push(ReachImpl{item: reach.items.len(), row: CoreImplRow{type_module: module_name.copy(), type_name: type_name.copy(), trait_module: trait_module.move(), trait_name: trait_name.move()}, written: written.copy(), triggers: triggers.move(), dotted_triggers: dotted_triggers.move()})
+    reach.impls.push(ReachImpl{item: reach.items.len(), row: CoreImplRow{type_module: module_name.copy(), type_name: type_name.copy(), trait_module: ^^trait_module, trait_name: ^^trait_name}, written: written.copy(), triggers: ^^triggers, dotted_triggers: ^^dotted_triggers})
     reach.impls.len() - 1
 }
 
@@ -1107,8 +1107,8 @@ reach_parse_sources: fn(threads: threads_mod.CompilerThreads, sources: ^[ReachSo
         parts.push(^^rows)
     }
     parsed: reach_parse_parts(^parts)!
-    loop part in parsed.move() {
-        loop done in part.move() { parses.push(done) }
+    loop part in ^^parsed {
+        loop done in ^^part { parses.push(done) }
     }
     parses.reverse()
     parses
@@ -1117,10 +1117,10 @@ reach_parse_sources: fn(threads: threads_mod.CompilerThreads, sources: ^[ReachSo
 // The parse of the held module source `source`, carrying the module's place
 // and the positions it fills.
 reach_parse_row: fn(source: ^^ReachSource, threads: threads_mod.CompilerThreads) -> ReachParse Err! {
-    owned: source.move()
+    owned: ^^source
     ^parse: shared4.reach_parse_source(owned.bytes, owned.hold, threads)!
     parse.loaded = owned.loaded
-    parse.positions = owned.positions.move()
+    parse.positions = ^^owned.positions
     parse
 }
 
@@ -1147,7 +1147,7 @@ reach_parse_parts: fn(parts: ^[[ReachSource]]) -> [[ReachParse]] Err! {
 // One thread: the parses of the sources `sources`, in order, each
 // source's bytes gone once it has parsed.
 reach_parse_part: fn(sources: ^^[ReachSource]) -> [ReachParse] Err! {
-    parsed: [loop source in sources.move() { reach_parse_row(source, threads_mod.compiler_threads_single())! }]
+    parsed: [loop source in ^^sources { reach_parse_row(source, threads_mod.compiler_threads_single())! }]
     parsed
 }
 
@@ -1156,13 +1156,13 @@ reach_parse_part: fn(sources: ^^[ReachSource]) -> [ReachParse] Err! {
 reach_cut: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item], position: Int, names: [String]) {
     if items[position] == .Struct(value) {
         ^updated: value.copy()
-        methods: updated.methods.move()
+        methods: ^^updated.methods
         updated.methods = [foundation.Func]{}
         updated.methods = reach_kept_methods(ast_names, methods, names)
         items[position] = foundation.Item.Struct{value: updated}
     } else if items[position] == .Enum(value) {
         ^updated: value.copy()
-        methods: updated.methods.move()
+        methods: ^^updated.methods
         updated.methods = [foundation.Func]{}
         updated.methods = reach_kept_methods(ast_names, methods, names)
         items[position] = foundation.Item.Enum{value: updated}
@@ -1170,7 +1170,7 @@ reach_cut: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item], positio
 }
 
 reach_kept_methods: fn(ast_names: names_mod.NameTable, methods: ^^[foundation.Func], names: [String]) -> [foundation.Func] {
-    ^source: methods.move()
+    ^source: ^^methods
     ^reversed: [foundation.Func]{}
     loop source.len() > 0 {
         method: source.pop() ?? break
@@ -1189,13 +1189,13 @@ reach_kept_methods: fn(ast_names: names_mod.NameTable, methods: ^^[foundation.Fu
 reach_cut_blocks: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item], position: Int, traits: [String]) {
     if items[position] == .Struct(value) {
         ^updated: value.copy()
-        trait_impls: updated.trait_impls.move()
+        trait_impls: ^^updated.trait_impls
         updated.trait_impls = [foundation.TraitImplBlock]{}
         updated.trait_impls = reach_kept_blocks(ast_names, trait_impls, traits)
         items[position] = foundation.Item.Struct{value: updated}
     } else if items[position] == .Enum(value) {
         ^updated: value.copy()
-        trait_impls: updated.trait_impls.move()
+        trait_impls: ^^updated.trait_impls
         updated.trait_impls = [foundation.TraitImplBlock]{}
         updated.trait_impls = reach_kept_blocks(ast_names, trait_impls, traits)
         items[position] = foundation.Item.Enum{value: updated}
@@ -1203,7 +1203,7 @@ reach_cut_blocks: fn(ast_names: names_mod.NameTable, items: ^[foundation.Item], 
 }
 
 reach_kept_blocks: fn(ast_names: names_mod.NameTable, blocks: ^^[foundation.TraitImplBlock], traits: [String]) -> [foundation.TraitImplBlock] {
-    ^source: blocks.move()
+    ^source: ^^blocks
     ^reversed: [foundation.TraitImplBlock]{}
     loop source.len() > 0 {
         block: source.pop() ?? break
@@ -1433,7 +1433,7 @@ reach_hold: fn(lexed: ^lexer.Lexed, cutover_module: String, owned_members: [Stri
     }
     if cursor == 0 { return held }
     loop index in cursor..<lexed.tokens.len() { out.push(lexed.tokens[index]) }
-    lexed.tokens = out.move()
+    lexed.tokens = ^^out
     held
 }
 
@@ -1534,7 +1534,7 @@ unit_spellings: fn(source: [U8], tokens: [lexer.Token], tables: lexer.TokenTable
 // one of the `quiet` spans (the unit's imports, and the declarations its
 // program leaves out) counts for nothing.
 unit_words2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, input: ^^Spellings, items: [foundation.Item], held: [ReachDeclaration], quiet: [foundation.Span], lazy: Bool, part_members: [String], routes: CoreRoutes, view: ReachNameView{ReachNameView{}}) -> UnitWords {
-    spellings: input.move()
+    spellings: ^^input
     ^rows: if lazy { reach_rows(ast_names, tables, items, held, part_members, routes, view) } else { reach_no_rows() }
     ^order: span_order(rows.spans)
     hush: span_order(quiet)
@@ -1601,7 +1601,7 @@ unit_words2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, in
         }
     }
     spells.push(^^rest)
-    UnitWords{words: spellings.table.texts.move(), items: rows.items.move(), members: rows.members.move(), owners: rows.owners.move(), names: rows.names.move(), cascades: rows.cascades.move(), traits: rows.traits.move(), spells: spells.move(), held: held.copy()}
+    UnitWords{words: ^^spellings.table.texts, items: ^^rows.items, members: ^^rows.members, owners: ^^rows.owners, names: ^^rows.names, cascades: ^^rows.cascades, traits: ^^rows.traits, spells: ^^spells, held: held.copy()}
 }
 
 // The load's reach: one name table for every spelling, the names reached
@@ -1693,7 +1693,7 @@ reach_admit: fn(ast_names: names_mod.NameTable, reach: ^Reach, loaded: Int, modu
         owner: if words.owners[row] >= 0 { base + words.owners[row] } else { -1 }
         lazy_impl: if words.traits[row] == "" { -1 } else { reach_impl(ast_names, ^reach, module_name, words.names[row], words.traits[row], imports) }
         // copy: the unit's words stay whole for its other rows.
-        reach.items.push(ReachItem{unit: unit, item: position, member: words.members[row].copy(), owner: owner, children: [Int]{}, wanted: false, name: name, cascade: words.cascades[row], spells: spells.move(), live: false, held: reach_has(held, position), lazy_impl: lazy_impl})
+        reach.items.push(ReachItem{unit: unit, item: position, member: words.members[row].copy(), owner: owner, children: [Int]{}, wanted: false, name: name, cascade: words.cascades[row], spells: ^^spells, live: false, held: reach_has(held, position), lazy_impl: lazy_impl})
         if owner >= 0 { reach.items[owner].children.push(index) }
         if lazy_impl >= 0 {
             // Reached code may already spell its trait; the drain decides.
@@ -2042,7 +2042,7 @@ reach_parse_held: fn(request: CompileRequest, reach: Reach, reached: [[Bool]], h
         }
         if positions.len() == 0 { skip }
         blank_bytes(^source, cursor, source.len())
-        sources.push(ReachSource{bytes: source.move(), hold: None, loaded: row.loaded, positions: positions.move()})
+        sources.push(ReachSource{bytes: ^^source, hold: None, loaded: row.loaded, positions: ^^positions})
     }
     ^parts: core_ready_programs(request.core_interface, ^window, ^^ready_places, request.compiler_threads)!
     done.fragment_reads = window.reads - reads_before
@@ -2051,12 +2051,12 @@ reach_parse_held: fn(request: CompileRequest, reach: Reach, reached: [[Bool]], h
         read: parts.pop() ?? break
         loaded: held[read.owner].loaded
         declaration: held[read.owner].declarations[read.slot]
-        ^part: read.part.move() ?? return reach_held_missing(done, modules[loaded].module_name, declaration.name)
+        ^part: ^^read.part ?? return reach_held_missing(done, modules[loaded].module_name, declaration.name)
         item: part.program.items.pop() ?? return reach_held_missing(done, modules[loaded].module_name, declaration.name)
         if part.program.items.len() > 0 {
             return reach_held_missing(done, modules[loaded].module_name, declaration.name)
         }
-        modules[loaded].program.items[declaration.position] = views.ast_copy_item(part.program.tables, part.program.tables, item.move(), ^modules[loaded].program.tables)
+        modules[loaded].program.items[declaration.position] = views.ast_copy_item(part.program.tables, part.program.tables, item, ^modules[loaded].program.tables)
         loop span in part.program.block_spans { modules[loaded].program.block_spans.push(span) }
         loop arm in part.program.else_arms { modules[loaded].program.else_arms.push(arm) }
         loop site in part.program.debug_sites { modules[loaded].program.debug_sites.push(site) }
@@ -2089,14 +2089,14 @@ reach_parse_held: fn(request: CompileRequest, reach: Reach, reached: [[Bool]], h
         ^resolved: names_mod.name_table_resolve(compilation_names, lexed.lexed.tables.names)
         names_mod.name_table_merge_resolved(^compilation_names, lexed.lexed.tables.names, ^resolved)
         lexer.lexed_sweep_names(^lexed.lexed, resolved.remap)
-        merged: remap.ast_merge_late_names(^compilation_names, entry.parse_lexed_with_source_threads(lexed.lexed.move(), source.bytes, lexed.line_starts, runs, request.compiler_threads)!)
-        parses.push(ReachParse{parsed: merged.move(), tokens: tokens, loaded: source.loaded, positions: source.positions.move()})
+        merged: remap.ast_merge_late_names(^compilation_names, entry.parse_lexed_with_source_threads(^^lexed.lexed, source.bytes, lexed.line_starts, runs, request.compiler_threads)!)
+        parses.push(ReachParse{parsed: ^^merged, tokens: tokens, loaded: source.loaded, positions: ^^source.positions})
     }
     ^failed: false
     loop {
         parse: parses.pop() ?? break
         loaded: parse.loaded
-        parsed: parse.parsed.move()
+        parsed: ^^parse.parsed
         loop diagnostic in parsed.diagnostics {
             if diagnostic.severity != foundation.LINT {
                 diagnostics.push(diagnostic_mod.with_source_path(diagnostic, source_units[modules[loaded].source_unit_index].path, 0))
@@ -2153,7 +2153,7 @@ reach_parse_source: fn(source: [U8], hold: ReachHoldRow?, threads: threads_mod.C
             runs = [Int]{0, lexed.lexed.tokens.len()}
         }
     }
-    ReachParse{parsed: entry.parse_lexed_with_source_threads(lexed.lexed.move(), source, lexed.line_starts, runs, threads)!, tokens: tokens}
+    ReachParse{parsed: entry.parse_lexed_with_source_threads(^^lexed.lexed, source, lexed.line_starts, runs, threads)!, tokens: tokens}
 }
 
 // The load is done: drop each never-followed import from its module and
@@ -2313,7 +2313,7 @@ reach_strip: fn(ast_names: names_mod.NameTable, reach: Reach, modules: ^[LoadedM
         }
         if drop[unit].len() == 0 { skip }
         items: replace(^modules[loaded].program.items, [foundation.Item]{})
-        loop (position, item) in items.move() {
+        loop (position, item) in ^^items {
             if !reach_has(drop[unit], position) {
                 modules[loaded].program.items.push(item)
             }

@@ -1771,8 +1771,8 @@ readiness_check_head: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 // receive arm unwraps its payload only once it is selected; a timer arm never
 // reads it. An `else` makes the wait nonblocking.
 readiness_tree: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, table: ^^ReadinessTable, branches: ^^[StatementResult], else_result: ^^[TStmt]?, span: foundation.Span, context: ^CheckContext) -> TStmt? {
-    ^owned_table: table.move()
-    ^owned_branches: branches.move()
+    ^owned_table: ^^table
+    ^owned_branches: ^^branches
     if owned_branches.len() != owned_table.arms.len() { return None }
     element: foundation.type_or(owned_table.element, foundation.TYPE_ID_UNIT)
     builder_ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "__JetReadinessTable"})
@@ -1790,7 +1790,7 @@ readiness_tree: fn(type_delta: ^[foundation.InternerDelta], type_table: foundati
     ^reversed: [TMixedArm]{}
     loop owned_table.arms.len() > 0 {
         row: owned_table.arms.pop() ?? return None
-        arm: row.move() ?? return None
+        arm: ^^row ?? return None
         branch: owned_branches.pop() ?? return None
         ^body: [TStmt]{}
         ^selected: 0
@@ -1801,14 +1801,14 @@ readiness_tree: fn(type_delta: ^[foundation.InternerDelta], type_table: foundati
                 local_span: local.span
                 payload: tree_node(type_table, type_delta, element, TExprKind.HostCall{call: THostCall.OptionProbe{inner: readiness_result_field(type_table, type_delta, result_local, result_ty, 1, payload_ty, span), kind: foundation.TOptionProbe.Unwrap}}, span)
                 body.push(TStmt.Let{local: local.copy(), let_ty: foundation.TLetTy.Annotated{ty: element.copy(), wrapper: checked_mod.TLetWrapper.Plain}, init: payload, span: local_span})
-                builder = tree_node(type_table, type_delta, builder_ty, TExprKind.SelectRecv{builder: builder.move(), channel: arm.expr.move()}, span)
+                builder = tree_node(type_table, type_delta, builder_ty, TExprKind.SelectRecv{builder: ^^builder, channel: ^^arm.expr}, span)
             }
             .After -> {
                 selected = owned_table.receivers + arm.ordinal
-                builder = tree_node(type_table, type_delta, builder_ty, TExprKind.SelectAfter{builder: builder.move(), duration: arm.expr.move(), value: None}, span)
+                builder = tree_node(type_table, type_delta, builder_ty, TExprKind.SelectAfter{builder: ^^builder, duration: ^^arm.expr, value: None}, span)
             }
         }
-        loop statement in branch.value.move() { body.push(statement) }
+        loop statement in ^^branch.value { body.push(statement) }
         condition: tree_node(type_table, type_delta, foundation.TYPE_ID_BOOL, TExprKind.Binary{op: foundation.BinOp.Eq, overflow: false, line: 0, lhs: readiness_result_field(type_table, type_delta, result_local, result_ty, 0, foundation.TYPE_ID_INT, span), rhs: tree_node(type_table, type_delta, foundation.TYPE_ID_INT, TExprKind.IntLit{value: selected, width: None}, span)}, span)
         reversed.push(TMixedArm{condition: condition, body: body})
     }
@@ -1824,7 +1824,7 @@ readiness_tree: fn(type_delta: ^[foundation.InternerDelta], type_table: foundati
     Val(TStmt.Inline{
         body: [TStmt]{
             TStmt.Let{local: result_local, let_ty: foundation.TLetTy.Inferred, init: wait, span: span},
-            TStmt.MixedSwitch{subject: subject, class: foundation.TBranchClass.DenseInt, arms: dispatch, else_body: else_result.move(), span: span},
+            TStmt.MixedSwitch{subject: subject, class: foundation.TBranchClass.DenseInt, arms: dispatch, else_body: ^^else_result, span: span},
         },
         span: span,
     })

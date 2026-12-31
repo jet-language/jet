@@ -141,7 +141,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         // the value, so a `.move()` out of the guard would close or free it twice
         // (#6450). Assigning through the guard replaces it in place.
         if walk.exact_move || walk.taken {
-            check.diagnostics.push(shared3.error2("E0120", value.span, "`.move()` cannot take a value out of a guard", "the shared storage keeps owning the guard's payload; a move would leave it without that value while its other guards and its cleanup still use it", "copy the value with `.copy()` when it supports copying, or assign a new value through the guard to replace it in place"))
+            check.diagnostics.push(shared3.error2("E0120", value.span, "`^^` cannot take a value out of a guard", "the shared storage keeps owning the guard's payload; a move would leave it without that value while its other guards and its cleanup still use it", "copy the value with `.copy()` when it supports copying, or assign a new value through the guard to replace it in place"))
             return false
         }
         // Under `??` or an arm tail the guard read is judged only when its
@@ -545,14 +545,14 @@ copy_site_has_written_take_mark: fn(tables: foundation.ASTTables, own: foundatio
 
 // `span` is the whole place read; the edit writes `.move()` at its end.
 copy_site_move_mark_diagnostic: fn(name: String, span: foundation.Span, owner: String) -> foundation.Diagnostic {
-    diagnostic: shared3.error2("E0209", span, "implicit move of `{name}`", "`{name}` holds a resource, which has one cleanup owner; this owning position takes it out of {owner}, and a value with cleanup moves only where `.move()` writes the move", "write the move `{name}.move()`, or use the value where it is")
-    diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: foundation.Span{start: span.end, end: span.end}, new_text: ".move()"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+    diagnostic: shared3.error2("E0209", span, "implicit move of `{name}`", "`{name}` holds a resource, which has one cleanup owner; this owning position takes it out of {owner}, and a value with cleanup moves only where `^^` writes the move", "write the move `^^{name}`, or use the value where it is")
+    diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: foundation.Span{start: span.start, end: span.start}, new_text: "^^"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
 }
 
 // The same implicit move through `?.`: the part has no place to write
 // `.move()` at while its owner may be absent, so the owner is named first.
 copy_site_optional_part_diagnostic: fn(owner: String, member: String, span: foundation.Span) -> foundation.Diagnostic {
-    shared3.error2("E0209", span, "implicit move of `{owner}?.{member}`", "`{member}` holds a resource, which has one cleanup owner; this owning position takes it out of `{owner}`, which would close it again", "name the owner first, `owner: {owner} ?? return`, and give `owner.{member}.move()`, or use the value where it is")
+    shared3.error2("E0209", span, "implicit move of `{owner}?.{member}`", "`{member}` holds a resource, which has one cleanup owner; this owning position takes it out of `{owner}`, which would close it again", "name the owner first, `owner: {owner} ?? return`, and give `^^owner.{member}`, or use the value where it is")
 }
 
 // The fix for a part taken out of a name a form hands on whole (`row` in
@@ -569,7 +569,7 @@ copy_site_forwarded_part: fn(value: shared3.TExpr, scopes: shared3.ScopeTable) -
 copy_site_forwarded_name: fn(value: shared3.TExpr, scopes: shared3.ScopeTable) -> String? {
     if value.kind == .OrFallback(inner, _, _) {
         if inner.kind == .Local(local) && !local.generated && shared3.scope_resolve_index(scopes, local.name) != None {
-            return Val("name the value first, `owner: {local.name} ?? return`, and take the part out of `owner` with `.move()`, or use it where it is")
+            return Val("name the value first, `owner: {local.name} ?? return`, and take the part out of `owner` with `^^`, or use it where it is")
         }
         if copy_site_forwarded_name(inner, scopes) == .Val(fix) { return Val(fix) }
         return copy_site_forwarded_part(inner, scopes)
@@ -623,7 +623,7 @@ copy_site_already_moved: fn(tables: foundation.ASTTables, read: foundation.ExprN
 // the field, so the position gets a copy, written `.copy()`: the Safe edit at
 // the place's end.
 copy_site_field_copy_diagnostic: fn(name: String, span: foundation.Span, owner: String) -> foundation.Diagnostic {
-    diagnostic: shared3.error2("E0209", span, "`{name}` stays in `{owner}`, so this position would keep a copy of it", "an owning position takes a field by copy, because `{owner}` keeps the field; a copy is unwritten only when it costs exactly what a move does, and `{name}`'s copy does more", "write `{name}.copy()` to keep the copy, or `{name}.move()` to take the field out of `{owner}`")
+    diagnostic: shared3.error2("E0209", span, "`{name}` stays in `{owner}`, so this position would keep a copy of it", "an owning position takes a field by copy, because `{owner}` keeps the field; a copy is unwritten only when it costs exactly what a move does, and `{name}`'s copy does more", "write `{name}.copy()` to keep the copy, or `^^{name}` to take the field out of `{owner}`")
     diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: foundation.Span{start: span.end, end: span.end}, new_text: ".copy()"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
 }
 
@@ -806,7 +806,7 @@ copy_site_in_place_fix: fn(value: shared3.TExpr, scopes: shared3.ScopeTable) -> 
                 index: shared3.scope_resolve_index(scopes, root.name) ?? return None
                 binding: scopes.bindings[index]
                 if shared3.ownership_binding_lends(binding) {
-                    return Val("use it where it is, or take `{root.name}` as a `^^` parameter or receiver and move the field out with `.move()`")
+                    return Val("use it where it is, or take `{root.name}` as a `^^` parameter or receiver and move the field out with `^^`")
                 }
                 if shared3.binding_flag(binding, shared3.BINDING_FLAG_PLACE_ALIAS) {
                     return Val("use it where it is: `{root.name}` reads its value in place")
@@ -818,7 +818,7 @@ copy_site_in_place_fix: fn(value: shared3.TExpr, scopes: shared3.ScopeTable) -> 
         .Local(local) -> {
             index: shared3.scope_resolve_index(scopes, local.name) ?? return None
             if shared3.binding_flag(scopes.bindings[index], shared3.BINDING_FLAG_PLACE_ALIAS) {
-                return Val("use `{local.name}` where it is, or move the place it reads with `.move()` when this scope owns it")
+                return Val("use `{local.name}` where it is, or move the place it reads with `^^` when this scope owns it")
             }
             None
         }
@@ -961,11 +961,11 @@ copy_site_check_arm: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
                     if known == site.name { return }
                 }
                 if copy_site_arm_moved_here(tables, value, program, check) {
-                    moved.push(site.name.move())
+                    moved.push(^^site.name)
                     return
                 }
                 copy_site_move_arm_tail(^type_delta, tables, value, siblings, program, environment, ^check)
-                moved.push(site.name.move())
+                moved.push(^^site.name)
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -1303,7 +1303,7 @@ copy_site_check_borrowed_binding: fn(type_delta: ^[foundation.InternerDelta], ta
         check.diagnostics.push(copy_site_borrowed_diagnostic(program.registration_graph.interner, type_delta, site, "the binding `{name_text2(program, check.context, binding.name)}`"))
         return
     }
-    copy_site_push(^type_delta, error2("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `.move()`", "this function has read access only and does not own the value", "copy it instead: `{name_text2(program, check.context, binding.name)}: {site.name}.copy()`"), site, program, environment, ^check)
+    copy_site_push(^type_delta, error2("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `^^`", "this function has read access only and does not own the value", "copy it instead: `{name_text2(program, check.context, binding.name)}: {site.name}.copy()`"), site, program, environment, ^check)
 }
 
 // A bare borrowed parameter returned as-is is E0120, a generic one as well,
@@ -1350,12 +1350,12 @@ copy_site_check_field: fn(type_delta: ^[foundation.InternerDelta], tables: found
 // a kept name would share handles its argument holds with the tuple. A
 // borrowed place keeps its lender and its cleanup.
 copy_site_tuple_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    if !(value.kind == .Local(_)) { return Val(value.move()) }
+    if !(value.kind == .Local(_)) { return Val(^^value) }
     name: unparen(tables, check.tables_own, source)
-    site: copy_site_owned_ident(tables, name, program, check) ?? return Val(value.move())
-    if site.borrowed { return Val(value.move()) }
+    site: copy_site_owned_ident(tables, name, program, check) ?? return Val(^^value)
+    if site.borrowed { return Val(^^value) }
     facts: classify(^type_delta, site.ty, Intent.Clone, environment, program, check.context.generic_params, false)
-    if facts.accepted && !ownership_type_mentions_generic(program.registration_graph.interner, type_delta, site.ty, check.context.generic_params) { return Val(value.move()) }
+    if facts.accepted && !ownership_type_mentions_generic(program.registration_graph.interner, type_delta, site.ty, check.context.generic_params) { return Val(^^value) }
     if !ownership_mark_unmarked_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, name, check.scopes, "the tuple literal", ^check.diagnostics) {
         return None
     }
@@ -1442,9 +1442,9 @@ copy_site_lent_argument: fn(tables: foundation.ASTTables, span: foundation.Span,
 // comparison, a map entry, inside another one), save where the call lends it
 // (`lent`); any other keeps its value.
 copy_site_fill_wrapper: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, consumer: String, lent: Bool, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    if lent { return Val(value.move()) }
-    name: ownership_moved_name(program.registration_graph.interner.names, tables, check.tables_own, source, true) ?? return Val(value.move())
-    if !ownership_wrapper_takes(^type_delta, tables, check.tables_own, program, environment, check.state, name, check.scopes) { return Val(value.move()) }
+    if lent { return Val(^^value) }
+    name: ownership_moved_name(program.registration_graph.interner.names, tables, check.tables_own, source, true) ?? return Val(^^value)
+    if !ownership_wrapper_takes(^type_delta, tables, check.tables_own, program, environment, check.state, name, check.scopes) { return Val(^^value) }
     copy_site_take(^type_delta, tables, source, ^^value, consumer, program, environment, ^check)
 }
 
@@ -1460,8 +1460,8 @@ copy_site_take: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
 // copies on its own moves in (copy_site_take); any other keeps its value.
 copy_site_keep: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, consumer: String, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     payload: copy_site_payload(program.registration_graph.interner.names, tables, check.tables_own, source)
-    site: copy_site_owned_ident(tables, payload, program, check) ?? return Val(value.move())
-    if !ownership_never_copies(^type_delta, site.ty, program, environment, check.context.generic_params) { return Val(value.move()) }
+    site: copy_site_owned_ident(tables, payload, program, check) ?? return Val(^^value)
+    if !ownership_never_copies(^type_delta, site.ty, program, environment, check.context.generic_params) { return Val(^^value) }
     copy_site_take(^type_delta, tables, source, ^^value, consumer, program, environment, ^check)
 }
 
@@ -1472,7 +1472,7 @@ copy_site_keep: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
 // records none and keeps its read. A payload matched in a named subject stays
 // with that subject, so it is still copied.
 copy_site_hand_over: fn(type_delta: [foundation.InternerDelta], tables: foundation.ASTTables, source: foundation.ExprNode, value: ^^TExpr, moved: Bool, program: ProgramTables, check: BodyCheck) -> TExpr {
-    if !moved || !copy_site_gives(tables, source, program, check) { return value.move() }
+    if !moved || !copy_site_gives(tables, source, program, check) { return ^^value }
     copy_site_move_read(program.registration_graph.interner, type_delta, ^^value)
 }
 
@@ -1492,7 +1492,7 @@ copy_site_gives: fn(tables: foundation.ASTTables, source: foundation.ExprNode, p
 // `Ok(x)` or `Err(x)`, moved.
 copy_site_move_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^TExpr) -> TExpr {
     if value.kind == .Local(_) { return call_move_if(type_table, type_delta, ^^value, true) }
-    ^carrier: value.move()
+    ^carrier: ^^value
     if carrier.kind.in_place() == .Present(inner) { copy_site_move_payload(^inner) }
     if carrier.kind.in_place() == .Ok(inner) { copy_site_move_payload(^inner) }
     if carrier.kind.in_place() == .Err(inner) { copy_site_move_payload(^inner) }

@@ -58,16 +58,16 @@ ir_comptime_build: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTab
 // jet_eval_ir_comptime_build does. The build
 // runs on up to `threads` compiler threads, as jet_eval_ir_comptime_build's.
 ir_comptime_build_over: fn(declared: ^^shared3.Program, functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, item_keys: [String], landed: ^^[foundation.TConstantDef], foreign: ^^[shared3_mod.ForeignFunction], sources: shared3.SourceTexts, taken_keys: ^names_mod.NameTable, taken: ^[Int], threads: threads_mod.CompilerThreads) -> shared.IRComptime {
-    ^program: declared.move()
+    ^program: ^^declared
     program.comptime_values = true
     if types_mod.symbol_table_count(program.symbols) != types_mod.symbol_table_count(symbols) {
         program.symbols = symbols.copy()
     }
-    program.interner = interner.move()
+    program.interner = ^^interner
     if sources.texts.len() > 1 {
         build_mod.program_merge_sources(^program, build_mod.source_index2(sources))
     }
-    loop definition in landed.move() {
+    loop definition in ^^landed {
         build_mod.program_put_constant(^program, definition, ^taken_keys, ^taken)
     }
     build_mod.program_bind(^program, functions, decls, threads)
@@ -81,18 +81,18 @@ ir_comptime_build_over: fn(declared: ^^shared3.Program, functions: ^^[foundation
 // build ran (a root it can't find), takes from the program here.
 ir_comptime_roots: fn(program: ^^shared3.Program, item_keys: [String], threads: threads_mod.CompilerThreads) -> shared.IRComptime {
     kept: build_mod.roots_in(program, item_keys, threads)
-    built: kept.result.move()
+    built: ^^kept.result
     ^lines: [String]{}
     loop failure in built.failures { lines.push(ir_build_failure_text(failure)) }
     ^items: [Int]{}
     loop key in item_keys { items.push(shared3.keyed_function(built.program, key) ?? -1) }
-    ^code: built.program.move()
-    ^layouts: kept.program.move()
+    ^code: ^^built.program
+    ^layouts: ^^kept.program
     if code.interner.len() == 0 {
-        code.interner.push(layouts.interner.move())
+        code.interner.push(^^layouts.interner)
         layouts.interner = type_i_ds.interner_empty()
     }
-    shared.IRComptime{code: code.move(), layouts: layouts.move(), items: items.move(), build_failures: lines.move()}
+    shared.IRComptime{code: ^^code, layouts: ^^layouts, items: ^^items, build_failures: ^^lines}
 }
 
 ir_build_failure_text: fn(failure: shared3.Failure) -> String {
@@ -107,7 +107,7 @@ priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState
         if length <= 0 { return Val(foundation.TComptimeValue.Bytes{value: [U8]{}}) }
         buffer: shared.ir_read(^s, word + 16, 8) ?? return None
         bytes: shared.ir_bytes(^s, buffer, length) ?? return None
-        return Val(foundation.TComptimeValue.Bytes{value: bytes.move()})
+        return Val(foundation.TComptimeValue.Bytes{value: ^^bytes})
     }
     if s.max_collection_len > 0 && length > s.max_collection_len {
         s.failure = Val(shared.diagnostic2(shared.ErrorKind.Fuel, s.span, "compile-time array length {length} exceeds `comptime_array_limit` of {s.max_collection_len}", "compile-time arrays and lists are bounded by `comptime_array_limit` so a compile-time value cannot exhaust compiler memory", "reduce the compile-time array length or raise `--comptime-array-limit <n>`"))
@@ -134,7 +134,7 @@ priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState
             values.push(shared.ir_data(^m, p, ^s, item, element_row) ?? return None)
         }
     }
-    Val(foundation.TComptimeValue.List{values: values.move()})
+    Val(foundation.TComptimeValue.List{values: ^^values})
 }
 
 // The struct of type row `row` (checked type `checked`) whose members are
@@ -158,7 +158,7 @@ ir_struct_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, w
 }
 
 priv ir_cache_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, row: Int, name: ^^String, members: ^^[shared3.Member]) -> foundation.TComptimeValue? {
-    owned_members: members.move()
+    owned_members: ^^members
     field_names: [loop member in owned_members { shared3.name2(m, member.name) }]
     slot: s.struct_members_cache.len()
     s.struct_members_cache.push(owned_members)
@@ -287,9 +287,9 @@ ir_err_rows: fn(s: ^shared.IRState, list: Int, stride: Int, record: String, text
             word: shared.ir_read_word(^s, row + Int{err_layout.ERR_ROW_WORDS}) ?? return None
             fields.push(comptime_mod.TComptimeField{name: name.copy(), value: foundation.TComptimeValue.Int{value: word}})
         }
-        rows.push(foundation.TComptimeValue.Struct{type_name: record.copy(), fields: fields.move()})
+        rows.push(foundation.TComptimeValue.Struct{type_name: record.copy(), fields: ^^fields})
     }
-    Val(foundation.TComptimeValue.List{values: rows.move()})
+    Val(foundation.TComptimeValue.List{values: ^^rows})
 }
 
 // The native details holder of the present `__jet_ErrorDetails` `value`.
@@ -807,7 +807,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             // A String value (JetIR ir_text_row): `word` is its address.
             if shared3.text_row2(m, row) {
                 text: ir_text(^s, word) ?? return None
-                return Val(foundation.TComptimeValue.String{value: text.move()})
+                return Val(foundation.TComptimeValue.String{value: ^^text})
             }
             // These rows are stable for the call, including across recursive
             // materializations that append other rows to the module.
@@ -841,7 +841,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                     item: ir_member_word(m, ^s, word, index * shape.stride, shape.element) ?? return None
                     values.push(ir_data(^m, p, ^s, item, shape.element) ?? return None)
                 }
-                return Val(foundation.TComptimeValue.List{values: values.move()})
+                return Val(foundation.TComptimeValue.List{values: ^^values})
             }
             if checked_view == .List(element) {
                 element_row: shared3.value_type2(^m, p, element) ?? return ir_transport_fail(m, p, ^s, checked)

@@ -90,6 +90,11 @@ expression_simple_place: fn(tables: foundation.ASTTables, own: foundation.ASTTab
 // (E0201). Pins are judged after the read. `span` covers `p.move()`; only a
 // name or a field reaches here.
 expression_exact_move: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    value_kind: foundation.ast_over_expr_kind(tables, check.tables_own, value)
+    if value_kind != .Ident && value_kind != .Field {
+        check.diagnostics.push(shared3.error2("E0225", span, "`^^` takes a named place, not this value", "`^^` moves a name or one of its fields out of its owner; an element stays owned by its collection, and a call result or literal is already new", "move the whole collection or name with `^^`, or drop `^^` from a fresh value"))
+        return None
+    }
     checked: shared3.check_expression(^type_delta, tables, value, expected, program, environment, ^check) ?? return None
     if shared3.is_copy2(^type_delta, checked.ty, environment, program, check.context.generic_params) { return Val(checked) }
     // A computed field has no storage to give away.
@@ -98,7 +103,7 @@ expression_exact_move: fn(type_delta: ^[foundation.InternerDelta], tables: found
     // A field below an element (`items[i].tags.move()`): the element keeps
     // owning its fields, so the value can only be a copy, spelled `.copy()`.
     if shared3.expression_place_below_element(tables, check.tables_own, value) {
-        ^diagnostic: shared3.error2("E0225", span, "`.move()` can't take a field out of a collection element", "an element stays owned by its collection together with every field inside it, so this value can only be a copy", "call `.copy()` on the field instead")
+        ^diagnostic: shared3.error2("E0225", span, "`^^` can't take a field out of a collection element", "an element stays owned by its collection together with every field inside it, so this value can only be a copy", "call `.copy()` on the field instead")
         facts: shared3.classify(^type_delta, checked.ty, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
         if environment.source_origin == shared3.SourceOrigin.Snapshot && facts.complete && facts.cloneable && !facts.resource {
             ^formatter: parser.jfmt_new(program.registration_graph.interner.names, items.ast_program(), "", [lexer.Token]{}, false)
@@ -127,10 +132,10 @@ expression_exact_move: fn(type_delta: ^[foundation.InternerDelta], tables: found
     if payload < 0 { return None }
     // copy: the move check reads the taken place; `value` stays the expression being checked.
     taken: views.ast_add_expr_place(^check.tables_own, value, foundation.PlaceAccess.Take, span, foundation.AST_NODE_GENERATED)
-    if !shared3.ownership_consume_expression_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, taken, check.scopes, "`{shared3.expression_move_mark_text(program.registration_graph.interner.names, tables, check.tables_own, value)}.move()`", ^check.diagnostics) {
+    if !shared3.ownership_consume_expression_go(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, taken, check.scopes, "`^^{shared3.expression_move_mark_text(program.registration_graph.interner.names, tables, check.tables_own, value)}`", ^check.diagnostics) {
         return None
     }
-    moved: if payload > 0 { shared3.expression_payload_take(checked) } else { checked.move() }
+    moved: if payload > 0 { shared3.expression_payload_take(checked) } else { ^^checked }
     ^given: shared3.call_move_if(program.registration_graph.interner, type_delta, ^^moved, true)
     given.span = span
     Val(given)
@@ -287,7 +292,7 @@ expression_module_record_field: fn(type_delta: ^[foundation.InternerDelta], reco
 // Files.jet) makes it a Path, so a program's own `Path` type is never meant.
 expression_here_path: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, member: String, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     location: shared3.expression_panic_location(environment, program, check.scopes, span)
-    shown: if member == "dir" { location.file.rpartition("/").head } else { location.file.move() }
+    shown: if member == "dir" { location.file.rpartition("/").head } else { ^^location.file }
     text: shared3.intern_name(program, ^check.context, shown)
     literal: views.ast_add_expr_str(^check.tables_own, [foundation.StrPart]{foundation.StrPart.Lit{text: text}}, span, foundation.AST_NODE_GENERATED)
     argument: foundation.CallArg{convention: foundation.AccessConvention.Read, expr: literal, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
@@ -1177,13 +1182,13 @@ expression_optional_step: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 // The present branch of `base?.step` on `checked_base`: the step's value
 // lifted to `R?` (flattening nested `Option`).
 expression_optional_lift: fn(type_delta: ^[foundation.InternerDelta], checked_base: shared3.TExpr, stepped: ^^OptionalStep, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
-    taken: stepped.move()
-    call: taken.call.move()
+    taken: ^^stepped
+    call: ^^taken.call
     flatten: foundation.types_kind(program.registration_graph.interner, type_delta, call.ty) == foundation.TypeKind.Option
     result_ty: if flatten { call.ty.copy() } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: call.ty.copy()}) }
     base_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, checked_base)
     call_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, call)
-    value: shared3.node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.OptMethodCall{base: base_row, binding: taken.binding.move(), call: call_row, flatten: flatten}, span)
+    value: shared3.node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.OptMethodCall{base: base_row, binding: ^^taken.binding, call: call_row, flatten: flatten}, span)
     shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
@@ -1216,7 +1221,7 @@ expression_bound_callback: fn(type_delta: ^[foundation.InternerDelta], tables: f
     ^probe_diagnostics: [foundation.Diagnostic]{}
     receiver: probe_expression(^type_delta, tables, field_view.base, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return {read: None, invalid: false}
     bound: expression_bound_method(^type_delta, tables, field_view.base, foundation.ast_over_name_text(program.registration_graph.interner.names, check.tables_own, field_view.member), field_view.span, receiver.ty, expected, program, environment, ^check)
-    {read: bound.read.move(), invalid: bound.invalid}
+    {read: ^^bound.read, invalid: bound.invalid}
 }
 
 expression_index_kind: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], kind: foundation.IndexKind, base: foundation.TypeID) -> foundation.TIndexKind {
@@ -1697,7 +1702,7 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // `EXACTNESS.kind`) exists only as a compile-time value; its rows are typed
     // for prepared-constant paths, which codegen folds to their values.
     reflection: fact_reflection_field(^type_delta, table, base, member, span, context)
-    if reflection.move() == .Val(value) {
+    if ^^reflection == .Val(value) {
         return expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^diagnostics)
     }
     // A `VJPRun` carries

@@ -154,8 +154,8 @@ compile_check: fn(file: String, source: String, color: Bool, quiet: Bool, thread
     // check's compile state need not drop first (jet_cli_compile_prepared);
     // without it, the state drops on tasks of its own beside the report.
     compiled: shared5.compile_entry(file, color, threads, shared4.CompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish, release_state_aside: !finish)!
-    if compiled.move() == {
-        .Refused(refusal) -> { output = refusal.move() }
+    if ^^compiled == {
+        .Refused(refusal) -> { output = ^^refusal }
         .Compiled(result, snapshot) -> {
             output = shared5.check_root_outcome(file, source, result.diagnostics, result, snapshot, result.run_member_paths, true, color, quiet, project, json, verbose, style, watch.elapsed_millis(), selected, severity)
             if finish {
@@ -185,7 +185,7 @@ compile_prelude_check: fn(file: String, source: String, color: Bool, quiet: Bool
     prepared: shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, threads, shared4.CompileMode.Check, true)
     compiled: shared5.compile_prepared(prepared, trace_sink, [build_options.BuildSettingOverride]{}, "", true)!
     if compiled == {
-        .Refused(refusal) -> { output = refusal.move() }
+        .Refused(refusal) -> { output = ^^refusal }
         .Compiled(result, snapshot) -> {
             diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
             output = if json { shared5.check_json_outcome(file, source, diagnostics, watch.elapsed_millis(), build_options.JET_BUILD_DEFAULT_PROFILE) } else { verbs.check_outcome(file, source, diagnostics, color, quiet) }
@@ -245,7 +245,7 @@ compile_core_check: fn(core: String, folder: String, color: Bool, quiet: Bool, t
     compiled: shared5.compile_prepared(prepared, trace_sink, [build_options.BuildSettingOverride]{}, "", false, true)!
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     if compiled == {
-        .Refused(refusal) -> { output = refusal.move() }
+        .Refused(refusal) -> { output = ^^refusal }
         .Compiled(result, snapshot) -> {
             diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
             output = if json { shared5.check_json_outcome(core, source, diagnostics, watch.elapsed_millis(), build_options.JET_BUILD_DEFAULT_PROFILE) } else { verbs.check_outcome(core, source, diagnostics, color, quiet, severity: severity) }
@@ -303,17 +303,17 @@ check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool
         if members.len() == 0 { break }
         prepared: shared5.prepare_request(merged, color, threads, shared4.CompileMode.Check)
         compiled: shared5.compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: finish, release_state_aside: !finish)!
-        if compiled.move() == {
+        if ^^compiled == {
             // The request every member shares was refused: it is said once.
-            .Refused(refusal) -> { outputs[members[0]] = Val(refusal.move()) }
+            .Refused(refusal) -> { outputs[members[0]] = Val(^^refusal) }
             .Compiled(result, snapshot) -> {
-                ^view: snapshot.move()
+                ^view: ^^snapshot
                 elapsed: watch.elapsed_millis()
                 outputs[members[0]] = Val(shared5.check_root_outcome(files[members[0]], sources[members[0]], result.diagnostics, result, view, result.run_member_paths, true, color, quiet, true, json, false, style, elapsed, selected, severity))
                 // Each other root is presented from its own root: the view
                 // names it the entry while its outcome is made.
-                entry_identity: view.entry_root_identity.move()
-                entry_path: view.entry_path.move()
+                entry_identity: ^^view.entry_root_identity
+                entry_path: ^^view.entry_path
                 loop report in result.co_root_reports {
                     loop (at, path) in entry_paths {
                         if at == 0 || path != report.entry_path { skip }
@@ -336,17 +336,17 @@ check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool
                 if pending.len() > 0 {
                     // Another compile follows: this one's state drops on
                     // detached tasks meanwhile.
-                    if result.held.move() == .Val(state) {
+                    if ^^result.held == .Val(state) {
                         checked: state.functions.len()
                         pipeline.release_aside(checked, state)
                     }
                     held: CompileHeld{
-                        diagnostics: result.diagnostics.move(),
-                        _generated: result.generated_source_files.move(),
-                        _structure_facts: result.structure_facts.move(),
-                        _comptime_values: result.comptime_values.move(),
-                        _doc_modules: result.doc_modules.move(),
-                        _snapshot: view.move(),
+                        diagnostics: ^^result.diagnostics,
+                        _generated: ^^result.generated_source_files,
+                        _structure_facts: ^^result.structure_facts,
+                        _comptime_values: ^^result.comptime_values,
+                        _doc_modules: ^^result.doc_modules,
+                        _snapshot: ^^view,
                     }
                     released: #Task ^^held { held.diagnostics.len() }
                     released.detach()
@@ -529,7 +529,7 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
     if runs.len() > 0 && !runs.any(fn(run) { !shared5.test_ran_empty(run) }) && shared5.test_answers_empty() {
         last: runs.pop() ?? panic("no child ran, so none refused its filter")
         exit_code = last.code
-        problems = last.errors.move()
+        problems = ^^last.errors
     }
     if workspace_command(member_args) == "test" && runs.len() > 0 && exit_code == verbs.EXIT_OK2 && shared5.test_answers_empty() && !workspace_allows_empty_run(member_args) && !runs.any(fn(run) { shared5.test_run_executed_any(run.output) }) {
         refused: shared5.test_all_members_empty_refusal()
@@ -589,7 +589,7 @@ compile_emit: fn(request: shared5.EmitRequest, trace_sink: shared5.TraceSink?, f
     if request.tier == "ast" { return shared5.ast(request.file, request.source, request.color, request.json, request.function) }
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     compiled: shared5.compile_executable_file(request.file, None, request.color, request.threads, request.options, trace_sink)!
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
             emitted: if request.tier == {
@@ -620,7 +620,7 @@ compile_eval: fn(file: String, pure: Bool, color: Bool, json: Bool) -> verbs.Ver
     mode: if pure { shared4.CompileMode.Eval } else { shared4.CompileMode.RootRun }
     prepared: shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, None, mode)
     compiled: shared5.compile_executable(prepared, None, build_options.options_stock("run"), None, color)!
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
             eval_result(file, source, color, json, result, inputs, snapshot)
@@ -637,7 +637,7 @@ eval_result: fn(file: String, source: String, color: Bool, json: Bool, result: s
         shared5.finish3(verbs.VerbOutput{stdout: "", stderr: render.diagnostic_render_all(file, source, errors, color), exit_code: verbs.EXIT_USER_ERROR2})
     }
     if result.internal_problem == .Val(problem) { shared5.finish3(shared5.ice2(problem)) }
-    ^checked: inputs.move() ?? shared5.finish3(shared5.ice2("the Jet compiler finished `{file}` without its checked functions"))
+    ^checked: ^^inputs ?? shared5.finish3(shared5.ice2("the Jet compiler finished `{file}` without its checked functions"))
     entry_key: checked.entry_key.copy() ?? shared5.finish3(shared5.ice2("the Jet compiler finished `{file}` without its `run` entry"))
     declarations: shared4.checked_declarations(^checked)
     // copy: the builder consumes its own type rows; the evaluator reads the value back by them.
@@ -648,9 +648,9 @@ eval_result: fn(file: String, source: String, color: Bool, json: Bool, result: s
         if function.key == entry_key { span = function.source_span.copy() }
     }
     ^checks: build_mod.checks_stock()
-    checks.pool_pins = checked.pool_pins.move()
-    plugin_bytes: checked.plugin_bytes.move()
-    ^built: build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), entry_key, checks, result.compiler_threads, None)
+    checks.pool_pins = ^^checked.pool_pins
+    plugin_bytes: ^^checked.plugin_bytes
+    ^built: build_mod.program2(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, entry_key, checks, result.compiler_threads, None)
     if built.failures.len() > 0 {
         ^census: [shared4.Row]{}
         loop failure in built.failures {
@@ -667,7 +667,7 @@ eval_result: fn(file: String, source: String, color: Bool, json: Bool, result: s
     // A program run has no step budget, like a built binary.
     config.fuel = -1
     config.eval_entry = true
-    ^program: native_mod.load2(eval.IRComptime{code: built.program.move(), layouts: layouts.move(), items: [Int]{entry}, build_failures: [String]{}}, config)
+    ^program: native_mod.load2(eval.IRComptime{code: ^^built.program, layouts: ^^layouts, items: [Int]{entry}, build_failures: [String]{}}, config)
     evaluated: native_mod.run2(^program, 0, [foundation.TComptimeValue]{}, ^config, span)
     if evaluated.error == .Val(failure) {
         report: render.diagnostic_render_all(file, source, [foundation.Diagnostic]{failure.diagnostic.copy()}, color)
@@ -847,7 +847,7 @@ ice_trap: fn(census: ^[shared4.Row], program: ^shared3.Module, key: String, pass
 // (jet_cli_build_digests).
 native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, sources: shared5.ForeignSources, options: build_options.BuildOptions, runtime_dir: String, executable_path: String, base: Int, census: ^[shared4.Row], file: String, root: String, hot: [String], debug_link: String?, recorded: [emission.X64DebugSource], fenced: Bool{false}, dev_meta_out: ^dev_patch.ProgramMeta?) -[IO, FS, Env, Exec, Time, FFI, State]> NativeLinked {
     trace_sink: result.trace_sink
-    checked: inputs.move()
+    checked: ^^inputs
     if harness == None && checked.entry_key == None {
         return NativeLinked.Failed{failure: shared5.NativeFailure.NoEntry}
     }
@@ -939,7 +939,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     }
     built: objects.pop() ?? panic("the native route lost its object")
     if built.failure == .Val(failure) { return NativeLinked.Failed{failure: failure} }
-    dev_meta_out = built.dev_patch_meta.move()
+    dev_meta_out = ^^built.dev_patch_meta
     ^has_plugin_load: false
     loop symbol in built.imports {
         if symbol == "jet_plugin_load" {
@@ -949,13 +949,13 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     }
     plugin_needs: plugin_needs2(result)
     realized: closures.pop() ?? panic("the native route lost its C closure")
-    ^object: built.bytes.move()
-    ^sections: built.sections.move()
+    ^object: ^^built.bytes
+    ^sections: ^^built.sections
     if trace_sink == .Val(sink) {
         sink.end("native.foreign", if realized.inputs == .Val(found) { found.names.len() } else { 0 })
     }
     ^closure: realized.inputs.copy() ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: realized.error.copy()}}
-    ^runtime: realized.runtime.move() ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: realized.runtime_error.copy()}}
+    ^runtime: ^^realized.runtime ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: realized.runtime_error.copy()}}
     ^runtime_path: realized.runtime_path.copy()
     if realized.bound {
         // A program with no C closure binds to the prelinked runtime image
@@ -970,7 +970,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
             if trace_sink == .Val(sink) {
                 sink.progress("counters.native.link.bytes", bound.executable.tail_at + bound.executable.tail.len(), -1)
             }
-            return NativeLinked.Image{executable: shared5.native_with_command(bound.executable.move(), result.command_record)}
+            return NativeLinked.Image{executable: shared5.native_with_command(^^bound.executable, result.command_record)}
         }
         // The image moved into the bind; the full link reads the pack.
         runtime_path = shared5.runtime_label(runtime_dir, shared5.RUNTIME_PACK_FILE)
@@ -995,15 +995,15 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
             // `runtime` is the pack: the collection names the live undefined
             // symbols, and only their declarations' providers are realized.
             ^q_names: [String]{"{executable_path} (program object)", "{runtime_path}"}
-            ^q_bufs: [[U8]]{object.move(), runtime.move()}
+            ^q_bufs: [[U8]]{^^object, ^^runtime}
             core_in_query: runtime_exports.core != None
             if core_in_query {
                 q_names.push(shared5.runtime_label(runtime_dir, shared5.CORE_OBJECT_FILE))
                 q_bufs.push(shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
             }
             query: static_link.x64_link_live_undefined(q_names, q_bufs, sections)
-            sections = query.sections.move()
-            ^queried: query.bufs.move()
+            sections = ^^query.sections
+            ^queried: ^^query.bufs
             if core_in_query {
                 core_obj_bytes = Val(queried.pop() ?? panic("the live symbol query lost the Core library object"))
             }
@@ -1021,7 +1021,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
                     if shared5.native_c_linked(kept) || kept.inline_c.len() > 0 {
                         live_closure: native_foreign_realize(kept, sources, runtime_dir, runtime_key, false)
                         closure = live_closure.inputs.copy() ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: live_closure.error.copy()}}
-                        runtime = live_closure.runtime.move() ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: live_closure.runtime_error.copy()}}
+                        runtime = ^^live_closure.runtime ?? return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: live_closure.runtime_error.copy()}}
                         runtime_path = live_closure.runtime_path.copy()
                     }
                 }
@@ -1041,18 +1041,18 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     // the bytes and their order. The object and runtime move in, uncopied; the
     // object never touches the disk.
     ^names: [String]{"{executable_path} (program object)", runtime_path}
-    ^bytes: [[U8]]{object.move(), runtime.move()}
+    ^bytes: [[U8]]{^^object, ^^runtime}
     // A program bound to Core links the Core library's object, of which the
     // link keeps the sections the program reaches; the pack lacks Core.
     if runtime_exports.core != None {
         names.push(shared5.runtime_label(runtime_dir, shared5.CORE_OBJECT_FILE))
-        core_bytes: core_obj_bytes.move() ?? (shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
+        core_bytes: ^^core_obj_bytes ?? (shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
         bytes.push(core_bytes)
     }
     has_closure: closure.names.len() > 0
     if has_closure { foreign_code_linked(result) }
-    loop name in closure.names.move() { names.push(name) }
-    loop input in closure.bytes.move() { bytes.push(input) }
+    loop name in ^^closure.names { names.push(name) }
+    loop input in ^^closure.bytes { bytes.push(input) }
     // A link step links these inputs itself (LinkStep.jet).
     if shared5.link_hooked(options) { return NativeLinked.Inputs{names: names, bytes: bytes.copy()} }
     input_count: names.len()
@@ -1070,9 +1070,9 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         sink.begin("native.link.image", route, -1, -1)
     }
     linked: link_image(names, bytes, sections, retry, base, link_threads, debug_info, debug_link, link_roots)
-    errors: linked.errors.move()
-    undefined: linked.undefined.move()
-    executable: linked.executable.move()
+    errors: ^^linked.errors
+    undefined: ^^linked.undefined
+    executable: ^^linked.executable
     if trace_sink == .Val(sink) {
         sink.end("native.link.image", input_count)
         sink.end("native.link", input_count)
@@ -1119,7 +1119,7 @@ native_unprovided: fn(facts: shared4.ForeignLinkFacts, undefined: [String], erro
 // package's `authority.needs` ceiling) and `jet.plugin.sources` (the names
 // and SHA-256 digests of the embedded Component inputs in link order).
 native_with_plugin_parts: fn(executable: ^^backend.X64Executable, has_plugin_load: Bool, needs: [String], sources: [String]) -> backend.X64Executable {
-    ^exe: executable.move()
+    ^exe: ^^executable
     if !has_plugin_load || exe.image_end != 0 || exe.tail.len() < 64 { return exe }
     translator_path: cli_sys.executable()
     needs_text: needs.join("\n")
@@ -1224,8 +1224,8 @@ native_foreign_realize: fn(facts: shared4.ForeignLinkFacts, sources: shared5.For
         if shared5.runtime_embedded() {
             image: shared5.runtime_image_lent()
             realized.runtime_at = image.at
-            realized.runtime_stamp = image.stamp.move()
-            realized.runtime = Val(image.bytes.move())
+            realized.runtime_stamp = ^^image.stamp
+            realized.runtime = Val(^^image.bytes)
             realized.runtime_path = loader.X64_SELF_EXECUTABLE
             realized.bound = true
             return realized
@@ -1237,8 +1237,8 @@ native_foreign_realize: fn(facts: shared4.ForeignLinkFacts, sources: shared5.For
         if image.failure == "" {
             realized.runtime_gap_at = image.gap_at
             realized.runtime_gap = image.gap
-            realized.runtime = Val(image.bytes.move())
-            realized.runtime_stamp = image.stamp.move()
+            realized.runtime = Val(^^image.bytes)
+            realized.runtime_stamp = ^^image.stamp
             realized.runtime_path = image_path
             realized.bound = true
             return realized
@@ -1262,7 +1262,7 @@ native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core: Bool, 
         core_bytes: shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}}
         core_obj = Val(core_bytes)
     }
-    bytes: shared5.dynamic_link(object.move(), runtime_obj, core_obj, facts, sources, parts) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: err.message.copy()}}
+    bytes: shared5.dynamic_link(object, runtime_obj, core_obj, facts, sources, parts) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: err.message.copy()}}
     with_command: shared5.native_with_command(memory_link.x64_executable_whole(bytes), command_record)
     NativeLinked.Image{executable: native_with_plugin_parts(with_command, has_plugin_load, plugin_needs, plugin_sources)}
 }
@@ -1272,7 +1272,7 @@ runtime_export_names: fn(runtime: shared5.RuntimeExports) -> [String] {
     ^names: [String]{}
     exports: String.from_bytes(runtime.exports) !! return names
     rows: exports.split("\n").to_list()
-    loop symbol in rows.move() {
+    loop symbol in ^^rows {
         if symbol != "" { names.push(symbol) }
     }
     names
@@ -1497,7 +1497,7 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     // the closed, uncached executable can discard bodies before selection.
     config: shared5.x64_incremental(root, options)
     closed: config.cache_dir == "" || config.compiler_identity == ""
-    ^lowering: inputs.move()
+    ^lowering: ^^inputs
     ^core_kept: [shared3_mod.CoreKept]{}
     level: shared5.native_level(options)
     opt_opts: shared5.opt_options2(level, options)
@@ -1506,13 +1506,13 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     }
     ^built: shared5.native_program_kept(result, lowering, harness, options, runtime, ^census, file, root, ^core_kept, fenced: fenced, program_only: closed && log_names.len() == 0, incremental: config)
     if built.failure == .Val(failure) { return native_object_failure(failure) }
-    ^program: built.program.move()
+    ^program: ^^built.program
     built.program = shared3.module_new()
     // copy: the image's record gains its companions; the caller keeps its own.
     ^sources: recorded.copy()
     unwritten: shared5.write2(root, built.companions, ^sources, result.build_log)
     if unwritten != "" { return native_object_failure(shared5.NativeFailure.Write{what: unwritten}) }
-    program.debug_sources = sources.move()
+    program.debug_sources = ^^sources
     function_count: program.functions.len()
     threads: threads_mod.CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: shared5.memory_available2()}
     use_x64_inc: !closed && (!program.fast_o0 || config.compare)
@@ -1547,7 +1547,7 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     if object.errors.len() > 0 && object.bytes.len() == 0 {
         return native_object_failure(shared5.NativeFailure.Faulted)
     }
-    NativeObject{bytes: object.bytes.move(), plugin_sources: built.plugin_sources.move(), failure: None, imports: object.imports.move(), sections: object.sections.move(), dev_patch_meta: built.dev_patch_meta.move()}
+    NativeObject{bytes: ^^object.bytes, plugin_sources: ^^built.plugin_sources, failure: None, imports: ^^object.imports, sections: ^^object.sections, dev_patch_meta: ^^built.dev_patch_meta}
 }
 
 // The body of a function the IR builder can't build: one Unreachable. Its
@@ -1703,7 +1703,7 @@ present_shown: fn(result: shared4.CompileResult, snapshot: shared4.AuthorizedSou
 // every backend fault row plus one lowering census row to the keep-going
 // report, and writes no output binary.
 keep_going_lower_census: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, snapshot: shared4.AuthorizedSourceSnapshot) -[IO, FS, Env, Time, Exec.Args, State]> {
-    checked: inputs.move()
+    checked: ^^inputs
     if checked.entry_key == None { return }
     function_count: checked.functions.len()
     runtime_exports: shared5.runtime_exports2(shared5.runtime_dir2())
@@ -1729,7 +1729,7 @@ short_diagnostics: fn(file: String, diagnostics: [foundation.Diagnostic]) -> Str
 // Emit a single relocatable ELF object (`output_kind: object`) into the output
 // directory as `<name>.o`.
 build_object_file: fn(file: String, name: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[IO, Env, FS, Time, Exec.Args, State]> verbs.VerbOutput {
-    checked: inputs.move() ?? return shared5.ice2("the compiler finished `{file}` without its checked functions")
+    checked: ^^inputs ?? return shared5.ice2("the compiler finished `{file}` without its checked functions")
     root: shared4.entry_root_path(snapshot)
     runtime_exports: shared5.runtime_exports2(shared5.runtime_dir2())
     ^census: [shared4.Row]{}
@@ -1849,14 +1849,14 @@ CompileHeld: struct {
 // The task runs to its end, so `jet dev` frees each build's state; a process
 // that exits first hands the pages back to the kernel.
 compile_release: fn(checked: ^^CheckedTarget) {
-    owned: checked.move()
+    owned: ^^checked
     held: CompileHeld{
-        diagnostics: owned.result.diagnostics.move(),
-        _generated: owned.result.generated_source_files.move(),
-        _structure_facts: owned.result.structure_facts.move(),
-        _comptime_values: owned.result.comptime_values.move(),
-        _doc_modules: owned.result.doc_modules.move(),
-        _snapshot: owned.snapshot.move(),
+        diagnostics: ^^owned.result.diagnostics,
+        _generated: ^^owned.result.generated_source_files,
+        _structure_facts: ^^owned.result.structure_facts,
+        _comptime_values: ^^owned.result.comptime_values,
+        _doc_modules: ^^owned.result.doc_modules,
+        _snapshot: ^^owned.snapshot,
     }
     released: #Task ^^held { held.diagnostics.len() }
     released.detach()
@@ -1879,7 +1879,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
         sink.end("sources", file_count)
     }
-    snapshot: if snapshotted.move() == {
+    snapshot: if ^^snapshotted == {
         .Refused(refusal) -> return refusal
         .Held(snap) -> snap
     }
@@ -2008,7 +2008,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
     ^checked: shared5.take_lowering_inputs(^compiled)
     if trace_sink == .Val(sink) { sink.end("cli.build.inputs", -1) }
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, _, snap) -> {
             // The store keeps a program without its asset folder.
@@ -2143,7 +2143,7 @@ RunStep: enum {
 // `discovery`, the command's discovery cache.
 run_step: fn(step: ^^RunStep, discovery: ^shared5_mod.WorkspaceDeclarationCache, finish: Bool{true}) -> verbs.VerbOutput {
     ^result: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
-    if step.move() == {
+    if ^^step == {
         .Output(output) -> { result = output }
         .Launch(executable, file, binary, program_args, options, invocation, scope, verbose, color, json, authorized_files, dev_mode, dev_no_capture, plugin_needs) -> {
             ^vars: shared5.env3(^discovery, file, program_args)
@@ -2333,7 +2333,7 @@ run_recorded: fn(executable: backend.X64Executable, file: String, program_args: 
     recording: shared5.replay_record_begin(file, [String]{file}, options.record, options.profile, options.settings) !! return shared5.refused3(err, color, false)
     scratch: cli_files.temp_dir("jet-record") !! return shared5.launch_failed("couldn't create the recording's scratch directory: {err:Debug}", color)
     log: cli_files.join(scratch.path, "sync.log")
-    ^recorded: vars.move()
+    ^recorded: ^^vars
     recorded.push(shared5.EnvVar{name: environment_names.ENV_JET_RECORD, value: cli_files.join(scratch.path, "sync.log")})
     temp: run_temp_dir(scope, ^recorded)
     ^launch: shared5.launch_plan(file, program_args, options, invocation, scope, recorded)
@@ -2566,9 +2566,9 @@ run_result: fn(file: String, source: String, color: Bool, options: build_options
         }
     }
     built: run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations)
-    if built.move() == {
+    if ^^built == {
         .Failed(failure) -> RunStep.Output{output: failure}
-        .Image(executable, path) -> RunStep.Launch{executable: executable.move(), file: file.copy(), binary: path, program_args: program_args.copy(), options: options.copy(), invocation: invocation.copy(), scope: scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture, plugin_needs: plugin_needs2(result).join("\n")}
+        .Image(executable, path) -> RunStep.Launch{executable: ^^executable, file: file.copy(), binary: path, program_args: program_args.copy(), options: options.copy(), invocation: invocation.copy(), scope: scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture, plugin_needs: plugin_needs2(result).join("\n")}
     }
 }
 
@@ -2587,7 +2587,7 @@ compile_run: fn(file: String, entry: String?, source: String, color: Bool, optio
     }
     ^step: RunStep.Output{output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}}
     compiled: shared5.compile_executable_file(file, entry, color, threads, options, trace_sink)!
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> { step = RunStep.Output{output: refusal} }
         .Checked(result, inputs, snapshot) -> {
             step = run_settled(run_result(file, source, color, options, verbose, json, program_args, invocation, result, inputs, snapshot, dev_mode: dev_mode, dev_no_capture: dev_no_capture), finish)
@@ -2657,7 +2657,7 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
     // own.
     shared5.native_test_sweep(build_dir)
     shared5.native_test_sweep(shared5.native_test_records_dir(build_dir))
-    plan: inputs.move() ?? return TestBuilt.Stopped{output: shared5.ice2("the Jet compiler finished tests without their checked functions")}
+    plan: ^^inputs ?? return TestBuilt.Stopped{output: shared5.ice2("the Jet compiler finished tests without their checked functions")}
     // A law test the compiler could not make (JetSema TraitLaws.jet) stops
     // when it runs; every other test still runs, then the run ends as an
     // internal compiler error (jet_cli_test_faulted).
@@ -2806,7 +2806,7 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
         .Image(executable) -> {
             written: shared5.native_write_hashed(binary, executable, result.compiler_threads)
             if written.failure == .Val(failure) { return TestBuilt.Stopped{output: test_native_failure(file, failure, color)} }
-            if executable.debug_file.len() == 0 { digest = written.sha256.move() }
+            if executable.debug_file.len() == 0 { digest = ^^written.sha256 }
         }
     }
     if result.trace_sink == .Val(sink) { sink.end("native.build", -1) }
@@ -2815,10 +2815,10 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
     ^records: [shared4.ComptimeInputRecord]?{None}
     if cacheable && result.repeatable && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == "" && !shared5.reads_asset_folder(result.comptime_inputs) {
         if options.json || verbs.tidy_warnings(verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)).len() == 0 {
-            records = Val(result.comptime_inputs.move())
+            records = Val(^^result.comptime_inputs)
         }
     }
-    TestBuilt.Ready{records: records.move(), plan: shared5.TestPlan{tests: native_tests, check_names: check_names, claims: claims, announce_override: announce_override, covered: covered, law_faults: law_faults, replay_record: replay_record.move(), program_sha256: digest}}
+    TestBuilt.Ready{records: ^^records, plan: shared5.TestPlan{tests: native_tests, check_names: check_names, claims: claims, announce_override: announce_override, covered: covered, law_faults: law_faults, replay_record: ^^replay_record, program_sha256: digest}}
 }
 
 // `jet test`'s compiled run: what jet_cli_test_run runs, or why it stopped.
@@ -2880,15 +2880,15 @@ priv test_launch: fn(file: String, source: String, measured: Bool, options: shar
 
 // Runs the harness `binary` as `plan` names its tests, and reports it.
 test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, options: shared5.TestOptions, launch: TestLaunch, build_dir: String, stem: String, planned_run: ^^shared5.TestPlan) -> verbs.VerbOutput {
-    plan: planned_run.move()
+    plan: ^^planned_run
     root: launch.root
     binary: "{build_dir}/{stem}"
-    native_tests: plan.tests.move()
-    check_names: plan.check_names.move()
-    ^claims: plan.claims.move()
-    law_faults: plan.law_faults.move()
-    covered: plan.covered.move()
-    replay_record: plan.replay_record.move()
+    native_tests: ^^plan.tests
+    check_names: ^^plan.check_names
+    ^claims: ^^plan.claims
+    law_faults: ^^plan.law_faults
+    covered: ^^plan.covered
+    replay_record: ^^plan.replay_record
     floor: if launch.floor == {
         .Holds(found) -> found
         .Refused(refused) -> {
@@ -3283,7 +3283,7 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
     // an executable another is launching.
     stem: ".test_{shared5.stem2(file)}.{cli_process.current_pid()}"
     ^build_dir: ""
-    prepared: if snapshotted.move() == {
+    prepared: if ^^snapshotted == {
         .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
         .Held(snapshot) -> {
             ^held: snapshot
@@ -3359,7 +3359,7 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
     }
     { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
     compiled: shared5.compile_executable(ready, None, options.build, trace_sink, color, build_log: if cache_key != "" { Val(build_log) } else { None })!
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
             tested_out: if test_build(file, tested, doctests, measure, color, verbose, options, ^^result, inputs, snapshot, binary, requested, cacheable: cache_key != "" && !verbose) == {
@@ -3614,7 +3614,7 @@ top_level_names: fn(source: String) -> [String]? {
         if name == "" { return None }
         if !names.contains(name) { names.push(^^name) }
     }
-    Val(names.move())
+    Val(^^names)
 }
 
 word_byte: fn(byte: U8) -> Bool {
@@ -3671,7 +3671,7 @@ compile_core_test: fn(file: String, source: String, path: String, color: Bool, v
     }
     if trace_sink == .Val(sink) { sink.end("sources", shared5.prepared_file_count(prepared)) }
     compiled: shared5.compile_executable(prepared, None, options.build, trace_sink, color)!
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> refusal
         .Checked(result, inputs, snapshot) -> {
             kept_root: shared5.state_root(snapshot.roots[0].canonical_path, "build") !! return shared5.build_failed(err.what, err.why, err.fix, color)
@@ -3864,7 +3864,7 @@ compile_doc: fn(file: String, source: String, color: Bool, json: Bool, request: 
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     compiled: shared5.compile_entry(file, color, None, shared4.CompileMode.Doc, None, trace_sink)!
     if compiled == {
-        .Refused(refusal) -> { output = refusal.move() }
+        .Refused(refusal) -> { output = ^^refusal }
         .Compiled(result, snapshot) -> {
             shared5.finish3(doc_result(file, source, color, json, request, result, snapshot), trace_sink)
         }
@@ -3933,7 +3933,7 @@ compile_semindex: fn(file: String, color: Bool, json: Bool) -> verbs.VerbOutput 
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     compiled: shared5.compile_file(file, color, None, shared4.CompileMode.Doc)!
     if compiled == {
-        .Refused(refusal) -> { output = refusal.move() }
+        .Refused(refusal) -> { output = ^^refusal }
         .Compiled(result, snapshot) -> {
             shared5.finish3(semindex_result(file, color, json, result, snapshot))
         }
@@ -4472,10 +4472,10 @@ diagnostic_type_explain_host: fn(name: String, file: String, color: Bool, json: 
 gates_run: fn(file: String, args: [String], color: Bool, json: Bool) -> verbs.VerbOutput Err! {
     prepared: shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, None, shared4.CompileMode.Doc)
     if prepared == {
-        .Refused(output) -> output.move()
+        .Refused(output) -> ^^output
         .Prepared(request, snapshot) -> {
-            ^gated: request.move()
-            gated.external_gate_entries = shared5.external_gate_rows(gated.external_gate_entries.move(), snapshot, args)
+            ^gated: ^^request
+            gated.external_gate_entries = shared5.external_gate_rows(^^gated.external_gate_entries, snapshot, args)
             shared5.gates_host(gated, args, file, color, json)!
         }
     }
@@ -4486,7 +4486,7 @@ gates_run: fn(file: String, args: [String], color: Bool, json: Bool) -> verbs.Ve
 output_run: fn(file: String, address: String?, color: Bool, json: Bool) -> verbs.VerbOutput Err! {
     prepared: shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, None, shared4.CompileMode.Doc)
     if prepared == {
-        .Refused(output) -> output.move()
+        .Refused(output) -> ^^output
         .Prepared(request, _) -> shared5.output_host(request, address, file, json)!
     }
 }
@@ -4689,7 +4689,7 @@ plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], needs: [
         if compiled.errors.len() > 0 {
             return Val("plugin `{artifact}`: codegen failed in `{func_names[row]}`: {compiled.errors.join("; ")}")
         }
-        functions.push(compiled.function.move())
+        functions.push(^^compiled.function)
     }
     ^image: [U8]{}
     ^func_offsets: [Int]{}
@@ -4795,7 +4795,7 @@ plugin_verify_component_bytes: fn(artifact: String, wasm_bytes: ^^[U8], needs: [
 // artifact the check has none for, whose calls don't check, is read here. A
 // path that can't be read has no row.
 plugin_guest_bytes: fn(m: shared3.Module, root: String, read: ^^[String:[U8]]) -> [String:[U8]] {
-    ^out: read.move()
+    ^out: ^^read
     loop id in 0..<m.functions.len() {
         key: shared3.name2(m, m.functions[id].key)
         if !key.starts_with(build_routes.PLUGIN_GUEST_PREFIX) { skip }
@@ -4872,7 +4872,7 @@ plugin_translator_main: fn() -> Never {
         if compiled.errors.len() > 0 {
             plugin_translator_fail(1, "codegen failed in `{func_names[row]}`: {compiled.errors.join("; ")}")
         }
-        functions.push(compiled.function.move())
+        functions.push(^^compiled.function)
     }
     ^image: [U8]{}
     ^func_offsets: [Int]{}
@@ -5298,7 +5298,7 @@ dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: build_opt
                 }
                 ^read: [shared4.ComptimeInputRecord]{}
                 compiled: shared5.compile_executable_file(file, entry, color, threads, options, trace_sink)!
-                if compiled.move() == {
+                if ^^compiled == {
                     .Refused(refusal) -> {
                         if first {
                             shared5.session_owner_close(^owner)
@@ -5351,7 +5351,7 @@ DevConfigured: enum {
 // The package's dev configuration: its `dev: fn(d: Dev)`, or the stock loop.
 dev_config: fn(file: String, source: String, color: Bool, threads: Int?) -> DevConfigured Err! {
     prepared: shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, threads, shared4.CompileMode.Doc)
-    if prepared.move() == {
+    if ^^prepared == {
         .Refused(output) -> DevConfigured.Refused{output: output}
         .Prepared(request, _) -> {
             queried: dev_queries.query_dev_config(request)!
@@ -5399,7 +5399,7 @@ dev_loop: fn(file: String, entry: String?, color: Bool, options: build_options.B
         }
         ^read: [shared4.ComptimeInputRecord]{}
         compiled: shared5.compile_executable_file(file, entry, color, threads, dev_options, trace_sink)!
-        if compiled.move() == {
+        if ^^compiled == {
             .Refused(refusal) -> {
                 // jet_cli_dev_config printed the same refusal when it refused too.
                 if first {
@@ -5764,10 +5764,10 @@ link_image: fn(names: [String], bytes: ^^[[U8]], sections: ^^[backend.X64ObjectS
         }
         else -> {
             ^image: static_link.x64_link_executable(names, bytes, base, link_threads, debug_info, link_roots, sections)
-            if image.errors.len() > 0 && retry.move() == .Val(inputs_again) {
+            if image.errors.len() > 0 && ^^retry == .Val(inputs_again) {
                 image = static_link.x64_link_executable(names, inputs_again, static_link.LINK_RUN_LOW_BASE, link_threads, debug_info, link_roots)
             }
-            return LinkedImage{executable: memory_link.x64_executable_whole(image.bytes.move()), errors: image.errors.move(), undefined: image.undefined.move()}
+            return LinkedImage{executable: memory_link.x64_executable_whole(^^image.bytes), errors: ^^image.errors, undefined: ^^image.undefined}
         }
     }
 }
@@ -5781,7 +5781,7 @@ compile_jobs: fn(file: String, color: Bool, json: Bool) -> verbs.VerbOutput Err!
         mode: if json { "json" } else { "text" },
     }
     compiled: shared5.compile_entry(file, color, None, shared4.CompileMode.Check, None, None, settled_projection: Val(projection))!
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(output) -> output
         .Compiled(result, snapshot) -> {
             diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
@@ -5876,7 +5876,7 @@ compile_core_file_check: fn(file: String, source: String, path: String, color: B
     compiled: compile_prepared(prepared, trace_sink, [build_options.BuildSettingOverride]{}, "", false, false)!
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     if compiled == {
-        .Refused(refusal) -> { output = refusal.move() }
+        .Refused(refusal) -> { output = ^^refusal }
         .Compiled(result, snapshot) -> {
             diagnostics: verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
             output = if json { check_json_outcome(file, source, diagnostics, watch.elapsed_millis(), build_options.JET_BUILD_DEFAULT_PROFILE) } else { verbs.check_outcome(file, source, diagnostics, color, quiet) }
@@ -6177,9 +6177,9 @@ runtime_image_lent: fn() -[FS.Read, Env, FFI, State]> loader.X64ImageFile {
     image: runtime_part(RUNTIME_IMAGE_FILE)
     part: loader.x64_image_part_file("{RUNTIME_PART_PREFIX}{RUNTIME_IMAGE_FILE}") ?? loader.X64ImagePart{at: 0, size: -1, stamp: [Int]{}}
     if part.size != image.len() {
-        return loader.X64ImageFile{bytes: image.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""}
+        return loader.X64ImageFile{bytes: ^^image, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""}
     }
-    loader.X64ImageFile{bytes: image.move(), at: part.at, stamp: part.stamp.move(), gap_at: 0, gap: 0, failure: ""}
+    loader.X64ImageFile{bytes: ^^image, at: part.at, stamp: ^^part.stamp, gap_at: 0, gap: 0, failure: ""}
 }
 
 // This jet's identity, its JET_CLI_IDENTITY_PART part, lent from its mapped
@@ -6256,7 +6256,7 @@ ice_report: fn(summary: String, census: [shared4.Row]) -[FS, Env, Exec.Args, Sta
 // `.jet_command` section (Docs/Spec/Reference/interactive-tools.md "Command schemas and completions"), which `jet self completions --for`
 // reads without running the program; a compile with no record adds none.
 native_with_command: fn(executable: ^^backend.X64Executable, record: [U8]) -> backend.X64Executable {
-    ^exe: executable.move()
+    ^exe: ^^executable
     if record.len() > 0 { runtime_pack.x64_executable_add_section(^exe, record_mod.ELF_SECTION, record) }
     exe
 }
@@ -6484,7 +6484,7 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
 native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, core_kept: ^[shared3_mod.CoreKept], roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}, incremental: incremental_x64.IRX64IncrementalConfig{incremental_x64.IRX64IncrementalConfig{}}) -[IO, FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
     level: native_level(options)
-    ^checked: inputs.move()
+    ^checked: ^^inputs
     ^checks: native_checks(result, ^checked, options, runtime)
     if fenced { checks.harden = true }
     checks.drop_lists = true
@@ -6543,11 +6543,11 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     }
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
     ^built: if harness == .Val(plan) {
-        build_tests.build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks, result.compiler_threads)
+        build_tests.build_tests(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, plan, checks, result.compiler_threads)
     } else if core_kept.len() > 0 {
-        build_mod.program2_kept(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink, ^core_kept)
+        build_mod.program2_kept(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, checked.entry_key ?? "", checks, result.compiler_threads, trace_sink, ^core_kept)
     } else {
-        build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink)
+        build_mod.program2(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, checked.entry_key ?? "", checks, result.compiler_threads, trace_sink)
     }
     if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
     loop failure in built.failures {
@@ -6566,7 +6566,7 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     // Each literal plugin artifact becomes this program's own code (JetPlugin)
     // and is verified through the same x86-64 verifier as runtime-path guests.
     plugin_needs: plugin_needs2(result)
-    plugin_bytes: checked.plugin_bytes.move()
+    plugin_bytes: ^^checked.plugin_bytes
     guests: plugin_guest_bytes(built.program, root, ^^plugin_bytes)
     ^plugin_sources: [String]{}
     if plugin_verify_literal_guests(built.program, plugin_needs, guests, ^plugin_sources) == .Val(verify_failure) {
@@ -6672,9 +6672,9 @@ native_program_kept: fn(result: shared4.CompileResult, inputs: ^^shared4.Lowerin
     if incremental.cache_dir != "" && incremental.compiler_identity != "" && !incremental.compare && level <= 0 && harness == None {
         dp_meta = Val(dev_patch.capture_program_meta(built.program))
     }
-    program: built.program.move()
+    program: ^^built.program
     built.program = shared3.module_new()
-    NativeProgram{program: program.move(), plugin_sources: plugin_sources.move(), failure: None, companions: checked.companions.move(), dev_patch_meta: dp_meta.move()}
+    NativeProgram{program: ^^program, plugin_sources: ^^plugin_sources, failure: None, companions: ^^checked.companions, dev_patch_meta: ^^dp_meta}
 }
 
 // The runtime checks a native build keeps (jet_cli_ir_checks) with its
@@ -6801,9 +6801,9 @@ build_native: fn(file: String, command: String, options: build_options.BuildOpti
     if census.len() > 0 {
         return Built.Failed{output: ice_census(file, census)}
     }
-    if linked.move() == {
-        .Image(executable) -> Built.Image{executable: executable.move(), path: binary.copy()}
-        .Inputs(names, bytes) -> link_step(file, options, result, snapshot, binary, names.move(), bytes.move(), invocation, color, output_inputs)
+    if ^^linked == {
+        .Image(executable) -> Built.Image{executable: ^^executable, path: binary.copy()}
+        .Inputs(names, bytes) -> link_step(file, options, result, snapshot, binary, names, bytes, invocation, color, output_inputs)
         .Failed(failure) -> Built.Failed{output: native_report(file, command, failure, color)}
     }
 }
@@ -6894,8 +6894,8 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         return Built.Failed{output: refused}
     }
     if result.trace_sink == .Val(sink) { sink.begin("cli.native.inputs", "", -1, -1) }
-    ^checked: if inputs.move() == .Val(rows) {
-        rows.move()
+    ^checked: if ^^inputs == .Val(rows) {
+        ^^rows
     } else {
         if result.trace_sink == .Val(sink) { sink.end("cli.native.inputs", 0) }
         return Built.Failed{output: ice2("the Jet compiler finished `{file}` without its checked functions")}
@@ -6959,7 +6959,7 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
                             }
                             ^patched_exec: memory_link.x64_executable_whole([U8]{})
                             patched_exec.image_end = 1
-                            return Built.Image{executable: patched_exec.move(), path: binary.copy()}
+                            return Built.Image{executable: ^^patched_exec, path: binary.copy()}
                         }
                         dp_prep = Val(prep_val)
                     }
@@ -7091,7 +7091,7 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
     if result.trace_sink == .Val(sink) { sink.end("cli.diagnostics", errors.len()) }
     if errors.len() > 0 {
         if keep_going_enabled2() && build_options.options_value(options, "os") != "web" {
-            if inputs.move() == .Val(lowering_inputs) {
+            if ^^inputs == .Val(lowering_inputs) {
                 keep_going_lower_census(file, options, result, lowering_inputs, snapshot)
             }
         }
@@ -7299,7 +7299,7 @@ compile_target: fn(file: String, name: String, source: String, sources: [String]
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     prepared: prepare_overlays(file, file, [source_documents.SourceDocument]{}, color, threads, shared4.CompileMode.Program, false, true)
     if trace_sink == .Val(sink) { sink.end("sources", prepared_file_count(prepared)) }
-    ^compiled: if prepared.move() == {
+    ^compiled: if ^^prepared == {
         .Refused(refusal) -> {
             return refusal
         }
@@ -7321,11 +7321,11 @@ compile_target: fn(file: String, name: String, source: String, sources: [String]
             }
             with_generated.generated_modules = generated.copy()
             with_generated.target_sources = sources.copy()
-            compile_executable(Prepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, trace_sink, color)!
+            compile_executable(Prepared.Prepared{request: ^^with_generated, snapshot: snapshot}, None, options, trace_sink, color)!
         }
     }
     ^checked: take_lowering_inputs(^compiled)
-    if compiled.move() == {
+    if ^^compiled == {
         .Refused(refusal) -> refusal
         .Checked(result, _, snapshot) -> {
             budgets: take_declared_budgets(^checked)
@@ -7336,7 +7336,7 @@ compile_target: fn(file: String, name: String, source: String, sources: [String]
                 if gated.exit_code != verbs.EXIT_OK2 { built = gated } else { built.stderr = "{built.stderr}{gated.stderr}" }
             }
             if trace_sink == .Val(sink) { sink.begin("cli.release", "", -1, -1) }
-            compile_release(CheckedTarget{result: result.move(), snapshot: snapshot.move()})
+            compile_release(CheckedTarget{result: ^^result, snapshot: ^^snapshot})
             if trace_sink == .Val(sink) { sink.end("cli.release", -1) }
             built
         }
@@ -7575,12 +7575,12 @@ new_failed: fn(code: String, what: String, fix: String, color: Bool) -> verbs.Ve
 semindex_audit: fn(before_file: String, after_file: String, color: Bool, json: Bool) -> verbs.VerbOutput Err! {
     before: semindex_side(before_file, color, json)!
     if before == {
-        .Stopped(output) -> return output.move()
+        .Stopped(output) -> return ^^output
         .Indexed(_) -> {}
     }
     after: semindex_side(after_file, color, json)!
     if after == {
-        .Stopped(output) -> return output.move()
+        .Stopped(output) -> return ^^output
         .Indexed(_) -> {}
     }
     if before == .Indexed(earlier) {
@@ -7597,7 +7597,7 @@ semindex_audit: fn(before_file: String, after_file: String, color: Bool, json: B
 // check stops the command with its `jet inspect semindex` report.
 semindex_blame: fn(file: String, color: Bool, json: Bool) -> verbs.VerbOutput Err! {
     if semindex_side(file, color, json)! == {
-        .Stopped(output) -> output.move()
+        .Stopped(output) -> ^^output
         .Indexed(index) -> {
             source: cli_files.read(file) !! return ice2("`{file}` checked, but reading it again failed: {err:Debug}")
             verbs.VerbOutput{stdout: report11(file, source, index, json), stderr: "", exit_code: verbs.EXIT_OK2}
@@ -7791,11 +7791,11 @@ terminal_bits: fn() -> [U8] {
 // `append_external_writers` writes them.
 external_gate_rows: fn(external: ^^[gate_ledger_mod.GateEntry], snapshot: shared4.AuthorizedSourceSnapshot, args: [String]) -> [gate_ledger_mod.GateEntry] {
     ^ledger: gate_ledger_mod.GateLedger{}
-    loop entry in external.move() { gate_ledger_mod.push(^ledger, entry) }
+    loop entry in ^^external { gate_ledger_mod.push(^ledger, entry) }
     gate_append_package_writers(^ledger, snapshot)
     if trust_store.store_path() == .Ok(store) {
         trusted: gate_trust_entries(store, trust_store.trust_list_records(store))
-        loop entry in trusted.move() { gate_ledger_mod.push(^ledger, entry) }
+        loop entry in ^^trusted { gate_ledger_mod.push(^ledger, entry) }
     }
     gate_append_invocation(^ledger, args)
     ledger.rows.copy()
@@ -7896,9 +7896,9 @@ plan_compiles: fn(plan: Plan4) -> Bool {
 locked_plan: fn(plan: ^^Plan4) -> Plan4 {
     if plan == {
         .Build(file, source, color, options, threads, invocation, notice, json, sbom, quiet, verbose) -> {
-            ^locked: options.move()
+            ^locked: ^^options
             locked.locked = true
-            return Plan4.Build{file: file.move(), source: source.move(), color: color, options: locked, threads: threads, invocation: invocation.move(), notice: notice.move(), json: json, sbom: sbom, quiet: quiet, verbose: verbose}
+            return Plan4.Build{file: ^^file, source: ^^source, color: color, options: locked, threads: threads, invocation: ^^invocation, notice: ^^notice, json: json, sbom: sbom, quiet: quiet, verbose: verbose}
         }
         .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditEntry(_, _, _, _, _, _) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
@@ -7910,7 +7910,7 @@ locked_plan: fn(plan: ^^Plan4) -> Plan4 {
 execute: fn(plan: ^^Plan4, trace_sink: TraceSink?{None}, finish: Bool{true}) -> verbs.VerbOutput Err! {
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: 0}
     if plan == {
-        .Done(done) -> { output = done.move() }
+        .Done(done) -> { output = ^^done }
         .Refused(report, color, exit_code, notice) -> {
             output = verbs.VerbOutput{stdout: "", stderr: "{notice}{render.diagnostic_render_all("", "", [foundation.Diagnostic]{report}, color)}", exit_code: exit_code}
         }

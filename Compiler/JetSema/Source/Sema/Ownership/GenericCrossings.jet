@@ -44,7 +44,7 @@ generic_crossing_diagnostic: fn(call: shared3.GenericCall, argument: shared3.Gen
     boundary: generic_crossing_boundary(crossing.crossing)
     reason: if crossing.crossing == shared3.SendCrossing.ParallelWorker || crossing.crossing == shared3.SendCrossing.Kernel { "this concurrent boundary moves owned values between workers" } else { "tasks and channels move owned values between threads" }
     fix: if problem.kind == {
-        .ClosureNeedsTake -> "have `{call.name}` give the closure away with `.move()` where it moves `{argument.param}` {boundary}, or pass plain owned data"
+        .ClosureNeedsTake -> "have `{call.name}` give the closure away with `^^` where it moves `{argument.param}` {boundary}, or pass plain owned data"
         .ClosureCaptures | .CallableValue | .TraitValue(_) | .ThreadConfined(_) | .DeclaredLocal(_) | .LocalReactive(_) | .ViewBorrow | .SharedMutation | .UnknownType(_) -> "call `{call.name}` with plain owned data, or share state through `Shared<T>`"
     }
     shared3.error2(
@@ -156,7 +156,7 @@ generic_crossing_note: fn(type_delta: [foundation.InternerDelta], ty: foundation
         return
     }
     reaches: ownership_crossing_generic_reach(type_delta, ty, crossing, environment, program, context)
-    loop reach in reaches.move() {
+    loop reach in ^^reaches {
         ^_: generic_crossing_add(^context.generic_crossings, GenericCrossing{param: reach.param.copy(), crossing: crossing, whole: reach.whole, moved: moved, captured: captured})
     }
 }
@@ -180,7 +180,7 @@ generic_call_projections: fn(type_delta: ^[foundation.InternerDelta], path: Stri
         inner: "{path}.{member.name}"
         copied: generic_call_copies(^type_delta, member.ty, span, environment, program, context)
         if copied.why != None || copied.reaches.len() > 0 {
-            arguments.push(GenericCallArgument{param: inner.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(graph.interner, type_delta, member.ty))), given: None, kept: None, strict: None, cloneable: copied.facts.cloneable, holds_resource: false, reaches: [CrossingGenericReach]{}, copy_why: copied.why.move(), copy_reaches: copied.reaches.move()})
+            arguments.push(GenericCallArgument{param: inner.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(graph.interner, type_delta, member.ty))), given: None, kept: None, strict: None, cloneable: copied.facts.cloneable, holds_resource: false, reaches: [CrossingGenericReach]{}, copy_why: ^^copied.why, copy_reaches: ^^copied.reaches})
         }
         if depth < PROJECTION_CALL_DEPTH {
             generic_call_projections(^type_delta, inner, member.ty, depth + 1, span, environment, program, context, ^arguments)
@@ -211,7 +211,7 @@ generic_call_note: fn(type_delta: ^[foundation.InternerDelta], callee: String, n
         facts: copied.facts
         holds_resource: facts.complete && facts.holds_resource
         if given == None && kept == None && strict == None && reaches.len() == 0 && !holds_resource && copied.why == None && copied.reaches.len() == 0 { skip }
-        GenericCallArgument{param: binding.name.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(program.registration_graph.interner, type_delta, binding.ty))), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: copied.why.move(), copy_reaches: copied.reaches.move()}
+        GenericCallArgument{param: binding.name.copy(), shown: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(program.registration_graph.interner, type_delta, binding.ty))), given: given, kept: kept, strict: strict, cloneable: facts.cloneable, holds_resource: holds_resource, reaches: reaches, copy_why: ^^copied.why, copy_reaches: ^^copied.reaches}
     }]
     loop binding in substitutions {
         if generic_crossing_plain(program.registration_graph.interner, type_delta, binding.ty) { skip }
@@ -294,7 +294,7 @@ validate2: fn(modules: [GraphModuleResult]) -> [GenericCrossingReport] {
                     }
                     if pending_adds.len() == 0 { skip }
                     caller: slot3(^keys, ^crossings, facts.function_key)
-                    loop inherited in pending_adds.move() {
+                    loop inherited in ^^pending_adds {
                         if generic_crossing_add(^crossings[caller], inherited) {
                             changed = true
                         }
@@ -320,7 +320,7 @@ validate2: fn(modules: [GraphModuleResult]) -> [GenericCrossingReport] {
             }
         }
     }
-    reports.move()
+    ^^reports
 }
 
 // The id of function key `key` in `keys`, 0 when it has no crossing.

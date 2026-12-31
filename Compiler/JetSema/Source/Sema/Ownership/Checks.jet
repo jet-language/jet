@@ -301,32 +301,32 @@ ownership_view_snapshot: fn(source: shared3.OwnershipViewFact) -> shared3.Owners
 ownership_state_restore: fn(state: ^shared3.OwnershipState, saved: ^^shared3.OwnershipState) {
     state.scope_depth = saved.scope_depth
     state.next_seq = saved.next_seq
-    state.declarations = saved.declarations.move()
-    state.moved = saved.moved.move()
-    state.loans = saved.loans.move()
-    state.views = saved.views.move()
-    state.references = saved.references.move()
-    state.uninit = saved.uninit.move()
-    state.freeze_sites = saved.freeze_sites.move()
-    state.id_slots = saved.id_slots.move()
-    state.key_ids = saved.key_ids.move()
-    state.key_facts = saved.key_facts.move()
-    state.declaration_previous = saved.declaration_previous.move()
-    state.active_rows = saved.active_rows.move()
-    state.linear_rows = saved.linear_rows.move()
-    state.dirty_rows = saved.dirty_rows.move()
+    state.declarations = ^^saved.declarations
+    state.moved = ^^saved.moved
+    state.loans = ^^saved.loans
+    state.views = ^^saved.views
+    state.references = ^^saved.references
+    state.uninit = ^^saved.uninit
+    state.freeze_sites = ^^saved.freeze_sites
+    state.id_slots = ^^saved.id_slots
+    state.key_ids = ^^saved.key_ids
+    state.key_facts = ^^saved.key_facts
+    state.declaration_previous = ^^saved.declaration_previous
+    state.active_rows = ^^saved.active_rows
+    state.linear_rows = ^^saved.linear_rows
+    state.dirty_rows = ^^saved.dirty_rows
     state.dirty_clean = saved.dirty_clean
-    state.anchors = saved.anchors.move()
-    state.trail = saved.trail.move()
-    state.receiver_frames = saved.receiver_frames.move()
-    state.fixed_length_write_params = saved.fixed_length_write_params.move()
-    state.static_roots = saved.static_roots.move()
-    state.changeable_roots = saved.changeable_roots.move()
-    state.close_owners = saved.close_owners.move()
+    state.anchors = ^^saved.anchors
+    state.trail = ^^saved.trail
+    state.receiver_frames = ^^saved.receiver_frames
+    state.fixed_length_write_params = ^^saved.fixed_length_write_params
+    state.static_roots = ^^saved.static_roots
+    state.changeable_roots = ^^saved.changeable_roots
+    state.close_owners = ^^saved.close_owners
     state.close_receiver_id = saved.close_receiver_id.copy()
-    state.group_loans = saved.group_loans.move()
-    state.defer_reads = saved.defer_reads.move()
-    state.exit_moves = saved.exit_moves.move()
+    state.group_loans = ^^saved.group_loans
+    state.defer_reads = ^^saved.defer_reads
+    state.exit_moves = ^^saved.exit_moves
     state.walk_paused_loops = saved.walk_paused_loops
     state.walk_pause_floor = saved.walk_pause_floor
 }
@@ -851,6 +851,7 @@ ownership_named_view_root: fn(ast_names: names_mod.NameTable, tables: foundation
         }
         .Place -> {
             place_view: foundation.ast_over_expr_place(tables, own, expr)
+            if place_view.access == foundation.PlaceAccess.Take { return None }
             value: place_view.value
             ownership_named_view_root(ast_names, tables, own, value, ^output_path)
         }
@@ -2741,7 +2742,7 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
                 if shared3.ownership_place_moved(state, place) != None { moved_before = true }
             }
             if !moved_before {
-                if ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, "`{shared3.expression_move_mark_text(program.registration_graph.interner.names, tables, own, arg.expr)}.move()`", false, true, ^diagnostics) {
+                if ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, "`^^{shared3.expression_move_mark_text(program.registration_graph.interner.names, tables, own, arg.expr)}`", false, true, ^diagnostics) {
                     ownership_label_moves(^state, overlay.ast_over_expr_span(tables, own, arg.expr), overlay.ast_over_expr_source_span(tables, own, arg.expr))
                 } else { accepted = false }
             }
@@ -3553,7 +3554,7 @@ priv ownership_branch_take: fn(locals: ^OwnershipBranchLocals, slot: Int) -> Own
 // Install into a vacant slot after take, including after recursive expansion.
 priv ownership_branch_put: fn(locals: ^OwnershipBranchLocals, slot: Int, entry: ^^OwnershipBranchLocal) {
     if entry.inits.len() > 0 { locals.populated += 1 }
-    locals.entries[slot] = entry.move()
+    locals.entries[slot] = ^^entry
 }
 
 priv ownership_branch_bind: fn(locals: ^OwnershipBranchLocals, name: names_mod.Name, entry: ^^OwnershipBranchLocal) {
@@ -3579,7 +3580,7 @@ priv ownership_branch_rewind: fn(locals: ^OwnershipBranchLocals, mark: Int) {
             if locals.entries[change.slot].inits.len() == 0 { locals.populated -= 1 }
         } else {
             ^_: ownership_branch_take(^locals, change.slot)
-            ownership_branch_put(^locals, change.slot, change.previous.move())
+            ownership_branch_put(^locals, change.slot, ^^change.previous)
         }
     }
 }
@@ -4105,7 +4106,7 @@ priv ownership_unwrap_optional_view_facts: fn(facts: ^^[shared3.CallReturnViewFa
         if {
             start > 0 -> {
                 slot: [loop idx in start..<fact.slot.len() { fact.slot[idx].copy() }]
-                unwrapped.push(shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()})
+                unwrapped.push(shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources, temporaries: ^^fact.temporaries})
             }
             else -> unwrapped.push(fact)
         }
@@ -4149,7 +4150,7 @@ priv ownership_project_facts_step: fn(sources: ^^[shared3.CallReturnViewFact], m
         }
         if fact.slot[0] != member && fact.slot[0] != dotted { skip }
         slot: [loop index in 1..<fact.slot.len() { fact.slot[index].copy() }]
-        projected.push(shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()})
+        projected.push(shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources, temporaries: ^^fact.temporaries})
     }
     projected
 }
@@ -4882,13 +4883,13 @@ priv ownership_record_view: fn(type_delta: ^[foundation.InternerDelta], program:
 
 ownership_call_view_prefixed: fn(fact: ^^shared3.CallReturnViewFact, prefix: ^^[String]) -> shared3.CallReturnViewFact {
     ^slot: prefix
-    ^tail: fact.slot.move()
+    ^tail: ^^fact.slot
     tail.reverse()
     loop tail.len() > 0 {
         part: tail.pop() ?? break
         slot.push(part)
     }
-    shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()}
+    shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources, temporaries: ^^fact.temporaries}
 }
 
 // The facts filling output slot `member`, re-rooted at that slot.
@@ -4901,7 +4902,7 @@ ownership_call_view_projected: fn(sources: ^^[shared3.CallReturnViewFact], membe
         fact: owned_sources.pop() ?? break
         if fact.slot.len() == 0 || (fact.slot[0] != member && fact.slot[0] != dotted) { skip }
         slot: [loop index in 1..<fact.slot.len() { fact.slot[index].copy() }]
-        projected.push(shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()})
+        projected.push(shared3.CallReturnViewFact{slot: slot, access: fact.access.copy(), places: ^^fact.places, sources: ^^fact.sources, temporaries: ^^fact.temporaries})
     }
     projected
 }
@@ -5136,7 +5137,7 @@ ownership_collect_lambda_requirement_events: fn(type_delta: ^[foundation.Interne
     empty_bound: shared3.OwnershipBoundNames{}
     loop capture in lambda.take_names {
         // copy: the lambda keeps its capture name; the query node owns this one
-        take_place: foundation.ast_add_expr_ident(^own, capture.name.move(), capture.span, foundation.AST_NODE_GENERATED)
+        take_place: foundation.ast_add_expr_ident(^own, ^^capture.name, capture.span, foundation.AST_NODE_GENERATED)
         ownership_push_evaluated_access(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, state, take_place, foundation.AccessConvention.Read, empty_bound, scopes, ^captured)
     }
     taken: [loop capture in lambda.take_names { foundation.ast_over_name_text(program.registration_graph.interner.names, own, capture.name) }]
@@ -6431,7 +6432,7 @@ ownership_check_statement: fn(type_delta: ^[foundation.InternerDelta], tables: f
                 if !nested.complete { valid = false }
                 loop (id, _) in arm_state.used_ids { joined.used_ids[id] = true }
                 shared3.ownership_keep_mutations(^joined, arm_state)
-                last_arm = Val(arm_state.move())
+                last_arm = Val(^^arm_state)
             }
             if last_arm == .Val(last_state) {
                 shared3.ownership_join_paths(^joined, before, last_state, before, false)
@@ -6674,7 +6675,7 @@ run: fn() {
 `
     parsed_ok: entry_mod.parse_generated_source(disjoint_source.bytes())
     assert(parsed_ok.diagnostics.is_empty())
-    checked_ok: shared3.check_program(parsed_ok.names, parsed_ok.program.move(), "test", "test.jet", [shared3.SourceSegment]{})
+    checked_ok: shared3.check_program(parsed_ok.names, ^^parsed_ok.program, "test", "test.jet", [shared3.SourceSegment]{})
     assert_eq(checked_ok.diagnostics.len(), 0)
 
     overlap_source: `
@@ -6692,7 +6693,7 @@ run: fn() {
 `
     parsed_overlap: entry_mod.parse_generated_source(overlap_source.bytes())
     assert(parsed_overlap.diagnostics.is_empty())
-    checked_overlap: shared3.check_program(parsed_overlap.names, parsed_overlap.program.move(), "test", "test.jet", [shared3.SourceSegment]{})
+    checked_overlap: shared3.check_program(parsed_overlap.names, ^^parsed_overlap.program, "test", "test.jet", [shared3.SourceSegment]{})
     ^overlap_e0212: false
     loop diag in checked_overlap.diagnostics {
         if diag.code == "E0212" { overlap_e0212 = true }
@@ -6713,7 +6714,7 @@ run: fn() {
 `
     parsed_owner_read: entry_mod.parse_generated_source(owner_read_source.bytes())
     assert(parsed_owner_read.diagnostics.is_empty())
-    checked_owner_read: shared3.check_program(parsed_owner_read.names, parsed_owner_read.program.move(), "test", "test.jet", [shared3.SourceSegment]{})
+    checked_owner_read: shared3.check_program(parsed_owner_read.names, ^^parsed_owner_read.program, "test", "test.jet", [shared3.SourceSegment]{})
     ^owner_read_e0220: false
     loop diag in checked_owner_read.diagnostics {
         if diag.code == "E0220" { owner_read_e0220 = true }
@@ -6739,7 +6740,7 @@ run: fn() {
 `
     parsed_field_read: entry_mod.parse_generated_source(field_read_source.bytes())
     assert(parsed_field_read.diagnostics.is_empty())
-    checked_field_read: shared3.check_program(parsed_field_read.names, parsed_field_read.program.move(), "test", "test.jet", [shared3.SourceSegment]{})
+    checked_field_read: shared3.check_program(parsed_field_read.names, ^^parsed_field_read.program, "test", "test.jet", [shared3.SourceSegment]{})
     ^field_read_e0220: false
     loop diag in checked_field_read.diagnostics {
         if diag.code == "E0220" { field_read_e0220 = true }
@@ -7871,6 +7872,7 @@ ownership_place_from_expr_inner: fn(ast_names: names_mod.NameTable, tables: foun
         }
         .Place -> {
             place_view: foundation.ast_over_expr_place(tables, own, expr)
+            if place_view.access == foundation.PlaceAccess.Take { return None }
             value: place_view.value
             ownership_place_from_expr_inner(ast_names, tables, own, value, scopes)
         }
@@ -8055,6 +8057,7 @@ ownership_view_producer: fn(tables: foundation.ASTTables, own: foundation.ASTTab
             place_view: foundation.ast_over_expr_place(tables, own, expr)
             value: place_view.value
             access: place_view.access
+            if access == foundation.PlaceAccess.Take { return None }
             convention: if access == foundation.PlaceAccess.Write { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
             Val(OwnershipViewProducer{source: value, access: convention, span: overlay.ast_over_expr_span(tables, own, expr)})
         }
@@ -8282,7 +8285,7 @@ ownership_payload_key: fn(name: String, span: foundation.Span) -> PatternSourceK
 }
 
 ownership_note_pattern_sources: fn(state: ^OwnershipState, symbol: types.Symbol, sources: ^^[foundation.ExprNode]) {
-    state.pattern_sources[ownership_payload_key(symbol.name, symbol.span)] = sources.move()
+    state.pattern_sources[ownership_payload_key(symbol.name, symbol.span)] = ^^sources
 }
 
 // An explicit `p.move()` (or `p.f.move()`) of a match payload binding takes the payload
@@ -8349,7 +8352,7 @@ ownership_take_pattern_sources: fn(type_delta: ^[foundation.InternerDelta], tabl
             return -1
         }
         if ownership_binding_lends(owner) { skip }
-        if !ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, place, check.scopes, "`{root.symbol.name}.move()`", ^check.diagnostics) {
+        if !ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, place, check.scopes, "`^^{root.symbol.name}`", ^check.diagnostics) {
             return -1
         }
         taken = 1
@@ -8895,7 +8898,7 @@ ownership_report_moved: fn(type_table: foundation.Interner, type_delta: [foundat
     if moved.origin.once_capture == .Val(capture) {
         name: ownership_place_name(moved.place)
         label: if ownership_span_same(moved.origin.span, span) { "`{name}` ran here on an earlier loop iteration" } else { "`{name}` ran here" }
-        diagnostics.push(diagnostic_mod.with_label(error2("E0121", span, "`{name}` can run only once, and it already ran", "`{name}` takes its captured `{capture}` with `{capture}.move()`, so its first call gave `{capture}` away", "call `{name}` once, or let it pass a copy of `{capture}` (`{capture}.copy()`) instead of taking it"), moved.origin.span, label))
+        diagnostics.push(diagnostic_mod.with_label(error2("E0121", span, "`{name}` can run only once, and it already ran", "`{name}` takes its captured `{capture}` with `^^{capture}`, so its first call gave `{capture}` away", "call `{name}` once, or let it pass a copy of `{capture}` (`{capture}.copy()`) instead of taking it"), moved.origin.span, label))
         return
     }
     if moved.origin.implicit_take == .Val(callee) {
@@ -9692,9 +9695,9 @@ ownership_diag_expiring_secret_loan_change: fn(name: String, action: String, spa
 
 ownership_diag_place_alias_move: fn(name: String, consumer: String, no_copy: Bool, span: foundation.Span) -> foundation.Diagnostic {
     if no_copy {
-        return error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value, and the value can't be copied for {consumer}", "use `{name}` where it is, or move the place itself with `.move()` when this scope owns it")
+        return error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value, and the value can't be copied for {consumer}", "use `{name}` where it is, or move the place itself with `^^` when this scope owns it")
     }
-    error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value; moving it here would copy it", "write `{name}.copy()` when {consumer} should receive a copy, or move the place itself with `.move()` when this scope owns it")
+    error2("E0201", span, "`{name}` cannot be moved from borrowed storage", "`{name}` reads its value through a view of the place it was bound to, so that place keeps the value; moving it here would copy it", "write `{name}.copy()` when {consumer} should receive a copy, or move the place itself with `^^` when this scope owns it")
 }
 
 // `ty` is the parameter's declared type, when `name` is that parameter.
@@ -10693,7 +10696,7 @@ ownership_check_take_captures: fn(type_delta: ^[foundation.InternerDelta], table
     ^valid: true
     loop capture in lambda.take_names {
         // copy: the lambda keeps its capture name; the query node owns this one
-        captured: foundation.ast_add_expr_ident(^own, capture.name.move(), capture.span, foundation.AST_NODE_GENERATED)
+        captured: foundation.ast_add_expr_ident(^own, ^^capture.name, capture.span, foundation.AST_NODE_GENERATED)
         if !ownership_mark_move(^type_delta, tables, own, program, environment, ^state, captured, scopes, "a lambda that captures it", ^diagnostics) {
             valid = false
         }
@@ -10762,15 +10765,15 @@ ownership_span_key: fn(span: foundation.Span) -> Int { span.start * 4294967296 +
 // Hand back what a checked lambda body's own state recorded for the walk
 // (receiver accesses, field types, inner lambdas).
 ownership_note_lambda_body: fn(state: ^OwnershipState, body: ^^OwnershipState) {
-    loop (key, value) in body.lambda_facts.move() { state.lambda_facts[key] = value }
-    loop (key, value) in body.receiver_accesses.move() { state.receiver_accesses[key] = value }
-    loop (key, value) in body.place_types.move() { state.place_types[key] = value }
-    loop (key, value) in body.call_views.move() { state.call_views[key] = value }
-    loop (key, value) in body.view_carrier_types.move() { state.view_carrier_types[key] = value }
-    loop (key, value) in body.call_value_callees.move() { state.call_value_callees[key] = value }
-    loop (key, value) in body.erased_view_carrier_spans.move() { state.erased_view_carrier_spans[key] = value }
-    loop (key, value) in body.erased_view_carrier_ids.move() { state.erased_view_carrier_ids[key] = value }
-    loop closure_body in body.closure_bodies.move() {
+    loop (key, value) in ^^body.lambda_facts { state.lambda_facts[key] = value }
+    loop (key, value) in ^^body.receiver_accesses { state.receiver_accesses[key] = value }
+    loop (key, value) in ^^body.place_types { state.place_types[key] = value }
+    loop (key, value) in ^^body.call_views { state.call_views[key] = value }
+    loop (key, value) in ^^body.view_carrier_types { state.view_carrier_types[key] = value }
+    loop (key, value) in ^^body.call_value_callees { state.call_value_callees[key] = value }
+    loop (key, value) in ^^body.erased_view_carrier_spans { state.erased_view_carrier_spans[key] = value }
+    loop (key, value) in ^^body.erased_view_carrier_ids { state.erased_view_carrier_ids[key] = value }
+    loop closure_body in ^^body.closure_bodies {
         ownership_bind_closure_body(^state, closure_body.id, closure_body.lambda)
     }
 }
@@ -11595,11 +11598,11 @@ ownership_part_conflict: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 // aggregate made only of them) is copied first so it stays what it was when
 // read. Any owned value would need a costly copy, so sema refuses with E0204.
 ownership_settle_part: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, value: ^^TExpr, writes: [OwnershipNestedCheck], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    conflict: ownership_part_conflict(^type_delta, tables, earlier, writes, program, ^check) ?? return Val(value.move())
+    conflict: ownership_part_conflict(^type_delta, tables, earlier, writes, program, ^check) ?? return Val(^^value)
     if ownership_state_type_is_unowned(^type_delta, program, environment, check.state, value.ty) {
         ty: value.ty
         span: value.span
-        return Val(tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: value.move()}, span))
+        return Val(tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: ^^value}, span))
     }
     check.diagnostics.push(ownership_diag_part(conflict))
     None
@@ -11617,7 +11620,7 @@ ownership_settle_slot: fn(type_delta: ^[foundation.InternerDelta], tables: found
     span: slot.span
     dummy: tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Flat{index: 0}, span)
     inner: replace(^slot, ^^dummy)
-    slot = tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: inner.move()}, span)
+    slot = tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: ^^inner}, span)
     true
 }
 
@@ -11673,16 +11676,16 @@ ownership_settle_before_slot: fn(type_delta: ^[foundation.InternerDelta], tables
     span: slot.span
     dummy: tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Flat{index: 0}, span)
     inner: replace(^slot, ^^dummy)
-    slot = tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: inner.move()}, span)
+    slot = tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: ^^inner}, span)
 }
 
 // The plain value `value` of `earlier`, copied when one of the arguments from
 // `first` on changes its place.
 ownership_settle_before: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, earlier: foundation.ExprNode, value: ^^TExpr, args: [foundation.CallArg], first: Int, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr {
-    if !ownership_needs_settle_before(^type_delta, tables, earlier, value.ty, args, first, program, environment, ^check) { return value.move() }
+    if !ownership_needs_settle_before(^type_delta, tables, earlier, value.ty, args, first, program, environment, ^check) { return ^^value }
     ty: value.ty
     span: value.span
-    tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: value.move()}, span)
+    tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.ExplicitCopy{value: ^^value}, span)
 }
 
 ownership_diag_part: fn(conflict: OwnershipPartConflict) -> foundation.Diagnostic {
@@ -11825,7 +11828,20 @@ ownership_check_expression: fn(type_delta: ^[foundation.InternerDelta], tables: 
             access: place_view.access
             // (#3714): a take mark on a bare place is an
             // exact move, which the expression check records; it opens no view.
-            if access == foundation.PlaceAccess.Take || ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, value, scopes, state).len() == 0 {
+            // If this very take already moved its place (e.g. a map index
+            // assignment re-visiting the place expression), skip re-reading it.
+            if access == foundation.PlaceAccess.Take {
+                value_span: overlay.ast_over_expr_span(tables, own, value)
+                loop place in ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, value, scopes, state) {
+                    if ownership_place_moved(state, place) == .Val(moved) {
+                        if moved.origin.span.start == value_span.start && moved.origin.span.end == value_span.end {
+                            return true
+                        }
+                    }
+                }
+                return ownership_check_expression(^type_delta, tables, ^own, program, environment, ^state, value, scopes, ^diagnostics)
+            }
+            if ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, value, scopes, state).len() == 0 {
                 return ownership_check_expression(^type_delta, tables, ^own, program, environment, ^state, value, scopes, ^diagnostics)
             }
             // A write window's bounds and indexes are read before it opens:
@@ -12251,17 +12267,17 @@ ownership_fork_drop: fn(state: ^OwnershipState, fork: OwnershipFork) {
 ownership_fork_apply: fn(state: ^OwnershipState, path: ^^OwnershipPath) {
     state.scope_depth = path.scope_depth
     state.next_seq = path.next_seq
-    ^declarations: path.declarations.move()
+    ^declarations: ^^path.declarations
     declarations.reverse()
     loop declarations.len() > 0 {
         fact: declarations.pop() ?? break
         ownership_push_declaration(^state, fact)
     }
     loop reference in path.references { ownership_admit_reference(^state, reference) }
-    state.moved = path.moved.move()
-    state.uninit = path.uninit.move()
-    state.loans = path.loans.move()
-    state.views = path.views.move()
+    state.moved = ^^path.moved
+    state.uninit = ^^path.uninit
+    state.loans = ^^path.loans
+    state.views = ^^path.views
     loop (key_row, id) in path.frozen.ids {
         slot: ownership_find_slot(state, id.id)
         if slot < 0 { skip }
@@ -12270,7 +12286,7 @@ ownership_fork_apply: fn(state: ^OwnershipState, path: ^^OwnershipPath) {
         ownership_note_undo(^state, row)
         state.declarations[row].frozen_site = path.frozen.sites[key_row].copy()
     }
-    state.freeze_sites = path.freeze_sites.move()
+    state.freeze_sites = ^^path.freeze_sites
     ownership_recompute_reference_counts(^state)
 }
 

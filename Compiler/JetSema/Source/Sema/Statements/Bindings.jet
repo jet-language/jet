@@ -388,7 +388,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
                     fix: if suggestion == .Val(candidate) { "did you mean `{candidate}`?" } else { "check the field names on `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))}`" }
                     check.diagnostics.push(shared3.error2("E0302", selected_field.span, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))}` has no field `{selected_name}`", "field access only works on names declared in the struct", fix))
                 }
-                fields.push(foundation.TypeTupleField{name: selected_name.move(), ty: field_type ?? foundation.Type.Int})
+                fields.push(foundation.TypeTupleField{name: ^^selected_name, ty: field_type ?? foundation.Type.Int})
             }
             partial: selected.len() < nominal.fields.len()
             if {
@@ -491,7 +491,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         local: shared3.stmt_destructure_local(^type_delta, name, ty_id, binding.mutable, program, environment, ^check) ?? skip
         projected_binding.name = shared3.intern_name(program, ^check.context, local.name)
         projected_binding.name_span = local.span
-        projected_binding.ty = Val(field.ty.move())
+        projected_binding.ty = Val(^^field.ty)
         projected_binding.init = if pattern == {
             .List(_, _) -> {
                 element: views.ast_add_expr_int(^check.tables_own, index, span, None, names_mod.name_empty(), foundation.AST_NODE_GENERATED)
@@ -507,7 +507,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
         if pattern == .List(_, _) {
             locals.push(^^local)
         } else {
-            binds.push(foundation.TDestructureBinding{local: local.move(), field: field.name.move()})
+            binds.push(foundation.TDestructureBinding{local: ^^local, field: ^^field.name})
         }
     }
     if foundation.ast_over_expr_kind(tables, check.tables_own, binding.init) == .Ident {
@@ -523,9 +523,9 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     ^temp: checked_mod.generated_local("__jet_destructure_{span.start}", span, init.ty)
     temp.mutable = true
     if pattern == {
-        .Struct(_, _, _, _, _) -> Val(shared3.TStmt.StructDestructure{temp: temp.move(), init: init.move(), move_fields: move_fields, binds: binds.move(), span: span})
-        .Tuple(_, _) -> Val(shared3.TStmt.TupleDestructure{temp: temp.move(), init: init.move(), move_fields: move_fields, binds: binds.move(), span: span})
-        .List(_, _) -> Val(shared3.TStmt.ListDestructure{temp: temp.move(), init: init.move(), count: names.len(), line: shared3.shared_source_line_at(environment.source_segments, span) ?? 0, elements: locals.move(), span: span})
+        .Struct(_, _, _, _, _) -> Val(shared3.TStmt.StructDestructure{temp: ^^temp, init: ^^init, move_fields: move_fields, binds: ^^binds, span: span})
+        .Tuple(_, _) -> Val(shared3.TStmt.TupleDestructure{temp: ^^temp, init: ^^init, move_fields: move_fields, binds: ^^binds, span: span})
+        .List(_, _) -> Val(shared3.TStmt.ListDestructure{temp: ^^temp, init: ^^init, count: names.len(), line: shared3.shared_source_line_at(environment.source_segments, span) ?? 0, elements: ^^locals, span: span})
         .Refutable(_, _, _, _) -> None
     }
 }
@@ -623,7 +623,7 @@ stmt_install_binding_loop_label: fn(ast_names: names_mod.NameTable, tables: foun
                 if foundation.ast_over_expr_kind(tables, own, callee) == {
                     .Lambda -> {
                         lambda_view: foundation.ast_over_expr_lambda(tables, own, callee)
-                        ^updated_lambda: lambda_view.lambda.move()
+                        ^updated_lambda: ^^lambda_view.lambda
                         if updated_lambda.meta.result_loop || updated_lambda.meta.collecting_loop {
                             updated_lambda.meta.loop_label = Val(foundation.NamedSpan{name: name, span: name_span})
                             labeled: views.ast_add_expr_lambda(^own, ^^updated_lambda, foundation.AST_NODE_GENERATED)
@@ -771,7 +771,7 @@ stmt_check_range_conversion: fn(type_delta: ^[foundation.InternerDelta], tables:
         value.ty = type_i_ds.types_a_type(program.registration_graph.interner, type_delta, result)
         value.id = -1
         value.type_id = foundation.type_none()
-        return Val(value.move())
+        return Val(^^value)
     }
     shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
@@ -1040,7 +1040,7 @@ stmt_check_prepared_binding: fn(type_delta: ^[foundation.InternerDelta], tables:
             return Val(shared3.TStmt.Inline{body: [shared3.TStmt]{}, span: foundation.Span{start: binding.name_span.start, end: init_span.end}})
         }
         ty = body_value.ty
-        value = Val(body_value.value.move())
+        value = Val(^^body_value.value)
     }
     known: value ?? return None
     if !stmt_declare_comptime_local(type_delta, binding, ty, Val(known), program, environment, ^check) { return None }
@@ -1315,7 +1315,7 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     // A task spawned by this initializer records its binding for the
     // `.detach()` refusals.
     initializer_name: name_text2(program, check.context, binding.name)
-    previous_binding_name: replace(^check.context.taskgroups.binding_name, Val(initializer_name.move()))
+    previous_binding_name: replace(^check.context.taskgroups.binding_name, Val(^^initializer_name))
     // A place-view initializer's overlap with the live views is checked when
     // the binding records its view, naming the binding.
     deferred_before: check.state.deferred_view_opens.len()
@@ -1540,15 +1540,15 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         }
         local.run_time_reason = replace(^computed.reason, None)
     }
-    given: if moves_init { copy_site_move_read(program.registration_graph.interner, type_delta, ^^init) } else { init.move() }
-    Val(TStmt.Let{local: local.move(), let_ty: let_ty, init: given, span: span})
+    given: if moves_init { copy_site_move_read(program.registration_graph.interner, type_delta, ^^init) } else { ^^init }
+    Val(TStmt.Let{local: ^^local, let_ty: let_ty, init: given, span: span})
 }
 
 // Keeps `init`, the checked initializer of the local named at `name`, beside
 // the body (foundation.ComputedInitializer); `span` is its statement's code.
 binding_keep_written: fn(init: TExpr, name: foundation.Span, span: foundation.Span, program: ProgramTables, context: ^CheckContext) {
     written: publish_expression(init, program, ^context)
-    ^tree: written.tree.move()
+    ^tree: ^^written.tree
     // The templates inside the statement, and those the statement lies in.
     loop template in context.arena.tree.templates {
         inside: foundation.template_within(context.arena.tree.templates, span, template.call)

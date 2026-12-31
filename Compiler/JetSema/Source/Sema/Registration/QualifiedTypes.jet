@@ -59,7 +59,7 @@ QualifiedKeys: struct {
 
 registration_qualified_take: fn(slot: ^^shared3.GraphScanFound?) -> shared3.QualifiedFound {
     row: threads_mod.compiler_threads_slot_taken(^^slot)
-    threads_mod.compiler_threads_slot_taken(row.qualified.move())
+    threads_mod.compiler_threads_slot_taken(^^row.qualified)
 }
 
 // The module's rewritten types: per function row of its functions, then of
@@ -223,7 +223,7 @@ registration_qualified_symbol_type: fn(type_table: foundation.Interner, type_del
 // within a module, only a row a slot rewrites is written, so a list whose
 // rows keep their types is not copied either.
 registration_qualified_apply: fn(graph: ^shared3.RegistrationGraph, module_index: Int, types: ^^[foundation.TypeID]) {
-    ^slots: types.move()
+    ^slots: ^^types
     if !registration_qualified_rewrites(slots) {
         return
     }
@@ -619,7 +619,7 @@ shared3: module {
 // scans (sema_graph_scan), claimed largest source first; each module's
 // rewritten types then move into its rows, the same for any thread count.
 registration_canonicalize_qualified_types: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, threads: threads_mod.CompilerThreads) -> RegistrationGraph Err! {
-    ^owned: graph.move()
+    ^owned: ^^graph
     count: owned.modules.len()
     ^rows: [Int]{}
     ^weights: [Int]{}
@@ -633,7 +633,7 @@ registration_canonicalize_qualified_types: fn(type_delta: ^[foundation.InternerD
     }
     if rows.len() == 0 {
         registration_bind_definition_generic_modules(^owned)
-        return owned.move()
+        return ^^owned
     }
     workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, QUALIFIED_MIN_BYTES_PER_THREAD, 0, 0)
     keyed: graph_scan(^type_delta, graph_scan_new(^^owned, [GraphModuleResult]{}, ^^rows, threads_mod.compiler_threads_heaviest_first(weights)), workers)!
@@ -642,24 +642,24 @@ registration_canonicalize_qualified_types: fn(type_delta: ^[foundation.InternerD
     loop _ in 0..<count { jobs.keys.push(QualifiedKeys{}) }
     // Each result belongs to the row at the same index, independent of
     // worker completion order. After a pop the new length is that index.
-    ^found_keys: keyed.found.move()
+    ^found_keys: ^^keyed.found
     loop found_keys.len() > 0 {
         slot: found_keys.pop() ?? break
         found: registration_qualified_take(^^slot)
-        jobs.keys[keyed.rows[found_keys.len()]] = threads_mod.compiler_threads_slot_taken(found.keys.move())
+        jobs.keys[keyed.rows[found_keys.len()]] = threads_mod.compiler_threads_slot_taken(^^found.keys)
     }
-    ^scan: graph_scan_new(keyed.graph.move(), [GraphModuleResult]{}, keyed.rows.move(), keyed.order.move())
-    scan.qualified = Val(jobs.move())
+    ^scan: graph_scan_new(^^keyed.graph, [GraphModuleResult]{}, ^^keyed.rows, ^^keyed.order)
+    scan.qualified = Val(^^jobs)
     rewritten: graph_scan(^type_delta, ^^scan, workers)!
-    owned = rewritten.graph.move()
-    ^rewrites: rewritten.found.move()
+    owned = ^^rewritten.graph
+    ^rewrites: ^^rewritten.found
     loop rewrites.len() > 0 {
         slot: rewrites.pop() ?? break
         found: registration_qualified_take(^^slot)
-        registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], found.types.move())
+        registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], ^^found.types)
     }
     registration_bind_definition_generic_modules(^owned)
-    owned.move()
+    ^^owned
 }
 
 // What a module's qualified scan reads besides the graph: every graph

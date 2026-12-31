@@ -183,7 +183,7 @@ eh_chunk: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [I
         frame_rows(^eh, debug_value[index])
         eh_finish(^eh, f_start)
     }
-    EhChunk{bytes: eh.move(), relas: relas.move(), patches: patches.move()}
+    EhChunk{bytes: ^^eh, relas: ^^relas, patches: ^^patches}
 }
 
 eh_chunks: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: common.X64DwarfSymbols, bounds: [Int], at: Int) -> [EhChunk] {
@@ -237,7 +237,7 @@ eh_frame_threads: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], s
             frame_rows(^eh, debug_value[index])
             eh_finish(^eh, start)
         }
-        return SectionRows{bytes: eh.move(), relas: relas.move()}
+        return SectionRows{bytes: ^^eh, relas: ^^relas}
     }
     ^bounds: [Int]{}
     loop p in 0..<workers { bounds.push((count * p) /% workers) }
@@ -252,7 +252,7 @@ eh_frame_threads: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], s
     eh.try_reserve(total_bytes) !! ()
     ^relas: [common.X64ObjectRela]{}
     relas.try_reserve(total_relas) !! ()
-    loop chunk in chunks.move() {
+    loop chunk in ^^chunks {
         base: eh.len()
         eh.extend(chunk.bytes.copy())
         loop p in chunk.patches {
@@ -263,7 +263,7 @@ eh_frame_threads: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], s
             relas.push(common.X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
     }
-    SectionRows{bytes: eh.move(), relas: relas.move()}
+    SectionRows{bytes: ^^eh, relas: ^^relas}
 }
 
 // The symbol function `index`'s address relocations name: `.text`'s or its
@@ -933,8 +933,8 @@ info2: fn(sections: ^common.X64DwarfSections, program: emission.X64ObjectModule,
         address3(^addr, ^addr_relas, function_symbol(symbols, index), offsets[index])
     }
     common.patch_length(^addr, 0)
-    sections.addr = addr.move()
-    sections.addr_relas = addr_relas.move()
+    sections.addr = ^^addr
+    sections.addr_relas = ^^addr_relas
 
     ^weights: [Int]{}
     weights.try_reserve(functions.len()) !! ()
@@ -988,9 +988,9 @@ info2: fn(sections: ^common.X64DwarfSections, program: emission.X64ObjectModule,
     ^range_base: ranges.len() + 4 * range_count
     ^list_index: 0
     ^range_index: 0
-    ^info_pieces: [common.X64ObjectPiece]{common.X64ObjectPiece{at: 0, bytes: info.move()}}
-    ^list_pieces: [common.X64ObjectPiece]{common.X64ObjectPiece{at: 0, bytes: lists.move()}}
-    ^range_pieces: [common.X64ObjectPiece]{common.X64ObjectPiece{at: 0, bytes: ranges.move()}}
+    ^info_pieces: [common.X64ObjectPiece]{common.X64ObjectPiece{at: 0, bytes: ^^info}}
+    ^list_pieces: [common.X64ObjectPiece]{common.X64ObjectPiece{at: 0, bytes: ^^lists}}
+    ^range_pieces: [common.X64ObjectPiece]{common.X64ObjectPiece{at: 0, bytes: ^^ranges}}
     ^patch_jobs: [InfoPatch]{}
     taken.reverse()
     loop taken.len() > 0 {
@@ -1005,7 +1005,7 @@ info2: fn(sections: ^common.X64DwarfSections, program: emission.X64ObjectModule,
         range_base += rows.ranges.bytes.len()
         list_index += rows.lists.offsets.len()
         range_index += rows.ranges.offsets.len()
-        patch_jobs.push(InfoPatch{rows: rows.move(), info_at: info_at, list_at: list_at, range_at: range_at, list_index: l_idx, range_index: r_idx, widths: widths})
+        patch_jobs.push(InfoPatch{rows: ^^rows, info_at: info_at, list_at: list_at, range_at: range_at, list_index: l_idx, range_index: r_idx, widths: widths})
     }
     common.patch_u32(^list_pieces[0].bytes, 0, list_base - 4)
     common.patch_u32(^range_pieces[0].bytes, 0, range_base - 4)
@@ -1027,18 +1027,18 @@ info2: fn(sections: ^common.X64DwarfSections, program: emission.X64ObjectModule,
     patched.reverse()
     loop patched.len() > 0 {
         item: patched.pop() ?? break
-        relas.extend(item.relas.move())
-        list_pieces[0].bytes.extend(item.list_offsets.move())
-        range_pieces[0].bytes.extend(item.range_offsets.move())
-        info_pieces.push(common.X64ObjectPiece{at: item.info_at, bytes: item.info.move()})
-        list_pieces.push(common.X64ObjectPiece{at: item.list_at, bytes: item.lists.move()})
-        range_pieces.push(common.X64ObjectPiece{at: item.range_at, bytes: item.ranges.move()})
+        relas.extend(^^item.relas)
+        list_pieces[0].bytes.extend(^^item.list_offsets)
+        range_pieces[0].bytes.extend(^^item.range_offsets)
+        info_pieces.push(common.X64ObjectPiece{at: item.info_at, bytes: ^^item.info})
+        list_pieces.push(common.X64ObjectPiece{at: item.list_at, bytes: ^^item.lists})
+        range_pieces.push(common.X64ObjectPiece{at: item.range_at, bytes: ^^item.ranges})
     }
     info_pieces.push(common.X64ObjectPiece{at: info_base, bytes: [U8]{U8{0}}})
-    sections.info = info_pieces.move()
-    sections.info_relas = relas.move()
-    sections.loclists = list_pieces.move()
-    sections.rnglists = range_pieces.move()
+    sections.info = ^^info_pieces
+    sections.info_relas = ^^relas
+    sections.loclists = ^^list_pieces
+    sections.rnglists = ^^range_pieces
 }
 
 InfoPatch: struct {
@@ -1074,8 +1074,8 @@ list_offsets2: fn(offsets: [Int], at: Int) -> [U8] {
 }
 
 info_patch_one: fn(job: ^^InfoPatch) -> InfoPatched {
-    item: job.move()
-    ^rows: item.rows.move()
+    item: ^^job
+    ^rows: ^^item.rows
     info_at: item.info_at
     loop pair in 0..<(rows.refs.len() >> 1) {
         common.patch_u32(^rows.info, rows.refs[2 * pair], info_at + rows.refs[2 * pair + 1])
@@ -1085,7 +1085,7 @@ info_patch_one: fn(job: ^^InfoPatch) -> InfoPatched {
     loop k in 0..<rows.relas.len() { rows.relas[k].at = rows.relas[k].at + info_at }
     list_offsets: list_offsets2(rows.lists.offsets, item.list_at)
     range_offsets: list_offsets2(rows.ranges.offsets, item.range_at)
-    InfoPatched{info: rows.info.move(), lists: rows.lists.bytes.move(), ranges: rows.ranges.bytes.move(), list_offsets: list_offsets.move(), range_offsets: range_offsets.move(), relas: rows.relas.move(), info_at: info_at, list_at: item.list_at, range_at: item.range_at}
+    InfoPatched{info: ^^rows.info, lists: ^^rows.lists.bytes, ranges: ^^rows.ranges.bytes, list_offsets: ^^list_offsets, range_offsets: ^^range_offsets, relas: ^^rows.relas, info_at: info_at, list_at: item.list_at, range_at: item.range_at}
 }
 
 info_patch_parts: fn(jobs: ^[InfoPatch]) -> [InfoPatched] {
@@ -1181,7 +1181,7 @@ info_rows2: fn(program: emission.X64ObjectModule, functions: [emission.X64Compil
         }
         info_function(^info, ^relas, ^refs, ^lists, ^ranges, program.functions[source], functions[index], debug_value[index], index, offsets[index], sizes[index], symbol, type_offsets, widths)
     }
-    InfoRows{info: info.move(), relas: relas.move(), refs: refs.move(), lists: lists.move(), ranges: ranges.move()}
+    InfoRows{info: ^^info, relas: ^^relas, refs: ^^refs, lists: ^^lists, ranges: ^^ranges}
 }
 
 // The subprograms of the function ranges `bounds[from..]` marks, a range
@@ -1555,7 +1555,7 @@ line_range: fn(program: emission.X64ObjectModule, functions: [emission.X64Compil
         common.uleb(^line, 1)
         u8(^line, 1)
     }
-    SectionRows{bytes: line.move(), relas: relas.move()}
+    SectionRows{bytes: ^^line, relas: ^^relas}
 }
 
 line_chunks: fn(program: emission.X64ObjectModule, functions: [emission.X64CompiledFunction], debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [Int], symbols: common.X64DwarfSymbols, bounds: [Int], at: Int) -> [SectionRows] {
@@ -1628,7 +1628,7 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
             relas.push(common.X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
         common.patch_length(^line, 0)
-        return SectionRows{bytes: line.move(), relas: relas.move()}
+        return SectionRows{bytes: ^^line, relas: ^^relas}
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
     chunks: line_chunks(program, functions, debug_value, offsets, sizes, symbols, bounds, 0)
@@ -1640,7 +1640,7 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
     }
     line.try_reserve(total_bytes) !! ()
     relas.try_reserve(total_relas) !! ()
-    loop chunk in chunks.move() {
+    loop chunk in ^^chunks {
         base: line.len()
         line.extend(chunk.bytes.copy())
         loop r in chunk.relas {
@@ -1648,7 +1648,7 @@ line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64Comp
         }
     }
     common.patch_length(^line, 0)
-    SectionRows{bytes: line.move(), relas: relas.move()}
+    SectionRows{bytes: ^^line, relas: ^^relas}
 }
 
 // The `.debug_jetline` table of the Jet functions (those with a source file
@@ -1694,7 +1694,7 @@ jet_line_chunk: fn(kept: [Int], debug_value: [emission.X64FunctionDebug], start:
         common.x64_jetline_of(^rows, debug_value[kept[pos]])
         lens.push(rows.len() - from)
     }
-    JetLineChunk{rows: rows.move(), lens: lens.move()}
+    JetLineChunk{rows: ^^rows, lens: ^^lens}
 }
 
 jet_line_chunks: fn(kept: [Int], debug_value: [emission.X64FunctionDebug], bounds: [Int], at: Int) -> [JetLineChunk] {
@@ -1824,8 +1824,8 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
             chunks.reverse()
             loop chunks.len() > 0 {
                 chunk: chunks.pop() ?? break
-                rows.extend(chunk.rows.move())
-                row_lens.extend(chunk.lens.move())
+                rows.extend(^^chunk.rows)
+                row_lens.extend(^^chunk.lens)
             }
             ^row_off: 0
             loop (pos, index) in kept {
@@ -1893,7 +1893,7 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
     table.extend(inlined)
     common.elf64_u32(^table, inlines_start)
     common.patch_length(^table, 0)
-    SectionRows{bytes: table.move(), relas: relas.move()}
+    SectionRows{bytes: ^^table, relas: ^^relas}
 }
 
 // The `.debug_jetsource` bytes of `sources`: per source its path, a NUL
@@ -1969,11 +1969,11 @@ test_bytes: fn(pieces: [common.X64ObjectPiece]) -> [U8] {
         code.push(U8{0xc3})
         offsets.push(id * 32)
         sizes.push(code.len())
-        functions.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: id}, name: "f{id}", code: code.move(), relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN})
-        debug.push(emission.X64FunctionDebug{lines: lines.move(), body: 1, cfi: [U8]{U8{0x0e}, U8{0x10}}, ranges: [emission.X64VariableRange]{}})
+        functions.push(emission.X64CompiledFunction{id: emission.X64FunctionID{value: id}, name: "f{id}", code: ^^code, relocs: [emission.X64Reloc]{}, align: link.X64_FUNCTION_ALIGN})
+        debug.push(emission.X64FunctionDebug{lines: ^^lines, body: 1, cfi: [U8]{U8{0x0e}, U8{0x10}}, ranges: [emission.X64VariableRange]{}})
         sources.push(emission.X64FunctionSource{name: "f{id}", file: id % 2, line: id + 1, variables: [emission.X64DebugVariable]{}})
     }
-    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{"a.jet", "b.jet"}, types: [emission.X64DebugType]{}}, functions: sources.move()}
+    program: emission.X64ObjectModule{data: [emission.X64Data]{}, debug: emission.X64ModuleDebug{directory: "", files: [String]{"a.jet", "b.jet"}, types: [emission.X64DebugType]{}}, functions: ^^sources}
     symbols: common.X64DwarfSymbols{text: 1, abbrev: 2, line: 3, loclists: 4, addr: 5, rnglists: 6, functions: [Int]{}}
     one: common.x64_dwarf_sections(program, functions, debug, offsets, sizes, count * 32, symbols, threads_mod.compiler_threads_single(), true)
     many: common.x64_dwarf_sections(program, functions, debug, offsets, sizes, count * 32, symbols, threads_mod.CompilerThreads{cap: Val(8), cores: 8, memory_available: None}, true)
@@ -2254,7 +2254,7 @@ test_jetline_records_end: fn(block: [U8]) -> Int {
     assert_eq(common.x64_jetline_text(linked, strings + read[13]), "<corelib>/Math.jet")
 
     // With run dropped, its entry goes with its record.
-    ^dropped: object.move()
+    ^dropped: ^^object
     assert(common.link_jetline_link(^dropped, 0x200, 0x300))
     assert_eq(common.link_debug_le(dropped, 4, 4), 1)
     assert_eq(test_jetline_records_end(dropped), common.link_debug_le(dropped, 8, 4))
@@ -2469,12 +2469,12 @@ x64_dwarf_sections: fn(program: emission.X64ObjectModule, functions: [emission.X
             }
         }
     }
-    sections.eh_frame = frame.bytes.move()
-    sections.eh_relas = frame.relas.move()
-    sections.line = line.bytes.move()
-    sections.line_relas = line.relas.move()
-    sections.jet_line = jet_line.bytes.move()
-    sections.jet_line_relas = jet_line.relas.move()
+    sections.eh_frame = ^^frame.bytes
+    sections.eh_relas = ^^frame.relas
+    sections.line = ^^line.bytes
+    sections.line_relas = ^^line.relas
+    sections.jet_line = ^^jet_line.bytes
+    sections.jet_line_relas = ^^jet_line.relas
     sections
 }
 }

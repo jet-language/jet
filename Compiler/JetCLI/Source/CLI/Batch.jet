@@ -190,7 +190,7 @@ priv batch_env_prepare: fn(anchor: String, color: Bool) -> Env2 {
                         core_jci_at = found.at
                         core_jci_size = found.size
                         core_jci_head = Val(jci_head)
-                        core_jci_header_bytes = hdr.move()
+                        core_jci_header_bytes = ^^hdr
                     }
                 }
             }
@@ -244,9 +244,9 @@ priv batch_env_prepare: fn(anchor: String, color: Bool) -> Env2 {
     ^organization_error: String?{None}
     if gate_policy.pkg_load_organization_gate_policy() == {
         .Ok(policy) -> {
-            organization_declarations = policy.declarations.move()
-            organization_deny = policy.deny.move()
-            organization_source = policy.source.move()
+            organization_declarations = ^^policy.declarations
+            organization_deny = ^^policy.deny
+            organization_source = ^^policy.source
         }
         .Err(error) -> {
             organization_error = Val(verbs.report_problems("", "", error.diagnostics, color, true))
@@ -359,7 +359,7 @@ priv batch_compile_entry: fn(
     doc_core_on_demand: Bool{false},
 ) -> shared5.Compiled Err! {
     held: shared5.prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color)
-    snapshot: if held.move() == {
+    snapshot: if ^^held == {
         .Refused(output) -> return shared5.Compiled.Refused{output: output}
         .Held(snap) -> snap
     }
@@ -437,8 +437,8 @@ priv batch_compile_entry: fn(
     if target_machine != "" { selected.target_machine = "{target_machine}" }
     if doc_core_on_demand { selected.doc_core_on_demand = true }
     generated: shared5.generated_request(^^selected)!
-    selected = generated.request.move()
-    build_reports: generated.reports.move()
+    selected = ^^generated.request
+    build_reports: ^^generated.reports
     if bound {
         stand_ins: selected.profile != "release" && selected.profile != "hardened" && !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 && selected.target_machine == "" && (selected.mode == shared4.CompileMode.Check || selected.doc_core_on_demand)
         if stand_ins {
@@ -451,8 +451,8 @@ priv batch_compile_entry: fn(
         if same_tree { batch_lend_core_jci(env, ^selected) } else { shared5.core_jci_attach(^selected) }
     }
     ^result: shared5.compile_request_with_host(^^selected, env.host, None)!
-    loop report in build_reports.move() { result.diagnostics.push(report) }
-    shared5.Compiled.Compiled{result: result.move(), snapshot: snapshot.move()}
+    loop report in ^^build_reports { result.diagnostics.push(report) }
+    shared5.Compiled.Compiled{result: ^^result, snapshot: ^^snapshot}
 }
 
 // Combines per-target outcomes in exact input order; exit code is the highest.
@@ -460,11 +460,11 @@ priv batch_combine_outputs: fn(outputs: ^^[verbs.VerbOutput?]) -> verbs.VerbOutp
     ^stdout: [String]{}
     ^stderr: [String]{}
     ^exit_code: verbs.EXIT_OK2
-    loop slot in outputs.move() {
+    loop slot in ^^outputs {
         if slot == .Val(done) {
             d: done
-            if d.stdout.len() > 0 { stdout.push(d.stdout.move()) }
-            if d.stderr.len() > 0 { stderr.push(d.stderr.move()) }
+            if d.stdout.len() > 0 { stdout.push(^^d.stdout) }
+            if d.stderr.len() > 0 { stderr.push(^^d.stderr) }
             if d.exit_code > exit_code { exit_code = d.exit_code }
         }
     }
@@ -509,7 +509,7 @@ priv explain_effects_claimers: fn(
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
             index: done.index
-            outputs[index] = Val(done.output.move())
+            outputs[index] = Val(^^done.output)
         }
     }
 }
@@ -524,7 +524,7 @@ priv explain_effects_worker: fn(
     loop {
         group: claims.receive() !! break
         compiled: batch_compile_entry(env, group.entry_file, config.color, config.inner_threads, shared4.CompileMode.Doc, empty_settings, "", "", doc_core_on_demand: true)!
-        if compiled.move() == {
+        if ^^compiled == {
             .Refused(refusal) -> {
                 base: batch_ensure_json_line(^^refusal, config.json, "E2105")
                 loop item in group.items {
@@ -544,7 +544,7 @@ priv explain_effects_worker: fn(
                                 item_job: batch_effects_item_job(group.entry_file, item, config)
                                 failed: shared5.check_failed(item_job, source, errors)
                                 report: shared5.report_with(result, item_job, summaries, witnesses)
-                                claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: report.stdout.move(), stderr: failed.stderr.move(), exit_code: failed.exit_code}})
+                                claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: ^^report.stdout, stderr: ^^failed.stderr, exit_code: failed.exit_code}})
                             }
                         } else {
                             base_job: shared5.Job{action: "explain-effects", file: "{group.entry_file}", subject: None, json: config.json, color: config.color, threads: Val(config.inner_threads), notice: "", project: false}
@@ -607,7 +607,7 @@ priv check_batch_claimers: fn(
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
             index: done.index
-            outputs[index] = Val(done.output.move())
+            outputs[index] = Val(^^done.output)
         }
     }
 }
@@ -628,7 +628,7 @@ priv check_batch_worker: fn(
             skip
         }
         compiled: batch_compile_entry(env, item.file, config.color, config.inner_threads, shared4.CompileMode.Check, config.settings, config.profile, config.target_machine)!
-        if compiled.move() == {
+        if ^^compiled == {
             .Refused(refusal) -> {
                 claimed.push(Outcome{index: item.index, output: batch_ensure_json_line(^^refusal, config.json, "E2105")})
             }
@@ -746,7 +746,7 @@ explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err!
         par: batch_parallelism(env, job.threads, groups.len())
         config: EffectsBatchConfig{color: job.color, json: job.json, inner_threads: par.inner}
         { sender: tx, receiver: rx }: channel<EffectsBatchGroup>()
-        loop group in groups.move() {
+        loop group in ^^groups {
             tx.send(group) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
         }
         tx.close()
@@ -787,7 +787,7 @@ check_batch_plan: fn(
             }
         }
         if check_profile(jet_argv, profile_files, profile_sources, color) == {
-            .Refused(refusal) -> return refusal.move()
+            .Refused(refusal) -> return ^^refusal
             .Given(selected_profile) -> profile = selected_profile
         }
     }
@@ -865,7 +865,7 @@ check_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err! {
             inner_threads: par.inner,
         }
         { sender: tx, receiver: rx }: channel<CheckBatchItem>()
-        loop item in items.move() {
+        loop item in ^^items {
             tx.send(item) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
         }
         tx.close()

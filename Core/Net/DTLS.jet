@@ -575,9 +575,9 @@ priv DTLSState: struct {
 
     impl Close {
         close: fn(^^self) {
-            ^conn: self.conn.move()
+            ^conn: ^^self.conn
             dengine.release(^conn)
-            ^pending: self.pending.move()
+            ^pending: ^^self.pending
             crypto.wipe(^pending)
         }
     }
@@ -734,11 +734,11 @@ connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientCo
 /// ```
 client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls client") !! {
-        owned: socket.move()
+        owned: ^^socket
         dtls_close_udp(owned)
         return Err(dtls_net_to_io(err))
     }
-    owned: socket.move()
+    owned: ^^socket
     dtls_client_handshake(owned, peer, server_name, config, true, end_ns)!
 }
 
@@ -798,7 +798,7 @@ listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, Rand, FS.Read
 /// failed // => true
 /// ```
 server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Duration) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
-    owned: socket.move()
+    owned: ^^socket
     end_ns: dtls_deadline_end(deadline, "dtls server") !! {
         dtls_close_udp(owned)
         return Err(dtls_net_to_io(err))
@@ -1102,15 +1102,15 @@ priv dtls_identity_message: fn(whose: String, failure: DTLSFailure) -> String {
 // Binds a finished configuration to a socket: a client association, or a
 // server one for the ClientHello `probe` the cookie gate let in.
 priv dtls_open: fn(context: ^^DTLSContext, socket: UDPSocket, peer_addr: SocketAddr, owns_socket: Bool, probe: flight.HelloProbe?) -> DTLSState {
-    ctx: context.move()
-    config: ctx.config.move()
+    ctx: ^^context
+    config: ^^ctx.config
     conn: if probe == {
         .Val(found) -> dengine.dtls_server(^^config, ctx.settings, found)
         None -> dengine.dtls_client(^^config, ctx.settings)
     }
     DTLSState{
         conn: conn,
-        rng: ctx.rng.move(),
+        rng: ^^ctx.rng,
         socket: socket,
         peer_addr: peer_addr.copy(),
         owns_socket: owns_socket,

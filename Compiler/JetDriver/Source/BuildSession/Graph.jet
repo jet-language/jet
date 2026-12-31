@@ -250,7 +250,7 @@ build_session_project: fn(state: shared3.BuildSessionState) -> BuildGraph {
     // Files go out in ascending path order.
     ^files: [BuildGraphFile]{}
     loop entry in names_mod.name_column_sorted(file_rows.paths, file_rows.rows) { files.push(file_rows.files[entry.local].copy()) }
-    BuildGraph{targets: targets.move(), actions: actions.move(), action_keys: keys.move(), cache_hits: [BuildGraphAction]{}, files: files.move(), affected_files: [BuildGraphFile]{}, nodes: state.nodes.copy()}
+    BuildGraph{targets: ^^targets, actions: ^^actions, action_keys: ^^keys, cache_hits: [BuildGraphAction]{}, files: ^^files, affected_files: [BuildGraphFile]{}, nodes: state.nodes.copy()}
 }
 
 build_session_graph: fn(session: shared3.BuildSession, returned: shared3.BuildSessionValue) -> BuildSessionGraphResult {
@@ -265,25 +265,25 @@ build_session_graph: fn(session: shared3.BuildSession, returned: shared3.BuildSe
 }
 
 build_session_finish: fn(owned_session: ^^shared3.BuildSession, returned: shared3.BuildSessionValue) -> BuildSessionFinish {
-    ^session: owned_session.move()
+    ^session: ^^owned_session
     if !session.state.active {
         diag: shared3.build_session_diag(session.state, "build context expired")
-        return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{diag}, session: Val(session.move())}
+        return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{diag}, session: Val(^^session)}
     }
     session.state.active = false
     // `build: fn(b: Build)` returns nothing: the session it configured is the plan.
     if returned.kind != .Unit {
         diag: shared3.build_session_diag(session.state, "`build: fn` returns nothing")
-        return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{diag}, session: Val(session.move())}
+        return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{diag}, session: Val(^^session)}
     }
     if build_session_validate(session.state, session.state.default_targets) == .Val(error) {
-        return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{error}, session: Val(session.move())}
+        return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{error}, session: Val(^^session)}
     }
-    defaults: session.state.default_targets.move()
+    defaults: ^^session.state.default_targets
     session.state.default_targets = [Int]{}
-    diagnostics: session.state.diagnostics.move()
+    diagnostics: ^^session.state.diagnostics
     session.state.diagnostics = [shared3.BuildSessionDiagnostic]{}
-    {plan: Val(BuildSessionPlan{state: session.state.move(), defaults: defaults.move()}), diagnostics: diagnostics, session: None}
+    {plan: Val(BuildSessionPlan{state: ^^session.state, defaults: ^^defaults}), diagnostics: diagnostics, session: None}
 }
 
 // What `jet build` runs: the selected targets (the default and its dependencies, or every

@@ -68,7 +68,7 @@ call_rules: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrat
         rule_receiver: shared3.user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, graph.modules[written_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
         if declaration.check == .Val(span) {
             value: shared3.comptime2(graph.interner, ^type_delta, rule_receiver) ?? skip
-            rules.push(shared3.CallRule{module_identity: resolved.declaring_module_identity.copy(), marker: shared3.graph_name_text(graph, declaration.name), span: span, value: value.move(), paired: declaration.pairs != None})
+            rules.push(shared3.CallRule{module_identity: resolved.declaring_module_identity.copy(), marker: shared3.graph_name_text(graph, declaration.name), span: span, value: ^^value, paired: declaration.pairs != None})
         }
         if lowers && declaration.lower == .Val(span) {
             value: shared3.comptime2(graph.interner, ^type_delta, rule_receiver) ?? skip
@@ -370,15 +370,15 @@ rule_forwarded_method: fn(type_delta: ^[foundation.InternerDelta], tables: found
                                         trimmed.push(param_val)
                                     }
                                     foundation.TComptimeValue.List{values: trimmed}
-                                } else { sfield.value.move() }
-                                rebuilt_sfields.push(comptime_mod.TComptimeField{name: sfield.name.move(), value: rebuilt_params})
+                                } else { ^^sfield.value }
+                                rebuilt_sfields.push(comptime_mod.TComptimeField{name: ^^sfield.name, value: rebuilt_params})
                             } else {
                                 rebuilt_sfields.push(sfield)
                             }
                         }
                         foundation.TComptimeValue.Struct{type_name: sig_name, fields: rebuilt_sfields}
-                    } else { field.value.move() }
-                    rebuilt_fields.push(comptime_mod.TComptimeField{name: field.name.move(), value: rebuilt_sig})
+                    } else { ^^field.value }
+                    rebuilt_fields.push(comptime_mod.TComptimeField{name: ^^field.name, value: rebuilt_sig})
                 } else {
                     rebuilt_fields.push(field)
                 }
@@ -449,31 +449,31 @@ rule_lambda_function: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 // makes in `graph`.
 rule_call_arg: fn(heard: ^shared3.CallRuleHeard, label: ^^String?, ty: foundation.TypeID, known: foundation.TComptimeValue?, function: ^^shared3.RuleFunction?, parts: ^^foundation.TComptimeValue?, expr: ^^foundation.TComptimeValue?, span: foundation.Span, graph: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment) {
     ^labeled: 0
-    if label.move() == .Val(text) {
+    if ^^label == .Val(text) {
         heard.texts.push(^^text)
         labeled = heard.texts.len()
     }
     ^named: 0
-    if function.move() == .Val(named_function) {
-        heard.functions.push(named_function.info.move())
-        heard.function_sources.push(named_function.source.move())
+    if ^^function == .Val(named_function) {
+        heard.functions.push(^^named_function.info)
+        heard.function_sources.push(^^named_function.source)
         named = heard.functions.len()
     }
     ^value: 0
     if known == .Val(computed) {
         dyn: rule_value_dyn(^types, graph, environment.module_row, ty, computed, 0)
-        if dyn.move() == .Val(tree) {
+        if ^^dyn == .Val(tree) {
             heard.values.push(^^tree)
             value = heard.values.len()
         }
     }
     ^spelled: 0
-    if parts.move() == .Val(list) {
+    if ^^parts == .Val(list) {
         heard.written.push(^^list)
         spelled = heard.written.len()
     }
     ^tree: 0
-    if expr.move() == .Val(node) {
+    if ^^expr == .Val(node) {
         heard.exprs.push(^^node)
         tree = heard.exprs.len()
     }
@@ -1187,11 +1187,11 @@ CALL_RULE_TEXT_WORDS: [Int]{1, 2, 3, 4, 7}
 // gets the recorded calls of its function's check in `modules`
 // (sema_recorded_info_filled).
 call_rule_columns_add: fn(columns: ^CallRuleColumns, staged: ^^shared3.ComptimeRuleSite?, modules: [shared3.GraphModuleResult]) {
-    site: staged.move() ?? return
+    site: ^^staged ?? return
     ^rule: 0
     loop rule < columns.rules.len() && columns.rules[rule] != site.value { rule += 1 }
-    if rule == columns.rules.len() { columns.rules.push(site.value.move()) }
-    ^call: site.call.move()
+    if rule == columns.rules.len() { columns.rules.push(^^site.value) }
+    ^call: ^^site.call
     texts: [loop text in call.texts { names.name_index(names.name_intern(^columns.names, text)) }]
     // The call's types, popped (an owned move) from its last.
     ^types: [Int]{}
@@ -1201,17 +1201,17 @@ call_rule_columns_add: fn(columns: ^CallRuleColumns, staged: ^^shared3.ComptimeR
     }
     types.reverse()
     offsets: CallRuleArgOffsets{values: columns.values.len(), functions: columns.functions.len(), written: columns.written.len(), exprs: columns.exprs.len()}
-    columns.values.extend(call.values.move())
+    columns.values.extend(^^call.values)
     // The call's FunctionInfos, popped (an owned move) from its first.
-    ^functions: call.functions.move()
+    ^functions: ^^call.functions
     functions.reverse()
     loop source in call.function_sources {
         info: functions.pop() ?? break
         columns.functions.push(shared3.info_filled(^^info, source, modules))
     }
-    columns.written.extend(call.written.move())
-    columns.exprs.extend(call.exprs.move())
-    ^words: call.words.move()
+    columns.written.extend(^^call.written)
+    columns.exprs.extend(^^call.exprs)
+    ^words: ^^call.words
     words[0] = rule
     loop at in CALL_RULE_TEXT_WORDS { words[at] = texts[words[at]] }
     if words[shared3.CALL_RULE_SOURCE_WORD] > 0 {
@@ -1299,14 +1299,14 @@ call_rule_batch_source: fn(type_delta: ^[foundation.InternerDelta], graph: share
         dependencies: [String]{},
         dsl: [shared3.DSLEvaluation]{},
         prepared: [shared3.ComptimePreparedLocal]{
-            shared3.ComptimePreparedLocal{name: CALL_RULE_RULES_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: marker}), value: foundation.TComptimeValue.List{values: columns.rules.move()}, span: batch.span},
-            shared3.ComptimePreparedLocal{name: CALL_RULE_WORDS_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_U8}), value: foundation.TComptimeValue.Bytes{value: columns.words.move()}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: CALL_RULE_RULES_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: marker}), value: foundation.TComptimeValue.List{values: ^^columns.rules}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: CALL_RULE_WORDS_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_U8}), value: foundation.TComptimeValue.Bytes{value: ^^columns.words}, span: batch.span},
             shared3.ComptimePreparedLocal{name: CALL_RULE_TEXTS_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_STRING}), value: texts, span: batch.span},
-            shared3.ComptimePreparedLocal{name: shared3.CALL_RULE_TYPES_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, "Type"), value: foundation.TComptimeValue.List{values: columns.types.move()}, span: batch.span},
-            shared3.ComptimePreparedLocal{name: CALL_RULE_VALUES_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, core_heads.CORE_DYN), value: foundation.TComptimeValue.List{values: columns.values.move()}, span: batch.span},
-            shared3.ComptimePreparedLocal{name: shared3.CALL_RULE_FUNCTIONS_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, "FunctionInfo"), value: foundation.TComptimeValue.List{values: columns.functions.move()}, span: batch.span},
-            shared3.ComptimePreparedLocal{name: CALL_RULE_WRITTEN_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: written_part_list_ty}), value: foundation.TComptimeValue.List{values: columns.written.move()}, span: batch.span},
-            shared3.ComptimePreparedLocal{name: shared3.CALL_RULE_EXPRS_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, core_heads.CORE_EXPR_INFO), value: foundation.TComptimeValue.List{values: columns.exprs.move()}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: shared3.CALL_RULE_TYPES_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, "Type"), value: foundation.TComptimeValue.List{values: ^^columns.types}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: CALL_RULE_VALUES_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, core_heads.CORE_DYN), value: foundation.TComptimeValue.List{values: ^^columns.values}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: shared3.CALL_RULE_FUNCTIONS_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, "FunctionInfo"), value: foundation.TComptimeValue.List{values: ^^columns.functions}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: CALL_RULE_WRITTEN_LOCAL, ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: written_part_list_ty}), value: foundation.TComptimeValue.List{values: ^^columns.written}, span: batch.span},
+            shared3.ComptimePreparedLocal{name: shared3.CALL_RULE_EXPRS_LOCAL, ty: shared3.fact_list_of(graph.interner, ^type_delta, core_heads.CORE_EXPR_INFO), value: foundation.TComptimeValue.List{values: ^^columns.exprs}, span: batch.span},
         },
     }
 }
@@ -1460,7 +1460,7 @@ call_rule_batches_land: fn(type_table: foundation.Interner, type_delta: ^[founda
             skip
         }
         ^answers: [foundation.TComptimeValue]{}
-        if row.value.move() == .List(list) { answers = list.move() }
+        if ^^row.value == .List(list) { answers = ^^list }
         landed[batch] = true
         if call_rule_batch_land(type_table, ^type_delta, batches[batch], ^answers, ^kept) { rejected = true }
     }
@@ -1470,7 +1470,7 @@ call_rule_batches_land: fn(type_table: foundation.Interner, type_delta: ^[founda
         ^_: call_rule_batch_land(type_table, ^type_delta, batches[batch], ^unanswered, ^kept)
     }
     kept.reverse()
-    values = kept.move()
+    values = ^^kept
     rejected
 }
 
@@ -1718,7 +1718,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     loop index in to_pass {
         ^call: base_call.copy()
         call.words[CALL_RULE_PAIRED_WORD] = 1
-        check.context.rule_tables.passed.push(PassedRuleCall{owner: "{owner}", module_identity: rules[index].module_identity, rule: rules[index].span, call: Shared<CallRuleHeard?>{Val(call.move())}, name_span: effective_name_span})
+        check.context.rule_tables.passed.push(PassedRuleCall{owner: "{owner}", module_identity: rules[index].module_identity, rule: rules[index].span, call: Shared<CallRuleHeard?>{Val(^^call)}, name_span: effective_name_span})
     }
     if waiting.len() == 0 { return hearing }
     loop index in to_stage {
@@ -1763,12 +1763,12 @@ call_rules_after_binding: fn(hearing_in: CallRuleHearing, from: Int, held: ^^[fo
     if hearing_in.rejected { return None }
     if !hearing_in.staged {
         check.diagnostics.extend(^^held)
-        return checked.move()
+        return ^^checked
     }
     ^hearing: hearing_in
     hearing.from = from
     if call_rules_hold(hearing, held, ^check) { return None }
-    checked.move()
+    ^^checked
 }
 
 // The tables heard calls add rows to (SemaCheckContext.rule_tables). A
@@ -1810,13 +1810,13 @@ call_rules_pass_again: fn(type_delta: ^[foundation.InternerDelta], program: Prog
     ^kept: [PassedRuleCall]{}
     ^again: [PassedRuleCall]{}
     passed: replace(^check.context.rule_tables.passed, [PassedRuleCall]{})
-    loop row in passed.move() {
+    loop row in ^^passed {
         if row.owner == owner && row.module_identity == rule.module_identity && row.rule == rule.span { again.push(row) } else { kept.push(row) }
     }
-    check.context.rule_tables.passed = kept.move()
-    loop row in again.move() {
+    check.context.rule_tables.passed = ^^kept
+    loop row in ^^again {
         ^fault: String?{None}
-        if staged_take<CallRuleHeard>(row.call.move(), ^fault) == .Val(heard) {
+        if staged_take<CallRuleHeard>(^^row.call, ^fault) == .Val(heard) {
             call_rule_stage(^type_delta, program, environment, ^check, owner, "{owner}.again.{for_span.start}", rule, ^^heard, row.name_span)
         } else if fault == .Val(reason) {
             check_fault(^check.context, reason)
@@ -1947,7 +1947,7 @@ call_rule_stage: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTab
             span: rule.span,
             site_span: site_span,
             prepared: [ComptimePreparedLocal]{},
-            rule: Val(ComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker.copy(), value: rule.value.copy(), call: call.move(), lowers: rule.lowers}),
+            rule: Val(ComptimeRuleSite{module_identity: rule.module_identity, marker: rule.marker.copy(), value: rule.value.copy(), call: ^^call, lowers: rule.lowers}),
         },
     )
 }
@@ -2283,14 +2283,14 @@ call_rule_records: fn(landed: foundation.TComptimeValue, rule: CallRule, name: S
     ^proved_by: ""
     ^premises: [String]{}
     ^tree: Dyn.Null
-    if made.move() == .Struct(_, fields) {
-        loop field in fields.move() {
+    if ^^made == .Struct(_, fields) {
+        loop field in ^^fields {
             if {
                 field.name == "span" -> at = comptime_reflection_span_of(field.value) ?? call_span
-                field.name == "claim" -> claim = rule_record_text(field.value.move())
-                field.name == "rule" -> proved_by = rule_record_text(field.value.move())
-                field.name == "premises" -> premises = rule_record_texts(field.value.move())
-                field.name == "payload" -> tree = rule_payload_dyn(field.value.move())
+                field.name == "claim" -> claim = rule_record_text(^^field.value)
+                field.name == "rule" -> proved_by = rule_record_text(^^field.value)
+                field.name == "premises" -> premises = rule_record_texts(^^field.value)
+                field.name == "payload" -> tree = rule_payload_dyn(^^field.value)
                 else -> {}
             }
         }
@@ -2322,20 +2322,20 @@ call_rule_records: fn(landed: foundation.TComptimeValue, rule: CallRule, name: S
 rule_record_made: fn(landed: foundation.TComptimeValue) -> foundation.TComptimeValue? {
     if landed == .Present(answer) {
         part: fact_struct_field(answer, "derivation") ?? return None
-        if part.move() == .Present(made) { return Val(made.move()) }
+        if ^^part == .Present(made) { return Val(^^made) }
     }
     None
 }
 
 rule_record_text: fn(value: ^^foundation.TComptimeValue) -> String {
-    if value.move() == .String(text) { return text.move() }
+    if ^^value == .String(text) { return ^^text }
     ""
 }
 
 rule_record_texts: fn(value: ^^foundation.TComptimeValue) -> [String] {
     ^texts: [String]{}
-    if value.move() == .List(items) {
-        loop item in items.move() { texts.push(rule_record_text(^^item)) }
+    if ^^value == .List(items) {
+        loop item in ^^items { texts.push(rule_record_text(^^item)) }
     }
     texts
 }
@@ -2348,12 +2348,12 @@ rule_payload_number: fn(lexeme: ^^String) -> Dyn {
 // The entries of a compile-time run's Dyn object, `items`.
 rule_payload_object: fn(items: ^^[foundation.TComptimeValue]) -> Dyn {
     ^entries: [{key: String, value: Dyn}]{}
-    loop item in items.move() {
+    loop item in ^^items {
         ^key: ""
         ^held: Dyn.Null
-        if item.move() == .Struct(_, fields) {
-            loop field in fields.move() {
-                if field.name == "key" { key = rule_record_text(field.value.move()) } else if field.name == "value" { held = rule_payload_dyn(field.value.move()) }
+        if ^^item == .Struct(_, fields) {
+            loop field in ^^fields {
+                if field.name == "key" { key = rule_record_text(^^field.value) } else if field.name == "value" { held = rule_payload_dyn(^^field.value) }
             }
         }
         entries.push({key: key, value: held})
@@ -2364,17 +2364,17 @@ rule_payload_object: fn(items: ^^[foundation.TComptimeValue]) -> Dyn {
 // The Dyn a compile-time run's Dyn value `value` is. It takes the value: a
 // payload may hold megabytes, and no part of it is copied on the way.
 rule_payload_dyn: fn(value: ^^foundation.TComptimeValue) -> Dyn {
-    if value.move() == .Enum(_, variant, args) {
-        ^parts: args.move()
+    if ^^value == .Enum(_, variant, args) {
+        ^parts: ^^args
         part: parts.pop() ?? return Dyn.Null
-        if part.value.move() == {
+        if ^^part.value == {
             .Bool(flag) -> return Dyn.Bool(flag)
             .Int(number) -> return Dyn.Int(number)
             .BigInt(decimal) -> return rule_payload_number(^^decimal)
             .Float(number, _) -> return Dyn.Float(number)
-            .String(text) -> return if variant == "Number" { rule_payload_number(^^text) } else { Dyn.Text(text.move()) }
-            .Bytes(bytes) -> return Dyn.Bytes(bytes.move())
-            .List(items) -> return if variant == "Object" { rule_payload_object(^^items) } else { Dyn.Array([loop item in items.move() { rule_payload_dyn(^^item) }]) }
+            .String(text) -> return if variant == "Number" { rule_payload_number(^^text) } else { Dyn.Text(^^text) }
+            .Bytes(bytes) -> return Dyn.Bytes(^^bytes)
+            .List(items) -> return if variant == "Object" { rule_payload_object(^^items) } else { Dyn.Array([loop item in ^^items { rule_payload_dyn(^^item) }]) }
             .Char(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
         }
     }

@@ -177,9 +177,9 @@ call_static_function_target: fn(type_delta: ^[foundation.InternerDelta], symbol:
 // no written owner arguments, a method's own same-named parameter shadows the
 // owner's.
 call_static_unshadowed_params: fn(owner_params: ^^[shared3.InferenceTypeParam], method_params: [shared3.InferenceTypeParam], owner_type_args: [foundation.TypeID]) -> [shared3.InferenceTypeParam] {
-    if owner_type_args.len() > 0 { return owner_params.move() }
+    if owner_type_args.len() > 0 { return ^^owner_params }
     ^kept: [shared3.InferenceTypeParam]{}
-    loop param in owner_params.move() {
+    loop param in ^^owner_params {
         ^shadowed: false
         loop method_param in method_params {
             if method_param.name == param.name { shadowed = true }
@@ -192,7 +192,7 @@ call_static_unshadowed_params: fn(owner_params: ^^[shared3.InferenceTypeParam], 
 call_static_owner_resolution: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner_params: ^^[shared3.InferenceTypeParam], method_params: [shared3.InferenceTypeParam], owner_type_args: [foundation.TypeID], signature: foundation.TypeID, args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, span: foundation.Span) -> shared3.InferenceResult? {
     explicit_args: [loop ty in owner_type_args { shared3.call_resolved_type(^type_delta, ty, environment, program) }]
     if owner_type_args.len() > 0 {
-        ^explicit_context: shared3.inference_context2(environment.module_identity, environment.package_identity, owner_params.move(), environment.generic_params, expected)
+        ^explicit_context: shared3.inference_context2(environment.module_identity, environment.package_identity, owner_params, environment.generic_params, expected)
         return shared3.infer_validate_explicit(^type_delta, program.registration_graph, ^explicit_context, explicit_args, span, ^check.diagnostics)
     }
     // An owner parameter the method's signature never names (`Box.make<U>`
@@ -200,7 +200,7 @@ call_static_owner_resolution: fn(type_delta: ^[foundation.InternerDelta], tables
     // nothing reads it, so it instantiates at Unit.
     ^named: [shared3.InferenceTypeParam]{}
     ^unnamed: [shared3.InferenceBinding]{}
-    loop param in owner_params.move() {
+    loop param in ^^owner_params {
         if shared3.inference_type_mentions_param(program.registration_graph.interner, type_delta, signature, param.name) { named.push(param) } else {
             unnamed.push(shared3.InferenceBinding{name: param.name.copy(), ty: foundation.TYPE_ID_UNIT, source: "static method owner the signature never names"})
         }
@@ -239,7 +239,7 @@ call_static_owner_resolution: fn(type_delta: ^[foundation.InternerDelta], tables
 // dropped from the result. `report` forwards a bound an argument misses.
 call_static_owner_solve: fn(type_delta: ^[foundation.InternerDelta], owner: [shared3.InferenceTypeParam], method: ^^[shared3.InferenceTypeParam], signature: foundation.TypeID, facts: shared3.CallInferenceFacts, expected: foundation.TypeID, report: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, span: foundation.Span) -> shared3.InferenceResult? {
     ^solved: owner.copy()
-    loop param in method.move() { solved.push(param) }
+    loop param in ^^method { solved.push(param) }
     ^inference_context: shared3.inference_context2(environment.module_identity, environment.package_identity, solved, environment.generic_params, expected)
     ^probe_diagnostics: [foundation.Diagnostic]{}
     return_type: shared3.call_signature_return(program.registration_graph.interner, type_delta, signature)
@@ -274,7 +274,7 @@ call_static_owner_solve: fn(type_delta: ^[foundation.InternerDelta], owner: [sha
     }
     if solved.len() == owner.len() { return Val(result) }
     ^kept: [shared3.InferenceBinding]{}
-    loop binding in result.substitutions.move() {
+    loop binding in ^^result.substitutions {
         owned: loop parameter in owner {
             if parameter.name == binding.name { break true }
         } ?? false
@@ -1168,7 +1168,7 @@ call_perf_static: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     call: foundation.Call{name: shared3.intern_name(program, ^check.context, "Perf.{method}"), name_span: span, type_args: [loop each_type in type_args { foundation.types_syntax(program.registration_graph.interner, type_delta, each_type) }], args: args.copy()}
     checked: shared3.call_check_direct_target_owned(^type_delta, tables, program, environment, ^check, target, call, defaults, expected) ?? return failed
     if !shared3.expr_record_call_fact(type_delta, program, environment, ^check, span, checked) { return failed }
-    return shared3.MethodSpecialCheck{handled: true, value: Val(shared3.call_publish_direct(graph.interner, type_delta, ^check, checked.value.move()))}
+    return shared3.MethodSpecialCheck{handled: true, value: Val(shared3.call_publish_direct(graph.interner, type_delta, ^check, ^^checked.value))}
 }
 
 // The owner whose statics a static call runs, after aliases, with the type
@@ -1269,8 +1269,8 @@ call_option_lift2: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     right_value: right ?? return failed
     left_payload: left_inner ?? return failed
     right_payload: right_inner ?? return failed
-    move_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, left_payload.move())
-    move_id2: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, right_payload.move())
+    move_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, left_payload)
+    move_id2: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, right_payload)
     required: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: [foundation.TypeID]{move_id, move_id2}, ret: foundation.type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     // The open result adopts the callback's own return type.
     function: shared3.expression_lambda_collection_callback(^type_delta, tables, args[0].expr, required, program, environment, ^check) ?? return failed
@@ -1373,7 +1373,7 @@ call_static_reflect_function: fn(type_delta: ^[foundation.InternerDelta], tables
             // copy: the binding keeps its record for every later read.
             shared3.place_note_value(program.registration_graph.interner, ^type_delta, closure)
             _df_1459_4: shared3.fact_named(program.registration_graph.interner, ^type_delta, "ClosureInfo")
-            closure_info: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1459_4, shared3.TExprKind.CtLit{value: closure.move()}, span)
+            closure_info: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1459_4, shared3.TExprKind.CtLit{value: ^^closure}, span)
             return Val(shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^closure_info, expected, environment, program, ^check.diagnostics)})
         }
     }
@@ -1384,7 +1384,7 @@ call_static_reflect_function: fn(type_delta: ^[foundation.InternerDelta], tables
             // copy: the binding keeps its record for every later read.
             shared3.place_note_value(program.registration_graph.interner, ^type_delta, prepared)
             _df_1468_5: shared3.fact_named(program.registration_graph.interner, ^type_delta, "FunctionInfo")
-            function_info: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1468_5, shared3.TExprKind.CtLit{value: prepared.move()}, span)
+            function_info: shared3.tree_node(program.registration_graph.interner, type_delta, _df_1468_5, shared3.TExprKind.CtLit{value: ^^prepared}, span)
             return Val(shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, ^^function_info, expected, environment, program, ^check.diagnostics)})
         }
     }

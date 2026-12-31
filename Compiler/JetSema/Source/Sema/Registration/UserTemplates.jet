@@ -291,7 +291,7 @@ family_impls_expanded: fn(type_table: foundation.Interner, type_delta: ^[foundat
     ^parsed: parser.parse_source(source.bytes())
     if shared3.has_error_since(parsed.diagnostics, 0) { return None }
     ^diagnostics: [foundation.Diagnostic]{}
-    items: shared3.derive_expand_family_impls(type_table, ^type_delta, ^parsed.names, ^parsed.program.tables, parsed.program.items.move(), parsed.program.imports, ^diagnostics)
+    items: shared3.derive_expand_family_impls(type_table, ^type_delta, ^parsed.names, ^parsed.program.tables, ^^parsed.program.items, parsed.program.imports, ^diagnostics)
     if diagnostics.len() > 0 { return None }
     Val({names: parsed.names.copy(), items: items})
 }
@@ -370,7 +370,7 @@ user_template_register: fn(type_delta: ^[foundation.InternerDelta], graph: ^shar
                 shared3.lazy_derive_register_module(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, codecs, decode_shape)
             }
         }
-        graph.lazy_providers = cached_providers.move()
+        graph.lazy_providers = ^^cached_providers
         shared3.registration_expand_impl_self(graph.interner, ^type_delta, graph.interner.names, ^generated)
         row_text: names.module_text(graph.module_table, graph.modules[module_index].module_identity)
         // The row leaves the graph while the generated items register into
@@ -408,12 +408,12 @@ user_template_register: fn(type_delta: ^[foundation.InternerDelta], graph: ^shar
         impl_rows: shared3.registration_impl_rows(module_row)
         // The items move out of the row while sema_registration_add_impl
         // writes it, so they are read in place.
-        items: module_row.program.items.move()
+        items: ^^module_row.program.items
         module_row.program.items = [foundation.Item]{}
         loop item in generated {
             shared3.registration_add_impl(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, item, items, impl_rows, ^problems)
         }
-        module_row.program.items = items.move()
+        module_row.program.items = ^^items
         graph.modules.insert(module_index, ^^module_row)
         shared3.registration_flush_delta(^graph, ^type_delta)
         shared3.registration_index_nominal_rows(^graph, module_index, first_nominal)
@@ -482,7 +482,7 @@ priv user_template_attach_pending_dotted_impls: fn(type_delta: ^[foundation.Inte
                     shared3.registration_push_graph_diagnostic(^graph, candidate_mod, diagnostic)
                 }
             }
-            graph.modules[candidate_mod].impls[impl_index] = row.move()
+            graph.modules[candidate_mod].impls[impl_index] = ^^row
             loop method in attached_methods {
                 graph.modules[module_index].nominals[owner_nominal].methods.push(method)
             }
@@ -600,8 +600,8 @@ user_rule_body: fn(tables: foundation.ASTTables, graph: shared3.RegistrationGrap
 // is labeled, and the marker's span. The record `.reflect().uses` and `check`
 // read (sema_user_rule_receiver) holds only the marker's parameters.
 priv user_rule_core_receiver: fn(receiver: ^^foundation.CtValue, marker: foundation.Marker, reserved_pastes: Bool) -> foundation.CtValue {
-    if !reserved_pastes { return receiver.move() }
-    if receiver.move() == .Struct(type_name_value, fields) {
+    if !reserved_pastes { return ^^receiver }
+    if ^^receiver == .Struct(type_name_value, fields) {
         ^has_labeled: false
         loop index in 0..<marker.args.len() {
             if index < marker.arg_labels.len() && marker.arg_labels[index] != None {
@@ -622,7 +622,7 @@ priv user_rule_core_receiver: fn(receiver: ^^foundation.CtValue, marker: foundat
                 },
             },
         })
-        return foundation.CtValue.Struct{type_name: type_name_value, fields: out.move()}
+        return foundation.CtValue.Struct{type_name: type_name_value, fields: ^^out}
     }
     foundation.CtValue.Unit
 }
@@ -1120,7 +1120,7 @@ user_rule_expand_package: fn(type_delta: ^[foundation.InternerDelta], graph: ^sh
             item: generated.pop() ?? break
             remapped.push(remap_mod.ast_remap_item(^^item, base_count, remap))
         }
-        generated = remapped.move()
+        generated = ^^remapped
     }
     diagnostics.reverse()
     loop diagnostics.len() > 0 {
@@ -1540,13 +1540,13 @@ priv user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: 
         late_names = names.name_table_slice_texts(local_names, base_count)
         names.name_table_truncate(^local_names, base_count)
     }
-    UserRuleModulePlan{module_index: module_index, chunk: chunk.move(), imports: imports.move(), generated: generated.move(), diagnostics: diagnostics.move(), late_names: late_names.move()}
+    UserRuleModulePlan{module_index: module_index, chunk: ^^chunk, imports: ^^imports, generated: ^^generated, diagnostics: ^^diagnostics, late_names: ^^late_names}
 }
 
 priv user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], kept: ^^names.NameTable, indices: ^^[Int]) -> [UserRuleModulePlan] {
-    ^owned: indices.move()
+    ^owned: ^^indices
     ^done: [UserRuleModulePlan]{}
-    ^local_names: kept.move()
+    ^local_names: ^^kept
     ^has_local: false
     ^reads: shared3.ComptimeReflectionReads{}
     ^registries: [shared3.MarkerRegistry?]{}
@@ -1561,7 +1561,7 @@ priv user_rule_plan_place: fn(done: ^[UserRuleModulePlan], slots: ^[UserRuleModu
     loop done.len() > 0 {
         plan: done.pop() ?? break
         idx: plan.module_index
-        slots[idx] = Val(plan.move())
+        slots[idx] = Val(^^plan)
     }
 }
 
@@ -1582,13 +1582,13 @@ priv user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine:
 }
 
 priv user_rule_commit_plan: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, base_count: Int, plan: ^^UserRuleModulePlan) {
-    owned: plan.move()
+    owned: ^^plan
     module_index: owned.module_index
-    ^chunk: owned.chunk.move()
-    ^generated: owned.generated.move()
-    imports: owned.imports.move()
-    diagnostics: owned.diagnostics.move()
-    late_names: owned.late_names.move()
+    ^chunk: ^^owned.chunk
+    ^generated: ^^owned.generated
+    imports: ^^owned.imports
+    diagnostics: ^^owned.diagnostics
+    late_names: ^^owned.late_names
     if late_names.len() > 0 {
         shared3.registration_flush_delta(^graph, ^type_delta)
         remap: remap_mod.ast_late_names_intern(^graph.interner.names, late_names)
@@ -1600,13 +1600,13 @@ priv user_rule_commit_plan: fn(type_delta: ^[foundation.InternerDelta], graph: ^
             item: generated.pop() ?? break
             remapped.push(remap_mod.ast_remap_item(^^item, base_count, remap))
         }
-        generated = remapped.move()
+        generated = ^^remapped
     }
     user_template_register(^type_delta, ^graph, module_index, chunk, imports, generated, diagnostics)
 }
 
 priv user_wrap_plan_part: fn(graph: shared3.RegistrationGraph, wrap_names: names.NameTable, indices: ^^[Int]) -> [UserWrapModulePlan] {
-    ^owned: indices.move()
+    ^owned: ^^indices
     ^done: [UserWrapModulePlan]{}
     loop owned.len() > 0 {
         mod_idx: owned.pop() ?? break
@@ -1619,7 +1619,7 @@ priv user_wrap_plan_place: fn(done: ^[UserWrapModulePlan], slots: ^[UserWrapModu
     loop done.len() > 0 {
         plan: done.pop() ?? break
         idx: plan.module_index
-        slots[idx] = Val(plan.move())
+        slots[idx] = Val(^^plan)
     }
 }
 
@@ -1743,23 +1743,23 @@ priv user_wrap_plan_module_with: fn(graph: shared3.RegistrationGraph, module_ind
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
-    UserWrapModulePlan{module_index: module_index, exprs: exprs.move(), site_scratch: scratch.move(), site_problems: problems.move(), sites: sites.move()}
+    UserWrapModulePlan{module_index: module_index, exprs: ^^exprs, site_scratch: ^^scratch, site_problems: ^^problems, sites: ^^sites}
 }
 
 priv user_wrap_apply_module: fn(graph: ^shared3.RegistrationGraph, plan: ^^UserWrapModulePlan) {
-    owned: plan.move()
+    owned: ^^plan
     module_index: owned.module_index
-    exprs: owned.exprs.move()
+    exprs: ^^owned.exprs
     user_wrap_apply_expressions(^graph, module_index, ^^exprs)
-    ^site_problems: owned.site_problems.move()
+    ^site_problems: ^^owned.site_problems
     site_problems.reverse()
     loop site_problems.len() > 0 {
         problem: site_problems.pop() ?? break
         shared3.registration_push_graph_diagnostic(^graph, module_index, problem)
     }
-    ^sites: owned.sites.move()
+    ^sites: ^^owned.sites
     if sites.len() == 0 { return }
-    scratch: owned.site_scratch.move()
+    scratch: ^^owned.site_scratch
     wrap_name: names.name_intern(^graph.interner.names, "wrap")
     sites.reverse()
     loop sites.len() > 0 {
@@ -1790,7 +1790,7 @@ priv user_wrap_plan_with: fn(type_delta: ^[foundation.InternerDelta], graph: sha
         diagnostics.push(shared3.wrap_bodiless_error(uses[0].application.marker, shared3.graph_name_text(graph, function.name), "a foreign function, whose body is the foreign code it names", uses[0].application.span))
         return
     }
-    sites.push(UserWrapSite{item: item, name: function.name, span: function.span, result: function.return_type.copy(), uses: uses.move()})
+    sites.push(UserWrapSite{item: item, name: function.name, span: function.span, result: function.return_type.copy(), uses: ^^uses})
 }
 
 user_wrap_refuse_bodiless: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, markers: [foundation.Marker], name: names.Name, span: foundation.Span, kind: String, scratch: ^foundation.ASTTables, diagnostics: ^[foundation.Diagnostic]) {
@@ -1876,9 +1876,9 @@ user_wrap_call_fails: fn(graph: shared3.RegistrationGraph, module_index: Int, ma
 // body was copied off the item (sema_registration_function_body), and takes
 // the new body too. A declaration is a header and holds none.
 user_wrap_lower_site: fn(graph: ^shared3.RegistrationGraph, module_index: Int, scratch: foundation.ASTTables, wrap_name: names.Name, site: ^^UserWrapSite) {
-    uses: site.uses.move()
+    uses: ^^site.uses
     applications: user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
-    result: site.result.move()
+    result: ^^site.result
     // The item leaves its list while its body is rewritten, then goes back
     // to its place.
     item: graph.modules[module_index].program.items.remove(site.item, .Slot) ?? return
@@ -1892,12 +1892,12 @@ user_wrap_lower_site: fn(graph: ^shared3.RegistrationGraph, module_index: Int, s
 // tables, and a dotted marker name splits into its import namespace.
 user_wrap_place_uses: fn(graph: ^shared3.RegistrationGraph, module_index: Int, scratch: foundation.ASTTables, uses: ^^[UserWrapUse]) -> [shared3.MarkerWrapApplication] {
     ^applications: [shared3.MarkerWrapApplication]{}
-    ^owned_uses: uses.move()
+    ^owned_uses: ^^uses
     owned_uses.reverse()
     loop owned_uses.len() > 0 {
         each: owned_uses.pop() ?? break
         copied: each.copied
-        ^application: each.application.move()
+        ^application: ^^each.application
         if copied {
             application.fields = [loop field in application.fields { shared3.MarkerWrapField{name: field.name.copy(), values: [loop value in field.values { views.ast_copy_expr(scratch, scratch, value, ^graph.modules[module_index].program.tables) }], flag: field.flag, list: field.list} }]
         }
@@ -1936,7 +1936,7 @@ priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, modul
             if application.target == .Val(target) {
                 ^uses: [UserWrapUse]{}
                 user_wrap_collect_with(^wrap_delta, graph, module_index, graph.modules[module_index].module_identity, wrap_names, application.marker, ^scratch, ^uses, ^problems, 0)
-                if uses.len() > 0 { planned.push(UserWrapExpression{target: target, marker: shared3.graph_name_text(graph, application.marker.name), block: site == items_mod.RuleSite.Block, uses: uses.move()}) }
+                if uses.len() > 0 { planned.push(UserWrapExpression{target: target, marker: shared3.graph_name_text(graph, application.marker.name), block: site == items_mod.RuleSite.Block, uses: ^^uses}) }
             }
         }
     }
@@ -1978,30 +1978,30 @@ priv user_wrap_plan_expressions_with: fn(graph: shared3.RegistrationGraph, modul
         ^uses: [UserWrapUse]{}
         user_wrap_collect_with(^wrap_delta, graph, module_index, module_identity, wrap_names, bare_marker, ^scratch, ^uses, ^problems, 0)
         if uses.len() > 0 {
-            planned_tainted.push(UserWrapTainted{node: node, target: span, uses: uses.move()})
+            planned_tainted.push(UserWrapTainted{node: node, target: span, uses: ^^uses})
         }
     }
-    UserWrapExprPlan{scratch: scratch.move(), problems: problems.move(), planned: planned.move(), planned_tainted: planned_tainted.move()}
+    UserWrapExprPlan{scratch: ^^scratch, problems: ^^problems, planned: ^^planned, planned_tainted: ^^planned_tainted}
 }
 
 priv user_wrap_apply_expressions: fn(graph: ^shared3.RegistrationGraph, module_index: Int, plan: ^^UserWrapExprPlan) {
-    owned: plan.move()
-    ^problems: owned.problems.move()
+    owned: ^^plan
+    ^problems: ^^owned.problems
     problems.reverse()
     loop problems.len() > 0 {
         problem: problems.pop() ?? break
         shared3.registration_push_graph_diagnostic(^graph, module_index, problem)
     }
-    ^planned: owned.planned.move()
-    ^planned_tainted: owned.planned_tainted.move()
+    ^planned: ^^owned.planned
+    ^planned_tainted: ^^owned.planned_tainted
     if planned.len() == 0 && planned_tainted.len() == 0 { return }
-    scratch: owned.scratch.move()
+    scratch: ^^owned.scratch
     wrap_name: names.name_intern(^graph.interner.names, "wrap")
     planned.reverse()
     loop planned.len() > 0 {
         each: planned.pop() ?? break
         target: each.target
-        uses: each.uses.move()
+        uses: ^^each.uses
         statement: if each.block { user_wrap_marked_block(graph.modules[module_index].program.tables, target) } else { foundation.StmtNode?{None} }
         marked: if statement == None { shared3.user_wrap_marked_value(graph.modules[module_index].program.tables, target) } else { foundation.ExprNode?{None} }
         if marked == None && statement == None { skip }
@@ -2028,7 +2028,7 @@ priv user_wrap_apply_expressions: fn(graph: ^shared3.RegistrationGraph, module_i
         each: planned_tainted.pop() ?? break
         node: each.node
         target: each.target
-        uses: each.uses.move()
+        uses: ^^each.uses
         applications: user_wrap_place_uses(^graph, module_index, scratch, ^^uses)
         ^value: foundation.ast_expr_tainted(graph.modules[module_index].program.tables, node).value
         ^index: applications.len()
@@ -2079,25 +2079,25 @@ user_wrap_marked_block: fn(tables: foundation.ASTTables, target: foundation.Span
 user_wrap_item: fn(tables: ^foundation.ASTTables, applications: [shared3.MarkerWrapApplication], wrap_name: names.Name, name: names.Name, span: foundation.Span, result: ^^foundation.Type?, item: ^^foundation.Item) -> foundation.Item {
     if item == {
         .Func(function) -> {
-            ^updated: function.move()
+            ^updated: ^^function
             if user_wrap_holds(updated, name, span) {
-                body: updated.body.move()
+                body: ^^updated.body
                 updated.body = shared3.wrap_body(^tables, applications, wrap_name, ^^body, ^^result, span)
             }
             return foundation.Item.Func{value: updated}
         }
         .Struct(definition) -> {
-            ^updated: definition.move()
+            ^updated: ^^definition
             user_wrap_methods(^tables, applications, wrap_name, name, span, ^^result, ^updated.methods, ^updated.trait_impls)
             return foundation.Item.Struct{value: updated}
         }
         .Enum(definition) -> {
-            ^updated: definition.move()
+            ^updated: ^^definition
             user_wrap_methods(^tables, applications, wrap_name, name, span, ^^result, ^updated.methods, ^updated.trait_impls)
             return foundation.Item.Enum{value: updated}
         }
         .Impl(definition) -> {
-            ^updated: definition.move()
+            ^updated: ^^definition
             ^blocks: [foundation.TraitImplBlock]{}
             user_wrap_methods(^tables, applications, wrap_name, name, span, ^^result, ^updated.methods, ^blocks)
             return foundation.Item.Impl{value: updated}
@@ -2137,7 +2137,7 @@ user_wrap_find: fn(methods: [foundation.Func], name: names.Name, span: foundatio
 // to its place.
 user_wrap_method_at: fn(tables: ^foundation.ASTTables, applications: [shared3.MarkerWrapApplication], wrap_name: names.Name, span: foundation.Span, result: ^^foundation.Type?, methods: ^[foundation.Func], index: Int) {
     ^method: methods.remove(index, .Slot) ?? return
-    body: method.body.move()
+    body: ^^method.body
     method.body = shared3.wrap_body(^tables, applications, wrap_name, ^^body, ^^result, span)
     methods.insert(index, ^^method)
 }
@@ -2315,7 +2315,7 @@ derive_expand_family_impls: fn(type_table: foundation.Interner, type_delta: ^[fo
             break true
         }
     } ?? false
-    if !has_family { return items.move() }
+    if !has_family { return ^^items }
     ^taken: [String]{}
     loop declaration in imports {
         loop binding in items_mod.import_walk_bindings(ast_names, declaration) { taken.push(binding.local.copy()) }
@@ -2330,7 +2330,7 @@ derive_expand_family_impls: fn(type_table: foundation.Interner, type_delta: ^[fo
         taken.push(registration_root_name(ast_names, item))
     }
     ^expanded: [foundation.Item]{}
-    loop item in items.move() {
+    loop item in ^^items {
         if item == .Impl(definition) && types_mod.number_family(names.ast_name_text(ast_names, definition.type_name)) && !taken.contains(names.ast_name_text(ast_names, definition.type_name)) {
             ^template: definition
             family: template.type_name
@@ -2486,9 +2486,9 @@ user_rule_receiver: fn(type_table: foundation.Interner, type_delta: ^[foundation
                 bound = derive_static_value(type_table, ^type_delta, ast_names, declaration_tables, DeriveExpansion{scope: [foundation.NamedCtValue]{}}, default)
             }
         }
-        if bound.move() == .Val(value) {
+        if ^^bound == .Val(value) {
             wrapped: opt_default && !(value == .Present(_) || value == .Failed(_))
-            fields.push(foundation.NamedCtValue{name: pname, value: if wrapped { foundation.CtValue.Present{value: value.move()} } else { value.move() }})
+            fields.push(foundation.NamedCtValue{name: pname, value: if wrapped { foundation.CtValue.Present{value: ^^value} } else { ^^value }})
         }
     }
     foundation.CtValue.Struct{type_name: names.ast_name_text(ast_names, declaration.name), fields: fields}
@@ -2539,7 +2539,7 @@ user_rule_accept: fn(ast_names: ^names.NameTable, items: [foundation.Item], rule
     if owner == {
         .Val(type_name_value) -> {
             ^members: [foundation.Func]{}
-            ^owned_expanded: expanded.move()
+            ^owned_expanded: ^^expanded
             owned_expanded.reverse()
             loop owned_expanded.len() > 0 {
                 expanded_item: owned_expanded.pop() ?? break
@@ -2551,7 +2551,7 @@ user_rule_accept: fn(ast_names: ^names.NameTable, items: [foundation.Item], rule
                 entries.push(foundation.Item.Impl{value: foundation.ImplDef{span: owner_span, type_name: names.name_intern(^ast_names, type_name_value), type_span: owner_span, trait_name: names.name_empty(), trait_span: None, operator_rhs: None, operator_marker: None, methods: members, delegation_field: names.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: false, os_target: names.name_empty()}})
             }
         }
-        .None -> entries = expanded.move()
+        .None -> entries = ^^expanded
     }
     entries.reverse()
     loop entries.len() > 0 {
@@ -2584,7 +2584,7 @@ user_rule_accept: fn(ast_names: ^names.NameTable, items: [foundation.Item], rule
 }
 
 registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGraph, spare_names: ^^[names.NameTable], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) Err! {
-    ^spare: spare_names.move()
+    ^spare: ^^spare_names
     if !graph.complete {
         return
     }

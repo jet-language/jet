@@ -277,9 +277,9 @@ stmt_check_subject_switch: fn(type_delta: ^[foundation.InternerDelta], environme
     ^checked: shared3.stmt_check_switch(^type_delta, environment_tables, local, rebound_arms, else_body, span, return_type, program, environment, ^check, loop_depth)
     shared3.leave_scope(^check)
     if !checked.complete { return checked }
-    ^body: [shared3.TStmt]{shared3.TStmt.Let{local: it_local.move(), let_ty: foundation.TLetTy.Inferred, init: init.move(), span: subject_span}}
+    ^body: [shared3.TStmt]{shared3.TStmt.Let{local: ^^it_local, let_ty: foundation.TLetTy.Inferred, init: ^^init, span: subject_span}}
     foundation.compiler_transfer_rows<shared3.TStmt>(^body, ^checked.value)
-    shared3.StatementResult{value: [shared3.TStmt]{shared3.TStmt.Inline{body: body.move(), span: span}}, complete: true}
+    shared3.StatementResult{value: [shared3.TStmt]{shared3.TStmt.Inline{body: ^^body, span: span}}, complete: true}
 }
 
 // Every arm head that tests the dispatch subject reads `replacement` instead.
@@ -593,11 +593,11 @@ stmt_switch_chain: fn(conditions: ^^[shared3.TIfCond?], values: ^^[shared3.TExpr
         index -= 1
         pattern_tree: owned_conditions.pop() ?? return None
         test: owned_values.pop() ?? return None
-        condition: pattern_tree.move() ?? shared3.TIfCond.Plain{value: test.move()}
+        condition: ^^pattern_tree ?? shared3.TIfCond.Plain{value: ^^test}
         branch: owned_branches.pop() ?? return None
         arm_span: if index == 0 { span } else { arms[index].span }
         rest: replace(^chain, None)
-        chain = Val([shared3.TStmt]{shared3.TStmt.If{condition: condition.move(), then_body: branch.value.move(), else_body: rest.move(), else_is_elseif: index + 1 < arms.len(), span: arm_span}})
+        chain = Val([shared3.TStmt]{shared3.TStmt.If{condition: ^^condition, then_body: ^^branch.value, else_body: ^^rest, else_is_elseif: index + 1 < arms.len(), span: arm_span}})
     }
     chain
 }
@@ -713,8 +713,8 @@ stmt_check_unit_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     ownership_fork_apply(^check.state, joined)
     ownership_fork_close(^check.state, fork)
     // Only paths that reach the merge count.
-    if then_reaches_merge && !else_reaches_merge { check.state.uninit = then_path.uninit.move() }
-    if else_reaches_merge && !then_reaches_merge { check.state.uninit = else_path.uninit.move() }
+    if then_reaches_merge && !else_reaches_merge { check.state.uninit = ^^then_path.uninit }
+    if else_reaches_merge && !then_reaches_merge { check.state.uninit = ^^else_path.uninit }
     if !then_result.complete || !else_result.complete {
         return StatementResult{value: [TStmt]{}, complete: false}
     }
@@ -749,11 +749,11 @@ stmt_check_unit_if: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
                     table = stmt_check_unit_if_parts(^type_delta, tables, condition_local, then_body, then_value, else_body, chain_local, span, return_type, program, environment, ^check, loop_depth)
                 }
                 if table_it { leave_scope(^check) }
-                binding: bound.move() ?? return StatementResult{value: [TStmt]{}, complete: false}
+                binding: ^^bound ?? return StatementResult{value: [TStmt]{}, complete: false}
                 if !table.complete { return table }
-                ^statements: [TStmt]{binding.move()}
+                ^statements: [TStmt]{^^binding}
                 foundation.compiler_transfer_rows<TStmt>(^statements, ^table.value)
-                return StatementResult{value: statements.move(), complete: true}
+                return StatementResult{value: ^^statements, complete: true}
             }
             // A stable `x == None` test reads as its presence
             // test with the branches swapped, as in the value form.
@@ -913,7 +913,7 @@ stmt_check_switch: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
             arm_bindings = replace(^condition_result.bindings, [ConditionBinding]{})
             if replace(^condition_result.checked, None) == .Val(test) {
                 noted_conditions.push(^^test)
-                conditions.push(condition_result.pattern_tree.move())
+                conditions.push(^^condition_result.pattern_tree)
             } else {
                 complete = false
             }
@@ -980,7 +980,7 @@ stmt_check_switch: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         if else_body == None && !readiness {
             if arm_index + 1 == arms.len() { else_path = Val(ownership_fork_base(branch_fork)) }
         } else if falls_through {
-            reach = Val(branch_fork.move())
+            reach = Val(^^branch_fork)
         }
         arm_index += 1
     }
@@ -1006,7 +1006,7 @@ stmt_check_switch: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         if stmt_tree_block_can_fall_through(checked_else.value) {
             else_path = Val(ownership_fork_path(check.state, else_fork))
         }
-        else_result = Val(checked_else.value.move())
+        else_result = Val(^^checked_else.value)
         ownership_fork_drop(^check.state, else_fork)
         scope_rollback(^check.scopes, else_mark)
     } else if arms.len() == 0 && !readiness {
@@ -1060,7 +1060,7 @@ stmt_check_switch: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     if !complete { return StatementResult{value: [TStmt]{}, complete: false} }
     if readiness {
         table_tree: readiness_tree(^type_delta, program.registration_graph.interner, ^^readiness_table, ^^branches, ^^else_result, span, ^check.context) ?? return StatementResult{value: [TStmt]{}, complete: false}
-        return StatementResult{value: [TStmt]{table_tree.move()}, complete: true}
+        return StatementResult{value: [TStmt]{^^table_tree}, complete: true}
     }
     // Each all-pattern arm's coverage is noted (E0365/L0301),
     // with or without an `else`, before the E0307 completeness proof. A type

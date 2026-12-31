@@ -214,14 +214,14 @@ build_answer: fn(session: shared3.BuildSession, reply: shared3.BuildSessionReply
     if reply.kind == {
         .Value -> {
             ^data: build_services.build_session_output(reply.value)
-            if fallible { data = foundation.TComptimeValue.Present{value: data.move()} }
-            eval.BuildReply.Value{value: data.move()}
+            if fallible { data = foundation.TComptimeValue.Present{value: ^^data} }
+            eval.BuildReply.Value{value: ^^data}
         }
         .Failure -> {
             if reply.error == .Val(error) {
                 if fallible {
                     failed_value: build_services.build_failed_value(error)
-                    if failed_value.move() == .Val(value) {
+                    if ^^failed_value == .Val(value) {
                         return eval.BuildReply.Value{value: value}
                     }
                 }
@@ -252,7 +252,7 @@ build_profile_value: fn(session: ^shared3.BuildSession, _host: shared4.BuildHost
     values: build_session_args2(args, 1) ?? return build_host_failure(session, span, "build method received a non-data argument")
     reply: build_send(^session, operation, values, None, impure, span, file)
     if reply.kind != .Value { return build_answer(session, reply, fallible, span) }
-    eval.BuildReply.Value{value: build_services.build_options_value([loop text in reply.value.values.move() { text.text.move() }])}
+    eval.BuildReply.Value{value: build_services.build_options_value([loop text in ^^reply.value.values { ^^text.text }])}
 }
 
 // `b.action(step)` sends one `BuildAction`, which the session takes as the
@@ -290,7 +290,7 @@ build_generate: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, 
             skip
         }
         if index == 2 {
-            if value.kind == .Text { generated = Val(value.text.move()) } else {
+            if value.kind == .Text { generated = Val(^^value.text) } else {
                 return build_host_failure(session, span, "generated items lost their checked source")
             }
         } else if index > 2 { splices.push(value) } else { values.push(value) }
@@ -344,8 +344,8 @@ build_compiler: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, 
     reply: build_send(^session, operation, values, None, impure, span, file)
     if reply.kind == .Value {
         ^data: shared4.build_compiler_value(build_services.build_session_output(reply.value), args[0])
-        if fallible { data = foundation.TComptimeValue.Present{value: data.move()} }
-        return eval.BuildReply.Value{value: data.move()}
+        if fallible { data = foundation.TComptimeValue.Present{value: ^^data} }
+        return eval.BuildReply.Value{value: ^^data}
     }
     build_answer(session, reply, fallible, span)
 }
@@ -1230,10 +1230,10 @@ BuildAdapter: struct {
 // A `Compiler` value carries its build's checked program (the `program` of
 // the `Build` it was made from), which `meta.events` watches.
 build_compiler_value: fn(handle: ^^foundation.TComptimeValue, context: foundation.TComptimeValue) -> foundation.TComptimeValue {
-    program: build_services.build_field(context, "program") ?? return handle.move()
-    ^owned: handle.move()
+    program: build_services.build_field(context, "program") ?? return ^^handle
+    ^owned: ^^handle
     if owned.in_place() == .Struct(_, fields) {
-        fields.push(comptime_mod.TComptimeField{name: "program", value: program.move()})
+        fields.push(comptime_mod.TComptimeField{name: "program", value: ^^program})
     }
     owned
 }
@@ -1267,7 +1267,7 @@ build_checked_path: fn(host: SharedBuildInputs, root: String, relative: String) 
     if !build_within(real.path, real_root.path) {
         return Err(BuildInputError{message: "embedded path escapes the real source root"})
     }
-    Ok(Val(real.move()))
+    Ok(Val(^^real))
 }
 
 // `walk_find`: entries in name order, never through a link. When
@@ -1357,7 +1357,7 @@ asset_walk: fn(host: SharedBuildInputs, directory: String) -[FS.Read]> AssetWalk
 
 asset_walk_into: fn(host: SharedBuildInputs, directory: String, under: String, depth: Int, visited: ^Int, walk: ^AssetWalk) -[FS.Read]> () {
     ^entries: host.entries(directory) !! {
-        walk.problem = Val(err.message.move())
+        walk.problem = Val(^^err.message)
         return
     }
     entries.sort_by(fn(left: BuildEntry, right: BuildEntry) { left.name <=> right.name })
@@ -1450,10 +1450,10 @@ build_find: fn(host: SharedBuildInputs, base_dir: String, raw: String, span: fou
     }
     matches.sort()
     ^values: [shared3.BuildSessionValue]{}
-    loop relative in matches.move() {
-        values.push(shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: relative.move()})
+    loop relative in ^^matches {
+        values.push(shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: ^^relative})
     }
-    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: values.move()}}
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: ^^values}}
 }
 
 // `net.fetch(url, sha256: expected)` beneath `base_dir`, a `file://` URL there
@@ -1488,7 +1488,7 @@ build_fetch: fn(inputs: SharedBuildInputs?, http_inputs: SharedBuildHTTPInputs?,
             if response.body.len() > BUILD_MAX_FETCH_BYTES {
                 return build_http_error(url, "fetch response exceeds {BUILD_MAX_FETCH_BYTES} bytes", span)
             }
-            bytes = response.body.move()
+            bytes = ^^response.body
         } else {
             return shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.HostRequest, method: "fetch", args: [shared3.BuildSessionValue]{}}
         }
@@ -1533,6 +1533,6 @@ build_fetch: fn(inputs: SharedBuildInputs?, http_inputs: SharedBuildHTTPInputs?,
         return build_input_fail("E3413", "fetch: sha256 mismatch for `{url}`", "expected `{expected}` but content hashes to `{actual}`", "update the `sha256:` pin to match the content, or verify the URL is correct", span)
     }
     text: String.from_bytes(bytes) !! return build_input_fail("E3414", "fetch: content at `{url}` is not valid UTF-8", "the downloaded bytes could not be decoded as UTF-8 text", "binary content is not supported by comptime fetch; use `embed_bytes` for binary data", span)
-    return shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: text.move()}}
+    return shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: ^^text}}
 }
 }

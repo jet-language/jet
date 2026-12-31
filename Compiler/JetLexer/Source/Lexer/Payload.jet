@@ -581,7 +581,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
     // An interpolation's nested source is a copy of bytes the depth-0 range
     // already covers.
     if depth == 0 { report_bidi_controls(source, from, to, ^bidi_diagnostics) }
-    LexedTokens{tokens: tokens.move(), diagnostics: diagnostics.move()}
+    LexedTokens{tokens: ^^tokens, diagnostics: ^^diagnostics}
 }
 
 // Pre-interns touching `#A.B` (and `#!A.B`, `#A.B.C`, `#[A.B, !C.D]`) dotted
@@ -753,9 +753,9 @@ lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, al
     }
     nested_source: source.slice(start, end)
     ^nested: lex_payload_at_depth(nested_source, false, allow_reserved_identifiers, depth + 1, ^tables)
-    nested_diagnostics: nested.diagnostics.move()
-    loop source_diagnostic in nested_diagnostics.move() {
-        ^diagnostic: source_diagnostic.move()
+    nested_diagnostics: ^^nested.diagnostics
+    loop source_diagnostic in ^^nested_diagnostics {
+        ^diagnostic: ^^source_diagnostic
         shared.shifted_diagnostic(^diagnostic, start)
         diagnostics.push(diagnostic)
     }
@@ -764,7 +764,7 @@ lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, al
         shared.token_shift_spans(^nested.tokens[index], start, ^tables.literals)
         index += 1
     }
-    nested.tokens.move()
+    ^^nested.tokens
 }
 
 only_whitespace: fn(source: [U8], start: Int, end: Int) -> Bool {
@@ -1107,7 +1107,7 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
     if literal.len() > 0 || parts.len() == 0 {
         append_text_part(^parts, literal_start, end, names.name_intern_bytes(^tables.names, literal, 0, literal.len()))
     }
-    DecodedString{decoded: text_from_bytes(decoded), interpolations: interpolations, parts: parts.move(), valid: valid}
+    DecodedString{decoded: text_from_bytes(decoded), interpolations: interpolations, parts: ^^parts, valid: valid}
 }
 
 DecodedRawString: struct {
@@ -1777,11 +1777,11 @@ for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: names.Name, con
         ^unreported: [shared.TextEscape]{}
         decoded: decode_string(source, start, end, false, false, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics, false, ^unreported)
         if !decoded.valid { return {decoded: names.name_empty(), keep: false, literal: -1} }
-        return {decoded: names.name_intern(^tables.names, decoded.decoded), keep: true, literal: literal_row(^tables, text_literal(decoded.interpolations, decoded.parts.move()))}
+        return {decoded: names.name_intern(^tables.names, decoded.decoded), keep: true, literal: literal_row(^tables, text_literal(decoded.interpolations, ^^decoded.parts))}
     }
     if kind == shared.TOKEN_RAW_STRING {
         raw: decode_raw_string_bytes(source, start, end, ^tables)
-        return {decoded: raw.decoded, keep: true, literal: literal_row(^tables, text_literal(0, raw.parts.move()))}
+        return {decoded: raw.decoded, keep: true, literal: literal_row(^tables, text_literal(0, ^^raw.parts))}
     }
     if kind == shared.TOKEN_CHAR {
         if end - start == 3 && end <= source.len() && source[start + 1] != (U8{92}) && source[start + 1] < (U8{128}) && source[start + 2] == (U8{39}) {
@@ -1814,21 +1814,21 @@ string_readings_payload: fn(source: [U8], start: Int, end: Int, raw_head: Bool, 
         }
         return {decoded: names.name_empty(), keep: false, literal: -1}
     }
-    ^head_literal: text_literal(head.interpolations, head.parts.move())
-    head_literal.deferred = head_diagnostics.move()
-    head_literal.escapes = head_escapes.move()
-    ^literal: text_literal(plain.interpolations, plain.parts.move())
+    ^head_literal: text_literal(head.interpolations, ^^head.parts)
+    head_literal.deferred = ^^head_diagnostics
+    head_literal.escapes = ^^head_escapes
+    ^literal: text_literal(plain.interpolations, ^^plain.parts)
     literal.head = literal_row(^tables, head_literal)
     literal.head_decoded = names.name_intern(^tables.names, head.decoded)
-    literal.deferred = plain_diagnostics.move()
-    literal.escapes = plain_escapes.move()
+    literal.deferred = ^^plain_diagnostics
+    literal.escapes = ^^plain_escapes
     {decoded: names.name_intern(^tables.names, plain.decoded), keep: true, literal: literal_row(^tables, literal)}
 }
 
 lexed_from: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> shared.Lexed {
     ^tables: shared.token_tables()
     raw: lex_payload_at_depth(source, config_surface, allow_reserved_identifiers, 0, ^tables)
-    shared.Lexed{tokens: raw.tokens.move(), tables: tables.move(), diagnostics: raw.diagnostics.move()}
+    shared.Lexed{tokens: ^^raw.tokens, tables: ^^tables, diagnostics: ^^raw.diagnostics}
 }
 
 lex_payload: fn(source: [U8], config_surface: Bool) -> shared.Lexed {
@@ -1916,9 +1916,9 @@ lex_payload_from_facts: fn(source: [U8], facts: [Int], events: [Int], config_sur
     ^bidi_diagnostics: [foundation.Diagnostic]{}
     lexed: lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, depth, from, to, false, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
     if bidi_diagnostics.len() > 0 {
-        ^diagnostics: lexed.diagnostics.move()
+        ^diagnostics: ^^lexed.diagnostics
         diagnostics.extend(bidi_diagnostics)
-        return LexedTokens{tokens: lexed.tokens.move(), diagnostics: diagnostics.move()}
+        return LexedTokens{tokens: ^^lexed.tokens, diagnostics: ^^diagnostics}
     }
     lexed
 }

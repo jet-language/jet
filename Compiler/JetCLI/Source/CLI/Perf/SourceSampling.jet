@@ -522,7 +522,7 @@ perf_samples_sources: fn(sampled: ^shared5.PerfSamples, paths: ^^[String]) -[FS]
         if line.file >= 0 { wanted[line.file] = true }
     }
     sampled.source_at = ([loop _ in paths { -1 }])
-    loop (at, path) in paths.move() {
+    loop (at, path) in ^^paths {
         if !wanted[at] { skip }
         text: perf_files.read(path) !! skip
         sampled.source_at[at] = sampled.sources.len()
@@ -869,7 +869,7 @@ perf_samples_count: fn(table: ^^jetline.X64Jetline, functions: ^^[loader.X64Imag
                     break frame
                 } ?? carriers.TraceStackFrame{line: U64{0}, name: ""}
                 line: innermost.line
-                name: innermost.name.move()
+                name: ^^innermost.name
                 held: loop k in 2..<size + 1 {
                     if allocs.get(backend.link_debug_addr(words, at + k * 8)) == .Val(die) {
                         break die
@@ -1081,11 +1081,11 @@ perf_samples_count: fn(table: ^^jetline.X64Jetline, functions: ^^[loader.X64Imag
                 if heaps.get(pc) == .Val(index) {
                     frames: perf_samples_stack_frames(sampled, owned, words, at, 3, record)
                     // The innermost frame, taken out of the stack.
-                    innermost: loop frame in frames.move() {
+                    innermost: loop frame in ^^frames {
                         break frame
                     } ?? carriers.TraceStackFrame{line: U64{0}, name: ""}
                     line: innermost.line
-                    name: innermost.name.move()
+                    name: ^^innermost.name
                     held: loop k in 3..<record {
                         if allocs.get(backend.link_debug_addr(words, at + k * 8)) == .Val(die) {
                             break die
@@ -1414,7 +1414,7 @@ perf_samples_stack_frames: fn(sampled: shared5.PerfSamples, owned: [Bool], words
         loop site.len() > 0 {
             frame: site.pop() ?? break
             if frame.own {
-                frames.push(carriers.TraceStackFrame{line: U64{frame.line}, name: frame.name.move()})
+                frames.push(carriers.TraceStackFrame{line: U64{frame.line}, name: ^^frame.name})
             }
         }
     }
@@ -1448,7 +1448,7 @@ perf_system_read: fn(sampled: ^shared5.PerfSamples, owned: [Bool], threads: [U8]
                 ^name: "main"
                 if entry > 0 {
                     ^named: perf_system_frames(sampled, owned, entry, false)
-                    name = if named.pop() == .Val(outer) { outer.name.move() } else { "code at {entry}" }
+                    name = if named.pop() == .Val(outer) { ^^outer.name } else { "code at {entry}" }
                 }
                 stack_bytes: backend.link_debug_addr(threads, at + 16)
                 begun: backend.link_debug_addr(threads, at + 24)
@@ -1459,7 +1459,7 @@ perf_system_read: fn(sampled: ^shared5.PerfSamples, owned: [Bool], threads: [U8]
                 sampled.threads.push(
                     PerfThread{
                         tid: U64{tid},
-                        name: name.move(),
+                        name: ^^name,
                         stack_bytes: if stack_bytes > 0 { U64{stack_bytes} } else { U64{0} },
                         alive_ns: if ended_at > begun { U64{ended_at - begun} } else { U64{0} },
                         cpu_ns: if cpu > 0 { U64{cpu} } else { U64{0} },
@@ -1515,7 +1515,7 @@ perf_system_stack: fn(sampled: shared5.PerfSamples, owned: [Bool], words: [U8], 
             frame: site.pop() ?? break
             bare: perf_bare_name(frame.name)
             if stack.len() == 0 && (plumbing.contains(bare) || bare.starts_with("host_sys_")) { skip }
-            stack.push(PerfSite{name: frame.name.move(), file: frame.path.move(), line: U64{frame.line}, own: frame.own})
+            stack.push(PerfSite{name: ^^frame.name, file: ^^frame.path, line: U64{frame.line}, own: frame.own})
         }
     }
     stack
@@ -1545,10 +1545,10 @@ perf_bare_name: fn(name: String) -> String { name.rpartition(".").tail }
 // is in the checked source (`own`).
 perf_sites_json: fn(sites: ^^[PerfSite]) -> canonical_json.CanonicalJSON {
     canonical_json.CanonicalJSON.Array(
-        [loop site in sites.move() { canonical_json.CanonicalJSON.Object(
+        [loop site in ^^sites { canonical_json.CanonicalJSON.Object(
             [canonical_json.JSONField]{
-                {key: "file", value: if site.file == "" { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String(site.file.move()) }},
-                {key: "function", value: canonical_json.CanonicalJSON.String(site.name.move())},
+                {key: "file", value: if site.file == "" { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String(^^site.file) }},
+                {key: "function", value: canonical_json.CanonicalJSON.String(^^site.name)},
                 {key: "line", value: canonical_json.CanonicalJSON.Integer("{site.line}")},
                 {key: "own", value: canonical_json.CanonicalJSON.Bool(site.own)},
             },
@@ -2455,15 +2455,15 @@ perf_samples_frames: fn(sampled: PerfSamples, owned: [Bool], address: Int, calle
 perf_threads_section: fn(threads: ^^[PerfThread], claimed: U64) -> shared5_mod.TraceReceiptSection? {
     if threads.len() == 0 { return None }
     ^rows: [canonical_json.CanonicalJSON]{}
-    loop thread in threads.move() {
+    loop thread in ^^threads {
         off: if thread.alive_ns > thread.cpu_ns { thread.alive_ns - thread.cpu_ns } else { U64{0} }
         rows.push(
             canonical_json.CanonicalJSON.Object(
                 [canonical_json.JSONField]{
                     {key: "cpu_ns", value: canonical_json.CanonicalJSON.Integer("{thread.cpu_ns}")},
-                    {key: "name", value: canonical_json.CanonicalJSON.String(thread.name.move())},
+                    {key: "name", value: canonical_json.CanonicalJSON.String(^^thread.name)},
                     {key: "off_cpu_ns", value: canonical_json.CanonicalJSON.Integer("{off}")},
-                    {key: "spawned_at", value: perf_sites_json(thread.spawn.move())},
+                    {key: "spawned_at", value: perf_sites_json(^^thread.spawn)},
                     {key: "stack_bytes", value: if thread.stack_bytes == 0 { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.Integer("{thread.stack_bytes}") }},
                     {key: "state", value: canonical_json.CanonicalJSON.String(if thread.ended { "ended" } else { "running" })},
                     {key: "tid", value: canonical_json.CanonicalJSON.Integer("{thread.tid}")},
@@ -2474,7 +2474,7 @@ perf_threads_section: fn(threads: ^^[PerfThread], claimed: U64) -> shared5_mod.T
     value: canonical_json.CanonicalJSON.Object(
         [canonical_json.JSONField]{
             {key: "claimed", value: canonical_json.CanonicalJSON.Integer("{claimed}")},
-            {key: "threads", value: canonical_json.CanonicalJSON.Array(rows.move())},
+            {key: "threads", value: canonical_json.CanonicalJSON.Array(^^rows)},
         },
     )
     Val(shared5_mod.TraceReceiptSection{name: "threads", type_name: "JetPerfThreads", digest: canonical_json.json_sha256(value), value: value})
@@ -2490,14 +2490,14 @@ perf_threads_section: fn(threads: ^^[PerfThread], claimed: U64) -> shared5_mod.T
 perf_syscalls_section: fn(calls: ^^[PerfSyscall], lost: U64) -> shared5_mod.TraceReceiptSection? {
     if calls.len() == 0 { return None }
     ^rows: [canonical_json.CanonicalJSON]{}
-    loop call in calls.move() {
+    loop call in ^^calls {
         rows.push(
             canonical_json.CanonicalJSON.Object(
                 [canonical_json.JSONField]{
                     {key: "count", value: canonical_json.CanonicalJSON.Integer("{call.count}")},
                     {key: "name", value: canonical_json.CanonicalJSON.String(perf_syscall_name(call.number))},
                     {key: "number", value: canonical_json.CanonicalJSON.Integer("{call.number}")},
-                    {key: "stack", value: perf_sites_json(call.stack.move())},
+                    {key: "stack", value: perf_sites_json(^^call.stack)},
                     {key: "time_ns", value: canonical_json.CanonicalJSON.Integer("{call.time_ns}")},
                 },
             ),
@@ -2506,7 +2506,7 @@ perf_syscalls_section: fn(calls: ^^[PerfSyscall], lost: U64) -> shared5_mod.Trac
     value: canonical_json.CanonicalJSON.Object(
         [canonical_json.JSONField]{
             {key: "lost", value: canonical_json.CanonicalJSON.Integer("{lost}")},
-            {key: "syscalls", value: canonical_json.CanonicalJSON.Array(rows.move())},
+            {key: "syscalls", value: canonical_json.CanonicalJSON.Array(^^rows)},
         },
     )
     Val(shared5_mod.TraceReceiptSection{name: "syscalls", type_name: "JetPerfSyscalls", digest: canonical_json.json_sha256(value), value: value})
@@ -2561,20 +2561,20 @@ perf_helpers_section: fn(source: String, lines: [PerfSampledLine], functions: [l
     if found.len() == 0 { return None }
     found.sort_by(fn(left: PerfLineHelper, right: PerfLineHelper) { (right.samples <=> left.samples).then(left.path <=> right.path).then(left.line <=> right.line).then(left.function <=> right.function).then(left.helper <=> right.helper) })
     ^rows: [canonical_json.CanonicalJSON]{}
-    loop row in found.move() {
+    loop row in ^^found {
         rows.push(
             canonical_json.CanonicalJSON.Object(
                 [canonical_json.JSONField]{
-                    {key: "function", value: canonical_json.CanonicalJSON.String(row.function.move())},
-                    {key: "helper", value: canonical_json.CanonicalJSON.String(row.helper.move())},
+                    {key: "function", value: canonical_json.CanonicalJSON.String(^^row.function)},
+                    {key: "helper", value: canonical_json.CanonicalJSON.String(^^row.helper)},
                     {key: "line", value: canonical_json.CanonicalJSON.Integer("{row.line}")},
-                    {key: "path", value: canonical_json.CanonicalJSON.String(row.path.move())},
+                    {key: "path", value: canonical_json.CanonicalJSON.String(^^row.path)},
                     {key: "samples", value: canonical_json.CanonicalJSON.Integer("{row.samples}")},
                 },
             ),
         )
     }
-    value: canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "helpers", value: canonical_json.CanonicalJSON.Array(rows.move())}})
+    value: canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "helpers", value: canonical_json.CanonicalJSON.Array(^^rows)}})
     Val(shared5_mod.TraceReceiptSection{name: "helpers", type_name: "JetPerfHelpers", digest: canonical_json.json_sha256(value), value: value})
 }
 
@@ -2643,8 +2643,8 @@ perf_samples_profile: fn(source: PerfSource, sampled: PerfSamples, wall: PerfRun
     // into the rows the wall row leaves.
     walls: wall_samples > (U64{0}) && wall != None
     room: if walls { shared5_mod.TRACE_PROFILE_ROW_LIMIT - 1 } else { shared5_mod.TRACE_PROFILE_ROW_LIMIT }
-    fold: perf_profile_fold(rows.move(), limit: room)
-    rows = fold.rows.move()
+    fold: perf_profile_fold(rows, limit: room)
+    rows = ^^fold.rows
     elsewhere += fold.dropped
     truncated: fold.dropped > (U64{0})
     // The rows are hottest first, by their own samples, then by the ones
@@ -3176,10 +3176,10 @@ perf_waits_read: fn(capture: ^PerfCapture, waits: ^^[PerfWait], wakes: [PerfWake
             if lines.has_key(wait.id) { spawn_line = Val(lines[wait.id]) }
         }
         channel_id: if wait.class == PERF_OBJECT_CHANNEL && wait.id != (U64{0}) { Val(wait.id) } else { U64?{None} }
-        local_address: if perf_socket_named(wait.local) { Val(wait.local.move()) } else { String?{None} }
-        peer_address: if perf_socket_named(wait.peer) { Val(wait.peer.move()) } else { String?{None} }
-        stack: wait.frames.move()
-        symbol: carriers.JetSymbolRef{path: source.copy(), name: wait.name.move()}
+        local_address: if perf_socket_named(wait.local) { Val(^^wait.local) } else { String?{None} }
+        peer_address: if perf_socket_named(wait.peer) { Val(^^wait.peer) } else { String?{None} }
+        stack: ^^wait.frames
+        symbol: carriers.JetSymbolRef{path: source.copy(), name: ^^wait.name}
         capture.spans.push(carriers.TraceSpan{awaited_task_id: awaited, channel_id: channel_id, clock: "monotonic", end_ns: Val(perf_since(wait.end_ns, origin_ns)), kind: "task_wait", local_address: local_address, parent_task_id: None, peer_address: peer_address, reason: "", spawn_line: spawn_line, start_ns: Val(perf_since(wait.start_ns, origin_ns)), status: "captured", symbol: symbol, task_id: Val(capture.task_ids[wait.task]), wait_stack: stack, waker: waker, waker_line: waker_line, waker_task_id: waker_task_id})
     }
 }
@@ -3288,7 +3288,7 @@ perf_io_read: fn(capture: ^PerfCapture, transfers: ^^[PerfIO], source: String, o
         bytes: if transfer.result > 0 { checked(U64{transfer.result}) ?? U64{0} } else { U64{0} }
         error: if transfer.result < 0 { checked(U64{0 - transfer.result}) } else { U64?{None} }
         symbol: carriers.JetSymbolRef{path: source.copy(), name: "{operation} {transfer.target}"}
-        capture.io.push(carriers.TraceIO{bytes: bytes, end_ns: perf_since(transfer.end_ns, origin_ns), error: error, kind: if transfer.class == PERF_TARGET_SOCKET { "network" } else { "file" }, operation: operation, stack: transfer.frames.move(), start_ns: perf_since(transfer.start_ns, origin_ns), symbol: symbol, target: transfer.target.move(), task_id: task_id})
+        capture.io.push(carriers.TraceIO{bytes: bytes, end_ns: perf_since(transfer.end_ns, origin_ns), error: error, kind: if transfer.class == PERF_TARGET_SOCKET { "network" } else { "file" }, operation: operation, stack: ^^transfer.frames, start_ns: perf_since(transfer.start_ns, origin_ns), symbol: symbol, target: ^^transfer.target, task_id: task_id})
     }
 }
 

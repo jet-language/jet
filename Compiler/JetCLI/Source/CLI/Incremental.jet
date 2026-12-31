@@ -316,7 +316,7 @@ priv inc_core_digest: fn(entry_path: String, bound_override: Bool?{None}) -> Str
         inc_put_str(^prefix, cs.text.file)
         if cs.text.text == .Val(t) {
             weights.push(t.len() + 1)
-            jobs.push(IncCoreHashJob{kind: 1, prefix: prefix.move(), text: t.copy(), asset_names: [String]{}, asset_bytes: [[U8]]{}})
+            jobs.push(IncCoreHashJob{kind: 1, prefix: ^^prefix, text: t.copy(), asset_names: [String]{}, asset_bytes: [[U8]]{}})
         } else {
             reader: cs.text.reader ?? return ""
             src: reader.read(cs.text.file) ?? return ""
@@ -336,7 +336,7 @@ priv inc_core_digest: fn(entry_path: String, bound_override: Bool?{None}) -> Str
                 }
             }
             weights.push(w)
-            jobs.push(IncCoreHashJob{kind: 3, prefix: prefix.move(), text: src.move(), asset_names: anames.move(), asset_bytes: abytes.move()})
+            jobs.push(IncCoreHashJob{kind: 3, prefix: ^^prefix, text: ^^src, asset_names: ^^anames, asset_bytes: ^^abytes})
         }
     }
     entries: if jobs.len() >= 8 {
@@ -653,7 +653,7 @@ inc_build_encode_meta: fn(meta: IncBuildMeta) -> [U8] {
     out.extend(meta.plan[0..<meta.plan.len()])
     digest: sha256.hex_of_bytes(out)
     out.extend(digest.bytes())
-    out.move()
+    ^^out
 }
 
 inc_build_decode_meta: fn(raw: [U8]) -> IncBuildMeta? {
@@ -683,7 +683,7 @@ inc_build_decode_meta: fn(raw: [U8]) -> IncBuildMeta? {
     mode: inc_get_u64(bytes, ^at) ?? return None
     plan_len: inc_get_u64(bytes, ^at) ?? return None
     if plan_len < 0 || plan_len != bytes.len() - at { return None }
-    Val(IncBuildMeta{key: key, compiler_id: compiler_id, stdout: stdout, stderr: stderr, files: inputs.move(), program: program, mode: mode, plan: bytes.slice(at, at + plan_len)})
+    Val(IncBuildMeta{key: key, compiler_id: compiler_id, stdout: stdout, stderr: stderr, files: ^^inputs, program: program, mode: mode, plan: bytes.slice(at, at + plan_len)})
 }
 
 priv inc_get_list_str: fn(bytes: [U8], at: ^Int) -> [String]? {
@@ -691,7 +691,7 @@ priv inc_get_list_str: fn(bytes: [U8], at: ^Int) -> [String]? {
     if count < 0 || count > bytes.len() { return None }
     ^out: [String]{}
     loop _ in 0..<count { out.push(inc_get_str(bytes, ^at) ?? return None) }
-    Val(out.move())
+    Val(^^out)
 }
 
 inc_test_plan_bytes: fn(plan: shared5.TestPlan) -> [U8] {
@@ -725,7 +725,7 @@ inc_test_plan_bytes: fn(plan: shared5.TestPlan) -> [U8] {
             inc_put_bool(^out, false)
         }
     }
-    out.move()
+    ^^out
 }
 
 inc_test_plan_read: fn(bytes: [U8]) -> shared5.TestPlan? {
@@ -760,10 +760,10 @@ inc_test_plan_read: fn(bytes: [U8]) -> shared5.TestPlan? {
             surfaces: inc_get_list_str(bytes, ^at) ?? return None
             law = Val(test_artifacts.TTestLawFact{precondition: precondition, partitions: partitions, relation: relation, surfaces: surfaces})
         }
-        claims.push(test_outcome.TestClaim{kind: kind, file: file, line: checked(U32{line}) ?? return None, mismatch: None, law: law.move()})
+        claims.push(test_outcome.TestClaim{kind: kind, file: file, line: checked(U32{line}) ?? return None, mismatch: None, law: ^^law})
     }
     if at != bytes.len() { return None }
-    Val(shared5.TestPlan{tests: tests.move(), check_names: check_names, claims: claims.move(), announce_override: announce, program_sha256: program})
+    Val(shared5.TestPlan{tests: ^^tests, check_names: check_names, claims: ^^claims, announce_override: announce, program_sha256: program})
 }
 
 #Test("a kept test plan reads back whole, and a cut one not at all") {
@@ -963,7 +963,7 @@ inc_test_plan_read: fn(bytes: [U8]) -> shared5.TestPlan? {
     loop names in [[String]]{["routes"], [".jet", "build", "routes"], ["pages", "routes"]} {
         ^entries: [identity.AuthorizedDirectoryEntry]{}
         loop name in names { entries.push(identity.AuthorizedDirectoryEntry{name: "{name}", path: "/work/app/{name}", is_directory: true, name_is_unicode: true}) }
-        listing: identity.AuthorizedDirectory{path: "/work/app", entries: entries.move()}
+        listing: identity.AuthorizedDirectory{path: "/work/app", entries: ^^entries}
         snap_listed: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{}, directories: [identity.AuthorizedDirectory]{listing}}}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
         listed.push(inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_listed))
     }
@@ -1294,7 +1294,7 @@ inc_build_keys: fn(
     )
     dev_scope: if raw_scope == "" { "" } else { sha256.hex2("{raw_scope} {surroundings}") }
     body_scope: if want_body_scope { dev_scope.copy() } else { "" }
-    IncBuildKeys{build_key: build_key, body_scope: body_scope, dev_scope: dev_scope, file_hashes: all_file_hashes.move()}
+    IncBuildKeys{build_key: build_key, body_scope: body_scope, dev_scope: dev_scope, file_hashes: ^^all_file_hashes}
 }
 
 // Live host Layer-0 whole-build cache key; returns "" fail-closed if any
@@ -1407,8 +1407,8 @@ inc_test_key: fn(compiler_id: String, file: String, build_dir: String, color: Bo
 // Attach only after an eligible artifact miss. Refusals, disabled
 // sessions and unstamped requests retain their original behavior.
 body_miss: fn(pending: ^^Prepared, dir: String, compiler: String, scope: String, dev_world_save_path: String{""}) -> Prepared {
-    if pending.move() == {
-        .Refused(output) -> Prepared.Refused{output: output.move()}
+    if ^^pending == {
+        .Refused(output) -> Prepared.Refused{output: ^^output}
         .Prepared(request, snapshot) -> {
             ^selected: request
             if scope != "" && dir != "" && compiler != "" && selected.incremental_dir == "" && selected.receipt_dir == dir && selected.receipt_context != "" && selected.host_facts.compiler_identity == .Val(stamp) && stamp == compiler && selected.incremental_compiler_identity == compiler {
@@ -1419,7 +1419,7 @@ body_miss: fn(pending: ^^Prepared, dir: String, compiler: String, scope: String,
             if dev_world_save_path != "" {
                 selected.dev_world_save_path = dev_world_save_path.copy()
             }
-            Prepared.Prepared{request: selected.move(), snapshot: snapshot.move()}
+            Prepared.Prepared{request: ^^selected, snapshot: ^^snapshot}
         }
     }
 }
@@ -1440,18 +1440,18 @@ TestCacheLookup: enum {
 // Preparation owns the decision to proceed. A refusal must leave even
 // the build directory untouched when a valid harness is already cached.
 test_cache_lookup: fn(pending: ^^Prepared, inc_dir: String, key: String, compiler_id: String, build_dir: String, binary: String, color: Bool) -> TestCacheLookup {
-    if pending.move() == {
-        .Refused(output) -> TestCacheLookup.Refused{output: output.move()}
+    if ^^pending == {
+        .Refused(output) -> TestCacheLookup.Refused{output: ^^output}
         .Prepared(request, snapshot) -> {
             if key != "" {
                 inc_cli_files.create_dir_all(build_dir) !! return TestCacheLookup.Refused{output: build_failed("couldn't create the build directory {build_dir}: {err:Debug}", why3("E2105"), "check that the project directory is writable", color)}
                 native_test_sweep(build_dir)
                 native_test_sweep(native_test_records_dir(build_dir))
                 if inc_test_try_load(inc_dir, key, compiler_id, binary) == .Val(plan) {
-                    return TestCacheLookup.Hit{snapshot: snapshot.move(), plan: plan.move()}
+                    return TestCacheLookup.Hit{snapshot: ^^snapshot, plan: ^^plan}
                 }
             }
-            TestCacheLookup.Miss{pending: Prepared.Prepared{request: request.move(), snapshot: snapshot.move()}}
+            TestCacheLookup.Miss{pending: Prepared.Prepared{request: ^^request, snapshot: ^^snapshot}}
         }
     }
 }
@@ -1487,7 +1487,7 @@ inc_test_try_save: fn(inc_dir: String, key: String, compiler_id: String, binary:
         inc_cli_files.set_mode(staged, 0o755) !! return
     }
     inc_cli_files.rename(staged, kept) !! return
-    meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "", stderr: "", files: inputs.move(), plan: inc_test_plan_bytes(plan)}
+    meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "", stderr: "", files: ^^inputs, plan: inc_test_plan_bytes(plan)}
     dir: inc_build_shard_dir(inc_dir, key)
     ^_: inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
 }
@@ -1501,7 +1501,7 @@ inc_build_outputs: fn(root: String, written: ^^[shared4.ComptimeInputRecord]) -[
     ^files: [shared4.ComptimeInputRecord]{shared4.ComptimeInputRecord{path: "{lock}", file: "{lock}", sha256: if inc_cli_files.read_bytes(lock) == .Ok(raw) { sha256.hex_of_bytes(raw) } else { "" }}}
     if written.any(fn(rec) { rec.file == "" }) { return [shared4.ComptimeInputRecord]{} }
     files.extend(^^written)
-    files.move()
+    ^^files
 }
 
 // Whether the build `expected_key` names has already been done and what it
@@ -1533,7 +1533,7 @@ inc_build_try_save: fn(inc_dir: String, key: String, compiler_id: String, output
         (a.file <=> b.file).then(a.glob <=> b.glob).then(a.path <=> b.path).then(a.sha256 <=> b.sha256)
     })
     ^once: [shared4.ComptimeInputRecord]{}
-    loop rec in files.move() {
+    loop rec in ^^files {
         if once.len() > 0 {
             last: once[once.len() - 1]
             if last.file == rec.file && last.glob == rec.glob && last.path == rec.path && last.sha256 == rec.sha256 {
@@ -1542,7 +1542,7 @@ inc_build_try_save: fn(inc_dir: String, key: String, compiler_id: String, output
         }
         once.push(rec)
     }
-    meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "{output.stdout}", stderr: "{output.stderr}", files: once.move(), program: "{program}", mode: left.mode}
+    meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "{output.stdout}", stderr: "{output.stderr}", files: ^^once, program: "{program}", mode: left.mode}
     dir: inc_build_shard_dir(inc_dir, key)
     ^_: inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
 }

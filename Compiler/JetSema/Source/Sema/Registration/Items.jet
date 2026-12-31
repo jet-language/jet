@@ -759,8 +759,8 @@ registration_index_module_names: fn(graph: ^shared3.RegistrationGraph) {
         loop buckets.len() <= slot { buckets.push([Int]{}) }
         buckets[slot].push(row)
     }
-    graph.module_name_names = names.move()
-    graph.module_name_buckets = buckets.move()
+    graph.module_name_names = ^^names
+    graph.module_name_buckets = ^^buckets
     graph.module_name_rows_count = graph.modules.len()
 }
 
@@ -807,8 +807,8 @@ registration_index_package_reach: fn(graph: ^shared3.RegistrationGraph) {
         }
         reach.push(^^seen)
     }
-    graph.package_reach_names = names.move()
-    graph.package_reach = reach.move()
+    graph.package_reach_names = ^^names
+    graph.package_reach = ^^reach
 }
 
 // A lookup borrows the frozen buckets. Only the offsets change, never the
@@ -970,11 +970,11 @@ priv registration_canonical_nominals_range: fn(graph: shared3.RegistrationGraph,
                     }
                 }
             }
-            rows.push(CanonicalNominalRowWork{spelling: spelling, spelling_hash: hash, owner: owner, leaf: leaf.copy(), resolved: found.move(), is_plain_type: plain, is_ordinary_user_type: ordinary})
+            rows.push(CanonicalNominalRowWork{spelling: spelling, spelling_hash: hash, owner: owner, leaf: leaf.copy(), resolved: ^^found, is_plain_type: plain, is_ordinary_user_type: ordinary})
         }
-        out.push(CanonicalModuleWork{has_dotted: dotted, names: names.move(), rows: rows.move()})
+        out.push(CanonicalModuleWork{has_dotted: dotted, names: ^^names, rows: ^^rows})
     }
-    out.move()
+    ^^out
 }
 
 priv registration_canonical_nominals_parts: fn(graph: shared3.RegistrationGraph, builtin_dotted: Bool, builtin_static_owners: names_mod.NameTable, bounds: [Int], part: Int, parts: ^[[CanonicalModuleWork]?]) Err! {
@@ -993,7 +993,7 @@ priv registration_canonical_nominals_parts: fn(graph: shared3.RegistrationGraph,
 }
 
 priv registration_canonical_nominals_merge: fn(graph: ^shared3.RegistrationGraph, total_nominals: Int, parts: ^^[[CanonicalModuleWork]?]) {
-    ^owned_parts: parts.move()
+    ^owned_parts: ^^parts
     ^table: CanonicalNominals{names: [[String]]{}, rows: names_mod.name_table_sized(total_nominals * 2 + 2), row_slots: [Int]{-1}, owners: [Int]{}, leaves: [String]{}, resolved: [shared3.RegistrationResolvedSymbol?]{}, is_plain_type: [Bool]{}, is_ordinary_user_type: [Bool]{}}
     table.names.try_reserve(graph.modules.len()) !! ()
     table.owners.try_reserve(total_nominals) !! ()
@@ -1008,7 +1008,7 @@ priv registration_canonical_nominals_merge: fn(graph: ^shared3.RegistrationGraph
         loop chunk.len() > 0 {
             ^mod_work: chunk.pop() ?? break
             graph.modules[mod_idx].has_dotted_symbols = mod_work.has_dotted
-            table.names.push(mod_work.names.move())
+            table.names.push(^^mod_work.names)
             mod_work.rows.reverse()
             loop mod_work.rows.len() > 0 {
                 item: mod_work.rows.pop() ?? break
@@ -1017,15 +1017,15 @@ priv registration_canonical_nominals_merge: fn(graph: ^shared3.RegistrationGraph
                 if table.row_slots[id] >= 0 { skip }
                 table.row_slots[id] = table.owners.len()
                 table.owners.push(item.owner)
-                table.leaves.push(item.leaf.move())
-                table.resolved.push(item.resolved.move())
+                table.leaves.push(^^item.leaf)
+                table.resolved.push(^^item.resolved)
                 table.is_plain_type.push(item.is_plain_type)
                 table.is_ordinary_user_type.push(item.is_ordinary_user_type)
             }
             mod_idx += 1
         }
     }
-    graph.canonical_nominals = Val(table.move())
+    graph.canonical_nominals = Val(^^table)
 }
 
 // Graph construction's last step: the canonical spelling of every nominal row
@@ -1168,10 +1168,10 @@ registration_index_callables: fn(graph: ^shared3.RegistrationGraph) {
             identity_buckets[identity_slot].push(shared3.RegistrationRowRef{module_index: module_index_value, row: row})
         }
     }
-    graph.impl_row_names = targets.move()
-    graph.impl_row_buckets = target_buckets.move()
-    graph.impl_identity_names = identities.move()
-    graph.impl_identity_buckets = identity_buckets.move()
+    graph.impl_row_names = ^^targets
+    graph.impl_row_buckets = ^^target_buckets
+    graph.impl_identity_names = ^^identities
+    graph.impl_identity_buckets = ^^identity_buckets
 }
 
 // Buckets every impl under the trait it implements, in module/row order. An
@@ -1214,7 +1214,7 @@ registration_resolve_impl_traits_range: fn(graph: shared3.RegistrationGraph, fro
                 }
             }
         }
-        rows.move()
+        ^^rows
     }]
     out
 }
@@ -1307,7 +1307,7 @@ registration_index_impl_traits: fn(type_delta: ^[foundation.InternerDelta], grap
             }
         }
     }
-    graph.dsl_impl_rows = dsl.move()
+    graph.dsl_impl_rows = ^^dsl
     graph.impl_traits_indexed = true
 }
 
@@ -1604,13 +1604,13 @@ registration_original_error_program: fn() -> foundation.Program shared3.PreludeT
     if parsed.diagnostics.len() > 0 {
         return Err(shared3.prelude_text_error("Prelude/Errors.jet", prelude_derives.PRELUDE_ERROR_SOURCE, parsed.diagnostics))
     }
-    ^program: parsed.program.move()
+    ^program: ^^parsed.program
     ^declarations: [foundation.Item]{}
     ^marked: 0
     loop {
         item: program.items.pop() ?? break
-        if item.move() == .Struct(source_definition) {
-            ^definition: source_definition.move()
+        if ^^item == .Struct(source_definition) {
+            ^definition: ^^source_definition
             if definition.name == names_mod.NAME_ERR {
                 definition.compiler_builtin_error = true
                 // Its `impl From(<member>)` blocks name the family
@@ -1619,14 +1619,14 @@ registration_original_error_program: fn() -> foundation.Program shared3.PreludeT
                 definition.trait_impls = [foundation.TraitImplBlock]{}
                 marked += 1
             }
-            declarations.push(foundation.Item.Struct{value: definition.move()})
+            declarations.push(foundation.Item.Struct{value: ^^definition})
         }
     }
     if declarations.len() != 7 || marked != 1 {
         return Err(shared3.PreludeTextError{file: "Prelude/Errors.jet", line: None, message: "must hold seven declarations and exactly one marked default error, `Err`"})
     }
     declarations.reverse()
-    program.items = declarations.move()
+    program.items = ^^declarations
     Ok(program)
 }
 
@@ -1660,7 +1660,7 @@ registration_rule_program: fn() -> foundation.Program shared3.PreludeTextError! 
     if parsed.diagnostics.len() > 0 {
         return Err(shared3.prelude_text_error("Prelude/Rules.jet", prelude_rules.PRELUDE_RULE_SOURCE, parsed.diagnostics))
     }
-    Ok(parsed.program.move())
+    Ok(^^parsed.program)
 }
 
 // The Prelude rule module as one compiler-generated source module of the
@@ -2090,8 +2090,8 @@ registration_index_source_impls: fn(graph: ^shared3.RegistrationGraph) {
             }
         }
     }
-    graph.source_impl_owner_names = owner_names.move()
-    graph.source_impl_owner_rows = owner_rows.move()
+    graph.source_impl_owner_names = ^^owner_names
+    graph.source_impl_owner_rows = ^^owner_rows
 }
 
 priv registration_add_source_impl_owner: fn(owner_names: ^names_mod.NameTable, owner_rows: ^[[Int]], module_name: String, owner: String, module_index_value: Int) {
@@ -2233,7 +2233,7 @@ registration_attach_imported_impls: fn(type_delta: ^[foundation.InternerDelta], 
                     shared3.registration_push_graph_diagnostic(^graph, module_index_value, diagnostic)
                 }
             }
-            graph.modules[module_index_value].impls[impl_index] = row.move()
+            graph.modules[module_index_value].impls[impl_index] = ^^row
             loop method in attached_methods {
                 graph.modules[owner_index].nominals[owner_nominal].methods.push(method)
             }
@@ -2349,7 +2349,7 @@ registration_prepare_source: fn(type_table: foundation.Interner, ast_names: ^nam
     // (types beside the module, top-level member functions by member name)
     // and resolve `module.f(...)` and `use module.[f]` before registration.
     bindings: shared3.lower2(^ast_names, ^input.program, ^diagnostics, peers, input.module_identity)
-    RegistrationSource{diagnostics: diagnostics.move(), foreign_diag_pos: foreign_diag_pos, bindings: bindings.move()}
+    RegistrationSource{diagnostics: ^^diagnostics, foreign_diag_pos: foreign_diag_pos, bindings: ^^bindings}
 }
 
 // Phase 1 of preparing one module row: builds the module row (moving the
@@ -2492,13 +2492,13 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
     }
     RegistrationPhase1{
         position: position,
-        module_row: module_row.move(),
-        module_text: module_text_value.move(),
-        symbols: owned_job.symbols.move(),
-        foreign_handles: owned.foreign_handles.move(),
-        diagnostics: diagnostics.move(),
+        module_row: ^^module_row,
+        module_text: ^^module_text_value,
+        symbols: ^^owned_job.symbols,
+        foreign_handles: ^^owned.foreign_handles,
+        diagnostics: ^^diagnostics,
         foreign_diag_pos: foreign_diag_pos,
-        unit_distincts: unit_distincts.move(),
+        unit_distincts: ^^unit_distincts,
         late_names: [String]{},
         name_remap: [names_mod.Name]{},
     }
@@ -2509,15 +2509,15 @@ priv registration_prepare_phase1: fn(type_table: foundation.Interner, ast_names:
 // marker rows, exports, footprints, and attaches diagnostic source locations.
 // Reads `ast_names` without mutating it so every worker shares one frozen table.
 priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, base_name_count: Int, state: ^^RegistrationPhase1) -> RegistrationPreparedRow {
-    owned_state: state.move()
-    ^module_row: owned_state.module_row.move()
-    module_text_value: owned_state.module_text.move()
-    ^symbols: types.symbol_table_open(owned_state.symbols.move())
+    owned_state: ^^state
+    ^module_row: ^^owned_state.module_row
+    module_text_value: ^^owned_state.module_text
+    ^symbols: types.symbol_table_open(^^owned_state.symbols)
     ^job_delta: [foundation.InternerDelta]{}
-    ^unit_distincts: owned_state.unit_distincts.move()
+    ^unit_distincts: ^^owned_state.unit_distincts
     if owned_state.name_remap.len() > 0 {
-        remap: owned_state.name_remap.move()
-        module_row.program = remap_mod.ast_program_remap_names(module_row.program.move(), base_name_count, remap)
+        remap: ^^owned_state.name_remap
+        module_row.program = remap_mod.ast_program_remap_names(^^module_row.program, base_name_count, remap)
         if unit_distincts.len() > 0 {
             ^remapped_units: [RegistrationUnitDistinct]{}
             unit_distincts.reverse()
@@ -2529,9 +2529,9 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
                     def: entry.defs.pop() ?? break
                     remapped_defs.push(remap_mod.ast_remap_distinctdef(^^def, base_name_count, remap))
                 }
-                remapped_units.push(RegistrationUnitDistinct{item_index: entry.item_index, defs: remapped_defs.move()})
+                remapped_units.push(RegistrationUnitDistinct{item_index: entry.item_index, defs: ^^remapped_defs})
             }
-            unit_distincts = remapped_units.move()
+            unit_distincts = ^^remapped_units
         }
     }
     // Expansion is complete. Size the dense row vectors from the final
@@ -2543,7 +2543,7 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     module_row.symbol_rows.try_reserve(item_count) !! ()
     module_row.declaration_rows.try_reserve(item_count) !! ()
     ^foreign_diagnostics: [foundation.Diagnostic]{}
-    loop facts in owned_state.foreign_handles.move() {
+    loop facts in ^^owned_state.foreign_handles {
         if shared3.registration_module_has_name(module_row, facts.jet_name) {
             foreign_diagnostics.push(shared3.defined_twice(facts.jet_name, "module declarations share one namespace", facts.source_span))
             skip
@@ -2558,16 +2558,16 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     }
     ^diagnostics: [foundation.Diagnostic]{}
     if foreign_diagnostics.len() == 0 {
-        diagnostics = owned_state.diagnostics.move()
+        diagnostics = ^^owned_state.diagnostics
     } else {
-        ^phase1_diags: owned_state.diagnostics.move()
+        ^phase1_diags: ^^owned_state.diagnostics
         phase1_diags.reverse()
         ^at: 0
         loop at < owned_state.foreign_diag_pos && phase1_diags.len() > 0 {
             if phase1_diags.pop() == .Val(d) { diagnostics.push(d) }
             at += 1
         }
-        loop d in foreign_diagnostics.move() { diagnostics.push(d) }
+        loop d in ^^foreign_diagnostics { diagnostics.push(d) }
         loop phase1_diags.len() > 0 {
             if phase1_diags.pop() == .Val(d) { diagnostics.push(d) }
         }
@@ -2577,14 +2577,14 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     row_source_segments: replace(^module_row.source_segments, [shared3.SourceSegment]{})
     // Registering a root reads no program item, so the items move out for the
     // walk and back after it: each one is read in place instead of copied.
-    ^items: module_row.program.items.move()
+    ^items: ^^module_row.program.items
     module_row.program.items = [foundation.Item]{}
     unit_distincts.reverse()
     loop index in 0..<items.len() {
         if shared3.registration_add_root(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], row_source_file, row_source_origin, row_source_segments, ^diagnostics, index) {
             if unit_distincts.len() > 0 && unit_distincts[unit_distincts.len() - 1].item_index == index {
                 entry: unit_distincts.pop() ?? skip
-                loop definition in entry.defs.move() {
+                loop definition in ^^entry.defs {
                     ^_: shared3.registration_add_root(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, foundation.Item.Distinct{value: definition}, row_source_file, row_source_origin, row_source_segments, ^diagnostics)
                 }
             }
@@ -2593,7 +2593,7 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
         }
         // The first declaration remains the lookup winner after a collision.
     }
-    module_row.program.items = items.move()
+    module_row.program.items = ^^items
     module_row.source_segments = row_source_segments
     // Only foreign-handle rows change; every other row is read in place (a
     // copied row would carry its whole source declaration).
@@ -2616,14 +2616,14 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     // row. The nominal rows are indexed once: impls add methods to nominals,
     // never nominals.
     impl_rows: shared3.registration_impl_rows(module_row)
-    items = module_row.program.items.move()
+    items = ^^module_row.program.items
     module_row.program.items = [foundation.Item]{}
     loop index in 0..<items.len() {
         if items[index] == .Impl(_) {
             shared3.registration_add_impl(type_table, ^job_delta, ast_names, ^module_row, module_text_value, ^symbols, items[index], items, impl_rows, ^diagnostics, index)
         }
     }
-    module_row.program.items = items.move()
+    module_row.program.items = ^^items
     module_row.marker_rows = shared3.marker_module_rows(module_row.program.items)
     // Root exports are retained separately so private declarations never become
     // cross-module candidates merely because their name is known.
@@ -2645,7 +2645,7 @@ priv registration_prepare_phase2: fn(type_table: foundation.Interner, ast_names:
     }
     keys: symbols.ranges.pop() ?? types.symbol_keys(0, 0)
     delta_out: if job_delta.len() > 0 { job_delta.pop() } else { None }
-    RegistrationPreparedRow{module_row: module_row.move(), symbols: keys.move(), diagnostics: diagnostics.move(), type_delta: delta_out}
+    RegistrationPreparedRow{module_row: ^^module_row, symbols: ^^keys, diagnostics: ^^diagnostics, type_delta: delta_out}
 }
 
 // A transparent alias of a fallible type (`Parsed<T>: T AppError!`)
@@ -2939,7 +2939,7 @@ registration_module_remap_types: fn(module_row: ^shared3.RegistrationModule, rem
     assert_eq(graph.modules[0].symbols[0].ty.id, expected.id)
     assert_eq(graph.modules[0].exports[0].symbol.ty.id, expected.id)
     symbol.ty = foundation.type_none()
-    binding: shared3.RegistrationImportBinding{original: symbol.name.copy(), local: "Alias", symbol: symbol.move(), declaration_position: None, target_module_identity: names_mod.module_none(), target_module_index: Val(0), visibility: 0, target_symbol_row: 0}
+    binding: shared3.RegistrationImportBinding{original: symbol.name.copy(), local: "Alias", symbol: ^^symbol, declaration_position: None, target_module_identity: names_mod.module_none(), target_module_index: Val(0), visibility: 0, target_symbol_row: 0}
     assert_eq(registration_binding_ty(graph, binding).id, expected.id)
     assert(foundation.type_is_none(binding.symbol.ty))
 }
@@ -2962,13 +2962,13 @@ priv registration_remap_weight: fn(row: shared3.RegistrationModule) -> Int {
 }
 
 priv registration_remap_part: fn(jobs: ^^[RegistrationRemapJob]) -> [RegistrationRemapDone] {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     ^done: [RegistrationRemapDone]{}
     loop owned.len() > 0 {
         job: owned.pop() ?? break
-        ^row: job.module_row.move()
+        ^row: ^^job.module_row
         registration_module_remap_types(^row, job.remap)
-        done.push(RegistrationRemapDone{slot: job.slot, module_row: row.move()})
+        done.push(RegistrationRemapDone{slot: job.slot, module_row: ^^row})
     }
     done
 }
@@ -2976,7 +2976,7 @@ priv registration_remap_part: fn(jobs: ^^[RegistrationRemapJob]) -> [Registratio
 priv registration_remap_place: fn(done: ^[RegistrationRemapDone], slots: ^[shared3.RegistrationModule?]) {
     loop done.len() > 0 {
         item: done.pop() ?? break
-        slots[item.slot] = Val(item.module_row.move())
+        slots[item.slot] = Val(^^item.module_row)
     }
 }
 
@@ -3022,13 +3022,13 @@ registration_prepare_rows: fn(type_table: foundation.Interner, ast_names: ^names
         slot: slots.pop() ?? break
         rows.push(threads_mod.compiler_threads_slot_taken(^^slot))
     }
-    rows.move()
+    ^^rows
 }
 
 // Graph registration consumes the workers' exact slots, without packing and
 // reversing another full array of prepared programs before delta publication.
 priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, jobs: ^^[RegistrationPrepareJob], spare: ^[names_mod.NameTable], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> [RegistrationPreparedRow?] Err! {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     ^weights: [Int]{}
     weights.try_reserve(owned.len()) !! ()
     ^work: 0
@@ -3047,7 +3047,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
             job: owned.pop() ?? break
             rows.push(Val(registration_prepare_job(type_table, ^ast_names, lazy_providers, ^^job)))
         }
-        return rows.move()
+        return ^^rows
     }
     // Plan swap-removals on dense indices alone. Leave all programs in
     // their original buffer until claimed, rather than reversing them and
@@ -3066,7 +3066,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
         batch_more: tail > workers && weights[position] < 16384
         picks.push(RegistrationPreparePick{position: position, slot: slot, batch_more: batch_more})
     }
-    queue: Shared{owned.move()}
+    queue: Shared{^^owned}
     base_count: names_mod.name_count(ast_names)
     // Only modules that mint names retain a phase-1 row. A dense index
     // below restores their source order regardless of the claim schedule.
@@ -3077,7 +3077,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
     registration_trace_begin(trace_sink, "register.prepare_rows.phase1")
     registration_prepare_phase1_workers(type_table, ast_names, lazy_providers, base_count, queue, picks, workers, weights.len() /% workers, ^spare, ^slots1, ^rows, trace_sink)!
     registration_trace_end(trace_sink, "register.prepare_rows.phase1", weights.len())
-    if slots1.len() == 0 { return rows.move() }
+    if slots1.len() == 0 { return ^^rows }
     registration_trace_begin(trace_sink, "register.prepare_rows.late_names")
     deferred: slots1.len()
     ^deferred_at: [loop _ in 0..<weights.len() { -1 }]
@@ -3097,7 +3097,7 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
         if slots1[index].in_place() == .Val(item) {
             remap: remap_mod.ast_late_names_intern(^ast_names, item.late_names)
             if !shared3.sema_registration_name_remap_is_identity(base_count, remap) {
-                item.name_remap = remap.move()
+                item.name_remap = ^^remap
                 remapped_modules += 1
             }
             item.late_names = [String]{}
@@ -3122,14 +3122,14 @@ priv registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: 
             item: claims2.pop() ?? break
             position: item.position
             row: registration_prepare_phase2(type_table, ast_names, base_count, ^^item)
-            rows[position] = Val(row.move())
+            rows[position] = Val(^^row)
         }
     } else {
-        queue2: Shared{claims2.move()}
+        queue2: Shared{^^claims2}
         registration_prepare_phase2_workers(type_table, ast_names, base_count, queue2, phase2_workers, ^rows)!
     }
     registration_trace_end(trace_sink, "register.prepare_rows.phase2", deferred)
-    rows.move()
+    ^^rows
 }
 
 priv RegistrationPreparePick: struct {
@@ -3189,7 +3189,7 @@ priv registration_prepare_claim: fn(queue: Shared<[RegistrationPrepareJob]>, pic
 }
 
 priv registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, base_count: Int, kept: ^^names_mod.NameTable, queue: Shared<[RegistrationPrepareJob]>, picks: [RegistrationPreparePick], share: Int) -> RegistrationPhase1Part {
-    ^prepared: RegistrationPhase1Part{ready: [RegistrationPreparedSlot]{}, deferred: [RegistrationPhase1]{}, names: kept.move()}
+    ^prepared: RegistrationPhase1Part{ready: [RegistrationPreparedSlot]{}, deferred: [RegistrationPhase1]{}, names: ^^kept}
     prepared.ready.try_reserve(share) !! ()
     ^has_local: false
     ^batch: [RegistrationPrepareJob]{}
@@ -3214,7 +3214,7 @@ priv registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_
             prepared.deferred.push(^^p1)
         } else {
             row: registration_prepare_phase2(type_table, prepared.names, base_count, ^^p1)
-            prepared.ready.push(RegistrationPreparedSlot{position: position, row: row.move()})
+            prepared.ready.push(RegistrationPreparedSlot{position: position, row: ^^row})
         }
     }
     prepared
@@ -3224,7 +3224,7 @@ priv registration_phase1_place: fn(prepared: ^RegistrationPhase1Part, slots: ^[R
     registration_prepared_place(^prepared.ready, ^ready)
     loop prepared.deferred.len() > 0 {
         done: prepared.deferred.pop() ?? break
-        slots.push(Val(done.move()))
+        slots.push(Val(^^done))
     }
 }
 
@@ -3253,16 +3253,16 @@ priv registration_prepare_phase2_part: fn(type_table: foundation.Interner, froze
         item: registration_prepare_phase2_claim(queue) ?? break
         position: item.position
         row: registration_prepare_phase2(type_table, frozen_names, base_count, ^^item)
-        prepared.push(RegistrationPreparedSlot{position: position, row: row.move()})
+        prepared.push(RegistrationPreparedSlot{position: position, row: ^^row})
     }
-    prepared.move()
+    ^^prepared
 }
 
 // Moves each prepared row into its job's slot of `slots`.
 registration_prepared_place: fn(prepared: ^[RegistrationPreparedSlot], slots: ^[RegistrationPreparedRow?]) {
     loop prepared.len() > 0 {
         done: prepared.pop() ?? break
-        slots[done.position] = Val(done.row.move())
+        slots[done.position] = Val(^^done.row)
     }
 }
 
@@ -3482,7 +3482,7 @@ registration_settle_modules: fn(graph: ^shared3.RegistrationGraph) {
             }
         }
     }
-    graph.settled_modules = settled.move()
+    graph.settled_modules = ^^settled
 }
 
 // A rejected error conversion (E2405 duplicate, E2406 orphan, E2418 cycle,
@@ -3703,7 +3703,7 @@ registration_resolve_export_indirect: fn(type_delta: ^[foundation.InternerDelta]
                 // mint binds nothing.
                 id: types.symbol_find(graph.symbols, types.symbol_key_text(types.SymbolKind.Import, module_row_text, names_mod.module_text(graph.module_table, import.target_module_identity), name)) ?? return None
                 symbol: types.Symbol{id: id, kind: types.SymbolKind.Import, name: name.copy(), module_identity: graph.modules[module_index_value].module_identity, owner: None, span: import.declaration.alias_span, visibility: visibility}
-                return Val(shared3.RegistrationExport{name: name.copy(), symbol: symbol.move(), declaration_position: None, source_module_identity: import.target_module_identity, visibility: visibility})
+                return Val(shared3.RegistrationExport{name: name.copy(), symbol: ^^symbol, declaration_position: None, source_module_identity: import.target_module_identity, visibility: visibility})
             }
         }
     }
@@ -3795,7 +3795,7 @@ registration_import_index: fn(module_count_value: Int) -> RegistrationImportInde
         aliases.push(names_mod.name_table_sized(8))
         scoped_aliases.push([Int:Bool]{})
     }
-    RegistrationImportIndex{span_aliases: span_aliases.move(), aliases: aliases.move(), scope_names: names_mod.name_table_sized(4), scoped_aliases: scoped_aliases.move()}
+    RegistrationImportIndex{span_aliases: ^^span_aliases, aliases: ^^aliases, scope_names: names_mod.name_table_sized(4), scoped_aliases: ^^scoped_aliases}
 }
 
 registration_add_import: fn(graph: ^shared3.RegistrationGraph, registered: ^RegistrationImportIndex, source_index: Int, scope: String, declaration: foundation.ImportDecl, target_identity: names_mod.ModuleID, target_package: String) {
@@ -4167,7 +4167,7 @@ priv registration_plan_imports_module: fn(graph: shared3.RegistrationGraph, modu
             }
         }
     }
-    RegistrationImportPlan{actions: actions.move(), delta: local_delta.move()}
+    RegistrationImportPlan{actions: ^^actions, delta: ^^local_delta}
 }
 
 priv registration_plan_imports_range: fn(graph: shared3.RegistrationGraph, from: Int, to: Int) -> [RegistrationImportPlan] {
@@ -4194,7 +4194,7 @@ priv registration_plan_imports_parts: fn(graph: shared3.RegistrationGraph, bound
 }
 
 priv registration_apply_import_plan: fn(graph: ^shared3.RegistrationGraph, module_index_value: Int, actions: ^^[RegistrationImportAction]) {
-    loop action in actions.move() {
+    loop action in ^^actions {
         if action == {
             .Binding(import_index, binding, reexport) -> {
                 if reexport == .Val(exp) {
@@ -4264,7 +4264,7 @@ priv registration_populate_all_imports: fn(type_delta: ^[foundation.InternerDelt
                     }
                 }
             }
-            registration_apply_import_plan(^graph, mod_idx, plan.actions.move())
+            registration_apply_import_plan(^graph, mod_idx, ^^plan.actions)
             shared3.check_imports(^graph, mod_idx)
             mod_idx += 1
         }
@@ -4304,7 +4304,7 @@ priv registration_scan_range: fn(ast_names: names_mod.NameTable, inputs: [shared
         }
         core_reads.push(^^row)
     }
-    RegistrationScanPart{templates: templates.move(), core_reads: core_reads.move(), reads: reads.move(), non_ascii: non_ascii}
+    RegistrationScanPart{templates: ^^templates, core_reads: ^^core_reads, reads: ^^reads, non_ascii: non_ascii}
 }
 
 priv registration_scan_parts: fn(ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], generic_index: shared3.GenericModuleIndex, table: names_mod.ModuleTable, entries: [shared3.CoreJCIEntry?], names: names_mod.NameTable, core_modules: [String], bounds: [Int], at: Int, parts: ^[RegistrationScanPart]) Err! {
@@ -4363,7 +4363,7 @@ priv registration_scan_inputs: fn(ast_names: names_mod.NameTable, inputs: ^[shar
         ^part: parts.pop() ?? break
         loop id in 1..<names_mod.name_count(part.reads) { ^_: names_mod.name_intern(^reads, part.reads.texts[id]) }
         start: templates.len()
-        templates.extend(part.templates.move())
+        templates.extend(^^part.templates)
         part.core_reads.reverse()
         loop index in start..<templates.len() {
             if shared3.compiler_source(inputs[index]) { skip }
@@ -4382,7 +4382,7 @@ priv registration_scan_inputs: fn(ast_names: names_mod.NameTable, inputs: ^[shar
             }
         }
     }
-    templates.move()
+    ^^templates
 }
 
 priv registration_trace_begin: fn(trace_sink: trace.CompilerTraceSink?, name: String) {
@@ -4543,7 +4543,7 @@ priv registration_image_hits: fn(jci: shared3.CoreJCI?, table: names_mod.ModuleT
             hits.push(RegistrationImageHit{row: row, entry: entry})
         }
     }
-    hits.move()
+    ^^hits
 }
 
 priv registration_image_ranges: fn(jci: shared3.CoreJCI?, table: names_mod.ModuleTable, inputs: [shared3.RegistrationModuleInput], candidates: [Int], bounds: [Int], at: Int, entries: ^[shared3.CoreJCIEntry?]) -> Int Err! {
@@ -4584,34 +4584,34 @@ priv RegistrationImageWork: struct {
 
 priv registration_image_open: fn(jci: shared3.CoreJCI, records: shared3.Records?, graph: ^shared3.RegistrationGraph, index: Int, mount: ^^RegistrationJCIJob) -> RegistrationImageWork? {
     decode: shared3.sema_core_jci_open_job(jci, records, mount.entry, ^graph, index) ?? return None
-    Val(RegistrationImageWork{decode: decode.move(), mount: mount.move()})
+    Val(RegistrationImageWork{decode: ^^decode, mount: ^^mount})
 }
 
 priv registration_image_mount: fn(bytes: [U8], work: ^^RegistrationImageWork, scratch: ^[names_mod.Name]) -> shared3.SemaCoreJCIDecodeDone {
-    ^job: work.decode.move()
+    ^job: ^^work.decode
     index: job.index
     ^mounted: shared3.sema_core_jci_payload(bytes, ^job, ^scratch)
     if !shared3.sema_core_jci_complete(job) { return shared3.SemaCoreJCIDecodeDone{index: index, module_row: None} }
     mounted.module_identity = work.mount.module_identity
-    mounted.source = work.mount.source.move()
-    mounted.source_segments = work.mount.source_segments.move()
+    mounted.source = ^^work.mount.source
+    mounted.source_segments = ^^work.mount.source_segments
     mounted.source_origin = work.mount.source_origin
-    mounted.load_error_spans = work.mount.load_error_spans.move()
+    mounted.load_error_spans = ^^work.mount.load_error_spans
     mounted.settings_row = work.mount.settings_row
     mounted.imports = [shared3.RegistrationImport]{}
     mounted.import_binding_names = names_mod.name_table_sized(2)
     mounted.import_binding_values = [Int]{}
-    shared3.SemaCoreJCIDecodeDone{index: index, module_row: Val(mounted.move())}
+    shared3.SemaCoreJCIDecodeDone{index: index, module_row: Val(^^mounted)}
 }
 
 // Keep the source path in its original slot, even on a malformed record.
 priv registration_image_place: fn(graph: ^shared3.RegistrationGraph, slots: [Int], item: ^^shared3.SemaCoreJCIDecodeDone) {
     if item.module_row == None { return }
     slot: slots[item.index]
-    mounted: item.module_row.move()
+    mounted: ^^item.module_row
     ^row: threads_mod.compiler_threads_slot_taken(^^mounted)
     swap(^row.source_file, ^graph.modules[slot].source_file)
-    graph.modules[slot] = row.move()
+    graph.modules[slot] = ^^row
     graph.jci_mounted[slot] = true
 }
 
@@ -4833,11 +4833,11 @@ priv registration_take_inputs: fn(inputs: ^[shared3.RegistrationModuleInput], ro
         selected.push(^^input)
     }
     selected.reverse()
-    selected.move()
+    ^^selected
 }
 
 priv registration_put_inputs: fn(inputs: ^[shared3.RegistrationModuleInput], rows: [Int], selected: ^^[shared3.RegistrationModuleInput]) {
-    ^owned: selected.move()
+    ^owned: ^^selected
     owned.reverse()
     loop index in rows {
         ^input: owned.pop() ?? break
@@ -4891,7 +4891,7 @@ priv registration_inline_claim: fn(queue: Shared<[RegistrationInlineJob]>, batch
 // from the shared table again, so its result is the same on any worker.
 priv registration_inline_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], groups: [shared3.InlinePeerGroup], kept: ^^names_mod.NameTable, queue: Shared<[RegistrationInlineJob]>) -> RegistrationInlinePart {
     ^done: [RegistrationInlineDone]{}
-    ^names: kept.move()
+    ^names: ^^kept
     names_mod.name_table_follow(^names, base_names)
     base: names_mod.name_count(names)
     ^batch: [RegistrationInlineJob]{}
@@ -4905,9 +4905,9 @@ priv registration_inline_part: fn(type_table: foundation.Interner, base_names: n
         source: registration_prepare_source(type_table, ^names, ^job.input, text, templates[index], settings, groups[job.input.peer_group].members)
         late: names_mod.name_table_slice_texts(names, base)
         names_mod.name_table_truncate(^names, base)
-        done.push(RegistrationInlineDone{position: job.position, input: job.input.move(), source: source.move(), late_names: late.move()})
+        done.push(RegistrationInlineDone{position: job.position, input: ^^job.input, source: ^^source, late_names: ^^late})
     }
-    RegistrationInlinePart{done: done.move(), names: names.move()}
+    RegistrationInlinePart{done: ^^done, names: ^^names}
 }
 
 // Both the jobs of a part and the finished parts come back in reverse
@@ -4916,7 +4916,7 @@ priv registration_inline_workers: fn(type_table: foundation.Interner, base_names
     kept: spare.pop() ?? names_mod.name_table_sized(2)
     if workers == 1 {
         ^last: registration_inline_part(type_table, base_names, table, templates, facts, package_rows, groups, ^^kept, queue)
-        spare.push(last.names.move())
+        spare.push(^^last.names)
         registration_inline_place(^last.done, ^slots)
         return
     }
@@ -4924,7 +4924,7 @@ priv registration_inline_workers: fn(type_table: foundation.Interner, base_names
         head: #Task registration_inline_part(type_table, base_names, table, templates, facts, package_rows, groups, ^^kept, queue)
         registration_inline_workers(type_table, base_names, table, templates, facts, package_rows, groups, queue, workers - 1, ^spare, ^slots)!
         ^joined: threads_mod.compiler_threads_joined(head)
-        spare.push(joined.names.move())
+        spare.push(^^joined.names)
         registration_inline_place(^joined.done, ^slots)
     }
 }
@@ -4933,7 +4933,7 @@ priv registration_inline_place: fn(done: ^[RegistrationInlineDone], slots: ^[Reg
     loop done.len() > 0 {
         row: done.pop() ?? break
         position: row.position
-        slots[position] = Val(row.move())
+        slots[position] = Val(^^row)
     }
 }
 
@@ -4950,22 +4950,22 @@ priv RegistrationInlineRenamed: struct {
 }
 
 priv registration_rename_part: fn(base: Int, jobs: ^^[RegistrationInlineRename]) -> [RegistrationInlineRenamed] {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     ^done: [RegistrationInlineRenamed]{}
     done.try_reserve(owned.len()) !! ()
     loop owned.len() > 0 {
         ^job: owned.pop() ?? break
-        job.input.program = remap_mod.ast_program_remap_names(job.input.program.move(), base, job.remap)
-        done.push(RegistrationInlineRenamed{position: job.position, input: job.input.move()})
+        job.input.program = remap_mod.ast_program_remap_names(^^job.input.program, base, job.remap)
+        done.push(RegistrationInlineRenamed{position: job.position, input: ^^job.input})
     }
-    done.move()
+    ^^done
 }
 
 priv registration_rename_place: fn(done: ^[RegistrationInlineRenamed], slots: ^[shared3.RegistrationModuleInput?]) {
     loop done.len() > 0 {
         row: done.pop() ?? break
         position: row.position
-        slots[position] = Val(row.input.move())
+        slots[position] = Val(^^row.input)
     }
 }
 
@@ -5003,7 +5003,7 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
         }
     }
     ^sources: [RegistrationSourceAt]{}
-    if rows.len() == 0 { return Ok(sources.move()) }
+    if rows.len() == 0 { return Ok(^^sources) }
     sources.try_reserve(rows.len()) !! ()
     workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, shared3.REGISTRATION_PREPARE_MIN_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 {
@@ -5011,7 +5011,7 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
             text: names_mod.module_text(table, inputs[index].module_identity)
             settings: shared3.build_facts_settings_at(facts, package_rows[index])
             source: registration_prepare_source(type_table, ^ast_names, ^inputs[index], text, templates[index], settings, groups[inputs[index].peer_group].members)
-            sources.push(RegistrationSourceAt{index: index, source: source.move()})
+            sources.push(RegistrationSourceAt{index: index, source: ^^source})
         }
     } else {
         ^selected: registration_take_inputs(^inputs, rows)
@@ -5034,7 +5034,7 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
             claims.push(threads_mod.compiler_threads_slot_taken(replace(^jobs[at], RegistrationInlineJob?{None})))
         }
         base: names_mod.name_count(ast_names)
-        registration_inline_workers(type_table, ast_names, table, templates, facts, package_rows, groups, Shared{claims.move()}, workers, ^spare, ^slots)!
+        registration_inline_workers(type_table, ast_names, table, templates, facts, package_rows, groups, Shared{^^claims}, workers, ^spare, ^slots)!
         // Interning runs in source order on this thread; inputs with no late
         // names (or identity remaps) return directly to their slot without
         // dispatching through rename workers.
@@ -5045,15 +5045,15 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
         ^rename_weights: [Int]{}
         loop at in 0..<rows.len() {
             row: threads_mod.compiler_threads_slot_taken(replace(^slots[at], RegistrationInlineDone?{None}))
-            sources.push(RegistrationSourceAt{index: rows[at], source: row.source.move()})
+            sources.push(RegistrationSourceAt{index: rows[at], source: ^^row.source})
             if row.late_names.len() == 0 {
-                done_inputs[at] = Val(row.input.move())
+                done_inputs[at] = Val(^^row.input)
             } else {
                 remap: remap_mod.ast_late_names_intern(^ast_names, row.late_names)
                 if shared3.sema_registration_name_remap_is_identity(base, remap) {
-                    done_inputs[at] = Val(row.input.move())
+                    done_inputs[at] = Val(^^row.input)
                 } else {
-                    need_rename.push(RegistrationInlineRename{position: at, input: row.input.move(), remap: remap})
+                    need_rename.push(RegistrationInlineRename{position: at, input: ^^row.input, remap: remap})
                     rename_weights.push(weights[at])
                 }
             }
@@ -5061,8 +5061,8 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
         if need_rename.len() > 0 {
             if need_rename.len() == 1 {
                 ^job: need_rename.pop() ?? panic("registration_inline_sources: expected rename job")
-                job.input.program = remap_mod.ast_program_remap_names(job.input.program.move(), base, job.remap)
-                done_inputs[job.position] = Val(job.input.move())
+                job.input.program = remap_mod.ast_program_remap_names(^^job.input.program, base, job.remap)
+                done_inputs[job.position] = Val(^^job.input)
             } else {
                 rename_workers: if need_rename.len() < workers { need_rename.len() } else { workers }
                 ^loads: [Int]{}
@@ -5096,7 +5096,7 @@ priv registration_inline_sources: fn(type_table: foundation.Interner, ast_names:
         registration_put_inputs(^inputs, rows, ^^selected)
     }
     sources.reverse()
-    Ok(sources.move())
+    Ok(^^sources)
 }
 
 priv RegistrationForeignScanPart: struct {
@@ -5118,7 +5118,7 @@ priv registration_foreign_scan_range: fn(type_table: foundation.Interner, ast_na
         }
         held_names.push(^^names)
     }
-    RegistrationForeignScanPart{indexes: indexes.move(), held_names: held_names.move()}
+    RegistrationForeignScanPart{indexes: ^^indexes, held_names: ^^held_names}
 }
 
 priv registration_foreign_scan_parts: fn(type_table: foundation.Interner, ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], entries: [shared3.CoreJCIEntry?], bounds: [Int], part: Int, parts: ^[RegistrationForeignScanPart?]) Err! {
@@ -5169,7 +5169,7 @@ priv registration_foreign_tables_range: fn(held_names: [[String]], ready_per_cod
             out.push(^^table)
         }
     }
-    out.move()
+    ^^out
 }
 
 priv registration_foreign_tables_parts: fn(held_names: [[String]], ready_per_codec: [shared3.CodecNames], codec_names: [String], bounds: [Int], part: Int, parts: ^[[shared3.CodecNames]?]) Err! {
@@ -5242,7 +5242,7 @@ priv registration_foreign_codecs: fn(type_table: foundation.Interner, ast_names:
 registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, core_image: Bool{true}, package_entry: String{""}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
     ^graph_interner: foundation.interner()
     ^prep_delta: [foundation.InternerDelta]{}
-    ^ast_names: compilation_names.move()
+    ^ast_names: ^^compilation_names
     // The workers' private copies of `ast_names`, kept from step to step: the
     // table only grows, so each step brings a copy up to date
     // (name_table_follow) instead of copying the whole table again.
@@ -5254,8 +5254,8 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // Then the units Prelude is injected and unit dimensions resolve, before
     // any module is registered. The compiler-owned effect module is not a
     // source module and takes no catalog families.
-    ^prepared_inputs: inputs.move()
-    ^table: module_table.move()
+    ^prepared_inputs: ^^inputs
+    ^table: ^^module_table
     registration_trace_begin(trace_sink, "register.pre_ast")
     registration_retain_original_error_module(^prepared_inputs, ^table, ^diagnostics)
     // Match eligible Core modules against the embedded `core.jci` registration
@@ -5468,7 +5468,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     ^prepared: registration_prepare_slots(graph_interner, ^ast_names, lazy_providers, ^^jobs, ^spare_names, threads, trace_sink)!
     registration_trace_end(trace_sink, "register.prepare_rows", prepared.len())
     registration_trace_begin(trace_sink, "register.delta_merge")
-    graph_interner.names = ast_names.move()
+    graph_interner.names = ^^ast_names
     // Each prepared row moves out (front to back) into its module row, after
     // its diagnostics, as one module after another reported them. Interner
     // deltas merge serially in exact module order; non-identity type remaps
@@ -5497,7 +5497,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
                 module_rows[identity] = slot_idx
                 ^placeholder: shared3.sema_registration_jci_placeholder(jci_job.module_identity)
                 swap(^placeholder.source_file, ^jci_job.source_file)
-                module_slots.push(Val(placeholder.move()))
+                module_slots.push(Val(^^placeholder))
                 jci_mount_slots.push(slot_idx)
                 jci_mount_jobs.push(^^jci_job)
             }
@@ -5507,7 +5507,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         prepared_index += 1
         row: threads_mod.compiler_threads_slot_taken(^^slot)
         loop diagnostic in row.diagnostics { diagnostics.push(diagnostic) }
-        ^module_row: row.module_row.move()
+        ^module_row: ^^row.module_row
         module_row.settings_row = job_settings.pop() ?? -1
         identity: names_mod.module_index(module_row.module_identity)
         duplicate: module_rows[identity] >= 0
@@ -5518,7 +5518,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
             else -> {
                 slot_idx: module_slots.len()
                 module_rows[identity] = slot_idx
-                symbol_ranges.push(row.symbols.move())
+                symbol_ranges.push(^^row.symbols)
                 ^pending_remap: foundation.InternerRemap?{None}
                 if row.type_delta == .Val(d) {
                     ^mut_d: d
@@ -5533,10 +5533,10 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
                     w: registration_remap_weight(module_row)
                     remap_weights.push(w)
                     remap_work += w
-                    remap_jobs.push(RegistrationRemapJob{slot: slot_idx, module_row: module_row.move(), remap: remap})
+                    remap_jobs.push(RegistrationRemapJob{slot: slot_idx, module_row: ^^module_row, remap: remap})
                     module_slots.push(None)
                 } else {
-                    module_slots.push(Val(module_row.move()))
+                    module_slots.push(Val(^^module_row))
                 }
             }
         }
@@ -5546,9 +5546,9 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         if remap_workers <= 1 {
             loop remap_jobs.len() > 0 {
                 job: remap_jobs.pop() ?? break
-                ^row: job.module_row.move()
+                ^row: ^^job.module_row
                 registration_module_remap_types(^row, job.remap)
-                module_slots[job.slot] = Val(row.move())
+                module_slots[job.slot] = Val(^^row)
             }
         } else {
             ^remap_loads: [Int]{}
@@ -5587,10 +5587,10 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         diagnostics.push(shared3.error_optional("E0003", None, "the declaration graph is missing its package or entry identity", "cross-module lookup must use one exact graph identity", "provide the loader's canonical package and entry module identities"))
     }
     ^type_delta: [foundation.InternerDelta]{}
-    ^graph: shared3.RegistrationGraph{package_identity: package_identity.copy(), entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine.copy(), build_facts: build_facts.copy(), modules: modules.move(), module_table: table.move(), module_rows: module_rows.move(), symbols: types.symbol_table_of(^^symbol_ranges), edges: edges.copy(), foreign_providers: foreign_providers.copy(), core_builtin_owner_facts: shared3.registration_core_builtin_owner_facts(), imports: [shared3.RegistrationImport]{}, unit_facts: [shared3.RegistrationUnitFact]{}, lookup_counters: lookup_counters_new(counting), counting: counting, internal_problem: None, diagnostics: diagnostics.copy(), complete: diagnostics.len() == 0, nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, nominal_symbol_rows: [U32:shared3.RegistrationRowRef]{}, codec_demand: [shared3.CodecDemand]{shared3.codec_demand_new()}, derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()}, interner: graph_interner.move()}
+    ^graph: shared3.RegistrationGraph{package_identity: package_identity.copy(), entry_module_identity: entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, target_machine: target_machine.copy(), build_facts: build_facts.copy(), modules: ^^modules, module_table: ^^table, module_rows: ^^module_rows, symbols: types.symbol_table_of(^^symbol_ranges), edges: edges.copy(), foreign_providers: foreign_providers.copy(), core_builtin_owner_facts: shared3.registration_core_builtin_owner_facts(), imports: [shared3.RegistrationImport]{}, unit_facts: [shared3.RegistrationUnitFact]{}, lookup_counters: lookup_counters_new(counting), counting: counting, internal_problem: None, diagnostics: diagnostics.copy(), complete: diagnostics.len() == 0, nominal_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, impl_row_buckets: [[shared3.RegistrationRowRef]]{[shared3.RegistrationRowRef]{}}, nominal_symbol_rows: [U32:shared3.RegistrationRowRef]{}, codec_demand: [shared3.CodecDemand]{shared3.codec_demand_new()}, derive_demand: [shared3.DeriveDemand]{shared3.derive_demand_new()}, interner: ^^graph_interner}
     graph.core_marker_laws = core_marker_laws
     graph.decode_shape = decode_shape
-    graph.lazy_providers = Val(lazy_providers.move())
+    graph.lazy_providers = Val(^^lazy_providers)
     graph.jci_mounted = [loop _ in 0..<graph.modules.len() { false }]
     if jci_mount_jobs.len() > 0 && derive_hooks.core_jci == .Val(jci_file) {
         registration_trace_begin(trace_sink, "register.jci_mount")
@@ -5610,7 +5610,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         }
         registration_trace_end(trace_sink, "register.jci_mount", jci_hits)
     }
-    graph.peer_groups = peer_groups.move()
+    graph.peer_groups = ^^peer_groups
     graph.import_slots = [loop index in 0..<graph.modules.len() { shared3.registration_import_slots(graph.modules[index].imports) }]
     registration_index_all_nominal_rows(^graph)
     registration_index_source_impls(^graph)
@@ -5667,10 +5667,10 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
             ^found: shared3.marker_module_check_threads(^type_delta, graph, applied, catalog, threads, ^unknown_rules)!
             package_site: shared3.marker_package_check(^type_delta, graph, applied, catalog)
             loop diagnostic in package_site.diagnostics { found.push(diagnostic) }
-            package_markers = Val(package_site.markers.move())
+            package_markers = Val(^^package_site.markers)
             marker_diagnostics = Val(found)
         }
-        graph.unknown_rule_diagnostics = unknown_rules.move()
+        graph.unknown_rule_diagnostics = ^^unknown_rules
     }
     if package_markers == .Val(bound) { graph.build_facts.package_markers = bound }
     if marker_diagnostics == .Val(found) {
@@ -6094,7 +6094,7 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
                             loop field in definition.fields {
                                 if field.computed == None {
                                     fname: shared3.graph_name_text(graph, field.name)
-                                    field_inits.push("{fname}: __p.{fname}.move()")
+                                    field_inits.push("{fname}: ^^__p.{fname}")
                                 }
                             }
                         }
@@ -6375,7 +6375,7 @@ registration_bind_extensions: fn(graph: ^shared3.RegistrationGraph) {
             row: shared3.registration_symbol_position(graph.modules[owner], peer.lifted, hash) ?? skip
             bindings.push(shared3.RegistrationRowRef{module_index: owner, row: row})
         }
-        graph.peer_groups[group].bindings = bindings.move()
+        graph.peer_groups[group].bindings = ^^bindings
         graph.peer_groups[group].bound = true
     }
 }
@@ -6471,7 +6471,7 @@ priv RegistrationMarkerJob: struct {
 }
 
 priv registration_apply_marker_jobs: fn(names: names_mod.NameTable, jobs: ^^[RegistrationMarkerJob]) -> [RegistrationMarkerJob] {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     loop index in 0..<owned.len() {
         bindings: replace(^owned[index].bindings, [shared3.MarkerModuleBinding]{})
         shared3.marker_module_bind_program(names, ^owned[index].program, bindings)
@@ -6495,7 +6495,7 @@ priv registration_apply_marker_parts: fn(names: names_mod.NameTable, inputs: ^[s
         bindings: part.pop() ?? break
         if bindings.len() == 0 { skip }
         row: live[bounds[at] + part.len()]
-        jobs.push(RegistrationMarkerJob{row: row, program: replace(^inputs[row].program, items_mod.ast_program()), bindings: bindings.move()})
+        jobs.push(RegistrationMarkerJob{row: row, program: replace(^inputs[row].program, items_mod.ast_program()), bindings: ^^bindings})
     }
     if jobs.len() == 0 {
         registration_apply_marker_parts(names, ^inputs, live, bounds, at + 1, ^parts)!
@@ -6507,7 +6507,7 @@ priv registration_apply_marker_parts: fn(names: names_mod.NameTable, inputs: ^[s
         ^done: threads_mod.compiler_threads_joined(head)
         loop done.len() > 0 {
             job: done.pop() ?? break
-            inputs[job.row].program = job.program.move()
+            inputs[job.row].program = ^^job.program
         }
     }
 }
@@ -9359,7 +9359,7 @@ registration_import_slots: fn(imports: [RegistrationImport]) -> RegistrationImpo
         slot: registration_import_slot(slots, imports, imports[index].declaration.alias)
         if slots[slot] < 0 { slots[slot] = index }
     }
-    RegistrationImportSlots{first: slots.move(), count: imports.len()}
+    RegistrationImportSlots{first: ^^slots, count: imports.len()}
 }
 
 // The first import row of module row `module_index_value` whose alias is

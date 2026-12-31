@@ -427,7 +427,7 @@ priv hash_all_types: fn(interner: foundation.Interner) -> TypeHashes {
             hash_type_at(interner, ^state, ^h1, ^h2, i)
         }
     }
-    TypeHashes{h1: h1.move(), h2: h2.move()}
+    TypeHashes{h1: ^^h1, h2: ^^h2}
 }
 
 priv manifest_path: fn(cache_dir: String, binary: String) -> String {
@@ -485,7 +485,7 @@ priv fn_hashes_range: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], fun
         h1.push(hv.h1)
         h2.push(hv.h2)
     }
-    FnHashPart{h1: h1.move(), h2: h2.move()}
+    FnHashPart{h1: ^^h1, h2: ^^h2}
 }
 
 priv fn_hashes_parts: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], functions: [foundation.FnBody], indices: [Int], bounds: [Int], at: Int) -> FnHashPart {
@@ -497,12 +497,12 @@ priv fn_hashes_parts: fn(sources: shared3.SourceTexts, source_bytes: [[U8]], fun
         head: #Task fn_hashes_range(sources, source_bytes, functions, indices, bounds[at], bounds[at + 1])
         rest: fn_hashes_parts(sources, source_bytes, functions, indices, bounds, at + 1)
         hp: threads_mod.compiler_threads_joined(head)
-        h1.extend(hp.h1.move())
-        h2.extend(hp.h2.move())
-        h1.extend(rest.h1.move())
-        h2.extend(rest.h2.move())
+        h1.extend(^^hp.h1)
+        h2.extend(^^hp.h2)
+        h1.extend(^^rest.h1)
+        h2.extend(^^rest.h2)
     }
-    FnHashPart{h1: h1.move(), h2: h2.move()}
+    FnHashPart{h1: ^^h1, h2: ^^h2}
 }
 
 priv compute_fn_hashes: fn(sources: shared3.SourceTexts, functions: [foundation.FnBody], indices: [Int], threads: threads_mod.CompilerThreads) -> FnHashPart {
@@ -536,7 +536,7 @@ priv collect_decls: fn(
         loop f in m.foreign_functions { foreign.push(f.copy()) }
     }
     loop c in type_reflections { constants.push(c.copy()) }
-    CollectedDecls{type_defs: type_defs.move(), impls: impls.move(), constants: constants.move(), foreign: foreign.move()}
+    CollectedDecls{type_defs: ^^type_defs, impls: ^^impls, constants: ^^constants, foreign: ^^foreign}
 }
 
 priv FnSigParts: struct {
@@ -895,11 +895,11 @@ prepare: fn(
     if trace_sink == .Val(sink) { sink.end("devpatch.prepare", user_indices.len()) }
     Prep{
         world_sig: world_sig,
-        fn_keys: fn_keys.move(),
-        fn_h1: fn_hashes.h1.move(),
-        fn_h2: fn_hashes.h2.move(),
-        fn_lines: fn_lines.move(),
-        fn_patchable: fn_patchable.move(),
+        fn_keys: ^^fn_keys,
+        fn_h1: ^^fn_hashes.h1,
+        fn_h2: ^^fn_hashes.h2,
+        fn_lines: ^^fn_lines,
+        fn_patchable: ^^fn_patchable,
     }
 }
 
@@ -940,8 +940,8 @@ capture_program_meta: fn(m: shared3.Module) -> ProgramMeta {
     ProgramMeta{
         single_thread: m.single_thread,
         stop_points: m.stop_points,
-        exports: exports.move(),
-        all_syms: all_syms.move(),
+        exports: ^^exports,
+        all_syms: ^^all_syms,
     }
 }
 
@@ -1024,7 +1024,7 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
                     v: Int.parse(part) !! return empty_manifest()
                     st.push(v)
                 }
-                stamp = st.move()
+                stamp = ^^st
             }
             "WORLD" -> { world_sig = "{rest}" }
             "RT" -> { runtime_key = "{rest}" }
@@ -1070,20 +1070,20 @@ priv load_manifest: fn(cache_dir: String, binary: String) -[FS.Read]> Manifest {
     }
     Manifest{
         ok: true,
-        stamp: stamp.move(),
+        stamp: ^^stamp,
         world_sig: world_sig,
         runtime_key: runtime_key,
         binary_sha256: binary_sha256,
         single_thread: single_thread,
         stop_points: stop_points,
-        exports: exports.move(),
-        sym_by_key: sym_by_key.move(),
-        all_syms: all_syms.move(),
-        fn_keys: fn_keys.move(),
-        fn_h1: fn_h1.move(),
-        fn_h2: fn_h2.move(),
-        fn_lines: fn_lines.move(),
-        helper_syms: helper_syms.move(),
+        exports: ^^exports,
+        sym_by_key: ^^sym_by_key,
+        all_syms: ^^all_syms,
+        fn_keys: ^^fn_keys,
+        fn_h1: ^^fn_h1,
+        fn_h2: ^^fn_h2,
+        fn_lines: ^^fn_lines,
+        helper_syms: ^^helper_syms,
     }
 }
 
@@ -1187,7 +1187,7 @@ priv collect_ro_data: fn(
         bytes: d.bytes.copy(),
         align: if d.align > 0 { d.align } else { 8 },
         read_only: patch_ro,
-        relocs: prelocs.move(),
+        relocs: ^^prelocs,
     }
     idx
 }
@@ -1326,8 +1326,8 @@ priv try_patch_copy_light_functions: fn(
         idx: swapped_idx.pop() ?? break
         bd: swapped_bodies.pop() ?? break
         tr: swapped_trees.pop() ?? break
-        functions[idx].body = bd.move()
-        functions[idx].tree = tr.move()
+        functions[idx].body = ^^bd
+        functions[idx].tree = ^^tr
     }
     copied
 }
@@ -1363,7 +1363,7 @@ priv try_patch_copy_light_sources: fn(
     loop swapped_idx.len() > 0 {
         idx: swapped_idx.pop() ?? break
         tx: swapped_texts.pop() ?? break
-        sources.texts[idx] = tx.move()
+        sources.texts[idx] = ^^tx
     }
     copied
 }
@@ -1495,8 +1495,8 @@ try_patch: fn(
             prep.fn_keys, prep.fn_h1, prep.fn_h2, prep.fn_lines,
             changed_keys, changed_set, ^^line_shifts,
             ^^light_fns, decls, symbols.copy(), interner.copy(),
-            decls_all.type_defs.move(), decls_all.impls.move(), ^^light_srcs,
-            decls_all.constants.move(), decls_all.foreign.move(),
+            ^^decls_all.type_defs, ^^decls_all.impls, ^^light_srcs,
+            ^^decls_all.constants, ^^decls_all.foreign,
             checks_in, opt_options, directory, recorded_sources, command_record, threads, trace_sink,
             false, ^unused_upd,
         )
@@ -1573,7 +1573,7 @@ patch_from_dev_world: fn(
 ) -[IO, FS, Env, State.Read, State.Replace, Time]> TryOutcome {
     if config.cache_dir == "" || binary == "" || runtime_key == "" { return TryOutcome.Fallback }
     if trace_sink == .Val(sink) { sink.begin("devpatch.check", "", -1, -1) }
-    manifest: preloaded_manifest.move()
+    manifest: ^^preloaded_manifest
     if !manifest.ok {
         if trace_sink == .Val(sink) {
             sink.progress("counters.devpatch.fallback_reason", 1, -1)
@@ -1590,7 +1590,7 @@ patch_from_dev_world: fn(
         }
         return TryOutcome.Fallback
     }
-    edited_fns: edited_fns_in.move()
+    edited_fns: ^^edited_fns_in
     ^edited_by_key: [String:Int]{}
     ^user_edited_count: 0
     loop ei in 0..<edited_fns.len() {
@@ -1658,7 +1658,7 @@ patch_from_dev_world: fn(
         return TryOutcome.Patched{binary_sha256: manifest.binary_sha256.copy()}
     }
     if trace_sink == .Val(sink) { sink.begin("devpatch.compile", "", -1, -1) }
-    ^light_fns: light_fns_in.move()
+    ^light_fns: ^^light_fns_in
     if changed_keys.len() > 0 {
         // Splice ONLY changed function bodies into `light_fns` in place — zero copies of unchanged functions!
         ^spliced: 0
@@ -1726,7 +1726,7 @@ priv compile_and_apply_patch: fn(
     defer_manifest: Bool,
     manifest_out: ^[ManifestUpdate],
 ) -[IO, FS, Env, State.Read, State.Replace, Time]> TryOutcome {
-    manifest: manifest_in.move()
+    manifest: ^^manifest_in
     ^req_fns: [patch_file.X64PatchFunction]{}
     ^req_data: [patch_file.X64PatchData]{}
     ^debug_files: [String]{}
@@ -1746,7 +1746,7 @@ priv compile_and_apply_patch: fn(
             }
             return TryOutcome.Fallback
         }
-        ^mod_ir: built.program.move()
+        ^mod_ir: ^^built.program
         if !manifest.stop_points {
             ^_: entry_owned.entry_own(^mod_ir)
             if mod_ir.stop_points {
@@ -1947,9 +1947,9 @@ priv compile_and_apply_patch: fn(
             fsrc: if fi < obj_mod.functions.len() { obj_mod.functions[fi].copy() } else { emission.X64FunctionSource{name: target_sym.copy(), file: -1, line: 0, variables: [emission.X64DebugVariable]{}} }
             req_fns.push(patch_file.X64PatchFunction{
                 symbol: target_sym.copy(),
-                code: blob_code.move(),
+                code: ^^blob_code,
                 align: cf.align,
-                relocs: prelocs.move(),
+                relocs: ^^prelocs,
                 debug: fdbg,
                 source: fsrc,
                 zones: [Int]{},
@@ -1993,10 +1993,10 @@ priv compile_and_apply_patch: fn(
         expected_stamp: manifest.stamp.copy(),
         state_key: manifest.world_sig.copy(),
         runtime_key: manifest.runtime_key.copy(),
-        changed_functions: req_fns.move(),
-        line_shifts: line_shifts.move(),
-        new_data: req_data.move(),
-        debug_files: debug_files.move(),
+        changed_functions: ^^req_fns,
+        line_shifts: ^^line_shifts,
+        new_data: ^^req_data,
+        debug_files: ^^debug_files,
         debug_dir: directory.copy(),
         changed_sources: recorded_sources.copy(),
         command_record: cmd_opt,
@@ -2024,18 +2024,18 @@ priv compile_and_apply_patch: fn(
         manifest_out.push(ManifestUpdate{
             cache_dir: config.cache_dir.copy(),
             binary: binary.copy(),
-            new_stamp: res.new_stamp.move(),
+            new_stamp: ^^res.new_stamp,
             world_sig: world_sig.copy(),
             runtime_key: runtime_key.copy(),
             single_thread: manifest.single_thread,
             stop_points: manifest.stop_points,
-            exports: manifest.exports.move(),
-            all_syms: manifest.all_syms.move(),
+            exports: ^^manifest.exports,
+            all_syms: ^^manifest.all_syms,
             fn_keys: fn_keys.copy(),
             fn_h1: fn_h1.copy(),
             fn_h2: fn_h2.copy(),
             fn_lines: fn_lines.copy(),
-            helper_syms: manifest.helper_syms.move(),
+            helper_syms: ^^manifest.helper_syms,
         })
         return TryOutcome.Patched{binary_sha256: new_sha}
     }

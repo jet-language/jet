@@ -352,7 +352,7 @@ bodies_partitioned: fn(view: shared3.Module, functions: ^[shared3.Function], wei
             loop rows.len() > 0 {
                 row: rows.pop() ?? break
                 pos -= 1
-                functions[selected[pos]] = row.move()
+                functions[selected[pos]] = ^^row
             }
         } else {
             functions.extend(foundation.compiler_take_rows<shared3.Function>(^done[at].functions))
@@ -383,14 +383,14 @@ bodies_part_threads: fn(view: shared3.Module, parts: ^[[shared3.Function]], work
 }
 
 bodies_part_run: fn(view: shared3.Module, functions: ^^[shared3.Function], work: BodyWork, options: shared3.Options, lint: shared3.Context2, pass: String) -> PartitionDone {
-    ^rows: functions.move()
+    ^rows: ^^functions
     ^part_report: shared3.report2(options.level)
     ^part_found: [shared3.Finding]{}
     ^data_cache: if work.lint { shared3.data_cache2(view) } else { [U8]{} }
     loop id in 0..<rows.len() {
         body_run(view, work, options, lint, pass, ^rows[id], ^data_cache, ^part_report, ^part_found)
     }
-    PartitionDone{functions: rows.move(), report: part_report, found: part_found}
+    PartitionDone{functions: ^^rows, report: part_report, found: part_found}
 }
 
 // One body through `work` (IROptBodyWork).
@@ -627,10 +627,10 @@ cells2: fn(functions: ^[shared3.Function]) -> shared3.Cells {
         body: functions.pop() ?? {
             break
         }
-        cells.push(Shared{[shared3.Function]{body.move()}})
+        cells.push(Shared{[shared3.Function]{^^body}})
     }
     cells.reverse()
-    shared3.Cells{slot: ([loop id in 0..<cells.len() { id }]), cells: cells.move()}
+    shared3.Cells{slot: ([loop id in 0..<cells.len() { id }]), cells: ^^cells}
 }
 
 // Every body back out of its cell, in function order.
@@ -864,7 +864,7 @@ priv box_drop_table: fn(m: shared3.Module, functions: [shared3.Function], glue: 
         start.push(from)
         end.push(from)
     }
-    shared3.BoxDropTable{ok: ok.move(), start: start.move(), end: end.move(), fields: fields.move()}
+    shared3.BoxDropTable{ok: ^^ok, start: ^^start, end: ^^end, fields: ^^fields}
 }
 
 // The functions of one thread of opt_prepare, in order, the direct calls
@@ -984,7 +984,7 @@ priv opt_prepare: fn(functions: ^[shared3.Function], weights: [Int], glue: [Int]
             part_funcs.reverse()
             loop part_funcs.len() > 0 {
                 f: part_funcs.pop() ?? break
-                functions[dirty_ids[put_pos]] = f.move()
+                functions[dirty_ids[put_pos]] = ^^f
                 put_pos += 1
             }
             dirty_counts.extend(foundation.compiler_take_rows<Int>(^done[at].call_counts))
@@ -1098,7 +1098,7 @@ priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], ligh
             call_counts.push(calls.len() - before)
         }
     }
-    OptPrepareScanPart{prepared: prepared.move(), dirty_ids: dirty_ids.move(), call_counts: call_counts.move(), calls: calls.move(), addresses: addresses.move(), roots: roots.move()}
+    OptPrepareScanPart{prepared: ^^prepared, dirty_ids: ^^dirty_ids, call_counts: ^^call_counts, calls: ^^calls, addresses: ^^addresses, roots: ^^roots}
 }
 
 prepare_function: fn(f: ^shared3.Function, glue: [Int], light: [Bool], routines: [names_mod.Name]) -> Int {
@@ -1133,7 +1133,7 @@ preparers: fn(glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int
 }
 
 prepare_part: fn(glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, functions: ^^[shared3.Function]) -> Part {
-    ^rows: functions.move()
+    ^rows: ^^functions
     ^direct: 0
     ^counts: [Int]{}
     ^calls: [Int]{}
@@ -1142,7 +1142,7 @@ prepare_part: fn(glue: [Int], light: [Bool], routines: [names_mod.Name], count: 
         direct += prepare_function(^rows[id], glue, light, routines)
         counts.push(calls_of(rows[id], count, ^calls))
     }
-    Part{functions: rows.move(), direct: direct, call_counts: counts.move(), calls: calls.move()}
+    Part{functions: ^^rows, direct: direct, call_counts: ^^counts, calls: ^^calls}
 }
 
 // Appends function `f`'s direct Calls of module functions (ids below
@@ -1238,12 +1238,12 @@ splitters: fn(view: shared3.Module, parts: ^[[shared3.Function]], at: Int) -> [S
 }
 
 split_part: fn(view: shared3.Module, functions: ^^[shared3.Function]) -> SplitPart {
-    ^rows: functions.move()
+    ^rows: ^^functions
     ^split: [Int]{}
     loop id in 0..<rows.len() {
         if shared3.loops3(view, ^rows[id]) > 0 { split.push(id) }
     }
-    SplitPart{functions: rows.move(), split: split.move()}
+    SplitPart{functions: ^^rows, split: ^^split}
 }
 
 // One function's passes: uniqueness hoisting, then inlining its
@@ -1294,7 +1294,7 @@ priv opt_tiny: fn(f: shared3.Function, leaf: Bool{false}) -> Bool {
 
 priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], box_drops: shared3.BoxDropTable, f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: OptPassIds, scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities{shared3.Capabilities{}}) -> shared3.Function {
     level: options.level
-    ^body: f.move()
+    ^body: ^^f
     ^checking: options.verify && shared3.lint2(m, lint, body, "prepare", ^report)
     ^caps: if prepared.valid { prepared.copy() } else { shared3.capabilities(body, pass_ids.routes, pass_ids.poll, pass_ids.turn) }
     if caps.direct && caps.loops && enabled2(options, "unique") {
@@ -1307,7 +1307,7 @@ priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [Stri
     // its callee limit and budget, and no once-called callees (each copy
     // adds up to its callee's size).
     inline_level: if options.small || body.cold { 1 } else { level }
-    ^out: body.move()
+    ^out: ^^body
     if caps.direct && options.inline != .Marked {
         if shared3.auto(m, bodies, ^out, recursive, sites, inline_level >= 2 && enabled2(options, "once"), inline_level, ^report, pass_ids.poll) {
             caps = shared3.capabilities(out, pass_ids.routes, pass_ids.poll, pass_ids.turn)
@@ -1647,7 +1647,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     }
     ^lanes: [OptLane]{}
     loop _ in 0..<(if workers > 1 { workers } else { 1 }) { lanes.push(OptLane{head: -1}) }
-    queue: OptReady{lanes: lanes.move(), nodes: nodes.move(), caller_start: caller_start.move(), callers: callers.move()}
+    queue: OptReady{lanes: ^^lanes, nodes: ^^nodes, caller_start: ^^caller_start, callers: ^^callers}
     ^pos: heavy.len()
     ^lane: 0
     loop pos > 0 {
@@ -1672,17 +1672,17 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
             parked.push(^^body)
             skip
         }
-        published.push(Shared{Published{body: [shared3.Function]{body.move()}, summary: shared3.opt_callee_summary_none()}})
+        published.push(Shared{Published{body: [shared3.Function]{^^body}, summary: shared3.opt_callee_summary_none()}})
     }
     published.reverse()
     pass_ids: opt_pass_ids(m, options)
     ^flow: Flow{
-        prepared: prepared.move(),
+        prepared: ^^prepared,
         view: shared3.lend2(^m),
-        bodies: shared3.Cells{slot: slot.move(), cells: [Shared<[shared3.Function]>]{}, published: published.move()},
-        box_drops: box_drops.move(),
-        sites: sites.move(),
-        lint: lint.move(),
+        bodies: shared3.Cells{slot: ^^slot, cells: [Shared<[shared3.Function]>]{}, published: ^^published},
+        box_drops: ^^box_drops,
+        sites: ^^sites,
+        lint: ^^lint,
         pass_ids: pass_ids,
     }
     ^sched_report: shared3.report2(options.level)
@@ -1746,7 +1746,7 @@ priv opt_keep: fn(m: shared3.Module, functions: [shared3.Function], options: sha
     if kept.start == "" || options.verify || options.stress || options.dump != "" || options.inline == .Marked { return Kept{} }
     ^rows: function_store.kept_rows(m, functions, threads_mod.CompilerThreads{cap: Val(workers), cores: workers, memory_available: None})
     function_store.kept_index(^rows)
-    Kept{on: true, compare: kept.compare, store: replace(^kept.store, incremental_x64.IRX64IncStore{}), rows: rows.move(), start: function_store.kept_optimizer_start(kept, m)}
+    Kept{on: true, compare: kept.compare, store: replace(^kept.store, incremental_x64.IRX64IncStore{}), rows: ^^rows, start: function_store.kept_optimizer_start(kept, m)}
 }
 
 // The key of body `body` (row `id`) as the passes get it. Its callees are
@@ -1938,7 +1938,7 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [B
             hits += 1
             if answer.loops { loop_ids.push(id) }
             result: [Int]{answer.result_a, answer.result_b}
-            opt_publish(flow.bodies.published[idx], answer.body.move(), answer.summary, result)
+            opt_publish(flow.bodies.published[idx], ^^answer.body, answer.summary, result)
         } else {
             ^may_loop: false
             optimized: opt_function_with(flow.view, flow.bodies, keys, glue, flow.box_drops, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
@@ -1976,14 +1976,14 @@ priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [B
     }
     OptReadyDone{
         report: part_report,
-        loop_ids: loop_ids.move(),
-        inline_ranks: inline_ranks.move(),
-        reduction_ranks: reduction_ranks.move(),
-        step_ranks: step_ranks.move(),
-        text_ranks: text_ranks.move(),
-        dump_ranks: dump_ranks.move(),
-        lint_ranks: lint_ranks.move(),
-        pack: pack.move(),
+        loop_ids: ^^loop_ids,
+        inline_ranks: ^^inline_ranks,
+        reduction_ranks: ^^reduction_ranks,
+        step_ranks: ^^step_ranks,
+        text_ranks: ^^text_ranks,
+        dump_ranks: ^^dump_ranks,
+        lint_ranks: ^^lint_ranks,
+        pack: ^^pack,
         hits: hits,
         misses: misses,
     }
@@ -2617,7 +2617,7 @@ tarjan_visit: fn(t: ^Tarjan, calls: shared3.Calls, root: Int, work: ^[Int], edge
     ^_: shared3.emit2(^functions[5], shared3.Op2.FunctionAddress, ptr, 6, -1, -1, 6)
     ids: opt_pass_ids(m, shared3.options2(1))
     scan: opt_prepare_scan_range(functions, [Int]{}, [Bool]{}, [names_mod.Name]{}, functions.len(), 0, functions.len(), ids)
-    calls: shared3.Calls{start: [Int]{0, 4, 5, 5, 6, 6, 6, 6}, to: scan.calls.move(), addresses: scan.addresses.move(), roots: scan.roots.move()}
+    calls: shared3.Calls{start: [Int]{0, 4, 5, 5, 6, 6, 6, 6}, to: ^^scan.calls, addresses: ^^scan.addresses, roots: ^^scan.roots}
     m.entry = 0
     foundation.compiler_transfer_rows<shared3.Function>(^m.functions, ^functions)
     expected: shared3.x64_program_live(m, [String]{}, ids.poll, ids.trap, ids.turn)
@@ -2904,7 +2904,7 @@ optimize_module_kept: fn(m: ^Module, options: Options, threads: threads_mod.Comp
     ^prepared: [Capabilities]{}
     ids: opt_pass_ids(m, options)
     report.direct_calls += opt_prepare(^functions, weights, glue, light, routines, threads, workers, ^edges, ids, ^prepared)
-    calls: edges.move()
+    calls: ^^edges
     // Keep original IDs, signatures and module analyses intact. Only a
     // closed image may skip local passes; inlining and folding can remove
     // more edges, so selection still takes its own final closure.
@@ -3902,21 +3902,21 @@ priv drop_lists_expand_into: fn(f: Function, id: Int, out: ^[DropListExpanded]) 
     }
     out.push(DropListExpanded{
         id: id,
-        op: op.move(),
-        dst: dst.move(),
-        a: a.move(),
-        b: b.move(),
-        c: c.move(),
-        code_line: code_line.move(),
+        op: ^^op,
+        dst: ^^dst,
+        a: ^^a,
+        b: ^^b,
+        c: ^^c,
+        code_line: ^^code_line,
         has_meta: has_meta,
-        unsafe_ranges: unsafe_ranges.move(),
-        borrow_moves: borrow_moves.move(),
-        owned_loads: owned_loads.move(),
-        transfer_copies: transfer_copies.move(),
-        prefill_copies: prefill_copies.move(),
-        borrow_copies: borrow_copies.move(),
-        retire_stores: retire_stores.move(),
-        call_move_masks: call_move_masks.move(),
+        unsafe_ranges: ^^unsafe_ranges,
+        borrow_moves: ^^borrow_moves,
+        owned_loads: ^^owned_loads,
+        transfer_copies: ^^transfer_copies,
+        prefill_copies: ^^prefill_copies,
+        borrow_copies: ^^borrow_copies,
+        retire_stores: ^^retire_stores,
+        call_move_masks: ^^call_move_masks,
     })
 }
 
@@ -3943,7 +3943,7 @@ priv drop_lists_parts: fn(functions: [Function], bounds: [Int], at: Int, workers
 }
 
 priv drop_lists_release: fn(parts: ^^[[DropListExpanded]]) {
-    ^rows: parts.move()
+    ^rows: ^^parts
     if rows.len() <= 1 { return }
     head_part: rows.pop() ?? return
     ir_opt_drop_lists_release: #Task(.Group) {
@@ -4110,6 +4110,6 @@ bottom_up: fn(calls: Calls) -> Order2 {
     loop node in 0..<count {
         if t.index[node] < 0 { tarjan_visit(^t, calls, node, ^work, ^edge) }
     }
-    Order2{order: t.order.move(), recursive: t.recursive.move()}
+    Order2{order: ^^t.order, recursive: ^^t.recursive}
 }
 }

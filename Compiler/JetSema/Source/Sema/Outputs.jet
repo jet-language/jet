@@ -78,7 +78,7 @@ output_fields: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, 
             return None
         }
     }
-    Val(fields.move())
+    Val(^^fields)
 }
 
 // The argument position of the Output field `label`, if it is written.
@@ -175,7 +175,7 @@ output_callable_target: fn(type_delta: ^[foundation.InternerDelta], graph: share
                     ^members: path.members.copy()
                     members.reverse()
                     first_member: members.pop() ?? foundation.ExprMember{name: names_mod.name_empty(), span: path.root_span.copy()}
-                    return Val(OutputTarget{module_index: module_index, function_index: function_index, source_name: shared3.graph_name_text(graph, first_member.name), references: references.move()})
+                    return Val(OutputTarget{module_index: module_index, function_index: function_index, source_name: shared3.graph_name_text(graph, first_member.name), references: ^^references})
                 }
             }
             diagnostics.push(output_error(path.members[0].span, "module `{path.root}` has no function `{shared3.graph_name_text(graph, path.members[0].name)}`", "Output entries use ordinary module member resolution", "update `entry:` to a function that exists"))
@@ -273,7 +273,7 @@ output_callable_target: fn(type_delta: ^[foundation.InternerDelta], graph: share
         return None
     }
     if callable == .Function(module_index, function_index) {
-        return Val(OutputTarget{module_index: module_index, function_index: function_index, source_name: source_name ?? shared3.graph_name_text(graph, graph.modules[module_index].functions[function_index].declaration.name.copy()), references: references.move()})
+        return Val(OutputTarget{module_index: module_index, function_index: function_index, source_name: source_name ?? shared3.graph_name_text(graph, graph.modules[module_index].functions[function_index].declaration.name.copy()), references: ^^references})
     }
     diagnostics.push(output_error(foundation.ast_expr_span(tables, entry), "Output entry `{shared3.resolved_name2(graph, symbol)}` is not an ordinary safe Jet function", "package tools invoke checked Jet functions without granting an FFI or unsafe authority boundary", "wrap the boundary in an ordinary safe Jet function and reference that function"))
     None
@@ -385,9 +385,9 @@ output_fact: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registra
     // copy: the ResolvedOutput fact owns its texts. address/output_name are the caller's read
     // parameters, and module_path, source_name and the declaration name/return stay in the
     // read-only graph rows.
-    fact: items_mod.ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name.copy(), semantic_name: shared3.graph_name_text(graph, function.declaration.name.copy()), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: comptime.failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: items_mod.OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
+    fact: items_mod.ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name.copy(), semantic_name: shared3.graph_name_text(graph, function.declaration.name.copy()), lowered_name: ^^lowered_name, params: ^^params, return_type: function.declaration.return_type.copy(), failure_contract: comptime.failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: items_mod.OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
     target.references.push(shared3.name_reference(entry_span, function.symbol, Val(types.SymbolKind.Function)))
-    Val({fact: fact.move(), references: target.references.move()})
+    Val({fact: ^^fact, references: ^^target.references})
 }
 
 output_default: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, entry_index: Int, diagnostics: ^[foundation.Diagnostic]) -> String? {
@@ -491,14 +491,14 @@ output_resolve: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Regi
                     }
                     entry: output_field(args.copy(), entry_index) ?? skip
                     resolved: output_fact(^type_delta, graph, module_index, shared3.graph_name_text(graph, definition.name), kind, output_name, entry, ^diagnostics) ?? skip
-                    rows.push(OutputRow{module_index: module_index, item_index: item_index, fact: resolved.fact.move(), references: resolved.references.move()})
+                    rows.push(OutputRow{module_index: module_index, item_index: item_index, fact: ^^resolved.fact, references: ^^resolved.references})
                 } else {
                     diagnostics.push(output_error(foundation.ast_expr_span(tables, definition.value), "Output needs one closed kind", "Output is the closed sum of the seven ratified kinds", "write `.Executable.{{ ... }}`, `.Service.{{ ... }}`, or another Output kind"))
                 }
             }
         }
     }
-    entry_index: shared3.registration_module_index2(graph, graph.entry_module_identity) ?? return diagnostics.move()
+    entry_index: shared3.registration_module_index2(graph, graph.entry_module_identity) ?? return ^^diagnostics
     ^legacy: Int?{None}
     loop (index, function) in graph.modules[entry_index].functions {
         if function.declaration.name == names_mod.NAME_RUN {
@@ -609,13 +609,13 @@ output_resolve: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Regi
             // copy: `definition` is a read view of the graph item, and the slot is rewritten with
             // `updated` on the next lines. Jet has no writable binding for an enum payload.
             ^updated: definition.copy()
-            updated.resolved_output = Val(row.fact.move())
-            graph.modules[row.module_index].program.items[row.item_index] = foundation.Item.Const{value: updated.move()}
+            updated.resolved_output = Val(^^row.fact)
+            graph.modules[row.module_index].program.items[row.item_index] = foundation.Item.Const{value: ^^updated}
         }
     }
     references.reverse()
-    graph.output_name_references = references.move()
-    diagnostics.move()
+    graph.output_name_references = ^^references
+    ^^diagnostics
 }
 
 // The legacy `run: fn` entry contract, checked once Output resolution published
@@ -624,13 +624,13 @@ output_resolve: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Regi
 output_legacy_run_contract: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, intent: OutputIntent) -> [foundation.Diagnostic] {
     ^diagnostics: [foundation.Diagnostic]{}
     if intent != OutputIntent.Run && intent != OutputIntent.Check {
-        return diagnostics.move()
+        return ^^diagnostics
     }
-    entry_index: shared3.registration_module_index2(graph, graph.entry_module_identity) ?? return diagnostics.move()
+    entry_index: shared3.registration_module_index2(graph, graph.entry_module_identity) ?? return ^^diagnostics
     loop module_row in graph.modules {
         loop constant in module_row.constants {
             if constant.declaration.resolved_output == .Val(fact) {
-                if fact.selected { return diagnostics.move() }
+                if fact.selected { return ^^diagnostics }
             }
         }
     }
@@ -640,7 +640,7 @@ output_legacy_run_contract: fn(type_delta: ^[foundation.InternerDelta], graph: s
             break
         }
     }
-    diagnostics.move()
+    ^^diagnostics
 }
 
 // A `run` that returns a value beside a named error keeps that error: the
@@ -668,7 +668,7 @@ OutputFunctionRows: struct {
 // modules actually referenced by an Output; keep functions and their bodies
 // borrowed while publishing the settled callable contract.
 output_fact_with_solved_effects: fn(output: ^^items_mod.ResolvedOutput, graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], rows: ^[OutputFunctionRows]) -> items_mod.ResolvedOutput {
-    ^fact: output.move()
+    ^fact: ^^output
     fact.effects = [String]{}
     if fact.module_id < 0 || fact.module_id >= modules.len() { return fact }
     if rows.len() == 0 {
@@ -744,7 +744,7 @@ output_path2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, v
             field_view: foundation.ast_expr_field(tables, value)
             ^path: output_path2(ast_names, tables, field_view.base) ?? return None
             path.members.push(foundation.ExprMember{name: field_view.member.copy(), span: field_view.span.copy()})
-            Val(path.move())
+            Val(^^path)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -774,7 +774,7 @@ output_publish_solved_effects: fn(graph: ^RegistrationGraph, modules: ^[GraphMod
             // copy: the solved Output is stored twice: in the returned list here and back on the
             // constant's declaration on the next line.
             outputs.push(updated.copy())
-            modules[module_index].constants[constant_index].declaration.resolved_output = Val(updated.move())
+            modules[module_index].constants[constant_index].declaration.resolved_output = Val(^^updated)
         }
     }
     loop module_index in 0..<graph.modules.len() {
@@ -784,7 +784,7 @@ output_publish_solved_effects: fn(graph: ^RegistrationGraph, modules: ^[GraphMod
             updated: if graph.modules[module_index].constants[constant_index].declaration.resolved_output == .Val(output) { output_fact_with_solved_effects(output.copy(), graph, modules, ^rows) } else {
                 skip
             }
-            graph.modules[module_index].constants[constant_index].declaration.resolved_output = Val(updated.move())
+            graph.modules[module_index].constants[constant_index].declaration.resolved_output = Val(^^updated)
         }
         // One ordered source walk, not a full item scan for each Output.
         loop item_index in 0..<graph.modules[module_index].program.items.len() {
@@ -797,17 +797,17 @@ output_publish_solved_effects: fn(graph: ^RegistrationGraph, modules: ^[GraphMod
                     // rewritten with the owned definition below. Jet has no writable binding for an
                     // enum payload.
                     ^owned_definition: definition.copy()
-                    owned_definition.resolved_output = Val(updated_output.move())
-                    owned_definition.move()
+                    owned_definition.resolved_output = Val(^^updated_output)
+                    ^^owned_definition
                 } else {
                     skip
                 }
             } else {
                 skip
             }
-            graph.modules[module_index].program.items[item_index] = foundation.Item.Const{value: updated_definition.move()}
+            graph.modules[module_index].program.items[item_index] = foundation.Item.Const{value: ^^updated_definition}
         }
     }
-    outputs.move()
+    ^^outputs
 }
 }

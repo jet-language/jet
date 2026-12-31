@@ -103,23 +103,23 @@ tool_stage_run: fn(document: String, overlays: ^^[source_documents.SourceDocumen
         return ToolStageRun{answers: [[tool_stages.ToolStageItem]]{}, stop: None}
     }
     ran: tool_stage_values(document, ^^overlays, ^^program)
-    if ran.stop.move() == .Val(stop) {
+    if ^^ran.stop == .Val(stop) {
         return ToolStageRun{answers: [[tool_stages.ToolStageItem]]{}, stop: Val(stop)}
     }
-    ToolStageRun{answers: tool_stages.tool_stage_answers(stage, bodies, ran.values.move()), stop: None}
+    ToolStageRun{answers: tool_stages.tool_stage_answers(stage, bodies, ^^ran.values), stop: None}
 }
 
 // `output` is the output being built, whose options the hooks may change.
 tool_stage_values: fn(document: String, overlays: ^^[source_documents.SourceDocument], program: ^^String, output: ^^shared4.OutputHooks?{None}) -> ToolStageValues {
-    ^given: overlays.move()
-    given.push(source_documents.SourceDocument{path: tool_stage_file(document), source: program.move()})
+    ^given: ^^overlays
+    given.push(source_documents.SourceDocument{path: tool_stage_file(document), source: ^^program})
     if prepare_overlays(document, tool_stage_file(document), given, false, None, shared4.CompileMode.Comptime) == {
         .Refused(report) -> tool_stage_stopped(report.stderr.trim())
         .Prepared(prepared, _) -> {
             ^request: prepared
-            request.output_hooks = output.move()
+            request.output_hooks = ^^output
             result: pipeline.compile2(request) !! return tool_stage_stopped("internal compiler error: {err:Debug}")
-            loop diagnostic in result.diagnostics.move() {
+            loop diagnostic in ^^result.diagnostics {
                 if diagnostic.severity == diagnostic_mod.ERROR {
                     return ToolStageValues{values: [shared3.ComptimeItemValue]{}, stop: Val(diagnostic)}
                 }
@@ -127,7 +127,7 @@ tool_stage_values: fn(document: String, overlays: ^^[source_documents.SourceDocu
             if result.internal_problem == .Val(problem) {
                 return tool_stage_stopped("internal compiler error: {problem}")
             }
-            ToolStageValues{values: result.comptime_values.move(), stop: None}
+            ToolStageValues{values: ^^result.comptime_values, stop: None}
         }
     }
 }
@@ -142,7 +142,7 @@ tool_stage_values: fn(document: String, overlays: ^^[source_documents.SourceDocu
 moment_hooks_run: fn(file: String, hooks: [tool_stages.MomentHook], records: [compiler_events.CompilerEventRecord], color: Bool, output: ^^shared4.OutputHooks?{None}) -> verbs.VerbOutput? {
     plan: tool_stages.moment_plan(hooks, records, output)
     if plan.calls.len() == 0 { return None }
-    ran: tool_stage_values(file, [source_documents.SourceDocument]{}, plan.program.move(), ^^output)
+    ran: tool_stage_values(file, [source_documents.SourceDocument]{}, ^^plan.program, ^^output)
     if ran.stop == .Val(stop) {
         ^named: "a moment hook of `{file}`"
         // A stop inside a hook's own code (a panic) has its span in the hook's
@@ -204,9 +204,9 @@ tool_stage_memo: fn() -> ToolStageMemo {
 fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^ToolStageMemo) -> FmtSource Err! {
     blocks: tool_stages.tool_stage_blocks(text)
     if blocks.len() == 0 || !tool_stage_imports_package(text) || !cli_files.is_file(origin) {
-        return fmt_formatted(text.move())
+        return fmt_formatted(text)
     }
-    ^overlays: [source_documents.SourceDocument]{source_documents.SourceDocument{path: overlay_path(origin), source: text.move()}}
+    ^overlays: [source_documents.SourceDocument]{source_documents.SourceDocument{path: overlay_path(origin), source: ^^text}}
     if !tool_stages.tool_stage_hooked(blocks, tool_stage_markers(origin, overlays, tool_stages_mod.TOOL_STAGE_FMT_BLOCK, ^memo)) {
         unhooked: overlays.pop() ?? return fmt_formatted("")
         return fmt_formatted(unhooked.source)
@@ -220,8 +220,8 @@ fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^ToolStag
             loop (index, module_ref) in modules {
                 if module_ref.physical_path != overlays[0].path { skip }
                 plan: tool_stages.tool_stage_plan(modules, index, tool_stages_mod.TOOL_STAGE_FMT_BLOCK)
-                bodies = plan.bodies.move()
-                program = plan.program.move()
+                bodies = ^^plan.bodies
+                program = ^^plan.program
             }
         }
     }
@@ -236,8 +236,8 @@ fmt_block_hooks: fn(text: ^^String, origin: String, color: Bool, memo: ^ToolStag
     // The first answer of each body, latest body first; a body inside one
     // already replaced keeps the outer answer.
     ^answered: [tool_stages.ToolStageItem]{}
-    loop rows in run.answers.move() {
-        loop row in rows.move() {
+    loop rows in ^^run.answers {
+        loop row in ^^rows {
             ^taken: false
             loop body in answered {
                 if body.at == row.at { taken = true }

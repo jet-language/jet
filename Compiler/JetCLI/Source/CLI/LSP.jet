@@ -236,10 +236,10 @@ prepare_builtin_request: fn(snapshot: ^^shared4.AuthorizedSourceSnapshot) -> sha
         }
     }
     ^request: shared5.driver_request(snapshot, core_sources, None, shared4.CompileMode.Check)
-    request.organization_policy = organization.declarations.move()
-    request.organization_deny = organization.deny.move()
-    request.organization_source = organization.source.move()
-    shared5.Prepared.Prepared{request: request.move(), snapshot: snapshot.move()}
+    request.organization_policy = ^^organization.declarations
+    request.organization_deny = ^^organization.deny
+    request.organization_source = ^^organization.source
+    shared5.Prepared.Prepared{request: ^^request, snapshot: ^^snapshot}
 }
 
 // E2239 with the registry row's prose, filled for this workspace.
@@ -363,8 +363,8 @@ inline_choices2: fn(snapshot: shared4.AuthorizedSourceSnapshot, generated: ^^[sh
     }
     if !has_run { return }
     if shared5.prepare_request(snapshot, false, None, shared4.CompileMode.Program) == .Prepared(prepared, _) {
-        ^request: prepared.move()
-        request.generated_modules = generated.move()
+        ^request: ^^prepared
+        request.generated_modules = ^^generated
         threads: request.compiler_threads.copy()
         profile: request.profile.copy()
         front: pipeline.lowering_inputs_owned(request, None) !! {
@@ -372,7 +372,7 @@ inline_choices2: fn(snapshot: shared4.AuthorizedSourceSnapshot, generated: ^^[sh
             return
         }
         if !front.compile.complete || front.compile.internal_problem != None { return }
-        inputs: front.inputs.move() ?? return
+        inputs: ^^front.inputs ?? return
         if inputs.entry_key == None { return }
         decisions: shared5.decisions2(inputs, build_options.options_stock("build"), threads, profile, front.compile.harden, false)
         if !decisions.unbuilt.is_empty() { return }
@@ -431,7 +431,7 @@ producer2: fn(entry: String) -[FS, Env]> check_mod.Producer? {
             name: status_read.status_string(status_read.status_get(row, "name")) ?? "",
             identity: status_read.status_string(status_read.status_get(row, "id")) ?? "",
             made_by: status_read.status_string(status_read.status_get(row, "made_by")) ?? "",
-            handoffs: handoffs.move(),
+            handoffs: ^^handoffs,
             authority: status_read.status_string(status_read.status_get(row, "authority")),
             consent: status_read.status_string(status_read.status_get(row, "consent")),
         })
@@ -534,7 +534,7 @@ JetCLILSPChecker: struct {
                     return check_mod.Checked{diagnostics: [foundation.Diagnostic]{}, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}, producer: producer}
                 }
                 .Prepared(request, snapshot) -> {
-                    ^demanded: request.move()
+                    ^demanded: ^^request
                     demanded.doc_core_on_demand = true
                     demanded.doc_generated_modules = true
                     // The modules the package's `build: fn` generates load
@@ -547,14 +547,14 @@ JetCLILSPChecker: struct {
                         return check_mod.Checked{diagnostics: [foundation.Diagnostic]{}, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}, producer: producer}
                     }
                     generated_modules: generated.request.generated_modules.copy()
-                    ^result: pipeline.compile_keep_going(generated.request.move(), shared4.KeepGoing{skip: [String]{}}) !! {
+                    ^result: pipeline.compile_keep_going(^^generated.request, shared4.KeepGoing{skip: [String]{}}) !! {
                         lsp_mod.write_log("internal compiler error checking `{entry}`: {err:Debug}").drop("standard error is the log; a failed log write has nowhere to go")
                         return check_mod.Checked{diagnostics: [foundation.Diagnostic]{}, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}, producer: producer}
                     }
                     if result.internal_problem == .Val(problem) {
                         lsp_mod.write_log("internal compiler error checking `{entry}`: {problem}").drop("standard error is the log; a failed log write has nowhere to go")
                     }
-                    loop report in generated.reports.move() { result.diagnostics.push(report) }
+                    loop report in ^^generated.reports { result.diagnostics.push(report) }
                     diagnostics: if result.diagnostics.is_empty() { [foundation.Diagnostic]{} } else { verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) }
                     reports: reports3(entry, given, entry_slot, diagnostics)
                     if result.doc_modules.len() == 0 {
@@ -569,7 +569,7 @@ JetCLILSPChecker: struct {
                     ^declared: [declared_mod.SemDeclared]{}
                     ^declared_files: [check_mod.DeclaredFile]{}
                     declared2(entry, result.doc_modules, ^declared, ^declared_files)
-                    return check_mod.Checked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger.copy(), index: Val(index), symbols: symbols, producer: producer, choices: choices.move(), reports: reports, declared: declared, declared_files: declared_files, markers_file: markers_file(entry), marker_sources: marker_sources(entry), interner: result.doc_interner.copy() ?? foundation.interner()}
+                    return check_mod.Checked{diagnostics: diagnostics, modules: result.doc_modules.copy(), name_ledger: result.doc_name_ledger.copy(), index: Val(index), symbols: symbols, producer: producer, choices: ^^choices, reports: reports, declared: declared, declared_files: declared_files, markers_file: markers_file(entry), marker_sources: marker_sources(entry), interner: result.doc_interner.copy() ?? foundation.interner()}
                 }
             }
         }
@@ -610,7 +610,7 @@ JetCLILSPChecker: struct {
                 return check_mod.Checked{diagnostics: [foundation.Diagnostic]{found}, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}, toolchain_mismatch: true}
             }
             held: snapshotted ?? return check_mod.Checked{diagnostics: [foundation.Diagnostic]{}, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}, diagnostics_only: true}
-            prepared: if held.move() == {
+            prepared: if ^^held == {
                 .Refused(output) -> Prepared.Refused{output: output}
                 .Held(snapshot) -> if core_bound { prepare_builtin_request(^^snapshot) } else { shared5.prepare_request(snapshot, false, None, shared4.CompileMode.Check) }
             }
@@ -624,7 +624,7 @@ JetCLILSPChecker: struct {
                         lsp_mod.write_log("internal compiler error checking `{entry}`: {err.message}").drop("standard error is the log; a failed log write has nowhere to go")
                         return check_mod.Checked{diagnostics: [foundation.Diagnostic]{}, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}, diagnostics_only: true}
                     }
-                    ^checked_request: generated.request.move()
+                    ^checked_request: ^^generated.request
                     checked_request.release_state_aside = true
                     if core_bound && checked_request.core_tests == "" {
                         if checked_request.profile != "release" && checked_request.profile != "hardened" && !checked_request.deep_checks.all && checked_request.deep_checks.scopes.len() == 0 && checked_request.target_machine == "" {
@@ -642,7 +642,7 @@ JetCLILSPChecker: struct {
                     if result.internal_problem == .Val(problem) {
                         lsp_mod.write_log("internal compiler error checking `{entry}`: {problem}").drop("standard error is the log; a failed log write has nowhere to go")
                     }
-                    loop report in generated.reports.move() { result.diagnostics.push(report) }
+                    loop report in ^^generated.reports { result.diagnostics.push(report) }
                     diagnostics: if result.diagnostics.is_empty() { [foundation.Diagnostic]{} } else { verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) }
                     reports: reports3(entry, given, entry_slot, diagnostics)
                     checked_paths: checked_paths2(snapshot, diagnostics)

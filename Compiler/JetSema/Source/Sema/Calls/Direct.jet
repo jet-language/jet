@@ -31,7 +31,7 @@ priv call_print: fn(table: foundation.Interner, delta: [foundation.InternerDelta
 
 priv call_err: fn(table: foundation.Interner, delta: [foundation.InternerDelta], check: ^shared3.BodyCheck, ty: foundation.TypeID, payload: ^^shared3.TExpr, span: foundation.Span) -> shared3.TExpr {
     if shared3.call_scoped_effects(check.state) {
-        return shared3.tree_node(table, delta, ty, shared3.TExprKind.Err{value: payload.move()}, span)
+        return shared3.tree_node(table, delta, ty, shared3.TExprKind.Err{value: ^^payload}, span)
     }
     row: shared3.arena_adopt(table, ^check.context, payload)
     shared3.node2(table, ^check.context, ty, foundation.NodeKind.Err{value: row}, span)
@@ -40,10 +40,10 @@ priv call_err: fn(table: foundation.Interner, delta: [foundation.InternerDelta],
 priv call_stop: fn(table: foundation.Interner, delta: [foundation.InternerDelta], check: ^shared3.BodyCheck, kind: ^^shared3.TRequireKind, location: ^^foundation.TPanicLoc, always_stops: Bool, span: foundation.Span) -> shared3.TExpr {
     ty: if always_stops { foundation.TYPE_ID_NEVER } else { foundation.TYPE_ID_UNIT }
     if shared3.call_scoped_effects(check.state) {
-        return shared3.tree_node(table, delta, ty, shared3.TExprKind.RequireStop{kind: kind.move(), location: location.move(), always_stops: always_stops}, span)
+        return shared3.tree_node(table, delta, ty, shared3.TExprKind.RequireStop{kind: ^^kind, location: ^^location, always_stops: always_stops}, span)
     }
     flat: shared3.body_flat_require_kind(table, delta, kind, ^check.context.arena)
-    shared3.node2(table, ^check.context, ty, foundation.NodeKind.RequireStop{kind: flat, location: location.move(), always_stops: always_stops}, span)
+    shared3.node2(table, ^check.context, ty, foundation.NodeKind.RequireStop{kind: flat, location: ^^location, always_stops: always_stops}, span)
 }
 
 priv call_emit_direct: fn(table: foundation.Interner, delta: [foundation.InternerDelta], check: ^shared3.BodyCheck, ty: foundation.TypeID, callee: foundation.DeclID, type_args: [foundation.TypeID], args: [shared3.TCallArg], span: foundation.Span) -> shared3.TExpr {
@@ -1332,7 +1332,7 @@ priv call_direct_with_params: fn(type_delta: ^[foundation.InternerDelta], tables
 }
 
 call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, candidate: shared3.CallDirectTarget, callable_row: shared3.RegistrationCallableRow?, call_name: String, params: [shared3.CallParam], args: ^[foundation.CallArg], binding_in: ^^shared3.CallBinding, call: foundation.Call, defaults: [shared3.CallDefaultValue], expected: foundation.TypeID, root_mark: Int) -> shared3.CallChecked? {
-    ^binding: binding_in.move()
+    ^binding: ^^binding_in
     if !shared3.call_direct_target_generic_ready(program.registration_graph.interner, type_delta, candidate, ^check.diagnostics, call.name_span) {
         return None
     }
@@ -1373,8 +1373,8 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
         call_direct_rejected_propagation(^type_delta, tables, candidate, call, root_mark, expected, program, environment, ^check)
         return None
     }
-    ^lowered: arguments.lowered.move()
-    pins: arguments.pins.move()
+    ^lowered: ^^arguments.lowered
+    pins: ^^arguments.pins
     if shared3.ownership_has_any_borrowed_gap(check.state) && !shared3.ownership_callable_denies_panic(program.registration_graph.interner, type_delta, program, environment, candidate.symbol.id, candidate.signature) {
         shared3.ownership_check_borrowed_gaps_call(check.state, call_name, call.name_span, check.scopes, ^check.diagnostics)
     }
@@ -1411,13 +1411,13 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
         // copy: the contract check may stage this call again by name; the call keeps its written type arguments and its checked type.
         recall: shared3.ContractRecall{call: foundation.Call{name: call.name, name_span: call.name_span, type_args: call.type_args.copy(), args: [foundation.CallArg]{}}, result_type: result_type.copy()}
         checked_contract: shared3.contract_check_call(^type_delta, tables, contract, candidate.symbol.id, Val(recall), ^lowered, slots, call.name_span, program, environment, ^check) ?? return None
-        contract_bindings = checked_contract.bindings.move()
-        contract_nodes = checked_contract.contracts.move()
+        contract_bindings = ^^checked_contract.bindings
+        contract_nodes = ^^checked_contract.contracts
     }
     callee: shared3.call_callee_decl(program, candidate.symbol.id, call.name_span, ^check.diagnostics) ?? return None
     // SemaCallChecked still exposes the call to sema_expr_record_call_fact
     // (including transaction-wall and foreign checks) before publication.
-    call_value: shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.Call{callee: callee.move(), type_args: candidate.type_args.copy(), args: lowered.move()}, call.name_span)
+    call_value: shared3.tree_node(program.registration_graph.interner, type_delta, result_type, shared3.TExprKind.Call{callee: ^^callee, type_args: candidate.type_args.copy(), args: ^^lowered}, call.name_span)
     // A load of a literal plugin artifact whose Component the compiler read
     // (or of an explicit interface trait) carries `Plugin<identity>` from the
     // resolved `core.plugin.load` callee, regardless of how the call is spelled.
@@ -1430,7 +1430,7 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     }
     facts: shared3.call_facts2(program.registration_graph.interner, ^type_delta, candidate.signature, candidate.type_args, binding) ?? return None
     return_view_facts: shared3.call_return_view_facts(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, candidate.signature, None, args, binding, ^check, call.name_span)
-    Val(shared3.CallChecked{value: checked.move(), binding: binding.move(), facts: facts, return_view_facts: return_view_facts})
+    Val(shared3.CallChecked{value: ^^checked, binding: ^^binding, facts: facts, return_view_facts: return_view_facts})
 }
 
 // The result type a callee of `callee_module` declares, as the caller reads it.
@@ -1621,7 +1621,7 @@ call_try_apply: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
 
 shared3: module {
 call_string: fn(table: foundation.Interner, context: ^CheckContext, text: ^^String, span: foundation.Span) -> TExpr {
-    node2(table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: text.move()}}}, span)
+    node2(table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{body_mod.StrPart2.Literal{text: ^^text}}}, span)
 }
 
 // The escape check walks the children of a closure before body publication.
@@ -1644,11 +1644,11 @@ call_inline_block: fn(table: foundation.Interner, delta: [foundation.InternerDel
 // Publish only after the source call has supplied its callee and arguments
 // to the fact and schema readers. Hole headers still inspect the call.
 call_publish_direct: fn(table: foundation.Interner, delta: [foundation.InternerDelta], check: ^BodyCheck, value: ^^TExpr) -> TExpr {
-    if call_scoped_effects(check.state) { return value.move() }
+    if call_scoped_effects(check.state) { return ^^value }
     if value.id == foundation.AST_NODE_GENERATED && value.kind == .Call(callee, type_args, args) && !expr_in_hole_header(check.scopes, value.span) {
         return call_emit_direct(table, delta, ^check, value.ty, callee, type_args, args, value.span)
     }
-    value.move()
+    ^^value
 }
 
 SpecialCheck: struct {

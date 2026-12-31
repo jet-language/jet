@@ -69,7 +69,7 @@ owed_told: fn(body: ^Body, program: Program, file: File, names: names_mod.NameTa
             loop body.node_kind[root] == NODE_FIELD { root = Int{body.node_a[root]} }
             whole: foundation.Span{start: row_span(tables, body.node_expr[root]).start, end: span.end}
             owner: place_text(body, program, names, root)
-            body.reports.push(copy_edit(diagnostics.diagnostic_from_registry("E0209", Val(whole), "`{place}` stays in `{owner}`, so this position would keep a copy of it", "an owning position takes a field by copy, because `{owner}` keeps the field; a copy is unwritten only when it costs exactly what a move does, and `{place}`'s copy does more", "write `{place}.copy()` to keep the copy, or `{place}.move()` to take the field out of `{owner}`"), whole.end))
+            body.reports.push(copy_edit(diagnostics.diagnostic_from_registry("E0209", Val(whole), "`{place}` stays in `{owner}`, so this position would keep a copy of it", "an owning position takes a field by copy, because `{owner}` keeps the field; a copy is unwritten only when it costs exactly what a move does, and `{place}`'s copy does more", "write `{place}.copy()` to keep the copy, or `^^{place}` to take the field out of `{owner}`"), whole.end))
             skip
         }
         if kind == OWED_PLACE {
@@ -500,7 +500,7 @@ place_told: fn(body: Body, program: Program, file: File, names: names_mod.NameTa
     param: own_param(body, program, node)
     shown: if local < func.params.len() { foundation.type_name(func.params[local].ty) } else { "" }
     // The caller keeps a parameter; a name for a place shows what stays there.
-    instead: if param { "declare the parameter `{name}: ^^{shown}` so the caller hands the value over" } else { "move the place itself with `.move()` when this scope owns it" }
+    instead: if param { "declare the parameter `{name}: ^^{shown}` so the caller hands the value over" } else { "move the place itself with `^^` when this scope owns it" }
     op: body.own_op[step] & U32{255}
     ^what: ""
     why: "this function has read access only and does not own the value"
@@ -511,7 +511,7 @@ place_told: fn(body: Body, program: Program, file: File, names: names_mod.NameTa
         fix = "return a copy: `return {name}.copy()` — or take ownership: `{name}: ^^{shown}`. To return borrowed data, declare `-> View<T> from {name}` and return a view derived from `{name}`"
     } else if op == OWN_BIND {
         if !param { return None }
-        what = "be taken with `.move()`"
+        what = "be taken with `^^`"
         fix = "copy it instead: `{names_mod.name_text(names, names_mod.Name{id: body.local_name[Int{body.own_b[step]}]})}: {name}.copy()`"
     } else {
         taken: given_how(body, names, tables, node) ?? return None
@@ -679,13 +679,21 @@ given_how: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTabl
                     whole: foundation.Span{start: site.start, end: Int{tables.expr_span_end[above]}}
                     text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})
                     if tables.expr_tag[at] != .Ident { return None }
-                    return Val(Given{how: GIVEN_MOVE, by: "`{text}.move()`", span: whole})
+                    return Val(Given{how: GIVEN_MOVE, by: "`^^{text}`", span: whole})
                 }
                 listed: found >= 0 && body.own_op[found] >> 8 == U32{119}
                 view: foundation.ast_expr_method_call(tables, foundation.ExprNode{id: U32{above} + tables.expr_base})
                 return given_argument(view.args, tables, at, if listed || inside { "`.{name}()`" } else { "`{name}`" }, site, inside)
             }
-            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> { return None }
+            .Place -> {
+                if foundation.ast_dec_place_access(tables.expr_b[above]) != foundation.PlaceAccess.Take { return None }
+                inner: Int{tables.expr_a[above] - tables.expr_base}
+                if inner != at || tables.expr_tag[at] != .Ident { return None }
+                whole: foundation.Span{start: Int{tables.expr_span_start[above]}, end: Int{tables.expr_span_end[above]}}
+                text: names_mod.name_text(names, names_mod.Name{id: tables.expr_a[at]})
+                return Val(Given{how: GIVEN_MOVE, by: "`^^{text}`", span: whole})
+            }
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .OptMethodCall | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> { return None }
         }
     }
 }

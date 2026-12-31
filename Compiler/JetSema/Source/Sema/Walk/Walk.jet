@@ -113,7 +113,28 @@ expr_here: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         .Deref | .RawOf | .PtrFromAddr -> { return shared_type_expr(^body, ^program, file, names, tables, node) }
         .Unit -> { return refuse(^body, 6) }
         .Copy -> { return refuse(^body, 23) }
-        .Place -> { return refuse(^body, 24) }
+        .Place -> {
+            if foundation.ast_dec_place_access(tables.expr_b[row]) != foundation.PlaceAccess.Take { return refuse(^body, 24) }
+            inner: tables.expr_a[row]
+            inner_tag: tables.expr_tag[Int{inner - tables.expr_base}]
+            if inner_tag != .Ident && inner_tag != .Field { return refuse(^body, 304) }
+            place: expr(^body, ^program, file, names, tables, inner, want)
+            if place < 0 { return -1 }
+            ty: body.node_type[place]
+            kind: program.type_kind[Int{ty}]
+            ^base: place
+            loop body.node_kind[base] == NODE_FIELD { base = Int{body.node_a[base]} }
+            if body.node_kind[base] != NODE_LOCAL || ty == TYPE_ABSENT || kind == KIND_OPAQUE || kind == KIND_APPLY { return refuse(^body, 304) }
+            if plain_value(body, ty) {
+                body.extended_literal = true
+                return place
+            }
+            function: Int{body.function}
+            param: Int{program.func_start[function]} + Int{body.node_a[base]}
+            if param < Int{program.func_start[function + 1]} && program.param_type[param] & PARAM_TAKE == U32{0} { return refuse(^body, 304) }
+            takes(^body, place, 303)
+            return node_add(^body, NODE_MOVE, ty, U32{place}, U32{0}, node)
+        }
         .NoElse -> { return refuse(^body, 60) }
     }
 }

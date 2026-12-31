@@ -453,12 +453,16 @@ Scene: struct {
         loop piece in names.split(",") {
             if piece == "" { skip }
             if !self.components.contains(piece) { return [String]{} }
-            if piece == "Position" {
-                parts.push("Position{{x:0}}")
-            } else if piece == "Velocity" {
-                parts.push("Velocity{{dx:0}}")
-            } else {
-                parts.push("{piece}{{}}")
+            if {
+                piece == "Position" -> {
+                    parts.push("Position{{x:0}}")
+                }
+                piece == "Velocity" -> {
+                    parts.push("Velocity{{dx:0}}")
+                }
+                else -> {
+                    parts.push("{piece}{{}}")
+                }
             }
         }
         [String]{parts.join(",")}
@@ -537,10 +541,13 @@ run: fn(scene: Scene, replay: Replay?{None}, backend: Backend?{None}, frames: In
             cb: scene.callbacks[ordinal]
             cb(frame)
             if observed {
-                label: if ordinal < scene.callback_locations.len() {
-                    loc: scene.callback_locations[ordinal]
-                    "{loc.function}\t{loc.file}\t{loc.line}\n"
-                } else { "" }
+                label: if {
+                    ordinal < scene.callback_locations.len() -> {
+                        loc: scene.callback_locations[ordinal]
+                        "{loc.function}\t{loc.file}\t{loc.line}\n"
+                    }
+                    else -> ""
+                }
                 elapsed: wrapping(game_rt.observe_now_ns() - started)
                 game_rt.observe_frame_record(I64{1}, wrapping(I64{index}), started, elapsed, wrapping(I64{ordinal}), label)
             }
@@ -615,16 +622,19 @@ priv resolve_asset_path: fn(path: String) -> String Err! {
             dot: size == 1 && bytes[start] == U8{46}
             parent: size == 2 && bytes[start] == U8{46} && bytes[start + 1] == U8{46}
             drive: absolute && start == first && size == 2 && bytes[start + 1] == U8{58}
-            if parent {
-                if parts.len() == 0 {
-                    return Err("game asset path escapes its declared root: `{path}`")
+            if {
+                parent -> {
+                    if parts.len() == 0 {
+                        return Err("game asset path escapes its declared root: `{path}`")
+                    }
+                    _: parts.pop()
                 }
-                _: parts.pop()
-            } else if size != 0 && !dot && !drive {
-                ^piece_bytes: [U8]{}
-                loop k in start..<at { piece_bytes.push(bytes[k]) }
-                piece: String.from_bytes(piece_bytes) !! return Err("invalid game asset path `{path}`")
-                parts.push(piece)
+                size != 0 && !dot && !drive -> {
+                    ^piece_bytes: [U8]{}
+                    loop k in start..<at { piece_bytes.push(bytes[k]) }
+                    piece: String.from_bytes(piece_bytes) !! return Err("invalid game asset path `{path}`")
+                    parts.push(piece)
+                }
             }
             start = at + 1
         }
@@ -938,9 +948,9 @@ priv frame_check_expr: fn(callback: ExprInfo) -> FrameScheduleBuild {
     ^scan: FrameCallScan{operations: [FrameOperation]{}, refusal: None, refusal_index: -1}
     frame_scan_expr(body, ^scan)
     if scan.refusal != None || scan.operations.len() == 0 {
-        return FrameScheduleBuild{schedule: None, error: scan.refusal.move()}
+        return FrameScheduleBuild{schedule: None, error: ^^scan.refusal}
     }
-    ^operations: scan.operations.move()
+    ^operations: ^^scan.operations
     frame_sort_operations(^operations)
     frame_schedule_build(operations)
 }
@@ -949,10 +959,13 @@ priv frame_scan_expr: fn(node: ExprInfo, scan: ^FrameCallScan) {
     if node.kind == .Other && (node.text == "type_shape" || node.text == "callee_body" || node.text == "fn_body" || node.text.starts_with("call_extern:")) {
         return
     }
-    if node.kind == .Call {
-        frame_note_call_expr(node, false, ^scan)
-    } else if node.kind == .Method {
-        frame_note_call_expr(node, true, ^scan)
+    if {
+        node.kind == .Call -> {
+            frame_note_call_expr(node, false, ^scan)
+        }
+        node.kind == .Method -> {
+            frame_note_call_expr(node, true, ^scan)
+        }
     }
     loop child in node.args {
         frame_scan_expr(child, ^scan)
@@ -982,26 +995,29 @@ priv frame_note_call_expr: fn(node: ExprInfo, is_method: Bool, scan: ^FrameCallS
     ^param_modes: [FrameAccessMode]?{None}
     if arg_end > 0 {
         tail: node.args[arg_end - 1]
-        if tail.kind == .Other && tail.text.starts_with("call_extern:") {
-            extern_or_unknown = true
-            call_name = tail.text.removeprefix("call_extern:")
-            arg_end -= 1
-        } else if tail.kind == .Other && tail.text == "callee_body" && tail.args.len() == 1 {
-            callee: tail.args[0]
-            if callee.kind == .Lambda && callee.args.len() > 0 {
-                ^modes: [FrameAccessMode]{}
-                loop i in 0..<(callee.args.len() - 1) {
-                    p: callee.args[i]
-                    ^mode: FrameAccessMode.Read
-                    loop meta in p.args {
-                        if meta.kind == .Other && meta.text == "param_write" { mode = FrameAccessMode.Write }
-                        if meta.kind == .Other && meta.text == "param_move" { mode = FrameAccessMode.Move }
-                    }
-                    modes.push(mode)
-                }
-                param_modes = Val(modes)
+        if {
+            tail.kind == .Other && tail.text.starts_with("call_extern:") -> {
+                extern_or_unknown = true
+                call_name = tail.text.removeprefix("call_extern:")
+                arg_end -= 1
             }
-            arg_end -= 1
+            tail.kind == .Other && tail.text == "callee_body" && tail.args.len() == 1 -> {
+                callee: tail.args[0]
+                if callee.kind == .Lambda && callee.args.len() > 0 {
+                    ^modes: [FrameAccessMode]{}
+                    loop i in 0..<(callee.args.len() - 1) {
+                        p: callee.args[i]
+                        ^mode: FrameAccessMode.Read
+                        loop meta in p.args {
+                            if meta.kind == .Other && meta.text == "param_write" { mode = FrameAccessMode.Write }
+                            if meta.kind == .Other && meta.text == "param_move" { mode = FrameAccessMode.Move }
+                        }
+                        modes.push(mode)
+                    }
+                    param_modes = Val(modes)
+                }
+                arg_end -= 1
+            }
         }
     }
     arg_start: if is_method { 1 } else { 0 }
@@ -1306,21 +1322,24 @@ priv frame_reuse: fn(operations: [FrameOperation], events: [FrameEventIndex], co
         loop access in operation.accesses {
             if access.resource == .Named(resource) {
                 use_index: frame_use_index(uses, resource)
-                if use_index < 0 {
-                    uses.push(FrameUse{
-                        resource: resource.copy(),
-                        first: index,
-                        last: index,
-                        temporary: access.temporary,
-                        layouts: [FrameResourceLayout?]{access.layout.copy()},
-                    })
-                } else {
-                    ^usage: uses[use_index].copy()
-                    if index < usage.first { usage.first = index }
-                    if index > usage.last { usage.last = index }
-                    usage.temporary = usage.temporary && access.temporary
-                    usage.layouts.push(access.layout.copy())
-                    uses[use_index] = usage
+                if {
+                    use_index < 0 -> {
+                        uses.push(FrameUse{
+                            resource: resource.copy(),
+                            first: index,
+                            last: index,
+                            temporary: access.temporary,
+                            layouts: [FrameResourceLayout?]{access.layout.copy()},
+                        })
+                    }
+                    else -> {
+                        ^usage: uses[use_index].copy()
+                        if index < usage.first { usage.first = index }
+                        if index > usage.last { usage.last = index }
+                        usage.temporary = usage.temporary && access.temporary
+                        usage.layouts.push(access.layout.copy())
+                        uses[use_index] = usage
+                    }
                 }
             }
         }
@@ -1722,10 +1741,13 @@ priv TestSeen: struct {
     actions: [String]{"jump", "move_left"}
     empty: [String]{}
     loop i in 0..<600 {
-        if i == 1 {
-            hash = game_hash_frame(hash, i, actions)
-        } else {
-            hash = game_hash_frame(hash, i, empty)
+        if {
+            i == 1 -> {
+                hash = game_hash_frame(hash, i, actions)
+            }
+            else -> {
+                hash = game_hash_frame(hash, i, empty)
+            }
         }
     }
     assert_eq(game_hex_u64(hash), "473585fab53b9573")

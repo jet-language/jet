@@ -106,7 +106,7 @@ graph_scan_row: fn(type_delta: ^[foundation.InternerDelta], scan: GraphScan, pos
         else -> {
             ^row_delta: [foundation.InternerDelta]{}
             found.qualified = Val(shared3.registration_qualified_scan(^row_delta, scan.graphs[0], row, scan.qualified))
-            found.delta = row_delta.move()
+            found.delta = ^^row_delta
         }
     }
     found
@@ -124,7 +124,7 @@ graph_scan_threads: fn(type_delta: ^[foundation.InternerDelta], scan: GraphScan,
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
             position: done.position
-            found[position] = Val(done.move())
+            found[position] = Val(^^done)
         }
         return
     }
@@ -135,7 +135,7 @@ graph_scan_threads: fn(type_delta: ^[foundation.InternerDelta], scan: GraphScan,
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
             position: done.position
-            found[position] = Val(done.move())
+            found[position] = Val(^^done)
         }
     }
 }
@@ -174,7 +174,7 @@ scan_module: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registra
         body2(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.script_body, ^scan)
         flush(^scan)
     }
-    Scanned{module_index: module_index, runtime_names: scan.runtime_names.move(), diagnostics: scan.diagnostics.move()}
+    Scanned{module_index: module_index, runtime_names: ^^scan.runtime_names, diagnostics: ^^scan.diagnostics}
 }
 
 scan_for: fn(graph: shared3.RegistrationGraph, module_index: Int, own_callees: [names_mod.NameTable]) -> Scan {
@@ -1066,7 +1066,7 @@ record_targets: fn(graph: ^shared3.RegistrationGraph) {
             targets[slot2(module_row.module_identity, import.target_module_identity)] = prefix
         }
     }
-    graph.comptime_use_targets = targets.move()
+    graph.comptime_use_targets = ^^targets
 }
 
 // A `#run use` import's slot (SemaRegistrationGraph.comptime_use_targets):
@@ -1210,7 +1210,7 @@ shared3: module {
 // module order: the diagnostics and runtime names are the same for any
 // thread count.
 check3: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, threads: threads_mod.CompilerThreads) -> RegistrationGraph Err! {
-    ^owned: graph.move()
+    ^owned: ^^graph
     count: owned.modules.len()
     ^own_callees: [names_mod.NameTable]{}
     loop module_index in 0..<count {
@@ -1228,10 +1228,10 @@ check3: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, 
     }
     workers: threads_mod.compiler_threads_admit(threads, rows.len(), work, MIN_BYTES_PER_THREAD, 0, 0)
     ^scan: graph_scan_new(^^owned, [GraphModuleResult]{}, ^^rows, threads_mod.compiler_threads_heaviest_first(weights))
-    scan.own_callees = Val(own_callees.move())
+    scan.own_callees = Val(^^own_callees)
     done: graph_scan(^type_delta, ^^scan, workers)!
-    owned = done.graph.move()
-    ^found: done.found.move()
+    owned = ^^done.graph
+    ^found: ^^done.found
     ^runtime_names: [names_mod.NameTable]{}
     ^scanned: [Bool]{}
     loop _ in 0..<count {
@@ -1242,16 +1242,16 @@ check3: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, 
     loop found.len() > 0 {
         slot: found.pop() ?? break
         row: threads_mod.compiler_threads_slot_taken(slot)
-        module_found: threads_mod.compiler_threads_slot_taken(row.comptime.move())
+        module_found: threads_mod.compiler_threads_slot_taken(^^row.comptime)
         loop diagnostic in module_found.diagnostics {
             registration_push_graph_diagnostic(^owned, module_found.module_index, diagnostic)
         }
-        runtime_names[module_found.module_index] = module_found.runtime_names.move()
+        runtime_names[module_found.module_index] = ^^module_found.runtime_names
         scanned[module_found.module_index] = true
     }
     record_targets(^owned)
     owned.comptime_only_modules = build_only2(owned, runtime_names, scanned)
-    owned.move()
+    ^^owned
 }
 
 // One row's findings, by the scan that found them.
@@ -1265,7 +1265,7 @@ GraphScanFound: struct {
 
 // A scan over `rows`, claimed in `order`, with no inputs yet.
 graph_scan_new: fn(graph: ^^RegistrationGraph, modules: ^^[GraphModuleResult], rows: ^^[Int], order: ^^[Int]) -> GraphScan {
-    GraphScan{graphs: [RegistrationGraph]{graph.move()}, modules: modules.move(), rows: rows.move(), order: order.move(), queue: CoreQueue{next: 0}, own_callees: None, qualified: None, divergence: None}
+    GraphScan{graphs: [RegistrationGraph]{^^graph}, modules: ^^modules, rows: ^^rows, order: ^^order, queue: CoreQueue{next: 0}, own_callees: None, qualified: None, divergence: None}
 }
 
 // Runs `scan` over its rows on `workers` threads, the calling thread alone
@@ -1273,7 +1273,7 @@ graph_scan_new: fn(graph: ^^RegistrationGraph, modules: ^^[GraphModuleResult], r
 // scan's inputs and writes only its own findings, so the findings are the
 // same for any thread count.
 graph_scan: fn(type_delta: ^[foundation.InternerDelta], scan: ^^GraphScan, workers: Int) -> GraphScanDone Err! {
-    ^owned: scan.move()
+    ^owned: ^^scan
     ^found: [GraphScanFound?]{}
     found.try_reserve(owned.rows.len()) !! ()
     loop _ in 0..<owned.rows.len() { found.push(None) }
@@ -1301,7 +1301,7 @@ graph_scan: fn(type_delta: ^[foundation.InternerDelta], scan: ^^GraphScan, worke
             }
         }
     }
-    GraphScanDone{graph: graph.move(), modules: owned.modules.move(), rows: owned.rows.move(), order: owned.order.move(), found: found.move()}
+    GraphScanDone{graph: ^^graph, modules: ^^owned.modules, rows: ^^owned.rows, order: ^^owned.order, found: ^^found}
 }
 
 // A read of a value computed while building (a constant or a `#run`

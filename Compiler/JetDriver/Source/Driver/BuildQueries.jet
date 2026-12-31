@@ -76,7 +76,7 @@ build_check_nodes: fn(request: shared4.CompileRequest, load: shared4.LoadResult,
         checks.push(build_generated_check(request, load, root, generated) ?? return None)
     }
     checks.sort_by(fn(left: BuildGraphNode, right: BuildGraphNode) { (left.subject <=> right.subject).then(left.key <=> right.key) })
-    Val(checks.move())
+    Val(^^checks)
 }
 
 // The `check` node of a module `build: fn` made. One a `Compiler` value made
@@ -98,11 +98,11 @@ build_generated_check: fn(request: shared4.CompileRequest, load: shared4.LoadRes
 // The `check` node of the module `subject` names: its bytes' `digest`
 // beside its other `inputs`.
 build_check_node: fn(subject: ^^String, digest: ^^String, owned_inputs: ^^[BuildGraphInputDigest]) -> BuildGraphNode {
-    ^inputs: owned_inputs.move()
+    ^inputs: ^^owned_inputs
     // copy: build_session_compiler_node stores `subject` as the node's subject, and the node's
     // input digest needs its own copy of the same text for `name`. Both live in one node.
-    inputs.push({name: subject.copy(), digest: digest.move()})
-    keys.build_session_compiler_node("check", subject.move(), inputs)
+    inputs.push({name: subject.copy(), digest: ^^digest})
+    keys.build_session_compiler_node("check", subject, inputs)
 }
 
 // The subject of the check node of the authorized source `unit`: its path
@@ -135,7 +135,7 @@ build_load_checks: fn(request: shared4.CompileRequest, load: shared4.LoadResult)
         subject: build_source_subject(request, root, unit) ?? return None
         checks.push(build_check_node(subject, digest, [BuildGraphInputDigest]{}))
     }
-    Val(checks.move())
+    Val(^^checks)
 }
 
 // The bundle's check nodes: the staging compile's `staged`, and each of
@@ -143,7 +143,7 @@ build_load_checks: fn(request: shared4.CompileRequest, load: shared4.LoadResult)
 // build file never names, and the packages only it imports), sorted by
 // subject as jet_driver_build_check_nodes sorts them.
 build_bundle_checks: fn(owned_staged: ^^[BuildGraphNode], owned_loaded: ^^[BuildGraphNode]) -> [BuildGraphNode] {
-    ^checks: owned_staged.move()
+    ^checks: ^^owned_staged
     // The staged subjects by name id, and whether a staged node has each.
     ^subjects: names_mod.name_table()
     ^staged: [Bool]{false}
@@ -151,7 +151,7 @@ build_bundle_checks: fn(owned_staged: ^^[BuildGraphNode], owned_loaded: ^^[Build
         id: names_mod.name_index(names_mod.name_intern(^subjects, node.subject))
         if id == staged.len() { staged.push(true) } else { staged[id] = true }
     }
-    loop node in owned_loaded.move() {
+    loop node in ^^owned_loaded {
         if names_mod.name_find(subjects, node.subject) == .Val(found) {
             if staged[names_mod.name_index(found)] { skip }
         }
@@ -165,7 +165,7 @@ build_bundle_checks: fn(owned_staged: ^^[BuildGraphNode], owned_loaded: ^^[Build
 // build outputs (the entry file's stem when it names none), each compile
 // node over every check node.
 build_output_nodes: fn(request: shared4.CompileRequest, owned_checks: ^^[BuildGraphNode]) -> [BuildGraphNode] {
-    ^checks: owned_checks.move()
+    ^checks: ^^owned_checks
     ^outputs: [String]{}
     loop name in request.build_output_names { shared3.build_session_append_unique(^outputs, name) }
     if outputs.len() == 0 {
@@ -175,7 +175,7 @@ build_output_nodes: fn(request: shared4.CompileRequest, owned_checks: ^^[BuildGr
             ^_: components.pop()
         }
         output: components.join(".")
-        outputs.push(if output == "" { "program" } else { output.move() })
+        outputs.push(if output == "" { "program" } else { ^^output })
     }
     outputs.sort()
     // copy: `checks` keeps every check node (it is the returned graph), so each compile node's
@@ -194,7 +194,7 @@ build_output_nodes: fn(request: shared4.CompileRequest, owned_checks: ^^[BuildGr
     // The node kind order is Check, Compile, Link (not string key order).
     loop node in compiles { checks.push(node) }
     loop node in links { checks.push(node) }
-    checks.move()
+    ^^checks
 }
 
 // One output's options identity (JetFoundation build_options_identity), by
@@ -222,7 +222,7 @@ build_nodes_under_options: fn(owned_nodes: ^^[BuildGraphNode], outputs: [OutputO
     }
     ^nodes: [BuildGraphNode]{}
     ^links: [BuildGraphNode]{}
-    loop node in owned_nodes.move() {
+    loop node in ^^owned_nodes {
         if node.kind == "link" { skip }
         if node.kind != "compile" {
             nodes.push(node)
@@ -264,12 +264,12 @@ BuildSettingNodes: struct {
 }
 
 build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4.CompileRequest) -> BuildSettingNodes {
-    nodes: owned_nodes.move()
+    nodes: ^^owned_nodes
     ^settings: [build_reports.BuildPackageSettings]{}
-    load: shared4.load_reach(request, false) !! return {nodes: nodes.move(), settings: settings.move()}
+    load: shared4.load_reach(request, false) !! return {nodes: ^^nodes, settings: ^^settings}
     root: shared4.entry_root_path(request.authorized_sources)
     if !load.complete || shared4.has_errors2(load.diagnostics) || root == "" {
-        return {nodes: nodes.move(), settings: settings.move()}
+        return {nodes: ^^nodes, settings: ^^settings}
     }
     // The writer rows and host reads of each package; the setting inputs of
     // each package that has any; and, by a pass-local id of each source's
@@ -303,9 +303,9 @@ build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4
                 inputs.push(BuildGraphInputDigest{name: "setting:{name}={value}", digest: sha256.hex2("{name}={value}")})
             }
             ^rows: [build_reports.BuildSettingWriter]{}
-            loop (index, writer) in writers.move() {
+            loop (index, writer) in ^^writers {
                 state: if index == at { "effective" } else { "shadowed" }
-                rows.push(build_reports.BuildSettingWriter{layer: writer.contribution.layer.name(), source: writer.contribution.source.move(), value: writer.text.move(), state: state})
+                rows.push(build_reports.BuildSettingWriter{layer: writer.contribution.layer.name(), source: ^^writer.contribution.source, value: ^^writer.text, state: state})
             }
             setting_writers.push(^^rows)
         }
@@ -324,10 +324,10 @@ build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4
                 loop module_index in unit_modules[unit_index] {
                     ^td: [foundation.InternerDelta]{}
                     found: gate_ledger.gate_host_reads(foundation.interner(), ^td, load.compilation_names, subject, load.modules[module_index].program)
-                    loop read in found.move() {
+                    loop read in ^^found {
                         value: shared4.host_fact_value(request, read.subject)
                         line: if read.span == .Val(span) { render.diagnostic_source_line(text, span.start) } else { 0 }
-                        reads.push(build_reports.BuildHostRead{line: line, fact: read.subject.move(), value: value})
+                        reads.push(build_reports.BuildHostRead{line: line, fact: ^^read.subject, value: value})
                     }
                 }
             }
@@ -344,7 +344,7 @@ build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4
             if reads.len() > 0 {
                 host_packages[id] = package_index
                 host_sources[id] = sources.len()
-                sources.push(build_reports.BuildHostSource{file: subject.move(), reads: reads.move()})
+                sources.push(build_reports.BuildHostSource{file: ^^subject, reads: ^^reads})
             }
         }
         package_sources.push(^^sources)
@@ -354,23 +354,23 @@ build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4
     // rows, beside their writers and its sources' host reads.
     package_writers.reverse()
     package_sources.reverse()
-    loop package in load.packages.move() {
+    loop package in ^^load.packages {
         ^writers: package_writers.pop() ?? break
         writers.reverse()
         ^rows: [build_reports.BuildSetting]{}
-        loop setting in package.settings.move() {
-            rows.push(build_reports.BuildSetting{name: setting.name.move(), writers: writers.pop() ?? break})
+        loop setting in ^^package.settings {
+            rows.push(build_reports.BuildSetting{name: ^^setting.name, writers: writers.pop() ?? break})
         }
-        settings.push(build_reports.BuildPackageSettings{package: package.name.move(), settings: rows.move(), host_sources: package_sources.pop() ?? [build_reports.BuildHostSource]{}})
+        settings.push(build_reports.BuildPackageSettings{package: ^^package.name, settings: ^^rows, host_sources: package_sources.pop() ?? [build_reports.BuildHostSource]{}})
     }
-    if owners.len() == 1 { return {nodes: nodes.move(), settings: settings.move()} }
+    if owners.len() == 1 { return {nodes: ^^nodes, settings: ^^settings} }
     // The row in `keyed` of each rekeyed node, by a pass-local id of the
     // input name its dependents give it (`check:<subject>`,
     // `compile:<output>`; -1 at id 0, the empty name).
     ^names: names_mod.name_table_sized(nodes.len() * 2 + 2)
     ^rekeyed_rows: [Int]{-1}
     ^keyed: [BuildGraphNode]{}
-    loop node in nodes.move() {
+    loop node in ^^nodes {
         ^owner: -1
         ^host: -1
         ^host_source: -1
@@ -387,7 +387,7 @@ build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4
             keyed.push(node)
             skip
         }
-        ^digests: node.input_digests.move()
+        ^digests: ^^node.input_digests
         if owner >= 0 {
             loop input in package_inputs[owner] { digests.push(input.copy()) }
         }
@@ -416,7 +416,7 @@ build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], request: shared4
         }
         keyed.push(rekeyed)
     }
-    {nodes: keyed.move(), settings: settings.move()}
+    {nodes: ^^keyed, settings: ^^settings}
 }
 
 build_selected_output_names: fn(plan: graph_mod.BuildSessionPlan) -> [String] {
@@ -430,7 +430,7 @@ build_selected_output_names: fn(plan: graph_mod.BuildSessionPlan) -> [String] {
 }
 
 build_install_nodes: fn(plan: ^graph_mod.BuildSessionPlan, nodes: ^^[BuildGraphNode]) {
-    plan.state.nodes = nodes.move()
+    plan.state.nodes = ^^nodes
 }
 
 // One command owns this scope across all of its package queries. IDs are
@@ -478,7 +478,7 @@ BuildQueryResponse: struct {
 }
 
 build_query_empty: fn(request: ^^shared4.CompileRequest, diagnostics: ^^[foundation.Diagnostic], complete: Bool, problem: ^^String?) -> BuildQueryResponse {
-    {request: request.move(), query: BuildQueryResult{plan: None, graph: None, generated: [], diagnostics: diagnostics.move(), complete: complete, internal_problem: problem.move()}}
+    {request: ^^request, query: BuildQueryResult{plan: None, graph: None, generated: [], diagnostics: ^^diagnostics, complete: complete, internal_problem: ^^problem}}
 }
 
 // A build session report as a diagnostic. A project rule's report at a
@@ -496,10 +496,10 @@ build_rule_report: fn(error: shared3.BuildSessionDiagnostic) -> foundation.Diagn
 // it would have generated. Otherwise `ran` is also the answer's build
 // reports (`build_reports_from`).
 build_query_failed: fn(request: ^^shared4.CompileRequest, errors: ^^[foundation.Diagnostic], ran: ^^[foundation.Diagnostic], staged: Bool) -> BuildQueryResponse {
-    ^reports: errors.move()
+    ^reports: ^^errors
     from: if staged { -1 } else { reports.len() }
     ^at: if staged { 0 } else { reports.len() }
-    loop error in ran.move() {
+    loop error in ^^ran {
         reports.insert(at, error)
         at += 1
     }
@@ -521,10 +521,10 @@ build_query_stopped: fn(request: ^^shared4.CompileRequest, errors: ^^[foundation
     if problem == None && staged && (refused || build_cut_short(ran)) {
         return build_query_failed(request, errors, ran, true)
     }
-    ^reports: errors.move()
+    ^reports: ^^errors
     from: if problem == None && !staged { reports.len() } else { -1 }
     if problem != None || !staged {
-        loop error in ran.move() { reports.push(error) }
+        loop error in ^^ran { reports.push(error) }
     }
     ^stopped: build_query_empty(request, reports, false, problem)
     stopped.query.build_reports_from = from
@@ -550,7 +550,7 @@ build_cut_short: fn(ran: [foundation.Diagnostic]) -> Bool {
 // task owns the load alone; what the source query shares with it drops
 // with the query. On one compiler thread (`threads`) it drops here.
 build_load_aside: fn(threads: threads_mod.CompilerThreads, load: ^^shared4.LoadResult) {
-    held: load.move()
+    held: ^^load
     if threads_mod.compiler_threads_limit(threads) <= 1 {
         return
     }
@@ -567,7 +567,7 @@ build_load_aside: fn(threads: threads_mod.CompilerThreads, load: ^^shared4.LoadR
 // findings and failures beside its check (JetCLI InspectBuild.jet
 // jet_cli_generated_request).
 query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQueryScope, generated_only: Bool{false}) -> BuildQueryResponse Err! {
-    ^request: owned_request.move()
+    ^request: ^^owned_request
     // The plan reads the entry package's modules (its `build: fn`) and
     // manifest facts, so Core loads as the program reaches it, with no name
     // ledger (jet_driver_source_query loads every Core declaration for one).
@@ -590,10 +590,10 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     // module `banner`, and the final check reports it when none did.
     waiting: !sources.complete && build_imports_wait(sources.diagnostics)
     if !sources.complete && !waiting {
-        return build_query_empty(request, sources.diagnostics.move(), false, None)
+        return build_query_empty(request, ^^sources.diagnostics, false, None)
     }
     if sources.entry_module_index < 0 || sources.entry_module_index >= sources.modules.len() {
-        return build_query_empty(request, sources.diagnostics.move(), false, if waiting { None } else { Val("loaded build query has no exact entry module") })
+        return build_query_empty(request, ^^sources.diagnostics, false, if waiting { None } else { Val("loaded build query has no exact entry module") })
     }
     package: sources.modules[sources.entry_module_index].package_identity
     ^selected_index: -1
@@ -606,7 +606,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
             if item == .Func(function) && shared4.item_is_build_entry(sources.ast_names, item) {
                 site: build_entry_site(loaded_module.path, loaded_module.source, function.span.start)
                 if selected_index >= 0 {
-                    ^errors: sources.diagnostics.move()
+                    ^errors: ^^sources.diagnostics
                     errors.push(shared4.diagnostic_at_source("E3520", Val(function.name_span), loaded_module.path, 0, "Two build entries for one package: {selected_site} and {site}.", "One package has one build authority, so policy and provenance have one auditable home.", "Keep one `build: fn` and remove every other entry."))
                     return build_query_empty(request, errors, false, None)
                 }
@@ -616,7 +616,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
             }
         }
     }
-    if selected_index < 0 && waiting { return build_query_empty(request, sources.diagnostics.move(), false, None) }
+    if selected_index < 0 && waiting { return build_query_empty(request, ^^sources.diagnostics, false, None) }
     if selected_index < 0 {
         // No build entry still has an ordinary checked source projection.
         // Loader-only success must not hide type errors in the package.
@@ -629,13 +629,13 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
         if profiled_marked {
             profiled = build_profiled(^request, ^scope, sources, package)!
             if profiled.problem != None || shared4.has_errors2(profiled.diagnostics) {
-                return build_query_empty(request, profiled.diagnostics.move(), false, profiled.problem.move())
+                return build_query_empty(request, ^^profiled.diagnostics, false, ^^profiled.problem)
             }
         }
         // The handler's rows join the request for the checked compile alone,
         // and move back out of it for the response.
         original_generated_count: request.generated_modules.len()
-        loop generated_row in profiled.generated.move() {
+        loop generated_row in ^^profiled.generated {
             request.generated_modules.push(generated_row)
         }
         demand_core: request.doc_core_on_demand
@@ -649,13 +649,13 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
         }
         generated.reverse()
         complete: checked.complete && checked.internal_problem == None && !shared4.has_errors2(checked.diagnostics)
-        ^result: build_query_empty(request, checked.diagnostics.move(), complete, checked.internal_problem.move())
-        result.query.generated = generated.move()
+        ^result: build_query_empty(request, ^^checked.diagnostics, complete, ^^checked.internal_problem)
+        result.query.generated = ^^generated
         if !complete {
-            result.query.generated_source_files = checked.generated_source_files.move()
+            result.query.generated_source_files = ^^checked.generated_source_files
             return result
         }
-        result.query.nodes = checked.build_nodes.move() ?? {
+        result.query.nodes = ^^checked.build_nodes ?? {
             result.query.complete = false
             result.query.internal_problem = Val("completed build query lost its compiler node identities")
             return result
@@ -684,28 +684,28 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     ^errors: [foundation.Diagnostic]{}
     staged_failed: selection.compile.internal_problem == None && shared4.has_errors2(selection.compile.diagnostics)
     if staged_failed {
-        errors = selection.compile.diagnostics.move()
+        errors = ^^selection.compile.diagnostics
         selection = shared4.lowering_inputs_selection(^request, shared4.CompileMode.RootRun, Val(path.copy()), Val("build"), true, false, Val(shared4.KeepGoing{skip: [String]{}}))!
     }
     request.build_entry_reach = false
     shared4.trace_step_end(request.trace_sink, "build.plan.stage", if staged_failed { 2 } else { 1 })
-    compiled: selection.compile.move()
-    staged_checks: build_check_rows(compiled.build_nodes.move())
+    compiled: ^^selection.compile
+    staged_checks: build_check_rows(^^compiled.build_nodes)
     // The build's own reports (jet_driver_build_query_stopped).
     ^ran: [foundation.Diagnostic]{}
     if staged_failed {
         // The trapped compile's reports restate the staged ones.
         if compiled.internal_problem != None || compiled.build_program == None || selection.inputs == None {
-            return build_query_stopped(request, errors, ran, true, false, compiled.internal_problem.move())
+            return build_query_stopped(request, errors, ran, true, false, ^^compiled.internal_problem)
         }
     } else {
         if !compiled.complete || compiled.internal_problem != None {
-            return build_query_empty(request, compiled.diagnostics.move(), false, compiled.internal_problem.move())
+            return build_query_empty(request, ^^compiled.diagnostics, false, ^^compiled.internal_problem)
         }
-        errors = compiled.diagnostics.move()
+        errors = ^^compiled.diagnostics
     }
-    program: compiled.build_program.move() ?? return build_query_empty(request, errors, false, Val("checked build invocation lost its ProgramInfo"))
-    inputs: selection.inputs.move() ?? return build_query_empty(request, errors, false, Val("checked build invocation lost its checked functions"))
+    program: ^^compiled.build_program ?? return build_query_empty(request, errors, false, Val("checked build invocation lost its ProgramInfo"))
+    inputs: ^^selection.inputs ?? return build_query_empty(request, errors, false, Val("checked build invocation lost its checked functions"))
     session_id: build_next_session_id(^scope) ?? return build_query_empty(request, errors, false, Val("build invocation identity space exhausted"))
     ^session_init: session_mod.build_session_new(session_id, build_session_package(package, path), request.host_facts.compiler_identity ?? "", scope.policy)
     session_mod.build_session_set_args(^session_init, request.build_args)
@@ -720,7 +720,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     }
     // A view no body reads (jet_eval_compiler_services_program_unread) comes
     // with no table: its Types' rows are the empty table's.
-    types: compiled.build_types.move() ?? compiler_services.type_table_empty()
+    types: ^^compiled.build_types ?? compiler_services.type_table_empty()
     session_mod.build_session_set_types(^session_init, types)
     build_set_source(^session_init, sources.modules, path)
     {sender: return_tx, receiver: return_rx}: channel<shared3.BuildSession>(capacity: 1)
@@ -730,14 +730,14 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     shared4.trace_step_end(request.trace_sink, "build.plan.run", 1)
     if config.build_host_adapter.in_place() == .Val(adapter) { adapter.finish_adapter() }
     ^session: return_rx.try_receive() ?? return build_query_empty(request, errors, false, Val("build host adapter lost its session"))
-    evaluated: run.result.move() ?? {
+    evaluated: ^^run.result ?? {
         session_mod.build_session_abort(^session)
-        return build_query_stopped(request, errors, ran, staged_failed, false, run.problem.move())
+        return build_query_stopped(request, errors, ran, staged_failed, false, ^^run.problem)
     }
     // `ran` owns the reported diagnostic: the error moves out of `evaluated`,
     // whose internal_problem/complete checks below never read it.
-    if evaluated.error.move() == .Val(error) { ran.push(error.diagnostic.move()) }
-    returned: if evaluated.internal_problem == None && evaluated.complete { evaluated.value.move() } else { None }
+    if ^^evaluated.error == .Val(error) { ran.push(^^error.diagnostic) }
+    returned: if evaluated.internal_problem == None && evaluated.complete { ^^evaluated.value } else { None }
     data: returned ?? {
         session_mod.build_session_abort(^session)
         problem: if evaluated.internal_problem == .Val(internal) {
@@ -764,8 +764,8 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     }
     finished: graph_mod.build_session_finish(^^session, value)
     loop error in finished.diagnostics { ran.push(build_rule_report(error)) }
-    plan: finished.plan.move() ?? {
-        failed_session: finished.session.move() ?? return build_query_failed(request, errors, ran, staged_failed)
+    plan: ^^finished.plan ?? {
+        failed_session: ^^finished.session ?? return build_query_failed(request, errors, ran, staged_failed)
         checked: build_promise_reports(^request, ^errors, staged_failed, generated_only, failed_session, sources.ast_names, sources.modules)!
         return build_query_failed(request, errors, ran, staged_failed || checked)
     }
@@ -783,14 +783,14 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     ^tidy: [foundation.Diagnostic]{}
     build_findings(request.authorized_sources, graph_mod.build_plan_findings(plan), ^ran, ^tidy)
     if shared4.has_errors2(ran) {
-        checked: build_promise_reports(^request, ^errors, staged_failed, generated_only, shared3.BuildSession{state: plan.state.move()}, sources.ast_names, sources.modules)!
+        checked: build_promise_reports(^request, ^errors, staged_failed, generated_only, shared3.BuildSession{state: ^^plan.state}, sources.ast_names, sources.modules)!
         return build_query_failed(request, errors, ran, staged_failed || checked)
     }
     if generated_only {
         ^only: build_query_empty(request, [foundation.Diagnostic]{}, true, None)
         first_program: shared4.generated_program(generated)
         only.query.generated = shared4.generated_of(^^generated, first_program)
-        only.query.tidy = tidy.move()
+        only.query.tidy = ^^tidy
         return only
     }
     // The build ran: the final checked compile below replaces the staged reports.
@@ -814,7 +814,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     checked_program: shared4.generated_program(generated)
     ^elsewhere: [shared4.GeneratedModule]{}
     ^joined: [shared4.GeneratedModule]{}
-    loop row in generated.move() {
+    loop row in ^^generated {
         if row.into < 0 || row.into == checked_program { joined.push(row) } else { elsewhere.push(row) }
     }
     loop target in targets.executables {
@@ -839,16 +839,16 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     // it left unloaded (jet_driver_build_bundle_checks), only the outputs'
     // compile and link nodes are new (jet_driver_build_output_nodes), and
     // its reports are the staging check's, which `errors` holds.
-    if !staged_failed && joined.len() == 0 && request.target_sources.len() == 0 && staged_checks.move() == .Val(checks) {
-        if load_checks.move() == .Val(loaded_checks) {
+    if !staged_failed && joined.len() == 0 && request.target_sources.len() == 0 && ^^staged_checks == .Val(checks) {
+        if ^^load_checks == .Val(loaded_checks) {
             staged_nodes: build_output_nodes(request, build_bundle_checks(^^checks, ^^loaded_checks))
             if selected_outputs { request.build_output_names = [String]{} }
-            return build_query_planned(request, plan, joined, staged_nodes, errors, compiled.authority_policy.move(), tidy)
+            return build_query_planned(request, plan, joined, staged_nodes, errors, ^^compiled.authority_policy, tidy)
         }
     }
     // Generated rows join the request for the checked compile alone, and move
     // back out of it for the response.
-    loop generated_row in joined.move() { request.generated_modules.push(generated_row) }
+    loop generated_row in ^^joined { request.generated_modules.push(generated_row) }
     // As above: the plan reads the user modules' diagnostics and build nodes
     // alone, so Core bodies are checked on demand.
     demand_core: request.doc_core_on_demand
@@ -865,19 +865,19 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     loop restored_generated.len() > 0 {
         if restored_generated.pop() == .Val(row) { kept_generated.push(row) }
     }
-    loop row in elsewhere.move() { kept_generated.push(row) }
+    loop row in ^^elsewhere { kept_generated.push(row) }
     request.target_sources = [String]{}
     if selected_outputs { request.build_output_names = [String]{} }
     loop error in checked.diagnostics { errors.push(error) }
     if !checked.complete || checked.internal_problem != None || shared4.has_errors2(errors) {
         build_generated_notes(^errors, package, graph_mod.build_plan_selected_generated(plan))
-        ^failed: build_query_empty(request, errors, false, checked.internal_problem.move())
-        failed.query.generated_source_files = checked.generated_source_files.move()
+        ^failed: build_query_empty(request, errors, false, ^^checked.internal_problem)
+        failed.query.generated_source_files = ^^checked.generated_source_files
         return failed
     }
     // The nodes move out of the checked result: a `:` read of the field would copy them at `nodes.move()`.
-    nodes: checked.build_nodes.move() ?? return build_query_empty(request, errors, false, Val("completed build query lost its compiler node identities"))
-    build_query_planned(request, plan, kept_generated, nodes, errors, compiled.authority_policy.move(), tidy)
+    nodes: ^^checked.build_nodes ?? return build_query_empty(request, errors, false, Val("completed build query lost its compiler node identities"))
+    build_query_planned(request, plan, kept_generated, nodes, errors, ^^compiled.authority_policy, tidy)
 }
 
 // Whether every error of a load is an import that found no module.
@@ -893,23 +893,23 @@ build_imports_wait: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
 
 // The completed build query: `plan` with `nodes` installed, and its graph.
 build_query_planned: fn(request: ^^shared4.CompileRequest, owned_plan: ^^graph_mod.BuildSessionPlan, generated: ^^[shared4.GeneratedModule], nodes: ^^[BuildGraphNode], diagnostics: ^^[foundation.Diagnostic], authority_policy: ^^shared4.AuthorityPolicy?, tidy: ^^[foundation.Diagnostic]) -> BuildQueryResponse {
-    ^plan: owned_plan.move()
+    ^plan: ^^owned_plan
     // copy: the plan installs its own node list, and `nodes` moves into the response's `nodes`
     // below. These are two independent owners of the same node identities.
     build_install_nodes(^plan, nodes.copy())
     graph: graph_mod.build_plan_graph(plan)
-    BuildQueryResponse{request: request.move(), query: BuildQueryResult{plan: Val(plan.move()), graph: Val(graph), generated: generated.move(), nodes: nodes.move(), diagnostics: diagnostics.move(), complete: true, internal_problem: None, authority_policy: authority_policy.move(), tidy: tidy.move()}}
+    BuildQueryResponse{request: ^^request, query: BuildQueryResult{plan: Val(^^plan), graph: Val(graph), generated: ^^generated, nodes: ^^nodes, diagnostics: ^^diagnostics, complete: true, internal_problem: None, authority_policy: ^^authority_policy, tidy: ^^tidy}}
 }
 
 // The check nodes of a compile's build nodes (jet_driver_build_compiler_nodes),
 // when it took them.
 build_check_rows: fn(owned: ^^[BuildGraphNode]?) -> [BuildGraphNode]? {
-    nodes: owned.move() ?? return None
+    nodes: ^^owned ?? return None
     ^checks: [BuildGraphNode]{}
     loop node in nodes {
         if node.kind == "check" { checks.push(node) }
     }
-    Val(checks.move())
+    Val(^^checks)
 }
 
 // The findings `meta.report` raised, each reported at its call in its
@@ -1009,7 +1009,7 @@ build_promise_reports: fn(request: ^shared4.CompileRequest, errors: ^[foundation
         return false
     }
     errors.clear()
-    loop report in checked.diagnostics.move() { errors.push(report) }
+    loop report in ^^checked.diagnostics { errors.push(report) }
     build_promise_notes(^errors, session, ast_names, modules)
     true
 }
@@ -1104,9 +1104,9 @@ RewriteMissing: struct {
 }
 
 build_generated_row: fn(ast_names: names_mod.NameTable, row: ^^shared3.BuildSessionGeneratedModule, package: String, modules: [shared4.SourceQueryModule]) -> shared4.GeneratedModule RewriteMissing! {
-    owned: row.move()
-    function: owned.rewrites.move() ?? return Ok(shared4.GeneratedModule{package_identity: package.copy(), name: owned.name.move(), relative_path: owned.path.move(), source: owned.source.move(), into: owned.into, authority: owned.authority.move() ?? "", consent: owned.consent.move() ?? ""})
-    owner: owned.package.move() ?? package.copy()
+    owned: ^^row
+    function: ^^owned.rewrites ?? return Ok(shared4.GeneratedModule{package_identity: package.copy(), name: ^^owned.name, relative_path: ^^owned.path, source: ^^owned.source, into: owned.into, authority: ^^owned.authority ?? "", consent: ^^owned.consent ?? ""})
+    owner: ^^owned.package ?? package.copy()
     loop module_row in modules {
         if module_row.package_identity != owner { skip }
         loop item in module_row.program.items {
@@ -1127,7 +1127,7 @@ build_generated_row: fn(ast_names: names_mod.NameTable, row: ^^shared3.BuildSess
                     } else { text = "{text}    {line}\n" }
                 }
                 text = "{text}}}\n"
-                return Ok(shared4.GeneratedModule{package_identity: owner, name: owned.name.move(), relative_path: owned.path.move(), source: text, replaces: Val(shared4.ReplacedFunction{path: module_row.physical_path.copy(), start: declared.span.start, end: declared.span.end}), authority: owned.authority.move() ?? "", consent: owned.consent.move() ?? ""})
+                return Ok(shared4.GeneratedModule{package_identity: owner, name: ^^owned.name, relative_path: ^^owned.path, source: text, replaces: Val(shared4.ReplacedFunction{path: module_row.physical_path.copy(), start: declared.span.start, end: declared.span.end}), authority: ^^owned.authority ?? "", consent: ^^owned.consent ?? ""})
             }
         }
     }
@@ -1278,7 +1278,7 @@ marker_is_profiled: fn(ast_names: names_mod.NameTable, marker: foundation.Marker
 // on its own session, or None when the session refused it.
 build_profiled_value: fn(session: ^shared3.BuildSession, operation: fn(^shared3.BuildSessionState, shared3.BuildSessionCall) -[]> shared3.BuildSessionReply, args: [shared3.BuildSessionValue]) -> shared3.BuildSessionValue? {
     reply: session_mod.build_session_call(^session, operation, args, None, false, 0, 0)
-    if reply.kind == .Value { return Val(reply.value.move()) }
+    if reply.kind == .Value { return Val(^^reply.value) }
     None
 }
 
@@ -1322,7 +1322,7 @@ build_profiled: fn(request: ^shared4.CompileRequest, scope: ^BuildQueryScope, so
         stopped.problem = Val("the `#Perf.Profiled` build lost its entry file")
         return stopped
     }
-    original: entry_file.source.move()
+    original: ^^entry_file.source
     entry_file.source = "{original}\n{shared4.PROFILED_IMPORT}\n\n{PROFILED_ENTRY}: fn(compiler: Compiler) {{\n    {shared4.PROFILED_ALIAS}.profile(compiler)\n}}\n"
     request.authorized_sources.roots[root_index].files.insert(file_index, ^^entry_file)
     shared4.trace_step_begin(request.trace_sink, "build.plan.stage")
@@ -1330,20 +1330,20 @@ build_profiled: fn(request: ^shared4.CompileRequest, scope: ^BuildQueryScope, so
     selection: shared4.lowering_inputs_selection(^request, shared4.CompileMode.RootRun, None, Val(PROFILED_ENTRY), true, false, None)!
     shared4.trace_step_end(request.trace_sink, "build.plan.stage", 1)
     request.authorized_sources.roots[root_index].files[file_index].source = original
-    compiled: selection.compile.move()
+    compiled: ^^selection.compile
     if compiled.internal_problem != None {
-        stopped.problem = compiled.internal_problem.move()
+        stopped.problem = ^^compiled.internal_problem
         return stopped
     }
     if !compiled.complete || shared4.has_errors2(compiled.diagnostics) { return stopped }
-    program: compiled.build_program.move() ?? return {generated: [shared4.GeneratedModule]{}, diagnostics: [foundation.Diagnostic]{}, problem: Val("the checked `#Perf.Profiled` invocation lost its ProgramInfo")}
-    inputs: selection.inputs.move() ?? return {generated: [shared4.GeneratedModule]{}, diagnostics: [foundation.Diagnostic]{}, problem: Val("the checked `#Perf.Profiled` invocation lost its checked functions")}
+    program: ^^compiled.build_program ?? return {generated: [shared4.GeneratedModule]{}, diagnostics: [foundation.Diagnostic]{}, problem: Val("the checked `#Perf.Profiled` invocation lost its ProgramInfo")}
+    inputs: ^^selection.inputs ?? return {generated: [shared4.GeneratedModule]{}, diagnostics: [foundation.Diagnostic]{}, problem: Val("the checked `#Perf.Profiled` invocation lost its checked functions")}
     session_id: build_next_session_id(^scope) ?? return {generated: [shared4.GeneratedModule]{}, diagnostics: [foundation.Diagnostic]{}, problem: Val("build invocation identity space exhausted")}
     session_package: build_session_package(package, request.authorized_sources.entry_path)
     ^session_init: session_mod.build_session_new(session_id, session_package, request.host_facts.compiler_identity ?? "", scope.policy)
     session_mod.build_session_set_dependencies(^session_init, sources.dependency_roots)
     session_mod.build_session_set_identity(^session_init, package)
-    types: compiled.build_types.move() ?? compiler_services.type_table_empty()
+    types: ^^compiled.build_types ?? compiler_services.type_table_empty()
     session_mod.build_session_set_types(^session_init, types)
     entry: shared4.display_path(shared4.entry_root_path(request.authorized_sources), request.authorized_sources.entry_path)
     sources_value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: [shared3.BuildSessionValue]{shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: entry}}}
@@ -1370,12 +1370,12 @@ build_profiled: fn(request: ^shared4.CompileRequest, scope: ^BuildQueryScope, so
         stopped.problem = Val("the `#Perf.Profiled` build host adapter lost its session")
         return stopped
     }
-    evaluated: run.result.move() ?? {
+    evaluated: ^^run.result ?? {
         session_mod.build_session_abort(^session)
-        stopped.problem = run.problem.move()
+        stopped.problem = ^^run.problem
         return stopped
     }
-    if evaluated.error.move() == .Val(error) { stopped.diagnostics.push(error.diagnostic.copy()) }
+    if ^^evaluated.error == .Val(error) { stopped.diagnostics.push(error.diagnostic.copy()) }
     if evaluated.internal_problem != None || !evaluated.complete {
         session_mod.build_session_abort(^session)
         if evaluated.internal_problem == .Val(internal) {
@@ -1387,7 +1387,7 @@ build_profiled: fn(request: ^shared4.CompileRequest, scope: ^BuildQueryScope, so
     loop error in finished.diagnostics {
         stopped.diagnostics.push(build_rule_report(error))
     }
-    plan: finished.plan.move() ?? return stopped
+    plan: ^^finished.plan ?? return stopped
     loop generated_row in graph_mod.build_plan_selected_generated(plan) {
         row: build_generated_row(sources.ast_names, generated_row, package, sources.modules) !! {
             stopped.diagnostics.push(shared4.diagnostic_without_span("E3502", "`#Perf.Profiled` marks `{err.name}`, which is no function of its package with a braced body", "the marker's handler replaces the body of one top-level function its package declares", "mark a top-level function with a `{{ … }}` body"))
@@ -1418,7 +1418,7 @@ build_profiled_handle: fn(handle: shared3.BuildSessionValue) -> shared3.BuildSes
 priv build_run_config: fn(request: shared4.CompileRequest, session: ^^shared3.BuildSession, return_tx: Sender<shared3.BuildSession>, host_held: Bool, path: String) -> eval.Config {
     ^config: evaluated_values.runtime_config(request.eval_config)
     config.host_held = host_held
-    config.build_host_adapter = Val(shared4.BuildAdapter{sessions: [shared3.BuildSession]{session.move()}, env: shared4.BuildHostEnv{inputs: shared4.shared_build_inputs_opt_clone(request.build_inputs), base_dir: shared4.parent_path(path)}, return_tx: return_tx.copy()})
+    config.build_host_adapter = Val(shared4.BuildAdapter{sessions: [shared3.BuildSession]{^^session}, env: shared4.BuildHostEnv{inputs: shared4.shared_build_inputs_opt_clone(request.build_inputs), base_dir: shared4.parent_path(path)}, return_tx: return_tx.copy()})
     config.comptime_input_adapter = shared4.for2(request, path)
     config.compiler_query_host = Val(shared4.for(request))
     config
@@ -1450,7 +1450,7 @@ BuildProbe: struct {
 }
 
 preloaded_put: fn(request: ^shared4.CompileRequest, load: ^^shared4.LoadResult, use_driven: Bool) {
-    request.preloaded = [shared4.Preloaded]{shared4.Preloaded{load: Val(load.move()), use_driven: use_driven}}
+    request.preloaded = [shared4.Preloaded]{shared4.Preloaded{load: Val(^^load), use_driven: use_driven}}
 }
 
 // Probes both `build: fn` and `#Perf.Profiled` in at most one load, storing
@@ -1563,7 +1563,7 @@ preloaded_take: fn(preloaded: ^[Preloaded], use_driven: Bool) -> LoadResult? {
     // A preload is single-use, even if this consumer needs a different
     // reach policy. Don't leave it for a later, potentially changed request.
     if entry.use_driven != use_driven { return None }
-    entry.load.move()
+    ^^entry.load
 }
 
 // Whether `item` is the build entry `build: fn(b: Build)`; any other `build: fn`

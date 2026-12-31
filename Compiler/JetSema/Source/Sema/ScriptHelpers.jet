@@ -85,9 +85,9 @@ script_helper_writes: fn(type_delta: ^[foundation.InternerDelta], ast_names: nam
 
 script_probe_open: fn(type_delta: ^[foundation.InternerDelta], stage: ^^shared3.ComptimeDeclarationStage) -> ScriptProbe? {
     ^declarations: stage
-    taken: declarations.graph.move()
+    taken: ^^declarations.graph
     declarations.graph = None
-    graph: taken.move() ?? return None
+    graph: ^^taken ?? return None
     entry: graph.entry_module_identity
     script_probe_over(^type_delta, graph, ^declarations.modules, entry)
 }
@@ -130,9 +130,9 @@ script_probe_check: fn(type_delta: ^[foundation.InternerDelta], ast_names: names
     ^references: [shared3.NameReferenceFact]{}
     checked: script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, probe.module_index, shared3.plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^dropped, ^calls, ^requests, ^references) ?? return None
     remap: script_probe_merge_delta(^probe)
-    ^function: checked.value.move() ?? return None
+    ^function: ^^checked.value ?? return None
     if remap == .Val(renumber) { body_remap.fn_body_remap_types(^function, renumber) }
-    Val(function.move())
+    Val(^^function)
 }
 
 // The check of top-level item `item_index` of `graph`'s module
@@ -155,10 +155,10 @@ script_probe_check_item: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 // check takes its rows, whether its body is kept or not: a delta left in
 // the scope would read a name interned after it as one of its own rows.
 script_probe_merge_delta: fn(probe: ^ScriptProbe) -> foundation.InternerRemap? {
-    delta: probe.scopes.type_delta.pop() ?? return None
+    ^delta: probe.scopes.type_delta.pop() ?? return None
     if !type_id_ops.delta_has_rows(delta) { return None }
     graph: probe.program.registration_graph.in_place()
-    Val(foundation.interner_merge_delta(^graph.interner, delta.move()))
+    Val(foundation.interner_merge_delta(^graph.interner, ^delta))
 }
 
 // A function no registration holds, checked by a probe
@@ -201,10 +201,10 @@ script_probe_check_func: fn(type_delta: ^[foundation.InternerDelta], probe: ^Scr
     checked: shared3.shared2(^type_delta, tables, func, key, foundation.TFuncKind.TopLevel, false, probe.environment, probe.program, ^probe.scopes, shared3.host_services_unavailable(), ^diagnostics, ^call_facts, ^requests, ^references)
     shared3.scope_rollback(^probe.scopes, mark)
     remap: script_probe_merge_delta(^probe)
-    ^function: checked.value.move() ?? return ScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
+    ^function: ^^checked.value ?? return ScriptProbeChecked{function: None, diagnostics: diagnostics, complete: false}
     if remap == .Val(renumber) { body_remap.fn_body_remap_types(^function, renumber) }
     script_probe_call_effects(probe.program, ^function, call_facts)
-    ScriptProbeChecked{function: Val(function.move()), diagnostics: diagnostics, complete: checked.complete, failure: checked.failure.move()}
+    ScriptProbeChecked{function: Val(^^function), diagnostics: diagnostics, complete: checked.complete, failure: ^^checked.failure}
 }
 
 // The debugger's answer (EvalProbe.jet) for `expression`, parsed at `at` in
@@ -224,23 +224,23 @@ script_probe_check_func: fn(type_delta: ^[foundation.InternerDelta], probe: ^Scr
 script_probe_answer: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptProbe, plan: shared3.Plan, at: Int, probe_tables: ^^foundation.ASTTables, expression: foundation.ExprNode) -> shared3.Answer? {
     module_index: probe.module_index
     job: script_probe_job(^type_delta, probe.program.registration_graph, module_index, at) ?? return None
-    asked: shared3.EvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, tables: probe_tables.move(), expressions: [foundation.ExprNode]{expression}}
-    probe.program.registration_graph.eval_probes = Val(shared3.eval_probes([shared3.EvalProbe]{asked.move()}))
+    asked: shared3.EvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, tables: ^^probe_tables, expressions: [foundation.ExprNode]{expression}}
+    probe.program.registration_graph.eval_probes = Val(shared3.eval_probes([shared3.EvalProbe]{^^asked}))
     checked: script_probe_recheck(^type_delta, ^probe, plan, job)
     probe.program.registration_graph.eval_probes = None
     remap: script_probe_merge_delta(^probe)
     ^chosen: shared3.Answer?{None}
-    loop answer in checked.eval_answers.move() {
+    loop answer in ^^checked.eval_answers {
         if chosen == None || answer.exact { chosen = Val(answer) }
     }
-    ^answered: chosen.move() ?? return None
+    ^answered: ^^chosen ?? return None
     if remap == .Val(renumber) {
         answered.value_type = foundation.type_id_remap(answered.value_type, renumber)
         loop index in 0..<answered.captures.len() {
             answered.captures[index].ty = foundation.type_id_remap(answered.captures[index].ty, renumber)
         }
     }
-    Val(answered.move())
+    Val(^^answered)
 }
 
 // The check of the probe's module's function `job` again
@@ -342,9 +342,9 @@ script_probe_call_effects: fn(program: shared3.ProgramTables, function: ^foundat
             maximal = true
         }
     }
-    function.effects.direct = direct.move()
-    function.effects.call_edges = edges.move()
-    function.effects.direct_spans = spans.move()
+    function.effects.direct = ^^direct
+    function.effects.call_edges = ^^edges
+    function.effects.direct_spans = ^^spans
     function.effects.maximal = maximal
 }
 
@@ -370,7 +370,7 @@ ScriptProbeAppended: struct {
 // doesn't check. Otherwise the module is left as it was, and None.
 script_probe_append: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptProbe, tables: foundation.ASTTables, item: ^^foundation.Item, functions: [foundation.FnBody], by_key: shared3.EvalHeldRows) -> ScriptProbeAppended? {
     module_index: probe.module_index
-    taken: script_probe_adopt_item(^probe, tables, item.move())
+    taken: script_probe_adopt_item(^probe, tables, item)
     ^candidate: false
     ^name: ""
     ^key: ""
@@ -382,7 +382,7 @@ script_probe_append: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptP
         key = types_mod.symbol_key_text(types_mod.SymbolKind.Function, shared3.scope_environment_module_text(probe.environment, probe.program), "", name)
         symbol = script_probe_symbol(probe.program.registration_graph.interner, ^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe, func, key)
     }
-    ^scoped: symbol.move() ?? return None
+    ^scoped: ^^symbol ?? return None
     // Unlike a temporary check, an append leaves the binding in the
     // probe's module after the append delta is gone.
     if type_delta.len() > 0 {
@@ -428,13 +428,13 @@ script_probe_append: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptP
     ^references: [shared3.NameReferenceFact]{}
     checked: script_probe_check_item(^type_delta, probe.program.registration_graph.modules[probe.environment.module_row].program.tables, probe.program.registration_graph, item_index, module_index, shared3.plan_new(), ^probe.environment, probe.program, ^probe.scopes, ^diagnostics, ^calls, ^requests, ^references) ?? return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     remap: script_probe_merge_delta(^probe)
-    ^function: checked.value.move() ?? return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
+    ^function: ^^checked.value ?? return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     if remap == .Val(renumber) { body_remap.fn_body_remap_types(^function, renumber) }
     if !checked.complete || requests.len() > 0 || script_probe_failed(diagnostics) {
         return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
     }
     script_probe_call_effects(probe.program, ^function, calls)
-    shared3.eval_held_failure_settle(probe.program.registration_graph.interner, ^type_delta, ^function, candidate, checked.failure.move(), functions, by_key)
+    shared3.eval_held_failure_settle(probe.program.registration_graph.interner, ^type_delta, ^function, candidate, ^^checked.failure, functions, by_key)
     pure: script_probe_pure(probe.program.registration_graph.interner, function, functions, by_key)
     if (candidate && function.failure_carrier != .Infallible) || !pure {
         return script_probe_unappend(^probe, module_index, mark_at, scope_mark, name)
@@ -444,7 +444,7 @@ script_probe_append: fn(type_delta: ^[foundation.InternerDelta], probe: ^ScriptP
     id: types_mod.decl_table_add(^held.decls, held.modules[module_index].functions[row].symbol)
     types_mod.decl_table_index(^held.decls)
     held.callables.push(shared3.RegistrationCallableRow.Function{module_index: module_index, row: row})
-    Val(ScriptProbeAppended{function: function.move(), decl: id})
+    Val(ScriptProbeAppended{function: ^^function, decl: id})
 }
 
 // `item`, parsed in `tables`, copied into the tables of the probe's module,

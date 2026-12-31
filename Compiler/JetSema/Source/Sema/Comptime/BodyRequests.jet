@@ -287,7 +287,7 @@ comptime_body_prepared_locals: fn(scopes: shared3.ScopeTable) -> [shared3.Compti
         if shared3.scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
         value: shared3.binding_prepared(binding) ?? skip
         if foundation.type_is_none(binding.symbol.ty) { skip }
-        shared3.ComptimePreparedLocal{name: binding.symbol.name.copy(), ty: binding.symbol.ty, value: value.move(), span: binding.symbol.span, function_source: shared3.binding_function_source(binding)}
+        shared3.ComptimePreparedLocal{name: binding.symbol.name.copy(), ty: binding.symbol.ty, value: ^^value, span: binding.symbol.span, function_source: shared3.binding_function_source(binding)}
     }]
     prepared
 }
@@ -562,14 +562,14 @@ priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.Rule
     ^impls_out: [shared3.TraitImplIndex]{}
     rule_prepare_run(graph, cache.catalog[0], reg_modules, reg_order, reg_ways, src_modules, src_order, src_ways, need_impls, threads, ^reg_parts, ^src_parts, ^impls_out)
     if impls_out.pop() == .Val(built_impls) {
-        cache.type_info_cache[0].impls = built_impls.move()
+        cache.type_info_cache[0].impls = ^^built_impls
     }
     loop {
         ^part: reg_parts.pop() ?? break
         loop {
             item: part.pop() ?? break
             m: item.module_row
-            cache.type_info_cache[0].registries[m] = item.registry.move()
+            cache.type_info_cache[0].registries[m] = ^^item.registry
             cache.type_info_cache[0].registry_built[m] = true
         }
     }
@@ -578,7 +578,7 @@ priv rule_prepare_all: fn(graph: shared3.RegistrationGraph, cache: ^shared3.Rule
         loop {
             item: part.pop() ?? break
             m: item.module_row
-            cache.type_info_cache[0].sources[m] = item.source.move()
+            cache.type_info_cache[0].sources[m] = ^^item.source
             sources_built[m] = true
         }
     }
@@ -619,7 +619,7 @@ priv rule_type_worker: fn(graph: shared3.RegistrationGraph, reflection: shared3.
             shared3.sema_rule_collect_type_identities_seen(info, ^seen, ^nested)
             names_mod.name_table_truncate(^seen, 1)
         }
-        out.push(RuleTypeItem{index: i, delta: job_delta.move(), info: resolved.move(), nested: nested.move()})
+        out.push(RuleTypeItem{index: i, delta: ^^job_delta, info: ^^resolved, nested: ^^nested})
     }
     }
     out
@@ -638,7 +638,7 @@ priv rule_type_workers: fn(graph: shared3.RegistrationGraph, reflection: shared3
 }
 
 priv rule_type_remap_chunk: fn(jobs: ^^[RuleTypeRemapJob]) -> [RuleTypeRemapJob] {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     loop i in 0..<owned.len() {
         foundation.value_remap_types(^owned[i].info, owned[i].remap)
     }
@@ -686,7 +686,7 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
         loop {
             item: part.pop() ?? break
             idx: item.index
-            ordered[idx] = item.move()
+            ordered[idx] = ^^item
         }
     }
     ^remap_jobs: [RuleTypeRemapJob]{}
@@ -696,7 +696,7 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
             remap: foundation.interner_merge_delta(^graph.interner, ^owned_delta)
             if !type_id_ops.interner_remap_types_is_identity(remap) {
                 if replace(^ordered[i].info, None) == .Val(info) {
-                    remap_jobs.push(RuleTypeRemapJob{index: i, info: info.move(), remap: remap.move()})
+                    remap_jobs.push(RuleTypeRemapJob{index: i, info: ^^info, remap: ^^remap})
                 }
             }
         }
@@ -710,7 +710,7 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
             loop {
                 done_job: remap_jobs.pop() ?? break
                 idx: done_job.index
-                ordered[idx].info = Val(done_job.info.move())
+                ordered[idx].info = Val(^^done_job.info)
             }
         } else {
             ^buckets: [loop _ in 0..<remap_ways { [RuleTypeRemapJob]{} }]
@@ -727,7 +727,7 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
                 loop {
                     done_job: chunk.pop() ?? break
                     idx: done_job.index
-                    ordered[idx].info = Val(done_job.info.move())
+                    ordered[idx].info = Val(^^done_job.info)
                 }
             }
         }
@@ -735,9 +735,9 @@ priv rule_type_materialize: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
     loop i in 0..<ordered.len() {
         info: replace(^ordered[i].info, None) ?? skip
         canonical: jobs[i].canonical
-        product: shared3.SemaRuleTypeProduct{canonical: canonical, info: Val(info.move()), nested: replace(^ordered[i].nested, [String]{})}
+        product: shared3.SemaRuleTypeProduct{canonical: canonical, info: Val(^^info), nested: replace(^ordered[i].nested, [String]{})}
         if cache.product_rows.get(canonical) == .Val(slot) {
-            cache.products[slot] = product.move()
+            cache.products[slot] = ^^product
         } else {
             cache.product_rows[canonical] = cache.products.len()
             cache.products.push(^^product)
@@ -824,7 +824,7 @@ comptime_rule_type_targets: fn(graph: ^shared3.RegistrationGraph, cache: ^shared
             key: keys.pop() ?? break
             if lend && keys.len() == 0 {
                 value: replace(^cache.products[slot].info, None) ?? break
-                targets[key] = value.move()
+                targets[key] = ^^value
             } else if cache.products[slot].info == .Val(info) {
                 // Only a second owner (another exact key or the warm
                 // cache) requires a distinct tree.
@@ -844,7 +844,7 @@ comptime_rule_type_return: fn(cache: ^shared3.RuleTargetCache, identities: [Stri
         slot: cache.product_rows.get(requested) ?? skip
         if cache.products[slot].info != None { skip }
         info: targets.remove(identity) ?? skip
-        cache.products[slot].info = Val(info.move())
+        cache.products[slot].info = Val(^^info)
     }
 }
 
@@ -1100,8 +1100,8 @@ comptime_body_source_merge: fn(context: ^CheckContext, row: StagedBodyRow) {
 
 comptime_body_sources_finish: fn(rows: ^^[StagedBodyRow], fault: ^String?) -> [ComptimeBodySource] {
     ^out: [ComptimeBodySource]{}
-    loop row in rows.move() {
-        ^source: staged_take<ComptimeBodySource>(row.payload.move(), ^fault) ?? skip
+    loop row in ^^rows {
+        ^source: staged_take<ComptimeBodySource>(^^row.payload, ^fault) ?? skip
         source.rule_held = row.held
         out.push(^^source)
     }
@@ -1135,7 +1135,7 @@ comptime_body_source_push: fn(context: ^CheckContext, source: ^^ComptimeBodySour
     if (context.comptime_body_source_rows[slot].rows.get(key) ?? -1) < 0 {
         context.comptime_body_source_rows[slot].rows[key] = row
     }
-    context.comptime_body_sources.push(StagedBodyRow{slot: slot, key: key, payload: Shared<ComptimeBodySource?>{Val(source.move())}, held: held})
+    context.comptime_body_sources.push(StagedBodyRow{slot: slot, key: key, payload: Shared<ComptimeBodySource?>{Val(^^source)}, held: held})
 }
 
 // Drops the source rows from `length` on, and each index entry that points at
@@ -1187,7 +1187,7 @@ comptime_body_values_freeze: fn(values: ^^[ComptimeBodyValue], work: ComptimeBod
     }
     if length == 0 { return ComptimeBodyValues{work: work.copy()} }
     ComptimeBodyValues{
-        facts: Val(Shared.new([ComptimeBodyFacts]{ComptimeBodyFacts{values: values.move(), modules: modules.move(), first_rows: first_rows.move(), second_rows: second_rows.move(), indexed_rows: indexed_rows}})),
+        facts: Val(Shared.new([ComptimeBodyFacts]{ComptimeBodyFacts{values: ^^values, modules: ^^modules, first_rows: ^^first_rows, second_rows: ^^second_rows, indexed_rows: indexed_rows}})),
         length: length,
         work: work.copy(),
     }
@@ -1456,7 +1456,7 @@ comptime_body_work_new: fn(trace_sink: trace.CompilerTraceSink?) -> ComptimeBody
 
 comptime_body_work_count: fn(values: ComptimeBodyValues, operation: ^^ComptimeBodyWorkOperation) {
     tx: values.work.tx ?? return
-    if tx.try_send(ComptimeBodyWorkEvent{operation: operation.move()}) == .Err(_) {}
+    if tx.try_send(ComptimeBodyWorkEvent{operation: ^^operation}) == .Err(_) {}
 }
 
 // Called after tasks join, by the existing phase owner holding the real sink.
@@ -1590,7 +1590,7 @@ comptime_generic_site_params: fn(type_delta: [foundation.InternerDelta], type_ta
 comptime_generic_site_read: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, name: String, expression: foundation.ExprNode, ty: foundation.TypeID, params: [foundation.TypeID], source_span: foundation.Span, site_span: foundation.Span) -> TExpr {
     source: comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
     owner: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: body.COMPTIME_SITE_TRAIT, args: params.copy()})
-    node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.TraitConst{owner: owner, trait_name: body.COMPTIME_SITE_TRAIT, name: source.key.move()}, source_span)
+    node2(program.registration_graph.interner, ^check.context, ty, foundation.NodeKind.TraitConst{owner: owner, trait_name: body.COMPTIME_SITE_TRAIT, name: ^^source.key}, source_span)
 }
 
 // The copy of generic site `site` that one instance stages: its key and
@@ -1676,7 +1676,7 @@ comptime_body_capture_eval: fn(
         local_value: false,
         local_binding: false,
     }
-    comptime_body_source_append(^context, source.move())
+    comptime_body_source_append(^context, source)
 }
 
 // Whether the compile-time code checked since `reference_start` reads a

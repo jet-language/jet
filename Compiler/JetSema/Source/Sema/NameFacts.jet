@@ -166,7 +166,7 @@ name_symbol_index: fn(graph: shared3.RegistrationGraph) -> NameSymbolIndex {
 }
 
 name_first_declarations: fn(rows: ^^[name_facts.NameDeclaration]) -> [name_facts.NameDeclaration] {
-    ^owned_rows: rows.move()
+    ^owned_rows: ^^rows
     ^seen: [names_mod.NameTable]{}
     ^kept: [name_facts.NameDeclaration]{}
     owned_rows.reverse()
@@ -179,7 +179,7 @@ name_first_declarations: fn(rows: ^^[name_facts.NameDeclaration]) -> [name_facts
 }
 
 name_first_aliases: fn(rows: ^^[name_facts.NameAlias]) -> [name_facts.NameAlias] {
-    ^owned_rows: rows.move()
+    ^owned_rows: ^^rows
     ^seen: [names_mod.NameTable]{}
     ^kept: [name_facts.NameAlias]{}
     owned_rows.reverse()
@@ -240,7 +240,7 @@ name_reference_keys_grow: fn(keys: ^NameReferenceKeys) {
         loop slots[slot] != 0 { slot = (slot + 1) & mask }
         slots[slot] = row + 1
     }
-    keys.slots = slots.move()
+    keys.slots = ^^slots
     keys.mask = mask
 }
 
@@ -274,7 +274,7 @@ name_first_references: fn(rows: ^^[name_facts.NameReference]) -> [name_facts.Nam
     ^parts: names_mod.name_table()
     ^seen: name_reference_keys()
     ^kept: [name_facts.NameReference]{}
-    loop row in rows.move() {
+    loop row in ^^rows {
         identity: if row.semantic_identity == {
             .Val(value) -> names_mod.name_index(names_mod.name_intern(^parts, value)) + 1
             .None -> 0
@@ -477,8 +477,8 @@ name_loaded_facts: fn(ast_names: names_mod.NameTable, modules: [name_facts.NameM
         }
         shared3.name_add_display_paths(ast_names, ^facts, index, modules[index].path, program.items)
     }
-    facts.declarations = name_first_declarations(facts.declarations.move())
-    facts.aliases = name_first_aliases(facts.aliases.move())
+    facts.declarations = name_first_declarations(^^facts.declarations)
+    facts.aliases = name_first_aliases(^^facts.aliases)
     facts
 }
 
@@ -557,9 +557,9 @@ name_join_facts: fn(graph: shared3.RegistrationGraph, owner_names: [Int:String],
     }
     name_facts.NameFacts{
         modules: facts.modules.copy(),
-        declarations: name_first_declarations(facts.declarations.move()),
-        aliases: name_first_aliases(facts.aliases.move()),
-        references: name_first_references(facts.references.move()),
+        declarations: name_first_declarations(^^facts.declarations),
+        aliases: name_first_aliases(^^facts.aliases),
+        references: name_first_references(^^facts.references),
         structure_facts: structure_facts.copy(),
         display_paths: facts.display_paths.copy(),
     }
@@ -607,7 +607,7 @@ name_part_builders: fn(graph: shared3.RegistrationGraph, modules: [shared3.Graph
         ^claimed: threads_mod.compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
-            parts[done.part] = done.facts.move()
+            parts[done.part] = ^^done.facts
         }
     }
 }
@@ -646,7 +646,7 @@ name_scoped: fn(prefix: String, name: String) -> String {
 // in part order, so the facts are the same for any thread count. The graph
 // and built name facts are returned together.
 name_build_facts_threads: fn(graph: ^^RegistrationGraph, modules: ^[GraphModuleResult], structure_facts: [name_facts.StructureFact], threads: threads_mod.CompilerThreads) -> NameBuildResult Err! {
-    owned: graph.move()
+    owned: ^^graph
     owner_names: name_owner_index(owned)
     ^weights: [Int]{}
     ^work: 0
@@ -660,7 +660,7 @@ name_build_facts_threads: fn(graph: ^^RegistrationGraph, modules: ^[GraphModuleR
     if workers <= 1 {
         parts.push(name_part_facts(owned, modules, owner_names, name_symbol_index(owned), 0, owned.modules.len()))
         names: name_join_facts(owned, owner_names, ^parts, structure_facts)
-        return NameBuildResult{graph: owned.move(), names: names.move()}
+        return NameBuildResult{graph: ^^owned, names: ^^names}
     }
     ^count: workers * NAME_PARTS_PER_THREAD
     if count > weights.len() { count = weights.len() }
@@ -670,7 +670,7 @@ name_build_facts_threads: fn(graph: ^^RegistrationGraph, modules: ^[GraphModuleR
     queue: NameQueue{next: 0}
     name_part_builders(owned, modules, owner_names, symbol_index, bounds, queue, 0, workers, ^parts)!
     names: name_join_facts(owned, owner_names, ^parts, structure_facts)
-    NameBuildResult{graph: owned.move(), names: names.move()}
+    NameBuildResult{graph: ^^owned, names: ^^names}
 }
 
 // The structure facts the registration graph alone proves: one resolved import

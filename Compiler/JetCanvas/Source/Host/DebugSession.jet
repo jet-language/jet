@@ -271,7 +271,7 @@ DebugSessions: struct {
             debug_close(^session)
             return Err(debug_unavailable(failure))
         }
-        transcript: session.transcript.move()
+        transcript: ^^session.transcript
         session.transcript = ""
         stop: session.stop
         if stop.kind != native.StopKind.Paused {
@@ -495,7 +495,7 @@ debug_open_dump: fn(file: String, source_id: String, revision: String, named: St
     }
     path: session_files.join(session_files.dirname(file), named)
     opened: native_dump.dump_open(path) !! return Err(debug_unavailable(err))
-    ^live: opened.session.move()
+    ^live: ^^opened.session
     entry: live.entry_source()
     changed: native_dump.dump_sources(path, live.image).changed.contains("{entry}")
     program: native_dump.dump_source(path, entry)
@@ -640,11 +640,11 @@ debug_payload: fn(debugs: ^DebugSessions, host: DebugHost, state: Shared<common.
         if session_id == .Val(id) { debugs.release(id) }
         return Err(debug_error("conflict", "source changed since this Canvas debug state was drawn"))
     }
-    ^anchors: request.anchors.move()
+    ^anchors: ^^request.anchors
     if anchors.len() > DEBUG_MAX_BREAKPOINTS {
         return Err(debug_error("limit", "Canvas debug accepts at most 128 breakpoint spans of 256 bytes each"))
     }
-    ^candidates: request.breakpoints.move()
+    ^candidates: ^^request.breakpoints
     ^stale: [String]{}
     anchors.reverse()
     loop anchors.len() > 0 {
@@ -683,10 +683,10 @@ debug_payload: fn(debugs: ^DebugSessions, host: DebugHost, state: Shared<common.
         }
         watches.push(own)
     }
-    commands: request.commands.move()
+    commands: ^^request.commands
     debug_limits(commands, breakpoints, request.watches) !! return Err(err)
     debug_read_limits(request.folded, request.reads) !! return Err(err)
-    ran: debugs.run(host, file, source_id, revision, session_id, tier, commands, breakpoints, request.folded.move(), request.reads.move()) !! return Err(err)
+    ran: debugs.run(host, file, source_id, revision, session_id, tier, commands, breakpoints, ^^request.folded, ^^request.reads) !! return Err(err)
     after: source_model.read_source_without_symlinks(file) !! {
         debugs.release(ran.id)
         return Err(debug_error("io", "couldn't read the debug source again: {err.message}"))
@@ -828,7 +828,7 @@ DebugRequest: struct {
 // one with no members.
 debug_request: fn(value: ^^Dyn) -> DebugRequest {
     ^request: DebugRequest{schema_version: -1, revision: None, source_id: None, tier: None, session_id: None, recording: None, dump: None, stop: false, commands: [String]{}, breakpoints: [Int]{}, anchors: [String]{}, watches: [String]{}, folded: [String]{}, reads: [DebugRead]{}}
-    if value.move() == .Object(members) {
+    if ^^value == .Object(members) {
         ^fields: members
         fields.reverse()
         loop fields.len() > 0 {
@@ -838,18 +838,18 @@ debug_request: fn(value: ^^Dyn) -> DebugRequest {
                     request.schema_version = protocol_json.json_integer(field.value) ?? -1
                 }
                 "stop" -> request.stop = field.value == .Bool(true)
-                "revision" -> request.revision = debug_text(field.value.move())
-                "source_id" -> request.source_id = debug_text(field.value.move())
-                "tier" -> request.tier = debug_text(field.value.move())
-                "session_id" -> request.session_id = debug_text(field.value.move())
-                "recording" -> request.recording = debug_text(field.value.move())
-                "dump" -> request.dump = debug_text(field.value.move())
-                "commands" -> request.commands = debug_texts(field.value.move())
-                "breakpoint_spans" -> request.anchors = debug_texts(field.value.move())
-                "watches" -> request.watches = debug_texts(field.value.move())
+                "revision" -> request.revision = debug_text(^^field.value)
+                "source_id" -> request.source_id = debug_text(^^field.value)
+                "tier" -> request.tier = debug_text(^^field.value)
+                "session_id" -> request.session_id = debug_text(^^field.value)
+                "recording" -> request.recording = debug_text(^^field.value)
+                "dump" -> request.dump = debug_text(^^field.value)
+                "commands" -> request.commands = debug_texts(^^field.value)
+                "breakpoint_spans" -> request.anchors = debug_texts(^^field.value)
+                "watches" -> request.watches = debug_texts(^^field.value)
                 "breakpoints" -> request.breakpoints = debug_ints(field.value)
-                "folded" -> request.folded = debug_texts(field.value.move())
-                "reads" -> request.reads = debug_reads(field.value.move())
+                "folded" -> request.folded = debug_texts(^^field.value)
+                "reads" -> request.reads = debug_reads(^^field.value)
                 else -> {}
             }
         }
@@ -858,13 +858,13 @@ debug_request: fn(value: ^^Dyn) -> DebugRequest {
 }
 
 debug_text: fn(value: ^^Dyn) -> String? {
-    if value.move() == .Text(text) { return Val(text) }
+    if ^^value == .Text(text) { return Val(text) }
     None
 }
 
 // The strings of an array, in order, taken out of it.
 debug_texts: fn(value: ^^Dyn) -> [String] {
-    ^items: if value.move() == {
+    ^items: if ^^value == {
         .Array(list) -> list
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> [Dyn]{}
     }
@@ -872,7 +872,7 @@ debug_texts: fn(value: ^^Dyn) -> [String] {
     ^texts: [String]{}
     loop items.len() > 0 {
         item: items.pop() ?? break
-        if item.move() == .Text(text) { texts.push(text) }
+        if ^^item == .Text(text) { texts.push(text) }
     }
     texts
 }
@@ -880,7 +880,7 @@ debug_texts: fn(value: ^^Dyn) -> [String] {
 // The reads of a request's `reads` array, in order; an item that is not an
 // object reads as one with no members, which names no kind.
 debug_reads: fn(value: ^^Dyn) -> [DebugRead] {
-    ^items: if value.move() == {
+    ^items: if ^^value == {
         .Array(list) -> list
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> [Dyn]{}
     }
@@ -889,16 +889,16 @@ debug_reads: fn(value: ^^Dyn) -> [DebugRead] {
     loop items.len() > 0 {
         item: items.pop() ?? break
         ^read: DebugRead{kind: "", where: "", count: -1, type_name: "", from: "", skip: 0}
-        if item.move() == .Object(members) {
+        if ^^item == .Object(members) {
             ^fields: members
             fields.reverse()
             loop fields.len() > 0 {
                 field: fields.pop() ?? break
                 if field.key == {
-                    "kind" -> read.kind = debug_text(field.value.move()) ?? ""
-                    "where" -> read.where = debug_text(field.value.move()) ?? ""
-                    "type" -> read.type_name = debug_text(field.value.move()) ?? ""
-                    "from" -> read.from = debug_text(field.value.move()) ?? ""
+                    "kind" -> read.kind = debug_text(^^field.value) ?? ""
+                    "where" -> read.where = debug_text(^^field.value) ?? ""
+                    "type" -> read.type_name = debug_text(^^field.value) ?? ""
+                    "from" -> read.from = debug_text(^^field.value) ?? ""
                     "count" -> read.count = protocol_json.json_integer(field.value) ?? -1
                     "skip" -> read.skip = protocol_json.json_integer(field.value) ?? 0
                     else -> {}

@@ -299,7 +299,7 @@ priv jet_inc_get_words: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared4.Un
         names: names,
         cascades: cascades,
         traits: traits,
-        spells: spells.move(),
+        spells: ^^spells,
         held: [shared4.ReachDeclaration]{},
     }
 }
@@ -309,17 +309,17 @@ priv jet_inc_get_words: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> shared4.Un
 // Returns empty bytes when the unit is not eligible (has diagnostics or compile-
 // specific symbol/decl/module ids).
 jet_inc_parse_encode: fn(unit: shared4.ParsedUnit, names_in: ^^names_mod.NameTable) -> {bytes: [U8], names: names_mod.NameTable} {
-    ^names: names_in.move()
+    ^names: ^^names_in
     if unit.parsed.diagnostics.len() > 0 || unit.lazy.len() > 0 || unit.dropped.len() > 0 {
-        return {bytes: [U8]{}, names: names.move()}
+        return {bytes: [U8]{}, names: ^^names}
     }
     ^prog_out: body_codec_rows.body_codec_out()
     prog_out.indexed = true
-    prog_out.names = names.move()
+    prog_out.names = ^^names
     codec.body_codec_put_program(^prog_out, unit.parsed.program)
-    names = prog_out.names.move()
+    names = ^^prog_out.names
     if prog_out.symbols.len() > 0 || prog_out.decls.len() > 0 || prog_out.modules.len() > 0 {
-        return {bytes: [U8]{}, names: names.move()}
+        return {bytes: [U8]{}, names: ^^names}
     }
     ^out: body_codec_rows.body_codec_out()
     codec.body_codec_put_string(^out, JET_INC_PARSE_MAGIC)
@@ -336,7 +336,7 @@ jet_inc_parse_encode: fn(unit: shared4.ParsedUnit, names_in: ^^names_mod.NameTab
     }
     codec.put_list_string(^out, prog_out.strings)
     codec.put_list_u8(^out, prog_out.bytes)
-    {bytes: out.bytes.move(), names: names.move()}
+    {bytes: ^^out.bytes, names: ^^names}
 }
 
 // Decodes the outer envelope and metadata of a cached parse blob without
@@ -917,7 +917,7 @@ priv jet_inc_sig_text: fn(out: ^codec.BodyCodecOut, program: foundation.Program,
 priv jet_inc_sig_text_bytes: fn(program: foundation.Program, source: String) -> [U8] {
     ^out: body_codec_rows.body_codec_out()
     jet_inc_sig_text(^out, program, source.bytes())
-    out.bytes.move()
+    ^^out.bytes
 }
 
 jet_inc_sig_text_hash: fn(program: foundation.Program, source: String) -> String {
@@ -1045,7 +1045,7 @@ priv jet_inc_module_sig_hash_prelexed: fn(out: ^codec.BodyCodecOut, program: fou
 
 jet_inc_module_sig_hash: fn(names: ^^names_mod.NameTable, program: foundation.Program, source: String) -> String {
     ^out: body_codec_rows.body_codec_out()
-    out.names = names.move()
+    out.names = ^^names
     jet_inc_module_sig_hash_with(^out, program, source)
 }
 
@@ -1147,7 +1147,7 @@ priv jet_inc_build_dep_graph: fn(graph: shared3_mod.RegistrationGraph, is_core: 
 
 // The modules `marked` holds and those that import one, directly or not.
 priv jet_inc_importers: fn(marked: ^^[Bool], targets: [[Int]]) -> [Bool] {
-    ^reached: marked.move()
+    ^reached: ^^marked
     ^changed: reached.contains(true)
     loop changed {
         changed = false
@@ -1388,11 +1388,11 @@ priv jet_inc_functions: fn(out: ^codec.BodyCodecOut, program: foundation.Program
     pb: parser.parse_source(b.bytes())
     pc: parser.parse_source(c.bytes())
     ^out: body_codec_rows.body_codec_out()
-    out.names = pa.names.move()
+    out.names = ^^pa.names
     first: jet_inc_functions(^out, pa.program, a, "demo")
-    out.names = pb.names.move()
+    out.names = ^^pb.names
     second: jet_inc_functions(^out, pb.program, b, "demo")
-    out.names = pc.names.move()
+    out.names = ^^pc.names
     assert_eq(first.len(), 2)
     assert_eq(second.len(), 2)
     assert_eq(first[0].signature, second[0].signature)
@@ -1410,9 +1410,9 @@ priv jet_inc_functions: fn(out: ^codec.BodyCodecOut, program: foundation.Program
     assert_eq(pa.diagnostics.len(), 0)
     assert_eq(pb.diagnostics.len(), 0)
     ^out: body_codec_rows.body_codec_out()
-    out.names = pa.names.move()
+    out.names = ^^pa.names
     first: jet_inc_functions(^out, pa.program, a, "demo")
-    out.names = pb.names.move()
+    out.names = ^^pb.names
     second: jet_inc_functions(^out, pb.program, b, "demo")
     assert_eq(first.len(), 4)
     assert_eq(second.len(), 4)
@@ -1424,7 +1424,7 @@ priv jet_inc_functions: fn(out: ^codec.BodyCodecOut, program: foundation.Program
     assert(first[3].key != second[3].key)
     shifted: a.replace("10", "100")
     parsed: parser.parse_source(shifted.bytes())
-    out.names = parsed.names.move()
+    out.names = ^^parsed.names
     moved: jet_inc_functions(^out, parsed.program, shifted, "demo")
     assert_eq(moved.len(), 4)
     assert(first[2].key != moved[2].key)
@@ -1678,7 +1678,7 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
     codec.put_list_string(^outer, places)
     codec.put_list_type(^outer, type_list)
     codec.put_list_u8(^outer, inner.bytes)
-    outer.bytes.move()
+    ^^outer.bytes
 }
 
 priv JetIncComptimeBlob: struct {
@@ -1723,7 +1723,7 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
     types: codec.get_list_type(bytes, ^input)
     inner_bytes: codec.get_list_u8(bytes, ^input)
     if input.failed || input.at != input.end { return None }
-    Val(JetIncComptimeBlob{root: root, inputs: inputs.move(), pool_pins: pool_pins.move(), ran: ran, places: places, types: types, inner_bytes: inner_bytes})
+    Val(JetIncComptimeBlob{root: root, inputs: ^^inputs, pool_pins: ^^pool_pins, ran: ran, places: places, types: types, inner_bytes: inner_bytes})
 }
 
 // Verifies every recorded comptime input (file SHA-256 or glob membership
@@ -1799,7 +1799,7 @@ priv jet_inc_comptime_decode_inner: fn(blob: JetIncComptimeBlob, module_identity
         })
     }
     if inner.failed || inner.at != inner.end { return None }
-    Val(JetIncComptimeDecoded{inputs: blob.inputs.copy(), pool_pins: blob.pool_pins.copy(), ran: blob.ran.copy(), places: blob.places.copy(), values: values.move()})
+    Val(JetIncComptimeDecoded{inputs: blob.inputs.copy(), pool_pins: blob.pool_pins.copy(), ran: blob.ran.copy(), places: blob.places.copy(), values: ^^values})
 }
 
 priv jet_inc_decode_ct_range: fn(blobs: [JetIncComptimeBlob?], mod_ids: [names_mod.ModuleID], resolved_types: [[foundation.TypeID]], eligible_counts: [Int], eligible_keys: names_mod.NameTable, start: Int, end: Int) -> [JetIncComptimeDecoded?] {
@@ -1844,7 +1844,7 @@ priv jet_inc_decode_ct_parts: fn(blobs: [JetIncComptimeBlob?], mod_ids: [names_m
 // `SemaComptimeItemValue` rows and `IRPoolMark` pins, interning its canonical
 // types into `interner`.
 priv jet_inc_comptime_decode_blob: fn(blob_in: ^^JetIncComptimeBlob, module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], places: [String], values: [shared3_mod.ComptimeItemValue]}? {
-    blob: blob_in.move()
+    blob: ^^blob_in
     resolved_types: [loop ty in blob.types { foundation.type_intern_syntax(^interner, ty) }]
     ^inner: codec.BodyCodecIn{
         at: 0,
@@ -1878,7 +1878,7 @@ priv jet_inc_comptime_decode_blob: fn(blob_in: ^^JetIncComptimeBlob, module_iden
         })
     }
     if inner.failed || inner.at != inner.end { return None }
-    Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), ran: blob.ran.move(), places: blob.places.move(), values: values.move()})
+    Val({inputs: ^^blob.inputs, pool_pins: ^^blob.pool_pins, ran: ^^blob.ran, places: ^^blob.places, values: ^^values})
 }
 
 // Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows
@@ -1931,7 +1931,7 @@ jet_inc_expand_encode: fn(items: [foundation.NamedCtValue]) -> [U8] {
     codec.body_codec_put_string(^out, JET_INC_EXPAND_MAGIC)
     codec.body_codec_put_int(^out, JET_INC_EXPAND_VERSION)
     syntax_codec.body_codec_put_list_namedctvalue(^out, items)
-    out.bytes.move()
+    ^^out.bytes
 }
 
 jet_inc_expand_decode: fn(bytes: [U8]) -> [foundation.NamedCtValue]? {
@@ -2208,7 +2208,7 @@ priv jet_inc_get_diagnostic: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> found
         se_count: codec.body_codec_get_count(bytes, ^input, 1)
         ^se: [foundation.TextEdit]{}
         loop _ in 0..<se_count { se.push(jet_inc_get_text_edit(bytes, ^input)) }
-        Val(foundation.Structured.SuggestedEdits{edits: se.move()})
+        Val(foundation.Structured.SuggestedEdits{edits: ^^se})
     } else if struct_tag == 2 {
         rtag: codec.body_codec_get_int(bytes, ^input)
         reason: if rtag == 0 {
@@ -2263,13 +2263,13 @@ priv jet_inc_get_diagnostic: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> found
         source_offset: source_offset,
         source_start: source_start,
         origin: origin,
-        cause: cause.move(),
-        labels: labels.move(),
+        cause: ^^cause,
+        labels: ^^labels,
         what: what,
         why: why,
         fix: fix,
         edit: edit,
-        fix_edits: fix_edits.move(),
+        fix_edits: ^^fix_edits,
         fix_calls: None,
         applicability: applicability,
         safety: safety,
@@ -2300,7 +2300,7 @@ priv jet_inc_get_diagnostics: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> [fou
         items.push(diag)
     }
     if input.failed { return None }
-    Val(items.move())
+    Val(^^items)
 }
 
 // Encodes an error-free `JetDriverCompileMode.Check` outcome (including
@@ -2322,7 +2322,7 @@ jet_inc_check_encode: fn(result: shared4.CompileResult, inputs: [shared4.Comptim
         (a.file <=> b.file).then(a.glob <=> b.glob).then(a.path <=> b.path).then(a.sha256 <=> b.sha256)
     })
     ^dedup_inputs: [shared4.ComptimeInputRecord]{}
-    loop rec in raw_inputs.move() {
+    loop rec in ^^raw_inputs {
         if dedup_inputs.len() > 0 {
             last: dedup_inputs[dedup_inputs.len() - 1]
             if last.file == rec.file && last.glob == rec.glob && last.path == rec.path && last.sha256 == rec.sha256 {
@@ -2365,7 +2365,7 @@ jet_inc_check_encode: fn(result: shared4.CompileResult, inputs: [shared4.Comptim
         codec.body_codec_put_string(^out, rec.sha256)
         codec.body_codec_put_string(^out, rec.glob)
     }
-    out.bytes.move()
+    ^^out.bytes
 }
 
 // Decodes a Layer 0 clean-check receipt blob; fails closed on any magic,
@@ -2424,8 +2424,8 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: shared4.CompileResult, inputs:
         result: shared4.CompileResult{
             diagnostics: diagnostics,
             advice: advice,
-            co_root_reports: co_reports.move(),
-            generated_source_files: gen_files.move(),
+            co_root_reports: ^^co_reports,
+            generated_source_files: ^^gen_files,
             package_identity: package_identity,
             entry_module_identity: entry_module_identity,
             comptime_stdout: "",
@@ -2436,9 +2436,9 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: shared4.CompileResult, inputs:
             complete: true,
             internal_problem: None,
             run_member_paths: run_member_paths,
-            test_sites: test_sites.move(),
+            test_sites: ^^test_sites,
         },
-        inputs: inputs.move(),
+        inputs: ^^inputs,
     })
 }
 
@@ -2449,52 +2449,52 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: shared4.CompileResult, inputs:
     pb: parser.parse_source(src_b.bytes())
     assert_eq(pa.diagnostics.len(), 0)
     assert_eq(pb.diagnostics.len(), 0)
-    ha: jet_inc_module_sig_hash(pa.names.move(), pa.program, src_a)
-    hb: jet_inc_module_sig_hash(pb.names.move(), pb.program, src_b)
+    ha: jet_inc_module_sig_hash(^^pa.names, pa.program, src_a)
+    hb: jet_inc_module_sig_hash(^^pb.names, pb.program, src_b)
     assert_eq(ha, hb)
 }
 
 #Test("incremental SigHash invalidates on signature, effect, type, field, variant, and const edits") {
     base: "LIMIT: 10\n\nColor: enum {{\n    Red,\n    Blue,\n}}\n\nZebraPayloadStruct: struct {{\n    x: Int,\n}}\n\nwork: fn(p: ZebraPayloadStruct) -> Int {{\n    p.x + LIMIT\n}}\n"
     p_base: parser.parse_source(base.bytes())
-    h_base: jet_inc_module_sig_hash(p_base.names.move(), p_base.program, base)
+    h_base: jet_inc_module_sig_hash(^^p_base.names, p_base.program, base)
 
     // Function return type edit
     s_ret: base.replace("-> Int", "-> Float")
     p_ret: parser.parse_source(s_ret.bytes())
-    assert(jet_inc_module_sig_hash(p_ret.names.move(), p_ret.program, s_ret) != h_base, "return type edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_ret.names, p_ret.program, s_ret) != h_base, "return type edit must invalidate SigHash")
 
     // Function effect row edit
     s_eff: base.replace("-> Int", "-[IO]> Int")
     p_eff: parser.parse_source(s_eff.bytes())
-    assert(jet_inc_module_sig_hash(p_eff.names.move(), p_eff.program, s_eff) != h_base, "effect row edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_eff.names, p_eff.program, s_eff) != h_base, "effect row edit must invalidate SigHash")
 
     // Struct field edit
     s_field: base.replace("x: Int,", "x: Int,\n    y: Int,")
     p_field: parser.parse_source(s_field.bytes())
-    assert(jet_inc_module_sig_hash(p_field.names.move(), p_field.program, s_field) != h_base, "struct field edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_field.names, p_field.program, s_field) != h_base, "struct field edit must invalidate SigHash")
 
     // Enum variant edit
     s_var: base.replace("Blue,", "Blue,\n    Green,")
     p_var: parser.parse_source(s_var.bytes())
-    assert(jet_inc_module_sig_hash(p_var.names.move(), p_var.program, s_var) != h_base, "enum variant edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_var.names, p_var.program, s_var) != h_base, "enum variant edit must invalidate SigHash")
 
     // Constant value edit
     s_const: base.replace("LIMIT: 10", "LIMIT: 20")
     p_const: parser.parse_source(s_const.bytes())
-    assert(jet_inc_module_sig_hash(p_const.names.move(), p_const.program, s_const) != h_base, "const edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_const.names, p_const.program, s_const) != h_base, "const edit must invalidate SigHash")
 
     // Where a returned view comes from, in no field the digest names
     view: "pick: fn(a: [Int], b: [Int]) -> View<Int> from a {{\n    c: a.len()\n    a[0..1]\n}}\n"
     p_view: parser.parse_source(view.bytes())
     s_from: view.replace("from a", "from b")
     p_from: parser.parse_source(s_from.bytes())
-    assert(jet_inc_module_sig_hash(p_from.names.move(), p_from.program, s_from) != jet_inc_module_sig_hash(p_view.names.move(), p_view.program, view), "view source edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_from.names, p_from.program, s_from) != jet_inc_module_sig_hash(^^p_view.names, p_view.program, view), "view source edit must invalidate SigHash")
 
     // Visibility edit
     s_vis: base.replace("work: fn", "priv work: fn")
     p_vis: parser.parse_source(s_vis.bytes())
-    assert(jet_inc_module_sig_hash(p_vis.names.move(), p_vis.program, s_vis) != h_base, "visibility edit must invalidate SigHash")
+    assert(jet_inc_module_sig_hash(^^p_vis.names, p_vis.program, s_vis) != h_base, "visibility edit must invalidate SigHash")
 }
 
 priv jet_inc_test_facts: fn() -> shared3_mod.BuildFacts {
@@ -2678,7 +2678,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     } else {
         assert(false, "valid check receipt must decode")
     }
-    ^dirty: clean.move()
+    ^dirty: ^^clean
     dirty.comptime_stdout = "side effect"
     assert_eq(jet_inc_check_encode(dirty, inputs).len(), 0)
     dirty.comptime_stdout = ""
@@ -2710,9 +2710,9 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     src: "use m: core.math\n\nPair: struct {{\n    a: Int,\n    b: Int,\n}}\n\nsum: fn(p: Pair) -> Int {{\n    p.a + p.b\n}}\n"
     parsed: parser.parse_source(src.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
-    names: parsed.names.move()
+    names: ^^parsed.names
     unit: shared4.ParsedUnit{
-        parsed: foundation.ParseResult{program: parsed.program.move(), diagnostics: [foundation.Diagnostic]{}},
+        parsed: foundation.ParseResult{program: ^^parsed.program, diagnostics: [foundation.Diagnostic]{}},
         demand: shared4.CoreIdentifierDemand{bare_names: [String]{"Int"}, option_or_err: false, math_receiver: true, core_paths: [String]{"m.abs"}},
         lines: 8,
         tokens: 31,
@@ -2731,7 +2731,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     assert(blob.program_bytes.len() > 0, "cached parse blob must read")
     ^interned: [names_mod.Name]{}
     loop s in blob.strings { interned.push(names_mod.name_intern(^fresh_names, s)) }
-    blob.names = interned.move()
+    blob.names = ^^interned
     restored: shared4.jet_inc_parse_finish(^^blob) ?? shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: shared4.empty_core_identifier_demand()}
     assert_eq(restored.lines, 8)
     assert_eq(restored.tokens, 31)
@@ -2743,7 +2743,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     p_orig: parser.parse_source(src.bytes())
     assert_eq(
         jet_inc_module_sig_hash(^^fresh_names, restored.parsed.program, src),
-        jet_inc_module_sig_hash(p_orig.names.move(), p_orig.program, src),
+        jet_inc_module_sig_hash(^^p_orig.names, p_orig.program, src),
     )
 }
 
@@ -2856,7 +2856,7 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
         runtime: false,
         text: shared4.core_text_file("{toolchain}/Core/Fixture/Mod.jet", JetIncTestCoreReader{
             src_file: "{toolchain}/Core/Fixture/Mod.jet",
-            src_text: core_src.move(),
+            src_text: ^^core_src,
             asset_file: "{toolchain}/Core/Fixture/table.bin",
             asset_bytes: [loop b in asset_bytes { b }],
         }),
@@ -3093,7 +3093,7 @@ body_packet_digests: fn(graph: shared3_mod.RegistrationGraph, modules: [shared3_
                 }
                 if probe.relative_failed { skip }
             }
-            packet: [shared3_mod.CoreBody]{row.move()}
+            packet: [shared3_mod.CoreBody]{^^row}
             encoded: core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^packet, "")
             packets[body.key.copy()] = sha256.hex_of_bytes(encoded)
         }
@@ -3263,7 +3263,7 @@ jet_inc_compiler_identity: fn(request: CompileRequest) -> String {
 // Finishes decoding a cached parse once `cached.names` has been interned in
 // deterministic wave order into `compilation_names` (step 2).
 jet_inc_parse_finish: fn(cached_in: ^^CachedParse) -> ParsedUnit? {
-    cached: cached_in.move()
+    cached: ^^cached_in
     ^input: codec.BodyCodecIn{
         at: 0,
         end: cached.program_bytes.len(),
@@ -3272,18 +3272,18 @@ jet_inc_parse_finish: fn(cached_in: ^^CachedParse) -> ParsedUnit? {
         decls: [foundation.DeclID]{},
         modules: [names_mod.ModuleID]{},
         indexed: true,
-        strings: cached.strings.move(),
-        names: cached.names.move(),
+        strings: ^^cached.strings,
+        names: ^^cached.names,
     }
     program: codec.body_codec_get_program(cached.program_bytes, ^input)
     if input.failed || input.at != input.end { return None }
     Val(ParsedUnit{
         parsed: foundation.ParseResult{program: program, diagnostics: [foundation.Diagnostic]{}},
-        demand: cached.demand.move(),
+        demand: ^^cached.demand,
         lines: cached.lines,
         tokens: cached.tokens,
-        line_starts: cached.line_starts.move(),
-        words: Val(cached.words.move()),
+        line_starts: ^^cached.line_starts,
+        words: Val(^^cached.words),
     })
 }
 
@@ -3306,15 +3306,15 @@ jet_inc_parse_try_load: fn(cache_dir: String, compiler_identity: String, key: St
 jet_inc_parse_try_save: fn(cache_dir: String, compiler_identity: String, unit: ParsedUnit, names_in: ^^names_mod.NameTable, slot: Int) -[FS]> names_mod.NameTable {
     key: unit.inc_parse_key
     if cache_dir == "" || compiler_identity == "" || !jet_inc_parse_digest_valid(key) || unit.parsed.diagnostics.len() > 0 {
-        return names_in.move()
+        return ^^names_in
     }
     encoded: jet_inc_parse_encode(unit, ^^names_in)
     if encoded.bytes.len() > 0 {
         dir: jet_inc_shard_dir(cache_dir, "parse", key)
         path: jet_inc_entry_path(cache_dir, "parse", key)
-        jet_inc_write_atomic(dir, path, "{key}.{slot}", jet_inc_target_seal(key, encoded.bytes.move()))
+        jet_inc_write_atomic(dir, path, "{key}.{slot}", jet_inc_target_seal(key, ^^encoded.bytes))
     }
-    encoded.names.move()
+    ^^encoded.names
 }
 
 // Validate bytes against both the complete dependency key and the
@@ -3330,7 +3330,7 @@ priv jet_inc_open_payload: fn(key: String, bytes: [U8]) -> [U8]? {
     recorded: String.from_bytes(bytes.slice(0, 64)) !! return None
     payload: bytes.slice(64, bytes.len())
     if recorded != sha256.hex2("{key}:{sha256.hex_of_bytes(payload)}") { return None }
-    Val(payload.move())
+    Val(^^payload)
 }
 
 jet_inc_target_open: fn(key: String, bytes: [U8], context: String) -> shared3_mod.CoreBodies? {
@@ -3350,7 +3350,7 @@ jet_inc_plain_bodies: fn(raw: ^^[U8], context: String, lacks_values: ^Bool) -> s
     if !missing && bodies.head.context != context && bodies.head.context != reads_context { return None }
     lacks_values = missing
     bodies.head.context = context.copy()
-    Val(bodies.move())
+    Val(^^bodies)
 }
 
 // --- Layer 1B: Span-Independent Module SigHash + Fail-Closed Cacheability ---
@@ -3526,7 +3526,7 @@ priv jet_inc_load_functions: fn(cache_dir: String, rows: [JetIncFunction], conte
         out.bytes.extend(records[idx].copy())
     }
     if core_bodies.problem2(out.bytes) != None { return None }
-    core_bodies.read3(out.bytes.move())
+    core_bodies.read3(^^out.bytes)
 }
 
 priv jet_inc_save_functions: fn(cache_dir: String, rows: [JetIncFunction], graph: shared3_mod.RegistrationGraph, bodies: [shared3_mod.CoreBody], context: String, idx: Int) -[FS]> () {
@@ -3587,7 +3587,7 @@ priv jet_inc_load_sema_range: fn(cache_dir: String, paths: [String], module_keys
             value_key: jet_inc_entry_values_key(file, module_keys[idx], values_context, limits_text, index, mod_texts, sources)
             if value_key != "" {
                 val_file: jet_inc_read_file(jet_inc_entry_path(cache_dir, "sema", value_key))
-                if val_file.move() == .Val(val_raw) {
+                if ^^val_file == .Val(val_raw) {
                     if core_bodies.read3(^^val_raw) == .Val(bodies) {
                         if bodies.head.context == context {
                             loaded_opt = Val(bodies)
@@ -3597,7 +3597,7 @@ priv jet_inc_load_sema_range: fn(cache_dir: String, paths: [String], module_keys
                 }
             }
         }
-        if loaded_opt == None && file.move() == .Val(raw) {
+        if loaded_opt == None && ^^file == .Val(raw) {
             if target_plain {
                 loaded_opt = jet_inc_target_open(module_keys[idx], raw, context)
             } else if core_bodies.read3(^^raw) == .Val(bodies) {
@@ -3609,7 +3609,7 @@ priv jet_inc_load_sema_range: fn(cache_dir: String, paths: [String], module_keys
                 }
             }
         }
-        out.push(JetIncSemaDecoded{bodies: loaded_opt.move(), lacks_values: lacks_values, value_hit: value_hit})
+        out.push(JetIncSemaDecoded{bodies: ^^loaded_opt, lacks_values: lacks_values, value_hit: value_hit})
     }
     out
 }
@@ -3750,7 +3750,7 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
                 functions[at] = jet_inc_functions(^sig_out, row.program, row.source, mod_texts[at])
             }
         }
-        graph.interner.names = sig_out.names.move()
+        graph.interner.names = ^^sig_out.names
     }
     trace_step_end(request.trace_sink, "inc.sema.sig", count)
     trace_step_begin(request.trace_sink, "inc.sema.deps")
@@ -3780,7 +3780,7 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         hash_flags: [loop flag in is_core { !flag }]
         jet_inc_hash_sources(graph.modules, hash_flags, request.compiler_threads)
     }
-    ^closures_mut: closures.move()
+    ^closures_mut: ^^closures
     ^reflects: [Bool]{}
     if target_plain {
         reflects = jet_inc_importers([loop (idx, row) in graph.modules { !is_core[idx] && jet_inc_tables_reflect(row.program.tables) }], targets)
@@ -3897,7 +3897,7 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
             inc_bodies.push(None)
             skip
         }
-        ^loaded_opt: dec.bodies.move()
+        ^loaded_opt: ^^dec.bodies
         ^lacks_values: dec.lacks_values
         if dec.value_hit { value_hits += 1 }
         if target_plain && loaded_opt == None && functions[idx].len() > 0 {
@@ -3919,11 +3919,11 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
             inc_bodies.push(None)
         }
     }
-    graph.inc_held_modules = held.move()
-    graph.inc_capture_modules = capture.move()
+    graph.inc_held_modules = ^^held
+    graph.inc_capture_modules = ^^capture
     ^plan_capture: [Bool]{}
     loop flag in graph.inc_capture_modules { plan_capture.push(flag) }
-    core_cache.inc_bodies = inc_bodies.move()
+    core_cache.inc_bodies = ^^inc_bodies
     if request.trace_sink == .Val(sink) {
         sink.progress("counters.sema.inc_hits", hits, -1)
         sink.progress("counters.sema.inc_misses", misses, -1)
@@ -3934,11 +3934,11 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     IncSemaPlan{
         cache_dir: cache_dir,
         target_plain: target_plain,
-        functions: functions.move(),
-        partial: partial.move(),
-        module_keys: module_keys.move(),
-        capture: plan_capture.move(),
-        texts: mod_texts.move(),
+        functions: ^^functions,
+        partial: ^^partial,
+        module_keys: ^^module_keys,
+        capture: ^^plan_capture,
+        texts: ^^mod_texts,
         sources: sources,
         limits: limits_text,
         targets: targets,
@@ -4248,12 +4248,12 @@ jet_inc_save_core_bodies: fn(plan: IncCoreBodiesPlan, graph: shared3_mod.Registr
 // and returns the remaining uncached `pending` sources plus the capture plan
 // for cache misses.
 jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mod.RegistrationGraph, sources_in: ^^[shared3_mod.ComptimeItemSource], values: ^[shared3_mod.ComptimeItemValue], pool_pins: ^[shared3.PoolMark], unbound_core_digest_in: String{""}) -[IO, FS, State.Read, State.Replace, Time]> {plan: IncComptimePlan, pending: [shared3_mod.ComptimeItemSource]} {
-    ^sources: sources_in.move()
+    ^sources: ^^sources_in
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
     // The package's own markers stand on every function, and no key holds them.
     if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || request.eval_ask != None || sources.len() == 0 || graph.build_facts.package_markers.len() > 0 {
-        return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
+        return {plan: jet_inc_comptime_plan_empty(), pending: ^^sources}
     }
     unbound_core_digest: if request.host_hooks.core_bodies == None {
         if unbound_core_digest_in != "" { "{unbound_core_digest_in}" } else { jet_inc_core_sources_digest(request) }
@@ -4261,7 +4261,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         ""
     }
     if request.host_hooks.core_bodies == None && unbound_core_digest == "" {
-        return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
+        return {plan: jet_inc_comptime_plan_empty(), pending: ^^sources}
     }
     allow_core_ct: request.host_hooks.core_bodies == None && unbound_core_digest != ""
     ^mod_ok: [Bool]{}
@@ -4289,7 +4289,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         }
     }
     if !any_eligible {
-        return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
+        return {plan: jet_inc_comptime_plan_empty(), pending: ^^sources}
     }
     root: entry_root_path(request.authorized_sources)
     // Hash full module source for every non-Core module (comptime executes
@@ -4419,7 +4419,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             skip
         }
         ^loaded_hit: false
-        if dec_opt.move() == .Val(decoded) {
+        if ^^dec_opt == .Val(decoded) {
             if request.comptime_input_log == .Val(host_log) {
                 loop rec in decoded.inputs {
                     send_key: "{rec.path}|{rec.file}|{rec.sha256}|{rec.glob}"
@@ -4429,7 +4429,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
                     }
                 }
             }
-            graph.comptime_ran.extend(decoded.ran.move())
+            graph.comptime_ran.extend(^^decoded.ran)
             // A value taken from the store is not checked
             // again, so its places are noted here.
             loop place_mod in decoded.places {
@@ -4438,10 +4438,10 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
                 }
             }
             if decoded.pool_pins.len() > 0 {
-                pool_pins.extend(decoded.pool_pins.move())
+                pool_pins.extend(^^decoded.pool_pins)
             }
-            values.extend(decoded.values.move())
-            module_inputs[idx] = decoded.inputs.move()
+            values.extend(^^decoded.values)
+            module_inputs[idx] = ^^decoded.inputs
             loaded_hit = true
         }
         if loaded_hit {
@@ -4476,7 +4476,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             }
         }
     } else {
-        pending = sources.move()
+        pending = ^^sources
     }
     { sender: input_tx, receiver: input_rx }: channel<ComptimeInputRecord>()
     { sender: fetch_tx, receiver: fetch_rx }: channel<Bool>()
@@ -4484,18 +4484,18 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         plan: IncComptimePlan{
             cache_dir: "{request.incremental_dir}",
             root: "{root}",
-            module_keys: module_keys.move(),
-            capture: capture.move(),
-            module_inputs: module_inputs.move(),
-            module_pool_pins: module_pool_pins.move(),
-            module_ran: module_ran.move(),
-            module_tainted: module_tainted.move(),
+            module_keys: ^^module_keys,
+            capture: ^^capture,
+            module_inputs: ^^module_inputs,
+            module_pool_pins: ^^module_pool_pins,
+            module_ran: ^^module_ran,
+            module_tainted: ^^module_tainted,
             targets: targets,
             raw_hashes: raw_hashes,
             module_read: [loop _ in 0..<count { false }],
             module_body_read: [loop _ in 0..<count { false }],
-            eligible_keys: eligible_keys.move(),
-            eligible_counts: eligible_counts.move(),
+            eligible_keys: ^^eligible_keys,
+            eligible_counts: ^^eligible_counts,
             input_tx: Val(input_tx),
             input_rx: Val(input_rx),
             fetch_tx: Val(fetch_tx),
@@ -4503,7 +4503,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             hits: hits,
             misses: misses,
         },
-        pending: pending.move(),
+        pending: ^^pending,
     }
 }
 
@@ -4739,7 +4739,7 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
             (a.file <=> b.file).then(a.glob <=> b.glob).then(a.path <=> b.path).then(a.sha256 <=> b.sha256)
         })
         ^dedup_inputs: [ComptimeInputRecord]{}
-        loop rec in raw_inputs.move() {
+        loop rec in ^^raw_inputs {
             if dedup_inputs.len() > 0 {
                 last: dedup_inputs[dedup_inputs.len() - 1]
                 if last.file == rec.file && last.glob == rec.glob && last.path == rec.path && last.sha256 == rec.sha256 {
@@ -4754,7 +4754,7 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
             (a.key <=> b.key).then(a.cause <=> b.cause)
         })
         ^dedup_pins: [shared3.PoolMark]{}
-        loop pin in raw_pins.move() {
+        loop pin in ^^raw_pins {
             if dedup_pins.len() > 0 {
                 last: dedup_pins[dedup_pins.len() - 1]
                 if last.key == pin.key && last.cause == pin.cause {
@@ -4829,7 +4829,7 @@ priv jet_inc_core_job_bytes: fn(job: JetIncCoreHashJob) -> [U8] {
             codec.body_codec_put_string(^kbuf, sha256.hex_of_bytes(job.asset_bytes[i]))
         }
     }
-    kbuf.bytes.move()
+    ^^kbuf.bytes
 }
 
 priv jet_inc_core_digest_range: fn(jobs: [JetIncCoreHashJob], start: Int, end: Int) -> [[U8]] {
@@ -4877,10 +4877,10 @@ jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
         codec.body_codec_put_bool(^pbuf, cs.runtime)
         if cs.text.text == .Val(t) {
             weights.push(t.len() + 1)
-            jobs.push(JetIncCoreHashJob{kind: 1, prefix: pbuf.bytes.move(), text: t.copy(), asset_names: [String]{}, asset_bytes: [[U8]]{}})
+            jobs.push(JetIncCoreHashJob{kind: 1, prefix: ^^pbuf.bytes, text: t.copy(), asset_names: [String]{}, asset_bytes: [[U8]]{}})
         } else if core_builtin_bound {
             weights.push(1)
-            jobs.push(JetIncCoreHashJob{kind: 2, prefix: pbuf.bytes.move(), text: "", asset_names: [String]{}, asset_bytes: [[U8]]{}})
+            jobs.push(JetIncCoreHashJob{kind: 2, prefix: ^^pbuf.bytes, text: "", asset_names: [String]{}, asset_bytes: [[U8]]{}})
         } else {
             reader: cs.text.reader ?? return ""
             src: reader.read(cs.text.file) ?? return ""
@@ -4900,7 +4900,7 @@ jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
                 }
             }
             weights.push(w)
-            jobs.push(JetIncCoreHashJob{kind: 3, prefix: pbuf.bytes.move(), text: src.move(), asset_names: anames.move(), asset_bytes: abytes.move()})
+            jobs.push(JetIncCoreHashJob{kind: 3, prefix: ^^pbuf.bytes, text: ^^src, asset_names: ^^anames, asset_bytes: ^^abytes})
         }
     }
     cap: request.compiler_threads.cap ?? request.compiler_threads.cores
@@ -5198,9 +5198,9 @@ jet_inc_check_try_load: fn(request: CompileRequest, key: String) -[FS.Read]> Com
             host_log.send(ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
         }
     }
-    ^res: decoded.result.move()
-    res.comptime_inputs = decoded.inputs.move()
-    Val(res.move())
+    ^res: ^^decoded.result
+    res.comptime_inputs = ^^decoded.inputs
+    Val(^^res)
 }
 
 // Atomically persists a Layer 0 clean-check receipt under `key`.

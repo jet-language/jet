@@ -552,12 +552,12 @@ frames_place: fn(frames: ^shared.NativeFrames, address: Int, debug_info: [emissi
         return
     }
     rows: dwarf_mod.eh_frame(debug_info, lows, sizes, backend.X64DwarfSymbols{text: 0, abbrev: 0, line: 0, loclists: 0, addr: 0, rnglists: 0, functions: [Int]{}})
-    ^bytes: rows.bytes.move()
+    ^bytes: ^^rows.bytes
     loop rela in rows.relas {
         value: rela.addend - (address + rela.at)
         loop k in 0..<4 { bytes[rela.at + k] = U8{(value >> (8 * k)) & 0xff} }
     }
-    code: shared.NativeCode{address: address, bytes: bytes.move()}
+    code: shared.NativeCode{address: address, bytes: ^^bytes}
     shared.native_frames_index(^frames.fdes, code, frames.sections.len())
     frames.sections.push(code)
     frames.fdes.sort_by(fn(left: shared.NativeFde, right: shared.NativeFde) { left.start <=> right.start })
@@ -2688,7 +2688,7 @@ Session: struct {
     // Compile the expressions of the session with `evaluator`, and start
     // reading the image's code facts they are placed against (read_facts).
     evaluate_with: fn(^self, evaluator: ^^NativeEvaluator) {
-        self.evaluator = Val(evaluator.move())
+        self.evaluator = Val(^^evaluator)
         self.read_facts()
     }
 
@@ -3945,7 +3945,7 @@ Session: struct {
         }
         self.reserve()
         frames: self.backtrace() !! return Ok(Stop{kind: StopKind.Paused, reason: "attach", code: 0, frame: None})
-        loop (index, frame) in frames.move() {
+        loop (index, frame) in ^^frames {
             if shared.jet_frame(frame) {
                 self.selected = index
                 return Ok(Stop{kind: StopKind.Paused, reason: "attach", code: 0, frame: Val(frame)})
@@ -4115,7 +4115,7 @@ Session: struct {
                 found[own].column = call.column
             }
             loop k in 0..<found.len() { found[k].pc = frame.pc }
-            loop row in found.move() { shown.push(row) }
+            loop row in ^^found { shown.push(row) }
         }
         Ok(shown)
     }
@@ -4198,7 +4198,7 @@ Session: struct {
         }
         tasks.sort_by(fn(left: Task2, right: Task2) { left.id <=> right.id })
         ^rows: [TaskRow]{}
-        loop task in tasks.move() {
+        loop task in ^^tasks {
             on: task_thread(threads, task)
             ^registers: [Int]?{None}
             ^saved: false
@@ -4218,7 +4218,7 @@ Session: struct {
                 else -> "running"
             }
             current: on >= 0 && threads[on].id == stopped
-            rows.push(TaskRow{task: task.move(), state: state, current: current, registers: registers.move(), saved: saved})
+            rows.push(TaskRow{task: ^^task, state: state, current: current, registers: ^^registers, saved: saved})
         }
         Ok(rows)
     }
@@ -4238,10 +4238,10 @@ Session: struct {
         self.focus = None
         self.focus_saved = false
         rows: self.task_rows() !! return Err(err)
-        loop row in rows.move() {
+        loop row in ^^rows {
             if row.task.id != task { skip }
             saved: row.saved
-            if row.registers.move() == .Val(found) {
+            if ^^row.registers == .Val(found) {
                 self.focus = Val(found)
                 self.focus_saved = saved
                 return Ok(true)
@@ -5082,7 +5082,7 @@ Session: struct {
         ^shown: ""
         if place {
             value: self.evaluate(operand) !! return Ok(watch_refused("`{operand}` can't be watched: {err.message}"))
-            shown = value.shown.move()
+            shown = ^^value.shown
         }
         self.ready() !! return Err(err)
         frames: self.unwind() !! return Err(err)
@@ -5109,7 +5109,7 @@ Session: struct {
             self.numbered += 1
             self.ask(operand)
             self.watches.push(Watch{number: self.numbered, shown: "{operand}", address: 0, ty: found.ty, spans: [WatchSpan]{}, thread: self.trace.thread, cfa: frame.cfa, bytes: held, register: found.register, ranges: found.ranges.copy(), function: begins})
-            return Ok(Watched{number: self.numbered, shown: shown.move(), refused: ""})
+            return Ok(Watched{number: self.numbered, shown: ^^shown, refused: ""})
         }
         bytes: shared.bytes2(memory, found.address, size) ?? return Ok(watch_refused("`{operand}` can't be read here"))
         ^spans: watch_spans(found.address, size)
@@ -5140,7 +5140,7 @@ Session: struct {
         if !self.set_debug_register(7, watch_control(self.watches)) {
             return Err(Error{detail: "couldn't set the program's debug control register"})
         }
-        Ok(Watched{number: self.numbered, shown: shown.move(), refused: ""})
+        Ok(Watched{number: self.numbered, shown: ^^shown, refused: ""})
     }
 
     // Keep the watch on `place` just set, numbered as the last placed, for
@@ -6434,7 +6434,7 @@ Session: struct {
     seek_from: fn(^self, window: Int, mark: Mark, before: [Int]) -> Settled Error! {
         loop self.moves.len() > window + 1 { _: self.moves.pop() }
         was: self.moves.pop() ?? return Err(Error{detail: "the replay has no move {window} to go back from"})
-        self.moves.push(Move{word: "seek", armed: self.armed(), rules: self.ruled(), asks: was.asks.move(), watching: was.watching.move(), settle: false, mark: mark})
+        self.moves.push(Move{word: "seek", armed: self.armed(), rules: self.ruled(), asks: ^^was.asks, watching: ^^was.watching, settle: false, mark: mark})
         self.back(before)!
     }
 
@@ -6944,10 +6944,10 @@ Session: struct {
         cut: frames.len() - self.trail.outer
         if self.trail.outer > 0 && cut > 0 {
             ^own: [Frame]{}
-            loop (at, shown) in frames.move() {
+            loop (at, shown) in ^^frames {
                 if at >= cut { own.push(shown) }
             }
-            frames = own.move()
+            frames = ^^own
         }
         stack: shared.backtrace2(frames, indent: "  ", routines: false)
         // The write keeps its innermost Jet frame.
@@ -7031,9 +7031,9 @@ Session: struct {
             }
             .Err(failure) -> failed = Val(failure)
         }
-        self.env = other.env.move()
+        self.env = ^^other.env
         other.env = None
-        self.argv = other.argv.move()
+        self.argv = ^^other.argv
         other.argv = [String]{}
         other.close()
         if failed == .Val(failure) { return Err(failure) }
@@ -7270,7 +7270,7 @@ Session: struct {
     in_jet: fn(^self, reason: String, code: Int) -> Stop Error! {
         frames: self.backtrace() !! return Err(err)
         ^routines: [String]{}
-        loop (index, frame) in frames.move() {
+        loop (index, frame) in ^^frames {
             if shared.jet_frame(frame) {
                 self.selected = index
                 return Ok(Stop{kind: StopKind.Paused, reason: reason.copy(), code: code, frame: Val(frame), routines: routines.join(" > ")})

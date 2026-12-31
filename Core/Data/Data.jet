@@ -1696,17 +1696,17 @@ priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits,
 }
 
 priv query_narrowing_grouped: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -> [T] DataError!, count_by: ^^(fn(String, String, [String]) -> [{key: String, count: Int}]? DataError!)?) -> Query<T> {
-    wrapped: if count_by.move() == {
-        .Val(cb) -> Val(QueryCountCell{run: cb.move()})
+    wrapped: if ^^count_by == {
+        .Val(cb) -> Val(QueryCountCell{run: ^^cb})
         .None -> None
     }
-    Query<T>{__steps: steps.copy(), __one_shot: one_shot, __limits: limits.copy(), __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: run.move(), count_by: wrapped.move()}}, __take: None, __live: None}
+    Query<T>{__steps: steps.copy(), __one_shot: one_shot, __limits: limits.copy(), __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: ^^run, count_by: ^^wrapped}}, __take: None, __live: None}
 }
 
 // `query` maintained by watches as `live` says (QueryLive).
 priv query_live: fn<T>(base: ^^Query<T>, live: ^^Shared<QueryLive<T>>?) -> Query<T> {
-    ^out: base.move()
-    out.__live = live.move()
+    ^out: ^^base
+    out.__live = ^^live
     out
 }
 
@@ -1961,7 +1961,7 @@ LateEventDisposition: enum<T> {
 /// ```
 #__SendableCallback
 side_output: fn<T>(callback: ^^fn(T)) -> LateEventDisposition<T> {
-    LateEventDisposition.SideOutput(LateEventSink<T>{call: callback.move()})
+    LateEventDisposition.SideOutput(LateEventSink<T>{call: ^^callback})
 }
 
 StreamEvent: struct<T> {
@@ -1985,7 +1985,7 @@ StreamEventTime: struct<T> {
     /// ```
     #__SendableCallback
     key_by: fn<K: Equatable>(^^self, key: ^^fn(T) -> K) -> KeyedStream<K, T> {
-        KeyedStream<K, T>{events: stream_keyed<K, T>(self.events.move(), ^^key)}
+        KeyedStream<K, T>{events: stream_keyed<K, T>(^^self.events, ^^key)}
     }
 }
 
@@ -2016,7 +2016,7 @@ KeyedStream: struct<K: Equatable, T> {
         ^pending: [PendingWindow<T>]{}
         ^mark: 0
         ^has_mark: false
-        stream: self.events.move()
+        stream: ^^self.events
         loop keyed in stream {
             event_ns: stream_event_ns(keyed.event.event_time)
             was_late: has_mark && event_ns < mark
@@ -2035,7 +2035,7 @@ KeyedStream: struct<K: Equatable, T> {
                         break
                     }
                 }
-                if key_index == keys.len() { keys.push(keyed.key.move()) }
+                if key_index == keys.len() { keys.push(^^keyed.key) }
                 start_ns: event_ns /% width_ns * width_ns
                 ^position: pending.len()
                 ^joined: false
@@ -2050,14 +2050,14 @@ KeyedStream: struct<K: Equatable, T> {
                         break
                     }
                 }
-                if joined { pending[position].events.push(keyed.event.move()) } else {
-                    pending.insert(position, PendingWindow<T>{key_index: key_index, start_ns: start_ns, events: [StreamEvent<T>]{keyed.event.move()}})
+                if joined { pending[position].events.push(^^keyed.event) } else {
+                    pending.insert(position, PendingWindow<T>{key_index: key_index, start_ns: start_ns, events: [StreamEvent<T>]{^^keyed.event}})
                 }
             }
             // Each event belongs to one emitted or pending window.
-            active: pending.move()
+            active: ^^pending
             pending = [PendingWindow<T>]{}
-            loop open in active.move() {
+            loop open in ^^active {
                 end_ns: open.start_ns + width_ns
                 if end_ns <= mark {
                     emit(stream_finish_window<K, T>(keys, ^^open, end_ns))
@@ -2066,7 +2066,7 @@ KeyedStream: struct<K: Equatable, T> {
                 }
             }
         }
-        loop open in pending.move() {
+        loop open in ^^pending {
             end_ns: open.start_ns + width_ns
             emit(stream_finish_window<K, T>(keys, ^^open, end_ns))
         }
@@ -2131,7 +2131,7 @@ priv stream_finish_window: fn<K, T>(keys: [K], open: ^^PendingWindow<T>, end_ns:
         key: keys[open.key_index].copy(),
         start: time.from_unix_nanoseconds(open.start_ns),
         end: time.from_unix_nanoseconds(end_ns),
-        events: open.events.move(),
+        events: ^^open.events,
     }
 }
 
@@ -2824,7 +2824,7 @@ priv query_maintained: fn<T>(base: Query<T>) -> Bool {
 priv query_live_derived: fn<S, T>(base: Query<S>, derive: ^^fn([WatchEntry<S>]) -[]> [WatchEntry<T>] DataError!) -> Shared<QueryLive<T>>? {
     if !query_maintained<S>(base) { return None }
     source: base.copy()
-    cell: Shared{WatchDerive<S, T>{run: derive.move()}}
+    cell: Shared{WatchDerive<S, T>{run: ^^derive}}
     Val(Shared{QueryLive<T>{
         reader: None,
         steps: [WatchStep<T>]{},
@@ -2950,7 +2950,7 @@ priv watch_before: fn<T>(left: WatchEntry<T>, right: WatchEntry<T>) -> Bool {
 // Entries in stamp order put in watch_before order: one stable sort per
 // sort key, the first sort's first.
 priv watch_sorted: fn<T>(entries: ^^[WatchEntry<T>]) -> [WatchEntry<T>] {
-    ^out: entries.move()
+    ^out: ^^entries
     if out.len() == 0 { return out }
     sorts: out[0].keys.len()
     loop step in 0..<sorts {
@@ -3030,7 +3030,7 @@ priv watch_derive: fn<S, T>(view: ^^WatchView<S>, derive: Shared<WatchDerive<S, 
     recomputed: view.recomputed
     retained_rows: view.retained_rows
     target: base.copy()
-    inner: view.move()
+    inner: ^^view
     Ok(
         WatchView<T>{
             entries: entries,
@@ -3065,7 +3065,7 @@ priv WatchJoinState: struct<T, U> {
 // A join's source: it holds both sides' results, refreshes both, and joins
 // them again when either changed, which is the join's next revision.
 priv watch_join: fn<T, U, O>(left: ^^WatchSource<T>, right: ^^WatchSource<U>, join: Shared<WatchJoin<T, U, O>>) -> WatchSource<O> {
-    sources: Shared{WatchPair<T, U>{left: left.move(), right: right.move()}}
+    sources: Shared{WatchPair<T, U>{left: ^^left, right: ^^right}}
     state: Shared{WatchJoinState<T, U>{left: [WatchEntry<T>]{}, right: [WatchEntry<U>]{}, left_revision: 0, right_revision: 0, revision: 0}}
     initial_sources: sources.copy()
     initial_state: state.copy()
@@ -3120,8 +3120,8 @@ priv watch_join_view: fn<T, U, O>(left: ^^WatchView<T>, right: ^^WatchView<U>, p
     recomputed: left.recomputed || right.recomputed
     retained_rows: left.retained_rows + right.retained_rows
     target: state.copy()
-    left_view: left.move()
-    right_view: right.move()
+    left_view: ^^left
+    right_view: ^^right
     Ok(
         WatchView<O>{
             entries: entries,
@@ -3199,7 +3199,7 @@ priv group_live: fn<T, K: Comparable, V>(grouped: DataGroupedQuery<T, K>, value_
     cell: grouped.__query.__live.copy() ?? return None
     live: cell.guard_read()
     reader: live.value.reader.copy() ?? return None
-    plan: GroupWatchPlan<T, K, V>{reader: reader, steps: live.value.steps.copy(), key: grouped.__key.copy(), value: value_cell.copy(), aggregate: Shared{QueryKeyCell<[V], V>{key: aggregate.move()}}, operation: operation.copy(), mode: mode.copy(), limits: grouped.__query.__limits.copy()}
+    plan: GroupWatchPlan<T, K, V>{reader: reader, steps: live.value.steps.copy(), key: grouped.__key.copy(), value: value_cell.copy(), aggregate: Shared{QueryKeyCell<[V], V>{key: ^^aggregate}}, operation: operation.copy(), mode: mode.copy(), limits: grouped.__query.__limits.copy()}
     Val(Shared{QueryLive<Group<K, V>>{reader: None, steps: [WatchStep<Group<K, V>>]{}, derived: Val(Shared{WatchFactory<Group<K, V>>{make: fn() { Val(watch_group<T, K, V>(plan)) }}})}})
 }
 
@@ -3318,7 +3318,7 @@ priv group_watch_find: fn<K: Comparable>(keys: [K], key: K) -> Int {
 // Reduces the `touched` groups again and gives every group, with a commit
 // that publishes `groups` as the source's state.
 priv watch_group_view: fn<T, K: Comparable, V>(reduced: ^^GroupWatchState<K, V>, touched: [K], plan: GroupWatchPlan<T, K, V>, state: Shared<GroupWatchState<K, V>>, mode: String, recomputed: Bool, retained_rows: Int) -> WatchView<Group<K, V>> DataError! {
-    ^groups: reduced.move()
+    ^groups: ^^reduced
     ^marked: [Bool]{}
     loop _ in 0..<groups.keys.len() { marked.push(false) }
     loop group_key in touched {
@@ -3340,7 +3340,7 @@ priv watch_group_view: fn<T, K: Comparable, V>(reduced: ^^GroupWatchState<K, V>,
     }
     revision: groups.revision
     target: state.copy()
-    published: groups.move()
+    published: ^^groups
     Ok(
         WatchView<Group<K, V>>{entries: entries, revision: revision, mode: mode.copy(), recomputed: recomputed, changed: true, retained_rows: retained_rows, commit: fn() {
             target.guard_edit().value = published.copy()

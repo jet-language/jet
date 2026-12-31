@@ -306,7 +306,7 @@ link_bind_write: fn(c: ^common.LinkContext, exe: ^common.X64Executable, view: Li
     common.link_zone_write(c, ^out, l, view.program_base)
     ^in_place: common.link_no_pieces()
     common.link_write_contents(^c, ^out, l, view.program_base, ^in_place)
-    exe.tail = out.move()
+    exe.tail = ^^out
     elf
 }
 
@@ -491,14 +491,14 @@ link_bind_symbols: fn(out: ^[U8], origin: Int, headers: ^[common.LinkSectionHead
 
 // The executable whose file is `bytes`.
 x64_executable_whole: fn(bytes: ^^[U8]) -> common.X64Executable {
-    common.X64Executable{image: [U8]{}, image_path: "", image_stamp: [Int]{}, image_at: 0, image_end: 0, image_gap_at: 0, image_gap: 0, patch_at: [Int]{}, patch_bytes: [[U8]]{}, tail_at: 0, tail: bytes.move(), debug_file: [U8]{}, build_id: [U8]{}}
+    common.X64Executable{image: [U8]{}, image_path: "", image_stamp: [Int]{}, image_at: 0, image_end: 0, image_gap_at: 0, image_gap: 0, patch_at: [Int]{}, patch_bytes: [[U8]]{}, tail_at: 0, tail: ^^bytes, debug_file: [U8]{}, build_id: [U8]{}}
 }
 
 // The executable a split link wrote (x64_link_executable_split).
 x64_executable_split: fn(linked: ^^common.X64SplitExecutableResult) -> common.X64Executable {
-    ^exe: x64_executable_whole(linked.bytes.move())
-    exe.debug_file = linked.debug_file.move()
-    exe.build_id = linked.build_id.move()
+    ^exe: x64_executable_whole(^^linked.bytes)
+    exe.debug_file = ^^linked.debug_file
+    exe.build_id = ^^linked.build_id
     exe
 }
 
@@ -604,7 +604,7 @@ x64_runtime_image_defines: fn(images: ^[[U8]], gap_at: Int, gap: Int, names: [St
     ^found: [Bool]{}
     if images.len() == 0 { return found }
     image: images.remove(0, .Slot) ?? return found
-    ^c: common.link_context([[U8]]{[U8]{}, image.move()}, common.LINK_RUN_BASE)
+    ^c: common.link_context([[U8]]{[U8]{}, ^^image}, common.LINK_RUN_BASE)
     view: link_image_view(^c, 1, gap_at, gap)
     loop row in rows { found.push(c.errors.len() == 0 && link_image_defines(c, view, names[row])) }
     images.push(c.bufs.remove(1, .Slot) ?? [U8]{})
@@ -620,7 +620,7 @@ x64_runtime_image_defines: fn(images: ^[[U8]], gap_at: Int, gap: Int, names: [St
 x64_runtime_image_export: fn(images: ^[[U8]], gap_at: Int, gap: Int, name: String) -> Int? {
     if images.len() == 0 { return None }
     image: images.remove(0, .Slot) ?? return None
-    ^c: common.link_context([[U8]]{[U8]{}, image.move()}, common.LINK_RUN_BASE)
+    ^c: common.link_context([[U8]]{[U8]{}, ^^image}, common.LINK_RUN_BASE)
     view: link_image_view(^c, 1, gap_at, gap)
     ^found: Int?{None}
     if c.errors.len() == 0 {
@@ -646,9 +646,9 @@ x64_runtime_image_export: fn(images: ^[[U8]], gap_at: Int, gap: Int, name: Strin
 
 link_bind_bytes: fn(bound: ^^X64BindResult) -> common.X64ExecutableResult {
     if bound.errors.len() > 0 {
-        return common.X64ExecutableResult{bytes: [U8]{}, errors: bound.errors.move()}
+        return common.X64ExecutableResult{bytes: [U8]{}, errors: ^^bound.errors}
     }
-    common.X64ExecutableResult{bytes: common.x64_executable_bytes(bound.executable.move()), errors: [String]{}}
+    common.X64ExecutableResult{bytes: common.x64_executable_bytes(^^bound.executable), errors: [String]{}}
 }
 
 // A bind that failed: its errors, and the image (input 1) as the
@@ -661,11 +661,11 @@ link_bind_failure: fn(c: ^common.LinkContext) -> X64BindResult {
         errors.push(c.errors.pop() ?? "")
     }
     errors.reverse()
-    X64BindResult{executable: exe.move(), errors: errors.move()}
+    X64BindResult{executable: ^^exe, errors: ^^errors}
 }
 
 link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, gap: Int, program_base: Int?, debug_info: Bool) -> X64BindResult {
-    ^c: common.link_context([[U8]]{program.move(), image.move()}, common.LINK_RUN_BASE)
+    ^c: common.link_context([[U8]]{^^program, ^^image}, common.LINK_RUN_BASE)
     ^view: link_image_view(^c, 1, gap_at, gap)
     if c.errors.len() > 0 { return link_bind_failure(^c) }
     if program_base == .Val(chosen) {
@@ -760,7 +760,7 @@ link_bind_image: fn(name: String, program: ^^[U8], image: ^^[U8], gap_at: Int, g
     exe.patch_bytes.push(elf)
     // The image (input 1) moves out of the context: the executable's image part.
     exe.image = c.bufs.remove(1, .Slot) ?? [U8]{}
-    X64BindResult{executable: exe.move(), errors: [String]{}}
+    X64BindResult{executable: ^^exe, errors: [String]{}}
 }
 
 common: module {
@@ -835,11 +835,11 @@ x64_executable_header: fn(exe: X64Executable) -> [U8] {
 
 // The file of `exe`, whose image part is whole (x64_executable_complete).
 x64_executable_bytes: fn(exe: ^^X64Executable) -> [U8] {
-    if exe.image_end == 0 { return exe.tail.move() }
+    if exe.image_end == 0 { return ^^exe.tail }
     if exe.image_gap > 0 {
         panic("x64_executable_bytes: the image part of {exe.image_path} was read without its loaded segments")
     }
-    ^whole: exe.move()
+    ^whole: ^^exe
     if whole.image_symbols_left {
         named: link_bind_named_tail(whole, whole.image, 0, 0) ?? panic("x64_executable_bytes: the runtime image {whole.image_path} or its program part has no symbol table")
         whole.tail = named

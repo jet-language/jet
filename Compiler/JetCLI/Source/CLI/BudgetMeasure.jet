@@ -111,7 +111,7 @@ budget_base: fn(located: ^^pipeline.BudgetSpec2, provider: ^^canonical_json.Cano
         },
     )
     compared: budget_comparison(spec, direction)!
-    comparison_json: compared.json.move()
+    comparison_json: ^^compared.json
     enforcement: if spec.enforcement == "Warn" { budget_mod.PerfEnforcement.Warn } else { budget_mod.PerfEnforcement.Fail }
     enforcement_text: budget_specs.budget_ascii_lower(spec.enforcement)
     applies: budget_report_mod.perf_report_object_new(
@@ -167,7 +167,7 @@ budget_base: fn(located: ^^pipeline.BudgetSpec2, provider: ^^canonical_json.Cano
             context_key: "",
             samples: [budget_mod.PerfRational]{},
             percentile: percentile,
-            comparison: compared.engine.move(),
+            comparison: ^^compared.engine,
             direction: direction,
             enforcement: enforcement,
         },
@@ -273,14 +273,14 @@ budget_evidence: fn(root: String, evidence_id: String, content: canonical_json.C
         pooled.extend(samples)
     }
     history: if found.ids.len() == 0 { canonical_json.CanonicalJSON.Null } else {
-        budget_report_mod.perf_report_object_new([canonical_json.JSONField]{canonical_json.JSONField{key: "report_ids", value: budget_ids(found.ids)}, canonical_json.JSONField{key: "state_id", value: canonical_json.CanonicalJSON.String(found.state_id.move())}})
+        budget_report_mod.perf_report_object_new([canonical_json.JSONField]{canonical_json.JSONField{key: "report_ids", value: budget_ids(found.ids)}, canonical_json.JSONField{key: "state_id", value: canonical_json.CanonicalJSON.String(^^found.state_id)}})
     }
     // The trend reads oldest first; everything else newest first.
     found.ids.reverse()
     estimators.reverse()
     trend: budget_trend(found.ids, estimators, row.direction)!
     found.ids.reverse()
-    ^why: found.problem.move()
+    ^why: ^^found.problem
     if fact.baseline == .Val(baseline) {
         if {
             why != "" -> {}
@@ -294,7 +294,7 @@ budget_evidence: fn(root: String, evidence_id: String, content: canonical_json.C
         pooled = [budget_mod.PerfRational]{}
         if !(bootstrap && kind == "AbsoluteFrom" && row.samples.len() >= BUDGET_MIN_SAMPLES) {
             outcome: if row.enforcement == budget_mod.PerfEnforcement.Warn { budget_mod.PerfPolicyOutcome.Warn } else { budget_mod.PerfPolicyOutcome.Fail }
-            return Ok(BudgetEvidence{history: history, baseline: canonical_json.CanonicalJSON.Null, trend: trend, ids: found.ids.move(), stale: found.stale, point: None, lower95: None, upper95: None, evidence: budget_mod.PerfEvidence.Unavailable, outcome: outcome, reason: why})
+            return Ok(BudgetEvidence{history: history, baseline: canonical_json.CanonicalJSON.Null, trend: trend, ids: ^^found.ids, stale: found.stale, point: None, lower95: None, upper95: None, evidence: budget_mod.PerfEvidence.Unavailable, outcome: outcome, reason: why})
         }
     }
     policy: if fact.baseline == None { None } else { Val(budget_mod.PerfMeasurementPolicy{bootstrap_resamples: BUDGET_RESAMPLES, lower_rank: BUDGET_LOWER_RANK, upper_rank: BUDGET_UPPER_RANK}) }
@@ -314,7 +314,7 @@ budget_evidence: fn(root: String, evidence_id: String, content: canonical_json.C
         decided.evidence == budget_mod.PerfEvidence.Unavailable -> "the baseline's estimator is zero, so nothing can be relative to it"
         else -> budget_compared_text(row, decided, found.ids)!
     }
-    Ok(BudgetEvidence{history: history, baseline: baseline, trend: trend, ids: found.ids.move(), stale: found.stale, point: Val(decided.point.move()), lower95: decided.lower95.move(), upper95: decided.upper95.move(), evidence: decided.evidence.move(), outcome: decided.outcome.move(), reason: reason})
+    Ok(BudgetEvidence{history: history, baseline: baseline, trend: trend, ids: ^^found.ids, stale: found.stale, point: Val(^^decided.point), lower95: ^^decided.lower95, upper95: ^^decided.upper95, evidence: ^^decided.evidence, outcome: ^^decided.outcome, reason: reason})
 }
 
 // One measurement object: the row's fields, and its history, baseline and
@@ -652,7 +652,7 @@ budget_build: fn(root: String, ordered: ^^[pipeline.BudgetSpec2], facts: pipelin
     prefix: join(root, "")
     ^measured: [BudgetMeasured]{}
     ^note: ""
-    loop row in ordered.move() {
+    loop row in ^^ordered {
         provider: budget_provider(row.spec.provider, "")!
         note = budget_unknown_note(provider)  // every budget runs on this one machine.
         ^base: budget_base(^^row, ^^provider, package, prefix, profile)!
@@ -694,7 +694,7 @@ budget_build: fn(root: String, ordered: ^^[pipeline.BudgetSpec2], facts: pipelin
     ^pass: 0
     ^warn: 0
     ^fail: 0
-    loop row in measured.move() {
+    loop row in ^^measured {
         evaluation: budget_evidence(root, evidence_id, comparable, row, bootstrap, at)!
         if evaluation.outcome == {
             .Pass -> { pass += 1 }
@@ -712,33 +712,33 @@ budget_build: fn(root: String, ordered: ^^[pipeline.BudgetSpec2], facts: pipelin
                 canonical_json.JSONField{key: "upper95", value: budget_bound_json(evaluation.upper95)},
             },
         )
-        measurements.push(budget_measurement(row, evaluation.history.move(), evaluation.baseline.move(), ^^decision))
-        spec: row.located.spec.move()
+        measurements.push(budget_measurement(row, ^^evaluation.history, ^^evaluation.baseline, ^^decision))
+        spec: ^^row.located.spec
         id: "{spec.role}:{spec.name}"
         unit: budget_metric_unit(spec.metric)
         results.push(
             BudgetResult{
                 id: id,
-                name: spec.name.move(),
-                source: row.source.move(),
-                path: row.located.source_path.move(),
+                name: ^^spec.name,
+                source: ^^row.source,
+                path: ^^row.located.source_path,
                 line: row.located.line,
                 column: row.located.column,
-                metric: row.metric.move(),
-                metric_label: spec.metric.move(),
+                metric: ^^row.metric,
+                metric_label: ^^spec.metric,
                 unit: unit,
-                direction: row.direction.move(),
-                comparison: row.comparison_json.move(),
-                point: evaluation.point.move(),
-                lower95: evaluation.lower95.move(),
-                upper95: evaluation.upper95.move(),
-                trend: evaluation.trend.move(),
-                outcome: evaluation.outcome.move(),
-                evidence: evaluation.evidence.move(),
-                enforcement: row.enforcement.move(),
-                reason: evaluation.reason.move(),
+                direction: ^^row.direction,
+                comparison: ^^row.comparison_json,
+                point: ^^evaluation.point,
+                lower95: ^^evaluation.lower95,
+                upper95: ^^evaluation.upper95,
+                trend: ^^evaluation.trend,
+                outcome: ^^evaluation.outcome,
+                evidence: ^^evaluation.evidence,
+                enforcement: ^^row.enforcement,
+                reason: ^^evaluation.reason,
                 stale: evaluation.stale,
-                baseline_ids: evaluation.ids.move(),
+                baseline_ids: ^^evaluation.ids,
             },
         )
     }

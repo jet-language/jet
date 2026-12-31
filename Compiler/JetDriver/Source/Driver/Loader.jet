@@ -275,13 +275,13 @@ root_policies2: fn(request: shared4.CompileRequest, catalog: shared4.SourceCatal
         }
     }
     // One root: every unit takes the one row.
-    if catalog.co_root_packages.len() == 0 { return [[foundation.PolicyDeclaration]]{entry_policy.move()} }
+    if catalog.co_root_packages.len() == 0 { return [[foundation.PolicyDeclaration]]{^^entry_policy} }
     ^roots: [String]{catalog.entry_package_identity.copy()}
     loop co_package in catalog.co_root_packages {
         // copy: the catalog keeps its root list; this one holds each root once.
         if co_package != "" && !roots.contains(co_package) { roots.push(co_package.copy()) }
     }
-    if roots.len() == 1 { return [[foundation.PolicyDeclaration]]{entry_policy.move()} }
+    if roots.len() == 1 { return [[foundation.PolicyDeclaration]]{^^entry_policy} }
     // From here on a workspace check has two roots or more, and each row of
     // `policies` is a chain of its own.
     ^policies: [loop _ in 0..<catalog.packages.len() + 1 { [foundation.PolicyDeclaration]{} }]
@@ -307,7 +307,7 @@ root_policies2: fn(request: shared4.CompileRequest, catalog: shared4.SourceCatal
         // copy: the last row takes the entry package's chain; any other row no root holds keeps its own.
         if !held[index] { policies[index] = entry_policy.copy() }
     }
-    policies[catalog.packages.len()] = entry_policy.move()
+    policies[catalog.packages.len()] = ^^entry_policy
     policies
 }
 
@@ -450,24 +450,24 @@ load_walk: fn(
         embedded_entry: request.core_entry && source_unit_index == (entry_index ?? -1)
         importer_core: embedded || is_runtime_entry || embedded_entry
         ^deferred: [shared4.ScopedImport]{}
-        shared4.take_line_starts(^source_units[source_unit_index].source_segments, parsed_unit.line_starts.move())
+        shared4.take_line_starts(^source_units[source_unit_index].source_segments, ^^parsed_unit.line_starts)
         // The runtime builds the image on which Core initializers run. Keep
         // explicit imports and paths, but do not speculate about receivers
         // from spellings, including in deferred bodies of its dependencies.
         demand: if request.runtime_library {
             ^explicit: shared4.empty_core_identifier_demand()
-            explicit.core_paths = parsed_unit.demand.core_paths.move()
-            explicit.move()
+            explicit.core_paths = ^^parsed_unit.demand.core_paths
+            ^^explicit
         } else {
-            parsed_unit.demand.move()
+            ^^parsed_unit.demand
         }
-        ^words: parsed_unit.words.move()
-        lazy_bodies: parsed_unit.lazy.move()
-        lazy_item_ends: parsed_unit.item_ends.move()
+        ^words: ^^parsed_unit.words
+        lazy_bodies: ^^parsed_unit.lazy
+        lazy_item_ends: ^^parsed_unit.item_ends
         lazy_holds: parsed_unit.holds
-        lazy_ready: parsed_unit.ready_regions.move()
-        held_ready: parsed_unit.ready_held.move()
-        unit_mentions: parsed_unit.mentions.move()
+        lazy_ready: ^^parsed_unit.ready_regions
+        held_ready: ^^parsed_unit.ready_held
+        unit_mentions: ^^parsed_unit.mentions
         // Discover package sources for tests, entry selection and coherence.
         // Discovery grants no names; only imports create dependency edges.
         // The build plan's staging compile (build_entry_reach) loads the
@@ -493,7 +493,7 @@ load_walk: fn(
                 .None -> true
             }
         }
-        ^parse_result: parsed_unit.parsed.move()
+        ^parse_result: ^^parsed_unit.parsed
         // Runtime member imports consult shared rows only on the load thread.
         if importer_core {
             shared4.core_runtime_member_imports(^compilation_names, ^parse_result.program, request.core_sources)
@@ -510,7 +510,7 @@ load_walk: fn(
         }
         // Moved out, then the field reset: a plain `.move()` out of the field
         // would copy the whole program.
-        ^program: parse_result.program.move()
+        ^program: ^^parse_result.program
         if !embedded { program.tables.package_naming = shared4.package_naming2(packages, unit.root_index) }
         policy_ok: if importer_core || shared4.has_errors2(parse_result.diagnostics) { true } else { shared4.load_policy(^program, root_policies[shared4.unit_policy_row(root_policies, unit.root_index)], unit.path, ^diagnostics) }
         if !policy_ok {
@@ -528,9 +528,9 @@ load_walk: fn(
             if request.eval_entry { direct_mod.eval_entry_show(^compilation_names, ^program) }
             bound_providers: shared4.bind_target_providers(^compilation_names, ^program, shared4.machine_profile2(packages, unit.root_index))
             if bound_providers.len() > 0 && words != None {
-                ^spelled: words.move() ?? shared4.unit_no_words()
+                ^spelled: ^^words ?? shared4.unit_no_words()
                 shared4.target_provider_spell(^spelled, bound_providers)
-                words = Val(spelled.move())
+                words = Val(^^spelled)
             }
         }
         if !embedded && !request.runtime_library {
@@ -548,9 +548,9 @@ load_walk: fn(
                     }
                 }
                 if words != None {
-                    ^spelled: words.move() ?? shared4.unit_no_words()
+                    ^spelled: ^^words ?? shared4.unit_no_words()
                     shared4.test_fault_provider_spell(^spelled, ^^fault_providers)
-                    words = Val(spelled.move())
+                    words = Val(^^spelled)
                 }
             }
         }
@@ -1141,14 +1141,14 @@ load_walk: fn(
         unit_words: words ?? shared4.unit_no_words()
         // copy: reach admits the same rows from unit_words below.
         if unit_words.held.len() > 0 {
-            held_modules.push(shared4.ReachHeldModule{loaded: modules.len(), declarations: unit_words.held.copy(), ready: held_ready.move()})
+            held_modules.push(shared4.ReachHeldModule{loaded: modules.len(), declarations: unit_words.held.copy(), ready: ^^held_ready})
         }
         if lazy_bodies.len() > 0 {
             lazy_modules.push(
                 shared4.CoreLazyModule{
                     loaded: modules.len(),
-                    bodies: lazy_bodies.move(),
-                    item_ends: lazy_item_ends.move(),
+                    bodies: ^^lazy_bodies,
+                    item_ends: ^^lazy_item_ends,
                     holds: lazy_holds,
                     block_spans: program.block_spans.len(),
                     else_arms: program.else_arms.len(),
@@ -1158,7 +1158,7 @@ load_walk: fn(
                     policy_declarations: program.policy_declarations.len(),
                     applied_rules: program.applied_rules.len(),
                     rule_facts: program.rule_facts.len(),
-                    ready: lazy_ready.move(),
+                    ready: ^^lazy_ready,
                 },
             )
         }
@@ -1174,7 +1174,7 @@ load_walk: fn(
         // Pushed last, so the loop reads its own program instead of a copy of
         // the module row's.
         modules.push(shared4.loaded_module2(source_unit_index, unit, module_identity, program, declared_modules.get(source_unit_index) ?? ""))
-        modules[modules.len() - 1].units_mentions = unit_mentions.move()
+        modules[modules.len() - 1].units_mentions = ^^unit_mentions
         loop import_diagnostic_index in import_diagnostic_start..<diagnostics.len() {
             diagnostics[import_diagnostic_index] = diagnostic_mod.with_source_path(diagnostics[import_diagnostic_index].copy(), unit.path, 0)
         }
@@ -1220,7 +1220,7 @@ relative_import: fn(from: String, to: String, extension: Bool{false}) -> String 
         parts.push("..")
         ups -= 1
     }
-    loop (index, part) in to_parts.move() {
+    loop (index, part) in ^^to_parts {
         if index >= common { parts.push(part) }
     }
     joined: parts.join("/")
@@ -1308,19 +1308,19 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     if has_errors2(diagnostics) {
         fill_line_starts(request, ^catalog.source_units)
         return LoadResult{
-            package_identity: catalog.entry_package_identity.move(),
-            packages: catalog.packages.move(),
-            source_units: catalog.source_units.move(),
+            package_identity: ^^catalog.entry_package_identity,
+            packages: ^^catalog.packages,
+            source_units: ^^catalog.source_units,
             entry_source_identity: "",
             entry_module_identity: names.module_none(),
-            deferred_entries: catalog.deferred_entries.move(),
-            module_table: table.move(),
+            deferred_entries: ^^catalog.deferred_entries,
+            module_table: ^^table,
             modules: [LoadedModule]{},
             imports: [shared3.RegistrationImportEdge]{},
             source_files: [source_file.SourceFile]{},
             generated_source_files: [source_file.SourceFile]{},
-            diagnostics: diagnostics.move(),
-            failed_stage: failed_stage.move(),
+            diagnostics: ^^diagnostics,
+            failed_stage: ^^failed_stage,
             complete: false,
         }
     }
@@ -1442,7 +1442,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     if held_parsed.count < 0 || held_parsed.problem != None {
         failed_stage = set_failed_stage(failed_stage, Stage.Parse)
     }
-    ^internal_problem: held_parsed.problem.move()
+    ^internal_problem: ^^held_parsed.problem
     ^fragments: held_parsed.fragments
     ^fragment_bytes: held_parsed.fragment_bytes
     ^fragment_reads: held_parsed.fragment_reads
@@ -1468,7 +1468,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
         if restore.problem == .Val(_) {
             failed_stage = set_failed_stage(failed_stage, Stage.Parse)
         }
-        internal_problem = restore.problem.move()
+        internal_problem = ^^restore.problem
         fragments += restore.fragments
         fragment_bytes += restore.fragment_bytes
         fragment_reads += restore.fragment_reads
@@ -1560,30 +1560,30 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     trace_step_end(request.trace_sink, "load.finish", modules.len())
     trace_step_begin(request.trace_sink, "load.handoff")
     result: LoadResult{
-        package_identity: catalog.entry_package_identity.move(),
-        packages: catalog.packages.move(),
-        source_units: source_units.move(),
-        entry_source_identity: entry_source_identity.move(),
+        package_identity: ^^catalog.entry_package_identity,
+        packages: ^^catalog.packages,
+        source_units: ^^source_units,
+        entry_source_identity: ^^entry_source_identity,
         entry_module_identity: entry_module_identity,
-        co_roots: co_roots.move(),
-        deferred_entries: catalog.deferred_entries.move(),
-        module_table: table.move(),
-        compilation_names: compilation_names.move(),
-        modules: modules.move(),
-        imports: resolved_imports.move(),
-        source_files: provenance.files.move(),
-        generated_source_files: generated_records.move(),
-        diagnostics: diagnostics.move(),
-        failed_stage: failed_stage.move(),
+        co_roots: ^^co_roots,
+        deferred_entries: ^^catalog.deferred_entries,
+        module_table: ^^table,
+        compilation_names: ^^compilation_names,
+        modules: ^^modules,
+        imports: ^^resolved_imports,
+        source_files: ^^provenance.files,
+        generated_source_files: ^^generated_records,
+        diagnostics: ^^diagnostics,
+        failed_stage: ^^failed_stage,
         complete: complete,
-        boundary_facts: boundary_facts.move(),
-        internal_problem: internal_problem.move(),
-        run_member_paths: run_member_paths.move(),
+        boundary_facts: ^^boundary_facts,
+        internal_problem: ^^internal_problem,
+        run_member_paths: ^^run_member_paths,
         spells_program: spells_program,
-        reach: if request.keep_reach { Val(reach.move()) } else { None },
+        reach: if request.keep_reach { Val(^^reach) } else { None },
     }
     trace_step_end(request.trace_sink, "load.handoff", result.modules.len())
-    result.move()
+    ^^result
 }
 
 // The row of `policies` (jet_driver_root_policies) a unit of authority root

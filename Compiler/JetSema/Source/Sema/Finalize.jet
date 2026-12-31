@@ -50,19 +50,19 @@ priv pack_reads: fn(rows: ^^[shared3.NameReferenceFact]) -> PackedReads {
     ^latest: [U32:Int]{}
     packed.reads.try_reserve(rows.len()) !! ()
     ^last_body: -1
-    loop fact in rows.move() {
+    loop fact in ^^rows {
         id: fact.symbol.id.id
         ^slot: latest.get(id) ?? -1
         if slot < 0 || !referent_same(packed.symbols[slot], fact.symbol) {
             slot = packed.symbols.len()
             latest[id] = slot
-            packed.symbols.push(fact.symbol.move())
+            packed.symbols.push(^^fact.symbol)
         }
         if last_body < 0 || packed.bodies[last_body] != fact.body {
             last_body = packed.bodies.len()
-            packed.bodies.push(fact.body.move())
+            packed.bodies.push(^^fact.body)
         }
-        packed.reads.push(PackedRead{span: fact.span, symbol: slot, kind: fact.kind.move(), body: last_body})
+        packed.reads.push(PackedRead{span: fact.span, symbol: slot, kind: ^^fact.kind, body: last_body})
     }
     packed
 }
@@ -88,7 +88,7 @@ priv PackReadDone: struct {
 }
 
 priv pack_read_part: fn(jobs: ^^[PackReadJob]) -> [PackReadDone] {
-    ^pending: jobs.move()
+    ^pending: ^^jobs
     ^out: [PackReadDone]{}
     out.try_reserve(pending.len()) !! ()
     loop i in 0..<pending.len() {
@@ -134,7 +134,7 @@ priv pack_reads_modules: fn(modules: ^[shared3.GraphModuleResult], threads: thre
             packed: pack_reads(replace(^modules[i].name_references, [shared3.NameReferenceFact]{}))
             read_count += packed.reads.len()
             symbol_count += packed.symbols.len()
-            reserved[i] = packed.move()
+            reserved[i] = ^^packed
         }
         return reserved
     }
@@ -153,7 +153,7 @@ priv pack_reads_modules: fn(modules: ^[shared3.GraphModuleResult], threads: thre
     loop a in 0..<active.len() {
         idx: active[a]
         rows: replace(^modules[idx].name_references, [shared3.NameReferenceFact]{})
-        parts[part_for[a]].push(PackReadJob{index: idx, rows: rows.move()})
+        parts[part_for[a]].push(PackReadJob{index: idx, rows: ^^rows})
     }
     ^non_empty: [[PackReadJob]]{}
     loop p in 0..<parts.len() {
@@ -171,7 +171,7 @@ priv pack_reads_modules: fn(modules: ^[shared3.GraphModuleResult], threads: thre
             packed: replace(^done_parts[pi][ri].packed, PackedReads{})
             read_count += packed.reads.len()
             symbol_count += packed.symbols.len()
-            reserved[idx] = packed.move()
+            reserved[idx] = ^^packed
         }
     }
     done_parts.clear()
@@ -189,7 +189,7 @@ priv UnpackReadDone: struct {
 }
 
 priv unpack_read_part: fn(jobs: ^^[UnpackReadJob]) -> [UnpackReadDone] {
-    ^pending: jobs.move()
+    ^pending: ^^jobs
     ^out: [UnpackReadDone]{}
     out.try_reserve(pending.len()) !! ()
     loop i in 0..<pending.len() {
@@ -217,7 +217,7 @@ priv unpack_read_parts: fn(parts: ^[[UnpackReadJob]], done: ^[[UnpackReadDone]])
 }
 
 priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.GraphModuleResult], threads: threads_mod.CompilerThreads) {
-    ^owned: reserved.move()
+    ^owned: ^^reserved
     ^active: [Int]{}
     ^weights: [Int]{}
     ^total_reads: 0
@@ -252,7 +252,7 @@ priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.Grap
     loop a in 0..<active.len() {
         idx: active[a]
         packed: replace(^owned[idx], PackedReads{})
-        parts[part_for[a]].push(UnpackReadJob{index: idx, packed: packed.move()})
+        parts[part_for[a]].push(UnpackReadJob{index: idx, packed: ^^packed})
     }
     owned.clear()
     ^non_empty: [[UnpackReadJob]]{}
@@ -269,7 +269,7 @@ priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.Grap
         loop ri in 0..<done_parts[pi].len() {
             idx: done_parts[pi][ri].index
             rows: replace(^done_parts[pi][ri].rows, [shared3.NameReferenceFact]{})
-            modules[idx].name_references = rows.move()
+            modules[idx].name_references = ^^rows
         }
     }
     done_parts.clear()
@@ -282,7 +282,7 @@ priv unpack_reads_modules: fn(reserved: ^^[PackedReads], modules: ^[shared3.Grap
     loop i in 0..<5 {
         ^referent: symbol.copy()
         if i == 2 { referent.owner = "right" }
-        rows.push(shared3.NameReferenceFact{span: foundation.Span{start: i, end: i + 1}, symbol: referent.move(), kind: if i == 1 { None } else { Val(types_mod.SymbolKind.Local) }, body: if i == 2 { "second" } else { "first" }})
+        rows.push(shared3.NameReferenceFact{span: foundation.Span{start: i, end: i + 1}, symbol: ^^referent, kind: if i == 1 { None } else { Val(types_mod.SymbolKind.Local) }, body: if i == 2 { "second" } else { "first" }})
     }
     packed: pack_reads(rows.copy())
     assert_eq(packed.symbols.len(), 3)
@@ -332,13 +332,13 @@ remap_module_parts: fn(parts: ^[[ModuleRemapJob]], done: ^[[ModuleRemapDone]]) {
 
 // One worker partition: remaps every module in `jobs` in place.
 remap_module_part: fn(jobs: ^^[ModuleRemapJob]) -> [ModuleRemapDone] {
-    ^pending: jobs.move()
+    ^pending: ^^jobs
     ^out: [ModuleRemapDone]{}
     out.try_reserve(pending.len()) !! ()
     loop i in 0..<pending.len() {
         remap_module_types(^pending[i].module, pending[i].remap)
         done_mod: replace(^pending[i].module, shared3.graph_module_result_empty())
-        out.push(ModuleRemapDone{index: pending[i].index, module: done_mod.move()})
+        out.push(ModuleRemapDone{index: pending[i].index, module: ^^done_mod})
     }
     pending.clear()
     out
@@ -416,12 +416,12 @@ remap_module_types: fn(module_result: ^shared3.GraphModuleResult, remap: foundat
 // comptime run's graph, JetDriverComptimeRunResult.graph); None applies the
 // values to the consumed baseline graph without copying it.
 registration_graph: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, resolved: ^^shared3.RegistrationGraph?, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> shared3.GraphResult Err! {
-    owned: resolved.move()
-    resolved_graph: owned.move() ?? shared3.comptime_graph_with_values(^^graph, values)
+    owned: ^^resolved
+    resolved_graph: ^^owned ?? shared3.comptime_graph_with_values(^^graph, values)
     ^trail: shared3.graph_trail_init()
     ^core_cache: shared3.CoreBodiesCache{}
     finalized: graph2(^type_delta, ^^resolved_graph, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, true, trace_sink)!
-    finalized.result.move()
+    ^^finalized.result
 }
 
 // sema_finalize_registration_graph on `resolved`, the registration graph
@@ -450,7 +450,7 @@ bodies_empty: fn() -> shared3.Bodies {
 // once into unstamped `bodies.modules`, before generated codec/derive waves
 // and Core demand waves run.
 user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
-    ^resolved_graph: resolved.move()
+    ^resolved_graph: ^^resolved
     // #4319 lookup counters are traced through `sema.check` only; counting
     // here would serialize the body-check threads on the shared counters.
     trail.entries.push(shared3.GraphUndo{kind: shared3.GraphUndoKind.Counting, flag: resolved_graph.counting})
@@ -486,7 +486,7 @@ user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.Reg
     body_graph: shared3.check_modules(^type_delta, ^^resolved_graph, values, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
     shared3.sema_take_wave_state(^bodies)
     shared3.ahead_drop(^core_cache)
-    body_graph.move()
+    ^^body_graph
 }
 
 // The generated codec and derive waves of sema_finalize_bodies over `bodies`.
@@ -498,7 +498,7 @@ generated_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
     after_codec_graph: shared3.codec_waves(^type_delta, ^^owned, ^trail, values, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
     graph: shared3.derive_waves(^type_delta, ^^after_codec_graph, values, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
     shared3.sema_take_wave_state(^bodies)
-    graph.move()
+    ^^graph
 }
 
 // A pending default or lower rule can leave a typed trap until its
@@ -611,7 +611,7 @@ bodies2: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.Registr
 // functions it adds the next round, which the next call runs. The graph
 // moves in and comes back with its edits on `trail`.
 demand2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
-    ^graph: owned.move()
+    ^graph: ^^owned
     if trace_sink == .Val(sink) { sink.begin("sema.demand_rounds", "", -1, -1) }
     last: shared3.last_round(comptime_functions)
     shared3.sema_lend_wave_state(^bodies)
@@ -620,7 +620,7 @@ demand2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrati
     }
     shared3.sema_take_wave_state(^bodies)
     if trace_sink == .Val(sink) { sink.end("sema.demand_rounds", bodies.core_tally.rounds) }
-    graph.move()
+    ^^graph
 }
 
 // The whole-program half of sema_finalize_graph over the `bodies` of
@@ -647,7 +647,7 @@ FailureRecheckState: struct {
 // `bodies` unstamped so the driver may land any newly eligible body comptime
 // sites before `program_after_recheck` runs side checks and effect solving.
 failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> FailureRecheckState Err! {
-    ^after_body_graph: owned.move()
+    ^after_body_graph: ^^owned
     if trace_sink != None {
         ^replayed: 0
         loop row in bodies.modules {
@@ -708,21 +708,21 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
                 } else {
                     ^recheck_seed: shared3.pass_facts_new()
                     recheck_seed.graph_facts_valid = false
-                    recheck_seed.wave_state = prev.wave_state.move()
+                    recheck_seed.wave_state = ^^prev.wave_state
                     recheck_seed.values_carried = prev.values_carried
-                    recheck_seed.body_values = prev.body_values.move()
-                    recheck_seed.constant_values = prev.constant_values.move()
+                    recheck_seed.body_values = ^^prev.body_values
+                    recheck_seed.constant_values = ^^prev.constant_values
                     recheck_seed.checked_types_carried = prev.checked_types_carried
-                    recheck_seed.checked_types = prev.checked_types.move()
-                    recheck_seed.checked_type_names = prev.checked_type_names.move()
-                    recheck_seed.checked_type_name_rows = prev.checked_type_name_rows.move()
+                    recheck_seed.checked_types = ^^prev.checked_types
+                    recheck_seed.checked_type_names = ^^prev.checked_type_names
+                    recheck_seed.checked_type_name_rows = ^^prev.checked_type_name_rows
                     recheck_seed.has_computed_fields = prev.has_computed_fields
                     recheck_facts.push(^^recheck_seed)
                 }
             }
             seal: after_body_graph.core_seal
             after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, bodies.checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
-            bodies.carried = recheck_facts.move()
+            bodies.carried = ^^recheck_facts
             loop row in 0..<rechecked.len() {
                 ^checked: replace(^rechecked[row], shared3.graph_module_result_empty())
                 if !seal { checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^bodies.modules[recheck[row]].core_bodies) }
@@ -736,23 +736,23 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
             demanded_graph: shared3.waves2(^type_delta, ^^after_recheck_graph, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.core_tally, ^bodies.carried, ^bodies.modules)!
             stood_in = bodies.core_tally.names.stood_in.len()
             if rerun == "" { rerun = replace(^bodies.core_tally.names.rerun, "") }
-            demanded_graph.move()
+            ^^demanded_graph
         }
-        else -> after_body_graph.move()
+        else -> ^^after_body_graph
     }
     if trace_sink == .Val(sink) { sink.end("sema.recheck", bodies.modules.len()) }
     shared3.sema_take_wave_state(^bodies)
     bodies.complete = complete
     FailureRecheckState{
-        graph: final_graph.move(),
-        inferred_infallible: inferred_infallible.move(),
-        seal_failure: seal_failure.move(),
-        unions: unions.move(),
-        infallible: infallible.move(),
-        diagnostics: diagnostics.move(),
+        graph: ^^final_graph,
+        inferred_infallible: ^^inferred_infallible,
+        seal_failure: ^^seal_failure,
+        unions: ^^unions,
+        infallible: ^^infallible,
+        diagnostics: ^^diagnostics,
         complete: complete,
         stood_in: stood_in,
-        rerun: rerun.move(),
+        rerun: ^^rerun,
         rechecked: rechecked_any,
         fn_diag_count: comptime_functions.len(),
     }
@@ -761,23 +761,23 @@ failure_recheck: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
 // Whole-program passes after `failure_recheck` and any post-recheck unstamped
 // body comptime landing: reconcile, side checks, effect solving, and publish.
 program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^FailureRecheckState, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^^shared3.Bodies) -> shared3.Finalized Err! {
-    state: state_in.move()
-    ^final_graph: state.graph.move()
-    inferred_infallible: state.inferred_infallible.move()
-    seal_failure: state.seal_failure.move()
-    unions: state.unions.move()
-    infallible: state.infallible.move()
-    ^diagnostics: state.diagnostics.move()
+    state: ^^state_in
+    ^final_graph: ^^state.graph
+    inferred_infallible: ^^state.inferred_infallible
+    seal_failure: ^^state.seal_failure
+    unions: ^^state.unions
+    infallible: ^^state.infallible
+    ^diagnostics: ^^state.diagnostics
     ^complete: state.complete
     if comptime_functions.len() > state.fn_diag_count {
         if !shared3.comptime_function_diagnostics(comptime_functions[state.fn_diag_count..<comptime_functions.len()], ^diagnostics) {
             complete = false
         }
     }
-    ^held: bodies.move()
-    ^modules: held.modules.move()
+    ^held: ^^bodies
+    ^modules: ^^held.modules
     stood_in: if held.core_tally.names.stood_in.len() > state.stood_in { held.core_tally.names.stood_in.len() } else { state.stood_in }
-    ^rerun: state.rerun.move()
+    ^rerun: ^^state.rerun
     if rerun == "" { rerun = replace(^held.core_tally.names.rerun, "") }
     ^effect_prepared: shared3.effect_prepared_empty()
     if held.wave_state.body_calls.len() > 0 {
@@ -806,7 +806,7 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
             modules[index].imports = threads_mod.compiler_threads_taken(^part.imports)
             if final_graph.retain_programs { modules[index].exports = threads_mod.compiler_threads_taken(^part.exports) }
         }
-        shared3.side_index_append(^side_index, modules, part.declarations.move())
+        shared3.side_index_append(^side_index, modules, ^^part.declarations)
         plan.work += part.plan.work
         foundation.compiler_transfer_rows<Int>(^plan.weights, ^part.plan.weights)
         foundation.compiler_transfer_rows<Int>(^plan.owners, ^part.plan.owners)
@@ -870,11 +870,11 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     // Every later pass locates its reports through its module's segments.
     loop index in 0..<modules.len() { shared3.source_segments_take_templates(^final_graph.modules[index].source_segments, modules[index].functions) }
     side_checked: side_checks(^type_delta, ^^final_graph, modules, plan, ^^side_index, threads, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint_prepared, ^typestate_found, ^core_modules, stage.package_policies, trace_sink)!
-    final_graph = side_checked.graph.move()
+    final_graph = ^^side_checked.graph
     if side_checked.incomplete { complete = false }
-    liveness: side_checked.liveness.move()
-    lifecycle: side_checked.lifecycle.move()
-    field_caps: side_checked.type_caps.move()
+    liveness: ^^side_checked.liveness
+    lifecycle: ^^side_checked.lifecycle
+    field_caps: ^^side_checked.type_caps
     ^read_count: 0
     ^symbol_count: 0
     reserved_reads: pack_reads_modules(^modules, threads, ^read_count, ^symbol_count)
@@ -957,14 +957,14 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     // The effect graph reads every checked body in place and stamps each
     // solved row onto `modules`. It borrows the run's symbol table and hands
     // it back; the walk's graph holds an empty one meanwhile.
-    effect_symbols: final_graph.symbols.move()
+    effect_symbols: ^^final_graph.symbols
     final_graph.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
     ^effects: shared3.EffectGraphResult{diagnostics: [foundation.Diagnostic]{}, complete: true, symbols: types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}}
     if {
         walk_inputs.beside -> {
             beside: finalize_effects_and_walk(^type_delta, ^modules, final_graph, walk_inputs, effect_inputs, ^^effect_prepared, ^^effect_symbols, ^^field_caps, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed, trace_sink)!
-            effects = beside.effects.move()
-            walked = beside.walked.move()
+            effects = ^^beside.effects
+            walked = ^^beside.walked
         }
         else -> {
             effects = effect_pass(^type_delta, ^modules, final_graph, effect_inputs, ^^effect_prepared, ^^effect_symbols, ^^field_caps, final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
@@ -973,7 +973,7 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
         }
     }
     unpack_reads_modules(^^reserved_reads, ^modules, threads)
-    final_graph.symbols = effects.symbols.move()
+    final_graph.symbols = ^^effects.symbols
     effects.symbols = types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}
     if trace_sink == .Val(sink) { sink.begin("sema.seal", "", -1, -1) }
     core_seal: if final_graph.core_seal { shared3.lines2(final_graph, seal_failure, effects.core_seal) } else { [String]{} }
@@ -1039,7 +1039,7 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     // Core usage walk ran beside the side checks.
     if trace_sink == .Val(sink) { sink.begin("sema.walks", "", -1, -1) }
     if trace_sink == .Val(sink) { sink.begin("sema.walks.reports", "", -1, -1) }
-    shared3.join_reports(^taint_reports, diagnostics, walked.found.move())
+    shared3.join_reports(^taint_reports, diagnostics, ^^walked.found)
     if trace_sink == .Val(sink) {
         sink.end("sema.walks.reports", taint_reports.len())
         sink.begin("sema.walks.mark", "", -1, -1)
@@ -1138,8 +1138,8 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
     if {
         held.build_names -> {
             built_names: shared3.name_build_facts_threads(final_graph, ^modules, structure_facts, threads)!
-            final_graph = built_names.graph.move()
-            names = built_names.names.move()
+            final_graph = ^^built_names.graph
+            names = ^^built_names.names
         }
         else -> names.structure_facts = structure_facts
     }
@@ -1183,42 +1183,42 @@ program_after_recheck: fn(type_delta: ^[foundation.InternerDelta], state_in: ^^F
         }
         shared3.core_module_bodies(^final_graph, ^core_bodies)
     }
-    captures: if final_graph.core_seal { shared3.CoreCaptures{bodies: core_bodies.move(), context: shared3.context2(final_graph)} } else { shared3.CoreCaptures{bodies: [shared3.CoreBody]{}, context: ""} }
+    captures: if final_graph.core_seal { shared3.CoreCaptures{bodies: ^^core_bodies, context: shared3.context2(final_graph)} } else { shared3.CoreCaptures{bodies: [shared3.CoreBody]{}, context: ""} }
     eval_answers: shared3.answers2(^modules)
     result: shared3.GraphResult{
         package_identity: final_graph.package_identity.copy(),
         entry_module_identity: final_graph.entry_module_identity.copy(),
-        modules: modules.move(),
+        modules: ^^modules,
         imports: stage.imports.copy(),
         package_policies: stage.package_policies.copy(),
-        core_usage: core_usage.move(),
-        call_facts: call_facts.move(),
-        comptime_requests: comptime_requests.move(),
-        comptime_body_sources: comptime_body_sources.move(),
-        generic_crossing_facts: generic_crossing_facts.move(),
-        names: names.move(),
-        diagnostics: diagnostics.move(),
+        core_usage: ^^core_usage,
+        call_facts: ^^call_facts,
+        comptime_requests: ^^comptime_requests,
+        comptime_body_sources: ^^comptime_body_sources,
+        generic_crossing_facts: ^^generic_crossing_facts,
+        names: ^^names,
+        diagnostics: ^^diagnostics,
         complete: complete,
-        inferred_infallible: inferred_infallible.move(),
-        core_seal: core_seal.move(),
-        core_bodies: captures.move(),
+        inferred_infallible: ^^inferred_infallible,
+        core_seal: ^^core_seal,
+        core_bodies: ^^captures,
         core_stand_ins: stood_in,
-        core_stand_in_rerun: rerun.move(),
-        programs: programs.move(),
-        outputs: outputs.move(),
-        memory_declarations: effects.memory_declarations.move(),
-        memory_projections: effects.memory_projections.move(),
-        eval_answers: eval_answers.move(),
-        type_reflections: instance_constants.rows.move(),
-        instance_sources: instance_constants.sources.move(),
-        provider_effects: effects.provider_effects.move(),
+        core_stand_in_rerun: ^^rerun,
+        programs: ^^programs,
+        outputs: ^^outputs,
+        memory_declarations: ^^effects.memory_declarations,
+        memory_projections: ^^effects.memory_projections,
+        eval_answers: ^^eval_answers,
+        type_reflections: ^^instance_constants.rows,
+        instance_sources: ^^instance_constants.sources,
+        provider_effects: ^^effects.provider_effects,
     }
     if trace_sink == .Val(sink) { sink.end("sema.publish", result.modules.len()) }
-    shared3.Finalized{result: result.move(), graph: final_graph.move()}
+    shared3.Finalized{result: ^^result, graph: ^^final_graph}
 }
 
 program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^^shared3.Bodies) -> shared3.Finalized Err! {
-    ^held: bodies.move()
+    ^held: ^^bodies
     state: failure_recheck(^type_delta, owned, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^held)!
     program_after_recheck(^type_delta, ^^state, stage, values, comptime_functions, threads, trace_sink, ^^held)!
 }
@@ -1345,9 +1345,9 @@ CORE_JOBS_PER_THREAD: 8
 // `reports`; the spans of the E0307 reports among `existing_diagnostics` (the
 // bundle's reports so far) settle switch coverage (sema_taint_open_switches).
 walk_inputs2: fn(prepared: ^^shared3.Prepared, existing_diagnostics: [foundation.Diagnostic], threads: threads_mod.CompilerThreads, reports: ^[foundation.Diagnostic]) -> WalkInputs {
-    taken: prepared.move()
-    reports.extend(taken.reports.move())
-    taint_weights: taken.weights.move()
+    taken: ^^prepared
+    reports.extend(^^taken.reports)
+    taint_weights: ^^taken.weights
     ^work: 0
     loop weight in taint_weights { work += weight }
     limit: threads_mod.compiler_threads_limit(threads)
@@ -1359,7 +1359,7 @@ walk_inputs2: fn(prepared: ^^shared3.Prepared, existing_diagnostics: [foundation
     } else {
         threads_mod.compiler_threads_admit(threads, taint_weights.len(), work, WALK_MIN_BYTES_PER_THREAD, 0, 0)
     }
-    WalkInputs{catalog: taken.catalog.move(), open_switches: shared3.open_switches2(existing_diagnostics), taint_order: threads_mod.compiler_threads_heaviest_first(taint_weights), workers: workers, beside: beside}
+    WalkInputs{catalog: ^^taken.catalog, open_switches: shared3.open_switches2(existing_diagnostics), taint_order: threads_mod.compiler_threads_heaviest_first(taint_weights), workers: workers, beside: beside}
 }
 
 // The effect pass (sema_effects_check_modules) over `modules` with the
@@ -1421,7 +1421,7 @@ priv finalize_effects_and_walk: fn(
     if extra_walked.len() > 0 {
         walk_keep(^^extra_walked, ^walked.found, ^walked.masked, ^walked.fixed)
     }
-    FinalizeEffectsAndWalk{effects: effects.move(), walked: walked.move()}
+    FinalizeEffectsAndWalk{effects: ^^effects, walked: ^^walked}
 }
 
 // Walks every function, method, test and conversion body of each module
@@ -1450,7 +1450,7 @@ walk_all_on: fn(graph: shared3.RegistrationGraph, inputs: WalkInputs, queue: sha
         fixed.push([String]{})
     }
     walkers(^type_delta, graph, inputs, queue, 0, inputs.workers, ^found, ^masked, ^fixed)!
-    Walked2{found: found.move(), masked: masked.move(), fixed: fixed.move()}
+    Walked2{found: ^^found, masked: ^^masked, fixed: ^^fixed}
 }
 
 // Helper threads that join an in-flight taint walk queue after `sema.effects`
@@ -1606,11 +1606,11 @@ priv finalize_mark_modules: fn(interner: foundation.Interner, modules: ^[shared3
     finalize_mark_parts(interner, modules, masked, fixed, tags, matches, bounds, 0, ^ranges)
     loop ranges.len() > 0 {
         rows: ranges.pop() ?? break
-        loop row in rows.move() {
+        loop row in ^^rows {
             if row.fixed {
                 modules[row.module_index].functions[row.function_index].fixed_tags = fixed[row.module_index].copy()
             } else {
-                modules[row.module_index].functions[row.function_index].masked.extend(row.masked.move())
+                modules[row.module_index].functions[row.function_index].masked.extend(^^row.masked)
             }
         }
     }
@@ -1711,12 +1711,12 @@ walkers: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registration
 // Moves each module's walk that one thread `claimed` into the module's slot
 // of `walked`, `masked` and `fixed`.
 walk_keep: fn(claimed: ^^[shared3.Walked4], walked: ^[[foundation.Diagnostic]], masked: ^[[foundation.Span]], fixed: ^[[String]]) {
-    ^taken: claimed.move()
+    ^taken: ^^claimed
     loop taken.len() > 0 {
         done: taken.pop() ?? break
-        walked[done.module_index] = done.found.move()
-        masked[done.module_index] = done.masked.move()
-        fixed[done.module_index] = done.fixed_tags.move()
+        walked[done.module_index] = ^^done.found
+        masked[done.module_index] = ^^done.masked
+        fixed[done.module_index] = ^^done.fixed_tags
     }
 }
 
@@ -1736,7 +1736,7 @@ walk_claimed: fn(graph: shared3.RegistrationGraph, inputs: WalkInputs, queue: sh
         shared3.check_module3(^type_delta, graph, ^state, module_index_value, ^found)
         masked: foundation.compiler_take_rows<foundation.Span>(^state.frames[state.top].masked)
         fixed: foundation.compiler_take_rows<String>(^state.frames[state.top].fixed_tags)
-        claimed.push(shared3.Walked4{module_index: module_index_value, found: found.move(), masked: masked, fixed_tags: fixed})
+        claimed.push(shared3.Walked4{module_index: module_index_value, found: ^^found, masked: masked, fixed_tags: fixed})
         rank = shared3.core_claim(queue)
     }
     claimed
@@ -1927,7 +1927,7 @@ priv finalize_type_caps: fn(graph: shared3.RegistrationGraph) -> [U32:shared3.Ef
 }
 
 side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], plan: Weights, declarations: ^^shared3.SideIndex, threads: threads_mod.CompilerThreads, diagnostics: ^[foundation.Diagnostic], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared, taint: ^[shared3.Prepared], typestate_found: ^[foundation.Diagnostic], cores: ^[shared3.CoreModuleUsageResult], policies: [shared3.RegistrationPackagePolicy], trace_sink: trace.CompilerTraceSink?) -> SideChecksResult Err! {
-    ^owned: graph.move()
+    ^owned: ^^graph
     ^table: shared3.state_table_new()
     ^type_caps: [U32:shared3.EffectTypeCap]{}
     ^leaves: [shared3.EffectLeaf]{}
@@ -1963,7 +1963,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     module_workers: threads_mod.compiler_threads_admit(threads, side_jobs2(SIDE_EFFECT_MIN_PARTS) + modules.len(), modules.len(), shared3.SIDE_MIN_MODULES_PER_THREAD, 0, 0)
     core_workers: threads_mod.compiler_threads_admit(threads, weights.len(), work, WALK_MIN_BYTES_PER_THREAD, 0, 0)
     workers: if core_workers > module_workers { core_workers } else { module_workers }
-    ^index: declarations.move()
+    ^index: ^^declarations
     shared3.side_index_ready(^index, owned, modules)
     verdict_bounds: threads_mod.compiler_threads_partition(source_weights, workers)
     // Side workers only need the availability bits. The lead keeps sole
@@ -1986,7 +1986,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
             shared3.core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[mod_idx].program.tables, owned.modules[mod_idx].program.items, 0, owned.modules[mod_idx].program.items.len(), context, ^collected)
             cores.push(shared3.core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.module_table, owned.modules[mod_idx].program.tables, owned.modules[mod_idx], context, modules[mod_idx].exact_int_reachable, collected))
         }
-        return SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), lifecycle: lifecycle.move(), type_caps: type_caps.move()}
+        return SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^type_caps}
     }
     ^count: workers * CORE_JOBS_PER_THREAD
     if count > weights.len() { count = weights.len() }
@@ -2005,15 +2005,15 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         width: if workers < split.len() { workers } else { split.len() }
         finalize_core_contexts(owned, modules, split, 0, width, ^contexts)!
     }
-    inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: index.move(), effect_bounds: effect_bounds, indexed: indexed, policies: policies.copy()}
+    inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: ^^index, effect_bounds: effect_bounds, indexed: indexed, policies: policies.copy()}
     ^sides: [loop job in 0..<side_jobs2(parts) { side_new(job) }]
     ^found: [loop _ in modules { [foundation.Diagnostic]{} }]
     ^core_rows: [loop job in 0..<inputs.jobs.len() { CoreCollected2{job: job, collected: shared3.core_collected_empty(), assembled: None} }]
     queue: shared3.CoreQueue{next: 0}
     side_claimers(owned, modules, inputs, queue, 0, claimers, ^sides, ^found, ^core_rows, trace_sink)!
     if trace_sink == .Val(sink) { sink.end("sema.side.workers", workers) }
-    out_type_caps: inputs.type_caps.move()
-    ^joined_index: inputs.index.move()
+    out_type_caps: ^^inputs.type_caps
+    ^joined_index: ^^inputs.index
     if trace_sink == .Val(sink) { sink.begin("sema.side.join", "", -1, -1) }
     lifecycle: threads_mod.compiler_threads_taken(^sides[side_lifecycle(parts)].lifecycle)
     joined: side_join(^type_delta, owned, modules, ^joined_index, source_weights, verdict_bounds, ^^sides, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint)
@@ -2046,11 +2046,11 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
         finalize_core_assemble_parts(owned, modules, inputs.split_contexts, core_rows, starts, pending, 0, width, ^ready)
     }
     cores.try_reserve(ready.len()) !! ()
-    loop result in ready.move() {
-        cores.push(result.move() ?? panic("missing Core module usage"))
+    loop result in ^^ready {
+        cores.push(^^result ?? panic("missing Core module usage"))
     }
     if trace_sink == .Val(sink) { sink.end("sema.side.core", pending.len()) }
-    SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), lifecycle: lifecycle.move(), type_caps: out_type_caps.move()}
+    SideChecksResult{graph: ^^owned, incomplete: joined.incomplete, liveness: ^^joined.liveness, lifecycle: ^^lifecycle, type_caps: ^^out_type_caps}
 }
 
 priv finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], first: Int, last: Int) -> [shared3.CoreModuleUsageResult] {
@@ -2210,17 +2210,17 @@ priv finalize_side_effects: fn(owned: ^^[FinalizeEffectPart], effect_inputs: ^[s
     effect_prepared.source_indices.try_reserve(input_count) !! ()
     effect_prepared.calls.try_reserve(input_count) !! ()
     effect_inputs.try_reserve(input_count) !! ()
-    loop side in owned.move() {
+    loop side in ^^owned {
         shift: effect_inputs.len() - side.effect_inputs[0].module_index
-        shared3.effect_prepared_join(^effect_prepared, side.effect_prepared.move(), shift)
+        shared3.effect_prepared_join(^effect_prepared, ^^side.effect_prepared, shift)
         if effect_prepared.body_calls.len() > 0 {
             first: effect_inputs.len()
             loop (offset, input) in side.effect_inputs {
                 calls: effect_prepared.body_calls.remove(input.module_index) ?? skip
-                effect_prepared.calls[first + offset] = calls.move()
+                effect_prepared.calls[first + offset] = ^^calls
             }
         }
-        effect_inputs.extend(side.effect_inputs.move())
+        effect_inputs.extend(^^side.effect_inputs)
     }
 }
 
@@ -2231,37 +2231,37 @@ side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
     ^references: [shared3.SideReferences]{}
     ^catalogs: [shared3.Part2]{}
     ^declarations: [foundation.Diagnostic]{}
-    loop side in sides.move() {
+    loop side in ^^sides {
         if side.found { incomplete = true }
-        declarations.extend(side.diagnostics.move())
+        declarations.extend(^^side.diagnostics)
         if side.effect_inputs.len() > 0 {
-            effects.push(FinalizeEffectPart{effect_inputs: side.effect_inputs.move(), effect_prepared: side.effect_prepared.move()})
+            effects.push(FinalizeEffectPart{effect_inputs: ^^side.effect_inputs, effect_prepared: ^^side.effect_prepared})
         }
         loop row in side.reached_rows { index.candidates.reached[row] = true }
-        references.extend(side.references.move())
-        catalogs.extend(side.taint.move())
+        references.extend(^^side.references)
+        catalogs.extend(^^side.taint)
     }
     if bounds.len() > 3 && effects.len() > 0 {
         // One owner for each independent reduction; the remaining carriers
         // run verdicts. Only this thread appends diagnostics.
         verdicts: threads_mod.compiler_threads_partition(weights, bounds.len() - 3)
         seed: FinalizeEffectPart{effect_inputs: replace(^effect_inputs, [shared3.EffectModuleInput]{}), effect_prepared: replace(^effect_prepared, shared3.effect_prepared_empty())}
-        batch: FinalizeEffectMerge{parts: effects.move(), result: seed.move()}
+        batch: FinalizeEffectMerge{parts: ^^effects, result: ^^seed}
         ^joined: [SideJoined]{}
         sema_side_parallel: #Task(.Group) {
             merging: #Task ^^batch {
-                ^out: batch.result.move()
-                finalize_side_effects(batch.parts.move(), ^out.effect_inputs, ^out.effect_prepared)
-                out.move()
+                ^out: ^^batch.result
+                finalize_side_effects(^^batch.parts, ^out.effect_inputs, ^out.effect_prepared)
+                ^^out
             }
             catalog: #Task ^^catalogs { shared3.prepare2(graph, weights, ^^catalogs) }
             liveness: shared3.side_finish_references(^type_delta, graph, modules, ^index, ^^references, verdicts, ^diagnostics, ^incomplete)
             diagnostics.extend(^^declarations)
             taint.push(threads_mod.compiler_threads_joined(catalog))
             merged: threads_mod.compiler_threads_joined(merging)
-            effect_inputs = merged.effect_inputs.move()
-            effect_prepared = merged.effect_prepared.move()
-            joined.push(SideJoined{incomplete: incomplete, liveness: liveness.move()})
+            effect_inputs = ^^merged.effect_inputs
+            effect_prepared = ^^merged.effect_prepared
+            joined.push(SideJoined{incomplete: incomplete, liveness: ^^liveness})
         }
         return threads_mod.compiler_threads_taken(^joined)
     }
@@ -2276,14 +2276,14 @@ side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
             liveness: shared3.side_finish_references(^type_delta, graph, modules, ^index, ^^references, verdicts, ^diagnostics, ^incomplete)
             diagnostics.extend(^^declarations)
             taint.push(threads_mod.compiler_threads_joined(catalog))
-            joined.push(SideJoined{incomplete: incomplete, liveness: liveness.move()})
+            joined.push(SideJoined{incomplete: incomplete, liveness: ^^liveness})
         }
         return threads_mod.compiler_threads_taken(^joined)
     }
     liveness: shared3.side_finish_references(^type_delta, graph, modules, ^index, ^^references, bounds, ^diagnostics, ^incomplete)
     diagnostics.extend(^^declarations)
     taint.push(shared3.prepare2(graph, weights, ^^catalogs))
-    SideJoined{incomplete: incomplete, liveness: liveness.move()}
+    SideJoined{incomplete: incomplete, liveness: ^^liveness}
 }
 
 // Runs side-check threads `from..<workers`, one task each, and moves every
@@ -2296,16 +2296,16 @@ priv finalize_side_place: fn(claimed: ^SideClaimed, sides: ^[Side], found: ^[[fo
     loop claimed.sides.len() > 0 {
         done: claimed.sides.pop() ?? break
         job: done.job
-        sides[job] = done.move()
+        sides[job] = ^^done
     }
     loop claimed.typestate.len() > 0 {
         done: claimed.typestate.pop() ?? break
-        found[done.module_index] = done.found.move()
+        found[done.module_index] = ^^done.found
     }
     loop claimed.core.len() > 0 {
         done: claimed.core.pop() ?? break
         job: done.job
-        core_rows[job] = done.move()
+        core_rows[job] = ^^done
     }
 }
 
@@ -2549,7 +2549,7 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
         graph.derive_wave_rows.len() > 0 -> WaveKind.Derive
         else -> WaveKind.Modules
     }
-    pass_graph: graph.move()
+    pass_graph: ^^graph
     ^pass: pass_open(^type_delta, pass_graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
     // Never reuse a worker table across a demand, derive or replacement wave.
     if kind == .Modules && phase == "sema.bodies" && (pass.program.registration_graph.keep_direct || pass.program.registration_graph.walk_lending != "" || pass.program.registration_graph.keep_lending != "") && !target_heap_free(pass.program.registration_graph) {
@@ -2574,13 +2574,13 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
             if x.caller.id != y.caller.id { x.caller.id <=> y.caller.id } else if x.span.start != y.span.start { x.span.start <=> y.span.start } else if x.span.end != y.span.end { x.span.end <=> y.span.end } else { x.callee.id <=> y.callee.id }
         })
         pass.program.registration_graph.walk_taken = taken_count
-        pass.program.registration_graph.walk_uses = [MemberUses]{uses.move()}
-        pass.program.registration_graph.walk_always = edges.move()
+        pass.program.registration_graph.walk_uses = [MemberUses]{^^uses}
+        pass.program.registration_graph.walk_always = ^^edges
         retained: core_kept_from_direct(pass.program.registration_graph, ^pass.program.core[0], pass.program.constant_values, ^^parts)
         if taken_count > 0 && retained.len() == 0 {
             pass.program.registration_graph.walk_dirty = true
         }
-        pass.program.registration_graph.core_kept = retained.move()
+        pass.program.registration_graph.core_kept = ^^retained
     } else if pass.program.core.len() == 1 && pass.program.registration_graph.keep_lending != "" {
         ^rows: [CoreCandidate]{}
         if true {
@@ -2588,7 +2588,7 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
             rows = foundation.compiler_take_rows<CoreCandidate>(^marks.value.candidates)
         }
         retained: core_keep(pass.program.registration_graph, pass.program.core[0], pass.program.constant_values, ^^rows)
-        pass.program.registration_graph.core_kept = retained.move()
+        pass.program.registration_graph.core_kept = ^^retained
     } else if pass.program.core.len() == 1 {
         marks: pass.program.walk_marks[0].guard_read()
         pass.program.registration_graph.walk_taken = marks.value.bodies.get(0) ?? 0
@@ -2599,7 +2599,7 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
         edges.sort_by(fn(x: CoreAlways, y: CoreAlways) {
             if x.caller.id != y.caller.id { x.caller.id <=> y.caller.id } else if x.span.start != y.span.start { x.span.start <=> y.span.start } else if x.span.end != y.span.end { x.span.end <=> y.span.end } else { x.callee.id <=> y.callee.id }
         })
-        pass.program.registration_graph.walk_always = edges.move()
+        pass.program.registration_graph.walk_always = ^^edges
     }
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
     ^out_graph: pass_close(pass, phase, trace_sink, ^carried)
@@ -2610,7 +2610,7 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
         evict_core_kept(^out_graph, evicted_modules, [String:Bool]{})
     }
     if type_delta.len() > 0 { ^_: type_delta.pop() }
-    out_graph.move()
+    ^^out_graph
 }
 
 // Deterministically merges every checked module's worker-local InternerDelta
@@ -2677,7 +2677,7 @@ merge_module_type_deltas: fn(graph: ^RegistrationGraph, modules: ^[GraphModuleRe
         p: part_for_active[a]
         mod_row: replace(^modules[idx], graph_module_result_empty())
         remap_row: replace(^active_remaps[a], foundation.InternerRemap{marks: foundation.InternerMarks{}, types: [foundation.TypeID]{}, names: [names_mod.Name]{}})
-        parts[p].push(ModuleRemapJob{index: idx, module: mod_row.move(), remap: remap_row.move()})
+        parts[p].push(ModuleRemapJob{index: idx, module: ^^mod_row, remap: ^^remap_row})
     }
     active_remaps.clear()
     ^non_empty_parts: [[ModuleRemapJob]]{}
@@ -2752,11 +2752,11 @@ remap_check_rows: fn(remap: foundation.InternerRemap, requests: ^[ComptimeReques
             ^tail: [ComptimeRequest]{}
             loop requests.len() > requests_from {
                 ^req: requests.pop() ?? break
-                remapped_dsl: if req.dsl.move() == .Val(eval_val) {
+                remapped_dsl: if ^^req.dsl == .Val(eval_val) {
                     ^eval: eval_val
                     if remap.types.len() == 0 { foundation.tree_remap_types(^eval.expression.tree, remap) }
                     remap_mod.ast_tables_remap_names(^eval.source_tables, remap.marks.names, remap.names)
-                    Val(eval.move())
+                    Val(^^eval)
                 } else { None }
                 req.dsl = remapped_dsl
                 tail.push(^^req)
@@ -2774,7 +2774,7 @@ remap_check_rows: fn(remap: foundation.InternerRemap, requests: ^[ComptimeReques
                 remap_mod.ast_tables_remap_names(^src.tables, remap.marks.names, remap.names)
                 remapped_sources.push(^^src)
             }
-            loop src in remapped_sources.move() { sources.push(src) }
+            loop src in ^^remapped_sources { sources.push(src) }
         }
     }
 }
@@ -2784,7 +2784,7 @@ interner_remap_empty: fn() -> foundation.InternerRemap {
 }
 
 merge_delta_into: fn(program: ProgramTables, target: ^[foundation.InternerDelta], incoming: ^^foundation.InternerDelta) -> foundation.InternerRemap {
-    ^delta: incoming.move()
+    ^delta: ^^incoming
     if !type_id_ops.delta_has_rows(delta) { return interner_remap_empty() }
     if target.len() == 0 {
         target.push(^^delta)
@@ -2844,28 +2844,28 @@ pass_open: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGrap
         out: replace(^carried[0], pass_facts_new())
         carried.clear()
         // A block's plain tail would copy every landed value.
-        out.move()
+        ^^out
     } else {
         pass_facts_new()
     }
     need_graph_facts: fresh || !facts.graph_facts_valid
     if need_graph_facts && trace_sink == .Val(sink) { sink.begin("sema.pass_facts", "", -1, -1) }
-    ^owned: graph.move()
+    ^owned: ^^graph
     if need_graph_facts {
         owned = pass_facts(^type_delta, ^^owned, threads, PASS_FACT_JOBS, ^facts)
     }
     if need_graph_facts && trace_sink == .Val(sink) { sink.end("sema.pass_facts", 1) }
-    memory_plan: facts.memory_plan.move()
-    fixed_write_params: facts.fixed_length_write_params.move()
+    memory_plan: ^^facts.memory_plan
+    fixed_write_params: ^^facts.fixed_length_write_params
     values_carried: facts.values_carried
-    ^carried_body: facts.body_values.move()
-    ^carried_constants: facts.constant_values.move()
+    ^carried_body: ^^facts.body_values
+    ^carried_constants: ^^facts.constant_values
     work: comptime_body_work_new(trace_sink)
     count_key_bytes: if work.tx == .Val(_) { true } else { false }
     ^program: if facts.checked_types_carried && facts.checked_types.len() == checked_types.len() {
-        program_tables_with_cached(^^owned, facts.checked_types.move(), facts.checked_type_names.move(), facts.checked_type_name_rows.move(), facts.has_computed_fields, facts.boxed_edges.move(), facts.copy_facts.move())
+        program_tables_with_cached(^^owned, ^^facts.checked_types, ^^facts.checked_type_names, ^^facts.checked_type_name_rows, facts.has_computed_fields, ^^facts.boxed_edges, ^^facts.copy_facts)
     } else {
-        program_tables_with(^^owned, checked_types, facts.boxed_edges.move(), facts.copy_facts.move())
+        program_tables_with(^^owned, checked_types, ^^facts.boxed_edges, ^^facts.copy_facts)
     }
     carried_len: carried_body.item_frontier
     can_reuse_values: if values_unchanged {
@@ -2874,22 +2874,22 @@ pass_open: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGrap
         comptime_carried_prefix_matches(values_carried, carried_body, carried_constants, values, program.registration_graph.symbols, threads)
     }
     body_values: if can_reuse_values {
-        carried_body.work = work.move()
+        carried_body.work = ^^work
         if values.len() > carried_len {
             comptime_body_values_extend_items(^carried_body, values, carried_len)
             comptime_landed_constants_extend(^carried_constants, values, carried_len, program.registration_graph.symbols)
         }
-        program.constant_values = carried_constants.move()
-        carried_body.move()
+        program.constant_values = ^^carried_constants
+        ^^carried_body
     } else {
         ^built_body: comptime_body_values_freeze(comptime_body_values_from_items(values), work, count_key_bytes)
         built_body.item_frontier = values.len()
         program.constant_values = comptime_landed_constants(values, program.registration_graph.symbols)
-        built_body.move()
+        ^^built_body
     }
     environment: check_pass_environment(^program, fixed_write_params, body_values)
     if trace_sink == .Val(sink) { sink.end("sema.pass_open", values.len()) }
-    CheckPass{environment: environment.move(), program: program.move(), memory_plan: memory_plan.move(), wave_state: facts.wave_state.move()}
+    CheckPass{environment: ^^environment, program: ^^program, memory_plan: ^^memory_plan, wave_state: ^^facts.wave_state}
 }
 
 // Checks the registered modules `selected` in an open pass
@@ -2950,30 +2950,30 @@ pass_modules: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, valu
 // Ends an open pass: its facts go to `carried` for the next pass, and the
 // pass graph moves back out of its program tables.
 pass_close: fn(pass: ^^CheckPass, phase: String, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts]) -> RegistrationGraph {
-    closed: pass.move()
-    ^environment_out: closed.environment.move()
-    ^program_out: closed.program.move()
-    memory_plan_out: closed.memory_plan.move()
+    closed: ^^pass
+    ^environment_out: ^^closed.environment
+    ^program_out: ^^closed.program
+    memory_plan_out: ^^closed.memory_plan
     comptime_body_work_flush(environment_out.comptime_body_publication, trace_sink, phase)
-    ^carried_body_values: environment_out.comptime_body_publication.move()
+    ^carried_body_values: ^^environment_out.comptime_body_publication
     environment_out.comptime_body_publication = ComptimeBodyValues{}
     carried_body_values.work = ComptimeBodyWorkChannel{}
     ^window_guard: environment_out.fixed_length_write_params.guard_edit()
     carried_windows: replace(^window_guard.value, [WindowParam]{})
     carried.push(
         PassFacts{
-            memory_plan: memory_plan_out.move(),
-            wave_state: closed.wave_state.move(),
-            fixed_length_write_params: carried_windows.move(),
-            boxed_edges: program_out.boxed_edges.move(),
-            copy_facts: program_out.copy_facts.move(),
+            memory_plan: ^^memory_plan_out,
+            wave_state: ^^closed.wave_state,
+            fixed_length_write_params: ^^carried_windows,
+            boxed_edges: ^^program_out.boxed_edges,
+            copy_facts: ^^program_out.copy_facts,
             values_carried: true,
-            body_values: carried_body_values.move(),
-            constant_values: program_out.constant_values.move(),
+            body_values: ^^carried_body_values,
+            constant_values: ^^program_out.constant_values,
             checked_types_carried: true,
-            checked_types: program_out.checked_types.move(),
-            checked_type_names: program_out.checked_type_names.move(),
-            checked_type_name_rows: program_out.checked_type_name_rows.move(),
+            checked_types: ^^program_out.checked_types,
+            checked_type_names: ^^program_out.checked_type_names,
+            checked_type_name_rows: ^^program_out.checked_type_name_rows,
             has_computed_fields: program_out.has_computed_fields,
         },
     )
@@ -2984,7 +2984,7 @@ pass_close: fn(pass: ^^CheckPass, phase: String, trace_sink: trace.CompilerTrace
     program_out.checked_type_names = names_mod.name_table_sized(4)
     program_out.checked_type_name_rows = [[Int]]{}
     // No worker survives here: every one joined before the pass closed.
-    program_out.registration_graph.move()
+    ^^program_out.registration_graph
 }
 
 // Demand: after the body pass, every generated codec an
@@ -2994,7 +2994,7 @@ pass_close: fn(pass: ^^CheckPass, phase: String, trace_sink: trace.CompilerTrace
 // no generated codec runs none. The counters compare the generated codec
 // impls registered (candidates) with those that got a body.
 codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, trail: ^GraphTrail, values: [ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
-    ^graph: owned.move()
+    ^graph: ^^owned
     candidates: graph.codec_method_rows.len()
     ^generated: 0
     ^waves: 0
@@ -3008,7 +3008,7 @@ codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGr
         generated += graph.codec_wave_rows.len()
         waves += 1
         checked: check_modules(^type_delta, ^^graph, values, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.codecs", trace_sink, ^carried, ^modules)!
-        graph = checked.move()
+        graph = ^^checked
         graph.codec_wave_rows = [Int:Bool]{}
         codec_demand_flush(^graph.codec_demand[0])
     }
@@ -3017,7 +3017,7 @@ codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGr
         sink.progress("counters.sema.codec_generated", generated, -1)
         sink.progress("counters.sema.codec_waves", waves, -1)
     }
-    graph.move()
+    ^^graph
 }
 
 // Demand: after the body pass and the codec waves, every demand-checked
@@ -3027,7 +3027,7 @@ codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGr
 // none is new. Derived `equal`/`compare` bodies call no codec, so no codec
 // wave follows. A program that compares no compiler-owned type runs none.
 derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, values: [ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
-    ^graph: owned.move()
+    ^graph: ^^owned
     ^checked: 0
     ^waves: 0
     ^wave: [U32:Bool]{}
@@ -3042,7 +3042,7 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
     }
     if wave.len() > 0 {
         ^size: wave.len()
-        graph.derive_wave_rows = wave.move()
+        graph.derive_wave_rows = ^^wave
         ^pass: pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
         loop size > 0 {
             affected.sort()
@@ -3051,7 +3051,7 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
             if trace_sink == .Val(sink) { sink.begin("sema.derives", "", -1, -1) }
             checked_functions: pass_modules(^type_delta, ^pass, values, affected, WaveKind.Derive, true, host_hooks, ^core_cache, threads, "sema.derives", trace_sink, ^modules)!
             if trace_sink == .Val(sink) { sink.end("sema.derives", checked_functions) }
-            ^pass_graph: pass.program.registration_graph.move()
+            ^pass_graph: ^^pass.program.registration_graph
             merge_module_type_deltas(^pass_graph, ^modules, threads, trace_sink: trace_sink)
             if type_delta.len() > 0 { ^_: type_delta.pop() }
             pass_graph.derive_wave_rows = [U32:Bool]{}
@@ -3066,8 +3066,8 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
                 if !affected.contains(row.module_index) { affected.push(row.module_index) }
             }
             size = next_wave.len()
-            pass_graph.derive_wave_rows = next_wave.move()
-            pass.program.registration_graph = pass_graph.move()
+            pass_graph.derive_wave_rows = ^^next_wave
+            pass.program.registration_graph = ^^pass_graph
         }
         graph = pass_close(^^pass, "sema.derives", trace_sink, ^carried)
     }
@@ -3076,7 +3076,7 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
         sink.progress("counters.sema.derive_checked", checked, -1)
         sink.progress("counters.sema.derive_waves", waves, -1)
     }
-    graph.move()
+    ^^graph
 }
 
 // What the body half of a finalization (sema_finalize_bodies) hands its
@@ -3103,14 +3103,14 @@ Bodies: struct {
 priv(package) sema_lend_wave_state: fn(bodies: ^Bodies) {
     if bodies.carried.len() > 0 {
         state: replace(^bodies.wave_state, ModuleWaveState{})
-        bodies.carried[0].wave_state = state.move()
+        bodies.carried[0].wave_state = ^^state
     }
 }
 
 priv(package) sema_take_wave_state: fn(bodies: ^Bodies) {
     if bodies.carried.len() > 0 {
         state: replace(^bodies.carried[0].wave_state, ModuleWaveState{})
-        bodies.wave_state = state.move()
+        bodies.wave_state = ^^state
     }
 }
 
@@ -3429,7 +3429,7 @@ evict_core_kept: fn(graph: ^RegistrationGraph, evicted_modules: [Int:Bool], evic
         }
         if kept_bodies.len() > 0 {
             remaining += kept_bodies.len()
-            part.bodies = kept_bodies.move()
+            part.bodies = ^^kept_bodies
             kept_parts.push(^^part)
         }
     }
@@ -3437,7 +3437,7 @@ evict_core_kept: fn(graph: ^RegistrationGraph, evicted_modules: [Int:Bool], evic
     if kept_parts.len() == 0 {
         graph.core_kept = [CoreKept]{}
     } else {
-        graph.core_kept[0].parts = kept_parts.move()
+        graph.core_kept[0].parts = ^^kept_parts
     }
     if dropped_keys.len() > 0 && graph.walk_always.len() > 0 {
         ^kept_edges: [CoreAlways]{}
@@ -3445,7 +3445,7 @@ evict_core_kept: fn(graph: ^RegistrationGraph, evicted_modules: [Int:Bool], evic
             caller_key: types_mod.symbol_table_key(graph.symbols, edge.caller)
             if !dropped_keys.has_key(caller_key) { kept_edges.push(edge.copy()) }
         }
-        graph.walk_always = kept_edges.move()
+        graph.walk_always = ^^kept_edges
     }
 }
 
@@ -3465,8 +3465,8 @@ dirty_modules2: fn(
     trace_sink: trace.CompilerTraceSink?,
     bodies: ^Bodies,
 ) -> RegistrationGraph Err! {
-    ^graph: owned.move()
-    if dirty_modules.len() == 0 { return graph.move() }
+    ^graph: ^^owned
+    if dirty_modules.len() == 0 { return ^^graph }
     if graph.keep_direct {
         if declarations_changed {
             graph.keep_direct = false
@@ -3534,14 +3534,14 @@ dirty_modules2: fn(
     if trace_sink == .Val(sink) {
         sink.progress("counters.comptime.dirty_recheck_modules", selected.len(), -1)
     }
-    if selected.len() == 0 { return graph.move() }
+    if selected.len() == 0 { return ^^graph }
     sema_lend_wave_state(^bodies)
     ^merged: [Int:Bool]{}
     if exact.len() > 0 {
         // Replay the old owners to isolate their unkeyed contributions.
         // Only the new check may add demand. Both checks merge their type
         // deltas and invalidate cached call positions via the normal pass.
-        graph.core_wave_rows = wave.move()
+        graph.core_wave_rows = ^^wave
         held: module_body_rows_take(^bodies.modules, exact)
         demand: demand_swap(^graph, demand_empty())
         graph.asked_after_values = false
@@ -3601,7 +3601,7 @@ dirty_modules2: fn(
         }
     }
     sema_take_wave_state(^bodies)
-    graph.move()
+    ^^graph
 }
 
 // A lint reported against embedded Core library source (`<corelib>/…`),

@@ -49,13 +49,13 @@ MIN_BYTES_PER_THREAD2: 65536
 
 // A graph scan's walks, by position.
 take3: fn(found: ^^[shared3.GraphScanFound?]) -> [shared3.Walked] {
-    ^slots: found.move()
+    ^slots: ^^found
     slots.reverse()
     ^taken: [shared3.Walked]{}
     loop slots.len() > 0 {
         slot: slots.pop() ?? break
         row: threads_mod.compiler_threads_slot_taken(slot)
-        taken.push(threads_mod.compiler_threads_slot_taken(row.divergence.move()))
+        taken.push(threads_mod.compiler_threads_slot_taken(^^row.divergence))
     }
     taken
 }
@@ -86,7 +86,7 @@ union: fn(left: Flow, right: Flow) -> Flow {
 // `skip` after every path of `first` that still reaches a statement; a
 // path that already ended never reaches `next`.
 then: fn(first: ^^Flow, next: Flow) -> Flow {
-    if !first.normal { return first.move() }
+    if !first.normal { return ^^first }
     union(Flow{normal: false, returned: first.returned, diverged: first.diverged, broke: first.broke, continued: first.continued}, next)
 }
 
@@ -100,7 +100,7 @@ break2: fn(flow: Flow) -> Flow {
 
 // A call that stops the program, after arguments that may end first.
 stop2: fn(args: ^^Flow) -> Flow {
-    if !args.normal { return args.move() }
+    if !args.normal { return ^^args }
     Flow{normal: false, returned: args.returned, diverged: true, broke: args.broke, continued: args.continued}
 }
 
@@ -570,7 +570,7 @@ shared3: module {
 // (sema_graph_scan), and the functions a wave finds diverging join the set
 // after it. The set is the same for any thread count.
 solve: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, threads: threads_mod.CompilerThreads) -> RegistrationGraph Err! {
-    ^owned: graph.move()
+    ^owned: ^^graph
     loop module_index in 0..<owned.modules.len() {
         loop row in 0..<owned.modules[module_index].functions.len() {
             if function_promises_never(owned.modules[module_index].functions[row].declaration) {
@@ -611,10 +611,10 @@ solve: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, t
         }
         workers: threads_mod.compiler_threads_admit(threads, wave.len(), work, MIN_BYTES_PER_THREAD2, 0, 0)
         ^scan: graph_scan_new(^^owned, [GraphModuleResult]{}, ^^modules, threads_mod.compiler_threads_heaviest_first(wave_weights))
-        scan.divergence = Val(Wave{functions: functions.move()})
+        scan.divergence = Val(Wave{functions: ^^functions})
         done: graph_scan(^type_delta, ^^scan, workers)!
-        owned = done.graph.move()
-        walks: take3(done.found.move())
+        owned = ^^done.graph
+        walks: take3(^^done.found)
         // A walk that found a callee not yet diverging waits on it before
         // any function of the wave joins, so a callee joining in the same
         // wave still wakes it.
@@ -655,7 +655,7 @@ solve: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, t
             }
         }
     }
-    owned.move()
+    ^^owned
 }
 
 // What a wave's walks read besides the graph: each walk's function row, by
@@ -675,7 +675,7 @@ Walked: struct {
 walk4: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_index: Int, row: Int) -> Walked {
     ^scope: Scope{module_index: module_index, locals: param_names2(graph.interner.names, graph.modules[module_index].functions[row].declaration.params), consulted: [U32]{}}
     flow: body3(^type_delta, graph, ^scope, registration_function_body(graph.modules[module_index], graph.modules[module_index].functions[row]))
-    Walked{diverges: definitely(flow), consulted: scope.consulted.move()}
+    Walked{diverges: definitely(flow), consulted: ^^scope.consulted}
 }
 
 // Whether the function `id` never returns to its caller.

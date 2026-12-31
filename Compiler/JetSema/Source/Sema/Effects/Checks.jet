@@ -1321,7 +1321,7 @@ effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_ca
         effect_solve_touches_bfs_parts(count, words, callers, extra_callers, global_seeds, order, g_bounds, 0, ^bfs_parts)
         ^bits: [[I64]]{}
         bits.try_reserve(num_globals) !! ()
-        loop part in bfs_parts.move() { bits.extend(^^part) }
+        loop part in ^^bfs_parts { bits.extend(^^part) }
         gnames: [loop k in 0..<num_globals { global_table.texts[order[k] + 1].copy() }]
         fill_workers: threads_mod.compiler_threads_admit(threads, count, count * num_globals, 4096, 0, 0)
         if fill_workers > 1 {
@@ -1331,7 +1331,7 @@ effect_solve_touches: fn(nodes: [shared3.EffectNode], callers: [[Int]], extra_ca
             effect_solve_touches_fill_parts(bits, gnames, n_bounds, 0, ^fill_parts)
             ^filled: [[String]]{}
             filled.try_reserve(count) !! ()
-            loop part in fill_parts.move() { filled.extend(^^part) }
+            loop part in ^^fill_parts { filled.extend(^^part) }
             return filled
         }
         return effect_solve_touches_fill_range(bits, gnames, 0, count)
@@ -1509,7 +1509,7 @@ effect_concurrent_storage_words: fn(nodes: [shared3.EffectNode], startup: [Bool]
             }
         }
     }
-    ^raw: frozen.move()
+    ^raw: ^^frozen
     loop name in unsafe_names {
         if names_mod.name_find(plain_written, name) == None {
             ^_: names_mod.name_intern(^raw, name)
@@ -1835,13 +1835,13 @@ priv effect_build_storage_reach_index: fn(nodes: [shared3.EffectNode], callers: 
         enabled: true,
         tracked_count: tracked_count,
         tracked_texts: tracked_names.texts.copy(),
-        node_tracked_writes: node_tracked_writes.move(),
-        node_tracked_reads: node_tracked_reads.move(),
-        can_reach_tracked_touch: can_reach_tracked_touch.move(),
-        can_reach_tracked_write: can_reach_tracked_write.move(),
-        can_reach_ns_via_path: can_reach_ns_via_path.move(),
-        can_reach_erased: can_reach_erased.move(),
-        can_reach_any_write: can_reach_any_write.move(),
+        node_tracked_writes: ^^node_tracked_writes,
+        node_tracked_reads: ^^node_tracked_reads,
+        can_reach_tracked_touch: ^^can_reach_tracked_touch,
+        can_reach_tracked_write: ^^can_reach_tracked_write,
+        can_reach_ns_via_path: ^^can_reach_ns_via_path,
+        can_reach_erased: ^^can_reach_erased,
+        can_reach_any_write: ^^can_reach_any_write,
     }
 }
 
@@ -4200,8 +4200,8 @@ priv effect_storage_parallel: fn(modules: [shared3.GraphModuleResult], inputs: [
     ^parts: [EffectStoragePartOut]{}
     effect_storage_claimers(modules, inputs, function_nodes, nodes, calls, raw_words, tracked_names, reach_idx, bounds, queue, workers, ^parts)
     parts.sort_by(fn(left: EffectStoragePartOut, right: EffectStoragePartOut) { left.part <=> right.part })
-    loop done in parts.move() {
-        ^diags: done.diagnostics.move()
+    loop done in ^^parts {
+        ^diags: ^^done.diagnostics
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^diags)
     }
 }
@@ -4221,7 +4221,7 @@ priv effect_storage_claimed: fn(modules: [shared3.GraphModuleResult], inputs: [s
         ^diags: [foundation.Diagnostic]{}
         effect_storage_range_with(modules, inputs, function_nodes, nodes, calls, raw_words, tracked_names, reach_idx, from, to, ^seen, ^visited, ^diags)
         if diags.len() > 0 {
-            done.push(EffectStoragePartOut{part: part, diagnostics: diags.move()})
+            done.push(EffectStoragePartOut{part: part, diagnostics: ^^diags})
         }
     }
     done
@@ -4473,7 +4473,7 @@ priv effect_implicit_nom_add: fn(by_nom: ^[Int:[Int]], nom_found: EffectNominalR
         if !existing.contains(node_index) {
             ^updated: existing.copy()
             updated.push(node_index)
-            by_nom[packed] = updated.move()
+            by_nom[packed] = ^^updated
         }
     } else {
         by_nom[packed] = [Int]{node_index}
@@ -4562,7 +4562,7 @@ priv effect_implicit_method_index: fn(type_table: foundation.Interner, type_delt
             }
         }
     }
-    EffectImplicitMethodIndex{display_names: display_names.move(), display_rows: display_rows.move(), display_lists: display_lists.move(), display_by_nom: display_by_nom.move(), debug_names: debug_names.move(), debug_rows: debug_rows.move(), debug_lists: debug_lists.move(), debug_by_nom: debug_by_nom.move(), close_names: close_names.move(), close_rows: close_rows.move(), close_lists: close_lists.move(), close_by_nom: close_by_nom.move()}
+    EffectImplicitMethodIndex{display_names: ^^display_names, display_rows: ^^display_rows, display_lists: ^^display_lists, display_by_nom: ^^display_by_nom, debug_names: ^^debug_names, debug_rows: ^^debug_rows, debug_lists: ^^debug_lists, debug_by_nom: ^^debug_by_nom, close_names: ^^close_names, close_rows: ^^close_rows, close_lists: ^^close_lists, close_by_nom: ^^close_by_nom}
 }
 
 priv effect_add_implicit_param_hook: fn(hooks: ^[EffectImplicitParamHook], param_index: Int, kind: Int) -> Bool {
@@ -4849,7 +4849,7 @@ priv effect_record_implicit_type_cached: fn(
                 loop row in r.implicit_calls {
                     if !targets.contains(row.target_node) { targets.push(row.target_node) }
                 }
-                cached[cache_key] = targets.move()
+                cached[cache_key] = ^^targets
             }
         }
     }
@@ -5209,7 +5209,7 @@ priv effect_dormant_range: fn(modules: [shared3.GraphModuleResult], nodes: [shar
         job: jobs[i]
         dormant: effect_dormant_indices(modules[job.graph_module].functions[job.fn_index].tree, nodes, calls, job.owner)
         if dormant.len() > 0 {
-            out.push(EffectDormantOut{owner: job.owner, dormant: dormant.move()})
+            out.push(EffectDormantOut{owner: job.owner, dormant: ^^dormant})
         }
     }
     out
@@ -5417,7 +5417,7 @@ priv effect_record_implicit_type_cached_ro: fn(
                 t: out_edges[ei].target
                 if !targets.contains(t) { targets.push(t) }
             }
-            if !mod_dependent { global_cached[global_key] = targets.move() } else { cached[cache_key] = targets.move() }
+            if !mod_dependent { global_cached[global_key] = ^^targets } else { cached[cache_key] = ^^targets }
         }
     }
 }
@@ -5569,7 +5569,7 @@ priv effect_collect_implicit_range_with: fn(type_table: foundation.Interner, typ
             }
         }
     }
-    EffectImplicitWorkerOut{edges: out_edges.move(), hooks: out_hooks.move(), applied: applied.move()}
+    EffectImplicitWorkerOut{edges: ^^out_edges, hooks: ^^out_hooks, applied: ^^applied}
 }
 
 priv effect_collect_implicit_claimed: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: shared3.EffectNominalIndex, inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, methods: EffectImplicitMethodIndex, bounds: [Int], queue: EffectCollectQueue) -> [EffectImplicitWorkerOut] {
@@ -5642,7 +5642,7 @@ priv effect_collect_implicit_calls_with: fn(type_table: foundation.Interner, typ
         ^single_seen_n: [Int:Bool]{}
         parts.push(effect_collect_implicit_range_with(type_table, type_delta, modules, registration_modules, nominal_index, inputs, function_nodes, nodes, calls, methods, 0, inputs.len(), ^global_cached, ^cached, ^single_seen_t, ^single_seen_n))
     }
-    loop part in parts.move() {
+    loop part in ^^parts {
         loop edge in part.edges {
             effect_node_add_implicit(^nodes, edge.owner, edge.target, edge.span, edge.in_callee, edge.loop_phase)
         }
@@ -7188,7 +7188,7 @@ priv effect_resolve_claimed: fn(nodes: [shared3.EffectNode], calls: shared3.Effe
         if rank >= queue.order.len() { break }
         part: queue.order[rank]
         rows: [loop index in bounds[part]..<bounds[part + 1] { effect_node_targets(nodes[pending[index]], calls) }]
-        done.push(EffectEdgeRange{part: part, rows: rows.move()})
+        done.push(EffectEdgeRange{part: part, rows: ^^rows})
     }
     done
 }
@@ -7204,7 +7204,7 @@ priv effect_resolve_edge_parts: fn(nodes: [shared3.EffectNode], calls: shared3.E
             done = threads_mod.compiler_threads_joined(head)
         }
     }
-    loop row in done.move() { parts[row.part] = row.rows.move() }
+    loop row in ^^done { parts[row.part] = ^^row.rows }
 }
 
 effect_node_targets: fn(node: shared3.EffectNode, calls: shared3.EffectCallIndex) -> EffectNodeTargets {
@@ -7221,9 +7221,9 @@ effect_node_targets: fn(node: shared3.EffectNode, calls: shared3.EffectCallIndex
 
 // Moves `targets` (sema_effect_node_targets of `node`) into `node`.
 effect_place_targets: fn(node: ^shared3.EffectNode, targets: ^^EffectNodeTargets) {
-    node.call_targets = targets.calls.move()
+    node.call_targets = ^^targets.calls
     if node.rare.in_place() == .Val(rare) {
-        rare.value_targets = targets.values.move()
+        rare.value_targets = ^^targets.values
         loop at in 0..<rare.instance_reaches.len() {
             rare.instance_reaches[at].target_node = targets.reaches[at]
         }
@@ -7374,7 +7374,7 @@ effect_node_from_source: fn(type_table: foundation.Interner, type_delta: ^[found
                 // denial of it is checked over the library effects reached.
                 library_name: shared3.effect_find(library, raw) ?? if raw.starts_with("Emit<") && raw.ends_with(">") && raw.len() > "Emit<>".len() {
                     emit_token: "core.prelude/{raw}"
-                    shared3.EffectName{written: raw.move(), kernel: [String]{}, token: emit_token, ancestors: [String]{}, fields: [shared3.EffectField]{}, access: foundation.EffectAccess.Adds, is_trait: true, swappable: true, has_write_receiver: true}
+                    shared3.EffectName{written: ^^raw, kernel: [String]{}, token: emit_token, ancestors: [String]{}, fields: [shared3.EffectField]{}, access: foundation.EffectAccess.Adds, is_trait: true, swappable: true, has_write_receiver: true}
                 } else {
                     diagnostics.push(shared3.effect_unknown(raw, entry.span))
                     skip
@@ -7749,7 +7749,7 @@ priv effect_written_lambda_slot: fn(tree: foundation.Tree, value: Int) -> Int? {
         host_param_conventions: None, source_params: [String]{}, source_param_symbols: [foundation.SymbolID]{}, param_types: [foundation.TypeID]{}, ret: foundation.type_none(),
         is_move: false, boxed: false, rc: false, captures: [foundation.TCapture]{}, materialized_captures: [String]{}, frozen_captures: [String]{}, uses_stack_sentry: false,
     }
-    body_mod.push_node(^tree, body_mod.Node{id: 14, kind: foundation.NodeKind.Lambda{value: lambda.move()}, span: span})
+    body_mod.push_node(^tree, body_mod.Node{id: 14, kind: foundation.NodeKind.Lambda{value: ^^lambda}, span: span})
     body_mod.push_node(^tree, body_mod.Node{id: 16, kind: foundation.NodeKind.Borrow{place: 14, access: foundation.AccessConvention.Read}, span: span})
     body_mod.push_stmt(^tree, foundation.StmtKind.ExprStmt{value: 10, span: span})
     body_mod.push_stmt(^tree, foundation.StmtKind.Let{local: checked_mod.symbol_local("bound", span, bound, foundation.type_none()), let_ty: foundation.TLetTy.Inferred, init: 16, span: span})
@@ -7865,7 +7865,7 @@ effect_record_call_decl_instantiation: fn(type_table: foundation.Interner, type_
     shown: ([loop arg in type_args { foundation.type_name(foundation.types_syntax(type_table, type_delta, arg)) }]).join(", ")
     name: foundation.symbol_key_leaf(callee_key)
     copied_args: [loop arg in type_args { arg }]
-    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: callee_key.move(), owner_args: [foundation.TypeID]{}, type_args: copied_args.move(), label: "{name}<{shown}>", span: span, guards: effect_open_guards(nodes[node_index])})
+    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: ^^callee_key, owner_args: [foundation.TypeID]{}, type_args: ^^copied_args, label: "{name}<{shown}>", span: span, guards: effect_open_guards(nodes[node_index])})
 }
 
 effect_record_method_or_static_instantiation: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, tree: foundation.Tree, node_index: Int, owner_type: foundation.TypeID, method: foundation.TMethodRef, type_args: [foundation.TypeID], span: foundation.Span) {
@@ -7902,7 +7902,7 @@ effect_record_method_or_static_instantiation: fn(type_table: foundation.Interner
         label = "{label}.{method.name}"
     }
     copied_args: [loop arg in type_args { arg }]
-    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: callee_key.move(), owner_args: owner_args.move(), type_args: copied_args.move(), label: label, span: span, guards: effect_open_guards(nodes[node_index])})
+    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: ^^callee_key, owner_args: ^^owner_args, type_args: ^^copied_args, label: label, span: span, guards: effect_open_guards(nodes[node_index])})
 }
 
 effect_record_unresolved_call: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], facts: shared3.EffectCallIndex, tree: foundation.Tree, node_index: Int, expression: body_mod.Node) {
@@ -8118,7 +8118,7 @@ priv effect_record_type_row_mismatch: fn(type_table: foundation.Interner, type_d
                 if !shared3.ownership_signature_denies_panic(type_table, type_delta, actual_ty) {
                     ^_: shared3.effect_set_add(^direct, "Panic")
                 }
-                effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row, span: span})
+                effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: ^^direct, call_edges: [String]{}, maximal: false, row: row, span: span})
                 return
             }
             effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: [String]{}, call_edges: [String]{}, maximal: true, row: row, span: span})
@@ -8215,7 +8215,7 @@ priv effect_record_fn_leaf_obligation: fn(type_table: foundation.Interner, type_
     }
     if shared3.effect_pass_named_fn_key(tree, leaf_expr, facts) == .Val(fn_key) {
         if shared3.effect_node_index(facts.node_by_key, fn_key) != None {
-            effect_push_callback_bound_dedup(^nodes, node_index, fn_key.move(), row.copy(), leaf_span)
+            effect_push_callback_bound_dedup(^nodes, node_index, fn_key, row.copy(), leaf_span)
         }
         return
     }
@@ -8225,7 +8225,7 @@ priv effect_record_fn_leaf_obligation: fn(type_table: foundation.Interner, type_
             if !shared3.ownership_signature_denies_panic(type_table, type_delta, leaf_ty) {
                 ^_: shared3.effect_set_add(^direct, "Panic")
             }
-            effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row.copy(), span: leaf_span})
+            effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: ^^direct, call_edges: [String]{}, maximal: false, row: row.copy(), span: leaf_span})
             return
         }
     }
@@ -8235,7 +8235,7 @@ priv effect_record_fn_leaf_obligation: fn(type_table: foundation.Interner, type_
                 if shared3.effect_cap_bound(found.cap.cap, names_mod.module_is_core(nodes[node_index].module_identity)) == .Val(cap_bound) {
                     ^direct: cap_bound.effects.copy()
                     if cap_bound.may_panic { ^_: shared3.effect_set_add(^direct, "Panic") }
-                    effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: direct.move(), call_edges: [String]{}, maximal: false, row: row.copy(), span: leaf_span})
+                    effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: ^^direct, call_edges: [String]{}, maximal: false, row: row.copy(), span: leaf_span})
                     return
                 }
             }
@@ -8466,9 +8466,9 @@ effect_record_retry_scope: fn(type_table: foundation.Interner, type_delta: ^[fou
         shared3.effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
             rare.retry_scopes.push(EffectRetryScope{
-                direct: walked.direct.move(),
-                direct_spans: walked.direct_spans.move(),
-                call_edges: walked.call_edges.move(),
+                direct: ^^walked.direct,
+                direct_spans: ^^walked.direct_spans,
+                call_edges: ^^walked.call_edges,
                 retry_calls: calls,
                 maximal: walked.maximal,
                 rollback_scopes: rollbacks,
@@ -8513,9 +8513,9 @@ effect_record_db_transaction: fn(type_table: foundation.Interner, type_delta: ^[
             ^walked: shared3.effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
             effect_merge_lambda_state_writes(nodes[node_index], lambda, ^walked)
             scope.has_closure = true
-            scope.direct = walked.direct.move()
-            scope.direct_spans = walked.direct_spans.move()
-            scope.call_edges = walked.call_edges.move()
+            scope.direct = ^^walked.direct
+            scope.direct_spans = ^^walked.direct_spans
+            scope.call_edges = ^^walked.call_edges
             scope.maximal = walked.maximal
             if walked.rare == .Val(wr) {
                 scope.retry_calls = wr.retry_calls.copy()
@@ -8538,8 +8538,8 @@ effect_record_retry_spawn: fn(type_table: foundation.Interner, type_delta: ^[fou
     shared3.effect_node_rare_open(^nodes[node_index])
     if nodes[node_index].rare.in_place() == .Val(rare) {
         rare.retry_spawns.push(EffectRetrySpawn{
-            direct: walked.direct.move(),
-            call_edges: walked.call_edges.move(),
+            direct: ^^walked.direct,
+            call_edges: ^^walked.call_edges,
             maximal: walked.maximal,
             span: executable.source_span,
         })
@@ -8563,7 +8563,7 @@ effect_record_route: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         walked: shared3.effect_walk_isolated_lambda(type_table, ^type_delta, ^nodes, node_index, facts, module_facts, caller, tree, lambda)
         shared3.effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
-            rare.routes.push(EffectRoute{verb: verb, path: path, direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, span: handler_node.span.copy()})
+            rare.routes.push(EffectRoute{verb: verb, path: path, direct: ^^walked.direct, call_edges: ^^walked.call_edges, maximal: walked.maximal, span: handler_node.span.copy()})
         }
     }
 }
@@ -8601,7 +8601,7 @@ effect_record_lambda_bound: fn(type_table: foundation.Interner, type_delta: ^[fo
         }
     }
     if row == .Val(bound) {
-        effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: walked.direct.move(), call_edges: walked.call_edges.move(), maximal: walked.maximal, row: bound, span: span, instantiations: walked.instantiations.move(), lambda_node_id: lambda_node_id, extent: Val(effect_lambda_extent(tree, lambda))})
+        effect_push_lambda_bound_dedup(^nodes, node_index, EffectLambdaBound{direct: ^^walked.direct, call_edges: ^^walked.call_edges, maximal: walked.maximal, row: bound, span: span, instantiations: ^^walked.instantiations, lambda_node_id: lambda_node_id, extent: Val(effect_lambda_extent(tree, lambda))})
     }
 }
 
@@ -9302,7 +9302,7 @@ priv effect_check_state_arguments_parallel: fn(type_table: foundation.Interner, 
     ^parts: [loop _ in 0..<(bounds.len() - 1) { [foundation.Diagnostic]{} }]
     effect_check_state_arguments_parts(type_table, type_delta, modules, inputs, module_by_id, bounds, 0, ^parts)
     ^out: [foundation.Diagnostic]{}
-    loop p in parts.move() {
+    loop p in ^^parts {
         ^diags: p
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^out, ^diags)
     }
@@ -10054,7 +10054,7 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
                                     copied_targs: [loop ta in type_args { ta }]
                                     copied_arg_types: [loop ca in call_args { body_mod.type(type_table, function.tree, ca.value) }]
                                     if !effect_view_trait_dispatches_has(fn_dispatches, dispatch_param, method_row, copied_targs, copied_arg_types) {
-                                        fn_dispatches.push(EffectViewTraitDispatch{param: dispatch_param.move(), method_row: method_row, type_args: copied_targs.move(), arg_types: copied_arg_types.move()})
+                                        fn_dispatches.push(EffectViewTraitDispatch{param: ^^dispatch_param, method_row: method_row, type_args: ^^copied_targs, arg_types: ^^copied_arg_types})
                                         any_trait_dispatch = true
                                     }
                                 }
@@ -10156,14 +10156,14 @@ effect_key_path_scan_range: fn(type_table: foundation.Interner, type_delta: [fou
                 }
             }
             if fn_node >= 0 && (fn_mutating.len() > 0 || fn_trait_box.len() > 0 || fn_lambda_capture.len() > 0 || fn_dispatches.len() > 0) {
-                updates.push(KeyPathScanFnUpdate{fn_node: fn_node, mutating_params: fn_mutating.move(), trait_box_params: fn_trait_box.move(), lambda_capture_params: fn_lambda_capture.move(), trait_dispatches: fn_dispatches.move()})
+                updates.push(KeyPathScanFnUpdate{fn_node: fn_node, mutating_params: ^^fn_mutating, trait_box_params: ^^fn_trait_box, lambda_capture_params: ^^fn_lambda_capture, trait_dispatches: ^^fn_dispatches})
             }
         }
         if batch.len() > 0 {
             shared3.effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
         }
     }
-    KeyPathScanPart{diagnostics: diagnostics.move(), updates: updates.move(), any_generic_kp: any_generic_kp, any_generic_trait_box: any_generic_trait_box, any_generic_lambda_capture: any_generic_lambda_capture, any_trait_dispatch: any_trait_dispatch}
+    KeyPathScanPart{diagnostics: ^^diagnostics, updates: ^^updates, any_generic_kp: any_generic_kp, any_generic_trait_box: any_generic_trait_box, any_generic_lambda_capture: any_generic_lambda_capture, any_trait_dispatch: any_trait_dispatch}
 }
 
 priv effect_key_path_scan_parts: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], inputs: [shared3.EffectModuleInput], nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, nominals: shared3.EffectNominalIndex, any_check_rules: Bool, bounds: [Int], part: Int, workers: Int, out: ^[KeyPathScanPart?]) {
@@ -10244,8 +10244,8 @@ priv effect_check_key_path_writes_and_trait_boxes_with: fn(type_table: foundatio
     ^lambda_capture_params: [[String]]{[loop _ in nodes { [String]{} }]}
     ^trait_dispatches: [[EffectViewTraitDispatch]]{[loop _ in nodes { [EffectViewTraitDispatch]{} }]}
     ^fn_param_types: [[foundation.TypeID]]{[loop _ in nodes { [foundation.TypeID]{} }]}
-    loop part in parts.move() {
-        loop update in part.updates.move() {
+    loop part in ^^parts {
+        loop update in ^^part.updates {
             fn_node: update.fn_node
             loop param_name in update.mutating_params {
                 if !mutating_params[fn_node].contains(param_name) {
@@ -10262,7 +10262,7 @@ priv effect_check_key_path_writes_and_trait_boxes_with: fn(type_table: foundatio
                     lambda_capture_params[fn_node].push(param_name.copy())
                 }
             }
-            loop disp in update.trait_dispatches.move() {
+            loop disp in ^^update.trait_dispatches {
                 if !effect_view_trait_dispatches_has(trait_dispatches[fn_node], disp.param, disp.method_row, disp.type_args, disp.arg_types) {
                     trait_dispatches[fn_node].push(disp)
                 }
@@ -10281,7 +10281,7 @@ priv effect_check_key_path_writes_and_trait_boxes_with: fn(type_table: foundatio
                     if param.name == "self" { skip }
                     ptys.push(param.ty)
                 }
-                fn_param_types[fn_node] = ptys.move()
+                fn_param_types[fn_node] = ^^ptys
             }
         }
     }
@@ -10486,10 +10486,10 @@ priv effect_check_key_path_writes_and_trait_boxes_with: fn(type_table: foundatio
     // Propagation is ordered; its fixed point is immutable. Split the
     // remaining type walks by caller so a span never straddles workers.
     scan: EffectGenericScan{
-        resolved_insts: resolved_insts.move(),
-        mutating_params: mutating_params.move(),
-        trait_box_params: trait_box_params.move(),
-        lambda_capture_params: lambda_capture_params.move(),
+        resolved_insts: ^^resolved_insts,
+        mutating_params: ^^mutating_params,
+        trait_box_params: ^^trait_box_params,
+        lambda_capture_params: ^^lambda_capture_params,
         check_paths: any_generic_kp && any_check_rules,
         check_boxes: any_generic_trait_box,
         check_captures: any_generic_lambda_capture,
@@ -10638,7 +10638,7 @@ priv effect_generic_checks: fn(type_table: foundation.Interner, local_delta: ^[f
             }
         }
     }
-    EffectGenericPart{paths: paths.move(), boxes: boxes.move(), captures: captures.move()}
+    EffectGenericPart{paths: ^^paths, boxes: ^^boxes, captures: ^^captures}
 }
 
 effect_check_callback_bounds: fn(nodes: [shared3.EffectNode], node_by_key: shared3.EffectNodeKeys, solved: EffectSolved, library_reach: shared3.EffectReach, library: [shared3.EffectName], node_index: Int, diagnostics: ^[foundation.Diagnostic]) {
@@ -10747,7 +10747,7 @@ effect_record_dispatch: fn(type_table: foundation.Interner, type_delta: [foundat
             shared3.effect_node_add_erased(^nodes, node_index, "{foundation.symbol_key_leaf(owner_key)}.{method.name}", fact.span)
             dispatch_idx: nodes[node_index].dispatches.len()
             nodes[node_index].dispatches.push(declarations_mod.TEffectSpan{name: "{foundation.symbol_key_leaf(owner_key)}.{method.name}", span: fact.span})
-            shared3.effect_record_dispatch_meta(^nodes[node_index], shared3.EffectDispatchMeta{dispatch_index: dispatch_idx, kind: shared3.DISPATCH_KIND_TRAIT, owner_key: owner_key.move(), owner_sym_id: Int{trait_owner.id}, member_name: "{method.name}", method_row: shared3.effect_method_row(facts.impls, types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner), method.name)})
+            shared3.effect_record_dispatch_meta(^nodes[node_index], shared3.EffectDispatchMeta{dispatch_index: dispatch_idx, kind: shared3.DISPATCH_KIND_TRAIT, owner_key: ^^owner_key, owner_sym_id: Int{trait_owner.id}, member_name: "{method.name}", method_row: shared3.effect_method_row(facts.impls, types_mod.symbol_key(facts.symbols, tree.symbols, trait_owner), method.name)})
             nodes[node_index].maximal = true
             nodes[node_index].maximal_span = Val(fact.span)
         }
@@ -10815,7 +10815,7 @@ effect_record_static_dispatch: fn(type_table: foundation.Interner, type_delta: [
                     shared3.effect_record_memory_open(^nodes, node_index, fact.span, "generic trait dispatch has no sealed target set")
                     shared3.effect_node_rare_open(^nodes[node_index])
                     if nodes[node_index].rare.in_place() == .Val(rare) {
-                        rare.param_dispatches.push(EffectParamDispatch{param: dispatch_param.move(), method_row: method_row, trait_owner_id: Int{trait_owner.id}, trait_key: trait_key.move(), method_name: "{method.name}"})
+                        rare.param_dispatches.push(EffectParamDispatch{param: ^^dispatch_param, method_row: method_row, trait_owner_id: Int{trait_owner.id}, trait_key: ^^trait_key, method_name: "{method.name}"})
                     }
                     return true
                 }
@@ -10927,7 +10927,7 @@ effect_record_instantiation: fn(type_delta: ^[foundation.InternerDelta], nodes: 
         name: foundation.symbol_key_leaf(types_mod.symbol_key(symbols, tree.symbols, callee))
         label = if owner_label == "" { "{name}<{shown}>" } else { "{owner_label}.{name}<{shown}>" }
     }
-    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: types_mod.symbol_key(symbols, tree.symbols, callee), owner_args: owner_args.move(), type_args: type_args.move(), label: label, span: fact.span, guards: effect_open_guards(nodes[node_index])})
+    nodes[node_index].instantiations.push(shared3.EffectInstantiation{callee: types_mod.symbol_key(symbols, tree.symbols, callee), owner_args: ^^owner_args, type_args: ^^type_args, label: label, span: fact.span, guards: effect_open_guards(nodes[node_index])})
 }
 
 // The owner type's parameters of a method, in the order a receiver's type
@@ -11705,7 +11705,7 @@ effect_type_reflections: fn(type_table: foundation.Interner, type_delta: ^[found
             before: names_mod.name_count(visited)
             ^_: names_mod.name_intern(^visited, "{callee}<{shown}>{effect_guards_shown(guards)}")
             if names_mod.name_count(visited) == before { skip }
-            queue.push(EffectReflectionInstance{node: callee, args: [loop each_type in bound.move() { foundation.types_intern_syntax(type_table, ^type_delta, foundation.types_syntax(type_table, type_delta, each_type)) }], origin: origin, guards: guards})
+            queue.push(EffectReflectionInstance{node: callee, args: [loop each_type in ^^bound { foundation.types_intern_syntax(type_table, ^type_delta, foundation.types_syntax(type_table, type_delta, each_type)) }], origin: origin, guards: guards})
         }
     }
     found
@@ -12394,9 +12394,9 @@ priv effect_collect_function_with_caller: fn(type_table: foundation.Interner, ty
     if pass_params.len() > 0 || escaped_fn_params.len() > 0 {
         shared3.effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
-            rare.pass_params = pass_params.move()
-            rare.synchronous_lambdas = synchronous.move()
-            rare.escaped_fn_params = escaped_fn_params.move()
+            rare.pass_params = ^^pass_params
+            rare.synchronous_lambdas = ^^synchronous
+            rare.escaped_fn_params = ^^escaped_fn_params
         }
     }
     ^pushed_stream_emit: false
@@ -13709,7 +13709,7 @@ effect_tfacts: fn(node: shared3.EffectNode, solved: [String], touches: [String],
             }
         }
     }
-    foundation.TEffectFacts{direct: direct.move(), solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_state: rare.module_state.move(), pass_through_positions: shared3.effect_pass_positions(node), library: library, touches: touches.copy(), touches_unknown: unknown > 0, touches_unknown_write: unknown > 1}
+    foundation.TEffectFacts{direct: ^^direct, solved: solved.copy(), call_edges: node.call_edges.copy(), maximal: node.maximal, direct_spans: node.direct_spans.copy(), maximal_span: node.maximal_span.copy(), value_edges: rare.value_edges.copy(), module_state: ^^rare.module_state, pass_through_positions: shared3.effect_pass_positions(node), library: library, touches: touches.copy(), touches_unknown: unknown > 0, touches_unknown_write: unknown > 1}
 }
 
 // The span is the first entry of the declared effect row, or the function's
@@ -13731,7 +13731,7 @@ effect_locate_dispatch: fn(site: EffectDispatchSite, inputs: [shared3.EffectModu
         inputs[site.module_index].source_segments,
     )
     if located.source_path == None { located.span = None }
-    located.move()
+    ^^located
 }
 
 effect_locate_dispatch_on: fn(nodes: [shared3.EffectNode], site: EffectDispatchSite, inputs: [shared3.EffectModuleInput]) -> foundation.Diagnostic {
@@ -13744,7 +13744,7 @@ effect_locate_dispatch_on: fn(nodes: [shared3.EffectNode], site: EffectDispatchS
             }
             ^located: shared3.diagnostic_with_source_location(^^base, inputs[site.module_index].source_segments)
             if located.source_path == None { located.span = None }
-            return located.move()
+            return ^^located
         }
     }
     effect_locate_dispatch(site, inputs)
@@ -14474,19 +14474,19 @@ effect_stack_bodies: fn(type_table: foundation.Interner, type_delta: [foundation
             effect_stack_own(type_table, types, modules[job_module[job]].functions[job_function[job]], ^bodies)
             effect_stack_dynamic(type_table, modules[job_module[job]].functions[job_function[job]].tree, node_index, nodes, calls, closed, ^bodies.values)
         }
-        bodies.node = job_node.move()
+        bodies.node = ^^job_node
         return
     }
     ^count: workers * EFFECT_COLLECT_PARTS_PER_THREAD
     if count > job_node.len() { count = job_node.len() }
     bounds: threads_mod.compiler_threads_partition(weights, count)
-    jobs: StackJobs{module_index: job_module.move(), function: job_function.move(), node: job_node.move(), closed: closed}
+    jobs: StackJobs{module_index: ^^job_module, function: ^^job_function, node: ^^job_node, closed: closed}
     queue: EffectCollectQueue{next: 0, order: effect_part_order(weights, bounds)}
     ^parts: [StackBodies]{}
     loop _ in 0..<count { parts.push(effect_stack_bodies_empty()) }
     effect_stack_bodies_claimers(type_table, modules, nodes, calls, types, jobs, bounds, queue, 0, workers, ^parts)!
     loop part in 0..<count { effect_stack_bodies_join(^bodies, ^parts[part]) }
-    bodies.node = jobs.node.move()
+    bodies.node = ^^jobs.node
 }
 
 // What every frame-sizing thread reads beside the modules, the graph's
@@ -14523,7 +14523,7 @@ effect_stack_bodies_claimers: fn(type_table: foundation.Interner, modules: [shar
         ^local: effect_stack_bodies_claimed(type_table, modules, nodes, calls, types, jobs, bounds, queue)
         loop local.len() > 0 {
             done: local.pop() ?? break
-            parts[done.part] = done.bodies.move()
+            parts[done.part] = ^^done.bodies
         }
         return
     }
@@ -14533,7 +14533,7 @@ effect_stack_bodies_claimers: fn(type_table: foundation.Interner, modules: [shar
         ^claimed: threads_mod.compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
-            parts[done.part] = done.bodies.move()
+            parts[done.part] = ^^done.bodies
         }
     }
 }
@@ -14550,7 +14550,7 @@ effect_stack_bodies_claimed: fn(type_table: foundation.Interner, modules: [share
             effect_stack_own(type_table, types, modules[jobs.module_index[job]].functions[jobs.function[job]], ^bodies)
             effect_stack_dynamic(type_table, modules[jobs.module_index[job]].functions[jobs.function[job]].tree, jobs.node[job], nodes, calls, jobs.closed, ^bodies.values)
         }
-        claimed.push(StackBodiesPart{part: part, bodies: bodies.move()})
+        claimed.push(StackBodiesPart{part: part, bodies: ^^bodies})
     }
     claimed
 }
@@ -17167,12 +17167,12 @@ priv effect_table_columns: fn(nodes: [shared3.EffectNode], keys: shared3.EffectN
             if part.unsafe_rows[i] >= 0 { part.unsafe_rows[i] += out.unsafe_names.len() }
             if part.published_rows[i] >= 0 { part.published_rows[i] += out.published.len() }
         }
-        out.modules.extend(part.modules.move())
-        out.close_keys.extend(part.close_keys.move())
-        out.unsafe_rows.extend(part.unsafe_rows.move())
-        out.unsafe_names.extend(part.unsafe_names.move())
-        out.published_rows.extend(part.published_rows.move())
-        out.published.extend(part.published.move())
+        out.modules.extend(^^part.modules)
+        out.close_keys.extend(^^part.close_keys)
+        out.unsafe_rows.extend(^^part.unsafe_rows)
+        out.unsafe_names.extend(^^part.unsafe_names)
+        out.published_rows.extend(^^part.published_rows)
+        out.published.extend(^^part.published)
     }
     out
 }
@@ -17201,10 +17201,10 @@ priv effect_collect_layout: fn(modules: [shared3.GraphModuleResult], inputs: [sh
     loop parts.len() > 0 {
         part: parts.pop() ?? break
         out.bytes += part.bytes
-        out.rows.extend(part.rows.move())
-        out.has_unsafe.extend(part.has_unsafe.move())
-        out.shared_inputs.extend(part.shared_inputs.move())
-        out.weights.extend(part.weights.move())
+        out.rows.extend(^^part.rows)
+        out.has_unsafe.extend(^^part.has_unsafe)
+        out.shared_inputs.extend(^^part.shared_inputs)
+        out.weights.extend(^^part.weights)
     }
     out
 }
@@ -17326,7 +17326,7 @@ effect_collect_threads: fn(type_table: foundation.Interner, type_delta: ^[founda
     if count > unit_first.len() { count = unit_first.len() }
     bounds: threads_mod.compiler_threads_partition(unit_weights, count)
     module_rows: [loop module_row in inputs { module_row.module_index }]
-    jobs: EffectCollectJobs{module_rows: module_rows.move(), job_input: job_input.move(), job_function: job_function.move(), job_next: job_next.move(), unit_first: unit_first.move(), module_has_unsafe: module_has_unsafe.copy()}
+    jobs: EffectCollectJobs{module_rows: ^^module_rows, job_input: ^^job_input, job_function: ^^job_function, job_next: ^^job_next, unit_first: ^^unit_first, module_has_unsafe: module_has_unsafe.copy()}
     order: effect_part_order(unit_weights, bounds)
     ^slots: [loop _ in order { 0 }]
     loop (rank, part) in order { slots[part] = count - 1 - rank }
@@ -17345,15 +17345,15 @@ effect_collect_threads: fn(type_table: foundation.Interner, type_delta: ^[founda
         loop nodes.len() > bounds[remaining] {
             rows.push(nodes.pop() ?? panic("missing effect row while splitting collection"))
         }
-        pending[slots[remaining]] = Val(EffectCollectedPart{part: remaining, rows: rows.move(), reports: [EffectCollectReport]{}})
+        pending[slots[remaining]] = Val(EffectCollectedPart{part: remaining, rows: ^^rows, reports: [EffectCollectReport]{}})
     }
-    queue: Shared{pending.move()}
+    queue: Shared{^^pending}
     ^reports: [EffectCollectReport]{}
     effect_collect_claimers(type_table, modules, calls, jobs, bounds, queue, workers, ^parts, ^reports)!
-    loop rows in parts.move() { nodes.extend(^^rows) }
+    loop rows in ^^parts { nodes.extend(^^rows) }
     reports.sort_by(fn(left: EffectCollectReport, right: EffectCollectReport) { left.job <=> right.job })
-    loop report in reports.move() {
-        shared3.effect_publish_diagnostics(^diagnostics, inputs[jobs.job_input[report.job]].source_segments, report.diagnostics.move())
+    loop report in ^^reports {
+        shared3.effect_publish_diagnostics(^diagnostics, inputs[jobs.job_input[report.job]].source_segments, ^^report.diagnostics)
     }
 }
 
@@ -17404,8 +17404,8 @@ priv effect_collect_claim: fn(queue: Shared<[EffectCollectedPart?]>) -> EffectCo
 priv effect_collect_place: fn(claimed: ^[EffectCollectedPart], parts: ^[[shared3.EffectNode]], reports: ^[EffectCollectReport]) {
     loop claimed.len() > 0 {
         done: claimed.pop() ?? break
-        parts[done.part] = done.rows.move()
-        reports.extend(done.reports.move())
+        parts[done.part] = ^^done.rows
+        reports.extend(^^done.reports)
     }
 }
 
@@ -17440,7 +17440,7 @@ effect_collect_claimed: fn(type_table: foundation.Interner, modules: [shared3.Gr
                 module_row_index: jobs.module_rows[input_position]
                 effect_collect_one(type_table, ^type_delta, ^chunk.rows, offset, modules[module_row_index].functions[jobs.job_function[job]], calls, modules[module_row_index].call_facts, input_position, jobs.module_has_unsafe[input_position], ^function_diagnostics)
                 if function_diagnostics.len() > 0 {
-                    chunk.reports.push(EffectCollectReport{job: job, diagnostics: function_diagnostics.move()})
+                    chunk.reports.push(EffectCollectReport{job: job, diagnostics: ^^function_diagnostics})
                 }
                 job = jobs.job_next[job]
             }
@@ -18371,7 +18371,7 @@ effect_walk_enter: fn(type_table: foundation.Interner, type_delta: ^[foundation.
                                             shared3.effect_record_memory_open(^nodes, node_index, node.span, "generic trait dispatch has no sealed target set")
                                             shared3.effect_node_rare_open(^nodes[node_index])
                                             if nodes[node_index].rare.in_place() == .Val(rare) {
-                                                rare.param_dispatches.push(EffectParamDispatch{param: param_name.move(), method_row: method_row, trait_owner_id: Int{trait_owner.id}, trait_key: trait_key.move(), method_name: "{method.name}"})
+                                                rare.param_dispatches.push(EffectParamDispatch{param: ^^param_name, method_row: method_row, trait_owner_id: Int{trait_owner.id}, trait_key: ^^trait_key, method_name: "{method.name}"})
                                             }
                                         }
                                     }
@@ -20689,7 +20689,7 @@ effect_stamp_library_reached: fn(nodes: ^[shared3.EffectNode], inputs: [shared3.
         }
         if found.len() == 0 { skip }
         shared3.effect_node_rare_open(^nodes[node_index])
-        if nodes[node_index].rare.in_place() == .Val(rare) { rare.library_reached = found.move() }
+        if nodes[node_index].rare.in_place() == .Val(rare) { rare.library_reached = ^^found }
     }
 }
 
@@ -21385,7 +21385,7 @@ effect_body_facts_in_program: fn(ast_names: names_mod.NameTable, tables: foundat
 // The effect source of `func`, keyed `key`, its body facts `facts`: what its
 // header gives it, with no walk of its body.
 effect_source_from_header: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, func: foundation.Func, key: String, facts: ^^EffectBodyFacts) -> EffectFunctionSource {
-    owned: facts.move()
+    owned: ^^facts
     ^startup: false
     loop marker in func.markers {
         if !marker.negated && prelude_markers.marker_is_startup(marker) { startup = true }
@@ -21400,9 +21400,9 @@ effect_source_from_header: fn(type_table: foundation.Interner, type_delta: ^[fou
         is_unsafe: func.is_unsafe,
         unsafe_reason: if func.unsafe_reason != names_mod.name_empty() { Val(names_mod.ast_name_text(ast_names, func.unsafe_reason)) } else { None },
         unsafe_span: func.unsafe_span.copy(),
-        fx_regions: owned.fx_regions.move(),
-        assume_det_spans: owned.assume_det_spans.move(),
-        transact_spans: owned.transact_spans.move(),
+        fx_regions: ^^owned.fx_regions,
+        assume_det_spans: ^^owned.assume_det_spans,
+        transact_spans: ^^owned.transact_spans,
         memo_span: effect_memo_span(ast_names, func),
         module_caps: func.module_caps.copy(),
         is_guest_export: function_is_guest_export(ast_names, tables, func),
@@ -21929,7 +21929,7 @@ effect_cap_bound: fn(cap: foundation.ModuleCap, is_core: Bool) -> EffectCapBound
         }
         may_panic: !sema_effect_is_covered_by("Panic", denied)
         admits_state: effect_row_admits_state(effects)
-        return Val(EffectCapBound{effects: effects.move(), may_panic: may_panic, admits_state: admits_state})
+        return Val(EffectCapBound{effects: ^^effects, may_panic: may_panic, admits_state: admits_state})
     }
     if denied.len() == 0 { return None }
     ^effects: [String]{}
@@ -21944,7 +21944,7 @@ effect_cap_bound: fn(cap: foundation.ModuleCap, is_core: Bool) -> EffectCapBound
     }
     may_panic: !sema_effect_is_covered_by("Panic", denied)
     admits_state: effect_row_admits_state(effects)
-    Val(EffectCapBound{effects: effects.move(), may_panic: may_panic, admits_state: admits_state})
+    Val(EffectCapBound{effects: ^^effects, may_panic: may_panic, admits_state: admits_state})
 }
 
 // Binds the cap of the type `nominal_key` names to a method of it declared
@@ -22122,8 +22122,8 @@ effect_call_target: fn(node: EffectNode, keys: EffectNodeKeys, at: Int) -> Int {
 // Each diagnostic of the batch moves into `all` (the batch is the caller's
 // own list), so locating it never copies it.
 effect_publish_diagnostics: fn(all: ^[foundation.Diagnostic], source_segments: [SourceSegment], batch: ^^[foundation.Diagnostic]) {
-    loop diagnostic in batch.move() {
-        located: if diagnostic.source_path != None { diagnostic.move() } else { diagnostic_with_source_location(diagnostic, source_segments) }
+    loop diagnostic in ^^batch {
+        located: if diagnostic.source_path != None { ^^diagnostic } else { diagnostic_with_source_location(diagnostic, source_segments) }
         all.push(located)
     }
 }
@@ -22941,7 +22941,7 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     ^calls: EffectCallIndex{modules: replace(^owned_prepared.calls, [EffectModuleCalls]{}), node_by_key: node_by_key, impls: impls, trait_caps: trait_caps.copy(), type_caps: type_caps, close_method_names: close_method_names, close_method_rows: close_method_rows, close_method_lists: close_method_lists, unsafe_rows: unsafe_rows, unsafe_name_texts: unsafe_name_texts, node_by_decl: node_by_decl, decl_symbols: decls.rows.symbol.copy(), node_modules: replace(^columns.modules, [names_mod.ModuleID]{}), function_bases: bases, published_rows: published_rows, published_texts: published_texts, symbols: symbols}
     effect_trace_step(trace_sink, "sema.effects.tables", "sema.effects.collect")
     layout: effect_collect_layout(modules, inputs, calls, threads)
-    function_nodes: layout.rows.move()
+    function_nodes: ^^layout.rows
     effect_collect_threads(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls, layout.has_unsafe, layout.weights, layout.bytes, ^diagnostics, threads)!
     effect_trace_step(trace_sink, "sema.effects.collect", "sema.effects.resolve")
     effect_resolve_pass_through(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls, file_caps)
@@ -23570,27 +23570,27 @@ effect_prepare_module: fn(type_table: foundation.Interner, type_delta: ^[foundat
 // Shift each part's input positions by `inputs_before`. Workers normally
 // stamp the correct global base already, leaving only a bulk move.
 effect_prepared_join: fn(prepared: ^EffectPrepared, part: ^^EffectPrepared, inputs_before: Int) {
-    ^owned: part.move()
+    ^owned: ^^part
     if inputs_before != 0 {
         loop index in 0..<owned.nodes.len() {
             owned.nodes[index].module_index = owned.nodes[index].module_index + inputs_before
         }
     }
-    prepared.nodes.extend(owned.nodes.move())
-    prepared.node_keys.extend(owned.node_keys.move())
-    prepared.node_symbols.extend(owned.node_symbols.move())
-    prepared.node_key_hashes.extend(owned.node_key_hashes.move())
-    prepared.node_decls.extend(owned.node_decls.move())
-    prepared.diagnostics.extend(owned.diagnostics.move())
-    prepared.source_indices.extend(owned.source_indices.move())
-    prepared.calls.extend(owned.calls.move())
+    prepared.nodes.extend(^^owned.nodes)
+    prepared.node_keys.extend(^^owned.node_keys)
+    prepared.node_symbols.extend(^^owned.node_symbols)
+    prepared.node_key_hashes.extend(^^owned.node_key_hashes)
+    prepared.node_decls.extend(^^owned.node_decls)
+    prepared.diagnostics.extend(^^owned.diagnostics)
+    prepared.source_indices.extend(^^owned.source_indices)
+    prepared.calls.extend(^^owned.calls)
 }
 
 // Builds `SemaEffectNodeKeys` with zero string copies and zero serial hashing
 // from the parallel-prepared `node_keys`, `node_symbols` and `node_key_hashes`.
 effect_node_key_table_built: fn(node_keys: ^^[String], node_symbols: [U32], node_key_hashes: ^^[Int]) -> EffectNodeKeys {
-    keys: node_keys.move()
-    hashes: node_key_hashes.move()
+    keys: ^^node_keys
+    hashes: ^^node_key_hashes
     count: keys.len()
     if count == 0 { return EffectNodeKeys{} }
     ^cap: 16
@@ -23637,7 +23637,7 @@ effect_node_key_table_built: fn(node_keys: ^^[String], node_symbols: [U32], node
             }
         }
     }
-    EffectNodeKeys{symbol_slots: symbol_slots.move(), symbol_mask: mask, keys: keys.move(), key_hashes: hashes.move(), key_slots: key_slots.move(), key_mask: mask, canonical: canonical.move()}
+    EffectNodeKeys{symbol_slots: ^^symbol_slots, symbol_mask: mask, keys: ^^keys, key_hashes: ^^hashes, key_slots: ^^key_slots, key_mask: mask, canonical: ^^canonical}
 }
 
 // The row of the method named `method` of the trait whose symbol key is

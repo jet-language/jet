@@ -554,7 +554,7 @@ perf_observed_programs: fn() -[FS.Read, Env, Time]> [PerfObserved] {
         if !name.starts_with("jet-observe-") || !name.ends_with(".json") { skip }
         pid: Int.parse(name.slice(12..<name.len() - 5)) !! skip
         live: shared5.perf_live_read(pid) !! skip
-        found.push(PerfObserved{pid: pid, source: live.source_id.move()})
+        found.push(PerfObserved{pid: pid, source: ^^live.source_id})
     }
     found.sort_by(fn(left: PerfObserved, right: PerfObserved) { left.pid <=> right.pid })
     found
@@ -579,7 +579,7 @@ perf_published_source: fn(pid: Int, published: String) -[FS, Env]> String? {
 perf_readable_source: fn(path: ^^String) -[FS.Read]> String? {
     facts: perf_files.stat(path) !! return None
     if !facts.is_file { return None }
-    Val(path.move())
+    Val(^^path)
 }
 
 // An attach's window on its program, open (jet_cli_perf_attach_watch):
@@ -834,7 +834,7 @@ perf_session_receipt: fn(action: String, argv: [String], source: String?, allowl
         file: source.copy() ?? ""
         text: perf_files.read(file) !! ""
         if shared5.build_options2(argv, action, file, text, false, true) == .Selected(options, _) {
-            values: [loop choice in options.values.move() { canonical_json.JSONField{key: choice.name.move(), value: canonical_json.CanonicalJSON.String(choice.value.move())} }]
+            values: [loop choice in ^^options.values { canonical_json.JSONField{key: ^^choice.name, value: canonical_json.CanonicalJSON.String(^^choice.value)} }]
             resolved: canonical_json.json_object(values) !! return Err(status_read.read_error(err.message))
             profile: shared5.profile_name(argv)
             named: if profile == "" { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String(profile) }
@@ -877,9 +877,9 @@ perf_session_receipt: fn(action: String, argv: [String], source: String?, allowl
 perf_session_heaps: fn(source: ^^String, heaps: ^^[shared5.PerfHeap]) -> shared5_mod.TraceReceiptSection? {
     if heaps.len() == 0 { return None }
     ^snapshots: [canonical_json.CanonicalJSON]{}
-    loop heap in heaps.move() {
+    loop heap in ^^heaps {
         ^sites: [canonical_json.CanonicalJSON]{}
-        loop site in heap.sites.move() {
+        loop site in ^^heap.sites {
             placed: site.line > (U64{0})
             typed: site.type_name != ""
             sites.push(
@@ -887,23 +887,23 @@ perf_session_heaps: fn(source: ^^String, heaps: ^^[shared5.PerfHeap]) -> shared5
                     [canonical_json.JSONField]{
                         {key: "blocks", value: canonical_json.CanonicalJSON.Integer("{site.blocks}")},
                         {key: "bytes", value: canonical_json.CanonicalJSON.Integer("{site.bytes}")},
-                        {key: "function", value: if placed { canonical_json.CanonicalJSON.String(site.name.move()) } else { canonical_json.CanonicalJSON.Null }},
+                        {key: "function", value: if placed { canonical_json.CanonicalJSON.String(^^site.name) } else { canonical_json.CanonicalJSON.Null }},
                         {key: "line", value: if placed { canonical_json.CanonicalJSON.Integer("{site.line}") } else { canonical_json.CanonicalJSON.Null }},
-                        {key: "type", value: if typed { canonical_json.CanonicalJSON.String(site.type_name.move()) } else { canonical_json.CanonicalJSON.Null }},
+                        {key: "type", value: if typed { canonical_json.CanonicalJSON.String(^^site.type_name) } else { canonical_json.CanonicalJSON.Null }},
                     },
                 ),
             )
         }
         ^retained: [canonical_json.CanonicalJSON]{}
-        loop entry in heap.retained.move() {
+        loop entry in ^^heap.retained {
             rooted: entry.path != ""
             retained.push(
                 canonical_json.CanonicalJSON.Object(
                     [canonical_json.JSONField]{
                         {key: "blocks", value: canonical_json.CanonicalJSON.Integer("{entry.blocks}")},
                         {key: "bytes", value: canonical_json.CanonicalJSON.Integer("{entry.bytes}")},
-                        {key: "path", value: if rooted { canonical_json.CanonicalJSON.String(entry.path.move()) } else { canonical_json.CanonicalJSON.Null }},
-                        {key: "type", value: canonical_json.CanonicalJSON.String(entry.type_name.move())},
+                        {key: "path", value: if rooted { canonical_json.CanonicalJSON.String(^^entry.path) } else { canonical_json.CanonicalJSON.Null }},
+                        {key: "type", value: canonical_json.CanonicalJSON.String(^^entry.type_name)},
                     },
                 ),
             )
@@ -913,15 +913,15 @@ perf_session_heaps: fn(source: ^^String, heaps: ^^[shared5.PerfHeap]) -> shared5
                 [canonical_json.JSONField]{
                     {key: "blocks", value: canonical_json.CanonicalJSON.Integer("{heap.blocks}")},
                     {key: "bytes", value: canonical_json.CanonicalJSON.Integer("{heap.bytes}")},
-                    {key: "name", value: canonical_json.CanonicalJSON.String(heap.name.move())},
+                    {key: "name", value: canonical_json.CanonicalJSON.String(^^heap.name)},
                     {key: "number", value: canonical_json.CanonicalJSON.Integer("{heap.number}")},
-                    {key: "retained", value: canonical_json.CanonicalJSON.Array(retained.move())},
-                    {key: "sites", value: canonical_json.CanonicalJSON.Array(sites.move())},
+                    {key: "retained", value: canonical_json.CanonicalJSON.Array(^^retained)},
+                    {key: "sites", value: canonical_json.CanonicalJSON.Array(^^sites)},
                 },
             ),
         )
     }
-    value: canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "path", value: canonical_json.CanonicalJSON.String(source.move())}, {key: "snapshots", value: canonical_json.CanonicalJSON.Array(snapshots.move())}})
+    value: canonical_json.CanonicalJSON.Object([canonical_json.JSONField]{{key: "path", value: canonical_json.CanonicalJSON.String(^^source)}, {key: "snapshots", value: canonical_json.CanonicalJSON.Array(^^snapshots)}})
     digest: canonical_json.json_sha256(value)
     Val(shared5_mod.TraceReceiptSection{name: "heap", type_name: "JetPerfHeapSnapshots", value: value, digest: digest})
 }
@@ -940,7 +940,7 @@ perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^^[shared
     ^sites: [canonical_json.CanonicalJSON]{}
     ^allocations: U64{0}
     ^bytes: U64{0}
-    loop site in allocated.move() {
+    loop site in ^^allocated {
         placed: site.line > (U64{0})
         typed: site.type_name != ""
         allocations += site.allocations
@@ -950,9 +950,9 @@ perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^^[shared
                 [canonical_json.JSONField]{
                     {key: "allocations", value: canonical_json.CanonicalJSON.Integer("{site.allocations}")},
                     {key: "bytes", value: canonical_json.CanonicalJSON.Integer("{site.bytes}")},
-                    {key: "function", value: if placed { canonical_json.CanonicalJSON.String(site.name.move()) } else { canonical_json.CanonicalJSON.Null }},
+                    {key: "function", value: if placed { canonical_json.CanonicalJSON.String(^^site.name) } else { canonical_json.CanonicalJSON.Null }},
                     {key: "line", value: if placed { canonical_json.CanonicalJSON.Integer("{site.line}") } else { canonical_json.CanonicalJSON.Null }},
-                    {key: "type", value: if typed { canonical_json.CanonicalJSON.String(site.type_name.move()) } else { canonical_json.CanonicalJSON.Null }},
+                    {key: "type", value: if typed { canonical_json.CanonicalJSON.String(^^site.type_name) } else { canonical_json.CanonicalJSON.Null }},
                 },
             ),
         )
@@ -971,11 +971,11 @@ perf_session_allocations: fn(source: ^^String, sited: Bool, allocated: ^^[shared
         [canonical_json.JSONField]{
             {key: "allocations", value: canonical_json.CanonicalJSON.Integer("{allocations}")},
             {key: "bytes", value: canonical_json.CanonicalJSON.Integer("{bytes}")},
-            {key: "overhead_ns", value: overhead.move()},
-            {key: "overhead_reason", value: canonical_json.CanonicalJSON.String(why.move())},
-            {key: "overhead_status", value: canonical_json.CanonicalJSON.String(status.move())},
-            {key: "path", value: canonical_json.CanonicalJSON.String(source.move())},
-            {key: "sites", value: canonical_json.CanonicalJSON.Array(sites.move())},
+            {key: "overhead_ns", value: ^^overhead},
+            {key: "overhead_reason", value: canonical_json.CanonicalJSON.String(^^why)},
+            {key: "overhead_status", value: canonical_json.CanonicalJSON.String(^^status)},
+            {key: "path", value: canonical_json.CanonicalJSON.String(^^source)},
+            {key: "sites", value: canonical_json.CanonicalJSON.Array(^^sites)},
         },
     )
     digest: canonical_json.json_sha256(value)
@@ -1080,8 +1080,8 @@ perf_session: fn(action: String, args: [String], quiet: Bool, color: Bool) -[FS,
     // root's pid publishes is the program, run in jet's place. A `jet test`
     // root publishes its own compile, never the tests.
     observations: if {
-        observed.program.len() > 0 -> observed.program.move()
-        observed_run -> observed.root.move()
+        observed.program.len() > 0 -> ^^observed.program
+        observed_run -> ^^observed.root
         else -> [PerfObservation]{}
     }
     ^counters: [carriers.TraceCounter]{}
@@ -1112,7 +1112,7 @@ perf_session: fn(action: String, args: [String], quiet: Bool, color: Bool) -[FS,
             capture.receipts.push(perf_topdown_section(file, sampled, source))
         }
     }
-    capture.policy.allowlist = parsed.allowlist.move()
+    capture.policy.allowlist = ^^parsed.allowlist
     // The core.log spans the program closed, which its runtime keeps beside
     // the samples, with the CPU-time samples each zone holds, and the tasks'
     // waits and wakes and the file and network transfers it recorded among
@@ -1128,42 +1128,42 @@ perf_session: fn(action: String, args: [String], quiet: Bool, color: Bool) -[FS,
             }
         }
     }
-    if parsed.source.move() == .Val(source) {
-        if sampled.move() == .Val(found) {
+    if ^^parsed.source == .Val(source) {
+        if ^^sampled == .Val(found) {
             // The task_wait rows take the waits, which the transfers may
             // have ended, then the I/O rows take the transfers; past the
             // task row limit, the `tasks` section counts every task.
             took: perf_task_samples(found.timed)
-            perf_waits_read(^capture, found.waits.move(), found.wakes, found.spawns, took, found.transfers, source, 0)
+            perf_waits_read(^capture, ^^found.waits, found.wakes, found.spawns, took, found.transfers, source, 0)
             if perf_tasks_section(capture.task_ids, capture.task_phases, found.spawns, took) == .Val(section) {
                 capture.receipts.push(section)
             }
-            perf_io_read(^capture, found.transfers.move(), source, 0)
+            perf_io_read(^capture, ^^found.transfers, source, 0)
             if causal {
                 if perf_causal_tasks_section("{source}", found.experiments.copy(), found.tasks.copy()) == .Val(section) {
                     capture.receipts.push(section)
                 }
-                capture.receipts.push(perf_causal_section("{source}", found.experiments.move(), found.points.move(), found.idle.move()))
+                capture.receipts.push(perf_causal_section("{source}", ^^found.experiments, ^^found.points, ^^found.idle))
             }
-            if perf_session_allocations("{source}", found.sited, found.allocated.move(), found.cost) == .Val(section) {
+            if perf_session_allocations("{source}", found.sited, ^^found.allocated, found.cost) == .Val(section) {
                 capture.receipts.push(section)
             }
             if perf_helpers_section("{source}", found.lines, found.functions, found.sources, found.source_at) == .Val(section) {
                 capture.receipts.push(section)
             }
-            if perf_session_heaps(^^source, found.heaps.move()) == .Val(section) {
+            if perf_session_heaps(^^source, ^^found.heaps) == .Val(section) {
                 capture.receipts.push(section)
             }
-            if perf_threads_section(found.threads.move(), found.threads_claimed) == .Val(section) {
+            if perf_threads_section(^^found.threads, found.threads_claimed) == .Val(section) {
                 capture.receipts.push(section)
             }
-            if perf_syscalls_section(found.syscalls.move(), found.syscalls_lost) == .Val(section) {
+            if perf_syscalls_section(^^found.syscalls, found.syscalls_lost) == .Val(section) {
                 capture.receipts.push(section)
             }
             if perf_records_section(found.records_lost, "the samples file refused their writes") == .Val(section) {
                 capture.receipts.push(section)
             }
-            if found.instructions.move() == .Val(section) { capture.receipts.push(section) }
+            if ^^found.instructions == .Val(section) { capture.receipts.push(section) }
         }
     }
     ^full: [String]{action}
@@ -1441,15 +1441,15 @@ perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, T
                 ran: perf_attach_follow(target_pid, home, path, quiet) !! return perf_failed(err.message, color)
                 followed_at = ran.origin
                 said = perf_follow_said(ran)
-                zoned = ran.taken.move()
+                zoned = ^^ran.taken
                 read.push("its zones while followed")
             }
             ^spans: String?{None}
             ^flight: PerfSamples?{None}
-            if zoned.move() == .Val(taken) {
+            if ^^zoned == .Val(taken) {
                 spans = Val(taken.spans.copy())
-                flight = taken.samples.move()
-                sampled = taken.held.move()
+                flight = ^^taken.samples
+                sampled = ^^taken.held
             }
             if {
                 flight != None -> {
@@ -1475,7 +1475,7 @@ perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, T
                 held_ns = Val(heap.held_ns)
                 read.push("its heap snapshot")
                 // copy: the attach keeps its source; the section owns its own.
-                if perf_session_heaps(path.copy(), heap.samples.heaps.move()) == .Val(section) {
+                if perf_session_heaps(path.copy(), ^^heap.samples.heaps) == .Val(section) {
                     capture.receipts.push(section)
                 }
             }
@@ -1488,7 +1488,7 @@ perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, T
             if !fixed && spans == .Val(taken) { origin = perf_spans_first(taken) }
             // The CPU-time samples, which the window's zones hold.
             ^timed: [PerfTimed]{}
-            if flight.move() == .Val(found) {
+            if ^^flight == .Val(found) {
                 loop wait in found.waits {
                     if !fixed && (origin == 0 || wait.start_ns < origin) { origin = wait.start_ns }
                 }
@@ -1497,9 +1497,9 @@ perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, T
                         origin = transfer.start_ns
                     }
                 }
-                timed = found.timed.move()
-                perf_waits_read(^capture, found.waits.move(), found.wakes, found.spawns, perf_task_samples(timed), found.transfers, path, origin)
-                perf_io_read(^capture, found.transfers.move(), path, origin)
+                timed = ^^found.timed
+                perf_waits_read(^capture, ^^found.waits, found.wakes, found.spawns, perf_task_samples(timed), found.transfers, path, origin)
+                perf_io_read(^capture, ^^found.transfers, path, origin)
                 lost = found.records_lost
                 if perf_records_section(lost, loss) == .Val(section) {
                     capture.receipts.push(section)
@@ -1539,7 +1539,7 @@ perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exec, IO, T
     }
     ^argv: [String]{"attach", "{target_pid}"}
     // The attach request's last use of its source: the recorded argv owns it.
-    if source.move() == .Val(path) {
+    if ^^source == .Val(path) {
         argv.push("--source")
         argv.push(path)
     }

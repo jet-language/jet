@@ -396,7 +396,7 @@ perf_outside_profile: fn(fold: PerfOutsideFold, taken: loader.X64Samples, progra
         why: if taken.samples == 0 { "the kernel took no sample of the command" } else { "no function the command's {taken.samples} samples were in has a source that can be read" }
         return PerfOutsideProfile{profile: carriers.trace_profile_unsupported(why), sources: [carriers.SourceIdentity]{}}
     }
-    folded: shared5.perf_profile_fold(rows.move())
+    folded: shared5.perf_profile_fold(rows)
     truncated: folded.dropped > (U64{0})
     elsewhere: U64{taken.samples - held} + folded.dropped
     lost: if taken.lost == 0 { "" } else { "; the kernel lost {taken.lost} samples" }
@@ -406,7 +406,7 @@ perf_outside_profile: fn(fold: PerfOutsideFold, taken: loader.X64Samples, progra
         counters: [carriers.TraceCounter]{},
         status: if truncated { "truncated" } else { "captured" },
         coverage: if elsewhere == (U64{0}) && taken.lost == 0 { "complete" } else { "partial" },
-        rows: folded.rows.move(),
+        rows: ^^folded.rows,
         row_limit: U64{shared5_mod.TRACE_PROFILE_ROW_LIMIT},
         rows_truncated: truncated,
         overhead_ns: None,
@@ -533,7 +533,7 @@ perf_outside_reread: fn(fold: ^PerfOutsideFold, pid: Int, slot: Int) -[FS.Read]>
     fold.read_at[slot] = fold.drains
     recorded: perf_outside_recorded(^fold, pid)
     if recorded.len() > 0 {
-        fold.processes[slot] = recorded.move()
+        fold.processes[slot] = ^^recorded
         return true
     }
     mapped: perf_outside_process(pid, ^fold.images) !! return false
@@ -1147,7 +1147,7 @@ perf_outside_image: fn(file: String, path: String, base: Int) -[FS.Read]> PerfOu
     read: loader.x64_image_functions(bytes)
     if read.failure != "" { return Err(status_read.read_error("names no function: {read.failure}")) }
     lines: jetline.x64_jetline_read(bytes) ?? jetline.X64Jetline{table: [U8]{}, functions: [jetline.X64JetlineFunction]{}}
-    Ok(PerfOutsideImage{path: path.copy(), functions: read.functions.move(), segments: segments, lines: lines})
+    Ok(PerfOutsideImage{path: path.copy(), functions: ^^read.functions, segments: segments, lines: lines})
 }
 
 // The offsets in the executable file `file` of the ELF executables it holds
@@ -1628,7 +1628,7 @@ perf_attach_sampled: fn(command: ^^[String], out: String?, allowlist: [String], 
     lines: perf_outside_lines(sections.functions.value)
     // After the sections, which sort the rows the hottest first.
     profiled: perf_outside_profile(fold, taken, path)
-    ^capture: perf_command_profiled(profiled.profile.move(), profiled.sources.move(), run.cpu_ns, wall)
+    ^capture: perf_command_profiled(^^profiled.profile, ^^profiled.sources, run.cpu_ns, wall)
     capture.receipts.push(sections.functions.copy())
     capture.receipts.push(sections.timeline.copy())
     capture.policy.allowlist = allowlist.copy()

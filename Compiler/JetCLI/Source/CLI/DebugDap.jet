@@ -169,11 +169,11 @@ dap_send: fn(json: String) -[IO, Time.Wait]> {
 
 // The strings of the array member `name`, in order, taken out of `members`.
 dap_texts_of: fn(members: ^^[{key: String, value: Dyn}], name: String) -> [String] {
-    ^fields: members.move()
+    ^fields: ^^members
     loop fields.len() > 0 {
         ^field: fields.pop() ?? break
         if field.key != name { skip }
-        ^items: if field.value.move() == {
+        ^items: if ^^field.value == {
             .Array(list) -> list
             .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> [Dyn]{}
         }
@@ -182,7 +182,7 @@ dap_texts_of: fn(members: ^^[{key: String, value: Dyn}], name: String) -> [Strin
         ^texts: [String]{}
         loop items.len() > 0 {
             item: items.pop() ?? break
-            if item.move() == .Text(text) { texts.push(text) }
+            if ^^item == .Text(text) { texts.push(text) }
         }
         return texts
     }
@@ -192,10 +192,10 @@ dap_texts_of: fn(members: ^^[{key: String, value: Dyn}], name: String) -> [Strin
 // The members of the object member `name`, taken out of `members`; none
 // when it has none.
 dap_object_of: fn(members: ^^[{key: String, value: Dyn}], name: String) -> [{key: String, value: Dyn}] {
-    ^fields: members.move()
+    ^fields: ^^members
     loop fields.len() > 0 {
         field: fields.pop() ?? break
-        if field.key == name { return shared5.dap_members(field.value.move()) }
+        if field.key == name { return shared5.dap_members(^^field.value) }
     }
     [{key: String, value: Dyn}]{}
 }
@@ -369,16 +369,16 @@ dap_memory: fn(session: debug_mod.Session, address: Int, count: Int) -> String {
 // selected, as stepping needs.
 dap_evaluate: fn(session: ^debug_mod.Session, text: String, frame: Int) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> String debug_mod.EvalRefused! {
     if frame > 0 {
-        _: session.select_frame(frame) !! return Err(debug_mod.EvalRefused{message: err.detail.move()})
+        _: session.select_frame(frame) !! return Err(debug_mod.EvalRefused{message: ^^err.detail})
     }
     body: if session.evaluate(text) == {
         .Ok(value) -> "{{\"result\":{json_mod.quote2(value.shown)},\"type\":{json_mod.quote2(value.type_name)},\"variablesReference\":0}}"
         .Err(failure) -> {
-            if frame > 0 { _: session.select_frame(0) !! return Err(debug_mod.EvalRefused{message: err.detail.move()}) }
+            if frame > 0 { _: session.select_frame(0) !! return Err(debug_mod.EvalRefused{message: ^^err.detail}) }
             return Err(failure)
         }
     }
-    if frame > 0 { _: session.select_frame(0) !! return Err(debug_mod.EvalRefused{message: err.detail.move()}) }
+    if frame > 0 { _: session.select_frame(0) !! return Err(debug_mod.EvalRefused{message: ^^err.detail}) }
     Ok(body)
 }
 
@@ -479,7 +479,7 @@ Dap: struct {
     sources: [String]{[String]{}},
 
     handle: fn(^self, session: ^debug_mod.Session, input: ^^DapRequest, entry: String, deep_checks: build_options.DeepChecks) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
-        ^request: input.move()
+        ^request: ^^input
         // Another task's frames are read within the request that names them.
         session.focus = None
         if request.command == {
@@ -490,7 +490,7 @@ Dap: struct {
             "launch" -> {
                 session.input_path = self.stdin_of(request, request.arguments) ?? return
                 self.stop_on_entry = dap_bool(request.arguments, "stopOnEntry")
-                self.args = dap_texts_of(request.arguments.move(), "args")
+                self.args = dap_texts_of(^^request.arguments, "args")
                 request.arguments = [{key: String, value: Dyn}]{}
                 self.respond(request, "{{}}")
                 self.event("initialized", "{{}}")
@@ -530,7 +530,7 @@ Dap: struct {
                     return self.fail(request, "an attached program does not restart; disconnect and attach again")
                 }
                 // The launch configuration the editor restarts with.
-                config: dap_object_of(request.arguments.move(), "arguments")
+                config: dap_object_of(^^request.arguments, "arguments")
                 request.arguments = [{key: String, value: Dyn}]{}
                 if config.len() > 0 {
                     session.input_path = self.stdin_of(request, config) ?? return
@@ -877,7 +877,7 @@ Dap: struct {
             note: if place == "" { "" } else { ",\"message\":{json_mod.quote2(place.trim())}" }
             rows.push("{{\"id\":{placed},\"verified\":true,\"line\":{line}{note}}}")
         }
-        self.placed[file.move()] = numbers.move()
+        self.placed[^^file] = ^^numbers
         Ok("{{\"breakpoints\":[{rows.join(",")}]}}")
     }
 
@@ -1032,7 +1032,7 @@ Dap: struct {
                     if (dap_starting(^session) !! return self.stopped_by(err)) {
                         if self.to_start(^session) == {
                             .Ok(reached) -> {
-                                if reached.move() == .Val(found) { settled = found }
+                                if ^^reached == .Val(found) { settled = found }
                             }
                             .Err(failure) -> return self.stopped_by(failure)
                         }
@@ -1400,11 +1400,11 @@ dap_request: fn(text: String) -> DapRequest {
         if field.key == {
             "seq" -> request.seq = dap_number(field.value)
             "command" -> {
-                if field.value.move() == .Text(name) { request.command = name }
+                if ^^field.value == .Text(name) { request.command = name }
                 field.value = Dyn.Null
             }
             "arguments" -> {
-                request.arguments = dap_members(field.value.move())
+                request.arguments = dap_members(^^field.value)
                 field.value = Dyn.Null
             }
             else -> {}
@@ -1415,7 +1415,7 @@ dap_request: fn(text: String) -> DapRequest {
 
 // The members of a JSON object, taken out of it; none for another value.
 dap_members: fn(value: ^^Dyn) -> [{key: String, value: Dyn}] {
-    if value.move() == {
+    if ^^value == {
         .Object(fields) -> fields
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> [{key: String, value: Dyn}]{}
     }

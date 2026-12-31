@@ -100,7 +100,7 @@ check_disk: fn(queries: ^CompilerQueries, parsed: compiler_services.JetCompilerS
 check_text: fn(queries: ^CompilerQueries, parsed: compiler_services.JetCompilerServicesParseFacts, request: ^^shared4.CompileRequest) -> CompilerCheckResult Err! {
     root: request.authorized_sources.entry_path
     set_document(^queries, root, parsed.source)
-    shared4.compiler_check(shared4.CompilerCheckInput{parsed: parsed.copy(), request: request.move(), retain_projection: true, entry_path: None})!
+    shared4.compiler_check(shared4.CompilerCheckInput{parsed: parsed.copy(), request: ^^request, retain_projection: true, entry_path: None})!
 }
 
 compiler_check_failure: fn(load: shared4.LoadResult, stage: shared4.Stage, problem: String?) -> CompilerCheckResult {
@@ -192,8 +192,8 @@ compiler_check_result: fn(input: shared4.CompilerCheckInput, registration: ^^sha
     checked: compiler_services.checked2(
         compiler_services.JetCompilerServicesCheckedInput{
             parsed: input.parsed.copy(),
-            registration: registration.move(),
-            graph: graph.move(),
+            registration: ^^registration,
+            graph: ^^graph,
             module_sources: module_sources.copy(),
             diagnostics: diagnostics.copy(),
             entry_path: input.entry_path.copy(),
@@ -353,7 +353,7 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
     }
     // Each expansion/member value joins its module's input, as the compile's
     // expansion values do (Pipeline.jet), for registration to lower.
-    loop row in expanded_items.move() {
+    loop row in ^^expanded_items {
         loop index in 0..<registration_inputs.len() {
             if names.module_text(load.module_table, registration_inputs[index].module_identity) == row.module_identity {
                 registration_inputs[index].expand_binding_names.push("{row.name}")
@@ -365,9 +365,9 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
         }
     }
     registration_count: registration_inputs.len()
-    loaded_names: load.compilation_names.move()
+    loaded_names: ^^load.compilation_names
     load.compilation_names = empty_compilation_names()
-    loaded_module_table: load.module_table.move()
+    loaded_module_table: ^^load.module_table
     load.module_table = names.module_table()
     ^td: [foundation.InternerDelta]{}
     ^registration: items.registration_prepare_graph_with_hooks(
@@ -398,7 +398,7 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
         trait_laws.add5(^td, ^registration)
     }
     plugin_facts: plugin_facts2(input.request, registration, load.package_identity)
-    registration.plugin_facts = plugin_facts.facts.move()
+    registration.plugin_facts = ^^plugin_facts.facts
     if input.request.mode == CompileMode.Check { registration.check_tests = true }
     if input.request.mode == CompileMode.Program { registration.check_root_tests = true }
     output_intent: if input.request.mode == CompileMode.Test { outputs.OutputIntent.Test } else { input.request.output_intent }
@@ -417,16 +417,16 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
     // other declaration error goes on, and the bodies are checked too (Pipeline.jet).
     registration_errors: has_errors2(registration.diagnostics)
     ^stage: comptime_items.collect_comptime_declarations(^td, registration, compiler_check_package_policies(load), input.request.compiler_threads, input.request.trace_sink)!
-    declared_registration: stage.graph.move()
+    declared_registration: ^^stage.graph
     stage.graph = None
-    registration = declared_registration.move() ?? return compiler_check_failure(load, Stage.Check, Val("the declaration pass lost its registration graph"))
+    registration = ^^declared_registration ?? return compiler_check_failure(load, Stage.Check, Val("the declaration pass lost its registration graph"))
     if !stage.complete || stage.modules.len() != registration_count || registration_errors {
         comptime_diagnostics_add(^load.diagnostics, stage.diagnostics)
         if stage.modules.len() == registration_count {
             ^trail: shared3.graph_trail_init()
             provisional_run: finalize.graph2(^td, registration, ^trail, stage, [shared3.ComptimeItemValue]{}, [shared3.ComptimeFunctionResult]{}, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
-            registration = provisional_run.graph.move()
-            provisional: provisional_run.result.move()
+            registration = ^^provisional_run.graph
+            provisional: ^^provisional_run.result
             comptime_precheck.graph_trail_undo(^registration, ^trail)
             comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
             totality_problem: if !has_errors2(load.diagnostics) { Val(totality_problem2("semantic declaration checking did not return a complete resolved package graph ({stage.modules.len()} of {registration_count} modules checked)", "sema.check", stage.modules, registration.module_table)) } else { None }
@@ -444,9 +444,9 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
     ^stage_diagnostics: load.diagnostics.copy()
     load.diagnostics = [foundation.Diagnostic]{}
     // The run owns this same graph and hands it back on every exit.
-    declared_modules: stage.modules.move()
+    declared_modules: ^^stage.modules
     stage.modules = [shared3.GraphModuleResult]{}
-    declared_facts: stage.graph_facts.move()
+    declared_facts: ^^stage.graph_facts
     stage.graph_facts = None
     ^memory_plan: [shared3.Plan]{}
     comptime_core_first(^stage.sources)
@@ -464,9 +464,9 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
     )!
     comptime_return_declared(^stage, ^run)
     load.diagnostics = stage_diagnostics.copy()
-    finished_registration: run.graph.move()
+    finished_registration: ^^run.graph
     run.graph = None
-    partial_registration: run.partial_graph.move()
+    partial_registration: ^^run.partial_graph
     run.partial_graph = None
     registration = comptime_take_registration(finished_registration, partial_registration)
     // The stage's reports reach the result through finalization; a run that
@@ -481,8 +481,8 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
         if run.internal_problem == None {
             shared3.settle_test_labels(^registration, run.values)
             provisional_run: finalize.graph2(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
-            registration = provisional_run.graph.move()
-            provisional: provisional_run.result.move()
+            registration = ^^provisional_run.graph
+            provisional: ^^provisional_run.result
             comptime_precheck.graph_trail_undo(^registration, ^run.trail)
             comptime_diagnostics_add(^load.diagnostics, provisional.diagnostics)
             packet: compiler_check_diagnostic_packet(input, registration, provisional, module_sources, load.diagnostics, load.generated_source_files)
@@ -492,15 +492,15 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
     }
     shared3.settle_test_labels(^registration, run.values)
     finalized: finalize.graph2(^td, registration, ^run.trail, stage, run.values, run.functions, input.request.host_hooks, ^core_cache, input.request.compiler_threads, true, input.request.trace_sink)!
-    registration = finalized.graph.move()
-    ^graph: finalized.result.move()
+    registration = ^^finalized.graph
+    ^graph: ^^finalized.result
     comptime_precheck.graph_trail_undo(^registration, ^run.trail)
     if graph.modules.len() != registration_count {
         comptime_diagnostics_add(^load.diagnostics, graph.diagnostics)
         return compiler_check_failure(load, Stage.Check, Val("semantic finalization did not return every registered module"))
     }
     schema_check: check_schema_migrations2(input.request, registration, graph, input.retain_projection)
-    registration = schema_check.registration.move()
+    registration = ^^schema_check.registration
     loop diagnostic in schema_check.diagnostics { load.diagnostics.push(diagnostic) }
     stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [foundation.Diagnostic]{}
@@ -508,8 +508,8 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
         registration,
         stage,
         graph,
-        run.values.move(),
-        run.functions.move(),
+        ^^run.values,
+        ^^run.functions,
         empty_compile_trace(),
         load,
         input.request,
@@ -518,59 +518,59 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
         ^core_cache,
     )!
     load.diagnostics = stage_diagnostics
-    returned_registration: body_run.registration.move()
+    returned_registration: ^^body_run.registration
     body_run.registration = None
-    registration = returned_registration.move() ?? return compiler_check_failure(load, Stage.Comptime, Val("comptime body rechecking lost the registration graph"))
+    registration = ^^returned_registration ?? return compiler_check_failure(load, Stage.Comptime, Val("comptime body rechecking lost the registration graph"))
     if body_run.soft_stop {
         return compiler_check_failure(load, Stage.Comptime, None)
     }
     if !body_run.complete {
         if body_run.internal_problem == None {
-            packet: compiler_check_diagnostic_packet(input, registration, body_run.graph.move(), module_sources, load.diagnostics, load.generated_source_files)
+            packet: compiler_check_diagnostic_packet(input, registration, ^^body_run.graph, module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
         }
         return compiler_check_failure(load, Stage.Check, body_run.internal_problem)
     }
-    graph = body_run.graph.move()
+    graph = ^^body_run.graph
     stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [foundation.Diagnostic]{}
     ^validation: validate_dsl(
         registration,
         stage,
         graph,
-        body_run.values.move(),
-        body_run.functions.move(),
-        body_run.trace.move(),
+        ^^body_run.values,
+        ^^body_run.functions,
+        ^^body_run.trace,
         load,
         input.request,
         ^stage_diagnostics,
         ^core_cache,
     )!
     load.diagnostics = stage_diagnostics
-    validated_registration: validation.registration.move()
+    validated_registration: ^^validation.registration
     validation.registration = None
-    registration = validated_registration.move() ?? return compiler_check_failure(load, Stage.Comptime, Val("checked text validation lost the registration graph"))
+    registration = ^^validated_registration ?? return compiler_check_failure(load, Stage.Comptime, Val("checked text validation lost the registration graph"))
     if validation.soft_stop {
         return compiler_check_failure(load, Stage.Comptime, None)
     }
     if !validation.complete {
         if validation.internal_problem == None {
-            packet: compiler_check_diagnostic_packet(input, registration, validation.graph.move(), module_sources, load.diagnostics, load.generated_source_files)
+            packet: compiler_check_diagnostic_packet(input, registration, ^^validation.graph, module_sources, load.diagnostics, load.generated_source_files)
             if packet == .Val(result) { return result }
         }
         return compiler_check_failure(load, Stage.Comptime, validation.internal_problem)
     }
-    graph = validation.graph.move()
-    ^validated_values: validation.values.move()
+    graph = ^^validation.graph
+    ^validated_values: ^^validation.values
     validation.values = [shared3.ComptimeItemValue]{}
-    ^validated_functions: validation.functions.move()
+    ^validated_functions: ^^validation.functions
     validation.functions = [shared3.ComptimeFunctionResult]{}
     // The settled round's hooks (SettledHooks.jet), as a compile runs them.
     stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [foundation.Diagnostic]{}
     settled: settled_hooks(registration, ^graph, ^validated_values, ^validated_functions, input.request, ^stage_diagnostics, ^core_cache)!
     load.diagnostics = stage_diagnostics
-    registration = settled.registration.move()
+    registration = ^^settled.registration
     if settled.internal_problem != None {
         return compiler_check_failure(load, Stage.Comptime, settled.internal_problem)
     }
@@ -584,7 +584,7 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
                 ^entry_table: names.module_table()
                 loop _ in 1..<entry_slot { entry_table.identities.texts.push("") }
                 entry_table.identities.texts.push(entry_text)
-                load.module_table = entry_table.move()
+                load.module_table = ^^entry_table
             }
             projection: project_completed_check(input.request, load, resolved_registration, graph, validated_values, canonical_identity, schema_ingress, validation.trace)
             diagnostics: projection.compile.diagnostics
@@ -593,7 +593,7 @@ compiler_check: fn(input: CompilerCheckInput) -> CompilerCheckResult Err! {
             complete: projection.compile.complete
             internal_problem: projection.compile.internal_problem
             return CompilerCheckResult{
-                product: .RetainedCheckedProjection{projection: projection.move()},
+                product: .RetainedCheckedProjection{projection: ^^projection},
                 diagnostics: diagnostics.copy(),
                 failed_stage: failed_stage.copy(),
                 complete: complete,

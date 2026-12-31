@@ -585,11 +585,11 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 // Only consuming walks drain the dense slots into sorted owned entries.
 // Neither keys nor values need to be copyable.
 #Builtin.Role(.MapEntries) priv __map_entries: fn<K, V>(map: ^^Map<K, V>) -> [{key: K, value: V}] {
-    ^table: map.table.move()
+    ^table: ^^map.table
     ^out: [{key: K, value: V}]{}
     loop {
         entry: table.slots.pop_last() ?? break
-        out.push({key: entry.key.move(), value: entry.value.move()})
+        out.push({key: ^^entry.key, value: ^^entry.value})
     }
     // Match keys_sorted's slot order before the stable key sort.
     out.reverse()
@@ -837,8 +837,8 @@ priv HashMapTable: struct<K, V> {
         h: mem.table_hash<K>(key)
         found: self.probe(key, h)
         if found.entry >= 0 {
-            old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
-            return Val(old.value.move())
+            old: self.slots.replace_at(found.entry, HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
+            return Val(^^old.value)
         }
         self.place(^^key, ^^value, h, found.insert_bucket)
         None
@@ -853,7 +853,7 @@ priv HashMapTable: struct<K, V> {
             mask: self.slots.index_len() - 1
             at = self.slots.find_empty_bucket(h & mask)
         }
-        pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
+        pos: self.slots.push(HashMapEntry<K, V>{key: ^^key, value: ^^value, hash: h})
         self.slots.trailer_set(at, (U64{h} << U64{32}) | U64{pos + 1})
     }
 
@@ -885,7 +885,7 @@ priv HashMapTable: struct<K, V> {
         found: self.probe(key, h)
         if found.entry < 0 { return None }
         old: self.remove_at(found.bucket, found.entry)
-        Val(old.value.move())
+        Val(^^old.value)
     }
 
     pop: fn(^self, key: K) -> V? {
@@ -901,7 +901,7 @@ priv HashMapTable: struct<K, V> {
         loop {
             if self.slots.trailer_get(b) == target {
                 old: self.remove_at(b, 0)
-                return Val({key: old.key.move(), value: old.value.move()})
+                return Val({key: ^^old.key, value: ^^old.value})
             }
             b = (b + 1) & mask
         }
@@ -1098,7 +1098,7 @@ priv TableCloseItem: struct {
     ^popped: [String]{}
     loop {
         pair: m.pop_first() ?? break
-        popped.push(pair.key.move())
+        popped.push(^^pair.key)
     }
     popped.sort()
     assert_eq(popped, [String]{"alpha", "delta", "middle", "zebra"})

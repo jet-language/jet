@@ -144,32 +144,32 @@ lowered2: fn(native: eval.Session, compiler_threads: threads_mod.CompilerThreads
     // second lowering graph, coexist with the library build. The object,
     // seal, facts and registration image still come from the default check.
     release_check: core_checked2(native, compiler_threads.cap, trace_sink, profile: "release")!
-    release: if release_check.move() == {
+    release: if ^^release_check == {
         .Stopped(output) -> {
             return stopped2("The release Core check of the Core library stopped:\n{output.stderr}{output.stdout}", compiler_threads)
         }
         .Checked(found) -> {
-            packets: found.core_bodies.move()
-            bytes: core_bodies.bytes2(found.interner, [foundation.InternerDelta]{}, packets.bodies.move(), "")
-            CoreReleasePackets{context: packets.context.move(), bytes: bytes.move()}
+            packets: ^^found.core_bodies
+            bytes: core_bodies.bytes2(found.interner, [foundation.InternerDelta]{}, ^^packets.bodies, "")
+            CoreReleasePackets{context: ^^packets.context, bytes: ^^bytes}
         }
     }
     checked: core_checked2(native, compiler_threads.cap, trace_sink)!
-    ^inputs: if checked.move() == {
+    ^inputs: if ^^checked == {
         .Stopped(output) -> {
             return stopped2("The Core check of the Core library stopped:\n{output.stderr}{output.stdout}", compiler_threads)
         }
-        .Checked(found) -> found.move()
+        .Checked(found) -> ^^found
     }
     // Write and validate the bodies file before consuming the interner.
-    captures: inputs.core_bodies.move()
+    captures: ^^inputs.core_bodies
     inputs.core_bodies = shared3_mod.CoreCaptures{bodies: [shared3_mod.CoreBody]{}, context: ""}
-    jci: inputs.core_jci.move()
+    jci: ^^inputs.core_jci
     inputs.core_jci = [U8]{}
     bodies_file: core_bodies_file(inputs.interner, captures, ^^release, trace_sink)
     declarations: shared4.checked_declarations(^inputs)
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-    ^library: build_core.library(inputs.functions.move(), inputs.decls, inputs.symbols.move(), inputs.interner.move(), declarations.type_defs.move(), declarations.impls.move(), inputs.sources.move(), declarations.constants.move(), declarations.foreign.move(), inputs.entry_module_identity, CORE_LOWERED, compiler_threads)
+    ^library: build_core.library(^^inputs.functions, inputs.decls, ^^inputs.symbols, ^^inputs.interner, ^^declarations.type_defs, ^^declarations.impls, ^^inputs.sources, ^^declarations.constants, ^^declarations.foreign, inputs.entry_module_identity, CORE_LOWERED, compiler_threads)
     if trace_sink == .Val(sink) { sink.end("ir.build", library.program.functions.len()) }
     ^issues: foundation.compiler_take_rows<String>(^library.errors)
     loop failure in library.failures {
@@ -186,7 +186,7 @@ lowered2: fn(native: eval.Session, compiler_threads: threads_mod.CompilerThreads
     // The seal keeps an S only on a function the library's machine code
     // seals (JetSema CoreSeal.jet sema_core_seal_bound), so a program reads
     // it by key with no Core facts beside it.
-    seal: core_seal.bound2(inputs.core_seal.move(), shared5.core_facts2(build_core.core_facts_text(library.facts).bytes()).sealed).join("\n")
+    seal: core_seal.bound2(^^inputs.core_seal, shared5.core_facts2(build_core.core_facts_text(library.facts).bytes()).sealed).join("\n")
     inputs.core_seal = [String]{}
     if bodies_file.problem == .Val(problem) {
         issues.push("the Core bodies file does not read back: {problem}")
@@ -194,12 +194,12 @@ lowered2: fn(native: eval.Session, compiler_threads: threads_mod.CompilerThreads
     if core_reg_image.core_jci_problem(jci) == .Val(problem) {
         issues.push("the Core registration image does not read back: {problem}")
     }
-    bodies: bodies_file.bytes.move()
+    bodies: ^^bodies_file.bytes
     inputs.functions = [foundation.FnBody]{}
     inputs.symbols = types.symbol_table()
     inputs.interner = type_i_ds.interner_empty()
     inputs.sources = shared3.SourceTexts{}
-    checked_rest: inputs.move()
+    checked_rest: ^^inputs
     released: #Task ^^checked_rest { checked_rest.modules.len() }
     released.detach()
     if issues.len() == 0 {
@@ -213,7 +213,7 @@ lowered2: fn(native: eval.Session, compiler_threads: threads_mod.CompilerThreads
         }
         if trace_sink == .Val(sink) { sink.end("ir.lint", library.program.functions.len()) }
     }
-    IR{stopped: None, library: [build_core.CoreLibrary]{library.move()}, issues: issues.move(), seal: seal, bodies: bodies.move(), jci: jci.move(), threads: threads}
+    IR{stopped: None, library: [build_core.CoreLibrary]{^^library}, issues: ^^issues, seal: seal, bodies: ^^bodies, jci: ^^jci, threads: threads}
 }
 
 // Only a second successful check can authorize another bodies context.
@@ -238,16 +238,16 @@ CoreBodiesFile: struct {
 // the build's error (sema_core_bodies_problem).
 core_bodies_file: fn(type_table: foundation.Interner, captures: ^^shared3_mod.CoreCaptures, release: ^^CoreReleasePackets, trace_sink: shared5.TraceSink?) -> CoreBodiesFile {
     if trace_sink == .Val(sink) { sink.begin("runtime.core.bodies", "", -1, -1) }
-    held: captures.move()
+    held: ^^captures
     // Store one stream with both exact contexts only if every key, type,
     // symbol and body packet agrees. A different release check leaves the
     // ordinary single-context file, not an approximation of that check.
-    ^context: held.context.move()
+    ^context: ^^held.context
     if release.context != context {
         primary: core_bodies.bytes2(type_table, [foundation.InternerDelta]{}, held.bodies.copy(), "")
         if primary == release.bytes { context = "{context}\n{release.context}" }
     }
-    bytes: core_bodies.bytes2(type_table, [foundation.InternerDelta]{}, held.bodies.move(), context)
+    bytes: core_bodies.bytes2(type_table, [foundation.InternerDelta]{}, ^^held.bodies, context)
     problem: core_bodies.problem2(bytes)
     if trace_sink == .Val(sink) { sink.end("runtime.core.bodies", bytes.len()) }
     CoreBodiesFile{bytes: bytes, problem: problem}
@@ -262,8 +262,8 @@ core_bodies_file: fn(type_table: foundation.Interner, captures: ^^shared3_mod.Co
         bodies: [shared3_mod.CoreBody]{shared3_mod.CoreBody{key: "core.a", bytes: [U8]{U8{1}}, symbols: [String]{}, decls: [String]{}, modules: [String]{}, strings: [String]{}}}
         ^bytes: core_bodies.bytes2(table, [foundation.InternerDelta]{}, bodies.copy(), "")
         if !same { bytes[bytes.len() - 1] = U8{2} }
-        other: CoreReleasePackets{context: release.copy(), bytes: bytes.move()}
-        captures: shared3_mod.CoreCaptures{context: dev.copy(), bodies: bodies.move()}
+        other: CoreReleasePackets{context: release.copy(), bytes: ^^bytes}
+        captures: shared3_mod.CoreCaptures{context: dev.copy(), bodies: ^^bodies}
         file: core_bodies_file(table, ^^captures, ^^other, None)
         assert(file.problem == None)
         head: core_bodies.head3(file.bytes) ?? panic("missing Core bodies header")
@@ -280,11 +280,11 @@ core_bodies_file: fn(type_table: foundation.Interner, captures: ^^shared3_mod.Co
 // runtime's thread receipt `runtime_threads` is known (Request.jet
 // jet_cli_runtime_with_core). A Core check that stopped is the problem.
 made2: fn(built: ^^IR, prefix: String, runtime_threads: [String], trace_sink: shared5.TraceSink?) -> CoreLibrary Err! {
-    ^owned: built.move()
+    ^owned: ^^built
     if owned.stopped == .Val(problem) { return CoreLibrary{bytes: [U8]{}, problem: problem} }
     library: owned.library.pop() ?? return CoreLibrary{bytes: [U8]{}, problem: "the Core library IR was lost"}
     if trace_sink == .Val(sink) { sink.begin("runtime.core.object", "", -1, -1) }
-    made: core_library(prefix, library, owned.issues.move(), owned.seal, owned.bodies.move(), owned.jci.move(), runtime_threads, owned.threads, trace_sink)!
+    made: core_library(prefix, library, ^^owned.issues, owned.seal, ^^owned.bodies, ^^owned.jci, runtime_threads, owned.threads, trace_sink)!
     if trace_sink == .Val(sink) { sink.end("runtime.core.object", made.bytes.len()) }
     made
 }
@@ -294,13 +294,13 @@ made2: fn(built: ^^IR, prefix: String, runtime_threads: [String], trace_sink: sh
 // Core bodies file `bodies`, and its Core registration image `jci`, once the
 // runtime's thread receipt `runtime_threads` is known.
 core_library: fn(prefix: String, library: ^^build_core.CoreLibrary, found: ^^[String], seal: String, bodies_in: ^^[U8], jci_in: ^^[U8], runtime_threads: [String], threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> CoreLibrary {
-    bodies: bodies_in.move()
-    jci: jci_in.move()
-    ^issues: found.move()
+    bodies: ^^bodies_in
+    jci: ^^jci_in
+    ^issues: ^^found
     if issues.len() == 0 {
         thread_exports: build_library_mod.thread_exports(library.program, library.exports, runtime_threads)
         if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
-        compiled: shared3.x64_compile_module(library.program.move(), threads)
+        compiled: shared3.x64_compile_module(^^library.program, threads)
         if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
         if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
         // A section per function and data object, numbered past ELF's 16-bit
@@ -310,12 +310,12 @@ core_library: fn(prefix: String, library: ^^build_core.CoreLibrary, found: ^^[St
         ^object: x64_module.x64_library_object(compiled, library.exports, library.data, true, true)
         if trace_sink == .Val(sink) { sink.end("ir.object", object.bytes.len()) }
         if object.errors.len() == 0 {
-            o_bytes: object.bytes.move()
-            rows: library.rows.move()
-            facts: library.facts.move()
-            skipped_rows: library.skipped.move()
-            drop_exports: library.exports.move()
-            drop_data: library.data.move()
+            o_bytes: ^^object.bytes
+            rows: ^^library.rows
+            facts: ^^library.facts
+            skipped_rows: ^^library.skipped
+            drop_exports: ^^library.exports
+            drop_data: ^^library.data
             rel_exports: #Task ^^drop_exports { drop_exports.len() }
             rel_exports.detach()
             rel_data: #Task ^^drop_data { drop_data.len() }
@@ -365,7 +365,7 @@ core_library: fn(prefix: String, library: ^^build_core.CoreLibrary, found: ^^[St
             rel_jci: #Task ^^jci { jci.len() }
             rel_jci.detach()
             if write_err != "" { return CoreLibrary{bytes: [U8]{}, problem: write_err} }
-            return CoreLibrary{bytes: o_bytes.move(), problem: ""}
+            return CoreLibrary{bytes: ^^o_bytes, problem: ""}
         }
         foundation.compiler_transfer_rows<String>(^issues, ^object.errors)
     }
@@ -419,7 +419,7 @@ core_checked2: fn(native: eval.Session, threads: Int?, trace_sink: shared5.Trace
         .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
         .Held(snapshot) -> shared5.prepare_request(snapshot, false, threads, shared4.CompileMode.Check, None, "", None, true)
     }
-    if prepared.move() == {
+    if ^^prepared == {
         .Refused(output) -> CoreChecked.Stopped{output: output}
         .Prepared(request, snapshot) -> {
             ^selected: request
@@ -441,7 +441,7 @@ core_checked2: fn(native: eval.Session, threads: Int?, trace_sink: shared5.Trace
             if shared5.errors2(diagnostics).len() > 0 {
                 return CoreChecked.Stopped{output: verbs.check_outcome("Core", source, diagnostics, false, false)}
             }
-            inputs: front.inputs.move() ?? return CoreChecked.Stopped{output: shared5.ice2("the Core check stopped before lowering without a diagnostic")}
+            inputs: ^^front.inputs ?? return CoreChecked.Stopped{output: shared5.ice2("the Core check stopped before lowering without a diagnostic")}
             CoreChecked.Checked{inputs: inputs}
         }
     }

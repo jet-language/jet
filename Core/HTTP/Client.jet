@@ -2204,7 +2204,7 @@ priv client_address_allowed: fn(rule: DestinationPolicy, address: [U8]) -> Bool 
 // 1 MiB) so the connection can go back to the pool, else closed.
 priv client_drain: fn(reply: ^^ClientReply) -[Net, State]> {
     out: reply
-    ^live: out.live.move() ?? return
+    ^live: ^^out.live ?? return
     ^total: 0
     loop {
         ^piece: [U8]{}
@@ -2230,7 +2230,7 @@ priv client_finish: fn(reply: ^^ClientReply, history: [String], started: Int, ur
     ^timings: out.timings.copy()
     loop timings.len() < 6 { timings.push(0) }
     timings.push((rt.clock_mono_ns() - started) /% 1000000)
-    body: if out.live.move() == {
+    body: if ^^out.live == {
         .Val(live) -> http.body_live(live)
         .None -> http.body_bytes(out.body)
     }
@@ -2293,7 +2293,7 @@ priv client_pool_pop: fn(key: String) -> TCPStream? {
     if found < 0 { return None }
     last: guard.value.idle.len() - 1
     if found != last { guard.value.idle.__swap(found, last) }
-    if guard.value.idle.pop() == .Val(entry) { return Val(entry.tcp.move()) }
+    if guard.value.idle.pop() == .Val(entry) { return Val(^^entry.tcp) }
     None
 }
 
@@ -2320,7 +2320,7 @@ priv client_pool_put: fn(key: String, tcp: ^^TCPStream) -[Net, State]> {
     ^guard: CLIENT_POOL.guard_edit()
     if guard.value.idle.len() >= C_CLIENT_POOL_MAX {
         if guard.value.idle.len() > 1 { guard.value.idle.__swap(0, guard.value.idle.len() - 1) }
-        if guard.value.idle.pop() == .Val(evicted) { client_close_tcp(evicted.tcp.move()) }
+        if guard.value.idle.pop() == .Val(evicted) { client_close_tcp(^^evicted.tcp) }
     }
     guard.value.idle.push(PoolEntry{key: key.copy(), tcp: tcp})
 }
@@ -3175,7 +3175,7 @@ priv BodyFeed: struct {
 // InvalidFraming); a read that fails is IO.
 priv feed_open: fn(reader: ^^FileReader, length: Int) -[Time.Wait]> BodyFeed {
     { sender: pieces, receiver: taken }: channel<FeedPiece>(capacity: C_FEED_DEPTH)
-    pumped: FeedPump{source: reader.move(), pieces: pieces}
+    pumped: FeedPump{source: ^^reader, pieces: pieces}
     pump: #Task ^^pumped { feed_pump(pumped, length) }
     pump.detach()
     BodyFeed{pieces: taken, length: length, claimed: false, held: [U8]{}, ended: false, failure: None}
@@ -3196,7 +3196,7 @@ priv feed_sent: fn(length: Int) -> FeedSent {
 
 // Sends a sent feed's next bytes: false once nobody takes more.
 priv feed_send: fn(pieces: Sender<FeedPiece>, bytes: ^^[U8]) -[Time.Wait]> Bool {
-    _: pieces.send(FeedPiece{bytes: bytes.move(), failure: None}) !! return false
+    _: pieces.send(FeedPiece{bytes: ^^bytes, failure: None}) !! return false
     true
 }
 
@@ -3345,9 +3345,9 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
                 answered.reused = true
                 client_facts(^answered, reused_wire)
                 if answered.live != None {
-                    answered.live = live_attach(answered.live.move(), reused_wire.tcp.move(), reused_wire.tls.move())
+                    answered.live = live_attach(^^answered.live, ^^reused_wire.tcp, ^^reused_wire.tls)
                 } else if answered.keep_alive && answered.body_error == None && pool_key != "" && reused_wire.at == reused_wire.buffer.len() {
-                    if reused_wire.tcp.move() == .Val(kept_tcp) {
+                    if ^^reused_wire.tcp == .Val(kept_tcp) {
                         client_pool_put(pool_key, kept_tcp)
                     }
                 } else { client_close(reused_wire) }
@@ -3380,9 +3380,9 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
     }
     client_facts(^answered, wire)
     if answered.live != None {
-        answered.live = live_attach(answered.live.move(), wire.tcp.move(), wire.tls.move())
+        answered.live = live_attach(^^answered.live, ^^wire.tcp, ^^wire.tls)
     } else if answered.keep_alive && answered.body_error == None && pool_key != "" && wire.at == wire.buffer.len() {
-        if wire.tcp.move() == .Val(tcp) { client_pool_put(pool_key, tcp) }
+        if ^^wire.tcp == .Val(tcp) { client_pool_put(pool_key, tcp) }
     } else { client_close(wire) }
     Ok(answered)
 }
@@ -3476,7 +3476,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
                 return Err(err)
             }
             client_carry(^wire, tunnel)
-            tcp = tunnel.tcp.move() ?? return Err(.Proxy{stage: "transport"})
+            tcp = ^^tunnel.tcp ?? return Err(.Proxy{stage: "transport"})
         }
         remaining: tls_end - rt.clock_mono_ns()
         if remaining <= 0 {
@@ -3718,7 +3718,7 @@ priv client_h2_connect: fn(url: ClientURL, phases: ClientPhases, tls: build_tls.
     slice_ns: if wire.tls != None { C_H2_TLS_SLICE_NS } else { C_H2_TCP_SLICE_NS }
     live: H2Live{
         state: Shared{H2Session{conn: h2.h2_connection(), reading: false, lost: None, broken: None, remote: wire.remote.copy(), registered: false, closed: false}},
-        link: Shared{H2Link{tcp: wire.tcp.move(), tls: wire.tls.move()}},
+        link: Shared{H2Link{tcp: ^^wire.tcp, tls: ^^wire.tls}},
         wake: Condition.new(),
         key: key.copy(),
         slice_ns: slice_ns,

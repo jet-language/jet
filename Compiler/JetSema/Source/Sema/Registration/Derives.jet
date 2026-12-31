@@ -419,10 +419,10 @@ derive_static_pattern_test: fn(type_table: foundation.Interner, type_delta: ^[fo
             } else {
                 derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, pattern)
             }
-            if ev.matched { return ev.result.move() }
+            if ev.matched { return ^^ev.result }
         } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
             ev: derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, pattern)
-            if ev.matched { return ev.result.move() }
+            if ev.matched { return ^^ev.result }
         }
     }
     value: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, subject) ?? return None
@@ -459,10 +459,10 @@ derive_static_method: fn(type_table: foundation.Interner, type_delta: ^[foundati
             } else {
                 derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, method, args)
             }
-            if ev.matched { return ev.result.move() }
+            if ev.matched { return ^^ev.result }
         } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
             ev: derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, method, args)
-            if ev.matched { return ev.result.move() }
+            if ev.matched { return ^^ev.result }
         }
     }
     owner: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, receiver) ?? return None
@@ -795,7 +795,7 @@ derive_static_struct: fn(type_table: foundation.Interner, type_delta: ^[foundati
         value: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, field.value) ?? return None
         foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, field.name), value: value}
     }]
-    Val(foundation.CtValue.Struct{type_name: type_name_value.copy(), fields: values.move()})
+    Val(foundation.CtValue.Struct{type_name: type_name_value.copy(), fields: ^^values})
 }
 
 // The reflected row named `name` in the handle's `rows` list (`fields`,
@@ -1140,7 +1140,7 @@ derive_expand_type: fn(type_table: foundation.Interner, type_delta: ^[foundation
                 }
                 expanded.push(derive_expand_type(type_table, ^type_delta, ^expansion, arg))
             }
-            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: derive_expand_name(^expansion, name, zero), args: expanded.move()})
+            foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: derive_expand_name(^expansion, name, zero), args: ^^expanded})
         }
         .Tuple(fields) -> {
             expanded: [loop field in fields { foundation.TypeIDTupleField{name: field.name.copy(), ty: derive_expand_type(type_table, ^type_delta, ^expansion, field.ty)} }]
@@ -1848,7 +1848,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             base: index_view.base
             index: index_view.index
             span: index_view.span
-            kind: index_view.kind.move()
+            kind: ^^index_view.kind
             node: index_view.id
             index_base: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, base)
             index_index: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, index)
@@ -2200,7 +2200,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             try_view: foundation.ast_expr_try(tables, expression)
             value: try_view.value
             span: try_view.span
-            conversion: try_view.conversion.move()
+            conversion: ^^try_view.conversion
             context: try_view.context
             is_option: try_view.is_option
             node: try_view.id
@@ -2476,7 +2476,7 @@ priv derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[foundat
         if foundation.ast_pattern_kind(tables, pt_view.pattern) == .Present {
             pv: foundation.ast_pattern_present(tables, pt_view.pattern)
             subject_val: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, pt_view.subject) ?? return None
-            if subject_val.move() == {
+            if ^^subject_val == {
                 .Present(inner) -> {
                     if pv.binding != names_mod.name_empty() {
                         derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, pv.binding), value: inner})
@@ -2491,7 +2491,7 @@ priv derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[foundat
             vv: foundation.ast_pattern_variant(tables, pt_view.pattern)
             if vv.bindings.len() == 1 && derive_bare(names_mod.ast_name_text(ast_names, vv.variant)) == "Val" {
                 subject_val: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, pt_view.subject) ?? return None
-                if subject_val.move() == {
+                if ^^subject_val == {
                     .Present(inner) -> {
                         if vv.bindings[0] == .Bind(bname_id, _) {
                             bname: names_mod.ast_name_text(ast_names, bname_id)
@@ -2559,7 +2559,7 @@ derive_expand_stmt_into: fn(type_table: foundation.Interner, type_delta: ^[found
             // Select first; only the chosen branch is ever expanded.
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             depth: expansion.scope.len()
-            chosen: if derive_prep_if_selected(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, cond, cond_span) { then_body.move() } else { else_body.move() ?? [foundation.StmtNode]{} }
+            chosen: if derive_prep_if_selected(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, cond, cond_span) { ^^then_body } else { ^^else_body ?? [foundation.StmtNode]{} }
             loop inner in chosen {
                 if expansion.aborted { break }
                 derive_expand_stmt_into(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, inner, ^out)
@@ -2612,7 +2612,7 @@ derive_expand_loop_block: fn(type_table: foundation.Interner, type_delta: ^[foun
                     }
                 }
                 ^idx: 0
-                loop value in values.move() {
+                loop value in ^^values {
                     loop_var: if var2 == .Val(v2) {
                         derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
                         names_mod.ast_name_text(ast_names, v2.name)
@@ -2736,7 +2736,7 @@ derive_expand_place: fn(type_table: foundation.Interner, type_delta: ^[foundatio
             index_view: foundation.ast_expr_index(tables, place)
             base: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, index_view.base)
             index: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, index_view.index)
-            views.ast_add_expr_index(^tables, base, index, index_view.span, index_view.kind.move(), index_view.id)
+            views.ast_add_expr_index(^tables, base, index, index_view.span, ^^index_view.kind, index_view.id)
         }
         kind == .Field -> {
             field_view: foundation.ast_expr_field(tables, place)
@@ -3308,7 +3308,7 @@ derive_debug_stop: fn(tables: foundation.ASTTables, expansion: shared3.DeriveExp
         locals.push(build_debug.Local{name: bound.name.copy(), text: text})
     }
     locals.reverse()
-    build_debug.ask(build_debug.Event{kind: .Template, file: origin.file.copy(), line: line, rule: origin.rule.copy(), locals: locals.move()})
+    build_debug.ask(build_debug.Event{kind: .Template, file: origin.file.copy(), line: line, rule: origin.rule.copy(), locals: ^^locals})
 }
 
 // Whether `locals` already shows a value named `name`: an inner binding
@@ -3564,7 +3564,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                     }
                     depth: expansion.scope.len()
                     ^idx: 0
-                    loop value in values.move() {
+                    loop value in ^^values {
                         if expansion.aborted { break }
                         loop_var: if var2 == .Val(v2) {
                             derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
@@ -3881,7 +3881,7 @@ derive_expand_scoped: fn(type_table: foundation.Interner, type_delta: ^[foundati
     ^items: [foundation.Item]{}
     derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body, ^items)
     if expansion.failures.len() > 0 {
-        diagnostics.extend(expansion.failures.move())
+        diagnostics.extend(^^expansion.failures)
         if expansion.aborted || !expansion.reserved_pastes || items.len() == 0 { return None }
     }
     Val(items)
@@ -4590,7 +4590,7 @@ derive_foreign_scan_range: fn(type_table: foundation.Interner, ast_names: names_
         loop item in inputs[index].program.items { shared3.derive_held_type_names(type_table, ^type_delta, item, ^names) }
         held_names.push(^^names)
     }
-    DeriveForeignScan{indexes: indexes.move(), held_names: held_names.move()}
+    DeriveForeignScan{indexes: ^^indexes, held_names: ^^held_names}
 }
 
 derive_foreign_scan_spawn: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], part: Int, workers: Int, indexes: ^[shared3.DeriveItemIndex], held_names: ^[[String]]) Err! {
@@ -4598,8 +4598,8 @@ derive_foreign_scan_spawn: fn(type_table: foundation.Interner, type_delta: ^[fou
     to: (part + 1) * inputs.len() /% workers
     if part + 1 >= workers {
         done: derive_foreign_scan_range(type_table, ast_names, inputs, from, to)
-        indexes.extend(done.indexes.move())
-        held_names.extend(done.held_names.move())
+        indexes.extend(^^done.indexes)
+        held_names.extend(^^done.held_names)
         return
     }
     sema_derive_foreign_scan: #Task(.Group) {
@@ -4608,9 +4608,9 @@ derive_foreign_scan_spawn: fn(type_table: foundation.Interner, type_delta: ^[fou
         ^rest_held: [[String]]{}
         derive_foreign_scan_spawn(type_table, ^type_delta, ast_names, inputs, part + 1, workers, ^rest_indexes, ^rest_held)!
         got: threads_mod.compiler_threads_joined(head)
-        indexes.extend(got.indexes.move())
+        indexes.extend(^^got.indexes)
         indexes.extend(^^rest_indexes)
-        held_names.extend(got.held_names.move())
+        held_names.extend(^^got.held_names)
         held_names.extend(^^rest_held)
     }
 }
@@ -4770,7 +4770,7 @@ derive_memo_expand: fn(type_table: foundation.Interner, type_delta: ^[foundation
             memo.keys.push(^^key)
         }
     }
-    Val(expanded.move())
+    Val(^^expanded)
 }
 
 // The Prelude provider body `body` of `trait_name`, written in
@@ -4793,7 +4793,7 @@ derive_memo_key: fn(trait_name: String, type_info: foundation.CtValue) -> [U8]? 
     if out.symbols.len() > 0 || out.decls.len() > 0 || out.modules.len() > 0 || out.types.len() > 0 {
         return None
     }
-    Val(out.bytes.move())
+    Val(^^out.bytes)
 }
 
 // The 64-bit FNV-1a hash of `key`, which only finds a key's candidates; a
@@ -5188,7 +5188,7 @@ derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
             keyed: derive_has_trait_impl(facts, names_mod.ast_name_text(ast_names, definition.name), "KeyBy")
             equatable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Equatable") || names_mod.name_find(auto_equatable, names_mod.ast_name_text(ast_names, definition.name)) != None
             comparable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Comparable") || names_mod.name_find(auto_comparable, names_mod.ast_name_text(ast_names, definition.name)) != None
-            if !equatable && !comparable { return blocks.move() }
+            if !equatable && !comparable { return ^^blocks }
             owner_type: shared3.derive_owner_type(table, ^types, ast_names, names_mod.ast_name_text(ast_names, definition.name), definition.type_params)
             type_info: if keyed { derive_key_type_info(names_mod.ast_name_text(ast_names, definition.name), "Struct", table, ^types) } else { derive_struct_type_info(ast_names, tables, definition, table, ^types) }
             loop trait_name in owned_traits.owned_trait_structural_names() {
@@ -5202,7 +5202,7 @@ derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
             keyed: derive_has_trait_impl(facts, names_mod.ast_name_text(ast_names, definition.name), "KeyBy")
             equatable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Equatable") || names_mod.name_find(auto_equatable, names_mod.ast_name_text(ast_names, definition.name)) != None
             comparable: keyed || shared3.derive_has_name(ast_names, definition.derives, "Comparable") || names_mod.name_find(auto_comparable, names_mod.ast_name_text(ast_names, definition.name)) != None
-            if !equatable && !comparable { return blocks.move() }
+            if !equatable && !comparable { return ^^blocks }
             owner_type: shared3.derive_owner_type(table, ^types, ast_names, names_mod.ast_name_text(ast_names, definition.name), definition.type_params)
             type_info: if keyed { derive_key_type_info(names_mod.ast_name_text(ast_names, definition.name), "Enum", table, ^types) } else { derive_enum_type_info(ast_names, tables, definition, table, ^types) }
             loop trait_name in owned_traits.owned_trait_structural_names() {
@@ -5216,7 +5216,7 @@ derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
             // A distinct over another distinct is rejected elsewhere; it
             // derives nothing here.
             if definition.base == .Named(base) {
-                if facts.distinct[derive_index_find(facts, base)] { return blocks.move() }
+                if facts.distinct[derive_index_find(facts, base)] { return ^^blocks }
             }
             owner_type: foundation.types_make(table, ^types, foundation.TypeView.Named{name: names_mod.ast_name_text(ast_names, definition.name)})
             type_info: derive_distinct_type_info(ast_names, definition, table, ^types)
@@ -5232,12 +5232,12 @@ derive_builtin_blocks: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.A
                 }
                 if derive_has_trait_impl(facts, names_mod.ast_name_text(ast_names, definition.name), trait_name) { skip }
                 block: derive_expand_builtin_provider(table, ^types, ^ast_names, ^tables, prelude_rows.PRELUDE_DERIVE_PROVIDERS, trait_name, names_mod.ast_name_text(ast_names, definition.name), definition.name_span, owner_type, type_info, ^memo, ^imports, ^diagnostics) ?? skip
-                generated.push(foundation.Item.Impl{value: foundation.ImplDef{span: definition.name_span, type_name: definition.name, type_span: definition.name_span, trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: Val(definition.name_span), operator_rhs: None, operator_marker: None, methods: block.methods.move(), delegation_field: names_mod.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: false, os_target: names_mod.name_empty()}})
+                generated.push(foundation.Item.Impl{value: foundation.ImplDef{span: definition.name_span, type_name: definition.name, type_span: definition.name_span, trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: Val(definition.name_span), operator_rhs: None, operator_marker: None, methods: ^^block.methods, delegation_field: names_mod.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: false, os_target: names_mod.name_empty()}})
             }
         }
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
     }
-    blocks.move()
+    ^^blocks
 }
 
 // Whether `ty` holds a function value, through the structural carriers.
@@ -5485,7 +5485,7 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
                     }
                 }
             }
-            Val(foundation.CtValue.Enum{type_name: names_mod.ast_name_text(ast_names, type_name_value), variant: derive_bare(names_mod.ast_name_text(ast_names, variant)), args: ct_args.move()})
+            Val(foundation.CtValue.Enum{type_name: names_mod.ast_name_text(ast_names, type_name_value), variant: derive_bare(names_mod.ast_name_text(ast_names, variant)), args: ^^ct_args})
         }
         .Present -> {
             present_view: foundation.ast_expr_present(tables, expression)
@@ -5583,10 +5583,10 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
                     } else {
                         derive_walk_field_in_place(expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1)
                     }
-                    if ev.matched { return ev.result.move() }
+                    if ev.matched { return ^^ev.result }
                 } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
                     ev: derive_walk_field_in_place(expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1)
-                    if ev.matched { return ev.result.move() }
+                    if ev.matched { return ^^ev.result }
                 }
             }
             owner: derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, base) ?? return None
@@ -5606,10 +5606,10 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
                     } else {
                         derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, index)
                     }
-                    if ev.matched { return ev.result.move() }
+                    if ev.matched { return ^^ev.result }
                 } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
                     ev: derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, index)
-                    if ev.matched { return ev.result.move() }
+                    if ev.matched { return ^^ev.result }
                 }
             }
             owner: derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, base) ?? return None
@@ -5774,13 +5774,13 @@ derive_expand_scoped_lazy: fn(type_table: foundation.Interner, type_delta: ^[fou
     }
     ^items: [foundation.Item]{}
     derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body, ^items)
-    shared_constants = expansion.shared_constants.move()
-    shared_module_structs = expansion.shared_module_structs.move()
+    shared_constants = ^^expansion.shared_constants
+    shared_module_structs = ^^expansion.shared_module_structs
     if expansion.failures.len() > 0 {
-        diagnostics.extend(expansion.failures.move())
+        diagnostics.extend(^^expansion.failures)
         if expansion.aborted || !expansion.reserved_pastes || items.len() == 0 { return None }
     }
-    Val(items.move())
+    Val(^^items)
 }
 
 // I4 (`author_facing_diagnostics`): a compiler-generated derive body has no
@@ -6264,8 +6264,8 @@ DeriveCapture: struct {
 // then the expansions. Nothing when it captured none, or when an expansion
 // names a symbol, declaration or type row, which a record can't hold.
 derive_memo_capture: fn(memo: ^^DeriveMemo, captures: ^[DeriveCapture]) {
-    taken: memo.move()
-    expansions: taken.capture.move() ?? return
+    taken: ^^memo
+    expansions: ^^taken.capture ?? return
     if taken.keys.len() == 0 || expansions.symbols.len() > 0 || expansions.decls.len() > 0 || expansions.types.len() > 0 {
         return
     }
@@ -6275,15 +6275,15 @@ derive_memo_capture: fn(memo: ^^DeriveMemo, captures: ^[DeriveCapture]) {
         codec_mod.put_list_u8(^head, key)
         body_codec_rows.body_codec_put_uvarint(^head, taken.starts[index])
     }
-    head.bytes.extend(expansions.bytes.move())
-    captures.push(DeriveCapture{bytes: head.bytes.move(), modules: expansions.modules.move(), strings: expansions.strings.move()})
+    head.bytes.extend(^^expansions.bytes)
+    captures.push(DeriveCapture{bytes: ^^head.bytes, modules: ^^expansions.modules, strings: ^^expansions.strings})
 }
 
 // The memo of the record `bytes` (sema_derive_memo_capture wrote) from byte
 // `at`, whose expansions name `modules` and `strings` by position; None
 // when its keys do not read.
 derive_memo_read: fn(bytes: ^^[U8], at: Int, modules: ^^[names_mod.ModuleID], strings: ^^[String]) -> DeriveMemo? {
-    ^memo: DeriveMemo{bytes: bytes.move()}
+    ^memo: DeriveMemo{bytes: ^^bytes}
     ^input: codec_mod.BodyCodecIn{at: at, end: memo.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}
     count: codec_mod.body_codec_get_count(memo.bytes, ^input, 2)
     loop index in 0..<count {
@@ -6297,10 +6297,10 @@ derive_memo_read: fn(bytes: ^^[U8], at: Int, modules: ^^[names_mod.ModuleID], st
     }
     if input.failed { return None }
     loop index in 0..<count { memo.starts[index] = memo.starts[index] + input.at }
-    memo.reader.modules = modules.move()
-    memo.reader.strings = strings.move()
+    memo.reader.modules = ^^modules
+    memo.reader.strings = ^^strings
     memo.reader.indexed = true
-    Val(memo.move())
+    Val(^^memo)
 }
 
 // A distinct type's bundle request (`#Comparable`, `#Display`, `#Numeric`,

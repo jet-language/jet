@@ -175,7 +175,7 @@ priv lazy_collect_registered: fn(type_table: foundation.Interner, type_delta: ^[
     owner_type: lazy_target_type(type_table, ^type_delta, ast_names, decl_name, type_params)
     ^methods: [foundation.Func]{}
     ^helper_offset: 0
-    loop item in expanded.move() {
+    loop item in ^^expanded {
         if item == {
             .Struct(extra) -> {
                 if names_mod.ast_name_text(ast_names, extra.name) == decl_name {
@@ -236,10 +236,10 @@ priv lazy_collect_registered: fn(type_table: foundation.Interner, type_delta: ^[
                                     }
                                 }
                                 if reaches && !bounds.contains(trait_name) { bounds.push("{trait_name}") }
-                                combined.push(foundation.TypeParam{name: names_mod.Name{id: tp.name.id}, name_span: method_span, bounds: bounds.move(), prep: None})
+                                combined.push(foundation.TypeParam{name: names_mod.Name{id: tp.name.id}, name_span: method_span, bounds: ^^bounds, prep: None})
                             }
                             loop existing_tp in method.type_params { combined.push(existing_tp) }
-                            method.type_params = combined.move()
+                            method.type_params = ^^combined
                         }
                         methods.push(method)
                     }
@@ -263,7 +263,7 @@ priv lazy_collect_registered: fn(type_table: foundation.Interner, type_delta: ^[
     }
     if methods.len() > 0 {
         s: foundation.Span{start: span.start, end: span.end}
-        generated.push(foundation.Item.Impl{value: foundation.ImplDef{span: s, type_name: names_mod.name_intern(^ast_names, decl_name), type_span: s, trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: methods.move(), delegation_field: names_mod.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: true, os_target: names_mod.name_empty()}})
+        generated.push(foundation.Item.Impl{value: foundation.ImplDef{span: s, type_name: names_mod.name_intern(^ast_names, decl_name), type_span: s, trait_name: names_mod.name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: ^^methods, delegation_field: names_mod.name_empty(), assoc_type_impls: [foundation.NamedType]{}, constants: [foundation.ImplConstValue]{}, is_lazy_derive: true, os_target: names_mod.name_empty()}})
     }
 }
 
@@ -687,7 +687,7 @@ priv lazy_demand_input: fn(type_table: foundation.Interner, type_delta: ^[founda
     shared_module_structs: if lazy_item_has_field_serde_markers(items[position]) { lazy_module_structs(type_table, ^type_delta, ast_names, original_tables, items, heads) } else { [foundation.CtValue]{} }
     ^expr_handles: [foundation.ExprNode]{}
     target_info: lazy_target_info_with(type_table, ^type_delta, ast_names, original_tables, items, position, heads, traits_index, ^expr_handles) ?? return None
-    Val(LazyDeriveInput{target: target_info, handles: expr_handles.move(), structs: shared_module_structs})
+    Val(LazyDeriveInput{target: target_info, handles: ^^expr_handles, structs: shared_module_structs})
 }
 
 priv lazy_expand_demanded: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, providers: shared3.LazyDeriveProviders, items: [foundation.Item], position: Int, trait_name: String, input: ^^LazyDeriveInput) -> LazyDeriveBody? {
@@ -695,19 +695,19 @@ priv lazy_expand_demanded: fn(type_table: foundation.Interner, type_delta: ^[fou
     decl_name: shared3.sema_lazy_item_name(ast_names, items[position]) ?? return None
     ^shared_constants: lazy_module_constants(ast_names, tables, items)
     ^prepared: input
-    target_info: prepared.target.move()
-    expr_handles: prepared.handles.move()
+    target_info: ^^prepared.target
+    expr_handles: ^^prepared.handles
     expanded: lazy_run_provider(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, provider_index, decl_name, ^^target_info, ^^expr_handles, ^shared_constants, ^prepared.structs, headers_only: false) ?? return None
     ^methods: [LazyMethodBody]{}
-    loop item in expanded.move() {
+    loop item in ^^expanded {
         if item == .Impl(definition) && names_mod.ast_name_text(ast_names, definition.trait_name) == trait_name {
-            loop function in definition.methods.move() {
-                methods.push(LazyMethodBody{name: names_mod.ast_name_text(ast_names, function.name), body: function.body.move()})
+            loop function in ^^definition.methods {
+                methods.push(LazyMethodBody{name: names_mod.ast_name_text(ast_names, function.name), body: ^^function.body})
             }
         }
     }
     wire: lazy_item_wire_types(type_table, ^type_delta, ast_names, items[position])
-    Val(LazyDeriveBody{methods: methods.move(), wire: wire.move()})
+    Val(LazyDeriveBody{methods: ^^methods, wire: ^^wire})
 }
 
 ThreadDemand: struct {
@@ -1098,7 +1098,7 @@ priv header_plan_body: fn(ast_names: names_mod.NameTable, tables: ^foundation.AS
                 if else_body == .Val(else_items) { kept_else = Val(header_plan_body(ast_names, ^tables, else_items, false, ^plan)) }
                 kept_then: header_plan_body(ast_names, ^tables, then_body, false, ^plan)
                 header_plan_read(ast_names, tables, condition, ^plan)
-                kept.push(foundation.DeriveBodyItem.If{cond: condition.copy(), cond_span: condition_span.copy(), then_body: kept_then, else_body: kept_else.move(), span: span.copy()})
+                kept.push(foundation.DeriveBodyItem.If{cond: condition.copy(), cond_span: condition_span.copy(), then_body: kept_then, else_body: ^^kept_else, span: span.copy()})
             }
             .Item(item) -> {
                 // A copy holds this item's own nodes alone. The names it
@@ -1162,7 +1162,7 @@ lazy_derive_load_providers: fn(ast_names: ^names_mod.NameTable, decode_shape: De
     loop decl in prelude_rows.LAZY_DERIVE_PROVIDERS {
         if !decl.is_derive || !decl.lazy { skip }
         remapped: remap_mod.ast_remap_roleimpl(decl.copy(), names_mod.NAME_WELL_KNOWN_COUNT, remap)
-        if remapped.body.move() == .Val(body) {
+        if ^^remapped.body == .Val(body) {
             // Share one projected template across registering modules. Demand
             // expansion always reads the unmodified body from the same tables.
             ^headers: body.copy()
@@ -1177,7 +1177,7 @@ lazy_derive_load_providers: fn(ast_names: ^names_mod.NameTable, decode_shape: De
             })
         }
     }
-    LazyDeriveProviders{loaded: providers.len() > 0, source_tables: tables.move(), providers: providers.move(), decode_shape: decode_shape}
+    LazyDeriveProviders{loaded: providers.len() > 0, source_tables: ^^tables, providers: ^^providers, decode_shape: decode_shape}
 }
 
 priv(package) sema_lazy_find_provider: fn(providers: LazyDeriveProviders, trait_name: String) -> Int? {
@@ -1257,7 +1257,7 @@ lazy_derive_register_module_with: fn(type_table: foundation.Interner, type_delta
             lazy_collect_registered(type_table, ^type_delta, ^ast_names, ^items, index, decl_name, trait_name, span, ^^expanded, ^generated)
         }
     }
-    loop item in generated.move() { items.push(item) }
+    loop item in ^^generated { items.push(item) }
 }
 
 priv(package) sema_lazy_item_name: fn(ast_names: names_mod.NameTable, item: foundation.Item) -> String? {
@@ -1379,7 +1379,7 @@ codec_index_methods: fn(graph: ^RegistrationGraph) {
             }
         }
     }
-    graph.codec_method_rows = rows.move()
+    graph.codec_method_rows = ^^rows
 }
 
 thread_demand_new: fn() -> ThreadDemand {
@@ -1556,8 +1556,8 @@ codec_fill_demanded: fn(type_delta: ^[foundation.InternerDelta], graph: ^Registr
             }
         }
     }
-    graph.lazy_providers = providers.move()
-    graph.codec_wave_rows = wave.move()
+    graph.lazy_providers = ^^providers
+    graph.codec_wave_rows = ^^wave
     modules
 }
 
@@ -1595,8 +1595,8 @@ derive_index_methods: fn(graph: ^RegistrationGraph) {
             }
         }
     }
-    graph.derive_method_rows = rows.move()
-    graph.derive_type_methods = types.move()
+    graph.derive_method_rows = ^^rows
+    graph.derive_type_methods = ^^types
 }
 
 derive_demand_add: fn(demand: DeriveDemand, keys: [String]) {
@@ -1648,7 +1648,7 @@ demand_capture_replay: fn(graph: RegistrationGraph, codecs: [CodecWant], derived
 demand_drain: fn(graph: RegistrationGraph) -> DemandCapture {
     codecs: codec_demand_drain(graph)
     derived: derive_demand_drain(graph)
-    DemandCapture{codecs: codecs.move(), derived: derived.move()}
+    DemandCapture{codecs: ^^codecs, derived: ^^derived}
 }
 
 derive_demand_call: fn(program: ProgramTables, callee: foundation.SymbolID?) {

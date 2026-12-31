@@ -148,7 +148,7 @@ EditorSessionIdentity: struct {
         editor_validate_source_identity(source_id)!
         editor_validate_source_path(source_path)!
         editor_validate_stable_text(revision, "revision")!
-        Ok(EditorSessionIdentity{session_id: session_id.move(), source_id: source_id, source_path: source_path.move(), revision: revision.move()})
+        Ok(EditorSessionIdentity{session_id: ^^session_id, source_id: source_id, source_path: ^^source_path, revision: ^^revision})
     }
 }
 
@@ -202,7 +202,7 @@ EditorStreamEvent: struct {
     payload: [String:EditorFactValue]?,
 
     new: fn(sequence: U64, timestamp_ms: U64, source: ^^String, kind: ^^String, entity: ^^String, fields: ^^[String:EditorFactValue], payload: ^^[String:EditorFactValue]?) -> EditorStreamEvent Error2! {
-        event: EditorStreamEvent{sequence, timestamp_ms, source: source, kind: kind, entity: entity, fields: fields, payload: payload.move()}
+        event: EditorStreamEvent{sequence, timestamp_ms, source: source, kind: kind, entity: entity, fields: fields, payload: ^^payload}
         event.validate()!
         Ok(event)
     }
@@ -476,7 +476,7 @@ Transport: struct {
             set[grant] = true
         }
         slots: editor_empty_ring()
-        Ok(Transport{workbench: workbench_url.move(), session_identity: identity, grant_set: set, events: slots, head: 0, count: 0, next_sequence: U64{1}, started_at_ms: U64{0}, shared_view: protocol.JetDevtoolsViewState.new(Val(shared.JetDevtoolsSelection.new("build", None)), None)})
+        Ok(Transport{workbench: ^^workbench_url, session_identity: identity, grant_set: set, events: slots, head: 0, count: 0, next_sequence: U64{1}, started_at_ms: U64{0}, shared_view: protocol.JetDevtoolsViewState.new(Val(shared.JetDevtoolsSelection.new("build", None)), None)})
     }
 
     identity: fn(self) -> EditorSessionIdentity { self.session_identity.copy() }
@@ -641,7 +641,7 @@ Transport: struct {
     }
 
     snapshot: fn(self, host: EditorHost, stream: ^^EditorStreamSnapshot) -> EditorWorkbenchSnapshot {
-        EditorWorkbenchSnapshot{host, protocol: shared.JET_DEVTOOLS_PROTOCOL, protocol_version: EDITOR_PROTOCOL_VERSION, workbench_url: self.workbench.copy(), identity: self.session_identity.copy(), started_at_ms: self.started_at_ms, panels: self.panel_catalog(), panel_availability: self.panel_availability(), selection: self.shared_view.selection.copy() ?? shared.JetDevtoolsSelection.new("build", None), events: stream.events.move(), resumed_from: stream.resumed_from.move(), cursor: stream.next_cursor.move(), time_cursor: editor_wire_cursor(self.shared_view.cursor)}
+        EditorWorkbenchSnapshot{host, protocol: shared.JET_DEVTOOLS_PROTOCOL, protocol_version: EDITOR_PROTOCOL_VERSION, workbench_url: self.workbench.copy(), identity: self.session_identity.copy(), started_at_ms: self.started_at_ms, panels: self.panel_catalog(), panel_availability: self.panel_availability(), selection: self.shared_view.selection.copy() ?? shared.JetDevtoolsSelection.new("build", None), events: ^^stream.events, resumed_from: ^^stream.resumed_from, cursor: ^^stream.next_cursor, time_cursor: editor_wire_cursor(self.shared_view.cursor)}
     }
 
     replace_projection: fn(^self, projection: shared.DevtoolsProjection) Error2! {
@@ -656,7 +656,7 @@ Transport: struct {
         loop event in projection.panels {
             editor_ring_push(^replacement, ^head, ^count, editor_event_from_event(event)!)
         }
-        self.events = replacement.move()
+        self.events = ^^replacement
         self.head = head
         self.count = count
         self.next_sequence = if self.latest_cursor() == .Val(sequence) { editor_saturating_next(sequence) } else { U64{1} }
@@ -704,7 +704,7 @@ Transport: struct {
             }
             .Events(envelope) -> {
                 if envelope.session_id != self.session_identity.session_id {
-                    return Err(Error2.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: envelope.session_id.move()})
+                    return Err(Error2.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: ^^envelope.session_id})
                 }
                 if envelope.source_identity == .Val(identity) {
                     // Wire precedence is source before revision (projection is opposite).
@@ -725,7 +725,7 @@ Transport: struct {
                 loop event in envelope.events() {
                     editor_ring_push(^replacement, ^head, ^count, editor_event_from_event(event)!)
                 }
-                self.events = replacement.move()
+                self.events = ^^replacement
                 self.head = head
                 self.count = count
                 self.next_sequence = if self.latest_cursor() == .Val(sequence) { editor_saturating_next(sequence) } else { U64{1} }
@@ -734,7 +734,7 @@ Transport: struct {
                 self.shared_view.selection = Val(shared.JetDevtoolsSelection.new("build", None))
                 if envelope.selection() == .Val(selection) {
                     if editor_canonical_panel_id(selection.panel_id) == .Val(panel) {
-                        self.shared_view.selection = Val(shared.JetDevtoolsSelection.new(panel, selection.item_key.move()))
+                        self.shared_view.selection = Val(shared.JetDevtoolsSelection.new(panel, ^^selection.item_key))
                     }
                 }
             }

@@ -115,9 +115,9 @@ codec_finalized: fn(failures: ^[String], package: String, hooks: shared3.Registr
     loading: hooks.core_bodies != None
     ^type_delta: [foundation.InternerDelta]{}
     ^stage: (codec_declared(^type_delta, ^failures, package, core, loading, extra, own_entry) !! None) ?? return None
-    declared: stage.graph.move()
+    declared: ^^stage.graph
     stage.graph = None
-    graph: declared.move() ?? {
+    graph: ^^declared ?? {
         failures.push("the declaration pass lost its registration graph")
         return None
     }
@@ -127,7 +127,7 @@ codec_finalized: fn(failures: ^[String], package: String, hooks: shared3.Registr
         failures.push("checking failed {checked.result.diagnostics:Debug}")
         return None
     }
-    Val(checked.move())
+    Val(^^checked)
 }
 
 // The declaration stage of body_codec_check, its graph in it: `loading` as
@@ -142,7 +142,7 @@ codec_declared: fn(type_delta: ^[foundation.InternerDelta], failures: ^[String],
     }
     // The compilation's names: the main parse's, with an entry module's
     // words merged in as the loader merges each source's.
-    ^names: parsed.names.move()
+    ^names: ^^parsed.names
     ^table: names_mod.module_table()
     main_id: names_mod.module_intern(^table, if core { "<corelib>/body-codec" } else { "body-codec.main" })
     canonical: shared4.canonical_effect_module2(effect_vocabulary.vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? {
@@ -152,7 +152,7 @@ codec_declared: fn(type_delta: ^[foundation.InternerDelta], failures: ^[String],
     canonical_id: canonical.module_identity
     facts: shared3.BuildFacts{package_name: "body-codec", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
-    input: shared3.RegistrationModuleInput{package_identity: package.copy(), module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source}
+    input: shared3.RegistrationModuleInput{package_identity: package.copy(), module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [shared3.SourceSegment]{segment}, source_origin: shared3.SourceOrigin.Snapshot, program: ^^parsed.program, foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: source}
     // The sample calls Map.get and Map.len. Register their Core signatures
     // in the same table as the program before solving its calls.
     map_module: lookup_fixture.string_view_core_module("core.collections.map", lookup_fixture.STRING_VIEW_MAP_STUB, ^names, ^table)
@@ -163,7 +163,7 @@ codec_declared: fn(type_delta: ^[foundation.InternerDelta], failures: ^[String],
         entry_parsed: parser.parse_source(entry_source.bytes())
         entry_id = names_mod.module_intern(^table, "body-codec.entry")
         entry_segment: shared3.SourceSegment{generated: foundation.Span{start: 0, end: entry_source.len()}, source_file: "entry.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}
-        inputs.push(shared3.RegistrationModuleInput{package_identity: package.copy(), module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [shared3.SourceSegment]{entry_segment}, source_origin: shared3.SourceOrigin.Snapshot, program: pipeline.remap_parsed_program(^names, entry_parsed.names, entry_parsed.program.move()), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: entry_source})
+        inputs.push(shared3.RegistrationModuleInput{package_identity: package.copy(), module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [shared3.SourceSegment]{entry_segment}, source_origin: shared3.SourceOrigin.Snapshot, program: pipeline.remap_parsed_program(^names, entry_parsed.names, ^^entry_parsed.program), foreign_handles: [shared3.RegistrationForeignHandleFacts]{}, source: entry_source})
     }
     ^graph: items.registration_prepare_graph(inputs, [shared3.RegistrationImportEdge]{}, package, entry_id, canonical_id, table, [shared3.ForeignProviderInput]{}, target_machine.jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, threads, compilation_names: ^^names) !! {
         failures.push("registration failed: {err:Debug}")
@@ -178,7 +178,7 @@ codec_declared: fn(type_delta: ^[foundation.InternerDelta], failures: ^[String],
 // module's.
 codec_modules: fn(failures: ^[String]) -> [shared3.GraphModuleResult] {
     checked: (check(^failures, "body-codec", codec_hooks()) !! None) ?? return [shared3.GraphModuleResult]{}
-    checked.result.modules.move()
+    ^^checked.result.modules
 }
 
 // Host hooks with no callbacks and no bodies file.
@@ -190,7 +190,7 @@ codec_hooks: fn() -> shared3.RegistrationHostHooks {
 codec_functions: fn(failures: ^[String]) -> [foundation.FnBody] {
     ^functions: [foundation.FnBody]{}
     loop module_row in codec_modules(^failures) {
-        loop function in module_row.functions.move() { functions.push(^^function) }
+        loop function in ^^module_row.functions { functions.push(^^function) }
     }
     functions
 }
@@ -205,14 +205,14 @@ method_input: fn() -> shared3.MethodInput {
 codec_packets: fn(failures: ^[String]) -> [shared3.ParallelBody] {
     ^packets: [shared3.ParallelBody]{}
     loop module_row in codec_modules(^failures) {
-        ^row: module_row.move()
+        ^row: ^^module_row
         // The module's facts go with its last function; each move is refilled
         // empty, so the rest of its packets hold empty lists.
         loop row.functions.len() > 0 {
             function: row.functions.pop() ?? break
             crossing: row.generic_crossing_facts.pop() ?? break
-            result: shared3.FunctionResult{value: Val(function.move()), complete: row.complete, exact_int_reachable: row.exact_int_reachable, copy_events: row.copy_events.move(), comptime_body_sources: row.comptime_body_sources.move(), generic_crossing_facts: crossing.move(), failure: row.failure_facts.pop(), incomplete_reasons: row.incomplete_reasons.move()}
-            packets.push(shared3.ParallelBody{job_index: packets.len(), checked: Val(result.move()), diagnostics: row.diagnostics.move(), call_facts: row.call_facts.move(), comptime_requests: row.comptime_requests.move(), name_references: row.name_references.move(), method_input: if packets.len() == 0 { Val(method_input()) } else { None }, memory_position: Val(packets.len()), memory_known: true})
+            result: shared3.FunctionResult{value: Val(^^function), complete: row.complete, exact_int_reachable: row.exact_int_reachable, copy_events: ^^row.copy_events, comptime_body_sources: ^^row.comptime_body_sources, generic_crossing_facts: ^^crossing, failure: row.failure_facts.pop(), incomplete_reasons: ^^row.incomplete_reasons}
+            packets.push(shared3.ParallelBody{job_index: packets.len(), checked: Val(^^result), diagnostics: ^^row.diagnostics, call_facts: ^^row.call_facts, comptime_requests: ^^row.comptime_requests, name_references: ^^row.name_references, method_input: if packets.len() == 0 { Val(method_input()) } else { None }, memory_position: Val(packets.len()), memory_known: true})
             row.copy_events = [shared3.Event]{}
             row.comptime_body_sources = [shared3.ComptimeBodySource]{}
             row.incomplete_reasons = [String]{}
@@ -232,7 +232,7 @@ codec_packets: fn(failures: ^[String]) -> [shared3.ParallelBody] {
     loop function in functions {
         ^out: body_codec_rows.body_codec_out()
         body_codec.put_fnbody(^out, function)
-        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
+        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: ^^out.symbols, decls: ^^out.decls, modules: ^^out.modules, types: ^^out.types}
         read: body_codec.get_fnbody(out.bytes, ^input)
         if input.failed || input.at != input.end {
             failures.push("{function.key}: the read failed at byte {input.at} of {input.end}")
@@ -256,14 +256,14 @@ codec_packets: fn(failures: ^[String]) -> [shared3.ParallelBody] {
     facts: foundation.TEffectFacts{direct: [String]{"State.Read"}, solved: [String]{"State.Read", "State.Replace"}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}, touches: [String]{"score"}, touches_unknown: true, touches_unknown_write: true}
     ^out: body_codec_rows.body_codec_out()
     body_codec.put_teffectfacts(^out, facts)
-    ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
+    ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: ^^out.symbols, decls: ^^out.decls, modules: ^^out.modules, types: ^^out.types}
     read: body_codec.get_teffectfacts(out.bytes, ^input)
     if input.failed || input.at != input.end { panic("the effect facts did not read back: byte {input.at} of {input.end}") }
     if !read.touches_unknown || !read.touches_unknown_write { panic("the unknown touches did not read back: {read:Debug}") }
     if "{read:Debug}" != "{facts:Debug}" { panic("the effect facts read back differ: {read:Debug}") }
     ^known: body_codec_rows.body_codec_out()
     body_codec.put_teffectfacts(^known, foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}, touches_unknown: true})
-    ^known_input: codec.BodyCodecIn{at: 0, end: known.bytes.len(), failed: false, symbols: known.symbols.move(), decls: known.decls.move(), modules: known.modules.move(), types: known.types.move()}
+    ^known_input: codec.BodyCodecIn{at: 0, end: known.bytes.len(), failed: false, symbols: ^^known.symbols, decls: ^^known.decls, modules: ^^known.modules, types: ^^known.types}
     known_read: body_codec.get_teffectfacts(known.bytes, ^known_input)
     if !known_read.touches_unknown || known_read.touches_unknown_write { panic("a read-only unknown touch read back as a write: {known_read:Debug}") }
 }
@@ -315,7 +315,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
         loop cut in cuts {
             ^out: body_codec_rows.body_codec_out()
             body_codec.put_fnbody(^out, function)
-            ^input: codec.BodyCodecIn{at: 0, end: cut, failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
+            ^input: codec.BodyCodecIn{at: 0, end: cut, failed: false, symbols: ^^out.symbols, decls: ^^out.decls, modules: ^^out.modules, types: ^^out.types}
             body_codec.get_fnbody(out.bytes, ^input)
             if !input.failed {
                 failures.push("{function.key}: a read of {cut} of {size} bytes did not fail")
@@ -365,7 +365,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
     loop packet in packets {
         ^out: body_codec_rows.body_codec_out()
         shared3.body_codec_put_semaparallelbody(^out, packet)
-        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
+        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: ^^out.symbols, decls: ^^out.decls, modules: ^^out.modules, types: ^^out.types}
         read: shared3.body_codec_get_semaparallelbody(out.bytes, ^input)
         if input.failed || input.at != input.end {
             failures.push("packet {packet.job_index}: the read failed at byte {input.at} of {input.end}")
@@ -402,7 +402,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
             }
             listed[text] = true
         }
-        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), indexed: true, strings: out.strings.move(), types: out.types.move()}
+        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: ^^out.symbols, decls: ^^out.decls, modules: ^^out.modules, indexed: true, strings: ^^out.strings, types: ^^out.types}
         read: shared3.body_codec_get_semaparallelbody(out.bytes, ^input)
         if input.failed || input.at != input.end {
             failures.push("packet {packet.job_index}: the read failed at byte {input.at} of {input.end}")
@@ -418,7 +418,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
             failures.push("packet {packet.job_index}: the packet read back writes other bytes or strings")
         }
         // A position past the list fails the read.
-        ^short: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: input.symbols.move(), decls: input.decls.move(), modules: input.modules.move(), indexed: true, types: input.types.move()}
+        ^short: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: ^^input.symbols, decls: ^^input.decls, modules: ^^input.modules, indexed: true, types: ^^input.types}
         shared3.body_codec_get_semaparallelbody(out.bytes, ^short)
         if listed.len() > 0 && !short.failed {
             failures.push("packet {packet.job_index}: a read without its strings did not fail")
@@ -440,7 +440,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
         loop cut in cuts {
             ^out: body_codec_rows.body_codec_out()
             shared3.body_codec_put_semaparallelbody(^out, packet)
-            ^input: codec.BodyCodecIn{at: 0, end: cut, failed: false, symbols: out.symbols.move(), decls: out.decls.move(), modules: out.modules.move(), types: out.types.move()}
+            ^input: codec.BodyCodecIn{at: 0, end: cut, failed: false, symbols: ^^out.symbols, decls: ^^out.decls, modules: ^^out.modules, types: ^^out.types}
             shared3.body_codec_get_semaparallelbody(out.bytes, ^input)
             if !input.failed {
                 failures.push("packet {packet.job_index}: a read of {cut} of {size} bytes did not fail")
@@ -460,7 +460,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
         if module_row.package_identity != shared3.JET_CANONICAL_EFFECT_PACKAGE_IDENTITY { skip }
         loop function in module_row.functions { keys["{function.key}"] = true }
     }
-    bodies: core_bodies_mod.read3(codec_file(checked.graph.interner, checked.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    bodies: core_bodies_mod.read3(codec_file(checked.graph.interner, ^^checked.result.core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
     if core_bodies_mod.problem2(bodies.bytes) == .Val(problem) {
         failures.push("the bodies file does not read back whole: {problem}")
     }
@@ -487,7 +487,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
         if keys.get(key) == None {
             failures.push("{key}: captured, but no checked Prelude function has its key")
         }
-        ^input: codec.BodyCodecIn{at: record.at, end: end, failed: false, symbols: ([loop _ in symbols { foundation.SymbolID{id: U32{1}} }]), decls: ([loop _ in decls { foundation.DeclID{row: stand.row} }]), modules: ([loop _ in modules { names_mod.ModuleID{id: U32{1}} }]), indexed: true, strings: strings.move(), types: ([loop _ in types { foundation.TypeID{id: U32{1}} }])}
+        ^input: codec.BodyCodecIn{at: record.at, end: end, failed: false, symbols: ([loop _ in symbols { foundation.SymbolID{id: U32{1}} }]), decls: ([loop _ in decls { foundation.DeclID{row: stand.row} }]), modules: ([loop _ in modules { names_mod.ModuleID{id: U32{1}} }]), indexed: true, strings: ^^strings, types: ([loop _ in types { foundation.TypeID{id: U32{1}} }])}
         packet: shared3.body_codec_get_semaparallelbody(bodies.bytes, ^input)
         if input.failed || input.at != end {
             failures.push("{key}: the packet read failed at byte {input.at} of {end}")
@@ -584,9 +584,9 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
     }
     ^spellings: names_mod.name_table_sized(2)
     loop _ in 0..<2 {
-        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, spellings: spellings.move()}
+        ^input: codec.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, spellings: ^^spellings}
         texts: [loop _ in 0..<4 { codec.body_codec_get_string(out.bytes, ^input) }]
-        spellings = input.spellings.move()
+        spellings = ^^input.spellings
         if input.failed || texts != ([String]{"param", "local", "param", "local"}) {
             panic("BodyCodec: the strings read back as {texts}")
         }
@@ -623,7 +623,7 @@ codec_type_id: fn(handle: Int) -> foundation.TComptimeValue {
     ranked: "\nrank: fn(order: Ordering) -> Int {{\n    if order == {{\n        .Less -> 0\n        .Equal -> 1\n        .Greater -> 2\n    }}\n}}\n"
     ^failures: [String]{}
     captured: (check(^failures, "core", codec_hooks(), true, ranked) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, captured.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, ^^captured.result.core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
     hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable, core_bodies: Val(bodies)}
     ^core_cache: shared3.CoreBodiesCache{}
     ^_: codec_finalized(^failures, "core", hooks, ^core_cache, true, ranked, true) !! panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
@@ -672,8 +672,8 @@ Records: struct {
 // The bodies file of a check's captures, as the Core library writes it
 // (JetCLI CoreLibrary.jet jet_cli_core_bodies_file).
 codec_file: fn(type_table: foundation.Interner, captures: ^^shared3.CoreCaptures) -> [U8] {
-    held: captures.move()
-    core_bodies_mod.bytes2(type_table, [foundation.InternerDelta]{}, held.bodies.move(), held.context)
+    held: ^^captures
+    core_bodies_mod.bytes2(type_table, [foundation.InternerDelta]{}, ^^held.bodies, held.context)
 }
 
 // `rendering` (a Debug text) with each `TypeID { id: N }` spelled as the
@@ -706,8 +706,8 @@ codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refused: 
     ^failures: [String]{}
     ^capture_cache: shared3.CoreBodiesCache{}
     captured_run: (codec_finalized(^failures, package, codec_hooks(), ^capture_cache, core, "", false) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    captured: captured_run.result.move()
-    ^bodies: core_bodies_mod.read3(codec_file(captured_run.graph.interner, captured.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    captured: ^^captured_run.result
+    ^bodies: core_bodies_mod.read3(codec_file(captured_run.graph.interner, ^^captured.core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
     count: bodies.head.count
     ^refused_at: -1
     ^refused_key: ""
@@ -727,18 +727,18 @@ codec_load: fn(package: String, core: Bool, through_file: Bool{false}, refused: 
     ^file: [U8]{}
     if through_file {
         again: (check(^failures, package, codec_hooks(), core) !! None) ?? panic("BodyCodec could not check module `main` again:\n{failures.join("\n")}")
-        file = codec_file(again.graph.interner, again.result.core_bodies.move())
+        file = codec_file(again.graph.interner, ^^again.result.core_bodies)
         loop index in core_bodies_mod.offset2(bodies.bytes, bodies.head, 0)..<bodies.bytes.len() {
             bodies.bytes[index] = U8{0}
         }
     }
     ^hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable, core_bodies: Val(bodies)}
     if through_file {
-        hooks.core_bodies_records = Val(Records{bytes: file.move(), refused: refused_at})
+        hooks.core_bodies_records = Val(Records{bytes: ^^file, refused: refused_at})
     }
     ^load_cache: shared3.CoreBodiesCache{}
     loaded_run: (codec_finalized(^failures, package, hooks, ^load_cache, core, "", false) !! None) ?? panic("BodyCodec could not load module `main`:\n{failures.join("\n")}")
-    loaded: loaded_run.result.move()
+    loaded: ^^loaded_run.result
     census: core_bodies_mod.unread2(loaded_run.graph, load_cache)
     expected_census: if refused { [String]{"record {refused_position} of the Core bodies file does not read from the host's file"} } else { [String]{} }
     if census != expected_census {
@@ -827,11 +827,11 @@ AHEAD_RUNS: 160
     ^failures: [String]{}
     extra: codec_runs(AHEAD_RUNS)
     captured: (check(^failures, "core", codec_hooks(), true, extra) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, captured.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, ^^captured.result.core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
     ^type_delta: [foundation.InternerDelta]{}
     stage: (codec_declared(^type_delta, ^failures, "core", true, true, extra) !! None) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
-    declared: stage.graph.move()
-    graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
+    declared: ^^stage.graph
+    graph: ^^declared ?? panic("BodyCodec: the declaration pass lost its registration graph")
     count: bodies.head.count
     if count < 6 + AHEAD_RUNS {
         panic("BodyCodec: only {count} function checks were captured")
@@ -862,12 +862,12 @@ AHEAD_RUNS: 160
     ^blank: bodies.bytes.slice(0, first)
     loop _ in first..<bodies.bytes.len() { blank.push(U8{0}) }
     ^lent: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
-    lent.core_bodies = Val(bodies.move())
+    lent.core_bodies = Val(^^bodies)
     codec_ahead(^failures, graph, lent, loads, total, "from the lent file")!
-    file: lent.core_bodies.move() ?? panic("BodyCodec: the read-ahead lost its lent file")
+    file: ^^lent.core_bodies ?? panic("BodyCodec: the read-ahead lost its lent file")
     ^host: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
     host.core_bodies = Val(core_bodies_mod.read3(^^blank) ?? panic("BodyCodec: the blanked bodies file does not read back"))
-    host.core_bodies_records = Val(Records{bytes: file.bytes.move()})
+    host.core_bodies_records = Val(Records{bytes: ^^file.bytes})
     codec_ahead(^failures, graph, host, loads, total, "through the host")!
     if failures.len() > 0 {
         panic("BodyCodec collected {failures.len()} failures:\n{failures.join("\n")}")
@@ -881,17 +881,17 @@ AHEAD_RUNS: 160
 #Test("Core function checks holding fewer bytes than a read-ahead thread is worth are not read ahead") {
     ^failures: [String]{}
     captured: (check(^failures, "core", codec_hooks(), true) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, captured.result.core_bodies.move())) ?? panic("BodyCodec: the bodies file does not read back")
+    bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, ^^captured.result.core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
     ^type_delta: [foundation.InternerDelta]{}
     stage: (codec_declared(^type_delta, ^failures, "core", true, true, "") !! None) ?? panic("BodyCodec could not declare module `main`:\n{failures.join("\n")}")
-    declared: stage.graph.move()
-    graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
+    declared: ^^stage.graph
+    graph: ^^declared ?? panic("BodyCodec: the declaration pass lost its registration graph")
     total: bodies.bytes.len() - core_bodies_mod.offset2(bodies.bytes, bodies.head, 0)
     if total >= core_bodies_mod.AHEAD_BYTES_PER_THREAD {
         panic("BodyCodec: the records hold {total} bytes, not fewer than one read-ahead thread is worth ({core_bodies_mod.AHEAD_BYTES_PER_THREAD})")
     }
     ^hooks: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
-    hooks.core_bodies = Val(bodies.move())
+    hooks.core_bodies = Val(^^bodies)
     ^cache: shared3.CoreBodiesCache{}
     found: codec_records(hooks)
     core_bodies_mod.ahead_load(graph, hooks, ^cache, ^^found, threads_mod.CompilerThreads{cap: None, cores: 4, memory_available: None})!
@@ -972,15 +972,15 @@ codec_ahead: fn(failures: ^[String], graph: shared3.RegistrationGraph, hooks: sh
     ^failures: [String]{}
     extra: codec_runs(AHEAD_RUNS)
     captured: (check(^failures, "core", codec_hooks(), true, extra) !! None) ?? panic("BodyCodec could not check module `main`:\n{failures.join("\n")}")
-    core_bodies: captured.result.core_bodies.move()
+    core_bodies: ^^captured.result.core_bodies
     bodies: core_bodies_mod.read3(codec_file(captured.graph.interner, ^^core_bodies)) ?? panic("BodyCodec: the bodies file does not read back")
     // Declare without `extra`, so the extra `run_*` records have unresolved
     // keys while the base functions resolve, exercising both positive and
     // negative cache entries on the same worker reader.
     ^type_delta: [foundation.InternerDelta]{}
     stage: (codec_declared(^type_delta, ^failures, "core", true, true, "") !! None) ?? panic("BodyCodec could not declare base module `main`:\n{failures.join("\n")}")
-    declared: stage.graph.move()
-    graph: declared.move() ?? panic("BodyCodec: the declaration pass lost its registration graph")
+    declared: ^^stage.graph
+    graph: ^^declared ?? panic("BodyCodec: the declaration pass lost its registration graph")
     // Truncated and out-of-bounds record offsets must note unread rows cleanly.
     ^bad_reader: codec.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}
     ^bad_unread: [String]{}
@@ -1004,7 +1004,7 @@ codec_ahead: fn(failures: ^[String], graph: shared3.RegistrationGraph, hooks: sh
     }
     assert_eq(unread.len(), 0)
     ^lent: shared3.RegistrationHostHooks{unit_conversion: shared3.UnitConversion.Unavailable}
-    lent.core_bodies = Val(bodies.move())
+    lent.core_bodies = Val(^^bodies)
     loop cores in ([Int]{1, 4}) {
         found: codec_records(lent)
         ^cache: shared3.CoreBodiesCache{}

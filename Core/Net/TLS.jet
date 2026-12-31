@@ -308,7 +308,7 @@ TLSStream: struct {
     /// bytes.len() // => 0
     /// ```
     split: fn(^^self) -> TLSSplit {
-        ^owned: self.move()
+        ^owned: ^^self
         state: owned.state.copy()
         owned.state = None
         TLSSplit{reader: TLSReadHalf{state: state.copy()}, writer: TLSWriteHalf{state: state}}
@@ -544,9 +544,9 @@ priv TLSState: struct {
     // engine is released and the buffers zeroed. `close` does the same at once.
     impl Close {
         close: fn(^^self) {
-            ^conn: self.conn.move()
+            ^conn: ^^self.conn
             engine.release(^conn)
-            ^pending: self.pending.move()
+            ^pending: ^^self.pending
             crypto.wipe(^pending)
         }
     }
@@ -1054,7 +1054,7 @@ client: fn(stream: ^^TCPStream, /, *, server_name: String, config client_config:
 }
 
 priv client_connect: fn(stream: ^^TCPStream, server_name: String, client_config: ClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream NetError! {
-    tcp: stream.move()
+    tcp: ^^stream
     end_ns: deadline_end(deadline, "tls handshake") !! return Err(err)
     context: client_tls_context(server_name, client_config) !! return Err(setup_error("tls handshake", err))
     ^state: open(context, tcp, server_name)
@@ -1067,7 +1067,7 @@ priv client_connect: fn(stream: ^^TCPStream, server_name: String, client_config:
 // Internal server handshake for Core's own TLS servers and loopback proofs.
 // The client certificate is not requested, so the stream has no peer identity.
 priv __server: fn(stream: ^^TCPStream, cert_pem: String, key_pem: String, alpn: [String], deadline: Duration) -[Net, Time, Rand, State.Replace]> TLSStream NetError! {
-    tcp: stream.move()
+    tcp: ^^stream
     end_ns: deadline_end(deadline, "tls accept") !! return Err(err)
     ^context: server_tls_context(cert_pem, key_pem) !! return Err(net_error("tls accept", err.message))
     _: add_alpn(^context, alpn) !! return Err(net_error("tls accept", err.message))
@@ -1552,10 +1552,10 @@ priv policy_schemes: fn() -> [Int] {
 // Binds a finished configuration to a connected socket. An empty hostname
 // sets no SNI or verification name (servers).
 priv open: fn(context: ^^TLSContext, tcp: ^^TCPStream, hostname: String) -> TLSState {
-    ctx: context.move()
-    ^tls_config: ctx.config.move()
+    ctx: ^^context
+    ^tls_config: ^^ctx.config
     tls_config.server_name = hostname.copy()
-    TLSState{conn: engine.connection(^^tls_config), rng: ctx.rng.move(), tcp: Shared{tcp.move()}, sender: Shared{0}, receiver: Shared{0}, fills: 0, tx: [U8]{}, rx_eof: false, peer: None, pending: [U8]{}, read_eof: false, write_closed: false, write_failed: false, closed: false}
+    TLSState{conn: engine.connection(^^tls_config), rng: ^^ctx.rng, tcp: Shared{^^tcp}, sender: Shared{0}, receiver: Shared{0}, fills: 0, tx: [U8]{}, rx_eof: false, peer: None, pending: [U8]{}, read_eof: false, write_closed: false, write_failed: false, closed: false}
 }
 
 priv client_tls_context: fn(server_name: String, client_config: ClientConfig) -> TLSContext TLSFailure! {

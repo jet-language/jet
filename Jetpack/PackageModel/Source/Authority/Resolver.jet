@@ -121,7 +121,7 @@ AuthorityResolver: struct {
         }
         root_identity: FileIdentity.from_stat(held, AuthorityKind.Directory)
         if root_identity != expected { return Err(AuthorityError.Changed(effective)) }
-        Ok(AuthorityResolver{root: canonical, root_identity: root_identity, root_handle: handle.move(), allow_hardlinks: allow_hardlinks})
+        Ok(AuthorityResolver{root: canonical, root_identity: root_identity, root_handle: ^^handle, allow_hardlinks: allow_hardlinks})
     }
 
     // Root snapshots borrow the resolver's one pin; descendants retain their
@@ -181,7 +181,7 @@ AuthorityResolver: struct {
         ^handle: Directory?{None}
         if relative != "" {
             opened: self.root_handle.open_directory(relative) !! return Err(shared5.pkg_authority_map_io(full, err, true))
-            handle = Val(opened.move())
+            handle = Val(^^opened)
         }
         info: if handle == {
             .Val(opened) -> opened.stat() !! return Err(AuthorityError.IO{path: full, operation: "inspect", detail: "{err:Debug}"})
@@ -194,7 +194,7 @@ AuthorityResolver: struct {
             path: full,
             relative: relative,
             identity: FileIdentity.from_stat(info, AuthorityKind.Directory),
-            handle: handle.move(),
+            handle: ^^handle,
         }
         self.revalidate_directory(checked)!
         Ok(checked)
@@ -218,7 +218,7 @@ AuthorityResolver: struct {
         }
         self.revalidate_file(file)!
         self.revalidate_root()!
-        Ok(CheckedManifest{file: file.move(), facts: facts})
+        Ok(CheckedManifest{file: ^^file, facts: facts})
     }
 
     // Open and parse one package member directory.
@@ -370,7 +370,7 @@ AuthorityResolver: struct {
                 if manifest.facts.members.len() > 0 {
                     path: manifest.file.path
                     text: manifest.file.text()!
-                    source: WorkspaceSource{path: path.copy(), source: text, role: WorkspaceSourceRole.Index, checked: manifest.file.move()}
+                    source: WorkspaceSource{path: path.copy(), source: text, role: WorkspaceSourceRole.Index, checked: ^^manifest.file}
                     self.revalidate_source(source)!
                     return Ok(Val(source))
                 }
@@ -391,7 +391,7 @@ AuthorityResolver: struct {
             if shared5.pkg_declares_workspace_module(^cache, source) {
                 role: if name == syntax_registry.WORKSPACE_FILE || shared5.pkg_declares_workspace_members(^cache, source) { WorkspaceSourceRole.Index } else { WorkspaceSourceRole.Authority }
                 // `file.move()` moves the checked file in; a plain read would copy its FileReader.
-                candidate: WorkspaceSource{path: file.path.copy(), source: source, role: role, checked: file.move()}
+                candidate: WorkspaceSource{path: file.path.copy(), source: source, role: role, checked: ^^file}
                 self.revalidate_source(candidate)!
                 if role == WorkspaceSourceRole.Index { indexes.push(candidate) } else {
                     authorities.push(candidate)
@@ -523,7 +523,7 @@ AuthorityResolver: struct {
             if err.is_missing() { return Ok(None) }
             return Err(err)
         }
-        Ok(Val(file.move()))
+        Ok(Val(^^file))
     }
 
     // The normalized root-relative spelling of `path`; `.`, `..`, and an

@@ -135,16 +135,16 @@ priv expr_registered_holds_view: fn(type_delta: ^[foundation.InternerDelta], gra
 
 expr_expected_trait_coercion: fn(type_delta: ^[foundation.InternerDelta], value: ^^shared3.TExpr, required: foundation.TypeID, offered: foundation.TypeID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
     if foundation.types_kind(program.registration_graph.interner, type_delta, required) == foundation.TypeKind.TraitObject {
-        if foundation.types_child_count(program.registration_graph.interner, type_delta, required) != 1 { return Val(value.move()) }
-        if foundation.types_kind(program.registration_graph.interner, type_delta, offered) == foundation.TypeKind.TraitObject { return Val(value.move()) }
+        if foundation.types_child_count(program.registration_graph.interner, type_delta, required) != 1 { return Val(^^value) }
+        if foundation.types_kind(program.registration_graph.interner, type_delta, offered) == foundation.TypeKind.TraitObject { return Val(^^value) }
         if shared3.ownership_program_holds_view(^type_delta, program, environment.module_identity, offered) {
             diagnostics.push(shared3.expr_trait_box_view_diagnostic(program.registration_graph.interner, type_delta, offered, required, value.span))
             return None
         }
         span: value.span
-        return Val(shared3.tree_node(program.registration_graph.interner, type_delta, required, shared3.TExprKind.TraitBox{value: value.move(), target: required}, span))
+        return Val(shared3.tree_node(program.registration_graph.interner, type_delta, required, shared3.TExprKind.TraitBox{value: ^^value, target: required}, span))
     }
-    Val(value.move())
+    Val(^^value)
 }
 
 // Whether a value of `ty` can be None once aliases resolve: an optional, a
@@ -518,21 +518,21 @@ expr_expected: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, expecte
 }
 
 expr_expected_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr, expected: foundation.TypeID, environment: ScopeEnvironment, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> TExpr? {
-    owned: value.move()
+    owned: ^^value
     // `expected` is known present below this line.
-    if foundation.type_is_none(expected) || owned.ty == expected { return Val(owned.move()) }
+    if foundation.type_is_none(expected) || owned.ty == expected { return Val(^^owned) }
     // A `Never` value never arrives, so it fits every slot whatever its type:
     // a `??` fallback, an arm or a tail of `process.fail(...)`, `panic(...)`
     // or a `-> Never Never!` call once its carrier has propagated.
     table: program.registration_graph.interner
-    if owned.ty == foundation.TYPE_ID_NEVER || expr_unwrap_tag(table, type_delta, owned.ty) == foundation.TYPE_ID_NEVER { return Val(owned.move()) }
-    if expr_expected_keeps(table, type_delta, owned.ty, expected) { return Val(owned.move()) }
+    if owned.ty == foundation.TYPE_ID_NEVER || expr_unwrap_tag(table, type_delta, owned.ty) == foundation.TYPE_ID_NEVER { return Val(^^owned) }
+    if expr_expected_keeps(table, type_delta, owned.ty, expected) { return Val(^^owned) }
     // A value of the very named type expected resolves to the same type on
     // both sides: no Dyn wrap, lift, zone or trait coercion applies to it.
-    if type_same_named(table, type_delta, expected, owned.ty) { return Val(owned.move()) }
+    if type_same_named(table, type_delta, expected, owned.ty) { return Val(^^owned) }
     required: expr_expected_type(^type_delta, expected, environment, program)
     offered: expr_expected_type(^type_delta, owned.ty, environment, program)
-    if required == offered { return Val(owned.move()) }
+    if required == offered { return Val(^^owned) }
     // A Dyn has no truthiness, and a wrappable value placed where a Dyn is
     // expected wraps into one. A literal map keeps its source order; any other
     // value goes through its Encode.
@@ -550,12 +550,12 @@ expr_expected_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr,
             payload: tree_node(program.registration_graph.interner, type_delta, owned.ty, TExprKind.MapLit{entries: entries}, span)
             return Val(tree_node(program.registration_graph.interner, type_delta, required, TExprKind.JSONLit{variant: "Object", arg: Val(payload), clone_arg: false}, span))
         }
-        return Val(tree_node(program.registration_graph.interner, type_delta, required, TExprKind.HandleMethod{receiver: owned.move(), operation: foundation.HandleOp.SerdeEncode{stored: false}, args: [TExpr]{}}, span))
+        return Val(tree_node(program.registration_graph.interner, type_delta, required, TExprKind.HandleMethod{receiver: ^^owned, operation: foundation.HandleOp.SerdeEncode{stored: false}, args: [TExpr]{}}, span))
     }
     lifted_type: expr_optional_lift_type(^type_delta, required, offered, environment, program)
     if !foundation.type_is_none(lifted_type) {
         span: owned.span
-        return Val(tree_node(program.registration_graph.interner, type_delta, lifted_type, TExprKind.Present{value: owned.move()}, span))
+        return Val(tree_node(program.registration_graph.interner, type_delta, lifted_type, TExprKind.Present{value: ^^owned}, span))
     }
     if foundation.types_kind(table, type_delta, required) == foundation.TypeKind.Fn && foundation.types_kind(table, type_delta, offered) == foundation.TypeKind.Fn {
         slot: type_nodes.types_call_cursor(table, type_delta, required)
@@ -584,7 +584,7 @@ expr_expected_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr,
         // `#As`: a struct whose `#As` field fills `required` passes as that field.
         if expression_as_field(^type_delta, offered, required, owned.span, environment, program) == .Val(as_field) {
             span: owned.span
-            projected: tree_node(program.registration_graph.interner, type_delta, as_field.ty, TExprKind.Field{receiver: owned.move(), field: as_field.field.copy()}, span)
+            projected: tree_node(program.registration_graph.interner, type_delta, as_field.ty, TExprKind.Field{receiver: ^^owned, field: as_field.field.copy()}, span)
             return expr_expected_owned(^type_delta, ^^projected, expected, environment, program, ^diagnostics)
         }
         diagnostics.push(expr_mismatch_diagnostic(^type_delta, required, offered, owned.span, program))

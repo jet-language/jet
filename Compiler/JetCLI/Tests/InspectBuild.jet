@@ -103,8 +103,8 @@ build_request: fn() -> shared4.CompileRequest {
     build_require(unrequested.build_nodes == None, "unrequested compile does not allocate a node projection")
     ^scope: build_queries.BuildQueryScope{}
     static_response: build_queries.query_build_nodes(build_request(), ^scope)!
-    static_request: static_response.request.move()
-    static_query: static_response.query.move()
+    static_request: ^^static_response.request
+    static_query: ^^static_response.query
     build_require(static_request.authorized_sources.entry_path == "/inspect-build/main.jet" && static_request.mode == shared4.CompileMode.Doc && !static_request.capture_build_program && !static_request.capture_build_nodes, "no-build query returns its unchanged invocation request")
     build_require(static_query.complete && static_query.plan == None && static_query.nodes.len() == 3, "no-build final checked bundle supplies nodes separately")
     build_node(static_query.nodes[0], "check", "main.jet", "0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f", [String]{"main.jet"})
@@ -116,7 +116,7 @@ build_request: fn() -> shared4.CompileRequest {
     moved.authorized_sources.roots[0].files[0].path = "/relocated-build/main.jet"
     moved.authorized_sources.entry_path = "/relocated-build/main.jet"
     moved_response: build_queries.query_build_nodes(moved, ^scope)!
-    moved_query: moved_response.query.move()
+    moved_query: ^^moved_response.query
     build_require(moved_query.complete && moved_query.nodes == static_query.nodes, "checkout relocation preserves identity")
     ^selected: build_request()
     selected.capture_build_nodes = true
@@ -133,8 +133,8 @@ build_request: fn() -> shared4.CompileRequest {
     build_require(loaded.complete && loaded.entry_module_index >= 0, "generated owner is loader selected")
     generated_request.generated_modules = [shared4.GeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}"}}
     generated_response: build_queries.query_build_nodes(generated_request, ^scope)!
-    generated_owner: generated_response.request.move()
-    generated_query: generated_response.query.move()
+    generated_owner: ^^generated_response.request
+    generated_query: ^^generated_response.query
     build_require(generated_owner.generated_modules.len() == 1, "preexisting generated source metadata is retained with its invocation owner")
     build_require(generated_query.complete && generated_query.nodes.len() == 4, "final generated source is a checked module")
     build_node(generated_query.nodes[0], "check", "build/generated.jet", "44c2d8f1800d86aa2eb502f4958d6957979516f43ff235564b842ad021e60129", [String]{"build/generated.jet"})
@@ -145,14 +145,14 @@ build_request: fn() -> shared4.CompileRequest {
     ^made_request: build_request()
     made_request.generated_modules = [shared4.GeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}", authority: "Meta.Rewrite", consent: "greet"}}
     made_response: build_queries.query_build_nodes(made_request, ^scope)!
-    made_query: made_response.query.move()
+    made_query: ^^made_response.query
     build_require(made_query.complete && made_query.nodes.len() == 4, "a made module is a checked module")
     build_require(made_query.nodes[0].inputs == [String]{"authority", "build/generated.jet", "consent"}, "the check node names the frozen authority and consent")
     build_require(made_query.nodes[0].key != generated_query.nodes[0].key && made_query.nodes[1].key == generated_query.nodes[1].key && made_query.nodes[2].key != generated_query.nodes[2].key, "authority and consent are part of the module's and its output's identity, not its neighbor's")
     ^other_request: build_request()
     other_request.generated_modules = [shared4.GeneratedModule]{{package_identity: loaded.modules[loaded.entry_module_index].package_identity.copy(), name: "generated", relative_path: "build/generated.jet", source: "generated_value: fn() -> Int {{ 7 }}", authority: "Meta.Rewrite", consent: "orm"}}
     other_response: build_queries.query_build_nodes(other_request, ^scope)!
-    other_query: other_response.query.move()
+    other_query: ^^other_response.query
     build_require(other_query.complete && other_query.nodes[0].key != made_query.nodes[0].key, "another consent is another identity")
     planned_text: shared5.build_nodes_host(build_request(), ^scope, "main.jet", "main", false, false, false)!
     build_require(planned_text.exit_code == verbs.EXIT_OK2 && planned_text.stdout == "Planned steps for main:\ncheck\t0984cbcd63f1947088648f5c4d7e9b27b7d0f39b025f227e250ca7d2ce4e7b9f\tmain.jet\tmain.jet\ncompile\tfc25e6bcf7a37b9e22a1574a12a4554ce92960ca4f4558aa23c1c1ebea5b0629\tmain\tcheck:main.jet\nlink\tfa8fa4225fe9ff3c2e3d1c7c9047bfa17552676e618f5c4d91df4f325a86bc9e\tmain\tcompile:main\n", "explain-build lists the planned steps with no time or reason")
@@ -161,8 +161,8 @@ build_request: fn() -> shared4.CompileRequest {
     ^broken: build_request()
     broken.authorized_sources.roots[0].files[0].source = "run: fn() -> Int {{ true }}"
     failed_response: build_queries.query_build_plan(broken, ^scope)!
-    broken = failed_response.request.move()
-    failed_query: failed_response.query.move()
+    broken = ^^failed_response.request
+    failed_query: ^^failed_response.query
     build_require(!failed_query.complete && failed_query.diagnostics.len() > 0, "no-build packages still undergo semantic checking")
     build_require(failed_query.nodes.len() == 0, "failed check publishes no static identities")
     human_failure: inspect_build.build_query_failure(broken, failed_query, "main.jet", false, false, false)
@@ -193,9 +193,9 @@ stopped_is_internal: fn(ran: ^^[foundation.Diagnostic], refused: Bool, problem: 
     held = Val(problem.copy())
     request: build_request()
     response: build_queries.build_query_stopped(request, errors, reports, true, refused, held)
-    query: response.query.move()
+    query: ^^response.query
     build_require(!query.complete && (query.internal_problem ?? "") == problem, "a staged build query keeps its internal problem: {problem}")
-    failure: inspect_build.build_query_failure(response.request.move(), query, "main.jet", false, false, false)
+    failure: inspect_build.build_query_failure(^^response.request, query, "main.jet", false, false, false)
     build_require(failure.exit_code == shared5.EXIT_ICE2 && failure.stdout == "" && failure.stderr.contains("Internal compiler error: {problem}") && !failure.stderr.contains("Shape"), "a staged build that failed internally is an internal compiler error: {problem}")
 }
 
@@ -214,8 +214,8 @@ stopped_is_internal: fn(ran: ^^[foundation.Diagnostic], refused: Bool, problem: 
     held: String?{None}
     request: build_request()
     trapped: build_queries.build_query_stopped(request, staged, none, true, false, held)
-    trapped_query: trapped.query.move()
-    trapped_failure: inspect_build.build_query_failure(trapped.request.move(), trapped_query, "main.jet", false, false, false)
+    trapped_query: ^^trapped.query
+    trapped_failure: inspect_build.build_query_failure(^^trapped.request, trapped_query, "main.jet", false, false, false)
     build_require(trapped_failure.exit_code == verbs.EXIT_USER_ERROR2 && trapped_failure.stderr.contains("Shape"), "a staged run that stopped at a trap reports the staged check")
 }
 
@@ -227,9 +227,9 @@ stopped_codes: fn(ran: ^^[foundation.Diagnostic]) -> [String] {
     held: String?{None}
     request: build_request()
     response: build_queries.build_query_stopped(request, staged, reports, true, false, held)
-    query: response.query.move()
+    query: ^^response.query
     build_require(!query.complete && query.internal_problem == None, "a stopped build is a failed query, not an internal problem")
-    [loop reported in query.diagnostics.move() { reported.code.copy() }]
+    [loop reported in ^^query.diagnostics { reported.code.copy() }]
 }
 
 // A build cut short midway, past its step limit or ended from outside jet (a
@@ -272,8 +272,8 @@ native_request: fn() -> shared4.CompileRequest {
     ^planned: native_request()
     planned.authorized_sources.roots[0].files[0].source = "build: fn(b: Build) {{}}\nrun: fn() {{}}"
     planned_response: build_queries.query_build_nodes(planned, ^scope)!
-    planned_request: planned_response.request.move()
-    planned_query: planned_response.query.move()
+    planned_request: ^^planned_response.request
+    planned_query: ^^planned_response.query
     build_require(planned_request.authorized_sources.entry_path == "/inspect-build/main.jet" && planned_request.selected_entry == None && planned_request.mode == shared4.CompileMode.Doc && !planned_request.capture_build_program && !planned_request.capture_build_nodes, "build staging restores entry and selection before returning the invocation")
     build_require(planned_request.generated_modules.len() == 0 && planned_request.build_output_names.len() == 0, "final checked bundle leaves no temporary generated sources or output overrides in the request")
     build_require(planned_query.complete && planned_query.generated.len() == 0 && planned_query.nodes.len() == 3, "zero-generated plan keeps the staging check's nodes")
@@ -300,8 +300,8 @@ native_request: fn() -> shared4.CompileRequest {
     ^promising: native_request()
     promising.authorized_sources.roots[0].files[0].source = "build: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        answer: fn() -> Int {{ 42 }}\n    }}\n    b.generate(\"facts\") {{\n        other: fn() -> Int {{ 1 }}\n    }}\n}}\n\nrun: fn() {{\n    print(answer())\n    print(nowhere())\n}}\n"
     response: build_queries.query_build_plan(promising, ^scope)!
-    owner: response.request.move()
-    query: response.query.move()
+    owner: ^^response.request
+    query: ^^response.query
     rows: [loop reported in query.diagnostics { "{reported.code}|{reported.what}|{reported.detail ?? "-"}" }]
     failure: inspect_build.build_query_failure(owner, query, "main.jet", false, false, false)
     build_require(failure.exit_code == verbs.EXIT_USER_ERROR2 && failure.stderr.contains(" Note: `run` uses `answer`, which `b.generate(\"facts\")` at main.jet:2 promised") && failure.stderr.contains("3 problems found"), "the rendered report carries the promise note")
@@ -326,7 +326,7 @@ native_request: fn() -> shared4.CompileRequest {
     promising.authorized_sources.roots[0].files[0].source = "run: fn() {{\n    print(answer())\n    print(nowhere())\n}}\n"
     promising.authorized_sources.roots[0].files.push({path: "/inspect-build/package.jet", relative_path: "package.jet", identity: "build-package", source: "name: \"promise\"\nversion: \"0.1.0\"\nbuild: fn(b: Build) {{\n    b.generate(\"facts\") {{\n        answer: fn() -> Int {{ 42 }}\n    }}\n    b.generate(\"facts\") {{\n        other: fn() -> Int {{ 1 }}\n    }}\n}}\n"})
     response: build_queries.query_build_plan(promising, ^scope)!
-    query: response.query.move()
+    query: ^^response.query
     rows: [loop reported in query.diagnostics { "{reported.code}|{reported.what}|{reported.detail ?? "-"}" }]
     assert_eq(
         rows,
@@ -383,7 +383,7 @@ native_request: fn() -> shared4.CompileRequest {
     marked.eval_config.native = Val(request_mod.native_session_at(build_runtime_dir()) ?? panic("the compiler under test has no runtime pack"))
     marked.authorized_sources.roots[0].files[0].source = "use perf: core.perf\n\n#Perf.Profiled step: fn(n: Int) -> Int {{\n    n + 1\n}}\n\nrun: fn() {{\n    print(step(1))\n}}\n"
     response: build_queries.query_build_plan(marked, ^scope)!
-    query: response.query.move()
+    query: ^^response.query
     assert(query.complete && query.internal_problem == None && query.diagnostics.len() == 0, "a marked program with no build fn plans")
     assert(query.generated.len() == 1 && query.generated[0].relative_path == ".jet/generated/main/rewrite_body/step.jet", "the one marked function is rewritten")
     rewritten: query.generated[0].source

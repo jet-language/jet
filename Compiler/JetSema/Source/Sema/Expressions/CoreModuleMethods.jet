@@ -160,48 +160,32 @@ expr_move_receiver_names_value: fn(ast_names: names.NameTable, tables: foundatio
     true
 }
 
-// `name.move()` or `name.field.move()` written as a call argument: the take of
-// that place, which the call checks as its own take (`pair(d.title,
-// d.title.move())` is E0204, not a later use of a moved field). Returns the
-// bare place, which the caller passes with the `Move` convention.
+// `^^name` or `^^name.field` written as a call argument: the take of that
+// place, which the call checks as its own take (`pair(d.title, ^^d.title)` is
+// E0204, not a later use of a moved field). Returns the bare place, which the
+// caller passes with the `Move` convention.
 expr_argument_move_place: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, arg: foundation.CallArg, scopes: ScopeTable) -> foundation.ExprNode? {
     if arg.convention != foundation.AccessConvention.Read { return None }
-    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
-        method_call_view: foundation.ast_over_expr_method_call(tables, own, arg.expr)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
-        owner_type_args: method_call_view.owner_type_args
-        type_args: method_call_view.type_args
-        args: method_call_view.args
-        if method != names.NAME_MOVE || args.len() > 0 || type_args.len() > 0 { return None }
-        if !expr_move_receiver_names_value(ast_names, tables, own, receiver, owner_type_args.len() > 0, scopes) { return None }
-        if foundation.ast_over_expr_kind(tables, own, receiver) == {
-            .Ident | .Field -> return Val(receiver)
+    if foundation.ast_over_expr_kind(tables, own, arg.expr) == .Place {
+        place_view: foundation.ast_over_expr_place(tables, own, arg.expr)
+        if place_view.access != foundation.PlaceAccess.Take { return None }
+        if foundation.ast_over_expr_kind(tables, own, place_view.value) == {
+            .Ident | .Field -> return Val(place_view.value)
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
         }
     }
     None
 }
 
-// `name.move()` or `name.field.move()` written where a statement reads its
-// operand's shape (a loop source): the exact take of that place, as the
-// expression check builds it. None for any other expression.
+// `^^name` or `^^name.field` written where a statement reads its operand's
+// shape (a loop source): the exact take of that place. None for any other
+// expression.
 expr_take_place_form: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, check: ^BodyCheck) -> foundation.ExprNode? {
-    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
-        method_call_view: foundation.ast_over_expr_method_call(tables, check.tables_own, expr)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
-        method_span: method_call_view.method_span
-        owner_type_args: method_call_view.owner_type_args
-        type_args: method_call_view.type_args
-        args: method_call_view.args
-        if method != names.NAME_MOVE || args.len() > 0 || type_args.len() > 0 { return None }
-        if !expr_move_receiver_names_value(ast_names, tables, check.tables_own, receiver, owner_type_args.len() > 0, check.scopes) { return None }
-        if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == {
-            .Ident | .Field -> {
-                place_span: foundation.Span{start: overlay.ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}
-                return Val(views.ast_add_expr_place(^check.tables_own, receiver, foundation.PlaceAccess.Take, place_span, foundation.AST_NODE_GENERATED))
-            }
+    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) == .Place {
+        place_view: foundation.ast_over_expr_place(tables, check.tables_own, expr)
+        if place_view.access != foundation.PlaceAccess.Take { return None }
+        if foundation.ast_over_expr_kind(tables, check.tables_own, place_view.value) == {
+            .Ident | .Field -> return Val(expr)
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
         }
     }

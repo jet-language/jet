@@ -76,16 +76,16 @@ fix_compile: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts:
         }
     }
     if shared5.prepare_overlays(file, file, overlays, false, None, shared4.CompileMode.Doc) == {
-        .Refused(output) -> shared5.Compiled.Refused{output: output.move()}
+        .Refused(output) -> shared5.Compiled.Refused{output: ^^output}
         .Prepared(request, snapshot) -> {
-            ^demanded: request.move()
+            ^demanded: ^^request
             demanded.doc_core_on_demand = true
             demanded.artifact_build = true
             if rules.len() > 0 {
                 demanded.requested_lints = rules.copy()
                 demanded.preserve_rule_edits = true
             }
-            shared5.compile_prepared(shared5.Prepared.Prepared{request: demanded.move(), snapshot: snapshot.move()}, None)!
+            shared5.compile_prepared(shared5.Prepared.Prepared{request: ^^demanded, snapshot: ^^snapshot}, None)!
         }
     }
 }
@@ -143,7 +143,7 @@ fix_collect: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts:
                 }
             }
             parse_failed = parse_failed || unparseable
-            loop diagnostic in found.move() {
+            loop diagnostic in ^^found {
                 if fix_elsewhere(diagnostic, canonical, revision) {
                     in_scope: fix_swept(scope, diagnostic, result.generated_source_files)
                     if {
@@ -195,7 +195,7 @@ fix_collect: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts:
             fixes.push(tail_fix)
         }
     }
-    FixQuery.Fixes{fixes: if all { fixes } else { lsp_fixes.safe_fixes(fixes) }, errors: errors.move(), repairs: if all { repairs } else { lsp_fixes.safe_fixes(repairs) }, definitions: definitions.move(), parse_error: parse_error.move()}
+    FixQuery.Fixes{fixes: if all { fixes } else { lsp_fixes.safe_fixes(fixes) }, errors: ^^errors, repairs: if all { repairs } else { lsp_fixes.safe_fixes(repairs) }, definitions: ^^definitions, parse_error: ^^parse_error}
 }
 
 // Redundant final `return value` cleanup on value-returning callable bodies
@@ -269,7 +269,7 @@ priv fix_final_return_func: fn(tables: foundation.ASTTables, raw: [U8], function
 fix_fresh: fn(failed: ^^[foundation.Diagnostic], fresh: [Bool], offset: Int) -> [foundation.Diagnostic] {
     ^kept: [foundation.Diagnostic]{}
     ^at: offset
-    loop diagnostic in failed.move() {
+    loop diagnostic in ^^failed {
         if fresh[at] { kept.push(^^diagnostic) }
         at += 1
     }
@@ -318,11 +318,11 @@ fix_build_findings: fn(file: String, source: String) -> [foundation.Diagnostic] 
     if shared5.prepare_overlays(file, file, [source_documents.SourceDocument]{source_documents.SourceDocument{path: file.copy(), source: source.copy()}}, false, None, shared4.CompileMode.Doc) == {
         .Refused(_) -> [foundation.Diagnostic]{}
         .Prepared(request, _) -> {
-            owned: request.move()
+            owned: ^^request
             if !build_queries.entry_package_has_build(owned)! { return [foundation.Diagnostic]{} }
             ^scope: build_queries.BuildQueryScope{next_session_id: 1}
             response: build_queries.query_build_plan(owned, ^scope)!
-            query: response.query.move()
+            query: ^^response.query
             if !query.complete || query.internal_problem != None { return [foundation.Diagnostic]{} }
             verbs.present_diagnostics(query.tidy, response.request.authorized_sources, query.generated_source_files)
         }
@@ -397,18 +397,18 @@ fix_touched: fn(files: [lsp_fixes.FixFile]) -> Bool {
 // home (JetCLIFix.home); `canonical`, the fixed file, is row -1.
 fix_resolve: fn(files: ^[lsp_fixes.FixFile], canonical: String, fixes: ^^[lsp_fixes.Fix]) -> [lsp_fixes.Fix] {
     ^resolved: [lsp_fixes.Fix]{}
-    loop fix in fixes.move() {
+    loop fix in ^^fixes {
         ^home: -1
-        if fix.home.move() == .Val(path) { home = fix_row(^files, canonical, ^^path) }
-        first: fix_place(^files, canonical, home, fix.edit.move())
+        if ^^fix.home == .Val(path) { home = fix_row(^files, canonical, ^^path) }
+        first: fix_place(^files, canonical, home, ^^fix.edit)
         ^edits: [foundation.TextEdit]{}
         ^rows: [Int]{}
-        loop other in fix.edits.move() {
+        loop other in ^^fix.edits {
             placed: fix_place(^files, canonical, home, ^^other)
             rows.push(placed.row)
-            edits.push(placed.edit.move())
+            edits.push(^^placed.edit)
         }
-        resolved.push(lsp_fixes.Fix{title: fix.title.move(), edit: first.edit.move(), applicability: fix.applicability.copy(), safety: fix.safety.copy(), edits: edits.move(), file: first.row, files: rows.move()})
+        resolved.push(lsp_fixes.Fix{title: ^^fix.title, edit: ^^first.edit, applicability: fix.applicability.copy(), safety: fix.safety.copy(), edits: ^^edits, file: first.row, files: ^^rows})
     }
     resolved
 }
@@ -422,9 +422,9 @@ FixPlaced: struct {
 // `edit` without its path, at the row of the file the path names, else at
 // `home`.
 fix_place: fn(files: ^[lsp_fixes.FixFile], canonical: String, home: Int, edit: ^^foundation.TextEdit) -> FixPlaced {
-    stripped: foundation.TextEdit{span: edit.span.copy(), new_text: edit.new_text.move()}
-    named: edit.path.move() ?? return FixPlaced{edit: stripped.move(), row: home}
-    FixPlaced{edit: stripped.move(), row: fix_row(^files, canonical, ^^named)}
+    stripped: foundation.TextEdit{span: edit.span.copy(), new_text: ^^edit.new_text}
+    named: ^^edit.path ?? return FixPlaced{edit: ^^stripped, row: home}
+    FixPlaced{edit: ^^stripped, row: fix_row(^files, canonical, ^^named)}
 }
 
 // The row of the file at `path` in the file table `files`, read the first
@@ -435,20 +435,20 @@ fix_row: fn(files: ^[lsp_fixes.FixFile], canonical: String, path: ^^String) -> I
         if other.path == path { return row }
     }
     text: fix_read(path)
-    files.push(lsp_fixes.FixFile{path: path.move(), before: text, source: None})
+    files.push(lsp_fixes.FixFile{path: ^^path, before: text, source: None})
     files.len() - 1
 }
 
 fix_read: fn(path: String) -> String? {
     text: cli_files.read(path) !! return None
-    Val(text.move())
+    Val(^^text)
 }
 
 // Sets each file of the table `files` that `texts` (by row) gives a text to
 // that text.
 fix_settle: fn(files: ^[lsp_fixes.FixFile], texts: ^^[String?]) {
     ^row: 0
-    loop text in texts.move() {
+    loop text in ^^texts {
         if text != None { files[row].source = text }
         row += 1
     }
@@ -484,7 +484,7 @@ fix_checked: fn(file: String, source: String, files: [lsp_fixes.FixFile], fixes:
         }
     }
     ^chained: false
-    failures: trial.failed.move()
+    failures: ^^trial.failed
     trial.failed = [lsp_fixes.FixRefusal]{}
     loop failure in failures {
         if chained {
@@ -497,7 +497,7 @@ fix_checked: fn(file: String, source: String, files: [lsp_fixes.FixFile], fixes:
         }
         fix_skip(^rejected, fixes[failure.fix], failure.reason)
     }
-    trial.result.move()
+    ^^trial.result
 }
 
 // The rounds of repairs jet_cli_fix_chain applies after a fix at most.
@@ -520,7 +520,7 @@ fix_chain: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fi
     first: lsp_fixes.fix_apply_non_overlapping(trial.source, files, fixes, chosen)
     if !first.fixes.contains(index) { return false }
     canonical: shared5.overlay_path(trial.file)
-    ^source: first.source.move()
+    ^source: ^^first.source
     ^applied: first.applied
     ^written: fix_written(fixes, first.fixes, index)
     ^round: 0
@@ -529,10 +529,10 @@ fix_chain: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fi
             .Refused(_) -> return false
             .Fixes(_, errors, repairs, _, _) -> {
                 if fix_added(errors, baseline) == None {
-                    chain: lsp_fixes.FixApply{source: source.move(), applied: applied, deferred: trial.result.deferred, texts: first.texts.move(), fixes: first.fixes.move()}
+                    chain: lsp_fixes.FixApply{source: ^^source, applied: applied, deferred: trial.result.deferred, texts: ^^first.texts, fixes: ^^first.fixes}
                     if !fix_differs(chain, trial.result) { return false }
                     trial.kept.push(index)
-                    trial.result = chain.move()
+                    trial.result = ^^chain
                     return true
                 }
                 if round == FIX_CHAIN_ROUNDS { return false }
@@ -545,7 +545,7 @@ fix_chain: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fi
                 step: lsp_fixes.fix_apply_non_overlapping(source, files, repairs, usable)
                 if step.applied == 0 || step.source == source { return false }
                 written = fix_moved(source, repairs, step.fixes, written)
-                source = step.source.move()
+                source = ^^step.source
                 applied += step.applied
             }
         }
@@ -997,13 +997,13 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
         else -> {
             first: fix_round(all_fixes, all_repairs, all)
             ^held: first.held
-            fixes: fix_resolve(^files, canonical, first.fixes.move())
+            fixes: fix_resolve(^files, canonical, ^^first.fixes)
             applied = fix_checked(file, before, files, fixes, baseline, ^rejected, ^refused, scope, rules: rules)!
             count = applied.applied
             fix_tally(^tally, fixes, applied.fixes)
             // Repairs that change nothing release the held fixes next round.
             ^stalled: held && !fix_changes(applied, before, files)
-            fix_settle(^files, applied.texts.move())
+            fix_settle(^files, ^^applied.texts)
             ^round: 1
             // The fixes rolled back so far wait for a round that has no
             // other: trying one costs several checks, in every round.
@@ -1024,7 +1024,7 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
                     }
                 }
                 held = next.held
-                more: fix_resolve(^files, canonical, next.fixes.move())
+                more: fix_resolve(^files, canonical, ^^next.fixes)
                 next_applied: fix_checked(file, applied.source, files, more, baseline, ^rejected, ^refused, scope, rules: rules)!
                 waiting = fix_marks(rejected)
                 if {
@@ -1040,8 +1040,8 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
                         progressed = true
                         count += next_applied.applied
                         fix_tally(^tally, more, next_applied.fixes)
-                        fix_settle(^files, next_applied.texts.move())
-                        applied.source = next_applied.source.move()
+                        fix_settle(^files, ^^next_applied.texts)
+                        applied.source = ^^next_applied.source
                         applied.deferred = next_applied.deferred
                     }
                 }
@@ -1120,11 +1120,11 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
                 }
             }
             ^others: [SourceChange]{}
-            loop changed in files.move() {
+            loop changed in ^^files {
                 if changed.source == .Val(edited) {
                     if changed.before == .Val(original) {
                         if edited != original {
-                            others.push(SourceChange{path: changed.path.move(), before: original.bytes(), after: edited.bytes()})
+                            others.push(SourceChange{path: ^^changed.path, before: original.bytes(), after: edited.bytes()})
                         }
                     }
                 }

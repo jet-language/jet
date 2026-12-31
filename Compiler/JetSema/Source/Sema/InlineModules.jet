@@ -80,15 +80,15 @@ inline_int_of: fn(values: shared3.InlineValues, name: String) -> Int? {
 
 inline_binding_put: fn(bindings: ^shared3.InlineBindings, name: String, binding: ^^shared3.InlineFunctionBinding) {
     row: names_mod.name_index(names_mod.name_intern(^bindings.names, name))
-    if row == bindings.rows.len() { bindings.rows.push(Val(binding.move())) } else {
-        bindings.rows[row] = Val(binding.move())
+    if row == bindings.rows.len() { bindings.rows.push(Val(^^binding)) } else {
+        bindings.rows[row] = Val(^^binding)
     }
 }
 
 inline_target_put: fn(targets: ^shared3.InlineTargets, name: String, target: ^^shared3.InlineTarget) {
     row: names_mod.name_index(names_mod.name_intern(^targets.names, name))
-    if row == targets.rows.len() { targets.rows.push(Val(target.move())) } else {
-        targets.rows[row] = Val(target.move())
+    if row == targets.rows.len() { targets.rows.push(Val(^^target)) } else {
+        targets.rows[row] = Val(^^target)
     }
 }
 
@@ -1217,7 +1217,7 @@ inline_rewrite_place: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AS
             index_view: foundation.ast_expr_index(tables, place)
             base: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, index_view.base)
             index: shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, index_view.index)
-            views.ast_add_expr_index(^tables, base, index, index_view.span, index_view.kind.move(), index_view.id)
+            views.ast_add_expr_index(^tables, base, index, index_view.span, ^^index_view.kind, index_view.id)
         }
         kind == .Field -> {
             field_view: foundation.ast_expr_field(tables, place)
@@ -1605,7 +1605,7 @@ inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                             layout_alignment_span: None,
                             serde_markers: [foundation.Marker]{},
                             type_markers: [foundation.Marker]{},
-                            marker: struct_def.marker.move(),
+                            marker: ^^struct_def.marker,
                             auto_derive_default: false,
                             span: struct_def.span,
                         }})
@@ -1752,7 +1752,7 @@ inline_rewrite_const: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AS
 // reflects it.
 inline_rewrite_exported: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^^[foundation.Item], rewrite: ^shared3.InlineRewrite) -> [foundation.Item] {
     ^mapped: [foundation.Item]{}
-    loop item in items.move() {
+    loop item in ^^items {
         if item == {
             .Func(function) -> {
                 mapped.push(foundation.Item.Func{value: shared3.inline_rewrite_func(^ast_names, ^tables, ^rewrite, function)})
@@ -1771,7 +1771,7 @@ inline_rewrite_exported: fn(ast_names: ^names_mod.NameTable, tables: ^foundation
                 mapped.push(foundation.Item.Impl{value: shared3.inline_rewrite_impl(^ast_names, ^tables, ^rewrite, definition)})
             }
             .Const(definition) -> {
-                ^updated: definition.move()
+                ^updated: ^^definition
                 inline_rewrite_const(^ast_names, ^tables, ^rewrite, ^updated)
                 mapped.push(foundation.Item.Const{value: updated})
             }
@@ -1779,8 +1779,8 @@ inline_rewrite_exported: fn(ast_names: ^names_mod.NameTable, tables: ^foundation
             .Module(definition) -> {
                 if {
                     items_mod.ast_module_is_code(definition) -> {
-                        ^updated: definition.move()
-                        taken: updated.body.move()
+                        ^updated: ^^definition
+                        taken: ^^updated.body
                         updated.body = None
                         if taken == .Val(body) {
                             // The body reads as its module's own; after it, the path
@@ -1799,7 +1799,7 @@ inline_rewrite_exported: fn(ast_names: ^names_mod.NameTable, tables: ^foundation
             // its base: a member type there is the hoisted type itself, under
             // the same privacy as where any other type names it.
             .TypeAlias(definition) -> {
-                ^updated: definition.move()
+                ^updated: ^^definition
                 inline_private_types(^rewrite, updated.target, updated.target_span)
                 updated.target = shared3.inline_rewrite_type(rewrite, updated.target)
                 loop index in 0..<updated.choices.len() {
@@ -1809,7 +1809,7 @@ inline_rewrite_exported: fn(ast_names: ^names_mod.NameTable, tables: ^foundation
                 mapped.push(foundation.Item.TypeAlias{value: updated})
             }
             .Distinct(definition) -> {
-                ^updated: definition.move()
+                ^updated: ^^definition
                 inline_private_types(^rewrite, updated.base, updated.base_span)
                 updated.base = shared3.inline_rewrite_type(rewrite, updated.base)
                 mapped.push(foundation.Item.Distinct{value: updated})
@@ -2510,7 +2510,7 @@ any_body: fn(items: [foundation.Item]) -> Bool {
     rate_statement: views.ast_add_stmt_expr(^tables, rate_field)
     consumer.body = [foundation.StmtNode]{total_statement, rate_statement}
     ^program: items_mod.ast_program()
-    program.tables = tables.move()
+    program.tables = ^^tables
     program.items = [foundation.Item]{foundation.Item.Module{value: pricing}, foundation.Item.Func{value: consumer}}
     ^diagnostics: [foundation.Diagnostic]{}
     _: shared3.lower2(^test_names, ^program, ^diagnostics)
@@ -2544,7 +2544,7 @@ any_body: fn(items: [foundation.Item]) -> Bool {
     missing_field: views.ast_add_expr_field(^tables, missing_base, names_mod.name_intern(^test_names, "missing"), span, foundation.AST_NODE_GENERATED)
     consumer.body = [foundation.StmtNode]{views.ast_add_stmt_expr(^tables, missing_field)}
     ^program: items_mod.ast_program()
-    program.tables = tables.move()
+    program.tables = ^^tables
     program.items = [foundation.Item]{foundation.Item.Module{value: pricing}, foundation.Item.Func{value: consumer}}
     ^diagnostics: [foundation.Diagnostic]{}
     _: shared3.lower2(^test_names, ^program, ^diagnostics)
@@ -2875,8 +2875,8 @@ inline_type_of: fn(types: InlineTypes, name: String) -> foundation.Type? {
 
 inline_type_put: fn(types: ^InlineTypes, name: String, ty: ^^foundation.Type) {
     row: names_mod.name_index(names_mod.name_intern(^types.names, name))
-    if row == types.rows.len() { types.rows.push(Val(ty.move())) } else {
-        types.rows[row] = Val(ty.move())
+    if row == types.rows.len() { types.rows.push(Val(^^ty)) } else {
+        types.rows[row] = Val(^^ty)
     }
 }
 
@@ -2955,8 +2955,8 @@ inline_alias_of: fn(aliases: InlineAliases, name: String) -> String? {
 
 inline_alias_put: fn(aliases: ^InlineAliases, name: String, alias: ^^String) {
     row: names_mod.name_index(names_mod.name_intern(^aliases.names, name))
-    if row == aliases.rows.len() { aliases.rows.push(Val(alias.move())) } else {
-        aliases.rows[row] = Val(alias.move())
+    if row == aliases.rows.len() { aliases.rows.push(Val(^^alias)) } else {
+        aliases.rows[row] = Val(^^alias)
     }
 }
 
@@ -3185,7 +3185,7 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             base: index_view.base
             index: index_view.index
             span: index_view.span
-            kind: index_view.kind.move()
+            kind: ^^index_view.kind
             node: index_view.id
             index_base: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, base)
             index_index: inline_rewrite_expr(^ast_names, ^tables, ^rewrite, index)
@@ -3618,7 +3618,7 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
             try_view: foundation.ast_expr_try(tables, expression)
             value: try_view.value
             span: try_view.span
-            conversion: try_view.conversion.move()
+            conversion: ^^try_view.conversion
             context: try_view.context
             is_option: try_view.is_option
             node: try_view.id
@@ -3970,7 +3970,7 @@ InlinePeerGroup: struct {
 }
 
 inline_peer_group: fn(members: ^^[InlinePeer]) -> InlinePeerGroup {
-    owned: members.move()
+    owned: ^^members
     lifted: registration_member_slots(owned)
     children: registration_child_slots(owned)
     InlinePeerGroup{members: owned, lifted: lifted, children: children}
@@ -4100,7 +4100,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
             updated.body = Val(members)
             refused = Val(foundation.Item.Module{value: updated})
         }
-        program.items[index] = refused.move() ?? skip
+        program.items[index] = ^^refused ?? skip
     }
 
     // 1. Member types, in item order, then the enclosing file's qualified
@@ -4121,7 +4121,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
             hoisted = Val(foundation.Item.Module{value: lowered.code_module.copy()})
         }
         // The module item's view ends above, so its slot takes the hoisted item.
-        program.items[index] = hoisted.move() ?? skip
+        program.items[index] = ^^hoisted ?? skip
     }
     ^type_imports: names_mod.name_table_sized(2)
     if hoist.has_exported {
@@ -4245,15 +4245,15 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
     inline_core_imports(^ast_names, program.items, program.imports, ^imports)
     inline_alias_imports(^ast_names, program.items, "", program.imports, ^imports)
     loop surface in nested { surfaces.push(surface) }
-    calls.modules = surfaces.move()
+    calls.modules = ^^surfaces
     ^rewritten: [foundation.Item]{}
     loop (index, item) in lowered_items {
         calls.sibling_module = owners[index].copy()
         rewritten.push(inline_rewrite_item(^ast_names, ^program.tables, ^calls, item))
     }
-    program.items = rewritten.move()
+    program.items = ^^rewritten
     program.imports = imports
     loop diagnostic in calls.diagnostics { diagnostics.push(diagnostic) }
-    InlinePreparedBindings{imports: calls.imported.move(), modules: calls.modules.move()}
+    InlinePreparedBindings{imports: ^^calls.imported, modules: ^^calls.modules}
 }
 }

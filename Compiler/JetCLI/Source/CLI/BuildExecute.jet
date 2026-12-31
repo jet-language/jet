@@ -170,7 +170,7 @@ build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPla
             }
             if !stepping && compiling == 0 { break }
             message: finished.receive() !! break
-            if message.move() == {
+            if ^^message == {
                 .Steps(ran) -> {
                     stepping = false
                     loop at in 0..<ran.batches.len() {
@@ -251,8 +251,8 @@ build_done_send: fn(done: Sender<BuildDone>, value: ^^BuildDone) Err! {
 // reads the same.
 build_in_node_order: fn<T>(slots: ^^[T?]) -> [T] {
     ^rows: [T]{}
-    loop slot in slots.move() {
-        if slot.move() == .Val(row) { rows.push(row) }
+    loop slot in ^^slots {
+        if ^^slot == .Val(row) { rows.push(row) }
     }
     rows
 }
@@ -324,7 +324,7 @@ build_run_steps: fn(executor: jetpack_build_mod.HermeticBuildPlan, ready: [Int],
 // why that task stopped, to `done`.
 build_steps_task: fn(plan: jetpack_build_mod.HermeticBuildPlan?, ready: ^^[Int], grants: [build_effect.BuildEffect], probes: [jetpack_build_mod.BuildProbeFact], jobs: Int, traces: String?, threads: Int?, graph: graph_mod.BuildPlanExecution, root: String, trace_sink: shared5.TraceSink?, done: Sender<BuildDone>) {
     executor: plan.copy() ?? panic("a build with steps lowered them to the executor")
-    steps: ready.move()
+    steps: ^^ready
     ^joined: [BuildDone]{}
     build_steps: #Task(.Group) {
         running: #Task build_steps_done(executor, steps, grants, probes, jobs, traces, threads, graph, root, trace_sink)
@@ -473,7 +473,7 @@ build_kept: fn(root: String, graph: graph_mod.BuildPlanExecution, finished_steps
             if finished_steps.contains(id) && cli_files.read_bytes(shared5.join((state_home.project_path_root(root, path) !! skip), path)) == .Ok(bytes) {
                 digest = Val(build_types.ContentDigest.from_bytes(bytes).as_str())
             }
-            if digest.move() == .Val(held) {
+            if ^^digest == .Val(held) {
                 kept.push(build_reports.BuildKept{path: path.copy(), digest: held})
             }
         }
@@ -706,11 +706,11 @@ build_failures: fn(failures: ^^[verbs.VerbOutput]) -> verbs.VerbOutput {
     failed_any: rest.len() > 0
     ^out: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     ^reports: [foundation.Diagnostic]{}
-    loop failure in rest.move() {
+    loop failure in ^^rest {
         out.stdout = "{out.stdout}{failure.stdout}"
         out.stderr = "{out.stderr}{failure.stderr}"
         if failure.exit_code > out.exit_code { out.exit_code = failure.exit_code }
-        if failure.failure.move() == .Val(failed) { reports.extend(failed.reports.move()) }
+        if ^^failure.failure == .Val(failed) { reports.extend(^^failed.reports) }
     }
     if failed_any { out.failure = Val(verbs.Failure{reports: reports, notice: ""}) }
     out
@@ -1010,7 +1010,7 @@ build_cycle: fn(nodes: [BuildNode]) -> [String] {
 build_grants: fn(policy: shared4.AuthorityPolicy?, workspace: overlay_policy.OverlayPolicy, invocation: shared5.InvocationAuthority?) -> [build_effect.BuildEffect] {
     ^authority: shared5.policy_authority([String]{}, policy)
     subject: if policy == .Val(package) { package.subject } else { "" }
-    ^granted: authority.granted.move()
+    ^granted: ^^authority.granted
     loop grant in workspace.build_grants {
         if subject != "" && grant.subject == subject {
             loop right in shared5.policy_effects(grant.effects) { granted.push(right) }
@@ -1174,7 +1174,7 @@ build_run_graph: fn(graph: graph_mod.BuildPlanExecution, receipt: BuildGraph, ma
     }
     ^workspace: overlay_policy.OverlayPolicy.empty()
     policy_refusal: build_workspace_policy(^workspace, root)
-    if policy_refusal.move() == .Val(refused) {
+    if ^^policy_refusal == .Val(refused) {
         return build_policy_refused(refused, color)
     }
     last: build_last(root)
@@ -1201,11 +1201,11 @@ build_run_graph: fn(graph: graph_mod.BuildPlanExecution, receipt: BuildGraph, ma
         }
     }
     overwrite_refusal: build_overwrite(root, graph, needs.steps, last.made)
-    if overwrite_refusal.move() == .Val(overwritten) {
+    if ^^overwrite_refusal == .Val(overwritten) {
         return build_execution_failed("E3502", overwritten, None, "move the file, declare the step's output at another path, or keep the file in git with `.output(path, kept: true)`", color)
     }
     granted: build_steps_granted(plan, graph, needs.steps, needs.host, root, workspace, policy, invocation, member, color)
-    if granted.move() == {
+    if ^^granted == {
         .Refused(output) -> output
         .Granted(grants, probes) -> {
             build_run_nodes(nodes, Val(plan), grants, probes, graph, receipt, made, settings, needs, root, member, options, threads, invocation, generated, last.kept, trace_sink, color)!
@@ -1282,7 +1282,7 @@ build_last: fn(root: String) -[FS, Env]> BuildLast {
             outputs: status_read.status_list(status_read.status_get(action, "outputs")) ?? [status.Value2]{}
             loop output in outputs {
                 out_path: status_read.status_string(Val(output))
-                if out_path.move() == .Val(path) { last.made.push(path) }
+                if ^^out_path == .Val(path) { last.made.push(path) }
             }
         }
         rows: status_read.status_list(status_read.status_get(receipt, "kept")) ?? [status.Value2]{}

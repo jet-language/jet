@@ -299,7 +299,7 @@ HTTPHandler: struct {
 // where an `HTTPHandler` is expected with the function that fills the
 // HTTPHandlerNew role (Sema Lambdas.jet sema_expression_lambda_http_handler).
 #Builtin.Role(.HTTPHandlerNew) priv __handler: fn(call: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError!) -> HTTPHandler {
-    HTTPHandler{__cell: Shared{HTTPHandlerCell{call: call.move()}}}
+    HTTPHandler{__cell: Shared{HTTPHandlerCell{call: ^^call}}}
 }
 
 priv __handler_any: fn(call: ^^fn(HTTPRequest) -> HTTPResponse HTTPError!) -> HTTPHandler {
@@ -504,19 +504,19 @@ priv route_add_custom: fn(mux: HTTPMux, method: String, pattern: String, handler
 priv __route_add_admitted: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, admit_check: ^^fn(HTTPRequest) -[Net, FS.Read, State]> HTTPAdmit, spool: ^^HTTPSpool, at: SourceLocation) {
     route_add(mux, method, pattern, handler, "", at)
     ^guard: mux.__state.guard_edit()
-    guard.value.admits.push(HTTPAdmitRow{method: method.copy(), pattern: pattern.copy(), cell: Shared{HTTPAdmitCell{check: admit_check.move(), spool: spool.move()}}})
+    guard.value.admits.push(HTTPAdmitRow{method: method.copy(), pattern: pattern.copy(), cell: Shared{HTTPAdmitCell{check: ^^admit_check, spool: ^^spool}}})
 }
 
 // A middleware layer: the first registered layer is the outermost.
 priv layer_add: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) {
     ^guard: mux.__state.guard_edit()
-    guard.value.layers.push(Shared{HTTPLayerCell{wrap: layer.move()}})
+    guard.value.layers.push(Shared{HTTPLayerCell{wrap: ^^layer}})
 }
 
 // A middleware layer outside every layer added so far.
 priv layer_add_outermost: fn(mux: HTTPMux, layer: ^^fn(HTTPHandler) -[Net, FS.Read, State]> HTTPHandler) {
     ^guard: mux.__state.guard_edit()
-    guard.value.layers.insert(0, Shared{HTTPLayerCell{wrap: layer.move()}})
+    guard.value.layers.insert(0, Shared{HTTPLayerCell{wrap: ^^layer}})
 }
 
 priv mux_register: fn(mux: HTTPMux, method: String, pattern: String, segments: [HTTPSegment], handler: HTTPHandler, contract: String, at: SourceLocation, websocket: Bool) {
@@ -1116,7 +1116,7 @@ priv __on_stop: fn(mux: HTTPMux, stop: ^^fn(Int) -[Time, State]>) {
 // open connection watches any more.
 priv __on_upgraded: fn(mux: HTTPMux, ended: ^^fn() -[Time, State]>) {
     ^guard: mux.__state.guard_edit()
-    guard.value.upgraded.push(Shared{HTTPUpgradedCell{ended: ended.move()}})
+    guard.value.upgraded.push(Shared{HTTPUpgradedCell{ended: ^^ended}})
 }
 
 // Runs what `__on_upgraded` left on `mux`, in the order it was left, after
@@ -2619,11 +2619,11 @@ priv accept_conn: fn(stream: ^^TCPStream, tls_settings: HTTPServerTLS?, deadline
     if tls_settings == .Val(identity) {
         budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
         ops: identity.__ops.guard_read()
-        accepted: Shared{[TCPStream]{stream.move()}}
+        accepted: Shared{[TCPStream]{^^stream}}
         secure: ops.value.accept(accepted, identity.cert_pem, identity.key_pem, Duration{ns: budget}) ?? return None
         return Val(HTTPConn{tcp: None, tls: Val(secure), peer: peer})
     }
-    Val(HTTPConn{tcp: Val(Shared{stream.move()}), tls: None, peer: peer})
+    Val(HTTPConn{tcp: Val(Shared{^^stream}), tls: None, peer: peer})
 }
 
 // What serving one connection did: whether its request was answered by the

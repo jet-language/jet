@@ -285,13 +285,13 @@ input_error: fn(path: String, message: String, color: Bool, json: Bool) -> verbs
 // side with errors is refused.
 load6: fn(path: String, want_advice: Bool) -> Loaded Err! {
     if shared5.prepare_overlays(path, path, [source_documents.SourceDocument]{}, false, None, shared4.CompileMode.Doc) == {
-        .Refused(output) -> Loaded.Refused{output: output.move()}
+        .Refused(output) -> Loaded.Refused{output: ^^output}
         .Prepared(request, snapshot) -> {
-            ^gated: request.move()
-            gated.external_gate_entries = shared5.external_gate_rows(gated.external_gate_entries.move(), snapshot, [String]{})
+            ^gated: ^^request
+            gated.external_gate_entries = shared5.external_gate_rows(^^gated.external_gate_entries, snapshot, [String]{})
             gated.capture_gate_ledger = true
-            if shared5.compile_prepared(shared5.Prepared.Prepared{request: gated.move(), snapshot: snapshot.move()}, None)! == {
-                .Refused(output) -> Loaded.Refused{output: output.move()}
+            if shared5.compile_prepared(shared5.Prepared.Prepared{request: ^^gated, snapshot: ^^snapshot}, None)! == {
+                .Refused(output) -> Loaded.Refused{output: ^^output}
                 .Compiled(result, _) -> side3(path, result, want_advice)
             }
         }
@@ -313,7 +313,7 @@ side3: fn(path: String, result: shared4.CompileResult, want_advice: Bool) -> Loa
     ^inputs: [loop doc_module in result.doc_modules { Input{path: doc_module.physical_path.copy(), digest: sha256.hex2(doc_module.source)} }]
     inputs.sort_by(fn(left: Input, right: Input) { left.path <=> right.path })
     ^unique: [Input]{}
-    loop input in inputs.move() {
+    loop input in ^^inputs {
         if unique.len() > 0 && unique[unique.len() - 1].path == input.path { skip }
         unique.push(input)
     }
@@ -353,8 +353,8 @@ side3: fn(path: String, result: shared4.CompileResult, want_advice: Bool) -> Loa
             failures: shared5.failure_functions(result.doc_interner ?? foundation.interner(), result.doc_modules, entry, name_ledger: result.doc_name_ledger),
             authority: authority,
             advice: advice,
-            source_hash: hash.move(),
-            semantic_ops: semantic_ops.move(),
+            source_hash: ^^hash,
+            semantic_ops: ^^semantic_ops,
         },
     }
 }
@@ -385,12 +385,12 @@ pair3: fn(before: [types.SemDefinitionFact], after: [types.SemDefinitionFact], m
     loop (index, fact) in before {
         if matched_before.has_key(index) { skip }
         key: fact_key(fact, stage)
-        if old_seen.has_key(key) { old_seen[key.move()] = -1 } else { old_seen[key.move()] = index }
+        if old_seen.has_key(key) { old_seen[^^key] = -1 } else { old_seen[^^key] = index }
     }
     loop (index, fact) in after {
         if matched_after.has_key(index) { skip }
         key: fact_key(fact, stage)
-        if new_seen.has_key(key) { new_seen[key.move()] = -1 } else { new_seen[key.move()] = index }
+        if new_seen.has_key(key) { new_seen[^^key] = -1 } else { new_seen[^^key] = index }
     }
     ^keys: old_seen.keys().to_list()
     keys.sort()
@@ -407,7 +407,7 @@ pair3: fn(before: [types.SemDefinitionFact], after: [types.SemDefinitionFact], m
 
 bump_count: fn(counts: ^[String:Int], key: ^^String) {
     next_count: (counts.get(key) ?? 0) + 1
-    counts[key.move()] = next_count
+    counts[^^key] = next_count
 }
 
 // Each fact counts once per key, even when its stable and identity keys
@@ -447,7 +447,7 @@ identity3: fn(derivations: derivation_store.DerivationStore, fact: types.SemDefi
 
 matched2: fn(kind: ^^String, stable_id: String, before_identity: String, after_identity: String, before: String, after: String) -> Op {
     Op{
-        kind: kind.move(),
+        kind: ^^kind,
         stable_id: stable_id.copy(),
         identity: after_identity.copy(),
         before: Val(before.copy()),
@@ -494,12 +494,12 @@ checked_ops: fn(before: types.SemIndex, after: types.SemIndex) -> [Op] {
     loop (index, fact) in old_defs {
         if matched_before.has_key(index) { skip }
         identity: identity3(before.derivations, fact)
-        operations.push(Op{kind: "removed", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: Val(identity.copy()), after: None, before_identity: Val(identity.move()), after_identity: None, alignment: unmatched_alignment(fact, old_counts, new_counts, true), source_operation: None})
+        operations.push(Op{kind: "removed", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: Val(identity.copy()), after: None, before_identity: Val(^^identity), after_identity: None, alignment: unmatched_alignment(fact, old_counts, new_counts, true), source_operation: None})
     }
     loop (index, fact) in new_defs {
         if matched_after.has_key(index) { skip }
         identity: identity3(after.derivations, fact)
-        operations.push(Op{kind: "added", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: None, after: Val(identity.copy()), before_identity: None, after_identity: Val(identity.move()), alignment: unmatched_alignment(fact, old_counts, new_counts, false), source_operation: None})
+        operations.push(Op{kind: "added", stable_id: fact.stable_id.copy(), identity: identity.copy(), before: None, after: Val(identity.copy()), before_identity: None, after_identity: Val(^^identity), alignment: unmatched_alignment(fact, old_counts, new_counts, false), source_operation: None})
     }
     effect_ops(^operations, before.effects, after.effects)
     sort(^operations, false)
@@ -517,7 +517,7 @@ effect_ops: fn(operations: ^[Op], before: [types.SemEffect], after: [types.SemEf
         if !old_by_function.has_key(key) { functions.push(key) }
     }
     functions.sort()
-    loop function in functions.move() {
+    loop function in ^^functions {
         ^old_shape: String?{None}
         ^new_shape: String?{None}
         if old_by_function.get(function) == .Val(index) {
@@ -527,7 +527,7 @@ effect_ops: fn(operations: ^[Op], before: [types.SemEffect], after: [types.SemEf
             new_shape = Val(effect_shape(after[index]))
         }
         if old_shape == new_shape { skip }
-        operations.push(Op{kind: "effect_changed", stable_id: "effect:{function}", identity: function.copy(), before: old_shape.move(), after: new_shape.move(), before_identity: Val(function.copy()), after_identity: Val(function.move()), alignment: "matched", source_operation: None})
+        operations.push(Op{kind: "effect_changed", stable_id: "effect:{function}", identity: function.copy(), before: ^^old_shape, after: ^^new_shape, before_identity: Val(function.copy()), after_identity: Val(^^function), alignment: "matched", source_operation: None})
     }
 }
 
@@ -542,10 +542,10 @@ sorted_join: fn(values: [String]) -> String {
 
 // A sorted list without repeats.
 set_owned: fn(values: ^^[String]) -> [String] {
-    ^sorted: values.move()
+    ^sorted: ^^values
     sorted.sort()
     ^unique: [String]{}
-    loop value in sorted.move() {
+    loop value in ^^sorted {
         if unique.len() > 0 && unique[unique.len() - 1] == value { skip }
         unique.push(value)
     }
@@ -556,7 +556,7 @@ set2: fn(values: [String]) -> [String] {
     ^sorted: values
     sorted.sort()
     ^unique: [String]{}
-    loop value in sorted.move() {
+    loop value in ^^sorted {
         if unique.len() > 0 && unique[unique.len() - 1] == value { skip }
         unique.push(value)
     }
@@ -682,8 +682,8 @@ meaning2: fn(before: types.SemIndex, after: types.SemIndex, receipts: [shared5.S
             receipt.targets.len() > 0 -> receipt.targets[0].stable_id.copy()
             else -> "{receipt.kind}:unresolved"
         }
-        before_identity: if old_index >= 0 { Val(old_defs[old_index].human_identity.copy()) } else { before_name.move() }
-        after_identity: if new_index >= 0 { Val(new_defs[new_index].human_identity.copy()) } else { after_name.move() }
+        before_identity: if old_index >= 0 { Val(old_defs[old_index].human_identity.copy()) } else { ^^before_name }
+        after_identity: if new_index >= 0 { Val(new_defs[new_index].human_identity.copy()) } else { ^^after_name }
         identity: if {
             after_identity == .Val(name) -> { name.copy() }
             before_identity == .Val(name) -> { name.copy() }
@@ -694,22 +694,22 @@ meaning2: fn(before: types.SemIndex, after: types.SemIndex, receipts: [shared5.S
         source: receipt.rule_id.copy() ?? receipt.kind.copy()
         operation: Op{
             kind: if is_move { "moved" } else { "renamed" },
-            stable_id: stable_id.move(),
-            identity: identity.move(),
-            before: old_payload.move(),
-            after: new_payload.move(),
-            before_identity: before_identity.move(),
-            after_identity: after_identity.move(),
-            alignment: alignment.move(),
+            stable_id: ^^stable_id,
+            identity: ^^identity,
+            before: ^^old_payload,
+            after: ^^new_payload,
+            before_identity: ^^before_identity,
+            after_identity: ^^after_identity,
+            alignment: ^^alignment,
             source_operation: Val(source.copy()),
         }
         key: op_key(operation)
         if recorded.has_key(key) { skip }
-        recorded[key.move()] = true
+        recorded[^^key] = true
         operations.push(^^operation)
     }
     ^filtered: [Op]{}
-    loop operation in operations.move() {
+    loop operation in ^^operations {
         if (operation.kind == "added" || operation.kind == "removed") && removed_ids.has_key(operation.stable_id) {
             skip
         }
@@ -725,7 +725,7 @@ slot4: fn(facts: ^[Fact3], slots: ^[String:Int], key: ^^String) -> Int {
     if slots.get(key) == .Val(slot) { return slot }
     slot: facts.len()
     slots[key] = slot
-    facts.push(Fact3{key: key.move(), display: [String]{}, granted: [String]{}, denied: [String]{}, terms: [String]{}})
+    facts.push(Fact3{key: ^^key, display: [String]{}, granted: [String]{}, denied: [String]{}, terms: [String]{}})
     slot
 }
 
@@ -791,12 +791,12 @@ authority2: fn(ledger: gate_ledger_mod.GateLedger, index: types.SemIndex) -> [Fa
         loop name in row.inferred { facts[slot].granted.push("inferred:{name}") }
         if row.maximal { facts[slot].granted.push("maximal") }
     }
-    ^sets: [loop fact in facts.move() { Fact3{
-        key: fact.key.move(),
-        display: set_owned(fact.display.move()),
-        granted: set_owned(fact.granted.move()),
-        denied: set_owned(fact.denied.move()),
-        terms: set_owned(fact.terms.move()),
+    ^sets: [loop fact in ^^facts { Fact3{
+        key: ^^fact.key,
+        display: set_owned(^^fact.display),
+        granted: set_owned(^^fact.granted),
+        denied: set_owned(^^fact.denied),
+        terms: set_owned(^^fact.terms),
     } }]
     sets.sort_by(fn(left: Fact3, right: Fact3) { left.key <=> right.key })
     sets
@@ -833,8 +833,8 @@ classify: fn(old: Fact3, new: Fact3, has_old: Bool, has_new: Bool) -> String? {
 authority_entry: fn(key: ^^String, old: Fact3, new: Fact3, has_old: Bool, has_new: Bool) -> AuthorityChange? {
     status: classify(old, new, has_old, has_new) ?? return None
     Val(AuthorityChange{
-        status: status.move(),
-        key: key.move(),
+        status: ^^status,
+        key: ^^key,
         before: if !has_old { None } else { Val(old.display.join(" | ")) },
         after: if !has_new { None } else { Val(new.display.join(" | ")) },
     })
@@ -852,7 +852,7 @@ authority_diff: fn(before: [Fact3], after: [Fact3]) -> [AuthorityChange] {
     keys.sort()
     empty: Fact3{key: "", display: [String]{}, granted: [String]{}, denied: [String]{}, terms: [String]{}}
     ^changes: [AuthorityChange]{}
-    loop key in keys.move() {
+    loop key in ^^keys {
         old_index: old_at.get(key)
         new_index: new_at.get(key)
         entry: (if {
@@ -953,7 +953,7 @@ parse_derivation: fn(object: Dyn) -> Derivation status_read.ReadError! {
     }
     Ok(
         Derivation{
-            id: id.move(),
+            id: ^^id,
             subject: text_field(object, "subject") ?? "",
             claim: text_field(object, "claim") ?? "",
             producer: text_field(object, "producer") ?? "",
@@ -963,8 +963,8 @@ parse_derivation: fn(object: Dyn) -> Derivation status_read.ReadError! {
             identity: parse_identity(object)!,
             assumptions: strings3(object, "assumptions")!,
             disposition: text_field(object, "disposition") ?? "unknown",
-            event: event.move(),
-            counterexample: counterexample.move(),
+            event: ^^event,
+            counterexample: ^^counterexample,
         },
     )
 }
@@ -1041,13 +1041,13 @@ observation2: fn(object: Dyn, derivation: Derivation?, outcome: String, state: S
     if event == None { event = text_field(object, "observation") }
     source: if shared5.sem_json_field(object, "source") == .Val(value) { canonical2(value) } else { "" }
     Val(Observation{
-        contract: contract.move(),
-        inputs: inputs.move(),
-        environment: environment.move(),
+        contract: ^^contract,
+        inputs: ^^inputs,
+        environment: ^^environment,
         premises: premises.join(","),
-        event: event.move(),
+        event: ^^event,
         result: "{outcome}:{state}",
-        source: source.move(),
+        source: ^^source,
         identity: Val(held.identity.copy()),
         order: order,
     })
@@ -1098,15 +1098,15 @@ first_field: fn(value: Dyn, names: [String]) -> Dyn? {
 first_nonempty_text: fn(holder: Dyn, names: [String]) -> String? {
     loop name in names {
         text: text_field(holder, name) ?? skip
-        if text != "" { return Val(text.move()) }
+        if text != "" { return Val(^^text) }
     }
     None
 }
 
 claim_state: fn(item: Dyn) -> String {
-    if text_field(item, "state") == .Val(found) { return found.move() }
+    if text_field(item, "state") == .Val(found) { return ^^found }
     if shared5.sem_json_field(item, "completeness") == .Val(completeness) {
-        if text_field(completeness, "state") == .Val(found) { return found.move() }
+        if text_field(completeness, "state") == .Val(found) { return ^^found }
     }
     "unknown"
 }
@@ -1119,7 +1119,7 @@ read_receipt2: fn(path: String?) -> Receipt3 status_read.ReadError! {
     root: status_read.status_tree_parse(raw) !! return Err(status_read.read_error("could not parse receipt `{file}`: {err.message}"))
     names: [String]{"claim_key", "claimKey"}
     ^claim_key: first_nonempty_text(root, names)
-    report: first_field(root, [String]{"proofReport", "proof_report"}) ?? root.move()
+    report: first_field(root, [String]{"proofReport", "proof_report"}) ?? ^^root
     if claim_key == None { claim_key = first_nonempty_text(report, names) }
     ^derivations: [Derivation]{}
     if shared5.sem_json_field(report, "derivations") == .Val(values) {
@@ -1137,7 +1137,7 @@ read_receipt2: fn(path: String?) -> Receipt3 status_read.ReadError! {
             derivations.push(^^derivation)
         }
     }
-    evidence: first_field(report, [String]{"evidence", "claims"}) ?? return Ok(Receipt3{recorded: true, claims: [Claim]{}, claim_key: claim_key.move(), proof: Val(proof)})
+    evidence: first_field(report, [String]{"evidence", "claims"}) ?? return Ok(Receipt3{recorded: true, claims: [Claim]{}, claim_key: ^^claim_key, proof: Val(proof)})
     items: array2(evidence) ?? return Err(status_read.read_error("receipt `{file}` has invalid evidence: expected an array"))
     ^claims: [Claim]{}
     ^seen: [String:Bool]{}
@@ -1158,19 +1158,19 @@ read_receipt2: fn(path: String?) -> Receipt3 status_read.ReadError! {
         observation: observation2(item, derivation, outcome, state, order)
         claims.push(
             Claim{
-                key: key.move(),
-                label: label.move(),
-                outcome: outcome.move(),
-                state: state.move(),
+                key: ^^key,
+                label: ^^label,
+                outcome: ^^outcome,
+                state: ^^state,
                 proven: proven,
-                derivation: derivation.move(),
-                observation: observation.move(),
+                derivation: ^^derivation,
+                observation: ^^observation,
                 order: order,
             },
         )
     }
     claims.sort_by(fn(left: Claim, right: Claim) { left.key <=> right.key })
-    Ok(Receipt3{recorded: true, claims: claims, claim_key: claim_key.move(), proof: Val(proof)})
+    Ok(Receipt3{recorded: true, claims: claims, claim_key: ^^claim_key, proof: Val(proof)})
 }
 
 derivation_id: fn(claim: Claim) -> String? {
@@ -1256,13 +1256,13 @@ source_operation2: fn(subject: String?, key: String, meaning: [Op]) -> String? {
 comparison2: fn(status: ^^String, key: String, reason: ^^String, before: Claim, after: Claim, subject: ^^String?, meaning: [Op]) -> Comparison {
     source_operation: source_operation2(subject, key, meaning)
     Comparison{
-        status: status.move(),
+        status: ^^status,
         key: key.copy(),
-        reason: reason.move(),
+        reason: ^^reason,
         before: before.observation.copy(),
         after: after.observation.copy(),
-        subject: subject.move(),
-        source_operation: source_operation.move(),
+        subject: ^^subject,
+        source_operation: ^^source_operation,
     }
 }
 
@@ -1314,7 +1314,7 @@ record_comparison: fn(diff: ^Diff, first_order: ^Int, maybe: ^^Comparison?) {
             order: order3(comparison)
             if order < first_order {
                 first_order = order
-                diff.first_difference = Val(comparison.move())
+                diff.first_difference = Val(^^comparison)
             }
         }
         "sampled_agreement" -> diff.sampled_agreements.push(^^comparison)
@@ -1350,7 +1350,7 @@ receipt_diff: fn(before: Receipt3, after: Receipt3, meaning: [Op]) -> Diff {
     }
     keys.sort()
     ^first_order: NO_ORDER
-    loop key in keys.move() {
+    loop key in ^^keys {
         old_index: old_at.get(key)
         new_index: new_at.get(key)
         ^status: ""
@@ -1384,7 +1384,7 @@ receipt_diff: fn(before: Receipt3, after: Receipt3, meaning: [Op]) -> Diff {
             }
             old_claim: if old_index == .Val(at) { Val(before.claims[at].copy()) } else { None }
             new_claim: if new_index == .Val(at) { Val(after.claims[at].copy()) } else { None }
-            change: Change{status: status.move(), key: key.move(), before: old_claim.move(), after: new_claim.move()}
+            change: Change{status: ^^status, key: ^^key, before: ^^old_claim, after: ^^new_claim}
             diff.changed_contracts.push(change.copy())
             diff.changes.push(^^change)
             skip
@@ -1395,7 +1395,7 @@ receipt_diff: fn(before: Receipt3, after: Receipt3, meaning: [Op]) -> Diff {
                 previous: before.claims[old_i]
                 current: after.claims[new_i]
                 if previous.proven && current.proven && derivation_id(previous) == derivation_id(current) {
-                    diff.preserved.push(Change{status: "preserved_checked", key: key.move(), before: Val(previous.copy()), after: Val(current.copy())})
+                    diff.preserved.push(Change{status: "preserved_checked", key: ^^key, before: Val(previous.copy()), after: Val(current.copy())})
                 }
             }
         }
@@ -2184,12 +2184,12 @@ diagnostics4: fn(argv: [String], json: Bool, color: Bool) -> verbs.VerbOutput Er
     }
     base: diagnostic_load(paths[0])!
     if base == {
-        .Refused(output) -> return output.move()
+        .Refused(output) -> return ^^output
         .Loaded(_) -> {}
     }
     head: diagnostic_load(paths[1])!
     if head == {
-        .Refused(output) -> return output.move()
+        .Refused(output) -> return ^^output
         .Loaded(_) -> {}
     }
     if base == .Loaded(before) {
@@ -2207,7 +2207,7 @@ diagnostics4: fn(argv: [String], json: Bool, color: Bool) -> verbs.VerbOutput Er
 // loading; it is valid when complete and error-free.
 diagnostic_load: fn(path: String) -> DiagnosticLoaded Err! {
     if shared5.compile_file(path, false, None, shared4.CompileMode.Doc)! == {
-        .Refused(output) -> DiagnosticLoaded.Refused{output: output.move()}
+        .Refused(output) -> DiagnosticLoaded.Refused{output: ^^output}
         .Compiled(result, snapshot) -> {
             checked_source: shared5.snapshot_entry_source(snapshot) ?? ""
             source_hash: sha256.hex2(checked_source)
@@ -2236,11 +2236,11 @@ diagnostic_load: fn(path: String) -> DiagnosticLoaded Err! {
             DiagnosticLoaded.Loaded{
                 side: DiagnosticSide{
                     path: path.copy(),
-                    source_hash: source_hash.move(),
-                    scope_root: scope_root.move(),
-                    entry_scope: entry_scope.move(),
-                    revisions: revisions.move(),
-                    diagnostics: diagnostics.move(),
+                    source_hash: ^^source_hash,
+                    scope_root: ^^scope_root,
+                    entry_scope: ^^entry_scope,
+                    revisions: ^^revisions,
+                    diagnostics: ^^diagnostics,
                     valid: complete && error_free,
                     complete: complete,
                 },
@@ -2273,7 +2273,7 @@ occurrences2: fn(side: DiagnosticSide) -> [Occurrence] {
             else -> side.entry_scope.copy()
         }
         identity: if diagnostic.span == .Val(span) { Val("{diagnostic.code}|{scope}|{span.start}:{span.end}") } else { None }
-        occurrences.push(Occurrence{index: index, code: diagnostic.code.copy(), scope: scope.move(), identity: identity.move()})
+        occurrences.push(Occurrence{index: index, code: diagnostic.code.copy(), scope: ^^scope, identity: ^^identity})
     }
     occurrences
 }
@@ -2284,7 +2284,7 @@ identity_map: fn(occurrences: [Occurrence]) -> [String:[Int]] {
         identity: occurrence.identity ?? skip
         ^indices: map.get(identity) ?? [Int]{}
         indices.push(index)
-        map[identity] = indices.move()
+        map[identity] = ^^indices
     }
     map
 }
@@ -2317,10 +2317,10 @@ unmatched: fn(at: Int, occurrence: Occurrence, side_complete: Bool, other_comple
     base: if status == "resolved" { Val(at) } else { None }
     head: if status == "new" { Val(at) } else { None }
     if reason != "" {
-        return Relation{status: "unknown", reason: reason.move(), base: base, head: head}
+        return Relation{status: "unknown", reason: ^^reason, base: base, head: head}
     }
     present: if status == "new" { "diagnostic is present only on the reviewed side" } else { "diagnostic is present only on the baseline side" }
-    Relation{status: status.move(), reason: present.move(), base: base, head: head}
+    Relation{status: ^^status, reason: ^^present, base: base, head: head}
 }
 
 // `compare_diagnostics`: occurrences pair by identity; a unique pair is
@@ -2414,7 +2414,7 @@ diagnostic_value: fn(diagnostic: foundation.Diagnostic, side: DiagnosticSide) ->
     inferred: "{{\"display\":{status_mod.json_string(side.path)},\"path\":{status_mod.json_string(side.path)},\"revision\":{status_mod.json_string(side.source_hash)},\"inferred\":true}}"
     origin: if {
         diagnostic.origin == .Val(value) -> "{{\"display\":{status_mod.json_string(value.display)},\"path\":{status_mod.json_string(value.path)},\"revision\":{status_mod.json_string(value.revision)},\"inferred\":false}}"
-        diagnostic.span != None -> inferred.move()
+        diagnostic.span != None -> ^^inferred
         else -> "null"
     }
     detail: if diagnostic.detail == .Val(text) { status_mod.json_string(text) } else { "null" }
@@ -2454,10 +2454,10 @@ diagnostic_json: fn(base: DiagnosticSide, head: DiagnosticSide, diff: Diagnostic
     existing_text: existing.join(",")
     resolved_text: resolved.join(",")
     unknown_text: unknown.join(",")
-    ^issues: new.move()
-    loop item in existing.move() { issues.push(item) }
-    loop item in resolved.move() { issues.push(item) }
-    loop item in unknown.move() { issues.push(item) }
+    ^issues: ^^new
+    loop item in ^^existing { issues.push(item) }
+    loop item in ^^resolved { issues.push(item) }
+    loop item in ^^unknown { issues.push(item) }
     "{{\"schema\":\"jet.diagnostic-review/v1\",\"kind\":\"diagnostic-review\",\"mode\":\"diagnostics\",\"status\":\"completed\",\"limitations\":[\"checker projection has no explicit truncation marker; incomplete means no final bundle\"],\"base\":{side_json(base)},\"head\":{side_json(head)},\"comparison\":{{\"new\":[{new_text}],\"existing\":[{existing_text}],\"resolved\":[{resolved_text}],\"unknown\":[{unknown_text}],\"counts\":{{\"new\":{diff.new.len()},\"existing\":{diff.existing.len()},\"resolved\":{diff.resolved.len()},\"unknown\":{diff.unknown.len()}}}}},\"issues\":[{issues.join(",")}]}}\n"
 }
 
@@ -2526,13 +2526,13 @@ review2: fn(argv: [String], json: Bool, color: Bool) -> verbs.VerbOutput Err! {
     base: load6(paths[0], false)!
     if base == {
         .Failed(message) -> return input_error(paths[0], message, color, json)
-        .Refused(output) -> return output.move()
+        .Refused(output) -> return ^^output
         .Loaded(_) -> {}
     }
     head: load6(paths[1], want_advice)!
     if head == {
         .Failed(message) -> return input_error(paths[1], message, color, json)
-        .Refused(output) -> return output.move()
+        .Refused(output) -> return ^^output
         .Loaded(_) -> {}
     }
     if base == .Loaded(before) {

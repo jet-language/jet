@@ -247,9 +247,9 @@ runtime_cached_link_image: fn(prefix: String, core: ^^[U8]?, threads: threads_mo
     if evidence_io.handoff_get(FRONT_RUNTIME_IMAGE_OUTPUT_KEY) == .Val(image_path) {
         if trace_sink == .Val(sink) { sink.begin("runtime.pack", "", -1, -1) }
         image: if {
-            core.move() == .Val(code) -> {
+            ^^core == .Val(code) -> {
                 runtime_object: cli_files.read_bytes("{prefix}.o") !! return pipeline.compile_escaped_failure("cannot read the cached runtime object: {err:Debug}")
-                runtime_pack_mod.x64_link_runtime_image_objects([String]{"{prefix}.o", "the Core library object"}, [[U8]]{runtime_object.move(), code}, threads)
+                runtime_pack_mod.x64_link_runtime_image_objects([String]{"{prefix}.o", "the Core library object"}, [[U8]]{^^runtime_object, code}, threads)
             }
             else -> {
                 pack_path: evidence_io.handoff_get(FRONT_RUNTIME_PACK_OUTPUT_KEY) ?? return pipeline.compile_escaped_failure("`{FRONT_RUNTIME_PACK_OUTPUT_KEY}` is missing for cached runtime image link")
@@ -330,7 +330,7 @@ core_interface_maybe: fn(prefix: String, compiler_threads: threads_mod.CompilerT
 // The runtime library, and the Core library beside it, built or carried,
 // when the handoff names one (jet_cli_runtime_library).
 runtime_library_built: fn(request: ^^shared4.CompileRequest, prefix: String, lifecycle: String?, compiler_threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> shared4.CompileResult Err! {
-    ^selected: request.move()
+    ^selected: ^^request
     selected.release_state_aside = true
     selected.runtime_library = true
     runtime_cached: (evidence_io.handoff_get(FRONT_RUNTIME_CACHED_KEY) ?? "") == "1"
@@ -338,13 +338,13 @@ runtime_library_built: fn(request: ^^shared4.CompileRequest, prefix: String, lif
     if evidence_io.handoff_get(FRONT_CORE_OBJECT_OUTPUT_KEY) == .Val(core_prefix) {
         if evidence_io.handoff_get(FRONT_CORE_CARRIED_KEY) == .Val(carrier) {
             carried: runtime_core_carried(core_prefix, carrier, trace_sink)
-            if carried.move() == {
+            if ^^carried == {
                 .Stopped(result) -> return result
                 .Carried(object) -> { core_object = Val(object) }
             }
         } else if runtime_cached && (evidence_io.handoff_get(FRONT_CORE_CACHED_KEY) ?? "") == "1" {
             cached_core: cli_files.read_bytes("{core_prefix}.o") !! return pipeline.compile_escaped_failure("cannot read the cached Core object: {err:Debug}")
-            return runtime_cached_link_image(prefix, Val(cached_core.move()), compiler_threads, trace_sink)
+            return runtime_cached_link_image(prefix, Val(^^cached_core), compiler_threads, trace_sink)
         } else {
             return runtime_with_core(selected, prefix, lifecycle, core_prefix, compiler_threads, trace_sink)!
         }
@@ -353,12 +353,12 @@ runtime_library_built: fn(request: ^^shared4.CompileRequest, prefix: String, lif
         return runtime_cached_link_image(prefix, ^^core_object, compiler_threads, trace_sink)
     }
     alone: runtime_ir2(shared5.lowering_inputs2(selected, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
-    if alone.move() == {
+    if ^^alone == {
         .Stopped(result) -> result
         .Built(result, library, interface_text, threads, _) -> {
             object: runtime_object2(library, interface_text, threads, prefix, trace_sink)
             if object.problem != "" { return pipeline.compile_escaped_failure(object.problem) }
-            pack: runtime_pack_linked(prefix, object.bytes.move(), trace_sink)
+            pack: runtime_pack_linked(prefix, ^^object.bytes, trace_sink)
             runtime_packed(result, prefix, ^^pack, ^^core_object, compiler_threads, trace_sink)
         }
     }
@@ -441,20 +441,20 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
     runtime_cached: (evidence_io.handoff_get(FRONT_RUNTIME_CACHED_KEY) ?? "") == "1"
     interface_cached: (evidence_io.handoff_get(FRONT_CORE_INTERFACE_CACHED_KEY) ?? "") == "1"
     core_cache_dir: evidence_io.handoff_get(FRONT_CORE_CACHE_DIR_KEY)
-    ^pending_request: shared4.CompileRequest?{Val(request.move())}
+    ^pending_request: shared4.CompileRequest?{Val(^^request)}
     ^pre_runtime_ir: RuntimeIR?{None}
     if !runtime_cached && core_cache_dir == .Val(cache_root) {
-        req: pending_request.move() ?? return pipeline.compile_escaped_failure("the runtime compile request was lost")
+        req: ^^pending_request ?? return pipeline.compile_escaped_failure("the runtime compile request was lost")
         pending_request = None
         runtime_ir: runtime_ir2(shared5.lowering_inputs2(req, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
-        if runtime_ir.move() == {
+        if ^^runtime_ir == {
             .Stopped(result) -> return result
             .Built(result, library, interface_text, threads, receipt) -> {
                 threads_sha256: cli_crypto.sha256(receipt.join("\n").bytes()).hex()
                 if core_cache_restore(cache_root, threads_sha256, core_prefix, trace_sink) == .Val(core_bytes) {
                     object: runtime_object2(library, interface_text, threads, prefix, trace_sink)
                     if object.problem != "" { return pipeline.compile_escaped_failure(object.problem) }
-                    pack: runtime_pack_linked(prefix, object.bytes.move(), trace_sink)
+                    pack: runtime_pack_linked(prefix, ^^object.bytes, trace_sink)
                     return runtime_packed(result, prefix, ^^pack, Val(core_bytes), compiler_threads, trace_sink)
                 }
                 pre_runtime_ir = Val(RuntimeIR.Built{result: result, library: library, interface_text: interface_text, threads: threads, receipt: receipt})
@@ -489,7 +489,7 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
                     if line != "" { cached_receipt.push("{line}") }
                 }
                 if !image_carried {
-                    core_threads_send(runtime_threads, Val(cached_receipt.move())).drop("a Core check that stopped reads no thread receipt")
+                    core_threads_send(runtime_threads, Val(^^cached_receipt)).drop("a Core check that stopped reads no thread receipt")
                 }
                 ^checked_image: loader_mod.X64ImageFile?{None}
                 if !image_carried {
@@ -500,7 +500,7 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
                         }
                     }
                 }
-                RuntimeBuilt{made: RuntimeMade.Made{result: runtime_cached_ok(), object_problem: "", pack: None, deferred: None}, checked: checked_image.move()}
+                RuntimeBuilt{made: RuntimeMade.Made{result: runtime_cached_ok(), object_problem: "", pack: None, deferred: None}, checked: ^^checked_image}
             }
             .Err(error) -> {
                 if !image_carried {
@@ -510,14 +510,14 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
             }
         }
     } else {
-        runtime_ir: if pre_runtime_ir.move() == .Val(built_ir) {
+        runtime_ir: if ^^pre_runtime_ir == .Val(built_ir) {
             built_ir
-        } else if pending_request.move() == .Val(req) {
+        } else if ^^pending_request == .Val(req) {
             runtime_ir2(shared5.lowering_inputs2(req, trace_sink)!, prefix, lifecycle, compiler_threads, trace_sink)!
         } else {
             RuntimeIR.Stopped{result: pipeline.compile_escaped_failure("the runtime compile request was lost")}
         }
-        if runtime_ir.move() == {
+        if ^^runtime_ir == {
             .Stopped(result) -> {
                 if !image_carried {
                     core_threads_send(runtime_threads, None).drop("a Core check that stopped reads no thread receipt")
@@ -526,14 +526,14 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
             }
             .Built(result, library, interface_text, threads, receipt) -> {
                 if !image_carried {
-                    core_threads_send(runtime_threads, Val(receipt.move())).drop("a Core check that stopped reads no thread receipt")
+                    core_threads_send(runtime_threads, Val(^^receipt)).drop("a Core check that stopped reads no thread receipt")
                 }
                 runtime_made_built(result, library, interface_text, threads, prefix, trace_sink, carried: image_carried)
             }
         }
     }
-    made: built.made.move()
-    checked: built.checked.move()
+    made: ^^built.made
+    checked: ^^built.checked
     threads_mod.compiler_threads_leave()
     core_image_send(image, ^^checked).drop("a Core check that stopped reads no image")
     // Start Core interface extraction after Core is unblocked so it does not
@@ -549,7 +549,7 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
     ^made_result: shared4.CompileResult?{None}
     ^made_object_problem: ""
     ^made_pack: RuntimePackLinked?{None}
-    if made.move() == {
+    if ^^made == {
         .Stopped(result) -> { stopped_result = Val(result) }
         .Made(result, object_problem, pack, deferred) -> {
             if object_problem == "" {
@@ -567,7 +567,7 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
         return pipeline.compile_escaped_failure("the Core library build stopped: {threads_mod.compiler_threads_failure_text(err)}")
     }
     finished: if {
-        stopped_result.move() == .Val(result) -> result
+        ^^stopped_result == .Val(result) -> result
         else -> {
             if made_object_problem != "" {
                 interfacing.detach()
@@ -582,13 +582,13 @@ runtime_with_core: fn(request: ^^shared4.CompileRequest, prefix: String, lifecyc
                 return pipeline.compile_escaped_failure(core.problem)
             }
             if runtime_cached {
-                runtime_cached_link_image(prefix, Val(core.bytes.move()), compiler_threads, trace_sink)
+                runtime_cached_link_image(prefix, Val(^^core.bytes), compiler_threads, trace_sink)
             } else {
-                res: made_result.move() ?? {
+                res: ^^made_result ?? {
                     interfacing.detach()
                     return pipeline.compile_escaped_failure("the runtime compile result was lost")
                 }
-                runtime_packed(res, prefix, made_pack, Val(core.bytes.move()), compiler_threads, trace_sink)
+                runtime_packed(res, prefix, made_pack, Val(^^core.bytes), compiler_threads, trace_sink)
             }
         }
     }
@@ -624,21 +624,21 @@ RuntimeBuilt: struct {
 runtime_made_built: fn(result: ^^shared4.CompileResult, library: ^^build_library_mod.LibraryResult, interface_text: String, threads: threads_mod.CompilerThreads, prefix: String, trace_sink: shared5.TraceSink?, carried: Bool{false}) -> RuntimeBuilt {
     object: runtime_object_emit(library, interface_text, threads, prefix, trace_sink)
     if object.problem != "" {
-        return RuntimeBuilt{made: RuntimeMade.Made{result: result.move(), object_problem: object.problem.copy(), pack: None, deferred: None}, checked: None}
+        return RuntimeBuilt{made: RuntimeMade.Made{result: ^^result, object_problem: object.problem.copy(), pack: None, deferred: None}, checked: None}
     }
-    deferred: object.deferred.move()
-    ^pack: runtime_pack_linked(prefix, object.bytes.move(), trace_sink) ?? return RuntimeBuilt{made: RuntimeMade.Made{result: result.move(), object_problem: "", pack: None, deferred: deferred}, checked: None}
+    deferred: ^^object.deferred
+    ^pack: runtime_pack_linked(prefix, ^^object.bytes, trace_sink) ?? return RuntimeBuilt{made: RuntimeMade.Made{result: ^^result, object_problem: "", pack: None, deferred: deferred}, checked: None}
     ^checked: loader_mod.X64ImageFile?{None}
     if pack.linked.errors.len() == 0 {
-        cli_files.write_bytes(pack.path, pack.linked.bytes) !! return RuntimeBuilt{made: RuntimeMade.Made{result: result.move(), object_problem: "cannot write runtime pack: {err:Debug}", pack: None, deferred: None}, checked: None}
+        cli_files.write_bytes(pack.path, pack.linked.bytes) !! return RuntimeBuilt{made: RuntimeMade.Made{result: ^^result, object_problem: "cannot write runtime pack: {err:Debug}", pack: None, deferred: None}, checked: None}
         pack.written = true
-        image: pack.linked.bytes.move()
+        image: ^^pack.linked.bytes
         pack.linked.bytes = [U8]{}
         if !carried {
             checked = core_check_image(pack.path, ^^image, threads, trace_sink)
         }
     }
-    RuntimeBuilt{made: RuntimeMade.Made{result: result.move(), object_problem: "", pack: Val(pack.move()), deferred: deferred}, checked: checked.move()}
+    RuntimeBuilt{made: RuntimeMade.Made{result: ^^result, object_problem: "", pack: Val(^^pack), deferred: deferred}, checked: ^^checked}
 }
 
 // The image the Core library's check runs its compile-time code on: the
@@ -652,7 +652,7 @@ core_check_image: fn(path: String, bytes: ^^[U8], threads: threads_mod.CompilerT
     linked: runtime_pack_mod.x64_link_runtime_image(path, ^^bytes, threads)
     if trace_sink == .Val(sink) { sink.end("runtime.core.image", linked.bytes.len()) }
     if linked.errors.len() > 0 { return None }
-    Val(loader_mod.X64ImageFile{bytes: linked.bytes.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
+    Val(loader_mod.X64ImageFile{bytes: ^^linked.bytes, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
 }
 
 // Hands the Core check its image (jet_cli_core_check_image); an error
@@ -703,12 +703,12 @@ RuntimeObject: struct {
 }
 
 runtime_ir2: fn(front: ^^pipeline.LoweringInputsResult, prefix: String, lifecycle: String?, compiler_threads: threads_mod.CompilerThreads, trace_sink: shared5.TraceSink?) -> RuntimeIR Err! {
-    owned: front.move()
-    result: owned.compile.move()
+    owned: ^^front
+    result: ^^owned.compile
     if !result.complete || result.internal_problem != None {
         return RuntimeIR.Stopped{result: result}
     }
-    checked: owned.inputs.move() ?? return runtime_stopped("the runtime front end returned no checked inputs")
+    checked: ^^owned.inputs ?? return runtime_stopped("the runtime front end returned no checked inputs")
     // The lifecycle list and the export and interface rows the IR build reads.
     if trace_sink == .Val(sink) { sink.begin("runtime.inputs", "", -1, -1) }
     lifecycle_path: lifecycle.copy() ?? return runtime_stopped("runtime packaging requires the lifecycle list")
@@ -744,7 +744,7 @@ runtime_ir2: fn(front: ^^pipeline.LoweringInputsResult, prefix: String, lifecycl
     cli_files.write("{prefix}.stops", built.stops.join("\n")) !! return runtime_stopped("cannot write the runtime stops receipt: {err:Debug}")
     cli_files.write("{prefix}.eval", built.eval_receipt.join("\n")) !! return runtime_stopped("cannot write the runtime eval receipt: {err:Debug}")
     cli_files.write("{prefix}.threads", receipt.join("\n")) !! return runtime_stopped("cannot write runtime thread receipt: {err:Debug}")
-    RuntimeIR.Built{result: result, library: built.library.move(), interface_text: interface_text, threads: built.threads.move(), receipt: receipt}
+    RuntimeIR.Built{result: result, library: ^^built.library, interface_text: interface_text, threads: ^^built.threads, receipt: receipt}
 }
 
 // A native library built as IR (jet_cli_library_ir): the library, the
@@ -766,9 +766,9 @@ LibraryIR: struct {
 // the web runtime partition and metadata files into `deferred` so
 // jet_cli_runtime_with_core can unblock Core before running them.
 runtime_object_emit: fn(library: ^^build_library_mod.LibraryResult, interface_text: String, threads: threads_mod.CompilerThreads, prefix: String, trace_sink: shared5.TraceSink?) -> RuntimeObject {
-    ^owned: library.move()
+    ^owned: ^^library
     if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
-    ^compiled: shared3.x64_compile_module(owned.program.move(), threads)
+    ^compiled: shared3.x64_compile_module(^^owned.program, threads)
     if trace_sink == .Val(sink) { sink.end("ir.x64", compiled.functions.len()) }
     if trace_sink == .Val(sink) { sink.begin("ir.object", "", -1, -1) }
     object: x64_module.x64_library_object_into(^compiled, owned.exports, owned.data, true, true)
@@ -778,8 +778,8 @@ runtime_object_emit: fn(library: ^^build_library_mod.LibraryResult, interface_te
         return runtime_object_failed("runtime library lowering failed; see {prefix}.issues")
     }
     cli_files.write_bytes("{prefix}.o", object.bytes) !! return runtime_object_failed("cannot write runtime object: {err:Debug}")
-    owned.program = compiled.program.move()
-    RuntimeObject{bytes: object.bytes.move(), problem: "", deferred: Val(RuntimeDeferred{library: owned.move(), interface_text: interface_text.copy()})}
+    owned.program = ^^compiled.program
+    RuntimeObject{bytes: ^^object.bytes, problem: "", deferred: Val(RuntimeDeferred{library: ^^owned, interface_text: interface_text.copy()})}
 }
 
 // The deferred web runtime partition and runtime metadata files of
@@ -846,7 +846,7 @@ RuntimePackLinked: struct {
 runtime_pack_linked: fn(prefix: String, object: ^^[U8], trace_sink: shared5.TraceSink?) -> RuntimePackLinked? {
     path: evidence_io.handoff_get(FRONT_RUNTIME_PACK_OUTPUT_KEY) ?? return None
     if trace_sink == .Val(sink) { sink.begin("runtime.pack.alone", "", -1, -1) }
-    linked: runtime_pack_mod.x64_link_runtime_pack([String]{"{prefix}.o"}, [[U8]]{object.move()}, [String]{})
+    linked: runtime_pack_mod.x64_link_runtime_pack([String]{"{prefix}.o"}, [[U8]]{^^object}, [String]{})
     if trace_sink == .Val(sink) { sink.end("runtime.pack.alone", linked.bytes.len()) }
     Val(RuntimePackLinked{path: path, linked: linked, written: false})
 }
@@ -860,8 +860,8 @@ runtime_pack_linked: fn(prefix: String, object: ^^[U8], trace_sink: shared5.Trac
 // a Core function by its symbol; the pack, which a full link reads, stays
 // the runtime's alone.
 runtime_pack: fn(result: ^^shared4.CompileResult, prefix: String, pack: ^^RuntimePackLinked?, core: ^^[U8]?, threads: threads_mod.CompilerThreads) -> shared4.CompileResult {
-    if pack.move() == .Val(made) {
-        linked: made.linked.move()
+    if ^^pack == .Val(made) {
+        linked: ^^made.linked
         if linked.errors.len() > 0 {
             cli_files.write("{prefix}.pack-issues", linked.errors.join("\n")) !! return pipeline.compile_escaped_failure("cannot write runtime pack findings: {err:Debug}")
             return pipeline.compile_escaped_failure("runtime pack linking failed; see {prefix}.pack-issues")
@@ -871,14 +871,14 @@ runtime_pack: fn(result: ^^shared4.CompileResult, prefix: String, pack: ^^Runtim
         }
         if evidence_io.handoff_get(FRONT_RUNTIME_IMAGE_OUTPUT_KEY) == .Val(image_path) {
             image: if {
-                core.move() == .Val(code) -> {
+                ^^core == .Val(code) -> {
                     // The runtime object moved into the pack link; it is read
                     // back from the file the runtime build wrote.
                     runtime_object: cli_files.read_bytes("{prefix}.o") !! return pipeline.compile_escaped_failure("cannot read the runtime object back: {err:Debug}")
-                    runtime_pack_mod.x64_link_runtime_image_objects([String]{"{prefix}.o", "the Core library object"}, [[U8]]{runtime_object.move(), code}, threads)
+                    runtime_pack_mod.x64_link_runtime_image_objects([String]{"{prefix}.o", "the Core library object"}, [[U8]]{^^runtime_object, code}, threads)
                 }
                 else -> {
-                    prelinked: if made.written { cli_files.read_bytes(made.path) !! return pipeline.compile_escaped_failure("cannot read the runtime pack back: {err:Debug}") } else { linked.bytes.move() }
+                    prelinked: if made.written { cli_files.read_bytes(made.path) !! return pipeline.compile_escaped_failure("cannot read the runtime pack back: {err:Debug}") } else { ^^linked.bytes }
                     runtime_pack_mod.x64_link_runtime_image(made.path, ^^prelinked, threads)
                 }
             }
@@ -1079,7 +1079,7 @@ source_key_parts: fn(root: String, paths: [String], bounds: [Int], at: Int) -[FS
         head: #Task source_key_part(root, paths, bounds[at], bounds[at + 1])
         rest: source_key_parts(root, paths, bounds, at + 1)
         done.push(threads_mod.compiler_threads_joined(head))
-        loop part in rest.move() { done.push(part) }
+        loop part in ^^rest { done.push(part) }
     }
     done
 }
@@ -1201,7 +1201,7 @@ walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_file
         if !build_read_same_file(stat, read.stat) {
             return Val("`{path}` changed while it was held")
         }
-        source: String.from_bytes(read.bytes.move()) !! return Val("cannot read `{path}`: file is not valid UTF-8")
+        source: String.from_bytes(^^read.bytes) !! return Val("cannot read `{path}`: file is not valid UTF-8")
         // A script (a `#!/...` launch line) is a standalone program wherever
         // it lives, never a member of the package around it.
         if shared5.is_script(source) { skip }
@@ -1263,7 +1263,7 @@ reach_sources: fn(root: String, entry: String, overlays: [source_documents.Sourc
         }
         budget.bytes += read.stat.size
         budget.files += 1
-        source: String.from_bytes(read.bytes.move()) !! return Err(status_read.read_error("cannot read `{path}`: file is not valid UTF-8"))
+        source: String.from_bytes(^^read.bytes) !! return Err(status_read.read_error("cannot read `{path}`: file is not valid UTF-8"))
         // A script is a standalone program, never a source another file reaches.
         if relative != entry && shared5.is_script(source) { skip }
         // What the file reaches is what its overlay says, when it has one.
@@ -2042,7 +2042,7 @@ NativeImageReader: struct {
                 found: file_part_range(file, self.host_part) ?? return None
                 bytes: cli_files.read_at(file, found.at, found.size) !! return None
                 if bytes.len() != found.size { return None }
-                return Val(loader_mod.X64ImageFile{bytes: bytes.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
+                return Val(loader_mod.X64ImageFile{bytes: ^^bytes, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
             }
             image: loader_mod.x64_image_file_read(file)
             if image.failure != "" { return None }
@@ -2118,7 +2118,7 @@ core_image_carried_link: fn(path: String, threads: threads_mod.CompilerThreads) 
     pack: shared5.runtime_part(shared5.RUNTIME_PACK_FILE)
     linked: runtime_pack_mod.x64_link_runtime_image(path, ^^pack, threads)
     if linked.errors.len() > 0 { return None }
-    Val(loader_mod.X64ImageFile{bytes: linked.bytes.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
+    Val(loader_mod.X64ImageFile{bytes: ^^linked.bytes, at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
 }
 
 // The runtime's thread receipt this jet carries (JET_CLI_RUNTIME_THREADS_FILE),
@@ -2641,7 +2641,7 @@ priv bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, know
     if bound && from_tree {
         ^sources: shared5.builtin_core_rows()
         sources.extend(runtime_interface_mod.sources2())
-        request.core_sources = sources.move()
+        request.core_sources = ^^sources
     }
     bound
 }
@@ -2784,7 +2784,7 @@ TraceMemory: struct {
     peak_kb: Int,
 }
 
-trace_object: fn(sink: ^^shared5.TraceSink) -> trace.CompilerTraceSink { sink.move() }
+trace_object: fn(sink: ^^shared5.TraceSink) -> trace.CompilerTraceSink { ^^sink }
 
 // The process-name event's args, ahead of its quoted name.
 TRACE_NAME_ARG: "\"args\":{{\"name\":"
@@ -3192,7 +3192,7 @@ lowering_inputs2: fn(request: ^^shared4.CompileRequest, trace_sink: TraceSink?) 
     if !keep_going_enabled2() {
         lowered: pipeline.lowering_inputs_owned(request, None)!
         comptime_debug_trace(lowered.compile)
-        return lowered.move()
+        return ^^lowered
     }
     ^front: pipeline.lowering_inputs_owned(request, Val(shared4.KeepGoing{skip: control_items("keep_going_skip")}))!
     comptime_debug_trace(front.compile)
@@ -3203,7 +3203,7 @@ lowering_inputs2: fn(request: ^^shared4.CompileRequest, trace_sink: TraceSink?) 
     if problem != "" {
         return pipeline.LoweringInputsResult{compile: pipeline.compile_escaped_failure(problem), inputs: None}
     }
-    front.move()
+    ^^front
 }
 
 // `--keep-going` selects the all-phases collector.
@@ -3240,7 +3240,7 @@ library_export_rows: fn(checked: shared4.LoweringInputs) -> [shared3.LibraryExpo
 // library (jet_cli_runtime_ir) and `jet build --lib` (LibraryBuild.jet)
 // build through it.
 library_ir: fn(checked: ^^shared4.LoweringInputs, rows: [shared3.LibraryExportRow], lifecycle_rows: [String], opt: shared3.Options, stops: Bool, compiler_threads: threads_mod.CompilerThreads, trace_sink: TraceSink?) -> LibraryIR {
-    ^owned: checked.move()
+    ^owned: ^^checked
     declarations: shared4.checked_declarations(^owned)
     // The eval receipt reads each composed unit's sources (the runtime is
     // built as one unit), so a function answers to the source it stands in.
@@ -3262,7 +3262,7 @@ library_ir: fn(checked: ^^shared4.LoweringInputs, rows: [shared3.LibraryExportRo
         audit_leaf.pair_proofs(owned, declarations.foreign, contracts, ^pair_issues)
     }
     if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-    ^library: build_library_mod.build_library(owned.functions.move(), owned.decls, owned.symbols.move(), owned.interner.move(), declarations.type_defs.move(), declarations.impls.move(), owned.sources.move(), declarations.constants.move(), declarations.foreign.move(), rows, lifecycle_rows, compiler_threads)
+    ^library: build_library_mod.build_library(^^owned.functions, owned.decls, ^^owned.symbols, ^^owned.interner, ^^declarations.type_defs, ^^declarations.impls, ^^owned.sources, ^^declarations.constants, ^^declarations.foreign, rows, lifecycle_rows, compiler_threads)
     if trace_sink == .Val(sink) { sink.end("ir.build", library.program.functions.len()) }
     ^issues: foundation.compiler_take_rows<String>(^library.errors)
     loop issue in pair_issues { issues.push(issue.copy()) }
@@ -3295,7 +3295,7 @@ library_ir: fn(checked: ^^shared4.LoweringInputs, rows: [shared3.LibraryExportRo
         }
         if trace_sink == .Val(sink) { sink.end("ir.lint", library.program.functions.len()) }
     }
-    LibraryIR{library: library.move(), threads: threads, stops: receipt, eval_receipt: eval_receipt, leaf_receipt: leaf_receipt, issues: issues.move()}
+    LibraryIR{library: ^^library, threads: threads, stops: receipt, eval_receipt: eval_receipt, leaf_receipt: leaf_receipt, issues: ^^issues}
 }
 
 // An IR Lint finding (Lint.jet) over the runtime library: a compiler bug,
@@ -3894,7 +3894,7 @@ driver_request_with_host: fn(
     ^stamp: shared5_mod.BuildStamp?{None}
     ^contributions: [shared5_mod.LockedBuildContribution]{}
     lock: entry_lock2(snapshot)
-    if lock.move() == .Val(found) {
+    if ^^lock == .Val(found) {
         stamp = found.build_stamp.copy()
         contributions = found.build_contributions.copy()
     }
@@ -3918,7 +3918,7 @@ driver_request_with_host: fn(
     shared4.CompileRequest{
         authorized_sources: snapshot.copy(),
         canonical_effects: EFFECT_MODULE,
-        core_sources: core_sources.move(),
+        core_sources: ^^core_sources,
         host_facts: shared4.HostFacts{target_triple: Val("{host.target_triple}"), active_os: Val("{host.host_os}"), compiler_identity: ci, host_arch: Val("{host.host_arch}"), compiler_source: cs},
         eval_config: eval_config,
         core_interface: Val(CoreInterface{at: host.core_interface_at, size: host.core_interface_size}),
@@ -4152,13 +4152,13 @@ prepared_file_count: fn(prepared: Prepared) -> Int {
 // its own root (the view names it the entry), as its diagnostics name files
 // relative to that root.
 compile_fault: fn(problem: String, result: shared4.CompileResult, snapshot: ^^shared4.AuthorizedSourceSnapshot) -> verbs.VerbOutput {
-    ^view: snapshot.move()
+    ^view: ^^snapshot
     ^output: ice2(problem)
     ^reported: compile_fault_errors(result.diagnostics, result, view)
     co_entries: replace(^view.co_entries, [identity_mod.CoEntry]{})
-    loop co_entry in co_entries.move() {
-        view.entry_root_identity = co_entry.root_identity.move()
-        view.entry_path = co_entry.entry_path.move()
+    loop co_entry in ^^co_entries {
+        view.entry_root_identity = ^^co_entry.root_identity
+        view.entry_path = ^^co_entry.entry_path
         loop report in result.co_root_reports {
             if report.entry_path != view.entry_path { skip }
             reported += compile_fault_errors(report.diagnostics, result, view)
@@ -4192,7 +4192,7 @@ compile_fault_errors: fn(found: [foundation.Diagnostic], result: shared4.Compile
 // (jet_cli_generated_request), as under `jet run` and `jet build`; a library
 // check of `jet build` passes false, as it carries what its build generated.
 compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [build_options.BuildSettingOverride]{[build_options.BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}, requested_lints: [String]{[String]{}}, settled_projection: shared4.SettledProjection?{None}, doc_core_on_demand: Bool{false}) -> Compiled Err! {
-    if prepared.move() == {
+    if ^^prepared == {
         .Refused(output) -> Compiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
             ^selected: request
@@ -4225,8 +4225,8 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             ^build_reports: [foundation.Diagnostic]{}
             if load_generated && !prelude && !every_core_body {
                 generated: generated_request(selected)!
-                selected = generated.request.move()
-                build_reports = generated.reports.move()
+                selected = ^^generated.request
+                build_reports = ^^generated.reports
             }
             if bound {
                 stand_ins: selected.profile != "release" && selected.profile != "hardened" && !selected.deep_checks.all && selected.deep_checks.scopes.len() == 0 && selected.target_machine == "" && (selected.mode == shared4.CompileMode.Check || selected.doc_core_on_demand)
@@ -4241,7 +4241,7 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             ^result: if library_prefix == .Val(prefix) { runtime_library(selected, prefix, evidence_io.handoff_get(FRONT_LIBRARY_LIFECYCLE_KEY), compiler_threads, trace_sink)! } else { compile_request(selected, trace_sink)! }
             // What the build's call watches raised, and a failed build's own
             // reports, follow the compile's (jet_cli_generated_request).
-            loop report in build_reports.move() { result.diagnostics.push(report) }
+            loop report in ^^build_reports { result.diagnostics.push(report) }
             if result.internal_problem == .Val(problem) {
                 return Compiled.Refused{output: compile_fault(problem, result, ^^snapshot)}
             }
@@ -4250,7 +4250,7 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             // and compile on the request's threads.
             result.trace_sink = trace_boxed(trace_sink)
             result.compiler_threads = compiler_threads.copy()
-            Compiled.Compiled{result: result.move(), snapshot: snapshot.move()}
+            Compiled.Compiled{result: ^^result, snapshot: ^^snapshot}
         }
     }
 }
@@ -4294,7 +4294,7 @@ ExecutableRequest: struct {
 
 // The request of the executable compile of `snapshot` (compile_executable).
 executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.AuthorizedSourceSnapshot, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?, release_aside: Bool, known_moment_hooks: [tool_stages.MomentHook]?{None}) -> ExecutableRequest Err! {
-    ^selected: request.move()
+    ^selected: ^^request
     selected.trace_sink = trace_boxed(trace_sink)
     // The compile sends each comptime input it reads; the records
     // are read back once it ends.
@@ -4346,11 +4346,11 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     if built_in { core_jci_attach(^selected) }
     // A `jet build` compile already carries what its build generated.
     contributed: contributed_request(selected, options.command != "build", color)!
-    if contributed.refusal.move() == .Val(refusal) {
-        return ExecutableRequest{request: contributed.request.move(), logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, refusal: Val(refusal)}
+    if ^^contributed.refusal == .Val(refusal) {
+        return ExecutableRequest{request: ^^contributed.request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, refusal: Val(refusal)}
     }
     stock: contributed.stock
-    ^compiled_request: contributed.request.move()
+    ^compiled_request: ^^contributed.request
     entry_option: build_options.options_value(options, "entry")
     if {
         entry != None -> {
@@ -4392,9 +4392,9 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
     if trace_sink == .Val(sink) {
         if sink.functions && built_in {
             facts: core_facts2(runtime_part(CORE_FACTS_FILE))
-            compiled_request.core_bound_keys = facts.sealed.move()
-            compiled_request.core_excluded_keys = facts.excluded.move()
-            compiled_request.core_excluded_reasons = facts.reasons.move()
+            compiled_request.core_bound_keys = ^^facts.sealed
+            compiled_request.core_excluded_keys = ^^facts.excluded
+            compiled_request.core_excluded_reasons = ^^facts.reasons
         }
     }
     // A `jet run` or native static `jet build` whose Core is the
@@ -4414,7 +4414,7 @@ executable_request: fn(request: ^^shared4.CompileRequest, snapshot: shared4.Auth
             compiled_request.allow_keep_direct = true
         }
     }
-    ExecutableRequest{request: compiled_request.move(), logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, stock: stock}
+    ExecutableRequest{request: ^^compiled_request, logged: logged, hooked: hooked, change_log: change_log, changes: changes, built_in: built_in, stock: stock}
 }
 
 // jet_cli_compile_prepared for the native executable route under the build
@@ -4436,16 +4436,16 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
         .Refused(output) -> ExecutableCompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
             asked: executable_request(^^request, snapshot, entry, options, trace_sink, color, core_bound, release_aside, known_moment_hooks: known_moment_hooks)!
-            if asked.refusal.move() == .Val(output) { return ExecutableCompiled.Refused{output: output} }
-            ^compiled_request: asked.request.move()
+            if ^^asked.refusal == .Val(output) { return ExecutableCompiled.Refused{output: output} }
+            ^compiled_request: ^^asked.request
             if asked.built_in {
                 if core_bodies_lend(^compiled_request) == .Val(problem) { return ExecutableCompiled.Refused{output: ice2(problem)} }
             }
             compiler_threads: compiled_request.compiler_threads
             ^front: lowering_inputs2(compiled_request, trace_sink)!
             if asked.hooked {
-                front.compile.output_log = Val(asked.change_log.move())
-                front.compile.output_changes = Val(asked.changes.move())
+                front.compile.output_log = Val(^^asked.change_log)
+                front.compile.output_changes = Val(^^asked.changes)
             }
             if front.compile.internal_problem == .Val(problem) {
                 return ExecutableCompiled.Refused{output: compile_fault(problem, front.compile, ^^snapshot)}
@@ -4454,17 +4454,17 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             // What a `build: fn` reads is its own; no store covers it.
             ^read: comptime_inputs_read(asked.logged)
             front.compile.repeatable = front.compile.repeatable && asked.stock && read.all(fn(record: shared4.ComptimeInputRecord) { record.file != "" })
-            front.compile.build_log = build_log.move()
+            front.compile.build_log = ^^build_log
             // The native route traces through the same sink and builds on the
             // request's threads (Host.jet jet_cli_native_executable).
             front.compile.trace_sink = trace_boxed(trace_sink)
             front.compile.compiler_threads = compiler_threads.copy()
             read.retain(fn(record) { record.file != "" })
-            front.compile.comptime_inputs = read.move()
+            front.compile.comptime_inputs = ^^read
             if trace_sink == .Val(sink) { sink.begin("cli.compile.checked", "", -1, -1) }
-            checked: ExecutableCompiled.Checked{result: front.compile.move(), inputs: front.inputs.move(), snapshot: snapshot.move()}
+            checked: ExecutableCompiled.Checked{result: ^^front.compile, inputs: ^^front.inputs, snapshot: ^^snapshot}
             if trace_sink == .Val(sink) { sink.end("cli.compile.checked", -1) }
-            checked.move()
+            ^^checked
         }
     }
 }
@@ -4507,7 +4507,7 @@ core_bodies_lend: fn(request: ^shared4.CompileRequest) -> String? {
     ^bodies: core_bodies.read3(^^lent) ?? return Val("this jet's Core bodies part `{CORE_BODIES_FILE}` has no header a compile reads")
     bodies.head.context = core_bodies_context(bodies.head.context, request.profile)
     part: loader_mod.x64_image_part_file("{RUNTIME_PART_PREFIX}{CORE_BODIES_FILE}")
-    request.host_hooks.core_bodies = Val(bodies.move())
+    request.host_hooks.core_bodies = Val(^^bodies)
     if part == .Val(found) && found.size == size {
         request.host_hooks.core_bodies_records = Val(CoreBodiesRecords{at: found.at})
     }
@@ -4521,8 +4521,8 @@ core_jci_attach: fn(request: ^shared4.CompileRequest) {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return }
     if core_jci_lend() == .Val(lent) {
         owned: lent
-        request.host_hooks.core_jci = Val(owned.jci.move())
-        request.host_hooks.core_jci_records = owned.records.move()
+        request.host_hooks.core_jci = Val(^^owned.jci)
+        request.host_hooks.core_jci_records = ^^owned.records
     }
 }
 
@@ -4587,12 +4587,12 @@ prepare_request: fn(snapshot: shared4.AuthorizedSourceSnapshot, color: Bool, thr
         }
     }
     ^request: driver_request(snapshot, core_sources, threads, mode)
-    request.organization_policy = organization.declarations.move()
-    request.organization_deny = organization.deny.move()
-    request.organization_source = organization.source.move()
+    request.organization_policy = ^^organization.declarations
+    request.organization_deny = ^^organization.deny
+    request.organization_source = ^^organization.source
     request.core_tests = core_tests.copy()
     request.core_entry = core_entry
-    Prepared.Prepared{request: request.move(), snapshot: snapshot.copy()}
+    Prepared.Prepared{request: ^^request, snapshot: snapshot.copy()}
 }
 
 // `jet check Core`'s entry: one import of each public Core module, under an
@@ -4808,7 +4808,7 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
                 }
                 budget.bytes += read.stat.size
                 budget.files += 1
-                source: String.from_bytes(read.bytes.move()) !! return snapshot_refused("cannot read `{entry_path}`: file is not valid UTF-8", "save the source as UTF-8", color)
+                source: String.from_bytes(^^read.bytes) !! return snapshot_refused("cannot read `{entry_path}`: file is not valid UTF-8", "save the source as UTF-8", color)
                 files = insert_source(files, shared4.AuthorizedSourceFile{path: entry_path.copy(), relative_path: relative, identity: identity_key("file", read.stat), source: source})
             }
         }
@@ -4904,14 +4904,14 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
 // each of `other`'s roots the snapshot doesn't hold yet (by canonical path)
 // joins after its own, and so do its script dependencies.
 join_snapshot: fn(snapshot: ^shared4.AuthorizedSourceSnapshot, other: ^^shared4.AuthorizedSourceSnapshot) {
-    loop root in other.roots.move() {
+    loop root in ^^other.roots {
         ^held: false
         loop existing in snapshot.roots {
             if existing.canonical_path == root.canonical_path { held = true }
         }
         if !held { snapshot.roots.push(root) }
     }
-    loop dependency in other.script_dependencies.move() { snapshot.script_dependencies.push(dependency) }
+    loop dependency in ^^other.script_dependencies { snapshot.script_dependencies.push(dependency) }
     snapshot.co_entries.push(identity_mod.CoEntry{root_identity: other.entry_root_identity.copy(), entry_path: other.entry_path.copy()})
 }
 

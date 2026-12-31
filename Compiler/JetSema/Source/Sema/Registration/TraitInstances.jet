@@ -129,9 +129,9 @@ priv TraitRewriteJob: struct {
 // construct it. Only minted names and diagnostics cross the worker boundary.
 // `kept` is the worker's private name table, handed back for the next step.
 priv trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.NameTable, kept: ^^names_mod.NameTable, part: ^^[TraitRewriteJob]) -> TraitRewritePart {
-    ^jobs: part.move()
-    ^local_names: kept.move()
-    if jobs.len() == 0 { return TraitRewritePart{jobs: jobs.move(), names: local_names.move()} }
+    ^jobs: ^^part
+    ^local_names: ^^kept
+    if jobs.len() == 0 { return TraitRewritePart{jobs: ^^jobs, names: ^^local_names} }
     names_mod.name_table_follow(^local_names, names)
     base: names_mod.name_count(names)
     ^delta: [foundation.InternerDelta]{}
@@ -145,7 +145,7 @@ priv trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.Na
             names_mod.name_table_truncate(^local_names, base)
         }
     }
-    TraitRewritePart{jobs: jobs.move(), names: local_names.move()}
+    TraitRewritePart{jobs: ^^jobs, names: ^^local_names}
 }
 
 priv trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], order: [Int], bounds: [Int], at: Int, spare: ^[names_mod.NameTable], done: ^[[TraitRewriteJob]]) Err! {
@@ -158,16 +158,16 @@ priv trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.N
     kept: spare.pop() ?? names_mod.name_table_sized(2)
     if at == 0 {
         last: trait_rewrite_part(type_table, names, ^^kept, ^^part)
-        spare.push(last.names.move())
-        done.push(last.jobs.move())
+        spare.push(^^last.names)
+        done.push(^^last.jobs)
         return
     }
     sema_trait_rewrite_group: #Task(.Group) {
         head: #Task trait_rewrite_part(type_table, names, ^^kept, ^^part)
         trait_rewrite_parts(type_table, names, ^inputs, order, bounds, at - 1, ^spare, ^done)!
         joined: threads_mod.compiler_threads_joined(head)
-        spare.push(joined.names.move())
-        done.push(joined.jobs.move())
+        spare.push(^^joined.names)
+        done.push(^^joined.jobs)
     }
 }
 
@@ -313,7 +313,7 @@ rewrite_items: fn(type_table: foundation.Interner, type_delta: ^[foundation.Inte
     }
     if !has_local_template && instances.made.len() == 0 { return items }
     ^out: [foundation.Item]{}
-    loop item in items.move() {
+    loop item in ^^items {
         if item == .Trait(definition) {
             if definition.type_params.len() > 0 {
                 template: Int{(names_mod.name_find(instances.names, names_mod.ast_name_text(ast_names, definition.name)) ?? skip).id}
@@ -387,7 +387,7 @@ stmts3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDel
             }
             .Val -> {
                 val_view: foundation.ast_stmt_val(tables, stmt)
-                binding: val_view.binding.move()
+                binding: ^^val_view.binding
                 expr7(type_table, ^type_delta, ^ast_names, ^tables, ^instances, binding.init, scope, ^diagnostics)
             }
             .Assign -> {
@@ -504,7 +504,7 @@ expr7: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelt
             args: foundation.ast_view_owned(call.args)
             if foundation.ast_expr_kind(tables, receiver) == .TypeValue {
                 type_value_view: foundation.ast_expr_type_value(tables, receiver)
-                ty: type_value_view.ty.move()
+                ty: ^^type_value_view.ty
                 ty_span: type_value_view.span
                 interned_ty: foundation.types_intern_syntax(type_table, ^type_delta, ty)
                 rendered: foundation.type_name(foundation.types_syntax(type_table, type_delta, interned_ty))

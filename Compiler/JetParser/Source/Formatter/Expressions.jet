@@ -1686,12 +1686,9 @@ jfmt_fmt_expr_node: fn(tables: foundation.ASTTables, own: foundation.ASTTables, 
             inner: place_view.value
             access: place_view.access
             span: place_view.span
-            id: place_view.id
             // Parsed places are write windows (`values[2..3].in_place()`),
-            // plain reads, and marked receivers (`^xs.push(4)`,
-            // `^^buf.seal()`), which start at their mark; a take sema builds
-            // is spelled `.move()` here.
-            written_take: access == foundation.PlaceAccess.Take && id != foundation.AST_NODE_GENERATED && span.start < overlay.ast_over_expr_source_start(tables, own, inner)
+            // plain reads, marked receivers (`^xs.push(4)`, `^^buf.seal()`),
+            // and prefix moves (`^^x`, `^^owner.field`).
             if access == {
                 .Write -> {
                     if !shared.jfmt_src_valid(f, span.start, span.start + 1) || f.src_bytes[span.start] != 94 {
@@ -1702,13 +1699,11 @@ jfmt_fmt_expr_node: fn(tables: foundation.ASTTables, own: foundation.ASTTables, 
                     shared.jfmt_write(^f, shared.jfmt_access_mark(foundation.AccessConvention.Write))
                 }
                 .Take -> {
-                    if written_take { shared.jfmt_write(^f, shared.jfmt_access_mark(foundation.AccessConvention.Move)) }
+                    shared.jfmt_write(^f, shared.jfmt_access_mark(foundation.AccessConvention.Move))
                 }
                 .Read -> {}
             }
-            sema_take: access == foundation.PlaceAccess.Take && !written_take
-            shared.jfmt_fmt_expr(tables, own, ^f, inner, if sema_take { shared.JFMT_PREC_POSTFIX } else { shared.JFMT_PREC_UNARY })
-            if sema_take { shared.jfmt_write(^f, ".move()") }
+            shared.jfmt_fmt_expr(tables, own, ^f, inner, shared.JFMT_PREC_UNARY)
         }
         .Field -> {
             field_view: foundation.ast_over_expr_field(tables, own, expr)
@@ -1877,7 +1872,7 @@ jfmt_fmt_expr_node: fn(tables: foundation.ASTTables, own: foundation.ASTTables, 
             args: call_value_view.args
             if foundation.ast_over_expr_kind(tables, own, callee) == .Lambda {
                 lambda_view_2: foundation.ast_over_expr_lambda(tables, own, callee)
-                lambda: lambda_view_2.lambda.move()
+                lambda: ^^lambda_view_2.lambda
                 if lambda.meta.value_block != None {
                     jfmt_fmt_lambda_body(tables, own, ^f, lambda)
                     return
@@ -2207,7 +2202,7 @@ jfmt_fmt_value_loop: fn(tables: foundation.ASTTables, own: foundation.ASTTables,
             }
             .Return -> {
                 return_view: foundation.ast_over_stmt_return(tables, own, route)
-                value: return_view.value.move()
+                value: ^^return_view.value
                 shared.jfmt_write(^f, "return")
                 if value == .Val(returned) {
                     shared.jfmt_write(^f, " ")

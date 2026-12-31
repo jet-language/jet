@@ -148,7 +148,7 @@ priv writer_task_direct_range: fn(modules: [shared3.GraphModuleResult], inputs: 
             marks_list.push(^^marks)
         }
     }
-    WriterTaskDirectPart{any: any, node_indices: node_indices.move(), module_rows: module_rows.move(), function_rows: function_rows.move(), marks: marks_list.move()}
+    WriterTaskDirectPart{any: any, node_indices: ^^node_indices, module_rows: ^^module_rows, function_rows: ^^function_rows, marks: ^^marks_list}
 }
 
 priv writer_task_direct_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, bounds: [Int], part: Int) -> [WriterTaskDirectPart] {
@@ -198,7 +198,7 @@ writer_task_scan_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared
             }
         }
     }
-    WriterTaskScanPart{edges: edges.move(), sites: sites.move()}
+    WriterTaskScanPart{edges: ^^edges, sites: ^^sites}
 }
 
 priv writer_task_scan_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterTaskScanPart] {
@@ -469,7 +469,7 @@ writer_read_symbol: fn(tree: foundation.Tree, id: Int) -> foundation.SymbolID? {
     symbol: foundation.symbol_local_keys_intern(^tree.symbols, "local:m:f:x")
     local: checked_mod.symbol_local("x", span, symbol, foundation.TYPE_ID_INT)
     body.push_node(^tree, body.Node{id: -9, kind: foundation.NodeKind.Unit, span: span})
-    body.push_node(^tree, body.Node{id: -3, kind: foundation.NodeKind.Local{local: local.move()}, span: span})
+    body.push_node(^tree, body.Node{id: -3, kind: foundation.NodeKind.Local{local: ^^local}, span: span})
     body.push_node(^tree, body.Node{id: 7, kind: foundation.NodeKind.Move{value: -3}, span: span})
     body.push_node(^tree, body.Node{id: 11, kind: foundation.NodeKind.Borrow{place: 7, access: foundation.AccessConvention.Write}, span: span})
     body.push_node(^tree, body.Node{id: 14, kind: foundation.NodeKind.ClosureMethod{receiver: -9, operation: foundation.TClosureOp.Map, args: [Int]{7}}, span: span})
@@ -728,7 +728,7 @@ writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], inputs: [sha
             shared3.effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, unlent)
         }
     }
-    WriterEscapeSitesPart{sites: sites.move(), diagnostics: diagnostics.move()}
+    WriterEscapeSitesPart{sites: ^^sites, diagnostics: ^^diagnostics}
 }
 
 priv writer_escape_sites_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterEscapeSitesPart] {
@@ -761,7 +761,7 @@ priv writer_escape_kept_range: fn(modules: [shared3.GraphModuleResult], inputs: 
             kept_list.push(writer_escape_kept_params(modules, facts, function, node_index, node_count, calls, ^edges, ^vias))
         }
     }
-    WriterEscapeKeptPart{node_indices: node_indices.move(), kept: kept_list.move(), edges: edges.move(), vias: vias.move()}
+    WriterEscapeKeptPart{node_indices: ^^node_indices, kept: ^^kept_list, edges: ^^edges, vias: ^^vias}
 }
 
 priv writer_escape_kept_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterEscapeKeptPart] {
@@ -1167,15 +1167,15 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
                     writer_task_mark_direct(function, node_row, ^marks)
                 }
                 if marks.contains(true) { any = true }
-                facts.task_params[node_index] = marks.move()
+                facts.task_params[node_index] = ^^marks
             }
         }
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
         parts: writer_task_direct_parts(modules, inputs, function_nodes, node_count, bounds, 0)
-        loop part in parts.move() {
+        loop part in ^^parts {
             if part.any { any = true }
-            ^marks_rows: part.marks.move()
+            ^marks_rows: ^^part.marks
             marks_rows.reverse()
             loop row in 0..<part.node_indices.len() {
                 node_index: part.node_indices[row]
@@ -1190,14 +1190,14 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
     ^sites: [WriterTaskSite]{}
     if workers <= 1 {
         done: writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, 0, inputs.len())
-        edges = done.edges.move()
-        sites = done.sites.move()
+        edges = ^^done.edges
+        sites = ^^done.sites
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
         parts: writer_task_scan_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
-        loop part in parts.move() {
-            edges.extend(part.edges.move())
-            sites.extend(part.sites.move())
+        loop part in ^^parts {
+            edges.extend(^^part.edges)
+            sites.extend(^^part.sites)
         }
     }
     // A function passing its parameter on to a parameter a task runs runs it
@@ -1254,14 +1254,14 @@ effect_check_writer_escapes: fn(modules: [GraphModuleResult], inputs: [EffectMod
     ^sites: [WriterTaskSite]{}
     if workers <= 1 {
         done: writer_escape_sites_range(modules, inputs, node_count, facts, calls, 0, inputs.len())
-        sites = done.sites.move()
-        diagnostics.extend(done.diagnostics.move())
+        sites = ^^done.sites
+        diagnostics.extend(^^done.diagnostics)
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
         parts: writer_escape_sites_parts(modules, inputs, node_count, facts, calls, bounds, 0)
-        loop part in parts.move() {
-            sites.extend(part.sites.move())
-            diagnostics.extend(part.diagnostics.move())
+        loop part in ^^parts {
+            sites.extend(^^part.sites)
+            diagnostics.extend(^^part.diagnostics)
         }
     }
     if sites.len() == 0 { return }
@@ -1278,14 +1278,14 @@ effect_check_writer_escapes: fn(modules: [GraphModuleResult], inputs: [EffectMod
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
         parts: writer_escape_kept_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
-        loop part in parts.move() {
-            ^kept_rows: part.kept.move()
+        loop part in ^^parts {
+            ^kept_rows: ^^part.kept
             kept_rows.reverse()
             loop row in 0..<part.node_indices.len() {
                 facts.task_params[part.node_indices[row]] = kept_rows.pop() ?? [Bool]{}
             }
-            edges.extend(part.edges.move())
-            vias.extend(part.vias.move())
+            edges.extend(^^part.edges)
+            vias.extend(^^part.vias)
         }
     }
     // A function passing its parameter on to a parameter its callee keeps

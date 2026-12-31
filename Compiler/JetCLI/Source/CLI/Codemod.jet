@@ -231,7 +231,7 @@ reject_unknown: fn(object: Object, what: String) status_read.ReadError! {
 
 take_string_opt: fn(object: ^Object, key: String) -> String? status_read.ReadError! {
     value: take2(^object, key) ?? return Ok(None)
-    if value.move() == .Text(text) { return Ok(Val(text.move())) }
+    if ^^value == .Text(text) { return Ok(Val(^^text)) }
     Err(error3("`{key}` must be text"))
 }
 
@@ -277,7 +277,7 @@ take_bool: fn(object: ^Object, key: String, default: Bool) -> Bool status_read.R
 
 take_array_opt: fn(object: ^Object, key: String) -> [status.Value2]? status_read.ReadError! {
     value: take2(^object, key) ?? return Ok(None)
-    if value.move() == .Array(values) { return Ok(Val(values.move())) }
+    if ^^value == .Array(values) { return Ok(Val(^^values)) }
     Err(error3("`{key}` must be an array"))
 }
 
@@ -833,7 +833,7 @@ forest2: fn(nodes: [types.SemNode], source: String) -> Forest status_read.ReadEr
     }
     bytes: source.bytes()
     ^trees: [TypedTree]{}
-    loop (index, child_list) in direct.move() {
+    loop (index, child_list) in ^^direct {
         node: nodes[index]
         ^children: child_list
         children.sort_by(fn(left: Int, right: Int) { (nodes[left].slot <=> nodes[right].slot).then(nodes[left].ordinal <=> nodes[right].ordinal) })
@@ -923,7 +923,7 @@ parse_pattern: fn(atoms: [Atom], class: String) -> Pattern status_read.ReadError
     if parsed.diagnostics.len() > 0 {
         return Err(error3("AST pattern produced parser teaching diagnostics"))
     }
-    pattern_module: shared4.DocModule{path: "<codemod-pattern>", physical_path: "<codemod-pattern>", alias: "pattern", source: wrapped.copy(), items: parsed.program.items.move(), block_spans: parsed.program.block_spans.move(), imports: parsed.program.imports.move(), tables: parsed.program.tables.move(), ast_names: parsed.names.move()}
+    pattern_module: shared4.DocModule{path: "<codemod-pattern>", physical_path: "<codemod-pattern>", alias: "pattern", source: wrapped.copy(), items: ^^parsed.program.items, block_spans: ^^parsed.program.block_spans, imports: ^^parsed.program.imports, tables: ^^parsed.program.tables, ast_names: ^^parsed.names}
     // A pattern is parsed, never checked: it has no checked bodies to type.
     index: build_mod.build2([shared4.DocModule]{pattern_module}, foundation.interner(), shared5.effect_projection(shared5.policy_authority([String]{}, None)))
     ^root: -1
@@ -962,7 +962,7 @@ bind3: fn(name: String, text: ^^String, key: ^^String, captures: ^[Captured]) ->
     loop capture in captures {
         if capture.name == name { return capture.key == key }
     }
-    captures.push(Captured{name: name.copy(), text: text.move(), key: key.move()})
+    captures.push(Captured{name: name.copy(), text: ^^text, key: ^^key})
     true
 }
 
@@ -1150,7 +1150,7 @@ verify_inputs: fn(inputs: [String:String]) -[FS]> status_read.ReadError! {
     ^paths: inputs.keys().to_list()
     paths.sort_by(fn(left: String, right: String) { shared5.import_path_order(left, right) })
     ^drift: [String]{}
-    loop path in paths.move() {
+    loop path in ^^paths {
         expected: inputs.get(path) ?? skip
         now: cli_files.read_bytes(path) !! {
             drift.push(path)
@@ -1184,7 +1184,7 @@ overlays2: fn(entry: String, files: Files) -[FS]> [source_documents.SourceDocume
 
 // The compiler's own refusal, written verbatim.
 refuse2: fn(run: ^Run, output: ^^verbs.VerbOutput) -> status_read.ReadError {
-    run.verbatim = Val(output.move())
+    run.verbatim = Val(^^output)
     error3("codemod unit was refused")
 }
 
@@ -1195,7 +1195,7 @@ refuse2: fn(run: ^Run, output: ^^verbs.VerbOutput) -> status_read.ReadError {
 // validation step's business, not the index's.
 index_unit: fn(entry: String, files: Files, inputs: ^[String:String], run: ^Run) -> Indexed status_read.ReadError! {
     prepared: shared5.prepare_overlays(entry, entry, overlays2(entry, files)!, false, None, shared4.CompileMode.Doc)
-    if prepared.move() == {
+    if ^^prepared == {
         .Refused(output) -> Err(refuse2(^run, ^^output))
         .Prepared(request, snapshot) -> {
             selected: request
@@ -1215,7 +1215,7 @@ index_unit: fn(entry: String, files: Files, inputs: ^[String:String], run: ^Run)
                 if file_index(files, real) < 0 && cli_files.exists(real) {
                     _: read_fingerprint(real, ^inputs)!
                 }
-                physical[doc_module.path] = real.move()
+                physical[doc_module.path] = ^^real
             }
             Ok(Indexed{index: shared5.checked_semindex(result), physical: physical})
         }
@@ -1288,7 +1288,7 @@ parse_batch: fn(value: status.Value2, object_path: String) -[FS, Env]> Batch sta
                 validate_ident(symbol)!
                 validate_ident(to)!
                 reject_unknown(rule, "symbol_rename rule")!
-                rules.push(Rule{id: id.move(), kind: kind.move(), name: symbol.move(), symbol_kind: symbol_kind.move(), defined_in: defined_in, to: to.move(), node: "", pattern: [Atom]{}, replacement: [Atom]{}, matches: matches, allow_zero: allow_zero})
+                rules.push(Rule{id: ^^id, kind: ^^kind, name: ^^symbol, symbol_kind: ^^symbol_kind, defined_in: defined_in, to: ^^to, node: "", pattern: [Atom]{}, replacement: [Atom]{}, matches: matches, allow_zero: allow_zero})
             }
             "ast_rewrite" -> {
                 node: take_string(^rule, "node")!
@@ -1301,7 +1301,7 @@ parse_batch: fn(value: status.Value2, object_path: String) -[FS, Env]> Batch sta
                 validate_typed_template(id, node, pattern, "match")!
                 validate_typed_template(id, node, replacement, "replace")!
                 reject_unknown(rule, "ast_rewrite rule")!
-                rules.push(Rule{id: id.move(), kind: kind.move(), name: "", symbol_kind: "", defined_in: None, to: "", node: node.move(), pattern: pattern.move(), replacement: replacement.move(), matches: matches, allow_zero: allow_zero})
+                rules.push(Rule{id: ^^id, kind: ^^kind, name: "", symbol_kind: "", defined_in: None, to: "", node: ^^node, pattern: ^^pattern, replacement: ^^replacement, matches: matches, allow_zero: allow_zero})
             }
             else -> { return Err(error3("unknown codemod rule kind `{kind}`")) }
         }
@@ -1341,7 +1341,7 @@ parse_batch: fn(value: status.Value2, object_path: String) -[FS, Env]> Batch sta
         }
     }
     reject_unknown(object, "batch codemod")!
-    Ok(Batch{name: name.move(), project: project, roots: roots, rules: rules, snapshots: snapshots})
+    Ok(Batch{name: ^^name, project: project, roots: roots, rules: rules, snapshots: snapshots})
 }
 
 insert_unit: fn(units: ^[Unit2], path: String, fixture: Bool) status_read.ReadError! {
@@ -1398,7 +1398,7 @@ push_edit: fn(edits: ^Edits, path: String, edit: ^^foundation.TextEdit) {
         }
     }
     edits.paths.push(path.copy())
-    edits.edits.push([foundation.TextEdit]{edit.move()})
+    edits.edits.push([foundation.TextEdit]{^^edit})
 }
 
 dedup_apply: fn(id: String, edits: Edits, files: ^Files) -> Int status_read.ReadError! {
@@ -1411,7 +1411,7 @@ dedup_apply: fn(id: String, edits: Edits, files: ^Files) -> Int status_read.Read
         ^sorted: edits.edits[slot].copy()
         sorted.sort_by(fn(left: foundation.TextEdit, right: foundation.TextEdit) { (left.span.start <=> right.span.start).then(left.span.end <=> right.span.end) })
         ^unique: [foundation.TextEdit]{}
-        loop edit in sorted.move() {
+        loop edit in ^^sorted {
             if unique.len() > 0 {
                 last: unique[unique.len() - 1]
                 if last.span.start == edit.span.start && last.span.end == edit.span.end && last.new_text == edit.new_text {
@@ -1583,7 +1583,7 @@ validate_units: fn(batch: Batch, units: [Unit2], plan: ^Plan, run: ^Run) status_
         overlays: overlays2(unit.entry, plan.files)!
         compiled: shared5.compile_overlays(unit.entry, unit.entry, overlays, false, None, shared4.CompileMode.Check, None) !! return Err(error3("could not check `{unit.entry}`: {err:Debug}"))
         ^errors: [foundation.Diagnostic]{}
-        if compiled.move() == {
+        if ^^compiled == {
             .Refused(output) -> return Err(refuse2(^run, ^^output))
             .Compiled(result, snapshot) -> {
                 if result.internal_problem == .Val(problem) {
@@ -1673,7 +1673,7 @@ lines2: fn(bytes: [U8]) -> [String] {
     parts: text.split("\n").to_list()
     total: parts.len()
     ^index: 0
-    loop part in parts.move() {
+    loop part in ^^parts {
         if index + 1 == total && part == "" { break }
         lines.push(if part.ends_with("\r") { part.slice(0, part.len() - 1) } else { part })
         index += 1
@@ -1781,7 +1781,7 @@ parse_v1: fn(value: status.Value2, path: String) -> V1 status_read.ReadError! {
     reject_unknown(object, "version 1 codemod")!
     validate_ident(from)!
     validate_ident(to)!
-    Ok(V1{name: name.move(), entry: entry, from: from.move(), to: to.move()})
+    Ok(V1{name: ^^name, entry: entry, from: ^^from, to: ^^to})
 }
 
 // The directory holding the entry's `Examples/` or `Tests/UI/` tree; outside
@@ -2005,7 +2005,7 @@ undo_v1: fn(value: status.Value2, path: String, project_path: String, run: ^Run)
         if before_bytes == None { inverse = take_array(^row, "inverse_edits")! } else {
             _: take_array_opt(^row, "inverse_edits")!
         }
-        decoded.push(ReplayRow{path: file.move(), before_hash: before_hash.move(), after_hash: after_hash.move(), before_bytes: before_bytes.move(), inverse_edits: inverse})
+        decoded.push(ReplayRow{path: ^^file, before_hash: ^^before_hash, after_hash: ^^after_hash, before_bytes: ^^before_bytes, inverse_edits: inverse})
     }
     paths: [loop row in decoded { row.path.copy() }]
     validate_destinations(project_path, paths, false)!
@@ -2015,7 +2015,7 @@ undo_v1: fn(value: status.Value2, path: String, project_path: String, run: ^Run)
     lock: journal.transaction_lock()!
     shared5.transaction_recover(project, journal)!
     ^changes: [shared5.SourceChange]{}
-    loop row in decoded.move() {
+    loop row in ^^decoded {
         current: read_destination(project_path, row.path) !! return Err(error3("could not read `{row.path}`: {err.message}"))
         if shared5.source_hash3(current) != row.after_hash {
             return Err(error3("checkpoint mismatch for `{row.path}`; refusing undo"))
@@ -2028,7 +2028,7 @@ undo_v1: fn(value: status.Value2, path: String, project_path: String, run: ^Run)
                 start: take_number(^edit, "start")!
                 end: take_number(^edit, "end")!
                 new_text: take_string(^edit, "new_text")!
-                edits.push(foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: new_text.move()})
+                edits.push(foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: ^^new_text})
             }
             source: String.from_bytes(current) !! return Err(error3("legacy codemod file is not UTF-8"))
             restored: fix_engine.apply_edits(source, edits) !! return Err(error3("legacy codemod inverse edits overlap"))
@@ -2037,7 +2037,7 @@ undo_v1: fn(value: status.Value2, path: String, project_path: String, run: ^Run)
         if shared5.source_hash3(before) != row.before_hash {
             return Err(error3("undo result mismatch for `{row.path}`; refusing undo"))
         }
-        changes.push(shared5.SourceChange{path: row.path.move(), before: current.move(), after: before})
+        changes.push(shared5.SourceChange{path: ^^row.path, before: ^^current, after: before})
     }
     undo_name: with_extension(shared5.file_name2(path), "undo.log.json")
     marker: "{{\"schema\":2,\"name\":{json_mod.quote2("{name}-undo")},\"files\":[]}}\n"

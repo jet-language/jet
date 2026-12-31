@@ -1117,7 +1117,7 @@ priv iter_try_collect_option: fn<T>(source: ^^Iter<T?>) -> [T]? {
 // `try_map` over the mapped cursor: every success, or the first failure.
 priv iter_try_gather: fn<T, E>(source: ^^Iter<T E!>) -> Iter<T> E! {
     rows: iter_try_collect<T, E>(source)!
-    rows.move().lazy()
+    (^^rows).lazy()
 }
 
 priv iter_try_filter: fn<T, E>(source: ^^Iter<T>, test: fn(T) -> Bool E!) -> Iter<T> E! {
@@ -1125,7 +1125,7 @@ priv iter_try_filter: fn<T, E>(source: ^^Iter<T>, test: fn(T) -> Bool E!) -> Ite
     loop item in source {
         if test(item)! { kept.push(^^item) }
     }
-    kept.move().lazy()
+    (^^kept).lazy()
 }
 
 // Keep just the preceding key. A mapping computes each key once, including
@@ -1911,9 +1911,9 @@ priv filter_map_result_source: fn<T, U, E>(source: ^^Iter<T>, map_fn: ^^fn(T) ->
 }
 
 priv iter_take_option: fn<T>(slot: ^T?) -> T? {
-    held: slot.move()
+    held: ^^slot
     slot = None
-    held.move()
+    ^^held
 }
 
 priv DedupSource: struct<T: Equatable> {
@@ -1967,7 +1967,7 @@ priv DedupBySource: struct<T, K: Equatable> {
                 key: (self.key)(item)
                 same: if self.last == .Val(prev) { prev == key } else { false }
                 if !same {
-                    self.last = Val(key.move())
+                    self.last = Val(^^key)
                     return Val(item)
                 }
             }
@@ -1980,9 +1980,9 @@ priv dedup_by_source: fn<T, K: Equatable>(source: ^^Iter<T>, key: ^^fn(T) -> K) 
 }
 
 priv iter_take_rows: fn<T>(slot: ^[T]) -> [T] {
-    held: slot.move()
+    held: ^^slot
     slot = [T]{}
-    held.move()
+    ^^held
 }
 
 // Holds the open chunk; the item that starts the next one closes it.
@@ -2040,7 +2040,7 @@ priv IntersperseSource: struct<T> {
             if self.pending != None { return iter_take_option<T>(^self.pending) }
             next: self.source.next()
             if next == None { return None }
-            self.pending = next.move()
+            self.pending = ^^next
             Val(self.separator.copy())
         }
     }
@@ -2075,7 +2075,7 @@ priv IntersperseWithSource: struct<T> {
             if self.pending != None { return iter_take_option<T>(^self.pending) }
             next: self.source.next()
             if next == None { return None }
-            self.pending = next.move()
+            self.pending = ^^next
             Val((self.factory)())
         }
     }
@@ -2137,7 +2137,7 @@ priv FlatMapSource: struct<T, U> {
                 item: self.source.next() ?? return None
                 ^row: (self.map_fn)(item)
                 row.reverse()
-                self.current = row.move()
+                self.current = ^^row
             }
         }
     }
@@ -2159,7 +2159,7 @@ priv FlattenSource: struct<T> {
                 if self.current.len() > 0 { return self.current.pop() }
                 ^row: self.source.next() ?? return None
                 row.reverse()
-                self.current = row.move()
+                self.current = ^^row
             }
         }
     }
@@ -2234,7 +2234,7 @@ priv ScanSource: struct<T, S> {
         next: fn(^self) -> S? {
             item: self.source.next() ?? return None
             next_acc: (self.step)(self.acc, item)
-            self.acc = next_acc.move()
+            self.acc = ^^next_acc
             Val(self.acc.copy())
         }
     }
@@ -2658,7 +2658,7 @@ priv SplitCursor: struct {
     }
     pieces.push(text.byte_slice(0..<end))
     pieces.reverse()
-    pieces.move().lazy()
+    (^^pieces).lazy()
 }
 
 #Test("a split Iter gives every piece once, an empty separator every character between two empty pieces") {
@@ -2733,11 +2733,11 @@ priv ZipStrictIter: struct<A: Iterator, B: Iterator, A.Error == Never, B.Error =
 
         next: fn(^self) -> {a: A.Item, b: B.Item}? {
             pair: self.pairs.next() ?? return None
-            a: pair.a.move() ?? {
+            a: ^^pair.a ?? {
                 _: (self.mismatch)()
                 return None
             }
-            b: pair.b.move() ?? {
+            b: ^^pair.b ?? {
                 _: (self.mismatch)()
                 return None
             }
@@ -3265,8 +3265,8 @@ unzip_iter: fn<I: Iterator, A, B, I.Item == {a: A, b: B}, I.Error == Never>(sour
     ^right: [B]{}
     loop {
         pair: it.next() ?? break
-        left.push(pair.a.move())
-        right.push(pair.b.move())
+        left.push(^^pair.a)
+        right.push(^^pair.b)
     }
     {a: left, b: right}
 }
@@ -3557,8 +3557,8 @@ priv IterRangeStub: struct {
 
 #Test("strict zip and unzip transfer one-pass items beyond the lifetime of both cursors") {
     columns: [[1, 2].lazy()].zip([[3, 4].lazy()]).unzip()
-    ^left: columns.a.move()
-    ^right: columns.b.move()
+    ^left: ^^columns.a
+    ^right: ^^columns.b
     first: left.pop() ?? panic("missing left iterator")
     second: right.pop() ?? panic("missing right iterator")
     assert_eq(first.to_list(), [1, 2])

@@ -534,7 +534,7 @@ priv map_take_pending: fn<U>(pending: ^[MapPending<U>], target_seq: Int) -> U? {
     loop at < pending.len() {
         if pending[at].seq == target_seq {
             if pending.remove(at, .Slot) == .Val(entry) {
-                return Val(entry.value.move())
+                return Val(^^entry.value)
             }
             return None
         }
@@ -570,13 +570,13 @@ priv map_apply_outcome: fn<U>(
     ^ready: [U]{}
     if order == .Completion {
         in_flight -= 1
-        if outcome.move() == {
+        if ^^outcome == {
             .Done(_, value) -> ready.push(^^value)
             .Failed(_, reason) -> panic(reason)
         }
         return ready
     }
-    if outcome.move() == {
+    if ^^outcome == {
         .Done(done_seq, value) -> {
             if {
                 failed_seq >= 0 && done_seq > failed_seq -> { in_flight -= 1 }
@@ -594,7 +594,7 @@ priv map_apply_outcome: fn<U>(
                         ready.push(^^next_val)
                     }
                 }
-                else -> { pending.push(MapPending<U>{seq: done_seq, value: value.move()}) }
+                else -> { pending.push(MapPending<U>{seq: done_seq, value: ^^value}) }
             }
         }
         .Failed(fail_seq, reason) -> {
@@ -663,25 +663,25 @@ map_concurrent: fn<T, U>(
             }
         }
         if limit > 0 {
-            worker_jobs_rx: jobs_rx.move()
-            worker_results_tx: results_tx.move()
+            worker_jobs_rx: ^^jobs_rx
+            worker_results_tx: ^^results_tx
             loop _ in 0..<limit {
                 worker: #Task {
                     loop {
                         job: worker_jobs_rx.receive() !! break
                         seq: job.seq
-                        item: job.item.move()
+                        item: ^^job.item
                         ^outcome: MapOutcome<U>?{None}
                         _attempt_group: #Task(.Group) {
                             attempt: #Task work(item)
                             if attempt.join() == {
-                                .Ok(value) -> { outcome = Val(MapOutcome<U>.Done{seq: seq, value: value.move()}) }
+                                .Ok(value) -> { outcome = Val(MapOutcome<U>.Done{seq: seq, value: ^^value}) }
                                 .Err(.Panicked(reason)) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: reason}) }
                                 .Err(.DeadlineBlown) -> { outcome = Val(MapOutcome<U>.Failed{seq: seq, reason: "deadline exceeded"}) }
                                 .Err(.Canceled) -> { outcome = None }
                             }
                         }
-                        ready: outcome.move() ?? break
+                        ready: ^^outcome ?? break
                         if worker_results_tx.send(^^ready) == {
                             .Ok(_) -> {}
                             .Err(_) -> break
@@ -704,14 +704,14 @@ map_concurrent: fn<T, U>(
             if failed_seq >= 0 { break }
             seq: next_seq
             next_seq += 1
-            jobs_tx.send(MapJob<T>{seq: seq, item: item.move()}) !! break
+            jobs_tx.send(MapJob<T>{seq: seq, item: ^^item}) !! break
             in_flight += 1
 
             // Non-blockingly drain any already-finished outcomes before pulling more.
             loop {
                 outcome: results_rx.try_receive() ?? break
                 ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
-                loop value in ready.move() { emit(value.move()) }
+                loop value in ^^ready { emit(^^value) }
                 if failed_seq >= 0 {
                     if emit_seq == failed_seq { panic(failed_reason) }
                     break
@@ -727,7 +727,7 @@ map_concurrent: fn<T, U>(
                     break
                 }
                 ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
-                loop value in ready.move() { emit(value.move()) }
+                loop value in ^^ready { emit(^^value) }
                 if failed_seq >= 0 {
                     if emit_seq == failed_seq { panic(failed_reason) }
                     break
@@ -744,7 +744,7 @@ map_concurrent: fn<T, U>(
             }
             outcome: results_rx.receive() !! break
             ready: map_apply_outcome<U>(order, ^^outcome, ^in_flight, ^emit_seq, ^pending, ^failed_seq, ^failed_reason)
-            loop value in ready.move() { emit(value.move()) }
+            loop value in ^^ready { emit(^^value) }
             if failed_seq >= 0 && emit_seq == failed_seq {
                 panic(failed_reason)
             }
@@ -773,7 +773,7 @@ priv stream_forward: fn<T>(
     _attempt_group: #Task(.Group) {
         attempt: #Task ^^source {
             loop item in source {
-                ready.send(StreamSignal<T>.Item{index: index, value: item.move()}) !! break
+                ready.send(StreamSignal<T>.Item{index: index, value: ^^item}) !! break
                 _: resume.receive() !! break
             }
             0
@@ -817,7 +817,7 @@ merge: fn<T>(sources: ^^[Stream<T>]) -[Time.Wait]> Stream<T> {
             ready_rx.close()
             loop credit in credits { credit.close() }
         }
-        loop src in sources.move() {
+        loop src in ^^sources {
             index: credits.len()
             {sender: credit, receiver: resume}: bounded_pair<Int>(1)
             credits.push(credit)
@@ -826,9 +826,9 @@ merge: fn<T>(sources: ^^[Stream<T>]) -[Time.Wait]> Stream<T> {
         ^open: n
         loop open > 0 {
             signal: ready_rx.receive() !! break
-            if signal.move() == {
+            if ^^signal == {
                 .Item(index, value) -> {
-                    emit(value.move())
+                    emit(^^value)
                     credits[index].send(1) !! break
                 }
                 .Ended -> { open -= 1 }
@@ -890,7 +890,7 @@ batches: fn<T>(
         loop !ended {
             first: ready_rx.receive() !! break
             ^batch: [T]{}
-            if first.move() == {
+            if ^^first == {
                 .Item(_, value) -> { batch.push(^^value) }
                 .Ended -> break
                 .Failed(reason) -> panic(reason)
@@ -904,7 +904,7 @@ batches: fn<T>(
                     if {
                         _tick, timer -> { expired = true }
                         next, ready_rx -> {
-                            if next.move() == {
+                            if ^^next == {
                                 .Item(_, value) -> { batch.push(^^value) }
                                 .Ended -> { ended = true }
                                 .Failed(reason) -> panic(reason)
@@ -916,7 +916,7 @@ batches: fn<T>(
             // On timeout the next pull is already outstanding. On a full
             // batch grant it only when the consumer asks for more.
             full: batch.len() == batch_size
-            emit(batch.move())
+            emit(^^batch)
             if full { credit.send(1) !! break }
         }
     }
@@ -1111,9 +1111,9 @@ priv supervised_register: fn(state: Shared<SupervisedState>, id: Int, runner: ^^
     ^guard: state.guard_edit()
     if guard.value.canceled || guard.value.failure != None {
         runner.cancel()
-        return [Task<Int>]{runner.move()}
+        return [Task<Int>]{^^runner}
     }
-    guard.value.runners.push(SupervisedRunner{id: id, task_handle: runner.move()})
+    guard.value.runners.push(SupervisedRunner{id: id, task_handle: ^^runner})
     [Task<Int>]{}
 }
 

@@ -203,7 +203,7 @@ expression_group_leaves: fn(type_delta: ^[foundation.InternerDelta], path: Expre
         if name.starts_with(prefix) { leaves.push("{name.after(prefix)}") }
     }
     if leaves.len() == 0 { return None }
-    Val(ExpressionGroupLeaves{name: group.move(), leaves: leaves.move()})
+    Val(ExpressionGroupLeaves{name: ^^group, leaves: ^^leaves})
 }
 
 ExpressionResolvedType: struct {
@@ -269,7 +269,7 @@ expression_struct_type: fn(type_delta: ^[foundation.InternerDelta], type_name_va
         resolved_kind == foundation.TypeKind.Named || resolved_kind == foundation.TypeKind.Apply -> type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, resolved_ty)
         else -> type_name_value.copy()
     }
-    if resolved_name == type_name_value { return Val(ExpressionResolvedType{ty: resolved_ty, owner: owner.move()}) }
+    if resolved_name == type_name_value { return Val(ExpressionResolvedType{ty: resolved_ty, owner: ^^owner}) }
     resolved_owner: shared3.expression_type_symbol(^type_delta, ^scopes, environment, program, resolved_name) ?? owner
     Val(ExpressionResolvedType{ty: resolved_ty, owner: resolved_owner})
 }
@@ -298,12 +298,12 @@ atomic_field_inner: fn(type_table: foundation.Interner, type_delta: [foundation.
 // same IR carrier as an explicit constructor, without rechecking/moving twice.
 atomic_field_initializer: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, field_ty: foundation.TypeID, value: ^^shared3.TExpr, source: foundation.ExprNode, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     inner: atomic_field_inner(program.registration_graph.interner, type_delta, field_ty)
-    if foundation.type_is_none(inner) { return Val(value.move()) }
+    if foundation.type_is_none(inner) { return Val(^^value) }
     row: shared3.call_builtin_static_infallible_row("Atomic", 1) ?? return None
     argument: foundation.CallArg{convention: row.parameter_convention.copy(), expr: source, span: overlay.ast_over_expr_span(tables, check.tables_own, source), flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
     bindings: [shared3.InferenceBinding]{shared3.InferenceBinding{name: row.type_params[0].copy(), ty: inner, source: "atomic field initializer"}}
     value_span: value.span
-    kind: shared3.call_builtin_static_lowered(^type_delta, row, [shared3.TExpr]{value.move()}, [foundation.CallArg]{argument.move()}, bindings, value_span, 0, program, ^check.context) ?? return None
+    kind: shared3.call_builtin_static_lowered(^type_delta, row, [shared3.TExpr]{^^value}, [foundation.CallArg]{^^argument}, bindings, value_span, 0, program, ^check.context) ?? return None
     Val(shared3.tree_node(program.registration_graph.interner, type_delta, field_ty, ^^kind, value_span))
 }
 
@@ -381,8 +381,8 @@ expression_struct_field_finish: fn(type_delta: ^[foundation.InternerDelta], tabl
     check.context.name_references.push(^^use_site)
     if holds_view { check.context.view_field_values.push(overlay.ast_over_expr_span(tables, check.tables_own, field_value)) }
     boxed: reference.boxed
-    initialized: if atomic_payload { atomic_field_initializer(^type_delta, tables, field_ty, ^^given, field_value, program, environment, ^check) ?? return None } else { given.move() }
-    Val(shared3.TStructFieldValue{field: reference.move(), value: initialized, boxed: boxed})
+    initialized: if atomic_payload { atomic_field_initializer(^type_delta, tables, field_ty, ^^given, field_value, program, environment, ^check) ?? return None } else { ^^given }
+    Val(shared3.TStructFieldValue{field: ^^reference, value: initialized, boxed: boxed})
 }
 
 // A list window stored in a struct field needs a stable owner: a named
@@ -656,12 +656,12 @@ priv expression_struct_literal_checked: fn(type_delta: ^[foundation.InternerDelt
                 }
             }
             effective_expected = checked_base.ty.copy()
-            base_checked_opt = Val(checked_base.move())
+            base_checked_opt = Val(^^checked_base)
         }
     }
     resolved: expression_struct_type(^type_delta, struct_name, type_args, effective_expected, span, environment, program, ^check.scopes, ^check.diagnostics) ?? return None
     result_ty: resolved.ty
-    owner: resolved.owner.move()
+    owner: ^^resolved.owner
     check.context.name_references.push(shared3.name_reference(span, owner, Val(types_mod.SymbolKind.Type)))
     // Read the declaration at its site: no owned field or parameter arrays.
     if shared3.scope_declaration_site(environment, program, owner.id) == .Val(site) {
@@ -686,7 +686,7 @@ priv expression_struct_literal_checked: fn(type_delta: ^[foundation.InternerDelt
 
 priv expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, owner: types_mod.Symbol, initial_ty: foundation.TypeID, spread_index: Int, initial_base: ^^shared3.TExpr?, struct_def: foundation.StructDef) -> shared3.TExpr? {
     ^result_ty: initial_ty
-    ^base_checked_opt: initial_base.move()
+    ^base_checked_opt: ^^initial_base
     // Where the references of the fields written over the base start.
     ^base_references: check.state.references.len()
     names: [loop parameter in struct_def.type_params { shared3.name_text2(program, check.context, parameter.name) }]
@@ -841,7 +841,7 @@ priv expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], t
     if failed { return None }
     // The written fields read the base before it gives its value up.
     if spread_index >= 0 {
-        base_checked: base_checked_opt.move() ?? return None
+        base_checked: ^^base_checked_opt ?? return None
         base_checked_opt = Val(expression_update_base_take(^type_delta, tables, fields, spread_index, ^^base_checked, base_references, program, environment, ^check) ?? return None)
     }
     if inferring {
@@ -902,7 +902,7 @@ priv expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], t
             }
             boxed: reference.boxed
             taken: expr_spread_take(program.registration_graph.interner, ^check.context, result_ty, base_local, reference, span)
-            values.push(shared3.TStructFieldValue{field: reference.move(), value: taken, boxed: boxed})
+            values.push(shared3.TStructFieldValue{field: ^^reference, value: taken, boxed: boxed})
             skip
         }
         default_value: field.default ?? {
@@ -935,23 +935,23 @@ priv expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], t
         }
         literal_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, literal)
         shared3.node2(program.registration_graph.interner, ^check.context, target, foundation.NodeKind.TraitBox{value: literal_row, target: target}, span)
-    } else { literal.move() }
+    } else { ^^literal }
     value: if base_local_opt == .Val(base_local) && spread_index >= 0 {
         spread: fields[spread_index]
-        base_checked: base_checked_opt.move() ?? return None
+        base_checked: ^^base_checked_opt ?? return None
         value_ty: boxed_value.ty
         body: [shared3.TStmt]{
-            shared3.TStmt.Let{local: base_local, let_ty: foundation.TLetTy.Inferred, init: base_checked.move(), span: overlay.ast_over_expr_span(tables, check.tables_own, spread.value)},
-            shared3.TStmt.ExprStmt{value: boxed_value.move(), span: span},
+            shared3.TStmt.Let{local: base_local, let_ty: foundation.TLetTy.Inferred, init: ^^base_checked, span: overlay.ast_over_expr_span(tables, check.tables_own, spread.value)},
+            shared3.TStmt.ExprStmt{value: ^^boxed_value, span: span},
         }
         shared3.expr_inline_node(program.registration_graph.interner, ^check.context, value_ty, body, span)
-    } else { boxed_value.move() }
+    } else { ^^boxed_value }
     // An inferring literal checked against its own bare written head (`Top`,
     // a typed literal's head) has no arguments to check against.
     if was_inferring && !foundation.type_is_none(expected) {
         expected_ty: foundation.TypeID{id: expected.id}
         if foundation.types_kind(program.registration_graph.interner, type_delta, expected_ty) == foundation.TypeKind.Named && type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, expected_ty) == struct_name {
-            return Val(value.move())
+            return Val(^^value)
         }
     }
     shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
@@ -1012,7 +1012,7 @@ priv expression_record_update: fn(type_delta: ^[foundation.InternerDelta], table
     }
     literal: shared3.expr_struct_node(program.registration_graph.interner, ^check.context, record_ty, members, span)
     body: [shared3.TStmt]{
-        shared3.TStmt.Let{local: base_local, let_ty: foundation.TLetTy.Inferred, init: given_base.move(), span: overlay.ast_over_expr_span(tables, check.tables_own, spread.value)},
+        shared3.TStmt.Let{local: base_local, let_ty: foundation.TLetTy.Inferred, init: ^^given_base, span: overlay.ast_over_expr_span(tables, check.tables_own, spread.value)},
         shared3.TStmt.ExprStmt{value: literal, span: span},
     }
     block: shared3.expr_inline_node(program.registration_graph.interner, ^check.context, record_ty, body, span)
@@ -1041,15 +1041,15 @@ priv expression_update_base_take: fn(type_delta: ^[foundation.InternerDelta], ta
     source: fields[spread_index].value
     before: check.state.moved.len()
     if !shared3.copy_site_record_move_go(^type_delta, tables, source, "the update literal", program, environment, ^check) { return None }
-    if check.state.moved.len() == before { return Val(value.move()) }
+    if check.state.moved.len() == before { return Val(^^value) }
     base: check.state.moved[before].place.root_id
     loop row in references..<check.state.references.len() {
         reference: check.state.references[row]
-        if reference.def_id == base && reference.kind != foundation.AccessConvention.Move { return Val(value.move()) }
+        if reference.def_id == base && reference.kind != foundation.AccessConvention.Move { return Val(^^value) }
     }
     ast_names: program.registration_graph.interner.names
     loop written in 0..<spread_index {
-        if shared3.stmt_expr_mentions(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, fields[written].value, check.state.moved[before].place.root) { return Val(value.move()) }
+        if shared3.stmt_expr_mentions(program.registration_graph.interner, ^type_delta, ast_names, tables, check.tables_own, fields[written].value, check.state.moved[before].place.root) { return Val(^^value) }
     }
     Val(shared3.copy_site_hand_over(type_delta, tables, source, ^^value, true, program, check))
 }
@@ -1830,7 +1830,7 @@ expression_dsl_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             dsl_mark_hole_reads(raw_text, ^check)
             return ExpressionDSLLiteral{handled: true, value: dsl_inline_placeholder(^type_delta, tables, head, type_name_value, target, parse_call, raw_text, span, expected, program, environment, ^check)}
         }
-        return expression_dsl_landed(^type_delta, tables, head, type_name_value, target, landed.value.move(), parse_call, raw_text, raw_span, source_bytes, types, owner_key, false, span, expected, program, environment, ^check) ?? ExpressionDSLLiteral{handled: true, value: None}
+        return expression_dsl_landed(^type_delta, tables, head, type_name_value, target, ^^landed.value, parse_call, raw_text, raw_span, source_bytes, types, owner_key, false, span, expected, program, environment, ^check) ?? ExpressionDSLLiteral{handled: true, value: None}
     }
     // Code that runs while building (a module value, a `#run` operand, a
     // function a compile-time run calls): the literal stages `Type.parse(raw)`
@@ -1937,8 +1937,8 @@ expression_dsl_landed: fn(type_delta: ^[foundation.InternerDelta], tables: found
             hole_failed = true
             skip
         }
-        if sub.parsed.move() == .Val(hole) {
-            ^sub_tables: hole.tables.move()
+        if ^^sub.parsed == .Val(hole) {
+            ^sub_tables: ^^hole.tables
             if hole.names.texts.len() > names_mod.NAME_WELL_KNOWN_COUNT {
                 ^remap: [names_mod.Name]{}
                 loop idx in names_mod.NAME_WELL_KNOWN_COUNT..<hole.names.texts.len() {
@@ -2946,7 +2946,7 @@ expression_typed_literal_single_value: fn(type_delta: ^[foundation.InternerDelta
         }
     }
     distinct_literal: expression_typed_literal_distinct_literal(^type_delta, tables, result_head, value, span, expected, program, environment, ^check)
-    if distinct_literal.handled { return distinct_literal.value.move() }
+    if distinct_literal.handled { return ^^distinct_literal.value }
     if result_head == foundation.TYPE_ID_U8 {
         if foundation.ast_over_expr_kind(tables, check.tables_own, value) == .Char {
             char_view: foundation.ast_over_expr_char(tables, check.tables_own, value)
@@ -2971,7 +2971,7 @@ expression_typed_literal_single_value: fn(type_delta: ^[foundation.InternerDelta
         if shared3.expression_numeric_carrier_leaf(program.registration_graph.interner, type_delta, checked.ty) == .Val(src_leaf) {
             if shared3.expression_low_float_leaf(src_leaf) {
                 carrier_span: checked.span
-                checked = shared3.expr_precise_node(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_FLOAT, src_leaf, "to_float", [shared3.TExpr]{checked.move()}, carrier_span)
+                checked = shared3.expr_precise_node(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_FLOAT, src_leaf, "to_float", [shared3.TExpr]{^^checked}, carrier_span)
             } else {
                 getter: foundation.ast_add_expr_method_call(^check.tables_own, foundation.ExprNode{id: value.id}, names_mod.NAME_GET, overlay.ast_over_expr_span(tables, check.tables_own, value), [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, foundation.AST_NODE_GENERATED)
                 checked = shared3.check_expression(^type_delta, tables, getter, foundation.type_none(), program, environment, ^check) ?? return None
@@ -3088,7 +3088,7 @@ expression_typed_literal_precise_int: fn(type_table: foundation.Interner, type_d
     }
     ty: if absent { foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: foundation.TYPE_ID_INT}) } else { foundation.TYPE_ID_INT }
     function: if absent { "try_int" } else { "to_int" }
-    Val(shared3.TExpr{ty: ty, kind: shared3.TExprKind.PreciseBuiltin{type_name: precise.move(), function: function, args: [shared3.TExpr]{checked.move()}}, span: span})
+    Val(shared3.TExpr{ty: ty, kind: shared3.TExprKind.PreciseBuiltin{type_name: ^^precise, function: function, args: [shared3.TExpr]{^^checked}}, span: span})
 }
 
 // `Int{f}`, `U8{f}` and every fixed-width head over a Float or F32 body: a
@@ -3116,7 +3116,7 @@ expression_typed_literal_float_exact: fn(type_table: foundation.Interner, type_d
         }
     }
     ty: if outcome == checked_mod.TNarrowOutcome.Absent { foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: head}) } else { head }
-    Val(shared3.TExpr{ty: ty, kind: shared3.TExprKind.NumericMethod{receiver: checked.move(), operation: foundation.TNumericOp.FloatExact{outcome: outcome, line: line}}, span: value_span})
+    Val(shared3.TExpr{ty: ty, kind: shared3.TExprKind.NumericMethod{receiver: ^^checked, operation: foundation.TNumericOp.FloatExact{outcome: outcome, line: line}}, span: value_span})
 }
 
 // A written Float literal under an integer head converts only when it is a
@@ -3370,8 +3370,8 @@ expression_enum_variant_call: fn(type_delta: ^[foundation.InternerDelta], tables
     enum_args: [loop argument in args { foundation.EnumLitArg.Positional{
         value: if argument.convention == {
             .Read -> argument.expr
-            .Write -> views.ast_add_expr_place(^check.tables_own, argument.expr.move(), foundation.PlaceAccess.Write, argument.span, foundation.AST_NODE_GENERATED)
-            .Move -> views.ast_add_expr_place(^check.tables_own, argument.expr.move(), foundation.PlaceAccess.Take, argument.span, foundation.AST_NODE_GENERATED)
+            .Write -> views.ast_add_expr_place(^check.tables_own, ^^argument.expr, foundation.PlaceAccess.Write, argument.span, foundation.AST_NODE_GENERATED)
+            .Move -> views.ast_add_expr_place(^check.tables_own, ^^argument.expr, foundation.PlaceAccess.Take, argument.span, foundation.AST_NODE_GENERATED)
         },
     } }]
     ^end: method_span.end

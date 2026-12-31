@@ -134,7 +134,7 @@ TRACE_LINKS: 40
 // that it doesn't build.
 trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^String, own: ^^[String], tools: [String]{[String]{}}) -> InputTrace {
     ran: trace_command_mode(path, argv, env, root, own, tools, false)
-    InputTrace{status: ran.status, inputs: ran.inputs.move(), refusal: ran.refusal.move()}
+    InputTrace{status: ran.status, inputs: ^^ran.inputs, refusal: ^^ran.refusal}
 }
 
 // Like `trace_command`, but captures the child's stdout and stderr via pipes.
@@ -165,7 +165,7 @@ trace_command_mode: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^
         ports: ports,
     }
     if state.recorder.failure != "" {
-        return CapturedTrace{status: -1, inputs: [TraceInput]{}, refusal: state.recorder.failure.move(), stdout: "", stderr: ""}
+        return CapturedTrace{status: -1, inputs: [TraceInput]{}, refusal: ^^state.recorder.failure, stdout: "", stderr: ""}
     }
     loop {
         step: input_recorder.recorder_next(^state.recorder)
@@ -187,17 +187,17 @@ trace_command_mode: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^
     }
     status: state.recorder.status
     input_recorder.recorder_close(^state.recorder)
-    out_bytes: state.recorder.stdout_bytes.move()
-    err_bytes: state.recorder.stderr_bytes.move()
+    out_bytes: ^^state.recorder.stdout_bytes
+    err_bytes: ^^state.recorder.stderr_bytes
     // A product the command itself changed, or a folder that holds one, is its
     // own: jet makes it again from the sources, whose reads are recorded.
-    made: state.made.move()
-    ^inputs: state.inputs.move()
+    made: ^^state.made
+    ^inputs: ^^state.inputs
     inputs.retain(fn(input) { !trace_product(state.caches, state.root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
     CapturedTrace{
         status: status,
         inputs: inputs,
-        refusal: state.refusal.move(),
+        refusal: ^^state.refusal,
         stdout: String.from_bytes_lossy(out_bytes),
         stderr: String.from_bytes_lossy(err_bytes),
         made: made,
@@ -209,8 +209,8 @@ trace_command_mode: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^
 // compiler-made products read by the child using the same rule as full seccomp.
 trace_merge: fn(first: ^^InputTrace, second: ^^InputTrace, env: [String]{[String]{}}, root: String{""}) -> InputTrace {
     refusal: if first.refusal != "" { first.refusal.copy() } else { second.refusal.copy() }
-    ^made: first.made.move()
-    made.extend(second.made.move())
+    ^made: ^^first.made
+    made.extend(^^second.made)
     ^seen: [String:Bool]{}
     ^inputs: [TraceInput]{}
     loop item in first.inputs {
@@ -344,7 +344,7 @@ trace_drain_self: fn(drain: input_recorder.SelfDrain, env: [String], root: ^^Str
             linux_x64_syscalls.OS_SYS_OPEN | linux_x64_syscalls.OS_SYS_OPENAT | linux_x64_syscalls.OS_SYS_OPENAT2 -> {
                 if event.flags & OPEN_WRITES != 0 {
                     wplace: trace_seen(^state, self_call, text)
-                    if wplace.move() == {
+                    if ^^wplace == {
                         .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
                         .Own | .Settled -> {}
                     }
@@ -359,7 +359,7 @@ trace_drain_self: fn(drain: input_recorder.SelfDrain, env: [String], root: ^^Str
                 } else {
                     None
                 }
-                if place.move() == {
+                if ^^place == {
                     .Outside(path) -> {
                         stamp: pre ?? input_state.input_stamp(path, input_state.InputForm.Contents)
                         if stamp.kind == {
@@ -391,7 +391,7 @@ trace_drain_self: fn(drain: input_recorder.SelfDrain, env: [String], root: ^^Str
                 } else {
                     None
                 }
-                if place.move() == {
+                if ^^place == {
                     .Outside(path) -> {
                         stamp: pre ?? input_state.input_stamp(path, if follow { input_state.InputForm.Contents } else { input_state.InputForm.Target })
                         trace_keep_stamped(^state, path, trace_form(stamp.kind), Val(stamp))
@@ -403,12 +403,12 @@ trace_drain_self: fn(drain: input_recorder.SelfDrain, env: [String], root: ^^Str
             linux_x64_syscalls.OS_SYS_MKDIR | linux_x64_syscalls.OS_SYS_MKDIRAT -> {
                 place: trace_seen(^state, self_call, text, false)
                 if event.lstat_res == 0 {
-                    if place.move() == .Outside(path) {
+                    if ^^place == .Outside(path) {
                         stamp: self_stat_stamp(event.lstat_raw, event.lstat_res)
                         trace_keep_stamped(^state, path, trace_form(stamp.kind), Val(stamp))
                     }
                 } else {
-                    if place.move() == {
+                    if ^^place == {
                         .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
                         .Own | .Settled -> {}
                     }
@@ -416,17 +416,17 @@ trace_drain_self: fn(drain: input_recorder.SelfDrain, env: [String], root: ^^Str
             }
             else -> {
                 place: trace_seen(^state, self_call, text)
-                if place.move() == {
+                if ^^place == {
                     .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
                     .Own | .Settled -> {}
                 }
             }
         }
     }
-    made: state.made.move()
-    ^inputs: state.inputs.move()
+    made: ^^state.made
+    ^inputs: ^^state.inputs
     inputs.retain(fn(input) { !trace_product(state.caches, state.root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
-    InputTrace{status: 0, inputs: inputs, refusal: state.refusal.move(), made: made}
+    InputTrace{status: 0, inputs: inputs, refusal: ^^state.refusal, made: made}
 }
 
 // Tell a recorder that may watch this process that a program it built does
@@ -575,7 +575,7 @@ trace_open: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: In
         return
     }
     place: trace_place(^state, call, folder, address, flags & OPEN_NOFOLLOW == 0)
-    if place.move() == {
+    if ^^place == {
         .Outside(path) -> {
             stamp: input_state.input_stamp(path, input_state.InputForm.Contents)
             if stamp.kind == {
@@ -611,7 +611,7 @@ trace_look: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: In
         return
     }
     place: trace_place(^state, call, folder, address, flags & AT_SYMLINK_NOFOLLOW == 0)
-    if place.move() == {
+    if ^^place == {
         .Outside(path) -> {
             kind: input_state.input_stamp(path, input_state.InputForm.Target).kind
             trace_keep(^state, path, trace_form(kind))
@@ -680,7 +680,7 @@ trace_status: fn(thread: Int, name: String) -> Int {
 // mkdir of a folder that is there changes nothing; its presence is the input.
 trace_folder: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: Int, address: Int) {
     place: trace_place(^state, call, folder, address, false)
-    if place.move() == {
+    if ^^place == {
         .Outside(path) -> {
             kind: input_state.input_stamp(path, input_state.InputForm.Target).kind
             trace_keep(^state, path, trace_form(kind))
@@ -705,7 +705,7 @@ trace_change: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: 
     text: trace_text(^state, call, folder, address) ?? return
     trace_built(^state, call, text)
     place: trace_seen(^state, call, text)
-    if place.move() == {
+    if ^^place == {
         .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
         .Own | .Settled -> {}
     }
@@ -754,7 +754,7 @@ trace_start: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: I
         return
     }
     place: trace_place(^state, call, folder, address, true)
-    if place.move() == {
+    if ^^place == {
         .Outside(path) -> {
             if !trace_known(^state, path) { return }
             trace_loads(^state, call, path)
@@ -879,7 +879,7 @@ trace_connect: fn(state: ^TraceState, call: input_recorder.RecorderCall, address
         }
         socket: trace_join(^state, call, AT_FDCWD, String.from_bytes_lossy(name)) ?? return
         place: trace_seen(^state, call, socket)
-        if place.move() == {
+        if ^^place == {
             .Outside(path) -> { trace_refuse(^state, "it connected to {path}") }
             .Missing(path) -> trace_keep(^state, path, input_state.InputForm.Contents)
             .Own | .Settled -> {}
@@ -1378,7 +1378,7 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
         ^env: input_state.input_environment().filter(fn(row) { !row.starts_with("XDG_CACHE_HOME=") })
         env.push("XDG_CACHE_HOME={root}/cache")
         ran: trace_command("/bin/sh", [String]{"sh", "-c", "echo x > {path}"}, env, tree, [String]{"{root}/own"})
-        ran.refusal.move()
+        ^^ran.refusal
     }
     assert_eq(written("{root}/cache/jet/ffi/made", "{root}/tree"), "")
     assert(written("{root}/cache/jet/mine", "{root}/tree").contains("outside its own folders"))

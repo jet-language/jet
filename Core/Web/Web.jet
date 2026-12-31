@@ -176,7 +176,7 @@ priv AppHandler: struct {
 }
 
 priv app_handler: fn(call: ^^fn(__AppCall) -[Net, FS.Read]> __AppReply Err!) -> AppHandler {
-    AppHandler{__cell: Shared{AppHandlerCell{call: call.move()}}}
+    AppHandler{__cell: Shared{AppHandlerCell{call: ^^call}}}
 }
 
 // One route and the facts its registration fixed. An empty identity string
@@ -761,7 +761,7 @@ App: struct {
     // waits in a cell of its own, which the start empties, so a second start
     // finds nothing to start.
     __every: fn(self, name: String, cron: String, run: ^^fn(RemoteArgs) -> String [FieldError]!) -> App {
-        waiting: Shared{[AppSchedule]{AppSchedule{name: name.copy(), cron: cron.copy(), run: run.move()}}}
+        waiting: Shared{[AppSchedule]{AppSchedule{name: name.copy(), cron: cron.copy(), run: ^^run}}}
         started: Shared{[Int]{}}
         started_stop: started.copy()
         http_server.__on_serve(app_table(self), fn() { app_schedules_start(waiting, started) })
@@ -1520,13 +1520,13 @@ priv app_service_routes: fn(web_app: App) -> [Shared<AppUploadEndpoint>] {
         path: service.path.copy()
         at: service.at
         if service.upload == .Val(_) {
-            upload: service.upload.move() ?? skip
-            endpoint: service.remote.move() ?? skip
+            upload: ^^service.upload ?? skip
+            endpoint: ^^service.remote ?? skip
             held: Shared{AppUploadEndpoint{remote: endpoint, upload: upload}}
             app_upload_routes(table, path, held.copy(), at)
             uploads.push(held)
         } else if service.remote == .Val(_) {
-            endpoint: service.remote.move() ?? skip
+            endpoint: ^^service.remote ?? skip
             if service.signed_in {
                 http_server.route_add(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_signed_in_response(endpoint, request)) }), "", at)
                 skip
@@ -1535,7 +1535,7 @@ priv app_service_routes: fn(web_app: App) -> [Shared<AppUploadEndpoint>] {
             http_server.route_add(table, "POST", path, answers.copy(), "", at)
             http_server.route_add(table, "GET", path, answers, "", at)
         } else if service.hook == .Val(_) {
-            hook: service.hook.move() ?? skip
+            hook: ^^service.hook ?? skip
             http_server.route_add(table, "POST", path, http_server.__handler_any(fn(request: HTTPRequest) { Ok(app_webhook_response(hook, request)) }), "", at)
         } else if service.mounted == .Val(mounted) {
             reads: mounted.copy()
@@ -4454,7 +4454,7 @@ priv app_trace_push: fn(export: AppTraceExport, span: ^^TraceSpan) {
     ^guard: export.queue.guard_edit()
     guard.value.ids += 1
     seed: "{export.epoch_ns}:{guard.value.ids}"
-    ^held: span.move()
+    ^held: ^^span
     held.span_id = make_trace_id("span:{seed}", 8)
     if held.trace_id == "" { held.trace_id = make_trace_id("trace:{seed}", 16) }
     slot: (guard.value.first + guard.value.count) %% capacity
@@ -6863,7 +6863,7 @@ priv web_rule_is_place: fn(expr: ExprInfo) -> Bool {
 
 // `body`, after the binding of a receiver that is no place as `__mux`.
 priv web_rule_bound: fn(recv_expr: ExprInfo, body: ^^Code) -> Code {
-    if web_rule_is_place(recv_expr) { return body.move() }
+    if web_rule_is_place(recv_expr) { return ^^body }
     #code {
         __mux: #{recv_expr}
         #{body}

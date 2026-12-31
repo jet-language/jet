@@ -128,7 +128,7 @@ demand_snapshot: fn(graph: ^shared3.RegistrationGraph) -> Demand {
     ^codec_keys: graph.codec_demand[0].copy()
     codec_keys.log = Shared{shared3.DemandLog{}}
     Demand{
-        codecs: codec_keys.move(),
+        codecs: ^^codec_keys,
         derived: shared3.DeriveDemand{log: Shared{shared3.DemandLog{}}, keys: graph.derive_demand[0].keys.copy()},
     }
 }
@@ -184,7 +184,7 @@ aside2: fn() -> Aside {
 // Drops `aside` on a detached task when the compiler may use a second
 // thread, else here. The task owns the rows alone, and nothing reads them.
 release: fn(aside: ^^Aside, threads: threads_mod.CompilerThreads) {
-    held: aside.move()
+    held: ^^aside
     if threads_mod.compiler_threads_admit(threads, 2, 2, 1, 0, 0) < 2 {
         return
     }
@@ -275,7 +275,7 @@ diagnostic_texts: fn(diagnostics: [foundation.Diagnostic]) -> [String] {
 texts_without: fn(texts: ^^[String], taken: [String]) -> [String]? {
     ^rest: [String]{}
     ^at: 0
-    loop text in texts.move() {
+    loop text in ^^texts {
         if at < taken.len() && taken[at] < text { return None }
         if at < taken.len() && taken[at] == text {
             at += 1
@@ -403,28 +403,28 @@ Sites: struct {
 // would.
 holds2: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, replayed: ^^[String], earlier: ^^[shared3.ModuleBodyRows], after: [shared3.ModuleBodyRows], into: Into, dropped: ^[[String]], owner_slots: ^[shared3.ComptimeKeyRows], aside: ^[shared3.ModuleBodyRows], threads: threads_mod.CompilerThreads) -> String? {
     ^holds: hold_all(^type_delta, interner, modules, owner_modules, sites, ^^earlier, after, into, threads)
-    ^unclaimed: replayed.move()
+    ^unclaimed: ^^replayed
     ^settled_owners: 0
     loop holds.len() > 0 {
         hold: holds.pop() ?? break
         position: holds.len()
-        if hold.difference != None { return hold.difference.move() }
+        if hold.difference != None { return ^^hold.difference }
         if hold.diagnostics_differ {
             // `diagnostics_added`: the second check reports one the first
             // does not; `diagnostics_unclaimed`: the first reports one no
             // comptime result brings; `diagnostics_module`: one the owner
             // module's rows do not hold.
-            extra: texts_without(hold.old_texts.move(), hold.new_texts) ?? return Val("diagnostics_added")
+            extra: texts_without(^^hold.old_texts, hold.new_texts) ?? return Val("diagnostics_added")
             unclaimed = texts_without(^^unclaimed, extra) ?? return Val("diagnostics_unclaimed")
-            if texts_without(hold.module_texts.move(), extra) == None {
+            if texts_without(^^hold.module_texts, extra) == None {
                 return Val("diagnostics_module")
             }
             dropped[position] = extra
         }
-        if hold.refusal != None { return hold.refusal.move() }
+        if hold.refusal != None { return ^^hold.refusal }
         settled_owners += hold.settled
-        owner_slots[position] = hold.slots.move()
-        aside.push(hold.rows.move())
+        owner_slots[position] = ^^hold.slots
+        aside.push(^^hold.rows)
     }
     if settled_owners != names_mod.name_count(sites.owners) - 1 { return Val("owners") }
     None
@@ -468,7 +468,7 @@ HOLD_NODES_PER_THREAD: 4096
 // consecutive parts, one per admitted thread, weighed by the earlier rows'
 // body nodes, fact counts, and finalized module function counts.
 hold_all: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, before: ^^[shared3.ModuleBodyRows], after: [shared3.ModuleBodyRows], into: Into, threads: threads_mod.CompilerThreads) -> [Hold] {
-    ^rows: before.move()
+    ^rows: ^^before
     ^weights: [Int]{}
     ^work: 0
     loop pos in 0..<rows.len() {
@@ -502,7 +502,7 @@ hold_all: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Inter
 // part on its own thread, the ones before it the same way, and the first on
 // this one.
 hold_parts: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, after: [shared3.ModuleBodyRows], into: Into, parts: ^^[HoldPart]) -> [HoldPart] {
-    ^rest: parts.move()
+    ^rest: ^^parts
     last: rest.pop() ?? return rest
     if rest.len() == 0 {
         rest.push(hold_part(interner, modules, owner_modules, sites, after, into, ^^last))
@@ -521,7 +521,7 @@ hold_parts: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Int
 // module) on.
 hold_part: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult], owner_modules: [Int], sites: Sites, after: [shared3.ModuleBodyRows], into: Into, part: ^^HoldPart) -> HoldPart {
     ^type_delta: [foundation.InternerDelta]{}
-    ^pending: part.move()
+    ^pending: ^^part
     ^position: pending.first
     loop {
         old: pending.rows.pop() ?? break
@@ -539,7 +539,7 @@ hold_part: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult
 // (`inner_call`), the sites left (`sources`), and the bodies (`bodies`,
 // `finalized_bodies`).
 hold3: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner, owner: shared3.GraphModuleResult, sites: Sites, old: ^^shared3.ModuleBodyRows, new: shared3.ModuleBodyRows, into: Into) -> Hold {
-    ^rows: old.move()
+    ^rows: ^^old
     difference: module_body_rows_difference(rows, new)
     differ: rows.diagnostics != new.diagnostics
     ^old_texts: [String]{}
@@ -553,7 +553,7 @@ hold3: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.Interner
     ^settled: 0
     ^slots: shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(1), rows: [Int]{-1}}
     refusal: hold_bodies(^type_delta, interner, owner.functions, sites, ^rows, new, into, ^slots, ^settled)
-    Hold{rows: rows.move(), difference: difference, diagnostics_differ: differ, old_texts: old_texts.move(), new_texts: new_texts.move(), module_texts: module_texts.move(), refusal: refusal, slots: slots.move(), settled: settled}
+    Hold{rows: ^^rows, difference: difference, diagnostics_differ: differ, old_texts: ^^old_texts, new_texts: ^^new_texts, module_texts: ^^module_texts, refusal: refusal, slots: ^^slots, settled: settled}
 }
 
 // The first refusal the sites and bodies of owner rows `rows` give against
@@ -584,7 +584,7 @@ hold_bodies: fn(type_delta: ^[foundation.InternerDelta], interner: foundation.In
         if rows.functions[index] != finalized[slot] { return Val("finalized_bodies") }
         settled += 1
     }
-    slots_out = slots.move()
+    slots_out = ^^slots
     None
 }
 
@@ -678,7 +678,7 @@ named_core: fn(graph: shared3.RegistrationGraph, rows: [shared3.ModuleBodyRows],
             }
         }
     }
-    ^keys: names.keys.move()
+    ^keys: ^^names.keys
     loop keys.len() > 0 {
         key: keys.pop() ?? break
         template: shared3.template_key(key)
@@ -718,7 +718,7 @@ LocalValueSplice: struct {
 
 // A splice that does not land: the graph comes back, no site valued.
 none3: fn(graph: ^^shared3.RegistrationGraph) -> LocalValueSplice {
-    LocalValueSplice{graph: graph.move(), spliced: false, valued: shared3.ComptimeKeySet{}}
+    LocalValueSplice{graph: ^^graph, spliced: false, valued: shared3.ComptimeKeySet{}}
 }
 
 // The module and key of every site of `landed`; None when one is neither a
@@ -783,7 +783,7 @@ local_value_splice: fn(type_delta: ^[foundation.InternerDelta],
     threads: threads_mod.CompilerThreads,
     trace_sink: trace.CompilerTraceSink?,
 ) -> LocalValueSplice Err! {
-    graph: resolved.move()
+    graph: ^^resolved
     if !finalized.complete || landed.len() == 0 {
         refused2(trace_sink, "incomplete", landed.len())
         return none3(graph)
@@ -860,7 +860,7 @@ local_value_land: fn(type_delta: ^[foundation.InternerDelta],
     trace_sink: trace.CompilerTraceSink?,
     carried: ^[shared3.PassFacts],
 ) -> LocalValueSplice Err! {
-    graph: resolved.move()
+    graph: ^^resolved
     if landed.len() == 0 { return none3(graph) }
     landed_keys: landed_keys2(landed) ?? return none3(graph)
     if holds_host_value(graph.interner, type_delta, values, landed_keys) {
@@ -885,7 +885,7 @@ local_value_land: fn(type_delta: ^[foundation.InternerDelta],
         sink.progress("counters.comptime.owner_sites", shared3.comptime_key_set_len(changed), shared3.comptime_key_set_len(found))
     }
     if shared3.comptime_key_set_len(changed) == 0 && earlier_functions.len() == comptime_functions.len() {
-        return LocalValueSplice{graph: graph.move(), spliced: true, valued: changed.move()}
+        return LocalValueSplice{graph: ^^graph, spliced: true, valued: ^^changed}
     }
     owners2(^type_delta, graph, ^trail, ^modules, changed, ^index, into, earlier_count, earlier_functions, ^values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
 }
@@ -946,7 +946,7 @@ landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], 
         }
     }
     if done.len() == 0 { return }
-    keys = kept.move()
+    keys = ^^kept
     ^sources: foundation.compiler_take_rows<shared3.ComptimeBodySource>(^checked.comptime_body_sources)
     sources.reverse()
     ^row: 0
@@ -987,7 +987,7 @@ priv landed_readers_range: fn(modules: [shared3.GraphModuleResult], changed: [U3
             if !keys.contains(fact.body) { keys.push(fact.body.copy()) }
         }
         if keys.len() > 0 {
-            rows.push(LandedReaderRow{module_row: m, keys: keys.move()})
+            rows.push(LandedReaderRow{module_row: m, keys: ^^keys})
         }
     }
     rows
@@ -1059,7 +1059,7 @@ priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.Grap
         loop {
             row: part.pop() ?? break
             pending.push(row.module_row)
-            owners.push(row.keys.move())
+            owners.push(^^row.keys)
         }
     }
 }
@@ -1119,7 +1119,7 @@ priv local_splice_batches_range: fn(graph: shared3.RegistrationGraph, modules: [
         ^scratch: [foundation.InternerDelta]{}
         ^scanned: 0
         batch.methods = shared3.check_method_jobs(^scratch, graph, source, ^scanned, false)
-        rows.push(LocalSpliceBatchRow{module_index: m, batch: batch.move()})
+        rows.push(LocalSpliceBatchRow{module_index: m, batch: ^^batch})
     }
     rows
 }
@@ -1148,9 +1148,9 @@ priv local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [Int], 
         ^rows: local_splice_batches_range(graph, modules, 0, modules.len())
         loop {
             row: rows.pop() ?? break
-            batches[row.module_index] = row.batch.move()
+            batches[row.module_index] = ^^row.batch
         }
-        return batches.move()
+        return ^^batches
     }
     ^done: [[LocalSpliceBatchRow]]{}
     local_splice_batches_parts(graph, modules, 0, ways, ^done)
@@ -1158,10 +1158,10 @@ priv local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [Int], 
         ^part: done.pop() ?? break
         loop {
             row: part.pop() ?? break
-            batches[row.module_index] = row.batch.move()
+            batches[row.module_index] = ^^row.batch
         }
     }
-    batches.move()
+    ^^batches
 }
 
 priv DirtyMergeJob: struct {
@@ -1174,7 +1174,7 @@ priv DirtyMergeJob: struct {
 }
 
 priv dirty_merge_chunk: fn(replay: [shared3.ModuleBodyRows], jobs: ^^[DirtyMergeJob]) -> [DirtyMergeJob] {
-    ^owned: jobs.move()
+    ^owned: ^^jobs
     loop i in 0..<owned.len() {
         owned[i].merged = shared3.sema_merge_body_owners(^owned[i].result, owned[i].keys, replay, owned[i].prior, ^owned[i].fresh)
     }
@@ -1214,12 +1214,12 @@ priv LandedTemplate: struct {
 }
 
 priv landed_import_part: fn(providers: shared3.LazyDeriveProviders, part: ^^[LandedTemplate]) -> [LandedTemplate] {
-    ^jobs: part.move()
+    ^jobs: ^^part
     loop i in 0..<jobs.len() {
         provider: providers.providers[jobs[i].provider_index]
         ^_: shared3.derive_template_import(providers.source_tables, ^jobs[i].tables, ^jobs[i].imports, "lazy:{provider.trait_name}", provider.body, [shared3.DeriveReport]{})
     }
-    jobs.move()
+    ^^jobs
 }
 
 priv landed_import_parts: fn(providers: shared3.LazyDeriveProviders, parts: ^[[LandedTemplate]], done: ^[[LandedTemplate]]) {
@@ -1276,15 +1276,15 @@ landed_import_templates: fn(graph: ^shared3.RegistrationGraph, threads: threads_
         }
         ^done: [[LandedTemplate]]{}
         landed_import_parts(providers, ^parts, ^done)
-        loop bucket in done.move() {
-            loop job in bucket.move() {
-                graph.modules[job.module_index].program.tables = job.tables.move()
-                graph.modules[job.module_index].derive_imports = job.imports.move()
+        loop bucket in ^^done {
+            loop job in ^^bucket {
+                graph.modules[job.module_index].program.tables = ^^job.tables
+                graph.modules[job.module_index].derive_imports = ^^job.imports
             }
         }
         if trace_sink == .Val(sink) { sink.progress("counters.comptime.generated_import_workers", workers, -1) }
     }
-    graph.lazy_providers = Val(providers.move())
+    graph.lazy_providers = Val(^^providers)
 }
 
 // Keep declaration roots and body owners separate even in a mixed batch.
@@ -1297,17 +1297,17 @@ recheck_landed_owners: fn(
     host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache,
     threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies,
 ) -> shared3.RegistrationGraph Err! {
-    ^graph: owned.move()
+    ^graph: ^^owned
     ^replaced: [Int:Bool]{}
     rounds: bodies.core_tally.rounds
     if declarations.len() > 0 {
         earlier_values: values[0..<earlier_count]
         graph = shared3.dirty_modules2(^type_delta, ^^graph, declarations, [[String]]{}, true, post_demand, earlier_values, values, functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
-        if dirty.len() == 0 { return graph.move() }
+        if dirty.len() == 0 { return ^^graph }
         loop m in shared3.module_dirty_closure(bodies.wave_state.schedule, declarations) { replaced[m] = true }
     }
-    ^pending: dirty.move()
-    ^owners: keys.move()
+    ^pending: ^^dirty
+    ^owners: ^^keys
     tracing: if trace_sink == .Val(sink) { sink.functions() } else { false }
     shared3.sema_lend_wave_state(^bodies)
     ^rescan: false
@@ -1347,7 +1347,7 @@ recheck_landed_owners: fn(
         if selected.len() == 0 { break }
         ^merged: [Int:Bool]{}
         if exact.len() > 0 {
-            graph.core_wave_rows = wave.move()
+            graph.core_wave_rows = ^^wave
             batches: local_splice_batches(graph, exact, threads)
             previous: replace(^graph.core_demand.active, ^^batches)
             held: shared3.module_body_rows_take(^bodies.modules, exact)
@@ -1397,7 +1397,7 @@ recheck_landed_owners: fn(
                 graph = local_splice_check_pass(^type_delta, ^^graph, values, bodies.checked_types, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: replay.len() > 0 || (bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier <= values.len()))!
                 after = shared3.module_body_rows_take(^bodies.modules, exact)
             }
-            graph.core_demand.active = previous.move()
+            graph.core_demand.active = ^^previous
             graph.core_wave_rows = names_mod.name_table_sized(4)
             shared3.module_body_rows_put(^bodies.modules, ^^held)
             ^aside: aside2()
@@ -1433,10 +1433,10 @@ recheck_landed_owners: fn(
                     mod_row: replace(^bodies.modules[m], shared3.graph_module_result_empty())
                     buckets[row % merge_ways].push(DirtyMergeJob{
                         module_index: m,
-                        result: mod_row.move(),
+                        result: ^^mod_row,
                         keys: owners[positions[row]].copy(),
                         prior: priors[row],
-                        fresh: fresh_row.move(),
+                        fresh: ^^fresh_row,
                     })
                 }
                 ^done_merges: [[DirtyMergeJob]]{}
@@ -1447,8 +1447,8 @@ recheck_landed_owners: fn(
                         job: chunk.pop() ?? break
                         m: job.module_index
                         if job.merged { merged[m] = true }
-                        ^_: replace(^bodies.modules[m], job.result.move())
-                        aside.rows.push(job.fresh.move())
+                        ^_: replace(^bodies.modules[m], ^^job.result)
+                        aside.rows.push(^^job.fresh)
                     }
                 }
             }
@@ -1507,7 +1507,7 @@ recheck_landed_owners: fn(
         bodies.core_tally.rounds -= 1
     }
     shared3.sema_take_wave_state(^bodies)
-    graph.move()
+    ^^graph
 }
 
 // Valid until a body recheck can introduce new sites. A successful splice
@@ -1593,7 +1593,7 @@ priv local_splice_check_worker: fn(
         base_body_limit: env.comptime_body_publication.length
         worker_hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
         ^worker_cache: shared3.CoreBodiesCache{}
-        ^pending: jobs.move()
+        ^pending: ^^jobs
         pending.reverse()
         ^done_jobs: [LocalSpliceModuleJob]{}
         ^checked: 0
@@ -1613,7 +1613,7 @@ priv local_splice_check_worker: fn(
             done_jobs.push(^^job)
         }
         out = LocalSpliceWorkerOut{
-            jobs: done_jobs.move(),
+            jobs: ^^done_jobs,
             checked_functions: checked,
             codec_demand: [shared3.CodecWant]{},
             derive_demand: [String]{},
@@ -1678,7 +1678,7 @@ priv local_splice_check_both: fn(
         shell.module_name = modules[mod_idx].module_name.copy()
         shell.source_file = modules[mod_idx].source_file.copy()
         shell.complete = true
-        shell.move()
+        ^^shell
     }]
     ^parallel_jobs: [LocalSpliceModuleJob]{}
     ^parallel_weights: [Int]{}
@@ -1692,7 +1692,7 @@ priv local_splice_check_both: fn(
         }
         weight: 1 + replay_nodes[replay_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
         shell: replace(^before_results[replay_pos], shared3.graph_module_result_empty())
-        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: shell.move(), before_slot: replay_pos, body_limit: earlier_body_len})
+        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: ^^shell, before_slot: replay_pos, body_limit: earlier_body_len})
         parallel_weights.push(weight)
         total_weight += weight
     }
@@ -1703,7 +1703,7 @@ priv local_splice_check_both: fn(
         }
         weight: 1 + exact_nodes[owner_pos] + pass.program.registration_graph.modules[mod_idx].program.items.len() + pass.program.registration_graph.modules[mod_idx].impls.len() * 2 + pass.program.registration_graph.modules[mod_idx].nominals.len() * 2
         mod_row: replace(^modules[mod_idx], shared3.graph_module_result_empty())
-        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: mod_row.move(), before_slot: -1, body_limit: full_body_len})
+        parallel_jobs.push(LocalSpliceModuleJob{module_index: mod_idx, result: ^^mod_row, before_slot: -1, body_limit: full_body_len})
         parallel_weights.push(weight)
         total_weight += weight
     }
@@ -1746,13 +1746,13 @@ priv local_splice_check_both: fn(
             loop part.jobs.len() > 0 {
                 row: part.jobs.pop() ?? break
                 if row.before_slot >= 0 {
-                    ^_: replace(^before_results[row.before_slot], row.result.move())
+                    ^_: replace(^before_results[row.before_slot], ^^row.result)
                 } else {
                     idx: row.module_index
-                    ^_: replace(^modules[idx], row.result.move())
+                    ^_: replace(^modules[idx], ^^row.result)
                     if exact_pos.get(idx) == .Val(ep) {
-                        codecs_by_exact[ep] = row.codec_demand.move()
-                        derives_by_exact[ep] = row.derive_demand.move()
+                        codecs_by_exact[ep] = ^^row.codec_demand
+                        derives_by_exact[ep] = ^^row.derive_demand
                     }
                 }
             }
@@ -1782,7 +1782,7 @@ priv local_splice_check_both: fn(
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     before_indexes: [loop i in 0..<before_results.len() { i }]
     before_out = shared3.module_body_rows_take(^before_results, before_indexes)
-    return out_graph.move()
+    return ^^out_graph
     }
 }
 
@@ -1856,7 +1856,7 @@ priv local_splice_check_pass: fn(
         // rows to workers; all other modules stay in their original slots.
         loop (pos, i) in parallel_indices {
             mod_row: replace(^modules[i], shared3.graph_module_result_empty())
-            buckets[bucket_of[pos]].push(LocalSpliceModuleJob{module_index: i, result: mod_row.move()})
+            buckets[bucket_of[pos]].push(LocalSpliceModuleJob{module_index: i, result: ^^mod_row})
         }
         ^non_empty: [[LocalSpliceModuleJob]]{}
         buckets.reverse()
@@ -1876,10 +1876,10 @@ priv local_splice_check_pass: fn(
             loop part.jobs.len() > 0 {
                 row: part.jobs.pop() ?? break
                 idx: row.module_index
-                ^_: replace(^modules[idx], row.result.move())
+                ^_: replace(^modules[idx], ^^row.result)
                 if owner_pos_map.get(idx) == .Val(op) {
-                    codecs_by_owner[op] = row.codec_demand.move()
-                    derives_by_owner[op] = row.derive_demand.move()
+                    codecs_by_owner[op] = ^^row.codec_demand
+                    derives_by_owner[op] = ^^row.derive_demand
                 }
             }
         }
@@ -1896,7 +1896,7 @@ priv local_splice_check_pass: fn(
     ^out_graph: shared3.pass_close(pass, phase, trace_sink, ^facts)
     shared3.merge_module_type_deltas(^out_graph, ^modules, threads)
     if type_delta.len() > 0 { ^_: type_delta.pop() }
-    return out_graph.move()
+    return ^^out_graph
     }
 }
 
@@ -1924,7 +1924,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     trace_sink: trace.CompilerTraceSink?,
     facts: ^[shared3.PassFacts],
 ) -> LocalValueSplice Err! {
-    ^graph: resolved.move()
+    ^graph: ^^resolved
     ^owners: names_mod.name_table_sized(16)
     ^owner_module: [Int:Bool]{}
     ^found: shared3.ComptimeKeySet{}
@@ -1946,7 +1946,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     trail.entries.push(shared3.GraphUndo{kind: shared3.GraphUndoKind.Counting, flag: graph.counting})
     graph.counting = false
     // The owners are the wave both checks check; they come back after it.
-    graph.core_wave_rows = owners.move()
+    graph.core_wave_rows = ^^owners
     batches: local_splice_batches(graph, owner_modules, threads)
     previous: replace(^graph.core_demand.active, ^^batches)
     if !index.staged {
@@ -1976,17 +1976,17 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     earlier_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true)!
     suffix.reverse()
     values.extend(^^suffix)
-    graph = earlier_graph.move()
+    graph = ^^earlier_graph
     before: shared3.module_body_rows_take(^modules, owner_modules)
     pass_start: shared3.demand_empty()
     ^earlier_demand: shared3.demand_swap(^graph, pass_start)
     pass_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true)!
-    graph = pass_graph.move()
+    graph = ^^pass_graph
     ^pass_demand: shared3.demand_swap(^graph, finalized_demand)
     ^after: shared3.module_body_rows_take(^modules, owner_modules)
     if trace_sink == .Val(sink) { sink.begin("sema.local_values.compare", "", -1, -1) }
-    graph.core_demand.active = previous.move()
-    owners = graph.core_wave_rows.move()
+    graph.core_demand.active = ^^previous
+    owners = ^^graph.core_wave_rows
     graph.core_wave_rows = names_mod.name_table_sized(4)
     shared3.module_body_rows_put(^modules, held)
     // A landed local whose outcome is a run-time reason stays run-time code,
@@ -1994,7 +1994,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     // only the sites that got values leave the source rows.
     valued: valued3(landed, after)
     computed: computed2(valued, values)
-    sites: Sites{owners: owners.move(), valued: valued.move(), computed: computed.move()}
+    sites: Sites{owners: ^^owners, valued: ^^valued, computed: ^^computed}
     // Before the Core demand, the demand waves read the spliced bodies.
     same_named: !demanded2(into) || local_splice_same_named_core(graph, before, after, sites.owners, threads)
     same_demand: same_demand2(^earlier_demand, ^pass_demand)
@@ -2033,9 +2033,9 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
         row -= 1
         ^rows: after.pop() ?? break
         module_index: owner_modules[row]
-        ^checked: rows.functions.move()
+        ^checked: ^^rows.functions
         rows.functions = [foundation.FnBody]{}
-        ^checked_bodies: rows.core_bodies.move()
+        ^checked_bodies: ^^rows.core_bodies
         rows.core_bodies = [shared3.CoreBody]{}
         slots_row: owner_slots.pop() ?? shared3.ComptimeKeyRows{keys: names_mod.name_table_sized(1), rows: [Int]{-1}}
         slots: if slots_row.rows.len() > 1 { slots_row } else { shared3.slots2(modules[module_index].functions) }
@@ -2092,7 +2092,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     if trace_sink == .Val(sink) {
         sink.end("sema.local_values.splice", names_mod.name_count(sites.owners) - 1)
     }
-    LocalValueSplice{graph: graph.move(), spliced: true, valued: sites.valued.move()}
+    LocalValueSplice{graph: ^^graph, spliced: true, valued: ^^sites.valued}
 }
 
 // `diagnostics` but for its lints on Core source, which sema_finalize_graph
@@ -2145,12 +2145,12 @@ demand_empty: fn() -> Demand {
 // one they recorded into before, so an owner check records all it demands,
 // the demand the finalization already met included.
 demand_swap: fn(graph: ^RegistrationGraph, next: ^^Demand) -> Demand {
-    incoming: next.move()
+    incoming: ^^next
     held_codecs: graph.codec_demand.pop() ?? codec_demand_new()
     held_derived: graph.derive_demand.pop() ?? derive_demand_new()
-    graph.codec_demand.push(incoming.codecs.move())
-    graph.derive_demand.push(incoming.derived.move())
-    Demand{codecs: held_codecs.move(), derived: held_derived.move()}
+    graph.codec_demand.push(^^incoming.codecs)
+    graph.derive_demand.push(^^incoming.derived)
+    Demand{codecs: ^^held_codecs, derived: ^^held_derived}
 }
 
 // Moves the function-check rows of each module `indexes` names (ascending)
@@ -2190,30 +2190,30 @@ module_body_rows_take: fn(modules: ^[GraphModuleResult], indexes: [Int]) -> [Mod
 // them) back into their modules, as sema_module_body_rows_take moved them
 // out.
 module_body_rows_put: fn(modules: ^[GraphModuleResult], rows: ^^[ModuleBodyRows]) {
-    ^owned: rows.move()
+    ^owned: ^^rows
     ^upper: modules.len()
     loop owned.len() > 0 {
         put: owned.pop() ?? break
         idx: put.module_index
         if idx < 0 || idx >= upper { panic("a local value splice put lost its owner module") }
         upper = idx
-        modules[idx].functions = put.functions.move()
-        modules[idx].call_facts = put.call_facts.move()
-        modules[idx].name_references = put.name_references.move()
-        modules[idx].comptime_requests = put.comptime_requests.move()
-        modules[idx].comptime_body_sources = put.comptime_body_sources.move()
-        modules[idx].generic_crossing_facts = put.generic_crossing_facts.move()
+        modules[idx].functions = ^^put.functions
+        modules[idx].call_facts = ^^put.call_facts
+        modules[idx].name_references = ^^put.name_references
+        modules[idx].comptime_requests = ^^put.comptime_requests
+        modules[idx].comptime_body_sources = ^^put.comptime_body_sources
+        modules[idx].generic_crossing_facts = ^^put.generic_crossing_facts
         modules[idx].exact_int_reachable = put.exact_int_reachable
-        modules[idx].copy_events = put.copy_events.move()
-        modules[idx].eval_answers = put.eval_answers.move()
-        modules[idx].diagnostics = put.diagnostics.move()
+        modules[idx].copy_events = ^^put.copy_events
+        modules[idx].eval_answers = ^^put.eval_answers
+        modules[idx].diagnostics = ^^put.diagnostics
         modules[idx].complete = put.complete
-        modules[idx].failure_facts = put.failure_facts.move()
-        modules[idx].recorded_calls = put.recorded_calls.move()
-        modules[idx].incomplete_reasons = put.incomplete_reasons.move()
-        modules[idx].injected_function_keys = put.injected_function_keys.move()
-        modules[idx].tests = put.tests.move()
-        modules[idx].core_bodies = put.core_bodies.move()
+        modules[idx].failure_facts = ^^put.failure_facts
+        modules[idx].recorded_calls = ^^put.recorded_calls
+        modules[idx].incomplete_reasons = ^^put.incomplete_reasons
+        modules[idx].injected_function_keys = ^^put.injected_function_keys
+        modules[idx].tests = ^^put.tests
+        modules[idx].core_bodies = ^^put.core_bodies
     }
 }
 

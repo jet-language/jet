@@ -109,7 +109,7 @@ trait_impl_defaults: fn(ast_names: names.NameTable, sigs: [foundation.TraitMetho
 // item order, so a type body's blocks are written in one pass.
 fill2: fn(items: ^[foundation.Item], gains: ^^[TraitImplGain]) {
     if gains.len() == 0 { return }
-    ^left: gains.move()
+    ^left: ^^gains
     left.reverse()
     ^old_items: [foundation.Item]{}
     loop items.len() > 0 {
@@ -124,24 +124,24 @@ fill2: fn(items: ^[foundation.Item], gains: ^^[TraitImplGain]) {
             is_struct: item == .Struct(_)
             is_enum: item == .Enum(_)
             if is_impl {
-                if item.move() == .Impl(source_definition) {
-                    ^updated: source_definition.move()
+                if ^^item == .Impl(source_definition) {
+                    ^updated: ^^source_definition
                     if gain.replace {
-                        updated.methods = gain.methods.move()
+                        updated.methods = ^^gain.methods
                     } else {
-                        updated.methods.extend(gain.methods.move())
+                        updated.methods.extend(^^gain.methods)
                     }
                     items.push(foundation.Item.Impl{value: updated})
                 }
             } else if is_struct {
-                if item.move() == .Struct(source_definition) {
-                    ^updated: source_definition.move()
+                if ^^item == .Struct(source_definition) {
+                    ^updated: ^^source_definition
                     fill_blocks(^updated.trait_impls, ^^gain, ^left)
                     items.push(foundation.Item.Struct{value: updated})
                 }
             } else if is_enum {
-                if item.move() == .Enum(source_definition) {
-                    ^updated: source_definition.move()
+                if ^^item == .Enum(source_definition) {
+                    ^updated: ^^source_definition
                     fill_blocks(^updated.trait_impls, ^^gain, ^left)
                     items.push(foundation.Item.Enum{value: updated})
                 }
@@ -158,12 +158,12 @@ fill2: fn(items: ^[foundation.Item], gains: ^^[TraitImplGain]) {
 // Write `first` and each gain after it for the same type body into its
 // `blocks`; `left` holds the gains still to write, the next one last.
 fill_blocks: fn(blocks: ^[foundation.TraitImplBlock], first: ^^TraitImplGain, left: ^[TraitImplGain]) {
-    ^gain: first.move()
+    ^gain: ^^first
     loop {
         if gain.replace {
-            blocks[gain.block].methods = gain.methods.move()
+            blocks[gain.block].methods = ^^gain.methods
         } else {
-            blocks[gain.block].methods.extend(gain.methods.move())
+            blocks[gain.block].methods.extend(^^gain.methods)
         }
         if left.len() == 0 || left[left.len() - 1].item != gain.item { break }
         gain = left.pop() ?? break
@@ -203,7 +203,7 @@ foreign_blocks: fn(ast_names: names.NameTable, inputs: [shared3.RegistrationModu
     loop (block, written) in blocks {
         if written.delegation_field != names.name_empty() { skip }
         {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, names.ast_name_text(ast_names, written.trait_name), written.methods) ?? skip
-        gains.push(TraitImplForeignGain{item: item, block: block, source_position: source_position, methods: methods.move()})
+        gains.push(TraitImplForeignGain{item: item, block: block, source_position: source_position, methods: ^^methods})
     }
 }
 
@@ -308,17 +308,17 @@ trait_impl_owned_defaults: fn(ast_names: ^names.NameTable, tables: ^foundation.A
         return None
     }
     // The one item is the generated trait.
-    ^program: parsed.program.move()
+    ^program: ^^parsed.program
     ^extras: [foundation.Func]{}
     loop {
         item: program.items.pop() ?? break
-        if item.move() == .Trait(source_definition) {
-            ^definition: source_definition.move()
+        if ^^item == .Trait(source_definition) {
+            ^definition: ^^source_definition
             loop {
                 sig: definition.methods.pop() ?? break
                 ^function: shared3.trait_impl_method(sig)
-                if sig.default_body.move() == .Val(body) {
-                    function.body = body.move()
+                if ^^sig.default_body == .Val(body) {
+                    function.body = ^^body
                     function.span = at
                     function.name_span = at
                     extras.push(views.ast_copy_func(program.tables, program.tables, function, ^tables))
@@ -471,7 +471,7 @@ synthesize: fn(ast_names: ^names.NameTable, tables: ^foundation.ASTTables, items
                 if definition.derive != None { skip }
                 trait_name: (if definition.trait_name != names.name_empty() { names.ast_name_text(ast_names, definition.trait_name) } else { skip })
                 gained: trait_impl_filled_methods(^ast_names, ^tables, items, names.ast_name_text(ast_names, definition.type_name), trait_name, definition.trait_span ?? definition.type_span, definition.methods, (if definition.delegation_field != names.name_empty() { Val(names.ast_name_text(ast_names, definition.delegation_field)) } else { None }), known, ^unread) ?? skip
-                gains.push(TraitImplGain{item: index, block: -1, methods: gained.methods.move(), replace: gained.replace})
+                gains.push(TraitImplGain{item: index, block: -1, methods: ^^gained.methods, replace: gained.replace})
             }
             .Struct(definition) -> {
                 trait_impl_filled_blocks(^ast_names, ^tables, items, index, names.ast_name_text(ast_names, definition.name), definition.trait_impls, known, ^gains, ^unread)
@@ -525,7 +525,7 @@ priv(package) sema_trait_impls_foreign_rows: fn(ast_names: names.NameTable, inpu
                     trait_name: (if definition.trait_name != names.name_empty() { names.ast_name_text(ast_names, definition.trait_name) } else { skip })
                     if definition.delegation_field != names.name_empty() { skip }
                     {source_position, methods}: foreign_methods(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, trait_name, definition.methods) ?? skip
-                    foreign_gains.push(TraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: methods.move()})
+                    foreign_gains.push(TraitImplForeignGain{item: index, block: -1, source_position: source_position, methods: ^^methods})
                 }
                 .Struct(definition) -> {
                     foreign_blocks(ast_names, inputs, position, edges, edges_by_source, positions, default_traits, table, index, definition.trait_impls, ^foreign_gains)
@@ -540,12 +540,12 @@ priv(package) sema_trait_impls_foreign_rows: fn(ast_names: names.NameTable, inpu
             ^dst_tables: nodes.ast_tables()
             nodes.ast_tables_swap(^dst_tables, ^inputs[position].program.tables)
             ^gains: [TraitImplGain]{}
-            loop fg in foreign_gains.move() {
+            loop fg in ^^foreign_gains {
                 item_idx: fg.item
                 block_idx: fg.block
                 src_pos: fg.source_position
-                copied: [loop method in fg.methods.move() { views.ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^dst_tables) }]
-                gains.push(TraitImplGain{item: item_idx, block: block_idx, methods: copied.move(), replace: false})
+                copied: [loop method in ^^fg.methods { views.ast_copy_func(inputs[src_pos].program.tables, inputs[src_pos].program.tables, method, ^dst_tables) }]
+                gains.push(TraitImplGain{item: item_idx, block: block_idx, methods: ^^copied, replace: false})
             }
             nodes.ast_tables_swap(^inputs[position].program.tables, ^dst_tables)
             fill2(^inputs[position].program.items, ^^gains)

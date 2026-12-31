@@ -73,7 +73,7 @@ jfmt_is_simple_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables,
         callee: call_value_view.callee
         if foundation.ast_over_expr_kind(tables, own, callee) == .Lambda {
             lambda_view: foundation.ast_over_expr_lambda(tables, own, callee)
-            lambda: lambda_view.lambda.move()
+            lambda: ^^lambda_view.lambda
             return !(lambda.meta.collecting_loop || lambda.meta.result_loop)
         }
     }
@@ -261,7 +261,7 @@ jfmt_return_item_comments: fn(f: ^shared.JetFmt, held: ^^[shared.JetFmtComment])
         comment: f.comments.pop() ?? break
         rest.push(comment)
     }
-    ^source: held.move()
+    ^source: ^^held
     ^reversed_held: [shared.JetFmtComment]{}
     loop source.len() > 0 {
         comment: source.pop() ?? break
@@ -450,7 +450,7 @@ jfmt_stmt_strips_optional: fn(tables: foundation.ASTTables, stmt: foundation.Stm
 }
 
 jfmt_strip_optional_switch_arms: fn(tables: ^foundation.ASTTables, arms: ^^[foundation.SwitchArm]) -> [foundation.SwitchArm] {
-    ^source: arms.move()
+    ^source: ^^arms
     ^reversed: [foundation.SwitchArm]{}
     loop source.len() > 0 {
         arm: source.pop() ?? break
@@ -459,7 +459,7 @@ jfmt_strip_optional_switch_arms: fn(tables: ^foundation.ASTTables, arms: ^^[foun
     ^out: [foundation.SwitchArm]{}
     loop reversed.len() > 0 {
         ^arm: reversed.pop() ?? break
-        body: arm.body.move()
+        body: ^^arm.body
         arm.body = [foundation.StmtNode]{}
         arm.body = jfmt_strip_optional_returns_in_body(^tables, body)
         out.push(arm)
@@ -468,7 +468,7 @@ jfmt_strip_optional_switch_arms: fn(tables: ^foundation.ASTTables, arms: ^^[foun
 }
 
 jfmt_strip_optional_returns_in_body: fn(tables: ^foundation.ASTTables, body: ^^[foundation.StmtNode]) -> [foundation.StmtNode] {
-    ^source: body.move()
+    ^source: ^^body
     ^reversed: [foundation.StmtNode]{}
     loop source.len() > 0 {
         stmt: source.pop() ?? break
@@ -484,7 +484,7 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^foundation.ASTTables, body: ^^[
         if foundation.ast_stmt_kind(tables, stmt) == {
             .Return -> {
                 return_view: foundation.ast_stmt_return(tables, stmt)
-                value: return_view.value.move()
+                value: ^^return_view.value
                 span: return_view.span
                 if value == .Val(inner) {
                     return_value: Val(jfmt_unwrap_redundant_optional_value(^tables, inner))
@@ -531,9 +531,9 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^foundation.ASTTables, body: ^^[
 }
 
 jfmt_strip_optional_func: fn(tables: ^foundation.ASTTables, function: ^^foundation.Func) -> foundation.Func {
-    ^updated: function.move()
+    ^updated: ^^function
     if updated.return_type == .Val(.Option(_)) {
-        raw_body: updated.body.move()
+        raw_body: ^^updated.body
         updated.body = [foundation.StmtNode]{}
         ^body: jfmt_strip_optional_returns_in_body(^tables, raw_body)
         if body.len() > 0 && foundation.ast_stmt_kind(tables, body[body.len() - 1]) == .Expr {
@@ -547,7 +547,7 @@ jfmt_strip_optional_func: fn(tables: ^foundation.ASTTables, function: ^^foundati
 }
 
 jfmt_strip_optional_funcs: fn(tables: ^foundation.ASTTables, functions: ^^[foundation.Func]) -> [foundation.Func] {
-    ^source: functions.move()
+    ^source: ^^functions
     ^reversed: [foundation.Func]{}
     loop source.len() > 0 {
         function: source.pop() ?? break
@@ -562,7 +562,7 @@ jfmt_strip_optional_funcs: fn(tables: ^foundation.ASTTables, functions: ^^[found
 }
 
 jfmt_strip_optional_trait_impls: fn(tables: ^foundation.ASTTables, impls: ^^[foundation.TraitImplBlock]) -> [foundation.TraitImplBlock] {
-    ^source: impls.move()
+    ^source: ^^impls
     ^reversed: [foundation.TraitImplBlock]{}
     loop source.len() > 0 {
         entry: source.pop() ?? break
@@ -571,7 +571,7 @@ jfmt_strip_optional_trait_impls: fn(tables: ^foundation.ASTTables, impls: ^^[fou
     ^out: [foundation.TraitImplBlock]{}
     loop reversed.len() > 0 {
         ^entry: reversed.pop() ?? break
-        methods: entry.methods.move()
+        methods: ^^entry.methods
         entry.methods = [foundation.Func]{}
         entry.methods = jfmt_strip_optional_funcs(^tables, methods)
         out.push(entry)
@@ -591,7 +591,7 @@ jfmt_item_strips_optional: fn(item: foundation.Item) -> Bool {
 // Visit every callable body the simplify catalog rewrites: free functions,
 // type and impl methods, and functions nested in code modules.
 jfmt_strip_redundant_optional_returns: fn(tables: ^foundation.ASTTables, items: ^^[foundation.Item]) -> [foundation.Item] {
-    ^source: items.move()
+    ^source: ^^items
     ^reversed: [foundation.Item]{}
     loop source.len() > 0 {
         item: source.pop() ?? break
@@ -608,27 +608,27 @@ jfmt_strip_redundant_optional_returns: fn(tables: ^foundation.ASTTables, items: 
             .Func(function) -> { out.push(foundation.Item.Func{value: jfmt_strip_optional_func(^tables, function)}) }
             .Struct(definition) -> {
                 ^updated: definition
-                methods: updated.methods.move()
+                methods: ^^updated.methods
                 updated.methods = [foundation.Func]{}
                 updated.methods = jfmt_strip_optional_funcs(^tables, methods)
-                trait_impls: updated.trait_impls.move()
+                trait_impls: ^^updated.trait_impls
                 updated.trait_impls = [foundation.TraitImplBlock]{}
                 updated.trait_impls = jfmt_strip_optional_trait_impls(^tables, trait_impls)
                 out.push(foundation.Item.Struct{value: updated})
             }
             .Enum(definition) -> {
                 ^updated: definition
-                methods: updated.methods.move()
+                methods: ^^updated.methods
                 updated.methods = [foundation.Func]{}
                 updated.methods = jfmt_strip_optional_funcs(^tables, methods)
-                trait_impls: updated.trait_impls.move()
+                trait_impls: ^^updated.trait_impls
                 updated.trait_impls = [foundation.TraitImplBlock]{}
                 updated.trait_impls = jfmt_strip_optional_trait_impls(^tables, trait_impls)
                 out.push(foundation.Item.Enum{value: updated})
             }
             .Impl(definition) -> {
                 ^updated: definition
-                methods: updated.methods.move()
+                methods: ^^updated.methods
                 updated.methods = [foundation.Func]{}
                 updated.methods = jfmt_strip_optional_funcs(^tables, methods)
                 out.push(foundation.Item.Impl{value: updated})
@@ -636,7 +636,7 @@ jfmt_strip_redundant_optional_returns: fn(tables: ^foundation.ASTTables, items: 
             // A code module or template body is stripped in place.
             .Module(decl) -> {
                 ^updated: decl
-                body: updated.body.move()
+                body: ^^updated.body
                 updated.body = None
                 if body == .Val(inner) {
                     updated.body = Val(jfmt_strip_redundant_optional_returns(^tables, inner))
@@ -1549,7 +1549,7 @@ jfmt_format_source_in: fn(src: String, simplify_requested: Bool, library: Bool, 
     }
     // Dropping a redundant `Val(x)` rewrites the program itself.
     if simplify {
-        items: prog.items.move()
+        items: ^^prog.items
         prog.items = [foundation.Item]{}
         prog.items = jfmt_strip_redundant_optional_returns(^prog.tables, items)
     }

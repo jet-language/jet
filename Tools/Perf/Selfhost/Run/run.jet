@@ -405,7 +405,7 @@ collect_files: fn(root: String) -> [String] (IOError | Refusal)! {
     ^found: [String]{}
     loop entry in files.list_dir(root)! {
         refuse_link(entry.path)!
-        if entry.is_dir { found.extend(collect_files(entry.path)!) } else { found.push(entry.path.move()) }
+        if entry.is_dir { found.extend(collect_files(entry.path)!) } else { found.push(^^entry.path) }
     }
     found.sort()
     Ok(found)
@@ -507,9 +507,9 @@ execute_command: fn(command: String, args: [String], cwd: String, env: [Setting]
             }
             ran.exit_code = if receipt.signal == None { Val(receipt.code) } else { None }
             ran.signal = receipt.signal.map(fn(number) { SIGNALS.get(number) ?? "SIG{number}" })
-            ran.stdout = receipt.output.move()
-            ran.stderr = receipt.errors.move()
-            ran.peak_rss_bytes = receipt.peak_memory_bytes.move()
+            ran.stdout = ^^receipt.output
+            ran.stderr = ^^receipt.errors
+            ran.peak_rss_bytes = ^^receipt.peak_memory_bytes
         }
     }
     ran.latency_ms = Float{time.unix_ns() - started} / 1000000.0
@@ -563,7 +563,7 @@ same_file: fn(seen: SeenSpan?, want: String) -> Bool {
 diagnostic_matches: fn(actual: Dyn?, want: ExpectedDiagnostic) -> Bool {
     seen: (actual ?? return false).decode<SeenDiagnostic>() !! return false
     ^fixed: false
-    edits: seen.fix_edits.move() ?? [FixEdit]{}
+    edits: ^^seen.fix_edits ?? [FixEdit]{}
     loop edit in edits {
         fixed = fixed || (edit.new_text == Val(want.fix_text) && same_span(edit.span, want.span))
     }
@@ -664,7 +664,7 @@ jet_mode: fn(study: Study, workload: Workload, mode: String, workspace: String, 
     native: if mode == "check" { None } else { native_provider(study, workload, workspace, env)! }
     built: native ?? Record{status: "completed", tree: Dyn.Null}
     if built.status != "completed" {
-        return Ok(Record{status: built.status.move(), tree: Dyn{[String:Dyn]{"mode": mode, "native": built.tree.move(), "cases": Dyn.Array([Dyn]{})}}})
+        return Ok(Record{status: ^^built.status, tree: Dyn{[String:Dyn]{"mode": mode, "native": ^^built.tree, "cases": Dyn.Array([Dyn]{})}}})
     }
     runs: jet_cases(study, workload, mode, workspace, env)!
     applicable: runs.filter(fn(outcome) { outcome.applicable })
@@ -673,20 +673,20 @@ jet_mode: fn(study: Study, workload: Workload, mode: String, workspace: String, 
         applicable.any(fn(outcome) { outcome.unavailable }) -> "unavailable"
         else -> "failed"
     }
-    Ok(Record{status: status, tree: Dyn{[String:Dyn]{"mode": mode, "native": built.tree.move(), "cases": Dyn.Array(runs.map(fn(outcome) { outcome.tree.copy() }))}}})
+    Ok(Record{status: status, tree: Dyn{[String:Dyn]{"mode": mode, "native": ^^built.tree, "cases": Dyn.Array(runs.map(fn(outcome) { outcome.tree.copy() }))}}})
 }
 
 // The build mode: the foreign provider, the release build, then the built
 // program held to the workload's run case.
 jet_build: fn(study: Study, workload: Workload, mode: String, workspace: String, env: [Setting]) -> Record (IOError | Refusal | [FieldError])! {
     built: (native_provider(study, workload, workspace, env) !! None) ?? Record{status: "completed", tree: Dyn.Null}
-    ^build: Dyn{[String:Dyn]{"native": built.tree.move()}}
+    ^build: Dyn{[String:Dyn]{"native": ^^built.tree}}
     if built.status != "completed" {
         build["compiler"] = Dyn.Null
         build["artifact"] = Dyn.Null
         build["run"] = Dyn.Null
         build["matches"] = false
-        return Ok(Record{status: built.status.move(), tree: build})
+        return Ok(Record{status: ^^built.status, tree: build})
     }
     compiler: execute_command(study.jet_env, [String]{"jet"}.concat(mode_args(workload.entry, mode)), workspace, env, timeout_ms(study, workload, "build"))!
     artifact_path: files.join(files.join(workspace, "build"), "run")
@@ -734,7 +734,7 @@ reasoning_template: fn(workload: Workload) -> Dyn {
     loop id in REASONING_TASKS {
         wanted: id.copy()
         task: workload.reasoning.find(fn(candidate) { candidate.id == wanted }) ?? Task{id: id.copy(), prompt: None, expected_observations: None}
-        tasks.push(TemplateTask{id: id, status: "unrun", evidence_class: "model", prompt: task.prompt.move() ?? "", expected_observations: task.expected_observations.move() ?? Dyn.Array([Dyn]{})}.encode())
+        tasks.push(TemplateTask{id: id, status: "unrun", evidence_class: "model", prompt: ^^task.prompt ?? "", expected_observations: ^^task.expected_observations ?? Dyn.Array([Dyn]{})}.encode())
     }
     Dyn.Array(tasks)
 }
@@ -895,7 +895,7 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
         env: command_environment(files.join(mode_root, "environment"))!
         outcome: if mode == "build" { jet_build(study, workload, mode, mode_workspace, env)! } else { jet_mode(study, workload, mode, mode_workspace, env)! }
         record: if mode == "build" { outcome.tree.copy() } else { outcome.tree["cases"] }
-        jet.push(if mode == "build" { Dyn{[String:Dyn]{"mode": mode, "build": outcome.tree.move()}} } else { outcome.tree.move() })
+        jet.push(if mode == "build" { Dyn{[String:Dyn]{"mode": mode, "build": ^^outcome.tree}} } else { ^^outcome.tree })
         wanted: mode.copy()
         row: rows.position(fn(candidate) { candidate.mode == wanted }) ?? 0
         rows[row].status = outcome.status.copy()
@@ -935,7 +935,7 @@ evaluate: fn(study: Study, workload: Workload, options: Options, run_root: Strin
             "oracle": oracle,
             "jet": Dyn.Array(jet),
             "repair": repair,
-            "reasoning": reasoning.tree.move(),
+            "reasoning": ^^reasoning.tree,
         }
     }
     Ok(Evaluated{tree: tree, complete: complete})

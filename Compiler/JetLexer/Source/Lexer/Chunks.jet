@@ -97,18 +97,18 @@ lex_chunks_threads: fn(source: [U8], config_surface: Bool, allow_reserved_identi
     ^has_fences: false
     ^chunks: [LexedChunk]{}
     chunks.try_reserve(outputs.len()) !! ()
-    loop output in outputs.move() {
+    loop output in ^^outputs {
         if output.tables.has_fences { has_fences = true }
-        chunks.push(LexedChunk{start: output.start, end: output.end, tokens: output.tokens.move(), tables: output.tables.move(), diagnostics: output.diagnostics.move(), bidi_diagnostics: output.bidi_diagnostics.move(), terminator_diagnostics: output.terminator_diagnostics.move(), line_starts: output.line_starts.move()})
+        chunks.push(LexedChunk{start: output.start, end: output.end, tokens: ^^output.tokens, tables: ^^output.tables, diagnostics: ^^output.diagnostics, bidi_diagnostics: ^^output.bidi_diagnostics, terminator_diagnostics: ^^output.terminator_diagnostics, line_starts: ^^output.line_starts})
     }
-    LexedChunks{chunks: chunks.move(), has_fences: has_fences}
+    LexedChunks{chunks: ^^chunks, has_fences: has_fences}
 }
 
 // The one-thread lex of `source` with its newline table and one run.
 lexed_threads_single: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> LexedThreads {
     lexed: terminators.lex_with_terminators(source, config_surface, allow_reserved_identifiers)
     count: lexed.tokens.len()
-    LexedThreads{lexed: lexed.move(), line_starts: line_starts2(source, 0, source.len(), true), runs: [Int]{0, count}}
+    LexedThreads{lexed: ^^lexed, line_starts: line_starts2(source, 0, source.len(), true), runs: [Int]{0, count}}
 }
 
 // The starts of the lines that begin inside `source[from..<to]`: line 1 when
@@ -357,11 +357,11 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     ^chunks: lex_source_chunks(source, config_surface, allow_reserved_identifiers, threads)!
     if chunks.len() == 1 && chunks.pop() == .Val(popped) {
         ^only: popped
-        ^diagnostics: only.diagnostics.move()
+        ^diagnostics: ^^only.diagnostics
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^only.bidi_diagnostics)
         foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^only.terminator_diagnostics)
         count: only.tokens.len()
-        return LexedThreads{lexed: shared.Lexed{tokens: only.tokens.move(), tables: only.tables.move(), diagnostics: diagnostics.move()}, line_starts: only.line_starts.move(), runs: [Int]{0, count}}
+        return LexedThreads{lexed: shared.Lexed{tokens: ^^only.tokens, tables: ^^only.tables, diagnostics: ^^diagnostics}, line_starts: ^^only.line_starts, runs: [Int]{0, count}}
     }
     // The name ids of the one-thread lex are first-seen ids over the whole
     // token stream; merging each chunk's table in chunk order and local id
@@ -370,7 +370,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     // next chunk in order.
     chunks.reverse()
     first: threads_mod.compiler_threads_taken(^chunks)
-    ^tables: first.tables.move()
+    ^tables: ^^first.tables
     ^total_tokens: first.tokens.len()
     ^total_literals: tables.literals.len()
     ^total_line_starts: first.line_starts.len()
@@ -383,7 +383,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
         chunk_literals: chunks[at].tables.literals.len()
         total_literals += chunk_literals
         total_line_starts += chunks[at].line_starts.len()
-        chunks[at].map = map.move()
+        chunks[at].map = ^^map
         chunks[at].literal_base = literal_base
         literal_base += chunk_literals
     }
@@ -391,15 +391,15 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     ^remapped: [ChunkOutput]{}
     remapped.try_reserve(chunks.len()) !! ()
     remap_chunks(^chunks, ^remapped)!
-    ^tokens: first.tokens.move()
+    ^tokens: ^^first.tokens
     tokens.try_reserve(total_tokens - tokens.len()) !! ()
     if total_literals > tables.literals.len() {
         tables.literals.try_reserve(total_literals - tables.literals.len()) !! ()
     }
-    ^diagnostics: first.diagnostics.move()
-    ^bidi_diagnostics: first.bidi_diagnostics.move()
-    ^terminator_diagnostics: first.terminator_diagnostics.move()
-    ^line_starts: first.line_starts.move()
+    ^diagnostics: ^^first.diagnostics
+    ^bidi_diagnostics: ^^first.bidi_diagnostics
+    ^terminator_diagnostics: ^^first.terminator_diagnostics
+    ^line_starts: ^^first.line_starts
     if total_line_starts > line_starts.len() {
         line_starts.try_reserve(total_line_starts - line_starts.len()) !! ()
     }
@@ -420,7 +420,7 @@ lex_with_terminators_threads: fn(source: [U8], config_surface: Bool, allow_reser
     runs.push(tokens.len())
     foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^bidi_diagnostics)
     foundation.compiler_transfer_rows<foundation.Diagnostic>(^diagnostics, ^terminator_diagnostics)
-    LexedThreads{lexed: shared.Lexed{tokens: tokens.move(), tables: tables.move(), diagnostics: diagnostics.move()}, line_starts: line_starts.move(), runs: runs.move()}
+    LexedThreads{lexed: shared.Lexed{tokens: ^^tokens, tables: ^^tables, diagnostics: ^^diagnostics}, line_starts: ^^line_starts, runs: ^^runs}
 }
 
 // Chunk `chunk` of the `chunk_count` lexes held last first in `lexed`; the
@@ -517,7 +517,7 @@ lex_chunk_range: fn(source: [U8], config_surface: Bool, allow_reserved_identifie
     ^terminator_diagnostics: [foundation.Diagnostic]{}
     ^bidi_diagnostics: [foundation.Diagnostic]{}
     lexed: payload.lex_payload_from_facts_range(source, facts, events, config_surface, allow_reserved_identifiers, 0, from, to, seed && seed_rbrace >= 0, ^tables, ^terminator_diagnostics, ^bidi_diagnostics)
-    ChunkOutput{start: from, end: to, tokens: lexed.tokens.move(), tables: tables.move(), diagnostics: lexed.diagnostics.move(), bidi_diagnostics: bidi_diagnostics.move(), terminator_diagnostics: terminator_diagnostics.move(), line_starts: line_starts2(source, from, to, from == 0), clean: clean, bodies_local: !seed || scanned.bodies_local, map: [names.Name]{}, literal_base: 0}
+    ChunkOutput{start: from, end: to, tokens: ^^lexed.tokens, tables: ^^tables, diagnostics: ^^lexed.diagnostics, bidi_diagnostics: ^^bidi_diagnostics, terminator_diagnostics: ^^terminator_diagnostics, line_starts: line_starts2(source, from, to, from == 0), clean: clean, bodies_local: !seed || scanned.bodies_local, map: [names.Name]{}, literal_base: 0}
 }
 
 // Remaps `chunks` (held last first) onto the joined tables, one task per
@@ -540,8 +540,8 @@ remap_chunks: fn(chunks: ^[ChunkOutput], remapped: ^[ChunkOutput]) Err! {
 // tokens included) from the chunk's name ids and literal rows to the
 // joined table's.
 remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
-    ^output: input.move()
-    map: output.map.move()
+    ^output: ^^input
+    map: ^^output.map
     base: output.literal_base
     remap_tokens(^output.tokens, map, base)
     loop row in 0..<output.tables.literals.len() {
@@ -555,7 +555,7 @@ remap_chunk: fn(input: ^^ChunkOutput) -> ChunkOutput {
             remap_tokens(^output.tables.literals[row].string_parts[part_index].tokens, map, base)
         }
     }
-    output.map = map.move()
+    output.map = ^^map
     output
 }
 

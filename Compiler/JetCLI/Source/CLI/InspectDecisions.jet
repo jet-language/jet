@@ -180,18 +180,17 @@ opt_options2: fn(level: Int, build: build_options.BuildOptions) -> shared3.Optio
 // sentry only when it is hardened, as jet_cli_native_program builds it.
 // `estimate` asks for the large values.
 decisions2: fn(inputs: ^^shared4.LoweringInputs, build: build_options.BuildOptions, threads: threads_mod.CompilerThreads, profile: String, harden: Bool, estimate: Bool) -> Decisions {
-    ^checked: inputs.move()
+    ^checked: ^^inputs
     declarations: shared4.checked_declarations(^checked)
     ^checks: build_mod.checks_stock()
     checks.quiet_routes = runtime_quiet_routes(runtime_exports2(runtime_dir2()))
-    checks.pool_pins = checked.pool_pins.move()
+    checks.pool_pins = ^^checked.pool_pins
     checks.release = profile == "release" || profile == "hardened"
     checks.harden = harden || profile == "hardened"
-    ^timing_host: ""
-    if body.fixed_timing(checked.functions) {
-        timing_host = if checks.harden { "policy.harden refuses an unconfirmed host at start" } else { "an unconfirmed host runs it; policy.harden would refuse one at start" }
-    }
-    ^built: build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, threads, None)
+    timing_host: if body.fixed_timing(checked.functions) {
+        if checks.harden { "policy.harden refuses an unconfirmed host at start" } else { "an unconfirmed host runs it; policy.harden would refuse one at start" }
+    } else { "" }
+    ^built: build_mod.program2(^^checked.functions, checked.decls, ^^checked.symbols, ^^checked.interner, ^^declarations.type_defs, ^^declarations.impls, ^^checked.sources, ^^declarations.constants, ^^declarations.foreign, checked.entry_key ?? "", checks, threads, None)
     ^unbuilt: [String]{}
     loop failure in built.failures {
         unbuilt.push("{failure.name} [{failure.key}]: {failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
@@ -203,7 +202,7 @@ decisions2: fn(inputs: ^^shared4.LoweringInputs, build: build_options.BuildOptio
     report: opt.optimize_module_measured(^built.program, opt_options2(native_level(build), build), threads)
     ^large: [String]{}
     if estimate { large = large_values(built.program) }
-    Decisions{report: report, unbuilt: unbuilt.move(), loops: loops, masked: masked, main: main, timing_host: timing_host.move(), large: large.move(), layouts: built.program.pool_layouts.move()}
+    Decisions{report: report, unbuilt: ^^unbuilt, loops: loops, masked: masked, main: main, timing_host: ^^timing_host, large: ^^large, layouts: ^^built.program.pool_layouts}
 }
 
 // The checked Program compile of the authorized sources under the job's
@@ -215,14 +214,14 @@ host8: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     prepared: prepare_overlays(job.file, job.file, [source_documents.SourceDocument]{}, job.color, job.threads, shared4.CompileMode.Program)
     if prepared == {
-        .Refused(refusal) -> { output = refusal.move() }
+        .Refused(refusal) -> { output = ^^refusal }
         .Prepared(value, _) -> {
-            ^request: value.move()
+            ^request: ^^value
             request.profile = job.profile.copy()
             ids: decisions_sys.get(environment_names.ENV_JET_ADAPTER_OPERATION_IDS) ?? ""
             ^operation_ids: [String]{}
             if ids != "" { operation_ids = ids.split(",").to_list() }
-            options: canonical_pass.Options{adapter_mode: decisions_sys.get(environment_names.ENV_JET_ADAPTER_MODE) ?? "", operation_ids: operation_ids.move()}
+            options: canonical_pass.Options{adapter_mode: decisions_sys.get(environment_names.ENV_JET_ADAPTER_MODE) ?? "", operation_ids: ^^operation_ids}
             sources: request.authorized_sources
             compiler_threads: request.compiler_threads.copy()
             front: lowering_inputs2(request, None)!
@@ -233,7 +232,7 @@ host8: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
             if front.compile.internal_problem == .Val(problem) {
                 finish4(job, ice2(problem))
             }
-            inputs: front.inputs.move() ?? finish4(job, ice2("the checked compile of `{job.file}` has no lowering inputs"))
+            inputs: ^^front.inputs ?? finish4(job, ice2("the checked compile of `{job.file}` has no lowering inputs"))
             if inputs.entry_key == None {
                 finish4(job, build_failed("`{job.file}` has no `run: fn` to optimize", "the IR optimizer reports the program reachable from its `run: fn`", "add `run: fn()` to the file, or check it with `jet check {job.file}`", job.color))
             }

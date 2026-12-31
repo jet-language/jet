@@ -333,7 +333,7 @@ priv JSONDynSink: struct {
 
     finish_value: fn(^self, val: ^^Dyn) {
         if self.depth == 0 {
-            self.root = val.move()
+            self.root = ^^val
             self.has_root = true
             return
         }
@@ -345,11 +345,11 @@ priv JSONDynSink: struct {
             self.frames[top].has_pending_key = false
             self.frames[top].saw_colon = false
             self.frames[top].pending_dup_pos = -1
-            if dup_pos >= 0 { self.frames[top].entries[dup_pos].value = val.move() } else {
+            if dup_pos >= 0 { self.frames[top].entries[dup_pos].value = ^^val } else {
                 if self.frames[top].positions.len() > 0 {
                     _: self.frames[top].positions.add(name.copy(), self.frames[top].entries.len())
                 }
-                self.frames[top].entries.push({key: name, value: val.move()})
+                self.frames[top].entries.push({key: name, value: ^^val})
                 self.frames[top].first_offsets.push(key_start)
             }
         } else { self.frames[top].items.push(^^val) }
@@ -450,14 +450,14 @@ priv JSONDynSink: struct {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
                     if frame.pushed_path { ^_: self.path.pop() }
-                    self.finish_value(stream.object_from_entries(frame.entries.move()))
+                    self.finish_value(stream.object_from_entries(^^frame.entries))
                 }
                 kind == LEFTBRACKET_KIND -> { self.open_container(false, start) }
                 kind == RIGHTBRACKET_KIND -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
                     if frame.pushed_path { ^_: self.path.pop() }
-                    self.finish_value(Dyn.Array(frame.items.move()))
+                    self.finish_value(Dyn.Array(^^frame.items))
                 }
                 kind == COLON_KIND -> {
                     top: self.depth - 1
@@ -749,7 +749,7 @@ priv parse_document: fn(text: String, sink: ^JSONDynSink) EncodingError! {
 priv json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int) -> Dyn EncodingError! {
     ^sink: new_sink(text, allow_duplicates, max_depth, max_item_bytes, false)
     parse_document(text, ^sink)!
-    Ok(sink.root.move())
+    Ok(^^sink.root)
 }
 
 // Document.parse_into has already validated every token, including skipped

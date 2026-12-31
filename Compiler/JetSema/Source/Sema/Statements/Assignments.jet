@@ -156,8 +156,8 @@ stmt_transaction_written_roots: fn(ast_names: names.NameTable, tables: foundatio
 
 // Exchanges the body's marks of written bindings with `written`.
 stmt_transaction_swap_written: fn(state: ^shared3.OwnershipState, written: ^[Int:Bool]) {
-    held: state.mutated_starts.move()
-    state.mutated_starts = written.move()
+    held: ^^state.mutated_starts
+    state.mutated_starts = ^^written
     written = held
 }
 
@@ -922,7 +922,7 @@ stmt_swizzle_path: fn(ast_names: names.NameTable, tables: foundation.ASTTables, 
         inner: index_view.base
         index: index_view.index
         span: index_view.span
-        kind: index_view.kind.move()
+        kind: ^^index_view.kind
         base: stmt_swizzle_path(ast_names, tables, ^own, inner) ?? return None
         at: stmt_swizzle_path(ast_names, tables, ^own, index) ?? return None
         return Val(views.ast_add_expr_index(^own, base, at, span, kind, foundation.AST_NODE_GENERATED))
@@ -1025,7 +1025,7 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         }
         steps.push(shared3.arena_adopt(program.registration_graph.interner, ^check.context, checked))
         set: foundation.HandleOp.DynSetPath{keys: keys, site: site, location: shared3.expression_panic_location(environment, program, check.scopes, span)}
-        value: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_UNIT, foundation.NodeKind.HandleMethod{receiver: root, operation: set, args: steps.move()}, span)
+        value: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_UNIT, foundation.NodeKind.HandleMethod{receiver: root, operation: set, args: ^^steps}, span)
         dyn_span: foundation.Span{start: span.start, end: overlay.ast_over_expr_span(tables, check.tables_own, expr).end}
         stmt_record_place_module_storage_write(^type_delta, tables, target, dyn_span, program, environment, ^check)
         return Val(shared3.TStmt.ExprStmt{value: value, span: dyn_span})
@@ -1159,13 +1159,13 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     ^flat_write: foundation.NodeKind?{None}
     if place.kind == .Flat(at) {
         read_kind: body_mod.kind_at(check.context.arena.tree, at - check.context.arena.tree.node_base)
-        if read_kind.move() == .Index(base, index, kind, _, checked_call, location) {
+        if ^^read_kind == .Index(base, index, kind, _, checked_call, location) {
             flat_write = Val(foundation.NodeKind.Index{base: base, index: index, kind: kind, access: foundation.AccessConvention.Write, checked_call: checked_call, location: location})
         }
     }
-    if flat_write.move() == .Val(write_kind) {
+    if ^^flat_write == .Val(write_kind) {
         write: shared3.node2(program.registration_graph.interner, ^check.context, place.ty, ^^write_kind, place.span)
-        place.kind = write.kind.move()
+        place.kind = ^^write.kind
     }
     if place.kind == {
         .Index(base, index, kind, _, checked_call, location) -> {
@@ -1228,7 +1228,7 @@ stmt_link_rewrite: fn(ast_names: names.NameTable, tables: foundation.ASTTables, 
         base: index_view.base
         index: index_view.index
         span: index_view.span
-        kind: index_view.kind.move()
+        kind: ^^index_view.kind
         id: index_view.id
         // copy: `name` is a read parameter every rewritten level reads
         if kind == foundation.IndexKind.Link { return Val(foundation.ast_add_expr_ident(^own, name, span, foundation.AST_NODE_GENERATED)) }
@@ -1273,7 +1273,7 @@ stmt_link_step_rewrite: fn(ast_names: names.NameTable, tables: foundation.ASTTab
     if foundation.ast_over_expr_kind(tables, own, chain) == .Index {
         index_view: foundation.ast_over_expr_index(tables, own, chain)
         index_base: stmt_link_step_rewrite(ast_names, tables, ^own, index_view.base, name) ?? return None
-        return Val(views.ast_add_expr_index(^own, index_base, index_view.index, index_view.span, index_view.kind.move(), index_view.id))
+        return Val(views.ast_add_expr_index(^own, index_base, index_view.index, index_view.span, ^^index_view.kind, index_view.id))
     }
     if foundation.ast_over_expr_kind(tables, own, chain) == .OptField {
         opt_field_view: foundation.ast_over_expr_opt_field(tables, own, chain)
@@ -1614,8 +1614,8 @@ stmt_transaction_lvalue_root: fn(ast_names: names.NameTable, tables: foundation.
 stmt_check_transaction: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, body: [foundation.StmtNode], implicit: Bool, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TStmt? {
     checked: stmt_check_transaction_core(^type_delta, tables, body, None, true, foundation.type_none(), implicit, span, program, environment, ^check, false)
     if !checked.complete { return None }
-    if checked.inside_transaction { return Val(TStmt.Region{body: checked.stmts.move(), span: span}) }
-    Val(TStmt.Transact{snapshots: checked.snapshots.move(), stm: checked.stm.move(), body: checked.stmts.move(), span: span})
+    if checked.inside_transaction { return Val(TStmt.Region{body: ^^checked.stmts, span: span}) }
+    Val(TStmt.Transact{snapshots: ^^checked.snapshots, stm: ^^checked.stm, body: ^^checked.stmts, span: span})
 }
 
 stmt_check_transaction_core: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, body: [foundation.StmtNode], tail: foundation.ExprNode?, is_value_block: Bool, expected: foundation.TypeID, implicit: Bool, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, carrier_root: Bool) -> TransactionBlockResult {
@@ -1653,7 +1653,7 @@ stmt_check_transaction_core: fn(type_delta: ^[foundation.InternerDelta], tables:
     check.scopes.transaction_wall_depth = previous_transaction_wall_depth
     if !nested.complete { return failed_result }
     if inside_transaction {
-        return TransactionBlockResult{snapshots: [foundation.TTransactionSnapshot]{}, stm: None, inside_transaction: true, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
+        return TransactionBlockResult{snapshots: [foundation.TTransactionSnapshot]{}, stm: None, inside_transaction: true, stmts: ^^nested.stmts, tail: ^^nested.tail, complete: true}
     }
     stmt_transaction_written_roots(ast_names, tables, check.tables_own, all_stmts, written, check.scopes, ^roots)
     stmt_transaction_snapshots(^type_delta, roots, assigned, program, environment, ^check, ^snapshots)
@@ -1662,7 +1662,7 @@ stmt_check_transaction_core: fn(type_delta: ^[foundation.InternerDelta], tables:
     if stmt_tree_statements_touch_shared(type_delta, nested.stmts, program, environment, check) || tail_touches_shared {
         stm = Val(stmt_transaction_stm_local(program.registration_graph.interner, ^type_delta, span))
     }
-    TransactionBlockResult{snapshots: snapshots, stm: stm, inside_transaction: false, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
+    TransactionBlockResult{snapshots: snapshots, stm: stm, inside_transaction: false, stmts: ^^nested.stmts, tail: ^^nested.tail, complete: true}
 }
 
 stmt_check_defer_close: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, close: foundation.ExprNode, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TStmt? {

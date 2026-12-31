@@ -862,7 +862,7 @@ value_loop_requires_route: fn(tables: foundation.ASTTables, own: foundation.ASTT
             if foundation.ast_over_expr_kind(tables, own, callee) == {
                 .Lambda -> {
                     lambda_view: foundation.ast_over_expr_lambda(tables, own, callee)
-                    lambda: lambda_view.lambda.move()
+                    lambda: ^^lambda_view.lambda
                     return lambda.meta.result_loop && lambda.meta.requires_exhaustion_route && !lambda.meta.exhaustion_route_attached
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
@@ -973,7 +973,7 @@ value_loop_attach_fallback: fn(ast_names: names_mod.NameTable, tables: foundatio
             if foundation.ast_over_expr_kind(tables, check.tables_own, callee) == {
                 .Lambda -> {
                     lambda_view: foundation.ast_over_expr_lambda(tables, check.tables_own, callee)
-                    lambda: lambda_view.lambda.move()
+                    lambda: ^^lambda_view.lambda
                     ^updated_lambda: lambda
                     if !updated_lambda.meta.result_loop || !updated_lambda.meta.requires_exhaustion_route {
                         return None
@@ -1146,7 +1146,7 @@ expression_or_fallback_route: fn(type_delta: ^[foundation.InternerDelta], tables
         loop owned_facts.len() > 0 {
             fact: owned_facts.pop() ?? break
             if fact.places.len() > 0 {
-                owner_facts.push(shared3.OwnershipCallViewFact{output_path: shared3.stmt_view_owner_path(fact.slot), access: fact.access.copy(), places: fact.places.move()})
+                owner_facts.push(shared3.OwnershipCallViewFact{output_path: shared3.stmt_view_owner_path(fact.slot), access: fact.access.copy(), places: ^^fact.places})
             }
         }
         if owner_facts.len() > 0 {
@@ -1759,7 +1759,7 @@ expression_check_pattern_condition: fn(type_delta: ^[foundation.InternerDelta], 
     }
     subj: replace(^checked.subject, checked_subject)
     coverage_subject: shared3.TExpr{ty: subj.ty, kind: shared3.TExprKind.Flat{index: -1}, span: subj.span}
-    ^tested: checked.pattern.move()
+    ^tested: ^^checked.pattern
     tested.bindings = facts
     coverage_pattern: shared3.TPattern{shape: tested.shape.copy(), bindings: [foundation.TPatternBindingFact]{}, enum_type: tested.enum_type.copy(), position: tested.position, mutable: tested.mutable, boxed: tested.boxed}
     value: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.PatternMatches{subject: coverage_subject, pattern: coverage_pattern}, span)
@@ -1983,7 +1983,7 @@ expression_or_binding_test: fn(ast_names: names_mod.NameTable, tables: foundatio
         field_value: expression_or_binding_val(field, name.span, ^check)
         field_pattern: expression_or_binding_pattern(ast_names, shared3.check_name_text(ast_names, check.context, name.name), name.span, name.span, ^check)
         unpack: views.ast_add_expr_pattern_test(^check.tables_own, field_value, field_pattern, name.span, foundation.AST_NODE_GENERATED)
-        test = views.ast_add_expr_binary(^check.tables_own, foundation.BinOp.And, test.move(), unpack, span, foundation.AST_NODE_GENERATED)
+        test = views.ast_add_expr_binary(^check.tables_own, foundation.BinOp.And, test, unpack, span, foundation.AST_NODE_GENERATED)
     }
     test
 }
@@ -2168,7 +2168,7 @@ expression_if_hoisted: fn(type_delta: ^[foundation.InternerDelta], tables: found
     binding_stmt: binding ?? return None
     table: checked ?? return None
     table_ty: table.ty
-    Val(shared3.expr_inline_node(program.registration_graph.interner, ^check.context, table_ty, [shared3.TStmt]{binding_stmt, shared3.TStmt.ExprStmt{value: table.move(), span: span}}, span))
+    Val(shared3.expr_inline_node(program.registration_graph.interner, ^check.context, table_ty, [shared3.TStmt]{binding_stmt, shared3.TStmt.ExprStmt{value: ^^table, span: span}}, span))
 }
 
 // A multi-arm table (`if x == { None -> a  Val(v) -> b }`) reads as an `if`
@@ -2585,8 +2585,8 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     // Coverage reads the original arms. Only now consume them into the tree.
     joined_then: replace(^converted_then, None) ?? expression_lift_into_carrier(program.registration_graph.interner, type_delta, ^^then_checked, lift)
     joined_else: replace(^converted_else, None) ?? expression_lift_into_carrier(program.registration_graph.interner, type_delta, ^^else_checked, lift)
-    condition_tree: replace(^condition_check.pattern_tree, None) ?? shared3.TIfCond.Plain{value: checked.move()}
-    value: shared3.tree_node(program.registration_graph.interner, type_delta, result_ty, shared3.TExprKind.IfExpr{cond: condition_tree.move(), then_body: replace(^then_result.value, [shared3.TStmt]{}), then_value: joined_then.move(), else_body: replace(^else_result.value, [shared3.TStmt]{}), else_value: joined_else.move()}, span)
+    condition_tree: replace(^condition_check.pattern_tree, None) ?? shared3.TIfCond.Plain{value: ^^checked}
+    value: shared3.tree_node(program.registration_graph.interner, type_delta, result_ty, shared3.TExprKind.IfExpr{cond: ^^condition_tree, then_body: replace(^then_result.value, [shared3.TStmt]{}), then_value: ^^joined_then, else_body: replace(^else_result.value, [shared3.TStmt]{}), else_value: ^^joined_else}, span)
     shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
@@ -2611,7 +2611,7 @@ priv expression_type_table_check_arm: fn(type_delta: ^[foundation.InternerDelta]
     if !shared3.stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arm_body) && checked.ty != never {
         reaching.push(path)
     }
-    body_value: body.value.move()
+    body_value: ^^body.value
     body.value = [shared3.TStmt]{}
     arm_bodies.push(body_value)
     arm_values.push(checked)
@@ -2723,9 +2723,9 @@ expression_if_carrier: fn(type_table: foundation.Interner, type_delta: [foundati
 }
 
 expression_lift_into_carrier: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^shared3.TExpr, carrier: foundation.TypeID) -> shared3.TExpr {
-    if foundation.type_is_none(carrier) || foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, value.ty), foundation.types_syntax(type_table, type_delta, carrier)) { return value.move() }
+    if foundation.type_is_none(carrier) || foundation.type_identity_equal(foundation.types_syntax(type_table, type_delta, value.ty), foundation.types_syntax(type_table, type_delta, carrier)) { return ^^value }
     span: value.span
-    shared3.tree_node(type_table, type_delta, carrier, shared3.TExprKind.Ok{value: value.move()}, span)
+    shared3.tree_node(type_table, type_delta, carrier, shared3.TExprKind.Ok{value: ^^value}, span)
 }
 
 shared3: module {
@@ -3015,7 +3015,8 @@ expression_result_call_takes_field: fn(ast_names: names_mod.NameTable, tables: f
 expression_result_call_payload: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, call: foundation.Call, check: ^BodyCheck) -> foundation.ExprNode {
     if call.args.len() != 1 { return views.ast_add_expr_unit(^check.tables_own, call.name_span, foundation.AST_NODE_GENERATED) }
     argument: call.args[0]
-    if argument.convention == foundation.AccessConvention.Move && foundation.ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident {
+    argument_takes: argument.convention == foundation.AccessConvention.Move || (if argument.mark == .Val(m) { m.access == foundation.PlaceAccess.Take } else { false })
+    if argument_takes && foundation.ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident {
         if ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, argument.expr, check.scopes) == .Val(root) {
             if !ownership_binding_is_borrowed_param(root) {
                 return views.ast_add_expr_place(^check.tables_own, argument.expr, foundation.PlaceAccess.Take, argument.span, foundation.AST_NODE_GENERATED)
@@ -3172,7 +3173,7 @@ expression_carrier_success_enum: fn(type_delta: ^[foundation.InternerDelta], tab
 // call root's failure propagates as it does anywhere else, and the patterns
 // test the enum value.
 expression_carrier_case_subject: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, subject: foundation.ExprNode, carrier: ^^TExpr?, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    checked: carrier.move() ?? return None
+    checked: ^^carrier ?? return None
     expression_auto_propagate(^type_delta, tables, subject, checked, foundation.type_none(), program, environment, ^check)
 }
 
@@ -3344,7 +3345,7 @@ failure_source_declares_failure: fn(type_delta: ^[foundation.InternerDelta], tab
 // appended. An edge is new when interning it into `seen` adds a name.
 failure_union_edges_once: fn(edges: ^^[String]) -> [String] {
     ^seen: names_mod.name_table_sized(edges.len() * 2)
-    once: [loop edge in edges.move() {
+    once: [loop edge in ^^edges {
         known: names_mod.name_count(seen)
         ^_: names_mod.name_intern(^seen, edge)
         if names_mod.name_count(seen) == known { skip }
@@ -3585,7 +3586,7 @@ expression_auto_propagate: fn(type_delta: ^[foundation.InternerDelta], tables: f
     id: overlay.ast_over_expr_id(tables, check.tables_own, expr)
     written: id != foundation.AST_NODE_GENERATED && id == check.context.failure_mark_written
     if !expression_auto_propagates(type_delta, program.registration_graph.interner, value.ty, expected, check.context, environment.definition_module != "" || written) {
-        return Val(value.move())
+        return Val(^^value)
     }
     span: overlay.ast_over_expr_span(tables, check.tables_own, expr)
     method_callee: failure_method_callee(^type_delta, value, program, environment, check)
@@ -3601,7 +3602,7 @@ expression_auto_propagate: fn(type_delta: ^[foundation.InternerDelta], tables: f
     }
     expression_record_propagated_views(^type_delta, tables, expr, value.ty, span, program, environment, ^check)
     location: expression_panic_location(environment, program, check.scopes, span)
-    propagated: tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: value.move(), note: None, convert: conversion, file: location.file.copy(), line: location.line, function: location.function.copy()}, span)
+    propagated: tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: ^^value, note: None, convert: conversion, file: location.file.copy(), line: location.line, function: location.function.copy()}, span)
     expr_expected_owned(^type_delta, ^^propagated, expected, environment, program, ^check.diagnostics)
 }
 
@@ -3745,7 +3746,7 @@ expression_try: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         ownership_fork_close(^check.state, context_fork)
         note: checked_note ?? return None
         location: expression_panic_location(environment, program, check.scopes, span)
-        tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: inner, note: Val(note), convert: try_conversion, file: location.file.move(), line: location.line, function: location.function.move()}, span)
+        tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: inner, note: Val(note), convert: try_conversion, file: ^^location.file, line: location.line, function: ^^location.function}, span)
     } else {
         failure: expression_failure_carrier(program.registration_graph.interner, type_delta, inner.ty)
         tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.Try{value: inner, conversion: try_conversion, failure: failure}, span)

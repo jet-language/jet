@@ -91,7 +91,7 @@ priv rule_quote_fill: fn(node: ^foundation.TComptimeValue, quotes: ^[RuleQuote],
 priv rule_quote_copy: fn(value: foundation.TComptimeValue, quotes: ^[RuleQuote]) -> foundation.TComptimeValue {
     ^out: value.copy()
     if quotes.len() > 0 { rule_quote_fill(^out, ^quotes, false) }
-    out.move()
+    ^^out
 }
 
 // One built node: its ExprInfo value and the type it carries (none when
@@ -110,7 +110,7 @@ RuleExprFuncRef: struct {
 
 // Consume the node wrapper when the parent only needs its quoted value.
 priv rule_expr_take: fn(node: ^^RuleExprNode) -> foundation.TComptimeValue {
-    node.value.move()
+    ^^node.value
 }
 
 priv rule_expr_function_row: fn(graph: shared3.RegistrationGraph, m: Int, name: String, hash: Int) -> Int? {
@@ -223,7 +223,7 @@ priv rule_expr_push_func: fn(type_delta: ^[foundation.InternerDelta], name: Stri
                 scope.quotes.push(RuleQuote{
                     known: known, first: first, end: scope.reads.len(),
                     active: scope.active_fns.copy(), names: scope.names.copy(),
-                    types: scope.types.copy(), lets: scope.lets.copy(), value: lambda.move(),
+                    types: scope.types.copy(), lets: scope.lets.copy(), value: ^^lambda,
                 })
             } else {
                 body.push(^^lambda)
@@ -442,7 +442,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         base: rule_expr_node(^type_delta, tables, field.base, foundation.type_none(), ^scope, program, environment, check)
         member: foundation.ast_over_name_text(names, own, field.member)
         ty: rule_expr_field_type(^type_delta, tables, base.ty, member, program, environment, check)
-        args.push(base.value.move())
+        args.push(^^base.value)
         if allow_fn_ref && foundation.type_is_none(ty) && foundation.ast_over_expr_kind(tables, own, field.base) == .Ident && (foundation.type_is_none(known) || foundation.types_view(program.registration_graph.interner, type_delta, known) == .Fn(_, _, _, _, _, _)) {
             mod_alias: foundation.ast_over_name_text(names, own, foundation.ast_over_expr_ident(tables, own, field.base).name)
             ^_: rule_expr_push_func(^type_delta, member, mod_alias, known, span, ^scope, program, environment, check, "fn_body", ^args)
@@ -456,8 +456,8 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         logical: binary.op == foundation.BinOp.And || binary.op == foundation.BinOp.Or
         compares: binary.op == foundation.BinOp.Eq || binary.op == foundation.BinOp.Ne || binary.op == foundation.BinOp.Lt || binary.op == foundation.BinOp.Gt || binary.op == foundation.BinOp.Le || binary.op == foundation.BinOp.Ge
         ty: if logical || compares { foundation.TYPE_ID_BOOL } else if binary.op == foundation.BinOp.Compare { foundation.type_none() } else { left.ty }
-        args.push(left.value.move())
-        args.push(right.value.move())
+        args.push(^^left.value)
+        args.push(^^right.value)
         return rule_expr_built(^type_delta, program, environment, "Binary", shared3.expr_binary_name(binary.op), ty, span, scope.file, ^args)
     }
     if kind == .CompareChain {
@@ -479,17 +479,17 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         loop i < chain.ops.len() && i + 1 < operands.len() {
             left: replace(^operands[i], foundation.TComptimeValue.Unit)
             right: if i + 1 < chain.ops.len() && i + 2 < operands.len() { rule_quote_copy(operands[i + 1], ^scope.quotes) } else { replace(^operands[i + 1], foundation.TComptimeValue.Unit) }
-            ^next_pair: [foundation.TComptimeValue]{left.move(), right.move()}
+            ^next_pair: [foundation.TComptimeValue]{^^left, ^^right}
             link: rule_expr_value(^type_delta, program, environment, "Binary", shared3.expr_binary_name(chain.ops[i]), foundation.TYPE_ID_BOOL, span, scope.file, ^next_pair)
             if i == 0 {
-                acc = link.move()
+                acc = ^^link
             } else {
-                ^and_args: [foundation.TComptimeValue]{replace(^acc, foundation.TComptimeValue.Unit), link.move()}
+                ^and_args: [foundation.TComptimeValue]{replace(^acc, foundation.TComptimeValue.Unit), ^^link}
                 acc = rule_expr_value(^type_delta, program, environment, "Binary", "&&", foundation.TYPE_ID_BOOL, span, scope.file, ^and_args)
             }
             i += 1
         }
-        return RuleExprNode{value: acc.move(), ty: foundation.TYPE_ID_BOOL}
+        return RuleExprNode{value: ^^acc, ty: foundation.TYPE_ID_BOOL}
     }
     if kind == .Unary {
         unary: foundation.ast_over_expr_unary(tables, own, expression)
@@ -500,7 +500,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
             .Complement -> "~"
         }
         ty: if unary.op == foundation.UnOp.Not { foundation.TYPE_ID_BOOL } else { operand.ty }
-        args.push(operand.value.move())
+        args.push(^^operand.value)
         return rule_expr_built(^type_delta, program, environment, "Unary", text, ty, span, scope.file, ^args)
     }
     if kind == .Call {
@@ -542,7 +542,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         method_name: foundation.ast_over_name_text(names, own, method.method)
         recv_node: rule_expr_node(^type_delta, tables, method.receiver, foundation.type_none(), ^scope, program, environment, check)
         recv_ty: recv_node.ty
-        args.push(recv_node.value.move())
+        args.push(^^recv_node.value)
         loop type_arg in method.owner_type_args {
             ^empty_ota: [foundation.TComptimeValue]{}
             args.push(rule_expr_value(^type_delta, program, environment, "Other", "type_arg:{foundation.type_name(type_arg)}", foundation.type_none(), method.method_span, scope.file, ^empty_ota))
@@ -875,7 +875,7 @@ rule_expr_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         init_span: overlay.ast_over_expr_source_span(tables, own, binding.init)
         ty: value.ty
         name: foundation.ast_over_name_text(names, own, binding.name)
-        ^operand: [foundation.TComptimeValue]{value.value.move()}
+        ^operand: [foundation.TComptimeValue]{^^value.value}
         built: rule_expr_value(^type_delta, program, environment, "Let", name, ty, foundation.Span{start: binding.name_span.start, end: init_span.end}, scope.file, ^operand)
         scope.names.push(^^name)
         scope.types.push(ty)
@@ -889,7 +889,7 @@ rule_expr_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
             val: rule_expr_node(^type_delta, tables, assign_view.value, foundation.type_none(), ^scope, program, environment, check)
             ^empty: [foundation.TComptimeValue]{}
             name_node: rule_expr_value(^type_delta, program, environment, "Name", foundation.ast_over_name_text(names, own, local_name), val.ty, local_span, scope.file, ^empty)
-            ^assign_args: [foundation.TComptimeValue]{name_node.move(), val.value.move()}
+            ^assign_args: [foundation.TComptimeValue]{^^name_node, ^^val.value}
             return rule_expr_value(^type_delta, program, environment, "Other", "assign", foundation.type_none(), span, scope.file, ^assign_args)
         }
         ^no_args: [foundation.TComptimeValue]{}
@@ -909,7 +909,7 @@ rule_expr_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         loop arm in switch_view.arms {
             cond_node: rule_expr_take(rule_expr_node(^type_delta, tables, arm.cond, foundation.type_none(), ^scope, program, environment, check))
             body_node: rule_expr_block(^type_delta, tables, arm.body, foundation.type_none(), arm.span, ^scope, program, environment, check)
-            ^arm_args: [foundation.TComptimeValue]{cond_node.move(), body_node.move()}
+            ^arm_args: [foundation.TComptimeValue]{^^cond_node, ^^body_node}
             sw_args.push(rule_expr_value(^type_delta, program, environment, "Other", "arm", foundation.type_none(), arm.span, scope.file, ^arm_args))
         }
         if switch_view.else_body == .Val(else_stmts) {
@@ -993,7 +993,7 @@ rule_expr_target_value: fn(module_name: String, canonical_name: String, markers:
     foundation.TComptimeValue.Struct{type_name: "CallTargetRef", fields: [comptime_mod.TComptimeField]{
         comptime_mod.TComptimeField{name: "module", value: foundation.TComptimeValue.String{value: "{module_name}"}},
         comptime_mod.TComptimeField{name: "name", value: foundation.TComptimeValue.String{value: "{canonical_name}"}},
-        comptime_mod.TComptimeField{name: "markers", value: foundation.TComptimeValue.List{values: markers.move()}},
+        comptime_mod.TComptimeField{name: "markers", value: foundation.TComptimeValue.List{values: ^^markers}},
     }}
 }
 
@@ -1174,7 +1174,7 @@ priv rule_target_cache_validate: fn(graph: shared3.RegistrationGraph, cache: ^sh
         cache.module_by_name = RuleModuleIndex{}
         cache.functions = shared3.ComptimeRuleIndex{}
         cache.marker_registries = [shared3.MarkerRegistry?]{}
-        cache.registry = Val(stamp.move())
+        cache.registry = Val(^^stamp)
     }
     cache.floor = Val(now)
 }
@@ -1418,7 +1418,7 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
                     return handles[idx]
                 }
             }
-            raw_args: call.args.move()
+            raw_args: ^^call.args
             call.args = rule_lowered_copy_call_args(src, raw_args, ^dst, splice_name, handles)
             return foundation.ast_add_expr_call(^dst, call, foundation.AST_NODE_GENERATED)
         }
@@ -1455,7 +1455,7 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
             ^parts: [foundation.StrPart]{}
             loop raw_parts.len() > 0 {
                 part: raw_parts.pop() ?? break
-                next_part: if part.move() == {
+                next_part: if ^^part == {
                     .Lit(text) -> foundation.StrPart.Lit{text: text}
                     .Interp(inner, format) -> foundation.StrPart.Interp{expr: rule_lowered_copy_expr(src, inner, ^dst, splice_name, handles), format: format}
                     .Byte(value) -> foundation.StrPart.Byte{value: value}
@@ -1489,7 +1489,7 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
             base: rule_lowered_copy_expr(src, view.base, ^dst, splice_name, handles)
             idx: rule_lowered_copy_expr(src, view.index, ^dst, splice_name, handles)
             span: view.span
-            return views.ast_add_expr_index(^dst, base, idx, span, view.kind.move(), foundation.AST_NODE_GENERATED)
+            return views.ast_add_expr_index(^dst, base, idx, span, ^^view.kind, foundation.AST_NODE_GENERATED)
         }
         .Slice -> {
             view: foundation.ast_expr_slice(src, expr)
@@ -1542,7 +1542,7 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
             val: rule_lowered_copy_expr(src, view.value, ^dst, splice_name, handles)
             span: view.span
             is_option: view.is_option
-            return views.ast_add_expr_try(^dst, val, span, view.conversion.move(), ctx, is_option, foundation.AST_NODE_GENERATED)
+            return views.ast_add_expr_try(^dst, val, span, ^^view.conversion, ctx, is_option, foundation.AST_NODE_GENERATED)
         }
         .OrFallback -> {
             view: foundation.ast_expr_or_fallback(src, expr)
@@ -1579,8 +1579,8 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
         .TypedLit -> {
             view: foundation.ast_expr_typed_lit(src, expr)
             span: view.span
-            head: view.head.move()
-            body: if view.body.move() == {
+            head: ^^view.head
+            body: if ^^view.body == {
                 .Fields(fields) -> foundation.TypedLitBody.Fields{fields: [loop f in fields { foundation.ExprField{name: f.name, name_span: f.name_span, value: rule_lowered_copy_expr(src, f.value, ^dst, splice_name, handles)} }]}
                 .Elements(elems) -> foundation.TypedLitBody.Elements{elements: [loop el in elems { rule_lowered_copy_expr(src, el, ^dst, splice_name, handles) }]}
                 .Entries(entries) -> foundation.TypedLitBody.Entries{entries: [loop e in entries { foundation.ExprPair{key: rule_lowered_copy_expr(src, e.key, ^dst, splice_name, handles), value: rule_lowered_copy_expr(src, e.value, ^dst, splice_name, handles)} }]}
@@ -1604,7 +1604,7 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
             view: foundation.ast_expr_tuple_lit(src, expr)
             fields: [loop f in view.fields { foundation.TupleField{name: f.name, value: rule_lowered_copy_expr(src, f.value, ^dst, splice_name, handles)} }]
             span: view.span
-            return views.ast_add_expr_tuple_lit(^dst, fields, span, view.ty.move(), foundation.AST_NODE_GENERATED)
+            return views.ast_add_expr_tuple_lit(^dst, fields, span, ^^view.ty, foundation.AST_NODE_GENERATED)
         }
         .Pipe -> {
             view: foundation.ast_expr_pipe(src, expr)
@@ -1629,7 +1629,7 @@ rule_lowered_copy_expr: fn(src: foundation.ASTTables, expr: foundation.ExprNode,
             alias_span: view.alias_span
             addr: rule_lowered_copy_expr(src, view.addr, ^dst, splice_name, handles)
             span: view.span
-            return views.ast_add_expr_ptr_from_addr(^dst, alias, alias_span, view.elem.move(), addr, span, foundation.AST_NODE_GENERATED)
+            return views.ast_add_expr_ptr_from_addr(^dst, alias, alias_span, ^^view.elem, addr, span, foundation.AST_NODE_GENERATED)
         }
         .Copy -> {
             view: foundation.ast_expr_copy(src, expr)
@@ -1898,7 +1898,7 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
     }
     ^body_stmts: [foundation.StmtNode]{}
     if parsed.program.items.pop() == .Val(.Func(func)) {
-        body_stmts = func.body.move()
+        body_stmts = ^^func.body
     } else {
         check.diagnostics.push(shared3.error2("E0916", span, "`{rule.marker}.lower` produced a template with no body", "a lowering template must expand to statements ending in the replacement expression", "return a `#code {{ … }}` block from `{rule.marker}.lower`"))
         return None
@@ -1950,7 +1950,7 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         package_identity: "{rule_mod.package_identity}",
         module_index: module_index,
         definition_module: names_mod.module_text(graph.module_table, rule_mod.module_identity),
-        splice_roots: template.handles.move(),
+        splice_roots: ^^template.handles,
         in_splice: 0,
         bindings_start: bindings_start,
         call_span: span,
@@ -1980,7 +1980,7 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
             shared3.scope_rollback(^check.scopes, mark)
             return None
         }
-        prefix_tstmts = checked_prefix.value.move()
+        prefix_tstmts = ^^checked_prefix.value
     }
     // The tail stands where the heard call stood: a `!!` or a match that
     // claimed the call's failure claims the tail's.
@@ -2178,7 +2178,7 @@ rule_expr_info: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
 }
 
 rule_expr_publish: fn(exprs: ^[foundation.TComptimeValue], scope: ^^RuleExprScope) {
-    ^quotes: scope.quotes.move()
+    ^quotes: ^^scope.quotes
     if quotes.len() == 0 { return }
     loop i in 0..<exprs.len() {
         rule_quote_fill(^exprs[i], ^quotes, true)

@@ -2597,7 +2597,7 @@ MissingMoveMarker: struct {
         }
 
         fix: fn(self) -> String {
-            "Declare the parameter or receiver with the take mark `^^`, or call `.move()` where the value is given away."
+            "Declare the parameter or receiver with the take mark `^^`, or move the value with `^^` where it is given away."
         }
     }
 }
@@ -2740,7 +2740,7 @@ MoveWithoutMarker: struct {
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; a field of an owned name such a position receives by its plain place, which its owner keeps, so the site would copy it; or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
+            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; a field of an owned name such a position receives by its plain place, which its owner keeps, so the site would copy it; or a value with cleanup that moves where no `^^x` is written, or a std constructor consuming a borrowed value"
         }
 
         why: fn(self) -> String {
@@ -2748,7 +2748,7 @@ MoveWithoutMarker: struct {
         }
 
         fix: fn(self) -> String {
-            "Keep the value with `x.copy()`, reorder so the site is the name's last use, or write `x.move()` where a value with cleanup is handed over."
+            "Keep the value with `x.copy()`, reorder so the site is the name's last use, or write `^^x` where a value with cleanup is handed over."
         }
     }
 }
@@ -2771,7 +2771,7 @@ CopyNotSupported: struct {
         }
 
         fix: fn(self) -> String {
-            "Call `.copy()` only on a copyable value, or take the value with `.move()` instead. For a fixed array, make a separate value for every slot with `[T#N].from_fn(i -> …)`."
+            "Call `.copy()` only on a copyable value, or take the value with `^^` instead. For a fixed array, make a separate value for every slot with `[T#N].from_fn(i -> …)`."
         }
     }
 }
@@ -2984,7 +2984,7 @@ UnusedPlaceMark: struct {
         safety_class: .Opinion,
         safety_reason: "A mark on a receiver, read argument, fresh value, function item, or part does not match Jet's call-mark rules, and Jet refuses it as misleading.",
         stage: [.Parse, .Sema],
-        meaning: "A call mark or `.move()` sits where Jet does not allow one",
+        meaning: "A call mark or prefix move `^^` sits where Jet does not allow one, or `.move()` was written instead of `^^`",
         detail: true,
         structured_fix: .SourceEdit,
         no_fix: None,
@@ -2995,10 +2995,10 @@ UnusedPlaceMark: struct {
         }
 
         why: fn(self) -> String {
-            "A call writes `^` before a named argument it changes (`grow(^xs)`) and may write `^^` before a whole name it takes (`seal(^^buf)`), which ends that name even for a type that copies. Method receivers stay unmarked (`xs.push(4)`), read arguments, fresh values, and function items take no mark, a field moves with `owner.field.move()`, and a collection element stays owned by its collection."
+            "A call writes `^` before a named argument it changes (`grow(^xs)`) and writes `^^` before a name or field it moves (`seal(^^buf)`, `^^owner.field`), which ends that place even for a type that copies. Method receivers stay unmarked (`xs.push(4)`), read arguments, fresh values, and function items take no mark, `.move()` is not accepted (use `^^`), and a collection element stays owned by its collection."
         }
 
-        fix: fn(self) -> String { "Remove the mark, or write `.move()` on a movable field." }
+        fix: fn(self) -> String { "Remove the mark, or replace `.move()` with prefix `^^` (`jet fix` migrates this automatically)." }
     }
 }
 
@@ -15234,7 +15234,7 @@ ConcurrentCaptureNotOwned: struct {
         }
 
         fix: fn(self) -> String {
-            "Give it away with `.move()`, freeze it with `.freeze()`, or share it with `Shared{{{{…}}}}`"
+            "Give it away with `^^`, freeze it with `.freeze()`, or share it with `Shared{{{{…}}}}`"
         }
     }
 }
@@ -20926,7 +20926,7 @@ HiddenCopyInLoop: struct {
         stage: [.Compile],
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Hand the value over with `.move()`, keep it in its view form, or write the copy explicitly; give a growing Int a range type, a fixed width or a cap in the loop's condition.",
+        fix_next: "Hand the value over with `^^`, keep it in its view form, or write the copy explicitly; give a growing Int a range type, a fixed width or a cap in the loop's condition.",
 
         what: fn(self) -> String { "{self.operation} inside a loop" }
 
@@ -23172,7 +23172,7 @@ MethodNamedCopyOrMove: struct {
     impl Diagnostic {
         code: "E0436",
         safety_class: .Opinion,
-        safety_reason: "The function would never be called, since `.copy()`, `.move()` and `.in_place()` are the compiler's own, and Jet refuses the dead name.",
+        safety_reason: "The function would never be called, since `.copy()` and `.in_place()` are the compiler's own and `.move()` is reserved to report migration to `^^`, so Jet refuses the dead name.",
         stage: [.Parse],
         meaning: "A method is named `copy` or `move`, or a function `in_place`: the compiler's own copy, take and write window",
         detail: true,

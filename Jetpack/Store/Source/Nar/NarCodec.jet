@@ -59,17 +59,17 @@ NarByteSource: struct {
     priv next: #!Copy fn(Int) -[IO, FS, Net, Env, Time.Wait]> [U8] IOError!,
 
     file: fn(reader: ^^FileReader) -> NarByteSource {
-        ^file: reader.move()
+        ^file: ^^reader
         NarByteSource{next: fn(^file, limit: Int) { file.read_bytes(limit)! }}
     }
 
     zstd: fn(reader: ^^ZstdReader<FileReader>) -> NarByteSource {
-        ^decoder: reader.move()
+        ^decoder: ^^reader
         NarByteSource{next: fn(^decoder, limit: Int) { store_nar_zstd_read(^decoder, limit)! }}
     }
 
     reader: fn(read: ^^#!Copy fn(Int) -[IO, FS, Net, Env, Time.Wait]> [U8] IOError!) -> NarByteSource {
-        NarByteSource{next: read.move()}
+        NarByteSource{next: ^^read}
     }
 
     read: fn(self, limit: Int) -[IO, FS, Net, Env, Time.Wait]> [U8] IOError! { self.next(limit)! }
@@ -104,7 +104,7 @@ store_write_nar: fn(root: String) -> {bytes: [U8], stats: NarStats} StoreError! 
 store_write_nar_file: fn(root: String, destination: String) -> NarStats StoreError! {
     encoded: store_write_nar(root)!
     store_nar_write_atomic(destination, encoded.bytes)!
-    Ok(encoded.stats.move())
+    Ok(^^encoded.stats)
 }
 
 // Read a NAR, fully validate it, and publish the decoded tree at
@@ -112,7 +112,7 @@ store_write_nar_file: fn(root: String, destination: String) -> NarStats StoreErr
 store_read_nar: fn(bytes: [U8], destination: String) -> NarStats StoreError! {
     decoded: store_decode_nar(bytes)!
     store_nar_publish_decoded_node(decoded.node, destination)!
-    Ok(decoded.stats.move())
+    Ok(^^decoded.stats)
 }
 
 // Validate a NAR byte stream without materializing it.
@@ -376,7 +376,7 @@ store_read_nar_stream: fn(source: ^^NarByteSource, destination: String, expected
     if parent == "" { return Err(store_nar_invalid("NAR stream destination has no parent")) }
     store_nar_validate_destination_parent(parent)!
     files.create_dir_all(parent)!
-    ^reader: NarStreamReader{source: source.move(), limit: expected_nar_size + 1, bytes: 0, hasher: crypto.new(), allow_nix_store_symlinks: allow_nix_store_symlinks, nodes: 0}
+    ^reader: NarStreamReader{source: ^^source, limit: expected_nar_size + 1, bytes: 0, hasher: crypto.new(), allow_nix_store_symlinks: allow_nix_store_symlinks, nodes: 0}
     stats: if store_nar_stream_decode(^reader, destination, expected_nar_size) == {
         .Ok(value) -> value
         .Err(error) -> {

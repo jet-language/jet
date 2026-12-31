@@ -14,7 +14,7 @@ use query_text: core.text
 FileKey: struct {
     path: String,
 
-    new: fn(path: ^^String) -> FileKey { FileKey{path: path.move()} }
+    new: fn(path: ^^String) -> FileKey { FileKey{path: ^^path} }
 }
 
 QuerySubject: struct {
@@ -26,11 +26,11 @@ InputKey: struct {
     subject: QuerySubject,
 
     new: fn(name: ^^String) -> InputKey {
-        InputKey{subject: QuerySubject{is_file: false, name: name.move()}}
+        InputKey{subject: QuerySubject{is_file: false, name: ^^name}}
     }
 
     file: fn(file: ^^FileKey) -> InputKey {
-        InputKey{subject: QuerySubject{is_file: true, name: file.path.move()}}
+        InputKey{subject: QuerySubject{is_file: true, name: ^^file.path}}
     }
 }
 
@@ -39,11 +39,11 @@ QueryKey: struct {
     subject: QuerySubject,
 
     new: fn(kind: ^^String, name: ^^String) -> QueryKey {
-        QueryKey{kind: kind.move(), subject: QuerySubject{is_file: false, name: name.move()}}
+        QueryKey{kind: ^^kind, subject: QuerySubject{is_file: false, name: ^^name}}
     }
 
     for_file: fn(kind: ^^String, file: ^^FileKey) -> QueryKey {
-        QueryKey{kind: kind.move(), subject: QuerySubject{is_file: true, name: file.path.move()}}
+        QueryKey{kind: ^^kind, subject: QuerySubject{is_file: true, name: ^^file.path}}
     }
 }
 
@@ -120,7 +120,7 @@ QueryEngine: struct<T> {
         }
         self.revision += 1
         byte_count: query_text.byte_count(text)
-        self.inputs[key] = QueryInputCell{revision: self.revision, text: text.move(), byte_count: byte_count}
+        self.inputs[key] = QueryInputCell{revision: self.revision, text: ^^text, byte_count: byte_count}
         self.prune_invalid_memos(false)
         true
     }
@@ -146,7 +146,7 @@ QueryEngine: struct<T> {
             .Val(cell) -> Val(cell.text.copy())
             .None -> None
         }
-        self.record_dep(QueryDepKey{is_input: true, kind: "", subject: key.subject.move()})
+        self.record_dep(QueryDepKey{is_input: true, kind: "", subject: ^^key.subject})
         text
     }
 
@@ -157,7 +157,7 @@ QueryEngine: struct<T> {
     // Always record the parent edge, including a child served from its memo.
     query: fn(^self, key: ^^QueryKey, expected_result_kind: ^^String) -> T? {
         dep: key.copy()
-        self.record_dep(QueryDepKey{is_input: false, kind: dep.kind.move(), subject: dep.subject.move()})
+        self.record_dep(QueryDepKey{is_input: false, kind: ^^dep.kind, subject: ^^dep.subject})
         ^visiting: [QueryKey:Bool]{}
         if self.memo.get(key) == .Val(entry) {
             if entry.result_kind == expected_result_kind && self.memo_entry_valid(entry, ^visiting) {
@@ -166,7 +166,7 @@ QueryEngine: struct<T> {
             }
         }
         self.remove_memo(key)
-        self.dep_stack.push(QueryComputeFrame{key: key.move(), result_kind: expected_result_kind.move(), deps: [QueryDepKey]{}})
+        self.dep_stack.push(QueryComputeFrame{key: ^^key, result_kind: ^^expected_result_kind, deps: [QueryDepKey]{}})
         None
     }
 
@@ -199,7 +199,7 @@ QueryEngine: struct<T> {
         self.recompute_by_key[key] = generation
         self.recomputes += 1
         self.values[key] = value.copy()
-        self.memo[key] = QueryMemoEntry{deps: deps, result_kind: result_kind.move(), generation: generation}
+        self.memo[key] = QueryMemoEntry{deps: deps, result_kind: ^^result_kind, generation: generation}
         value
     }
 

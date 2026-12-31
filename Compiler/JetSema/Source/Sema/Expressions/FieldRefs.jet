@@ -363,7 +363,7 @@ key_path_chain_expr: fn(ast_names: names_mod.NameTable, root_expr: foundation.Ex
     ^current: root_expr
     loop segment in segments {
         // copy: the key path keeps its segments; each field read owns its member name.
-        current = views.ast_add_expr_field(^check.tables_own, current.move(), shared3.check_intern_name(ast_names, ^check.context, segment), span, foundation.AST_NODE_GENERATED)
+        current = views.ast_add_expr_field(^check.tables_own, current, shared3.check_intern_name(ast_names, ^check.context, segment), span, foundation.AST_NODE_GENERATED)
     }
     current
 }
@@ -449,13 +449,13 @@ key_path_value2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         reader_ast: views.ast_add_expr_lambda(^check.tables_own, reader_lambda, foundation.AST_NODE_GENERATED)
         reader_val: shared3.check_expression(^type_delta, tables, reader_ast, reader_fact.field_ty, program, environment, ^check) ?? return None
 
-        // 2. Writer: `fn(__kp_root: ^T, __kp_val: ^^V) -[]> { __kp_root.a.b = __kp_val.move() }`
+        // 2. Writer: `fn(__kp_root: ^T, __kp_val: ^^V) -[]> { __kp_root.a.b = ^^__kp_val }`
         interned_name_650_0: shared3.intern_name(program, ^check.context, "__kp_root")
         write_root: foundation.ast_add_expr_ident(^check.tables_own, interned_name_650_0, span, foundation.AST_NODE_GENERATED)
         write_place: key_path_chain_expr(program.registration_graph.interner.names, write_root, segments, span, ^check)
         interned_name_652_0: shared3.intern_name(program, ^check.context, "__kp_val")
         moved_value: foundation.ast_add_expr_ident(^check.tables_own, interned_name_652_0, span, foundation.AST_NODE_GENERATED)
-        val_moved: foundation.ast_add_expr_method_call(^check.tables_own, moved_value, names_mod.NAME_MOVE, span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, foundation.AST_NODE_GENERATED)
+        val_moved: views.ast_add_expr_place(^check.tables_own, moved_value, foundation.PlaceAccess.Take, span, foundation.AST_NODE_GENERATED)
         write_stmt: views.ast_add_stmt_assign(^check.tables_own, write_place, None, span, val_moved)
         writer_lambda: foundation.Lambda{
             take_names: [foundation.NamedSpan]{},
@@ -719,7 +719,7 @@ field_path_construct: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundat
 priv field_path_literal: fn(table: foundation.Interner, delta: [foundation.InternerDelta], fp_ty: foundation.TypeID, name_ref: ^^foundation.TFieldRef, path: ^^shared3.TExpr, span: foundation.Span) -> shared3.TExpr {
     boxed: name_ref.boxed
     shared3.tree_node(table, delta, fp_ty, shared3.TExprKind.StructLit{fields: [shared3.TStructFieldValue]{
-        shared3.TStructFieldValue{field: name_ref.move(), value: path.move(), boxed: boxed},
+        shared3.TStructFieldValue{field: ^^name_ref, value: ^^path, boxed: boxed},
     }}, span)
 }
 
@@ -748,7 +748,7 @@ priv field_path_target_field: fn(type_delta: ^[foundation.InternerDelta], fp_ty:
         }
         ^name_ref: shared3.expression_field_ref(program.registration_graph.interner, ^type_delta, name_fact.symbol, Val(owner.id), name_fact.field_ty)
         name_ref.boxed = name_fact.boxed
-        return Val(name_ref.move())
+        return Val(^^name_ref)
     }
     shared3.check_unsupported(^check.context, "invalid `FieldPath` type")
     None
@@ -770,7 +770,7 @@ priv field_path_source_field: fn(type_delta: ^[foundation.InternerDelta], ty: fo
                 name_fact: shared3.expression_struct_field_fact(^type_delta, field, owner, [loop _n in param_names { shared3.name_text2(program, check.context, _n) }], type_args, environment, program, ^check.context)
                 ^name_ref: shared3.expression_field_ref(program.registration_graph.interner, ^type_delta, name_fact.symbol, Val(owner.id), name_fact.field_ty)
                 name_ref.boxed = name_fact.boxed
-                return Val(name_ref.move())
+                return Val(^^name_ref)
             }
         }
     }
@@ -795,7 +795,7 @@ field_path_root_matches: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foun
 field_path_from_key_path: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, kp_val: ^^shared3.TExpr, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     result: shared3.field_path_try_from_key_path(^type_delta, fp_ty, ^^kp_val, span, program, environment, ^check)
     if !result.compatible { return None }
-    Val(result.value.move())
+    Val(^^result.value)
 }
 
 priv key_path_reader_fields: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> {ops_ty: foundation.TypeID, ops_ref: foundation.TFieldRef, reader_ty: foundation.TypeID, reader_ref: foundation.TFieldRef}? {
@@ -832,7 +832,7 @@ priv key_path_reader_fields: fn(type_delta: ^[foundation.InternerDelta], ty: fou
         ops_ref.boxed = ops_fact.boxed
         ^reader_ref: shared3.expression_field_ref(program.registration_graph.interner, ^type_delta, reader_fact.symbol, Val(ops_owner.id), reader_fact.field_ty)
         reader_ref.boxed = reader_fact.boxed
-        return Val({ops_ty: ops_fact.field_ty, ops_ref: ops_ref.move(), reader_ty: reader_fact.field_ty, reader_ref: reader_ref.move()})
+        return Val({ops_ty: ops_fact.field_ty, ops_ref: ^^ops_ref, reader_ty: reader_fact.field_ty, reader_ref: ^^reader_ref})
     }
     None
 }
@@ -957,7 +957,7 @@ key_path_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         if body == .Value(selector) && field_path_selector(program.registration_graph.interner.names, tables, check.tables_own, selector) {
             built: field_path_check_as(^type_delta, tables, selector, fp_type, fp_type, program, environment, ^check)
             if !built.handled { return built }
-            checked: built.value.move() ?? return SpecialCheck{handled: true, value: None}
+            checked: ^^built.value ?? return SpecialCheck{handled: true, value: None}
             return SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
         }
         return SpecialCheck{handled: false, value: None}
@@ -967,7 +967,7 @@ key_path_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     if body == .Value(selector) && field_ref_selector(program.registration_graph.interner.names, tables, check.tables_own, selector) {
         built: field_ref_check_as(^type_delta, tables, selector, kp_type, kp_type, program, environment, ^check)
         if !built.handled { return built }
-        checked: built.value.move() ?? return SpecialCheck{handled: true, value: None}
+        checked: ^^built.value ?? return SpecialCheck{handled: true, value: None}
         return SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
     }
     if body == .Value(indexed) && field_path_is_bare_chain(tables, check.tables_own, indexed) { return key_path_index_refused(tables, indexed, program, ^check) }
@@ -1122,7 +1122,11 @@ key_path_try_assign: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
         }
         ^set_value: value
         ^val_mark: expressions.CallMark?{None}
-        if foundation.ast_over_expr_kind(tables, check.tables_own, set_value) == .MethodCall && foundation.ast_over_expr_method_call(tables, check.tables_own, set_value).method == names_mod.NAME_MOVE && foundation.ast_over_expr_method_call(tables, check.tables_own, set_value).args.len() == 0 {
+        if foundation.ast_over_expr_kind(tables, check.tables_own, set_value) == .Place && foundation.ast_over_expr_place(tables, check.tables_own, set_value).access == foundation.PlaceAccess.Take {
+            moved_recv: foundation.ast_over_expr_place(tables, check.tables_own, set_value).value
+            val_mark = Val(expressions.CallMark{access: foundation.PlaceAccess.Take, span: overlay.ast_over_expr_span(tables, check.tables_own, moved_recv)})
+            set_value = moved_recv
+        } else if foundation.ast_over_expr_kind(tables, check.tables_own, set_value) == .MethodCall && foundation.ast_over_expr_method_call(tables, check.tables_own, set_value).method == names_mod.NAME_MOVE && foundation.ast_over_expr_method_call(tables, check.tables_own, set_value).args.len() == 0 {
             moved_recv: foundation.ast_over_expr_method_call(tables, check.tables_own, set_value).receiver
             val_mark = Val(expressions.CallMark{access: foundation.PlaceAccess.Take, span: overlay.ast_over_expr_span(tables, check.tables_own, moved_recv)})
             set_value = moved_recv
@@ -1271,17 +1275,17 @@ field_path_check_as: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
 field_path_extract_name_expr: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     span: value.span
     name_ref: field_path_source_field(^type_delta, value.ty, program, environment, ^check) ?? return None
-    Val(tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Field{receiver: value.move(), field: name_ref}, span))
+    Val(tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Field{receiver: ^^value, field: name_ref}, span))
 }
 
 // Resolve both fields before consuming the receiver. A failed probe must
 // leave the original tree available for later coercions and diagnostics.
 field_path_try_from_key_path: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, kp_val: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> {compatible: Bool, value: TExpr} {
-    if !field_path_root_matches(^type_delta, fp_ty, kp_val.ty, program, environment, check) { return {compatible: false, value: kp_val.move()} }
-    source: field_path_source_field(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
-    target: field_path_target_field(^type_delta, fp_ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
+    if !field_path_root_matches(^type_delta, fp_ty, kp_val.ty, program, environment, check) { return {compatible: false, value: ^^kp_val} }
+    source: field_path_source_field(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: ^^kp_val}
+    target: field_path_target_field(^type_delta, fp_ty, program, environment, ^check) ?? return {compatible: false, value: ^^kp_val}
     source_span: kp_val.span
-    name_read: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Field{receiver: kp_val.move(), field: source}, source_span)
+    name_read: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Field{receiver: ^^kp_val, field: source}, source_span)
     name_owned: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Clone{value: name_read, fact: foundation.CopyFact.Materialize}, span)
     {compatible: true, value: field_path_literal(program.registration_graph.interner, type_delta, fp_ty, ^^target, ^^name_owned, span)}
 }
@@ -1334,16 +1338,16 @@ key_path_expr_probe: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
 key_path_coerce_to_fn: fn(type_delta: ^[foundation.InternerDelta], kp_val: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     result: key_path_try_coerce_to_fn(^type_delta, foundation.type_none(), ^^kp_val, span, program, environment, ^check)
     if !result.compatible { return None }
-    Val(result.value.move())
+    Val(^^result.value)
 }
 
 key_path_try_coerce_to_fn: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, kp_val: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> {compatible: Bool, value: TExpr} {
-    fields: key_path_reader_fields(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
+    fields: key_path_reader_fields(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: ^^kp_val}
     if !foundation.type_is_none(required) && call_type_assignable(^type_delta, required, fields.reader_ty, program, environment, check) != Val(true) {
-        return {compatible: false, value: kp_val.move()}
+        return {compatible: false, value: ^^kp_val}
     }
-    ops_expr: tree_node(program.registration_graph.interner, type_delta, fields.ops_ty, TExprKind.Field{receiver: kp_val.move(), field: fields.ops_ref.move()}, span)
-    reader_expr: tree_node(program.registration_graph.interner, type_delta, fields.reader_ty, TExprKind.Field{receiver: ops_expr, field: fields.reader_ref.move()}, span)
+    ops_expr: tree_node(program.registration_graph.interner, type_delta, fields.ops_ty, TExprKind.Field{receiver: ^^kp_val, field: ^^fields.ops_ref}, span)
+    reader_expr: tree_node(program.registration_graph.interner, type_delta, fields.reader_ty, TExprKind.Field{receiver: ops_expr, field: ^^fields.reader_ref}, span)
     {compatible: true, value: tree_node(program.registration_graph.interner, type_delta, fields.reader_ty, TExprKind.Clone{value: reader_expr, fact: foundation.CopyFact.Scalar}, span)}
 }
 

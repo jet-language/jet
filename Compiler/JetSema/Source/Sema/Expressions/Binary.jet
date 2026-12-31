@@ -107,7 +107,7 @@ expr_check_binary_chain: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             ^value: expr_check_binary_operands(^type_delta, tables, level_op, level_left, level_right, level_span, levels[index].expected, checked, program, environment, ^check) ?? return None
             if shared3.core_type_uses_default_int(program.registration_graph.interner, type_delta, value.ty) { check.context.exact_int_reachable = true }
             shared3.check_record_expr_id(tables, check.tables_own, levels[index].expr, ^value, ^check.context)
-            checked = value.move()
+            checked = ^^value
         }
         index -= 1
     }
@@ -142,7 +142,7 @@ expr_operand_rechecks_effects: fn(tables: foundation.ASTTables, own: foundation.
 // stays open until the operator hook rolls the right operand's check back,
 // or anything else is checked after it.
 expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.BinOp, left: foundation.ExprNode, right: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, checked_left: ^^shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, operand_fork: ^shared3.OwnershipFork?, checked_right: shared3.TExpr?{None}) -> shared3.TExpr? {
-    ^checked_lhs: checked_left.move()
+    ^checked_lhs: ^^checked_left
     ^checked_rhs_opt: checked_right
     if checked_rhs_opt == None {
         ^rhs_expected: foundation.type_none()
@@ -189,20 +189,20 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         // when the right one is no number name, so one operator adapts one side.
         right_number: shared3.expr_number_operand_read(^type_delta, tables, right, checked_lhs.ty, false, program, environment, ^check)
         right_handled: right_number.handled
-        ^rhs_checked: right_number.value.move()
+        ^rhs_checked: ^^right_number.value
         if right_handled && rhs_checked == None { return None }
         rhs_expected_id: rhs_expected
         if !right_handled { rhs_checked = expr_check_operand(^type_delta, tables, op, right, rhs_expected_id, program, environment, ^check) }
-        checked_rhs_opt = rhs_checked.move()
+        checked_rhs_opt = ^^rhs_checked
     }
-    checked_rhs: checked_rhs_opt.move() ?? return None
+    checked_rhs: ^^checked_rhs_opt ?? return None
     if !shared3.expr_number_name_operand(tables, right, program, environment, check) {
         left_number: shared3.expr_number_operand_read(^type_delta, tables, left, checked_rhs.ty, true, program, environment, ^check)
         if left_number.handled {
             // The left operand is read again after the mark: its reads stay.
             if operand_fork != None { shared3.ownership_fork_commit(^check.state) }
             operand_fork = None
-            checked_lhs = left_number.value.move() ?? return None
+            checked_lhs = ^^left_number.value ?? return None
         }
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
@@ -239,11 +239,11 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
             if foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, value_ty)) == .Option {
                 none_right: shared3.expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right)
                 none_span: if none_right { overlay.ast_over_expr_span(tables, check.tables_own, right) } else { overlay.ast_over_expr_span(tables, check.tables_own, left) }
-                subject: if none_right { checked_lhs.move() } else { checked_rhs.move() }
+                subject: if none_right { ^^checked_lhs } else { ^^checked_rhs }
                 absent_pattern: views.ast_add_pattern_absent(^check.tables_own, none_span)
                 checked_pattern: shared3.check_pattern(^type_delta, tables, subject, absent_pattern, foundation.TPatternPosition.Arm, false, false, program, environment, ^check)
-                checked: checked_pattern.checked.move() ?? return None
-                absent: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.PatternMatches{subject: checked.subject.move(), pattern: checked.pattern.move()}, span)
+                checked: ^^checked_pattern.checked ?? return None
+                absent: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_BOOL, shared3.TExprKind.PatternMatches{subject: ^^checked.subject, pattern: ^^checked.pattern}, span)
                 if op == foundation.BinOp.Eq {
                     return shared3.expr_expected_owned(^type_delta, absent, expected, environment, program, ^check.diagnostics)
                 }
@@ -257,8 +257,8 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     equality: op == foundation.BinOp.Eq || op == foundation.BinOp.Ne
     lifted_rhs: if equality && foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == .Option { shared3.expr_optional_lift(^type_delta, checked_rhs, checked_lhs.ty, checked_rhs.ty, program, environment, check) } else { None }
     lifted_lhs: if equality && lifted_rhs == None && foundation.types_kind(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == .Option { shared3.expr_optional_lift(^type_delta, checked_lhs, checked_rhs.ty, checked_lhs.ty, program, environment, check) } else { None }
-    lhs: lifted_lhs.move() ?? checked_lhs.move()
-    rhs: lifted_rhs.move() ?? checked_rhs.move()
+    lhs: ^^lifted_lhs ?? ^^checked_lhs
+    rhs: ^^lifted_rhs ?? ^^checked_rhs
     lhs_kind: foundation.types_kind(program.registration_graph.interner, type_delta, lhs.ty)
     rhs_kind: foundation.types_kind(program.registration_graph.interner, type_delta, rhs.ty)
     plain_numeric: (lhs_kind == .Int || lhs_kind == .Float || lhs_kind == .Float32 || lhs_kind == .IntN) && (rhs_kind == .Int || rhs_kind == .Float || rhs_kind == .Float32 || rhs_kind == .IntN) && op != foundation.BinOp.And && op != foundation.BinOp.Or && op != foundation.BinOp.Div && op != foundation.BinOp.Pow
@@ -284,7 +284,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     // `a.width + 16.0`, `a.right <= b.left`: layout values combine into
     // layout values and compare into a Constraint (E2932 across axes).
     layout: shared3.expr_check_layout_binary(^type_delta, op, lhs, rhs, span, line, expected, program, environment, ^check)
-    if layout.handled { return layout.value.move() }
+    if layout.handled { return ^^layout.value }
     lhs_expected_ty: shared3.expr_expected_type(^type_delta, lhs.ty, environment, program)
     rhs_expected_ty: shared3.expr_expected_type(^type_delta, rhs.ty, environment, program)
     if shared3.is_type(program.registration_graph.interner, type_delta, lhs_expected_ty) || shared3.is_type(program.registration_graph.interner, type_delta, rhs_expected_ty) {
@@ -380,11 +380,11 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         return shared3.expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
     duration: shared3.expr_check_duration_binary(program.registration_graph.interner, ^check.context, ^type_delta, op, lhs, rhs, span)
-    if duration.move() == .Val(checked_duration) {
+    if ^^duration == .Val(checked_duration) {
         return shared3.expr_expected_owned(^type_delta, ^^checked_duration, expected, environment, program, ^check.diagnostics)
     }
     time: shared3.expr_check_time_binary(program.registration_graph.interner, ^check.context, ^type_delta, op, lhs, rhs, span, line)
-    if time.move() == .Val(checked_time) {
+    if ^^time == .Val(checked_time) {
         return shared3.expr_expected_owned(^type_delta, ^^checked_time, expected, environment, program, ^check.diagnostics)
     }
     unit_present: shared3.expr_unit_fact(type_delta, lhs.ty, environment, program) != None || shared3.expr_unit_fact(type_delta, rhs.ty, environment, program) != None || shared3.expr_unit_dimension(type_delta, lhs.ty, environment, program) != None || shared3.expr_unit_dimension(type_delta, rhs.ty, environment, program) != None
@@ -400,7 +400,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
             }
         }
         unit: shared3.expr_check_unit_binary(^type_delta, op, lhs, rhs, span, line, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
-        if unit.move() == .Val(checked_unit) {
+        if ^^unit == .Val(checked_unit) {
             return shared3.expr_expected_owned(^type_delta, ^^checked_unit, expected, environment, program, ^check.diagnostics)
         }
         return None
@@ -410,7 +410,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     if distinct_lhs != None || distinct_rhs != None {
         before: check.diagnostics.len()
         distinct: shared3.expr_check_distinct_binary(program.registration_graph.interner, type_delta, op, lhs, rhs, span, line, distinct_lhs, distinct_rhs, ^check)
-        if distinct.move() == .Val(checked_distinct) {
+        if ^^distinct == .Val(checked_distinct) {
             return shared3.expr_expected_owned(^type_delta, ^^checked_distinct, expected, environment, program, ^check.diagnostics)
         }
         if check.diagnostics.len() != before { return None }
@@ -419,14 +419,14 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         // does, and any other one reports E0109.
         comparison: shared3.check_binary(^type_delta, tables, op, lhs, rhs, span, line, program, environment, ^check)
         if comparison.handled {
-            compared: comparison.value.move() ?? return None
+            compared: ^^comparison.value ?? return None
             return shared3.expr_expected_owned(^type_delta, ^^compared, expected, environment, program, ^check.diagnostics)
         }
         check.diagnostics.push(shared3.expr_op_mismatch(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty, span))
         return None
     }
     endian_binary: shared3.expr_endian_binary(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check)
-    if endian_binary.handled { return endian_binary.value.move() }
+    if endian_binary.handled { return ^^endian_binary.value }
     // An exact number (`Decimal`, `Fraction`, `Complex`, `Quaternion`) mixed
     // with a plain operand or a different precise type takes the precise route
     // below, which lifts integers/Complex into the wider exact carrier.
@@ -468,7 +468,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         }
     }
     geometry: shared3.expr_check_geometry_binary(program.registration_graph.interner, ^check.context, ^type_delta, op, lhs, rhs, span, line, ^check.diagnostics)
-    if geometry.move() == .Val(checked_geometry) {
+    if ^^geometry == .Val(checked_geometry) {
         return shared3.expr_expected_owned(^type_delta, ^^checked_geometry, expected, environment, program, ^check.diagnostics)
     }
     if geometry_present { return None }
@@ -486,14 +486,14 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         return shared3.expr_expected_owned(^type_delta, ^^ordering_test, expected, environment, program, ^check.diagnostics)
     }
     precise: shared3.expr_check_precise_binary(program.registration_graph.interner, ^type_delta, op, lhs, rhs, span, line, ^check)
-    if precise.move() == .Val(checked_precise) {
+    if ^^precise == .Val(checked_precise) {
         return shared3.expr_expected_owned(^type_delta, ^^checked_precise, expected, environment, program, ^check.diagnostics)
     }
     if shared3.expr_precise_name(program.registration_graph.interner, type_delta, lhs.ty) != None || shared3.expr_precise_name(program.registration_graph.interner, type_delta, rhs.ty) != None {
         return None
     }
     math_value: shared3.expr_check_math_binary(program.registration_graph.interner, ^check.context, ^type_delta, op, lhs, rhs, span, line, ^check.diagnostics)
-    if math_value.move() == .Val(checked_math) {
+    if ^^math_value == .Val(checked_math) {
         return shared3.expr_expected_owned(^type_delta, ^^checked_math, expected, environment, program, ^check.diagnostics)
     }
     math_left: shared3.expr_type_base_name(program.registration_graph.interner, type_delta, lhs.ty)
@@ -503,7 +503,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
         return None
     }
     bound_operator: shared3.expr_generic_bound_operator(^type_delta, op, lhs, rhs, span, line, program, environment, check)
-    if bound_operator.move() == .Val(checked_bound) {
+    if ^^bound_operator == .Val(checked_bound) {
         return shared3.expr_expected_owned(^type_delta, ^^checked_bound, expected, environment, program, ^check.diagnostics)
     }
     if hooks && (shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, lhs.ty) || shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, rhs.ty)) {
@@ -515,7 +515,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     }
     comparison: shared3.check_binary(^type_delta, tables, op, lhs, rhs, span, line, program, environment, ^check)
     if comparison.handled {
-        compared: comparison.value.move() ?? return None
+        compared: ^^comparison.value ?? return None
         return shared3.expr_expected_owned(^type_delta, ^^compared, expected, environment, program, ^check.diagnostics)
     }
     if (op == foundation.BinOp.Add || op == foundation.BinOp.Sub || op == foundation.BinOp.Mul || op == foundation.BinOp.Div) && (shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, lhs.ty) || shared3.expr_has_numeric_overload(program.registration_graph.interner, type_delta, rhs.ty)) {
@@ -603,7 +603,7 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
     value: if ty == foundation.TYPE_ID_FLOAT || ty == foundation.TYPE_ID_FLOAT32 {
         shared3.expr_binary_node(program.registration_graph.interner, ^check.context, ty, op, overflow, line, effective_lhs, effective_rhs, span)
     } else {
-        shared3.TExpr{ty: ty, kind: shared3.TExprKind.Binary{op: op, overflow: overflow, line: line, lhs: effective_lhs.move(), rhs: effective_rhs.move()}, span: span}
+        shared3.TExpr{ty: ty, kind: shared3.TExprKind.Binary{op: op, overflow: overflow, line: line, lhs: ^^effective_lhs, rhs: ^^effective_rhs}, span: span}
     }
     shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
@@ -611,12 +611,12 @@ expr_check_binary_operands_marked: fn(type_delta: ^[foundation.InternerDelta], t
 // The common equal-type conversion keeps the operand, including its span.
 // Literal checks still apply and a tag still has to be stripped.
 expr_binary_operand_owned: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^shared3.TExpr, target: foundation.TypeID, span: foundation.Span, line: Int, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
-    if foundation.type_is_none(target) { return Val(value.move()) }
+    if foundation.type_is_none(target) { return Val(^^value) }
     if value.ty != target || foundation.types_kind(type_table, type_delta, value.ty) == foundation.TypeKind.Tagged {
         return shared3.expr_numeric_literal_conversion(type_table, type_delta, value, target, span, line, ^diagnostics)
     }
     if !shared3.expr_float_literal_fits(type_table, type_delta, value, target, span, ^diagnostics) { return None }
-    Val(value.move())
+    Val(^^value)
 }
 
 shared3: module {
@@ -636,7 +636,7 @@ expr_unary_node: fn(type_table: foundation.Interner, context: ^CheckContext, ty:
 expr_handle_node: fn(type_table: foundation.Interner, context: ^CheckContext, ty: foundation.TypeID, receiver: TExpr, operation: ^^foundation.HandleOp, args: [TExpr], span: foundation.Span) -> TExpr {
     base: arena_adopt(type_table, ^context, receiver)
     rows: body_flat_list_expr(type_table, [foundation.InternerDelta]{}, args, ^context.arena)
-    node2(type_table, ^context, ty, foundation.NodeKind.HandleMethod{receiver: base, operation: operation.move(), args: rows}, span)
+    node2(type_table, ^context, ty, foundation.NodeKind.HandleMethod{receiver: base, operation: ^^operation, args: rows}, span)
 }
 
 // `Matrix<M, K> * Matrix<K, N>` is the fallible `Matrix<M, N>` product (the

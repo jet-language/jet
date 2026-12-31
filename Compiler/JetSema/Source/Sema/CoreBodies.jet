@@ -154,7 +154,7 @@ core_body_builtin_name: fn(key: String, holder: String) -> String? {
 // since; the record is the last capture's, the check the library keeps.
 // Each table entry's offsets are written once the key and the record are.
 bytes2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], bodies: ^^[shared3.CoreBody], context: String, plain_only: Bool{false}) -> [U8] {
-    ^sorted: bodies.move()
+    ^sorted: ^^bodies
     loop index in 0..<sorted.len() { sorted[index].ordinal = index }
     sorted.sort_by(fn(left: shared3.CoreBody, right: shared3.CoreBody) { if left.key == right.key { left.ordinal <=> right.ordinal } else { left.key <=> right.key } })
     ^kept: 0
@@ -185,9 +185,9 @@ bytes2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelt
         put_keys(^out, sorted[index].strings)
         codec.put_list_type(^out, [loop each_type in sorted[index].types { foundation.types_syntax(type_table, type_delta, each_type) }])
         codec.body_codec_put_count(^out, sorted[index].bytes.len())
-        out.bytes.extend(sorted[index].bytes.move())
+        out.bytes.extend(sorted[index].bytes.copy())
     }
-    out.bytes.move()
+    ^^out.bytes
 }
 
 // Writes the offset where `out` ends into the table slot at `at`.
@@ -225,7 +225,7 @@ head3: fn(bytes: [U8]) -> Head? {
 // (sema_core_bodies_head). None when that doesn't read.
 read3: fn(bytes: ^^[U8]) -> shared3.CoreBodies? {
     head: head3(bytes) ?? return None
-    Val(shared3.CoreBodies{bytes: bytes.move(), head: head})
+    Val(shared3.CoreBodies{bytes: ^^bytes, head: head})
 }
 
 // What is wrong with the bodies file `bytes`, read whole: its header, then
@@ -400,7 +400,7 @@ core_body_load: fn(program: shared3.ProgramTables, hooks: shared3.RegistrationHo
 core_body_ahead_take: fn(cache: ^shared3.CoreBodiesCache, owner: foundation.SymbolID, type_delta: ^[foundation.InternerDelta]) -> shared3.ParallelBody? {
     if !cache.ahead.has_key(owner.id) { return None }
     displaced: cache.ahead.add(owner.id, None) ?? return None
-    ^row: displaced.move() ?? return None
+    ^row: ^^displaced ?? return None
     if row.is_core {
         cache.read += row.size
         shared3.core_body_mark_loaded(^cache.loaded, row.position)
@@ -409,7 +409,7 @@ core_body_ahead_take: fn(cache: ^shared3.CoreBodiesCache, owner: foundation.Symb
         delta: row.type_delta.pop() ?? break
         type_delta.push(^^delta)
     }
-    Val(row.packet.move())
+    Val(^^row.packet)
 }
 
 // The packet of record `position` of `bodies`, with its keys resolved in
@@ -768,7 +768,7 @@ ahead_load: fn(graph: shared3.RegistrationGraph, hooks: shared3.RegistrationHost
 // and decodes each record in place from `core_bodies` or `inc_bodies` with
 // zero record-slice copies, zero channel traffic, and per-worker key caching.
 priv core_bodies_ahead_direct: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], found: ^^[CoreBodyRecord], workers: Int, decoded: ^[shared3.CoreBodyDecoded]) {
-    ^records: found.move()
+    ^records: ^^found
     if workers <= 1 || records.len() <= 1 {
         part: core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^records)
         decoded.extend(^^part)
@@ -824,7 +824,7 @@ priv core_bodies_ahead_direct_worker: fn(graph: shared3.RegistrationGraph, core_
     ^key_cache: CoreBodyKeyCache{}
     ^decoded: [shared3.CoreBodyDecoded]{}
     ^unread: [String]{}
-    ^pending: bucket.move()
+    ^pending: ^^bucket
     decoded.try_reserve(pending.len()) !! ()
     pending.reverse()
     loop pending.len() > 0 {
@@ -840,7 +840,7 @@ priv core_bodies_ahead_direct_worker: fn(graph: shared3.RegistrationGraph, core_
         } else if core_bodies == .Val(file) {
             packet = core_body_decode_with(file.bytes, record.at, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
         }
-        decoded.push(shared3.CoreBodyDecoded{record: record.move(), packet: packet.move(), type_delta: delta.move()})
+        decoded.push(shared3.CoreBodyDecoded{record: ^^record, packet: ^^packet, type_delta: ^^delta})
     }
     decoded
 }
@@ -856,7 +856,7 @@ ahead_stream: fn(graph: shared3.RegistrationGraph, hooks: shared3.RegistrationHo
             last: #Task ahead_decoder(graph, inc_bodies, ^^taken)
             ahead_feed(hooks, ^^found, ^^feed)
             thread: threads_mod.compiler_threads_joined(last)
-            loop entry in thread.move() { decoded.push(entry) }
+            loop entry in ^^thread { decoded.push(entry) }
         }
         return
     }
@@ -864,7 +864,7 @@ ahead_stream: fn(graph: shared3.RegistrationGraph, hooks: shared3.RegistrationHo
         head: #Task ahead_decoder(graph, inc_bodies, taken.copy())
         ahead_stream(graph, hooks, inc_bodies, ^^found, ^^feed, ^^taken, decoders - 1, ^decoded)!
         thread: threads_mod.compiler_threads_joined(head)
-        loop entry in thread.move() { decoded.push(entry) }
+        loop entry in ^^thread { decoded.push(entry) }
     }
 }
 
@@ -1024,7 +1024,7 @@ core_expand_decode: fn(bytes: [U8], position: Int, unread: ^[String]) -> [founda
         note_unread(^unread, "the expand record {position} of the Core bodies file does not read")
         return None
     }
-    input.strings = strings.move()
+    input.strings = ^^strings
     input.indexed = true
     items: syntax_codec.body_codec_get_list_namedctvalue(bytes, ^input)
     if input.failed || input.at != bytes.len() {
@@ -1072,18 +1072,18 @@ queue_body: fn(packet: ^^ParallelBody) -> QueuedBody {
     }
     ^out: body_codec_rows.body_codec_out()
     body_codec_put_semaparallelbody(^out, packet)
-    row.bytes = out.bytes.move()
-    row.symbols = out.symbols.move()
-    row.decls = out.decls.move()
-    row.modules = out.modules.move()
-    row.types = out.types.move()
+    row.bytes = ^^out.bytes
+    row.symbols = ^^out.symbols
+    row.decls = ^^out.decls
+    row.modules = ^^out.modules
+    row.types = ^^out.types
     row
 }
 
 open_queued_body: fn(row: ^^QueuedBody) -> ParallelBody {
-    ^held: row.move()
+    ^held: ^^row
     if held.native.pop() == .Val(packet) { return packet }
-    ^input: codec.BodyCodecIn{at: 0, end: held.bytes.len(), failed: false, symbols: held.symbols.move(), decls: held.decls.move(), modules: held.modules.move(), types: held.types.move()}
+    ^input: codec.BodyCodecIn{at: 0, end: held.bytes.len(), failed: false, symbols: ^^held.symbols, decls: ^^held.decls, modules: ^^held.modules, types: ^^held.types}
     decoded: body_codec_get_semaparallelbody(held.bytes, ^input)
     if input.failed || input.at != input.end || decoded.job_index != held.job_index {
         panic("invalid queued body packet")
@@ -1243,7 +1243,7 @@ priv core_body_relative: fn(packet: ParallelBody, segments: [SourceSegment], dec
     relative.names = writer.names.copy()
     body_codec_put_semaparallelbody(^relative, packet)
     if relative.relative_failed { return None }
-    Val(relative.bytes.move())
+    Val(^^relative.bytes)
 }
 
 core_body_capture: fn(program: ProgramTables, module_index: Int, declaration: foundation.Span, owner_id: foundation.SymbolID, checked: ^^FunctionResult, type_delta: [foundation.InternerDelta], diagnostics: ^[foundation.Diagnostic], diagnostic_start: Int, call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], prior: DemandMark, bodies: ^[CoreBody]) -> FunctionResult {
@@ -1253,7 +1253,7 @@ core_body_capture: fn(program: ProgramTables, module_index: Int, declaration: fo
         own.push(diagnostic)
     }
     own.reverse()
-    ^packet: ParallelBody{job_index: 0, checked: Val(checked.move()), diagnostics: own.move(), call_facts: foundation.compiler_take_rows<CallSiteFact>(^call_facts), comptime_requests: foundation.compiler_take_rows<ComptimeRequest>(^comptime_requests), name_references: foundation.compiler_take_rows<NameReferenceFact>(^name_references), method_input: None}
+    ^packet: ParallelBody{job_index: 0, checked: Val(^^checked), diagnostics: ^^own, call_facts: foundation.compiler_take_rows<CallSiteFact>(^call_facts), comptime_requests: foundation.compiler_take_rows<ComptimeRequest>(^comptime_requests), name_references: foundation.compiler_take_rows<NameReferenceFact>(^name_references), method_input: None}
     graph: program.registration_graph
     ^demand: demand_capture_close(graph, prior)
     packet.codec_demand = foundation.compiler_take_rows<CodecWant>(^demand.codecs)
@@ -1276,7 +1276,7 @@ core_body_capture: fn(program: ProgramTables, module_index: Int, declaration: fo
     symbols: [loop id in out.symbols { core_body_capture_key(graph, types.symbol_table_key(graph.symbols, id), entry) }]
     decls: [loop id in out.decls { core_body_capture_key(graph, types.decl_table_key(graph.decls, graph.symbols, id), entry) }]
     modules: [loop id in out.modules { "{names.module_text(graph.module_table, id)}" }]
-    bodies.push(CoreBody{relative_bytes: relative.move(), key: "{types.symbol_table_key(graph.symbols, owner_id)}", bytes: out.bytes.move(), symbols: symbols, decls: decls, modules: modules, strings: out.strings.move(), types: out.types.move()})
+    bodies.push(CoreBody{relative_bytes: ^^relative, key: "{types.symbol_table_key(graph.symbols, owner_id)}", bytes: ^^out.bytes, symbols: symbols, decls: decls, modules: modules, strings: ^^out.strings, types: ^^out.types})
     check_drain_body(packet, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
@@ -1357,11 +1357,11 @@ core_body_transfer: fn(rows: Rows2, module_index: Int, cache: ^CoreBodiesCache) 
     loop (slot, row) in rows.active[module_index].rows {
         symbol: rows.sites[row].symbol
         packet: cache.ahead.add(symbol, None) ?? panic("missing indexed Core packet")
-        ^entry: packet.move() ?? panic("already transferred Core packet")
+        ^entry: ^^packet ?? panic("already transferred Core packet")
         entry.position = slot
-        local.ahead[symbol] = Val(entry.move())
+        local.ahead[symbol] = Val(^^entry)
     }
-    local.move()
+    ^^local
 }
 
 // Whether the current Core demand wave checks the function keyed `key` as a
@@ -1433,7 +1433,7 @@ ahead2: fn(graph: RegistrationGraph, wanted: ^^[AheadKey], hooks: RegistrationHo
 ahead_records: fn(graph: RegistrationGraph, wanted: ^^[AheadKey], hooks: RegistrationHostHooks) -> [CoreBodyRecord] {
     ^found: [CoreBodyRecord]{}
     if graph.core_bodies_held {
-        ^sorted: wanted.move()
+        ^sorted: ^^wanted
         // In key order, the bodies file's record order.
         sorted.sort_by(fn(left: AheadKey, right: AheadKey) { left.key <=> right.key })
         found = ahead_find(hooks, graph, sorted)
@@ -1448,7 +1448,7 @@ ahead_drop: fn(cache: ^CoreBodiesCache) {
 }
 
 decode_records: fn(graph: RegistrationGraph, hooks: RegistrationHostHooks, inc_bodies: [CoreBodies?], found: ^^[CoreBodyRecord], threads: threads_mod.CompilerThreads, decoded: ^[CoreBodyDecoded]) Err! {
-    records: found.move()
+    records: ^^found
     if records.len() == 0 {
         return
     }
@@ -1472,8 +1472,8 @@ decode_records: fn(graph: RegistrationGraph, hooks: RegistrationHostHooks, inc_b
 store_decoded: fn(cache: ^CoreBodiesCache, decoded: ^[CoreBodyDecoded]) {
     loop {
         entry: decoded.pop() ?? break
-        packet: entry.packet.move() ?? skip
-        cache.ahead[entry.record.owner.id] = Val(CoreBodyAhead{packet: packet.move(), position: entry.record.position, size: entry.record.size, type_delta: entry.type_delta.move(), is_core: entry.record.module_index < 0})
+        packet: ^^entry.packet ?? skip
+        cache.ahead[entry.record.owner.id] = Val(CoreBodyAhead{packet: ^^packet, position: entry.record.position, size: entry.record.size, type_delta: ^^entry.type_delta, is_core: entry.record.module_index < 0})
     }
 }
 
@@ -1508,14 +1508,14 @@ core_derives_attach: fn(inputs: ^[RegistrationModuleInput], table: names.ModuleT
         if capture {
             ^out: body_codec_rows.body_codec_out()
             out.indexed = true
-            inputs[index].derive_memo.capture = Val(out.move())
+            inputs[index].derive_memo.capture = Val(^^out)
             skip
         }
         if attach {
             key: "{CORE_DERIVE_KEY}{names.module_text(table, inputs[index].module_identity)}"
             position: position2(hooks.core_bodies, key) ?? skip
             memo: core_derive_read(hooks.core_bodies, hooks.core_bodies_records, table, position, ^cache.read, ^cache.unread) ?? skip
-            inputs[index].derive_memo = memo.move()
+            inputs[index].derive_memo = ^^memo
         }
     }
 }
@@ -1550,6 +1550,6 @@ core_expand_capture: fn(items: [foundation.NamedCtValue], captures: ^[DeriveCapt
     out.indexed = true
     syntax_codec.body_codec_put_list_namedctvalue(^out, items)
     if out.symbols.len() > 0 || out.decls.len() > 0 || out.modules.len() > 0 || out.types.len() > 0 { return }
-    captures.push(DeriveCapture{bytes: out.bytes.move(), modules: [names.ModuleID]{}, strings: out.strings.move()})
+    captures.push(DeriveCapture{bytes: ^^out.bytes, modules: [names.ModuleID]{}, strings: ^^out.strings})
 }
 }

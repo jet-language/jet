@@ -84,45 +84,45 @@ LexedUnit: struct {
 // parse pipeline on a standalone compilation table, which the result's
 // `parsed.names` holds: the program's ids, late ones merged in, name it.
 parse_one: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads) -> shared4.ParsedUnit Err! {
-    job: job_input.move()
+    job: ^^job_input
     ^names: names_mod.name_table_compilation()
     ^lexed: lex_unit(^^job, threads, names, do_resolve: true)!
     shared4.merge_lexed(^names, ^lexed, store_prelude: false)
     ^done: shared4.finish_lexed_with_names(^^lexed, threads, names, true)!
-    done.parsed = remap_mod.ast_merge_late_names_with_items(^names, done.parsed.move(), ^done.dropped)
-    done.parsed.names = names.move()
-    done.move()
+    done.parsed = remap_mod.ast_merge_late_names_with_items(^names, ^^done.parsed, ^done.dropped)
+    done.parsed.names = ^^names
+    ^^done
 }
 
 // Step 1 (parallel): lexes one unit, collects its spellings/demand/holds, and
 // optionally runs a read-only `name_table_resolve` against the frozen
 // compilation `NameTable`.
 lex_unit: fn(job_input: ^^shared4.ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool{true}) -> LexedUnit Err! {
-    job: job_input.move()
+    job: ^^job_input
     if job.kind == {
         .Source -> lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
         .RuntimeEntry -> {
             ^lexed: lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
-            lexed.text = job.text.move()
+            lexed.text = ^^job.text
             lexed
         }
         .Prelude -> {
             ^lexed: lex_core_source(job.text, "", [String]{}, None, threads, compilation_names, runtime: true, entry: true, do_resolve: do_resolve, keep_dropped: false, is_prelude: true)!
-            lexed.text = job.text.move()
+            lexed.text = ^^job.text
             lexed
         }
         .Core -> {
             ^lexed: lex_core_source(job.text, job.module_name, job.owned_members, None, threads, compilation_names, runtime: job.runtime, entry: job.tested, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
-            lexed.text = job.text.move()
-            lexed.module_name = job.module_name.move()
-            lexed.owned_members = job.owned_members.move()
+            lexed.text = ^^job.text
+            lexed.module_name = ^^job.module_name
+            lexed.owned_members = ^^job.owned_members
             lexed
         }
         .CoreInterfaced -> {
             ^lexed: lex_core_source(job.text, job.module_name, job.owned_members, shared4.block_unit(job.interface, job.module_name, job.fragments_at), threads, compilation_names, runtime: job.runtime, entry: false, do_resolve: do_resolve, keep_dropped: false, is_prelude: false)!
-            lexed.text = job.text.move()
-            lexed.module_name = job.module_name.move()
-            lexed.owned_members = job.owned_members.move()
+            lexed.text = ^^job.text
+            lexed.module_name = ^^job.module_name
+            lexed.owned_members = ^^job.owned_members
             lexed
         }
         .Missing -> LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: shared4.empty_core_identifier_demand()})}
@@ -144,42 +144,42 @@ lex_user_unit: fn(text: String, threads: threads_mod.CompilerThreads, compilatio
     lines: lexed.line_starts.len() - 1
     // A lexer error ends the frontend before the parse.
     if shared4.has_errors2(lexed.lexed.diagnostics) {
-        return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: lexed.lexed.diagnostics.copy()}, demand: shared4.empty_core_identifier_demand(), lines: lines, tokens: tokens, line_starts: lexed.line_starts.move()})}
+        return LexedUnit{kind: LEXED_READY, ready: Val(shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: lexed.lexed.diagnostics.copy()}, demand: shared4.empty_core_identifier_demand(), lines: lines, tokens: tokens, line_starts: ^^lexed.line_starts})}
     }
     words: shared4.unit_rest_words(source, lexed.lexed.tokens, lexed.lexed.tables)
-    scanned: shared4.collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, retain_demand, true, threads)!
+    scanned: shared4.collect_core_identifier_demand_threads(^^lexed.lexed, lexed.runs, retain_demand, true, threads)!
     ^resolve: [names_mod.NameResolve]{}
     if do_resolve {
         resolve.push(names_mod.name_table_resolve(compilation_names, scanned.lexed.tables.names))
     }
     LexedUnit{
         kind: LEXED_USER,
-        source: source.move(),
-        lexed: [lexer.Lexed]{scanned.lexed.move()},
-        resolve: resolve.move(),
-        line_starts: lexed.line_starts.move(),
-        runs: lexed.runs.move(),
+        source: ^^source,
+        lexed: [lexer.Lexed]{^^scanned.lexed},
+        resolve: ^^resolve,
+        line_starts: ^^lexed.line_starts,
+        runs: ^^lexed.runs,
         lines: lines,
         tokens: tokens,
         words: Val(words),
-        demand: Val(scanned.demand.move()),
+        demand: Val(^^scanned.demand),
     }
 }
 
 // Step 1 for an embedded Core or Prelude source unit.
 lex_core_source: fn(text: String, module_name: String, owned_members: [String], interface: ^^shared4.Unit2?, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, runtime: Bool{false}, entry: Bool{false}, do_resolve: Bool{true}, keep_dropped: Bool{false}, is_prelude: Bool{false}) -> LexedUnit Err! {
     source: text.bytes()
-    rows: interface.move() ?? shared4.none2()
+    rows: ^^interface ?? shared4.none2()
     lazy: !entry && shared4.matches2(rows, module_name, source)
     if lazy && rows.heads.len() > 0 {
-        return LexedUnit{kind: LEXED_CORE_HEADS, source: source.move(), rows: Val(rows.move()), runtime: runtime, entry: entry, lazy: true, keep_dropped: keep_dropped}
+        return LexedUnit{kind: LEXED_CORE_HEADS, source: ^^source, rows: Val(^^rows), runtime: runtime, entry: entry, lazy: true, keep_dropped: keep_dropped}
     }
     lex_core_text(text, ^^source, module_name, owned_members, ^^rows, threads, compilation_names, do_resolve: do_resolve, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped, no_hold: false, is_prelude: is_prelude)!
 }
 
 lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_members: [String], rows_in: ^^shared4.Unit2, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool{true}, runtime: Bool{false}, entry: Bool{false}, lazy: Bool{false}, keep_dropped: Bool{false}, no_hold: Bool{false}, is_prelude: Bool{false}) -> LexedUnit Err! {
-    ^rows: rows_in.move()
-    ^source: text_bytes.move()
+    ^rows: ^^rows_in
+    ^source: ^^text_bytes
     carrier: shared4.inline_package_threads(text, source, threads)!
     if carrier.found { shared4.blank_bytes(^source, carrier.start, carrier.end) }
     if lazy {
@@ -192,10 +192,10 @@ lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_m
     if !lazy {
         spellings = shared4.unit_spellings(source, lexed.lexed.tokens, lexed.lexed.tables)
     }
-    ^scanned: shared4.collect_core_identifier_demand_threads(lexed.lexed.move(), lexed.runs, !lazy, entry, threads)!
-    ^demand: scanned.demand.move()
+    ^scanned: shared4.collect_core_identifier_demand_threads(^^lexed.lexed, lexed.runs, !lazy, entry, threads)!
+    ^demand: ^^scanned.demand
     if lazy {
-        demand = rows.demand.move()
+        demand = ^^rows.demand
         rows.demand = shared4.empty_core_identifier_demand()
     }
     part_members: if module_name.starts_with("__") { owned_members.copy() } else { [String]{} }
@@ -205,7 +205,7 @@ lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_m
         held = shared4.reach_hold(^scanned.lexed, if runtime { "" } else { module_name }, owned_members, part_members, routes)
     }
     // The lexer's runs index the tokens before the hold took any out.
-    ^runs: lexed.runs.move()
+    ^runs: ^^lexed.runs
     if held.declarations.len() > 0 || held.dropped.len() > 0 {
         runs = [Int]{0, scanned.lexed.tokens.len()}
     }
@@ -215,19 +215,19 @@ lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: String, owned_m
     }
     LexedUnit{
         kind: if is_prelude { LEXED_PRELUDE } else { LEXED_CORE },
-        source: source.move(),
-        lexed: [lexer.Lexed]{scanned.lexed.move()},
-        resolve: resolve.move(),
-        line_starts: lexed.line_starts.move(),
-        runs: runs.move(),
+        source: ^^source,
+        lexed: [lexer.Lexed]{^^scanned.lexed},
+        resolve: ^^resolve,
+        line_starts: ^^lexed.line_starts,
+        runs: ^^runs,
         lines: lines,
         tokens: tokens,
-        spellings: Val(spellings.move()),
-        demand: Val(demand.move()),
-        part_members: part_members.move(),
-        routes: Val(routes.move()),
-        rows: Val(rows.move()),
-        held: Val(held.move()),
+        spellings: Val(^^spellings),
+        demand: Val(^^demand),
+        part_members: ^^part_members,
+        routes: Val(^^routes),
+        rows: Val(^^rows),
+        held: Val(^^held),
         runtime: runtime,
         entry: entry,
         lazy: lazy,
@@ -251,7 +251,7 @@ resolve_seeded_lex: fn(unit: ^LexedUnit) {
 
 // Steps 3-4 for a Core/Prelude unit once its tokens have been swept.
 finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, module_name: String, owned_members: [String], threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, has_names: Bool, is_prelude: Bool{false}) -> shared4.ParsedUnit Err! {
-    ^unit: unit_in.move()
+    ^unit: ^^unit_in
     ^view: shared4.ReachNameView{}
     if !has_names && !unit.lazy && !unit.entry {
         // The parser consumes the lexer table. Its well-known prefix maps
@@ -262,11 +262,11 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
         }
     }
     ^parsed: entry_mod.parse_unit_threads(^^lexed, ^unit.source, ^unit.line_starts, unit.runs, threads)!
-    ^held: unit.held.move() ?? shared4.ReachHeld{declarations: [shared4.ReachDeclaration]{}, dropped: [foundation.Span]{}}
-    rows: unit.rows.move() ?? shared4.none2()
-    spellings: unit.spellings.move() ?? shared4.Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}}
-    demand: unit.demand.move() ?? shared4.empty_core_identifier_demand()
-    routes: unit.routes.move() ?? shared4.core_routes(module_name)
+    ^held: ^^unit.held ?? shared4.ReachHeld{declarations: [shared4.ReachDeclaration]{}, dropped: [foundation.Span]{}}
+    rows: ^^unit.rows ?? shared4.none2()
+    spellings: ^^unit.spellings ?? shared4.Spellings{table: names_mod.name_table(), starts: [Int]{}, keys: [Int]{}}
+    demand: ^^unit.demand ?? shared4.empty_core_identifier_demand()
+    routes: ^^unit.routes ?? shared4.core_routes(module_name)
     ^kept: [foundation.Item]{}
     // What the imports and the dropped declarations spell names nothing the
     // program keeps: reach takes what an import selects from the import.
@@ -319,43 +319,43 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
         ^relexed: lex_core_text(text, text.bytes(), module_name, owned_members, shared4.none2(), threads, fallback_names, do_resolve: true, runtime: unit.runtime, entry: unit.entry, lazy: false, keep_dropped: unit.keep_dropped, no_hold: true, is_prelude: is_prelude)!
         shared4.merge_lexed(^fallback_names, ^relexed, store_prelude: false)
         ^relexed_tokens: relexed.lexed.pop() ?? return shared4.ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: shared4.empty_core_identifier_demand()}
-        if relexed.resolve.pop() == .Val(resolved) { tokens_mod.lexed_sweep_names_owned(^relexed_tokens, resolved.remap.move()) }
+        if relexed.resolve.pop() == .Val(resolved) { tokens_mod.lexed_sweep_names_owned(^relexed_tokens, ^^resolved.remap) }
         ^fb_unit: finish_core_lexed(^^relexed, ^^relexed_tokens, text, module_name, owned_members, threads, fallback_names, true, is_prelude: is_prelude)!
-        fb_unit.parsed = remap_mod.ast_merge_late_names_with_items(^fallback_names, fb_unit.parsed.move(), ^fb_unit.dropped)
+        fb_unit.parsed = remap_mod.ast_merge_late_names_with_items(^fallback_names, ^^fb_unit.parsed, ^fb_unit.dropped)
         fb_unit.parsed.late_name_base = names_mod.NAME_WELL_KNOWN_COUNT
         fb_unit.parsed.late_names = names_mod.name_table_slice_texts(fallback_names, names_mod.NAME_WELL_KNOWN_COUNT)
-        return fb_unit.move()
+        return ^^fb_unit
     }
     // A lazy declaration of a Core module (public module, private part or
     // runtime unit) counts once the program reaches it; an entry is reached
     // whole (CoreReach.jet).
-    ^words: rows.words.move()
-    ^local_core_names: unit.prelude_names.move()
+    ^words: ^^rows.words
+    ^local_core_names: ^^unit.prelude_names
     if is_prelude && parsed.late_names.len() > 0 {
         if {
-            local_core_names.move() == .Val(cn) -> {
+            ^^local_core_names == .Val(cn) -> {
                 ^merged_core: cn
                 core_names_base: merged_core.texts.len()
-                parsed.program.items = kept.move()
+                parsed.program.items = ^^kept
                 parsed = remap_mod.ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
-                kept = parsed.program.items.move()
+                kept = ^^parsed.program.items
                 if merged_core.texts.len() > core_names_base {
                     parsed.late_name_base = core_names_base
                     parsed.late_names = names_mod.name_table_slice_texts(merged_core, core_names_base)
                 }
-                local_core_names = Val(merged_core.move())
+                local_core_names = Val(^^merged_core)
             }
             has_names -> {
                 ^merged_core: compilation_names.copy()
                 core_names_base: merged_core.texts.len()
-                parsed.program.items = kept.move()
+                parsed.program.items = ^^kept
                 parsed = remap_mod.ast_merge_late_names_with_items(^merged_core, ^^parsed, ^dropped)
-                kept = parsed.program.items.move()
+                kept = ^^parsed.program.items
                 if merged_core.texts.len() > core_names_base {
                     parsed.late_name_base = core_names_base
                     parsed.late_names = names_mod.name_table_slice_texts(merged_core, core_names_base)
                 }
-                local_core_names = Val(merged_core.move())
+                local_core_names = Val(^^merged_core)
             }
             else -> local_core_names = None
         }
@@ -366,20 +366,20 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
             // of the program and dropped items, even if other units finish
             // and extend the compilation table in the meantime.
             view.late_base = parsed.late_name_base
-            view.late_names = parsed.late_names.move()
+            view.late_names = ^^parsed.late_names
             if has_names {
                 words = shared4.unit_words2(compilation_names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes, view)
             } else {
                 words = shared4.unit_words2(parsed.names, parsed.program.tables, ^^spellings, kept, held.declarations, quiet, !unit.entry, unit.part_members, routes, view)
             }
-            parsed.late_names = view.late_names.move()
+            parsed.late_names = ^^view.late_names
         }
         !shared4.same_held(words.held, held.declarations) -> {
             ^fallback_names: names_mod.name_table_compilation()
             ^fb_unit: shared4.parse_core_source(text, module_name, owned_members, unit.runtime, unit.entry, None, threads, ^fallback_names, keep_dropped: unit.keep_dropped)!
             fb_unit.parsed.late_name_base = names_mod.NAME_WELL_KNOWN_COUNT
             fb_unit.parsed.late_names = names_mod.name_table_slice_texts(fallback_names, names_mod.NAME_WELL_KNOWN_COUNT)
-            return fb_unit.move()
+            return ^^fb_unit
         }
     }
     item_ends: if unit.lazy { shared4.core_item_ends(kept) } else { [Int]{} }
@@ -393,12 +393,12 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
     ^ready_held: shared4.CoreReady?{None}
     ^mentions: shared3.UnitSourceMentions?{None}
     if unit.lazy {
-        bodies = rows.bodies.move()
-        parsed.program.used_import_names = rows.used_import_names.move()
-        pool: shared4.CoreReadyPool{names: unit.core_names.move(), strings: rows.strings.move()}
-        ready_regions = Val(shared4.CoreReady{at: rows.fragments_at, fragments: rows.regions.move(), pool: pool.copy()})
-        ready_held = Val(shared4.CoreReady{at: rows.fragments_at, fragments: rows.held_parses.move(), pool: pool.move()})
-        mentions = rows.mentions.move()
+        bodies = ^^rows.bodies
+        parsed.program.used_import_names = ^^rows.used_import_names
+        pool: shared4.CoreReadyPool{names: ^^unit.core_names, strings: ^^rows.strings}
+        ready_regions = Val(shared4.CoreReady{at: rows.fragments_at, fragments: ^^rows.regions, pool: pool.copy()})
+        ready_held = Val(shared4.CoreReady{at: rows.fragments_at, fragments: ^^rows.held_parses, pool: ^^pool})
+        mentions = ^^rows.mentions
     }
     if is_prelude {
         if {
@@ -410,19 +410,19 @@ finish_core_lexed: fn(unit_in: ^^LexedUnit, lexed: ^^lexer.Lexed, text: String, 
             }
         }
     }
-    shared4.ParsedUnit{parsed: foundation.ParseResult{program: parsed.program.move(), diagnostics: diagnostics.move(), late_name_base: parsed.late_name_base, late_names: parsed.late_names.move()}, demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move()), lazy: bodies.move(), item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ready_regions.move(), ready_held: ready_held.move(), mentions: mentions.move(), dropped: dropped.move(), dropped_at: dropped_at.move()}
+    shared4.ParsedUnit{parsed: foundation.ParseResult{program: ^^parsed.program, diagnostics: ^^diagnostics, late_name_base: parsed.late_name_base, late_names: ^^parsed.late_names}, demand: ^^demand, lines: unit.lines, tokens: unit.tokens, line_starts: ^^unit.line_starts, words: Val(^^words), lazy: ^^bodies, item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ^^ready_regions, ready_held: ^^ready_held, mentions: ^^mentions, dropped: ^^dropped, dropped_at: ^^dropped_at}
 }
 
 // A lazy unit whose interface `rows` hold its heads' `program`: what its
 // heads parse gives, but that it lexed no token.
 core_heads_unit: fn(program: ^^foundation.Program, rows: ^^shared4.Unit2, source: [U8], core_names: ^^[names_mod.Name]) -> shared4.ParsedUnit {
     item_ends: shared4.core_item_ends(program.items)
-    pool: shared4.CoreReadyPool{names: core_names.move(), strings: rows.strings.move()}
-    ^unit: shared4.ParsedUnit{parsed: foundation.ParseResult{program: program.move(), diagnostics: [foundation.Diagnostic]{}}, demand: rows.demand.move(), lines: rows.lines, line_starts: parser.line_starts2(source), words: Val(rows.words.move()), lazy: rows.bodies.move(), item_ends: item_ends, holds: rows.holds, from_heads: true, decoded: true}
-    unit.parsed.program.used_import_names = rows.used_import_names.move()
-    unit.ready_regions = Val(shared4.CoreReady{at: rows.fragments_at, fragments: rows.regions.move(), pool: pool.copy()})
-    unit.ready_held = Val(shared4.CoreReady{at: rows.fragments_at, fragments: rows.held_parses.move(), pool: pool.move()})
-    unit.mentions = rows.mentions.move()
+    pool: shared4.CoreReadyPool{names: ^^core_names, strings: ^^rows.strings}
+    ^unit: shared4.ParsedUnit{parsed: foundation.ParseResult{program: ^^program, diagnostics: [foundation.Diagnostic]{}}, demand: ^^rows.demand, lines: rows.lines, line_starts: parser.line_starts2(source), words: Val(^^rows.words), lazy: ^^rows.bodies, item_ends: item_ends, holds: rows.holds, from_heads: true, decoded: true}
+    unit.parsed.program.used_import_names = ^^rows.used_import_names
+    unit.ready_regions = Val(shared4.CoreReady{at: rows.fragments_at, fragments: ^^rows.regions, pool: pool.copy()})
+    unit.ready_held = Val(shared4.CoreReady{at: rows.fragments_at, fragments: ^^rows.held_parses, pool: ^^pool})
+    unit.mentions = ^^rows.mentions
     unit
 }
 
@@ -432,7 +432,7 @@ core_heads_unit: fn(program: ^^foundation.Program, rows: ^^shared4.Unit2, source
 // tables.
 prelude_checked_items: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: ^^[foundation.Item], prefix: String, text: String, diagnostics: ^[foundation.Diagnostic]) -> [foundation.Item] {
     ^kept: [foundation.Item]{}
-    ^pending: items.move()
+    ^pending: ^^items
     pending.reverse()
     loop pending.len() > 0 {
         item: pending.pop() ?? break
@@ -481,11 +481,11 @@ prelude_checked_items: fn(ast_names: names_mod.NameTable, tables: foundation.AST
             .Module(code_module) -> {
                 if items_mod.ast_module_is_code(code_module) && code_module.body != None {
                     ^rebuilt: code_module.copy()
-                    body: rebuilt.body.move() ?? skip
+                    body: ^^rebuilt.body ?? skip
                     nested: prelude_checked_items(ast_names, tables, body, "{prefix}{names_mod.ast_name_text(ast_names, rebuilt.name)}.", text, ^diagnostics)
                     if nested.len() == 0 { skip }
                     rebuilt.body = Val(nested)
-                    kept.push(foundation.Item.Module{value: rebuilt.move()})
+                    kept.push(foundation.Item.Module{value: ^^rebuilt})
                     skip
                 }
             }
@@ -518,17 +518,17 @@ parse_user_unit: fn(text: String, retain_demand: Bool, core_source: Bool{false})
     // A lexer error ends the frontend before the parse, so a broken token never
     // cascades into parse errors.
     if has_errors2(lexed.diagnostics) {
-        return ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: lexed.diagnostics.copy()}, demand: demand.move(), lines: lines, tokens: tokens, line_starts: line_starts.move()}
+        return ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: lexed.diagnostics.copy()}, demand: ^^demand, lines: lines, tokens: tokens, line_starts: ^^line_starts}
     }
     parsed: entry_mod.parse_lexed_with_source(lexed, source, line_starts)
-    ParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: lines, tokens: tokens, line_starts: line_starts.move()}
+    ParsedUnit{parsed: ^^parsed, demand: ^^demand, lines: lines, tokens: tokens, line_starts: ^^line_starts}
 }
 
 // A user source parse: the inline carrier is masked; a structure failure
 // replaces the parse.
 parse_user_source: fn(text: String) -> foundation.ParseResult {
     unit: parse_user_unit(text, false)
-    unit.parsed.move()
+    ^^unit.parsed
 }
 
 ParseJob: struct {
@@ -638,7 +638,7 @@ replaced_file: fn(request: CompileRequest, path: String, source: String) -> Repl
             })
         }
     }
-    ReplacedFile{text: text.move(), segments: segments.move()}
+    ReplacedFile{text: ^^text, segments: ^^segments}
 }
 
 // The import Core's `#Perf.Profiled` handler names core.perf through in the
@@ -664,27 +664,27 @@ parse_job: fn(request: CompileRequest, unit: SourceUnit, runtime_entry: Bool, pr
         // A `package.jet` unit parses as its `build: fn` declarations alone, at
         // their own byte offsets (the manifest blocks are blanked).
         if unit.source_origin == shared3.SourceOrigin.Snapshot && is_build_manifest(unit.relative_path, parsed_text) {
-            if inline_package_mod.pkg_build_entry_source(parsed_text) == .Val(entry) { parsed_text = entry.move() }
+            if inline_package_mod.pkg_build_entry_source(parsed_text) == .Val(entry) { parsed_text = ^^entry }
         }
-        if prelude_entry { return ParseJob{kind: ParseJobKind.Prelude, text: parsed_text.move()} }
-        if runtime_entry { return ParseJob{kind: ParseJobKind.RuntimeEntry, text: parsed_text.move()} }
-        return ParseJob{kind: ParseJobKind.Source, text: parsed_text.move()}
+        if prelude_entry { return ParseJob{kind: ParseJobKind.Prelude, text: ^^parsed_text} }
+        if runtime_entry { return ParseJob{kind: ParseJobKind.RuntimeEntry, text: ^^parsed_text} }
+        return ParseJob{kind: ParseJobKind.Source, text: ^^parsed_text}
     }
     if unit.file_index < 0 || unit.file_index >= request.core_sources.len() {
         return ParseJob{kind: ParseJobKind.Missing}
     }
     row: request.core_sources[unit.file_index]
-    text: if captured.move() == .Val(snapshot) { snapshot.move() } else {
+    text: if ^^captured == .Val(snapshot) { ^^snapshot } else {
         row.try_source() ?? return ParseJob{kind: ParseJobKind.Missing}
     }
     tested: request.core_tests != "" && row.path == request.core_tests
     if interface.on && !tested && request.core_interface == .Val(reader) {
         block: block2(reader, ^interface, unit.file_index, row.module_name)
         if block.len() > 0 {
-            return ParseJob{kind: ParseJobKind.CoreInterfaced, text: text.move(), module_name: "{row.module_name}", owned_members: row.owned_members.copy(), runtime: row.runtime, path: "{row.path}", interface: block, fragments_at: fragments_at2(interface, unit.file_index, row.module_name)}
+            return ParseJob{kind: ParseJobKind.CoreInterfaced, text: ^^text, module_name: "{row.module_name}", owned_members: row.owned_members.copy(), runtime: row.runtime, path: "{row.path}", interface: block, fragments_at: fragments_at2(interface, unit.file_index, row.module_name)}
         }
     }
-    ParseJob{kind: ParseJobKind.Core, text: text.move(), module_name: "{row.module_name}", owned_members: row.owned_members.copy(), runtime: row.runtime, tested: tested}
+    ParseJob{kind: ParseJobKind.Core, text: ^^text, module_name: "{row.module_name}", owned_members: row.owned_members.copy(), runtime: row.runtime, tested: tested}
 }
 
 parse_job_bytes: fn(job: ParseJob) -> Int {
@@ -727,15 +727,15 @@ merge_lexed: fn(compilation_names: ^names_mod.NameTable, unit: ^LexedUnit, store
 // the lookup key so the wave persists the clean parsed unit after late name merge.
 // When `incremental_dir` is empty, delegates directly with zero I/O.
 lex_unit_inc: fn(job_input: ^^ParseJob, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, do_resolve: Bool, incremental_dir: String, compiler_identity: String) -> LexedUnit Err! {
-    job: job_input.move()
+    job: ^^job_input
     if incremental_dir != "" && compiler_identity != "" && job.kind == .Source {
         key: jet_inc_parse_key(compiler_identity, job.text)
         if jet_inc_parse_try_load(incremental_dir, compiler_identity, key) == .Val(cached) {
-            LexedUnit{kind: LEXED_CACHED_USER, cached_parse: Val(cached), text: job.text.move()}
+            LexedUnit{kind: LEXED_CACHED_USER, cached_parse: Val(cached), text: ^^job.text}
         } else {
             ^lexed: lex_user_unit(job.text, threads, compilation_names, retain_demand: true, do_resolve: do_resolve)!
-            if job.text != "" { lexed.inc_parse_key = key.move() }
-            lexed.move()
+            if job.text != "" { lexed.inc_parse_key = ^^key }
+            ^^lexed
         }
     } else {
         lex_unit(^^job, threads, compilation_names, do_resolve: do_resolve)!
@@ -746,20 +746,20 @@ lex_unit_inc: fn(job_input: ^^ParseJob, threads: threads_mod.CompilerThreads, co
 // unswept lexer table directly. Core filtering and cached programs need
 // their own resolved table, including any parser-created names.
 parse_local: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads) -> ParsedUnit Err! {
-    ^lexed: input.move()
+    ^lexed: ^^input
     if lexed.kind == LEXED_USER || lexed.kind == LEXED_READY {
         ^unit: finish_lexed(^^lexed, threads)!
         entry_mod.defer_local_names(^unit.parsed)
-        return unit.move()
+        return ^^unit
     }
     ^names: names_mod.name_table_compilation()
     resolve_seeded_lex(^lexed)
     merge_lexed(^names, ^lexed, store_prelude: false)
     ^done: finish_lexed_with_names(^^lexed, threads, names, true)!
-    done.parsed = remap_mod.ast_merge_late_names_with_items(^names, done.parsed.move(), ^done.dropped)
-    done.parsed.names = names.move()
+    done.parsed = remap_mod.ast_merge_late_names_with_items(^names, ^^done.parsed, ^done.dropped)
+    done.parsed.names = ^^names
     entry_mod.defer_local_names(^done.parsed)
-    done.move()
+    ^^done
 }
 
 // Steps 3 and 4 (parallel): sweeps the unit's token/literal `Name` ids through
@@ -770,46 +770,46 @@ finish_lexed: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads) -> Pa
 }
 
 finish_lexed_with_names: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThreads, compilation_names: names_mod.NameTable, has_names: Bool) -> ParsedUnit Err! {
-    ^unit: input.move()
+    ^unit: ^^input
     if unit.kind == LEXED_READY {
-        return unit.ready.move() ?? ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
+        return ^^unit.ready ?? ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
     }
     if unit.kind == LEXED_CACHED_USER {
-        if unit.cached_parse.move() == .Val(cached) {
+        if ^^unit.cached_parse == .Val(cached) {
             ^owned_cached: cached
-            owned_cached.names = unit.core_names.move()
+            owned_cached.names = ^^unit.core_names
             if jet_inc_parse_finish(^^owned_cached) == .Val(restored) {
                 return restored
             }
         }
         // A rejected cache entry falls back to a standalone table, not the
         // table against which we resolved the cache's string pool.
-        ^fresh: parse_one(ParseJob{kind: ParseJobKind.Source, text: unit.text.move()}, threads)!
+        ^fresh: parse_one(ParseJob{kind: ParseJobKind.Source, text: ^^unit.text}, threads)!
         entry_mod.defer_local_names(^fresh.parsed)
-        return fresh.move()
+        return ^^fresh
     }
     if unit.kind == LEXED_CORE_HEADS {
-        ^rows: unit.rows.move() ?? none2()
-        decoded: core_heads_program(rows.heads, unit.core_names.move(), rows.strings.move())
-        rows.strings = decoded.strings.move()
-        if decoded.program.move() == .Val(program) {
-            return core_heads_unit(^^program, ^^rows, unit.source, decoded.names.move())
+        ^rows: ^^unit.rows ?? none2()
+        decoded: core_heads_program(rows.heads, ^^unit.core_names, ^^rows.strings)
+        rows.strings = ^^decoded.strings
+        if ^^decoded.program == .Val(program) {
+            return core_heads_unit(^^program, ^^rows, unit.source, ^^decoded.names)
         }
         return ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
     }
     ^lexed: unit.lexed.pop() ?? return ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
     if unit.resolve.pop() == .Val(resolved) {
-        tokens_mod.lexed_sweep_names_owned(^lexed, resolved.remap.move())
+        tokens_mod.lexed_sweep_names_owned(^lexed, ^^resolved.remap)
     }
     if unit.kind == LEXED_USER {
-        demand: unit.demand.move() ?? empty_core_identifier_demand()
+        demand: ^^unit.demand ?? empty_core_identifier_demand()
         parsed: entry_mod.parse_unit_threads(^^lexed, ^unit.source, ^unit.line_starts, unit.runs, threads)!
         return ParsedUnit{parsed: parsed, demand: demand, lines: unit.lines, tokens: unit.tokens, line_starts: replace(^unit.line_starts, [Int]{}), words: replace(^unit.words, None), inc_parse_key: replace(^unit.inc_parse_key, "")}
     }
     is_prelude: unit.kind == LEXED_PRELUDE
-    text: unit.text.move()
-    module_name: unit.module_name.move()
-    owned_members: unit.owned_members.move()
+    text: ^^unit.text
+    module_name: ^^unit.module_name
+    owned_members: ^^unit.owned_members
     unit.text = ""
     unit.module_name = ""
     unit.owned_members = [String]{}
@@ -821,15 +821,15 @@ finish_lexed_with_names: fn(input: ^^LexedUnit, threads: threads_mod.CompilerThr
 parse_core_source: fn(text: String, module_name: String, owned_members: [String], runtime: Bool, entry: Bool, interface: ^^Unit2?, threads: threads_mod.CompilerThreads, compilation_names: ^names_mod.NameTable, keep_dropped: Bool{false}) -> ParsedUnit Err! {
     ^lexed: lex_core_source(text, module_name, owned_members, ^^interface, threads, compilation_names, runtime: runtime, entry: entry, do_resolve: true, keep_dropped: keep_dropped, is_prelude: false)!
     if lexed.kind == LEXED_READY {
-        return lexed.ready.move() ?? ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
+        return ^^lexed.ready ?? ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
     }
     merge_lexed(^compilation_names, ^lexed, store_prelude: false)
     ^lexed_tokens: lexed.lexed.pop() ?? return ParsedUnit{parsed: foundation.ParseResult{program: items_mod.ast_program(), diagnostics: [foundation.Diagnostic]{}}, demand: empty_core_identifier_demand()}
     if lexed.resolve.pop() == .Val(resolved) {
-        tokens_mod.lexed_sweep_names_owned(^lexed_tokens, resolved.remap.move())
+        tokens_mod.lexed_sweep_names_owned(^lexed_tokens, ^^resolved.remap)
     }
     ^done: finish_core_lexed(^^lexed, ^^lexed_tokens, text, module_name, owned_members, threads, compilation_names, true, is_prelude: false)!
-    done.parsed = remap_mod.ast_merge_late_names_with_items(^compilation_names, done.parsed.move(), ^done.dropped)
-    done.move()
+    done.parsed = remap_mod.ast_merge_late_names_with_items(^compilation_names, ^^done.parsed, ^done.dropped)
+    ^^done
 }
 }

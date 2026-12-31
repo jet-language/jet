@@ -302,7 +302,7 @@ parse_tail_loop: fn(state: ^shared.State) -> foundation.StmtNode {
     parsed: shared.parse_expression(^state, 1, 0)
     at_tail: at_body_close(^state)
     if at_tail && shared.expression_is_collecting_loop(state.ast[0], parsed.expr) {
-        return views.ast_add_stmt_expr(^state.ast[0], parsed.expr.move())
+        return views.ast_add_stmt_expr(^state.ast[0], ^^parsed.expr)
     }
     shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     shared.parse_statement(^state)
@@ -321,12 +321,12 @@ parse_tail_if: fn(state: ^shared.State) -> foundation.StmtNode {
     parsed: shared.parse_expression(^state, 1, 0)
     at_tail: at_body_close(^state)
     if at_tail && !shared.error_since(state, saved_diagnostics) {
-        return views.ast_add_stmt_expr(^state.ast[0], parsed.expr.move())
+        return views.ast_add_stmt_expr(^state.ast[0], ^^parsed.expr)
     }
     // A hole table's arms are values here, as its statement reading can't
     // take them, so the value reading's errors are the ones to report (E0003
     // for a missing `else`).
-    if at_tail && state.hole_value_table == if_start { return views.ast_add_stmt_expr(^state.ast[0], parsed.expr.move()) }
+    if at_tail && state.hole_value_table == if_start { return views.ast_add_stmt_expr(^state.ast[0], ^^parsed.expr) }
     value_errors: state.diagnostics.len() - saved_diagnostics
     shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     statement: shared.parse_statement(^state)
@@ -337,7 +337,7 @@ parse_tail_if: fn(state: ^shared.State) -> foundation.StmtNode {
     if state.diagnostics.len() - saved_diagnostics <= value_errors { return statement }
     shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     reparsed: shared.parse_expression(^state, 1, 0)
-    views.ast_add_stmt_expr(^state.ast[0], reparsed.expr.move())
+    views.ast_add_stmt_expr(^state.ast[0], ^^reparsed.expr)
 }
 
 priv marker_rule_ahead: fn(state: ^shared.State, offset: Int) -> applied_rules.TAppliedRule? {
@@ -416,7 +416,7 @@ parse_tail_marker: fn(state: ^shared.State) -> foundation.StmtNode {
     parsed: shared.parse_expression(^state, 1, 0)
     at_tail: at_body_close(^state)
     if at_tail && !shared.error_since(state, saved_diagnostics) {
-        return views.ast_add_stmt_expr(^state.ast[0], parsed.expr.move())
+        return views.ast_add_stmt_expr(^state.ast[0], ^^parsed.expr)
     }
     shared.rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     loop state.block_policy_declarations.len() > saved_block_policies {
@@ -586,7 +586,7 @@ parse_task_marker_group: fn(state: ^shared.State, name: String, name_span: found
     body: shared.parse_block(^state)
     // copy: `ast_add_stmt_task_group` stores its own `name`; the caller keeps it.
     interned_name_983_0: shared.intern(^state, name)
-    views.ast_add_stmt_task_group(^state.ast[0], interned_name_983_0, name_span, args, body.statements.move(), shared.cover(start, body.span))
+    views.ast_add_stmt_task_group(^state.ast[0], interned_name_983_0, name_span, args, ^^body.statements, shared.cover(start, body.span))
 }
 
 MarkerLowering: enum {
@@ -627,7 +627,7 @@ parse_scope_member: fn(state: ^shared.State) -> foundation.StmtNode {
     state.has_scope_member = true
     scope_member_name: shared.value2(state, name)
     interned_name_1024_0: shared.intern(^state, scope_member_name)
-    views.ast_add_stmt_scope_member(^state.ast[0], interned_name_1024_0, name.span, args, args_span, body.statements.move(), false, dot.span, shared.cover(dot.span, body.span))
+    views.ast_add_stmt_scope_member(^state.ast[0], interned_name_1024_0, name.span, args, args_span, ^^body.statements, false, dot.span, shared.cover(dot.span, body.span))
 }
 
 // `skip` is the loop-control word only before a line end, `}`, the `,` that
@@ -697,7 +697,7 @@ parse_if_statement: fn(state: ^shared.State) -> foundation.StmtNode {
         eq_span: shared.current2(^state).span
         shared.add_error_code(^state, "E0322", eq_span, "assignment `=` cannot appear in an `if` condition", "`=` binds a name; use `==` to compare two values", "replace `=` with `==` to compare, or move the assignment before the `if`")
         shared.sync_stmt(^state)
-        return views.ast_add_stmt_expr(^state.ast[0], condition.expr.move())
+        return views.ast_add_stmt_expr(^state.ast[0], ^^condition.expr)
     }
     if shared.current_kind(^state) == lexer.TOKEN_LBRACE && shared.dispatch_hole_count(state.ast[0], condition.expr) > 0 {
         shared.bump(^state)
@@ -726,7 +726,7 @@ parse_if_statement: fn(state: ^shared.State) -> foundation.StmtNode {
     ^parts: [shared.BranchPart]{}
     body: parse_if_body(^state, ^parts, cond_span)
     then_end: state.position
-    ^arms: [foundation.SwitchArm]{foundation.SwitchArm{cond: condition.expr.copy(), body: body.move(), span: foundation.ast_expr_span(state.ast[0], condition.expr)}}
+    ^arms: [foundation.SwitchArm]{foundation.SwitchArm{cond: condition.expr.copy(), body: ^^body, span: foundation.ast_expr_span(state.ast[0], condition.expr)}}
     ^else_body: [foundation.StmtNode]?{None}
     chained: shared.current_kind(^state) == lexer.TOKEN_KW_ELSE && shared.kind_at(^state, 1) == lexer.TOKEN_KW_IF
     else_body = parse_if_else_chain(^state, ^arms, ^parts)
@@ -755,7 +755,7 @@ parse_if_else_chain: fn(state: ^shared.State, arms: ^[foundation.SwitchArm], par
         condition: shared.parse_expression_no_struct_lit(^state, 1)
         cond_span: foundation.Span{start: cond_start, end: shared.prev_token_end(state)}
         body: parse_if_body(^state, ^parts, cond_span)
-        arms.push(foundation.SwitchArm{cond: condition.expr.copy(), body: body.move(), span: foundation.ast_expr_span(state.ast[0], condition.expr)})
+        arms.push(foundation.SwitchArm{cond: condition.expr.copy(), body: ^^body, span: foundation.ast_expr_span(state.ast[0], condition.expr)})
     }
     None
 }
@@ -1278,7 +1278,7 @@ parse_loop_after_keyword: fn(state: ^shared.State, start: foundation.Span, label
         shared.refuse_sourceless_loop_mark(^state, failure_mark)
         body: parse_loop_effect_body(^state)
         // copy: `ast_add_stmt_loop` stores its own `label`; the caller keeps it.
-        return views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.Forever, body.statements.move(), shared.cover(start, body.span), false, label.copy())
+        return views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.Forever, ^^body.statements, shared.cover(start, body.span), false, label.copy())
     }
     if shared.changeable_name_ahead(^state, 0) {
         shared.refuse_sourceless_loop_mark(^state, failure_mark)
@@ -1294,7 +1294,7 @@ parse_loop_after_keyword: fn(state: ^shared.State, start: foundation.Span, label
         condition: shared.parse_expression_no_struct_lit(^state, 1)
         body: parse_loop_effect_body(^state)
         // copy: `ast_add_stmt_loop` stores its own `label`; the caller keeps it.
-        return views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.Counted{init: init, cond: condition.expr.move(), step: None}, body.statements.move(), shared.cover(start, body.span), false, label.copy())
+        return views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.Counted{init: init, cond: ^^condition.expr, step: None}, ^^body.statements, shared.cover(start, body.span), false, label.copy())
     }
     mutable_iter_head: first_kind == lexer.TOKEN_CARET && second_kind == lexer.TOKEN_IDENT && shared.kind_at(^state, 2) == lexer.TOKEN_KW_IN
     if (first_kind == lexer.TOKEN_IDENT && (second_kind == lexer.TOKEN_SEMI || second_kind == lexer.TOKEN_COMMA || second_kind == lexer.TOKEN_KW_IN)) || mutable_iter_head || first_kind == lexer.TOKEN_LPAREN || pattern_head {
@@ -1335,7 +1335,7 @@ parse_loop_after_keyword: fn(state: ^shared.State, start: foundation.Span, label
             }
         }
         body: parse_loop_effect_body(^state)
-        binding.kind = kind.move()
+        binding.kind = ^^kind
         // copy: the loop statement stores its own `label`; the caller keeps it.
         return shared.loop_clause_stmt(^state.ast[0], binding, body.statements.copy(), shared.cover(start, body.span), label: label.copy())
     }
@@ -1343,7 +1343,7 @@ parse_loop_after_keyword: fn(state: ^shared.State, start: foundation.Span, label
     condition: shared.parse_expression_no_struct_lit(^state, 1)
     body: parse_loop_effect_body(^state)
     // copy: `ast_add_stmt_loop` stores its own `label`; the caller keeps it.
-    views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.While{cond: condition.expr.move()}, body.statements.move(), shared.cover(start, body.span), false, label.copy())
+    views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.While{cond: ^^condition.expr}, ^^body.statements, shared.cover(start, body.span), false, label.copy())
 }
 
 parse_loop_statement: fn(state: ^shared.State) -> foundation.StmtNode {
@@ -1459,7 +1459,7 @@ parse_break_statement: fn(state: ^shared.State) -> foundation.StmtNode {
             shared.finish_statement(^state)
             break_label_value_name: shared.value2(state, name)
             interned_name_2112_0: shared.intern(^state, break_label_value_name)
-            return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, Val(foundation.NamedSpan{name: interned_name_2112_0, span: name.span}), Val(value.expr.move()), shared.cover(start.span, close.span))
+            return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, Val(foundation.NamedSpan{name: interned_name_2112_0, span: name.span}), Val(^^value.expr), shared.cover(start.span, close.span))
         }
         shared.expect(^state, lexer.TOKEN_RPAREN, "`)` after loop label")
         shared.finish_statement(^state)
@@ -1470,7 +1470,7 @@ parse_break_statement: fn(state: ^shared.State) -> foundation.StmtNode {
     if !at_statement_end(^state) {
         value: shared.parse_expression(^state, 1, 0)
         shared.finish_statement(^state)
-        return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, None, Val(value.expr.move()), shared.cover(start.span, value.span))
+        return views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, None, Val(^^value.expr), shared.cover(start.span, value.span))
     }
     shared.finish_statement(^state)
     views.ast_add_stmt_jump(^state.ast[0], foundation.JumpKind.Break, None, None, start.span)
@@ -1481,7 +1481,7 @@ parse_break_statement: fn(state: ^shared.State) -> foundation.StmtNode {
 parse_prep_block: fn(state: ^shared.State) -> foundation.StmtNode {
     start: shared.bump(^state)
     block: shared.parse_block(^state)
-    views.ast_add_stmt_comptime_block(^state.ast[0], block.statements.move(), foundation.ComptimeBlockForm.Run, shared.cover(start.span, block.span))
+    views.ast_add_stmt_comptime_block(^state.ast[0], ^^block.statements, foundation.ComptimeBlockForm.Run, shared.cover(start.span, block.span))
 }
 
 // `#if <cond> { … } else #if … else { … }` and the
@@ -1532,7 +1532,7 @@ parse_prep_if: fn(state: ^shared.State) -> foundation.StmtNode {
             }
         }
     }
-    views.ast_add_stmt_comptime_if(^state.ast[0], condition.expr.move(), condition.span, then_block.statements.move(), else_body, shared.cover(start.span, end), None)
+    views.ast_add_stmt_comptime_if(^state.ast[0], ^^condition.expr, condition.span, ^^then_block.statements, else_body, shared.cover(start.span, end), None)
 }
 
 // `#loop …` is the ordinary loop run while building. It is one compile-time
@@ -1781,7 +1781,7 @@ desugar_layout_expr: fn(state: ^shared.State, layout_name: String, e: foundation
         .Call -> {
             call_view: foundation.ast_expr_call(state.ast[0], e)
             node: call_view.id
-            ^rewritten: call_view.call.move()
+            ^rewritten: ^^call_view.call
             rewritten.args = desugar_layout_args(^state, layout_name, rewritten.args)
             foundation.ast_add_expr_call(^state.ast[0], rewritten, node)
         }
@@ -1878,14 +1878,15 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
         expr_expr_4: views.ast_add_expr_unit(^state.ast[0], start.span, unit_id_4)
         return views.ast_add_stmt_expr(^state.ast[0], expr_expr_4)
     }
-    // A line opening with a mark (`^mask`) starts a new statement. A mark
-    // before a call on a place marks that call's receiver (`^xs.push(4)`,
-    // `^^buf.seal()`, parser_receiver_mark); any other marked line is not a
-    // statement. Its operand is consumed with it, so the line reports once.
-    if shared.write_mark(start.kind) || shared.take_mark(start.kind) {
+    // A line opening with a write mark (`^mask`) starts a new statement. A
+    // write mark before a call on a place marks that call's receiver
+    // (`^xs.push(4)`, parser_receiver_mark); any other `^` line is not a
+    // statement. Prefix `^^` is a value expression (moving a place, or a
+    // marked receiver rejected by sema) and parses through `parse_expression`.
+    if shared.write_mark(start.kind) {
         shared.bump(^state)
         operand: shared.parse_expression(^state, 1, 0)
-        access: if shared.write_mark(start.kind) { foundation.PlaceAccess.Write } else { foundation.PlaceAccess.Take }
+        access: foundation.PlaceAccess.Write
         if shared.receiver_mark(^state, operand.expr, access, start.span) == .Val(call) {
             shared.finish_statement(^state)
             return views.ast_add_stmt_expr(^state.ast[0], call)
@@ -1909,22 +1910,22 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
         assign_value: shared.assignment_value(^state, op_token, right)
         return views.ast_add_stmt_assign(^state.ast[0], place, shared.assignment_binop(operator), op_token.span, assign_value)
     }
-    if shared.report_step_habit(^state) { return views.ast_add_stmt_expr(^state.ast[0], left.expr.move()) }
+    if shared.report_step_habit(^state) { return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr) }
     // In an arm of a one-line `if` that a joining `;` ends, that `;` is the
     // report (E0448), not the value the arm computes.
-    if named && shared.report_loop_word_habit(^state, left.expr) { return views.ast_add_stmt_expr(^state.ast[0], left.expr.move()) }
+    if named && shared.report_loop_word_habit(^state, left.expr) { return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr) }
     if named && !named_line_does_work(^state, left.expr) && !arm_before_joining_semicolon(^state) {
         shared.add_error(^state, foundation.ast_expr_span(state.ast[0], left.expr), "this line computes a value but doesn't do anything with it", "only calls, bindings, assignments, and `return` are allowed here", "use the value, e.g. `x: ...` or `print(...)`")
-        return views.ast_add_stmt_expr(^state.ast[0], left.expr.move())
+        return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
     }
     // `(self.handler)(event)` calls what its parentheses hold.
     held_call: start.kind == lexer.TOKEN_LPAREN && named_line_does_work(^state, left.expr)
     if !named && !held_call && !at_callable_tail(^state) && !arm_before_joining_semicolon(^state) {
         report_not_a_statement(^state, start)
-        return views.ast_add_stmt_expr(^state.ast[0], left.expr.move())
+        return views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
     }
     shared.finish_statement(^state)
-    views.ast_add_stmt_expr(^state.ast[0], left.expr.move())
+    views.ast_add_stmt_expr(^state.ast[0], ^^left.expr)
 }
 
 report_not_a_statement: fn(state: ^shared.State, start: lexer.Token) {
@@ -1997,7 +1998,7 @@ refutable_test_binding: fn(tables: foundation.ASTTables, expr: foundation.ExprNo
             names: patterns.pattern_binding_names(tables, tables, pattern)
             if names.len() == 0 { return None }
             ^binding: statements_mod.ast_binding(names_mod.name_empty(), pattern_span, false, subject, None)
-            binding.pattern = Val(foundation.BindPattern.Refutable{pattern: pattern, fallback: fallback.copy(), names: names.move(), span: span})
+            binding.pattern = Val(foundation.BindPattern.Refutable{pattern: pattern, fallback: fallback.copy(), names: ^^names, span: span})
             return Val(binding)
         }
     }
@@ -2052,7 +2053,7 @@ get_place: fn(tables: ^foundation.ASTTables, expr: foundation.ExprNode) -> found
         base: index_view.base
         index: index_view.index.copy()
         span: index_view.span
-        kind: index_view.kind.move()
+        kind: ^^index_view.kind
         id: index_view.id
         index_base: get_place(^tables, base)
         return views.ast_add_expr_index(^tables, index_base, index, span, kind, id)
@@ -2118,7 +2119,7 @@ link_place: fn(state: ^shared.State, expr: foundation.ExprNode) -> foundation.Ex
         base: index_view.base.copy()
         index: index_view.index.copy()
         span: index_view.span
-        kind: index_view.kind.move()
+        kind: ^^index_view.kind
         id: index_view.id
         index_base: link_place(^state, base)
         return views.ast_add_expr_index(^state.ast[0], index_base, index, span, kind, id)
@@ -2342,7 +2343,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
             parsed_expr: shared.parse_expression(^state, 1, 0)
             next_after_expr: shared.current_kind(^state)
             if state.position > after_marker_pos && !shared.error_since(state, expr_start_diags) && (next_after_expr == lexer.TOKEN_SEMI || next_after_expr == lexer.TOKEN_RBRACE || next_after_expr == lexer.TOKEN_EOF) {
-                return views.ast_add_stmt_expr(^state.ast[0], parsed_expr.expr.move())
+                return views.ast_add_stmt_expr(^state.ast[0], ^^parsed_expr.expr)
             }
             shared.rewind(^state, after_marker_pos, expr_start_diags, after_marker_blocks, after_marker_else_arms)
             loop state.block_policy_declarations.len() > after_marker_block_policies {
@@ -2428,7 +2429,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
     // The statement is the block meaning the marker's compiler hook names
     // (MARKER_HOOKS). A marker that reaches no hook, or one whose hook has
     // no block meaning, is a declared checked text block.
-    hook: shared.marker_hook_at(state, word, hook_at) ?? return declared_block_stmt(^state, marker.name.move(), marker.name_span, args, body.statements.move(), marker_span, hash.span, span)
+    hook: shared.marker_hook_at(state, word, hook_at) ?? return declared_block_stmt(^state, ^^marker.name, marker.name_span, args, ^^body.statements, marker_span, hash.span, span)
     if hook == {
         .Unsafe -> {
             // A `#Raw` scrub (or its bootstrap `#Raw` spelling) keeps its reason;
@@ -2439,7 +2440,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
                 audit_expr = Val(args[0].expr)
                 reason = shared.expr_literal_string(state.ast[0], args[0].expr)
             }
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Unsafe{audit: reason, audit_expr: audit_expr}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Unsafe{audit: reason, audit_expr: audit_expr}, ^^body.statements, span)
         }
         .Impure -> {
             ^reason: names_mod.name_empty()
@@ -2448,10 +2449,10 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
                 reason_expr = Val(args[0].expr)
                 reason = shared.expr_literal_string(state.ast[0], args[0].expr)
             }
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Impure{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Impure{reason: reason, reason_expr: reason_expr}, ^^body.statements, span)
         }
-        .Reactive -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Reactive, body.statements.move(), span)
-        .Shield -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Shield, body.statements.move(), span)
+        .Reactive -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Reactive, ^^body.statements, span)
+        .Shield -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Shield, ^^body.statements, span)
         .Defer -> {
             ^when_name: names_mod.name_empty()
             ^when_span: foundation.Span?{None}
@@ -2489,12 +2490,12 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
             if args.len() == 0 && defer_close_body(state.ast[0], body.statements) == .Val(close) {
                 views.ast_add_stmt_defer_close(^state.ast[0], close, span)
             } else {
-                views.ast_add_stmt_defer(^state.ast[0], when_name, when_span, scope_name, scope_is_case, scope_span, body.statements.move(), span)
+                views.ast_add_stmt_defer(^state.ast[0], when_name, when_span, scope_name, scope_is_case, scope_span, ^^body.statements, span)
             }
         }
         // `#Unchecked(bounds) { … }` keeps its marker, so the checker reads
         // which check its body drops.
-        .Off | .On | .Unchecked -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Switched{marker: marker}, body.statements.move(), span)
+        .Off | .On | .Unchecked -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Switched{marker: marker}, ^^body.statements, span)
         // A marker the block forms refuse reads as a unit statement, built only then.
         .FX -> {
             scoped: shared.authority_scope_stmt(^state, marker, args, body.statements, span)
@@ -2531,26 +2532,26 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
                     region_span = value_span
                 }
             }
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Region{name: region_name, name_span: region_span}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Region{name: region_name, name_span: region_span}, ^^body.statements, span)
         }
-        .Transact -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Transact{implicit: false}, body.statements.move(), span)
+        .Transact -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Transact{implicit: false}, ^^body.statements, span)
         // Context, live and nondeterministic statements.
         // A `#Deadline(limit)` block is the context block whose one field is
         // `deadline`; `#Context` binds no `deadline` label (the marker
         // binding, E0930) and no `#ContextKey` takes it.
         .Context -> {
             context_fields: context_fields2(^state, marker, args, [String]{"allocator", "logger"}, None)
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.ContextBlock{fields: context_fields}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.ContextBlock{fields: context_fields}, ^^body.statements, span)
         }
         .Deadline -> {
             deadline_fields: context_fields2(^state, marker, args, [String]{"limit"}, Val("deadline"))
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.ContextBlock{fields: deadline_fields}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.ContextBlock{fields: deadline_fields}, ^^body.statements, span)
         }
         .Frame -> {
             frame_fields: context_fields2(^state, marker, args, [String]{"text"}, Val("frame"))
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.ContextBlock{fields: frame_fields}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.ContextBlock{fields: frame_fields}, ^^body.statements, span)
         }
-        .Live -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Live, body.statements.move(), span)
+        .Live -> views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Live, ^^body.statements, span)
         .Nondeterministic -> {
             // A bare `#Nondeterministic { … }` parses; sema answers the missing reason.
             if args.len() > 1 { shared.marker_shape_error(^state, marker) }
@@ -2562,7 +2563,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
                 }
             }
             reason: shared.expr_literal_string(state.ast[0], reason_expr)
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.AssumeDet{reason: reason, reason_expr: reason_expr}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.AssumeDet{reason: reason, reason_expr: reason_expr}, ^^body.statements, span)
         }
         .Pre | .Post -> {
             // Preserve the marker chain for formatting and AST traversal. Only
@@ -2577,15 +2578,15 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
                 }
             }
             if !valid { shared.marker_shape_error(^state, marker) }
-            ^bound: marker.move()
+            ^bound: ^^marker
             if shared.contract_clause(^state, bound) == .Val(clause) {
                 bound.args = [foundation.MarkerCallArg]{foundation.MarkerCallArg.Expr{value: clause.cond}, foundation.MarkerCallArg.Expr{value: clause.message_expr}}
                 bound.arg_labels = [foundation.CallLabel?]{None, None}
             }
-            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Switched{marker: bound}, body.statements.move(), span)
+            views.ast_add_stmt_marked(^state.ast[0], None, foundation.MarkedKind.Switched{marker: bound}, ^^body.statements, span)
         }
         .MustUse | .Export | .Scrub | .Inline | .Meta | .Compensate | .Target | .ABI | .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .Linear | .Copy | .Once | .Local | .Interrupt | .Allow | .MaxDepth | .StepLimit | .Rename | .EveryField | .Persist | .Test -> {
-            declared_block_stmt(^state, marker.name.move(), marker.name_span, args, body.statements.move(), marker_span, hash.span, span)
+            declared_block_stmt(^state, ^^marker.name, marker.name_span, args, ^^body.statements, marker_span, hash.span, span)
         }
     }
 }
@@ -2709,7 +2710,7 @@ parse_callable_body: fn(state: ^State, value_tail: Bool, one_field_record: Bool)
     if brace_record_value_at(^state, 0, one_field_record) {
         open: current2(^state).span
         record: parse_typed_literal_body(^state, None, open, 1)
-        return ParsedBlock{span: record.span.copy(), statements: [foundation.StmtNode]{views.ast_add_stmt_expr(^state.ast[0], record.expr.move())}, tail: None}
+        return ParsedBlock{span: record.span.copy(), statements: [foundation.StmtNode]{views.ast_add_stmt_expr(^state.ast[0], ^^record.expr)}, tail: None}
     }
     saved_tail_depth: state.callable_tail_depth
     saved_tail_value: state.callable_tail_value
@@ -3417,7 +3418,7 @@ starts_expression: fn(kind: Int) -> Bool {
     if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACE || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_HASH || kind == lexer.TOKEN_DOLLAR || kind == lexer.TOKEN_DOT || kind == lexer.TOKEN_LT_GT {
         return true
     }
-    kind == lexer.TOKEN_MINUS || kind == lexer.TOKEN_BANG || kind == lexer.TOKEN_TILDE || kind == lexer.TOKEN_STAR || kind == lexer.TOKEN_CARET
+    kind == lexer.TOKEN_MINUS || kind == lexer.TOKEN_BANG || kind == lexer.TOKEN_TILDE || kind == lexer.TOKEN_STAR || kind == lexer.TOKEN_CARET || kind == lexer.TOKEN_CARET_CARET
 }
 
 is_assignment_operator: fn(kind: Int) -> Bool {

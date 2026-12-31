@@ -137,13 +137,13 @@ parse2: fn(text: String, offset: Int) -> Parse {
         lexer.token_shift_spans(^lexed.tokens[token_index], shift, ^lexed.tables.literals)
     }
     parsed: entry.parse_lexed(lexed)
-    loop diagnostic in parsed.diagnostics.move() { diagnostics.push(diagnostic) }
+    loop diagnostic in ^^parsed.diagnostics { diagnostics.push(diagnostic) }
     if shared3.has_error_since(diagnostics, 0) {
         return Parse{expression: None, diagnostics: diagnostics}
     }
     if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(func) && func.body.len() == 1 && foundation.ast_stmt_kind(parsed.program.tables, func.body[0]) == .Expr {
         value: foundation.ast_stmt_expr(parsed.program.tables, func.body[0]).expr
-        return Parse{expression: Val(Expression{node: value, names: parsed.names.move(), tables: parsed.program.tables.copy()}), diagnostics: diagnostics.copy()}
+        return Parse{expression: Val(Expression{node: value, names: ^^parsed.names, tables: parsed.program.tables.copy()}), diagnostics: diagnostics.copy()}
     }
     diagnostics.push(shared3.error2("E0003", foundation.Span{start: offset, end: offset + text.len()}, "the debugger evaluates one expression", "`{text}` is not a single expression", "write one expression, such as a name, a field or a call"))
     Parse{expression: None, diagnostics: diagnostics}
@@ -196,7 +196,7 @@ eval_walk_matches: fn(walk: shared3.EvalWalk, program: shared3.ProgramTables, sp
 }
 
 eval_walk_store: fn(walk: ^shared3.EvalWalk, local: Int, exact: Bool, answers: ^^[shared3.Answer]) {
-    loop answer in answers.move() { shared3.eval_answer_put(^walk.answers, answer) }
+    loop answer in ^^answers { shared3.eval_answer_put(^walk.answers, answer) }
     if exact { walk.exact[local] = true }
 }
 
@@ -234,7 +234,7 @@ check5: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables
     shared3.body_check_swap_diagnostics(^check, ^diagnostics)
     shared3.body_check_swap(^check, ^probe_state, ^probe_context)
     ^answer: shared3.Answer{probe: probe, expression: expression, function: check.context.eval_walk.function.copy(), exact: exact, span: span, complete: false, value_type: foundation.type_none(), captures: [foundation.TCapture]{}, refusals: [foundation.Diagnostic]{}, effects: foundation.TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [declarations_mod.TEffectSpan]{}}, lent: lent}
-    loop diagnostic in diagnostics.move() {
+    loop diagnostic in ^^diagnostics {
         if diagnostic.severity != diagnostic_mod.ERROR || (diagnostic.detail ?? "").starts_with(shared3.failure_obligation_mark()) || (lent && diagnostic.code == "E0120") {
             skip
         }
@@ -395,7 +395,7 @@ answers2: fn(modules: ^[GraphModuleResult]) -> [Answer] {
     ^rows: [Answer]{}
     loop index in 0..<modules.len() {
         taken: foundation.compiler_take_rows<Answer>(^modules[index].eval_answers)
-        loop answer in taken.move() { eval_answer_put(^rows, answer) }
+        loop answer in ^^taken { eval_answer_put(^rows, answer) }
     }
     rows.sort_by(fn(left: Answer, right: Answer) { (left.probe <=> right.probe).then(left.expression <=> right.expression).then(left.function <=> right.function) })
     rows
@@ -455,7 +455,7 @@ eval_walk_take_back: fn(context: ^CheckContext, child: ^CheckContext) {
         return
     }
     taken: foundation.compiler_take_rows<Answer>(^child.eval_walk.answers)
-    loop answer in taken.move() { eval_answer_put(^context.eval_walk.answers, answer) }
+    loop answer in ^^taken { eval_answer_put(^context.eval_walk.answers, answer) }
     loop (local, answered) in child.eval_walk.exact {
         if answered { context.eval_walk.exact[local] = true }
     }
@@ -466,7 +466,7 @@ eval_walk_take_back: fn(context: ^CheckContext, child: ^CheckContext) {
 eval_answer_put: fn(answers: ^[Answer], answer: ^^Answer) {
     loop index in 0..<answers.len() {
         if answers[index].probe == answer.probe && answers[index].expression == answer.expression && answers[index].function == answer.function {
-            answers[index] = answer.move()
+            answers[index] = ^^answer
             return
         }
     }

@@ -176,7 +176,7 @@ BrokerWireReader: struct {
     }
 
     socket: fn(stream: ^^UnixStream) -> BrokerWireReader {
-        BrokerWireReader{stream: Val(stream.move()), bytes: [U8]{}, position: 0}
+        BrokerWireReader{stream: Val(^^stream), bytes: [U8]{}, position: 0}
     }
 
     // Write `bytes` back over this exchange's stream.
@@ -282,7 +282,7 @@ store_broker_header_fields: fn(header: [U8], label: String, magic: String, allow
         if !allowed.contains(pair.before) || fields.has_key(pair.before) {
             return Err(store_broker_invalid("{label} has an unknown or duplicate field"))
         }
-        fields[pair.before] = pair.after.move()
+        fields[pair.before] = ^^pair.after
     }
     Ok(fields)
 }
@@ -338,7 +338,7 @@ store_broker_read_request: fn(reader: ^BrokerWireReader) -> BrokerRequest StoreE
     if store_broker_read_request_header(^reader)! == {
         .Write(header) -> {
             archive: reader.read_exact(header.length)!
-            Ok(BrokerRequest.Write(BrokerWriteRequest{archive: archive, binding: header.binding.move(), credential: header.credential.move()}))
+            Ok(BrokerRequest.Write(BrokerWriteRequest{archive: archive, binding: ^^header.binding, credential: ^^header.credential}))
         }
         .Read(reference) -> Ok(BrokerRequest.Read(reference))
     }
@@ -376,7 +376,7 @@ store_broker_read_response: fn(reader: ^BrokerWireReader) -> Bool StoreError! {
         if pair.before != "status" || status != None {
             return Err(store_broker_invalid("shared-store response has an unknown or duplicate field"))
         }
-        status = Val(pair.after.move())
+        status = Val(^^pair.after)
     }
     value: status ?? return Err(store_broker_invalid("shared-store response has no status"))
     if value == {
@@ -518,7 +518,7 @@ store_broker_parse_writer_grant: fn(text: String) -> WriterGrant StoreError! {
                         }
                         seen.push("credential")
                         store_broker_validate_text_field(pair.after, "shared-store writer credential")!
-                        grant.credential = Val(pair.after.move())
+                        grant.credential = Val(^^pair.after)
                     }
                     "source" | "builder" | "action" | "output" | "platform" | "sandbox" | "policy" -> {
                         grant.allow(pair.before, pair.after)!

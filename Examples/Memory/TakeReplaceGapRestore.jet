@@ -23,14 +23,14 @@ Outer: struct {
 }
 
 fail_during_gap: fn(h: ^Holder, nums: [Int], idx: Int) {
-    held: h.token.move()
+    held: ^^h.token
     v: nums[idx]
     h.token = Token{name: "new-{v}"}
     print("unreachable {held.name}")
 }
 
 branch_refill: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
-    held: h.token.move()
+    held: ^^h.token
     if flag {
         h.token = Token{name: "then"}
     } else {
@@ -41,14 +41,14 @@ branch_refill: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
 }
 
 parent_refill_then_stop: fn(o: ^Outer, nums: [Int], idx: Int) {
-    held: o.inner.tok.move()
+    held: ^^o.inner.tok
     o.inner = Inner{tok: Token{name: "p_new"}, sib: Token{name: "p_sib_new"}}
     print("parent_held {held.name}")
     _: nums[idx]
 }
 
 whole_refill: fn(i: ^Inner) {
-    held: i.tok.move()
+    held: ^^i.tok
     i = Inner{tok: Token{name: "w_new"}, sib: Token{name: "w_sib_new"}}
     print("whole_held {held.name}")
 }
@@ -108,7 +108,7 @@ run: fn() {
 
 branch_open_both: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
     ^held: Token{name: "init"}
-    if flag { held = h.token.move() } else { held = h.token.move() }
+    if flag { held = ^^h.token } else { held = ^^h.token }
     _: nums[idx]
     h.token = Token{name: "branch_open_new"}
     assert_eq(held.name.len() > 0, true)
@@ -117,11 +117,11 @@ branch_open_both: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
 switch_open_both: fn(h: ^Holder, k: Int, nums: [Int], idx: Int) {
     ^held: Token{name: "init"}
     if k == {
-        1 -> held = h.token.move()
-        else -> held = h.token.move()
+        1 -> held = ^^h.token
+        else -> held = ^^h.token
     }
     _: nums[idx]
-    h.token = held.move()
+    h.token = ^^held
 }
 
 #Test("if/else arms opening same gap keep gap active across join on normal refill") {
@@ -156,18 +156,18 @@ CountedHolder: struct { token: CountedToken }
 else_return_clobber: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: Int) {
     ^held: CountedToken{name: "init-{0}"}
     if flag {
-        held = h.token.move()
+        held = ^^h.token
     } else {
-        a: h.token.move()
-        h.token = a.move()
+        a: ^^h.token
+        h.token = ^^a
         return
     }
     _: nums[idx]
-    h.token = held.move()
+    h.token = ^^held
 }
 
 post_if_refill_then_stop: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: Int) {
-    held: h.token.move()
+    held: ^^h.token
     if flag {
         h.token = CountedToken{name: "refill_then-{1}"}
     } else {
@@ -201,13 +201,13 @@ ScalarCloseTok: struct {
 ScalarCloseHold: struct { tok: ScalarCloseTok }
 
 loop_refill_then_stop: fn(h: ^ScalarCloseHold, flag: Bool, denom: I64) {
-    held: h.tok.move()
+    held: ^^h.tok
     loop {
         if flag {
             h.tok = ScalarCloseTok{id: I64{999}}
             break
         }
-        h.tok = held.move()
+        h.tok = ^^held
         return
     }
     _: I64{1} /% denom
@@ -219,14 +219,14 @@ loop_open_if_break: fn(h: ^ScalarCloseHold, flag: Bool, denom: I64) {
     ^k: I64{0}
     loop {
         if flag {
-            held = h.tok.move()
+            held = ^^h.tok
             break
         }
         k += I64{1}
         if k > I64{0} { return }
     }
     _: I64{1} /% denom
-    h.tok = held.move()
+    h.tok = ^^held
 }
 
 #Test("loop break refill on Close-only struct keeps gap cleared on post-loop stop") {

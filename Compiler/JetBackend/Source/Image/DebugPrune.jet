@@ -98,17 +98,17 @@ priv link_debug_skip_ulebs: fn(bytes: [U8], at: ^Int, count: Int, limit: Int) ->
 }
 
 link_line_prune_task: fn(bytes: ^^[U8], text_start: Int, text_end: Int, live_units: [Int:Bool]{[Int:Bool]{}}) -> LinkLinePruneOut {
-    ^owned: bytes.move()
+    ^owned: ^^bytes
     ^offsets: [Int:Int]{}
     if owned.len() > 0 { link_line_prune(^owned, text_start, text_end, ^offsets, live_units) }
-    LinkLinePruneOut{bytes: owned.move(), offsets: offsets.move()}
+    LinkLinePruneOut{bytes: ^^owned, offsets: ^^offsets}
 }
 
 link_lists_prune_task: fn(bytes: ^^[U8], referred: [Int], ranges: Bool, live_tables: [Int:Bool]{[Int:Bool]{}}) -> LinkListsPruneOut {
-    ^owned: bytes.move()
+    ^owned: ^^bytes
     ^tables: [Int:Int]{}
     if owned.len() > 0 { common.link_lists_prune(^owned, referred, ^tables, ranges: ranges, live_tables: live_tables) }
-    LinkListsPruneOut{bytes: owned.move(), tables: tables.move()}
+    LinkListsPruneOut{bytes: ^^owned, tables: ^^tables}
 }
 
 link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug, groups: ^[[U8]], info: Int, abbrev: Int, line: Int, lists: Int, ranges: Int, addr: Int, text_start: Int, text_end: Int, multi: Bool, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) {
@@ -160,7 +160,7 @@ link_debug_prune_groups: fn(c: common.LinkContext, debug_value: common.LinkDebug
 // A debug group needs contiguous bytes for pruning. Hand one worker its
 // already relocated chunks, not a copy of the input sections or image.
 priv link_debug_group: fn(c: common.LinkContext, rows: [Int], size: Int, input: ^^common.LinkPieces) -> LinkDebugBytesOut {
-    ^pieces: input.move()
+    ^pieces: ^^input
     ^bytes: [U8]{}
     ^errors: [String]{}
     if rows.len() == 1 && c.live_addr[rows[0]] == 0 && pieces.bytes.len() > 0 && !common.link_row_passthrough(c, rows[0]) && pieces.chunks[0].len() == 0 {
@@ -174,7 +174,7 @@ priv link_debug_group: fn(c: common.LinkContext, rows: [Int], size: Int, input: 
         }
     }
     common.link_pad_to(^bytes, size, 0)
-    LinkDebugBytesOut{sections: [[U8]]{bytes.move()}, errors: errors.move()}
+    LinkDebugBytesOut{sections: [[U8]]{^^bytes}, errors: ^^errors}
 }
 
 // Take groups from the end so each join appends the next section and its
@@ -196,13 +196,13 @@ priv link_debug_gather: fn(c: common.LinkContext, debug_value: common.LinkDebug,
                 last: #Task ^^mine { link_debug_group(c, debug_value.rows[group], debug_value.sizes[group], mine) }
                 link_debug_gather(c, debug_value, ^pieces, start, workers - 1, ^groups, ^errors)
                 done: threads_mod.compiler_threads_joined(last)
-                groups.extend(done.sections.move())
-                errors.extend(done.errors.move())
+                groups.extend(^^done.sections)
+                errors.extend(^^done.errors)
             }
         } else {
             done: link_debug_group(c, debug_value.rows[group], debug_value.sizes[group], mine)
-            groups.extend(done.sections.move())
-            errors.extend(done.errors.move())
+            groups.extend(^^done.sections)
+            errors.extend(^^done.errors)
         }
     }
 }
@@ -286,7 +286,7 @@ priv link_debug_live_units: fn(c: common.LinkContext, debug_value: common.LinkDe
             all_ok = false
         }
     }
-    LinkLiveUnits{all_live: all_ok && covered_addr == addr_bytes.len(), info_units: info_units.move(), line_units: line_units.move()}
+    LinkLiveUnits{all_live: all_ok && covered_addr == addr_bytes.len(), info_units: ^^info_units, line_units: ^^line_units}
 }
 
 // Whether every DWARF unit in `debug` comes from a Jet object whose executable
@@ -1418,8 +1418,8 @@ link_debug_bytes_read: fn(c: LinkContext, debug_value: LinkDebug, pieces: ^LinkP
 // the dropped functions' records removed.
 link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPieces, text_start: Int, text_end: Int) -> [[U8]] {
     out: link_debug_bytes_read(c, debug_value, ^pieces, text_start, text_end, threads_mod.compiler_threads_single())
-    c.errors.extend(out.errors.move())
-    out.sections.move()
+    c.errors.extend(^^out.errors)
+    ^^out.sections
 }
 
 // The `width`-byte little-endian value at `at`; -1 past the end.

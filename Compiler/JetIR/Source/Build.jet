@@ -249,13 +249,13 @@ priv program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclT
     ^indexes: [BindIndex]{}
     program_index_tables(functions, decls, symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads, workers, ^programs, ^indexes)
     ^p: threads_mod.compiler_threads_taken(^programs)
-    p.symbols = symbols.move()
-    ^owned: functions.move()
+    p.symbols = ^^symbols
+    ^owned: ^^functions
     declared_owners_program(^p, ^owned)
     tables: collect_bind_tables(p, owned, workers, threads)
     scanned: apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables)
     program_take_templates(^p, owned)
-    p.functions = owned.move()
+    p.functions = ^^owned
     p.quiet_points = shared3.find_quiet_points(p, threads)
     program_scan_bodies_apply(^p, ^^scanned)
     p
@@ -462,7 +462,7 @@ priv impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: 
         if host {
             owner = shared3.render_type_key_in(table, keys, rows, types, defs[at].self_type)
         }
-        out.push(ImplKeys{identity: identity.move(), first: first, owner: owner.move()})
+        out.push(ImplKeys{identity: ^^identity, first: first, owner: ^^owner})
     }
     out
 }
@@ -627,7 +627,7 @@ priv method_run: fn(p: shared3.Program, owned: [foundation.FnBody], start: Int, 
                 bit: owner_method_bit(owned[index].name)
                 short: types_mod.trait_dispatch_key(p.symbols, trait_name)
                 owner: if bit == 0 { "" } else { shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type) }
-                run.matches.push(MethodMatch{index: index, bit: bit, owner: owner.move(), trait_key: short})
+                run.matches.push(MethodMatch{index: index, bit: bit, owner: ^^owner, trait_key: short})
             }
         }
     }
@@ -698,7 +698,7 @@ priv BindIndex: struct { rows: shared3.FunctionRows, parts: [BindDeclPart] }
 priv build_bind_index: fn(owned: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, workers: Int) -> BindIndex {
     parts: bind_decl_parts(owned, decls, symbols, workers)
     rows: shared3.FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column(), shards: bind_shards(parts, 0)}
-    BindIndex{rows: rows.move(), parts: parts.move()}
+    BindIndex{rows: ^^rows, parts: ^^parts}
 }
 
 // Keep the program read-only for the whole group. The tasks borrow the
@@ -717,9 +717,9 @@ priv collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], wor
         intrinsics: threads_mod.compiler_threads_joined(t_intrinsics)
         scanned: threads_mod.compiler_threads_joined(t_scan)
         tables.push(BindTables{
-            traits: traits.move(), intrinsics: intrinsics.move(),
-            scanned: scanned.move(), render: render_impls.move(),
-            close_keys: close_methods_keys.move(), closes: close_methods.move(), roles: core_roles.move(),
+            traits: ^^traits, intrinsics: ^^intrinsics,
+            scanned: ^^scanned, render: ^^render_impls,
+            close_keys: ^^close_methods_keys, closes: ^^close_methods, roles: ^^core_roles,
         })
     }
     threads_mod.compiler_threads_taken(^tables)
@@ -741,15 +741,15 @@ priv collect_rebind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], d
 }
 
 priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, index: ^^BindIndex, tables: ^^BindTables) -> BodyScanPart {
-    p.rows = index.rows.move()
-    p.trait_methods = tables.traits.move()
-    p.intrinsics = tables.intrinsics.move()
-    ^render_impls: tables.render.move()
-    decl_parts: index.parts.move()
+    p.rows = ^^index.rows
+    p.trait_methods = ^^tables.traits
+    p.intrinsics = ^^tables.intrinsics
+    ^render_impls: ^^tables.render
+    decl_parts: ^^index.parts
     program_reset_decl_rows(^p, decls.rows.len())
     p.rows.hashes.try_reserve(owned.len()) !! ()
-    loop part in decl_parts.move() {
-        p.rows.hashes.extend(part.hashes.move())
+    loop part in ^^decl_parts {
+        p.rows.hashes.extend(^^part.hashes)
         loop i in 0..<part.decl_indices.len() {
             d: part.decl_indices[i]
             if p.decl_rows[d] < 0 {
@@ -761,10 +761,10 @@ priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decl
     program_reset_decl_foreign(^p)
     bind_operators(p, owned, ^render_impls)
     p.render_impls = render_impls
-    p.close_methods_keys = tables.close_keys.move()
-    p.close_methods = tables.closes.move()
-    p.core_roles = tables.roles.move()
-    tables.scanned.move()
+    p.close_methods_keys = ^^tables.close_keys
+    p.close_methods = ^^tables.closes
+    p.core_roles = ^^tables.roles
+    ^^tables.scanned
 }
 
 // A generic arithmetic body's operation selects the instantiation's
@@ -802,7 +802,7 @@ priv bind_operators: fn(p: shared3.Program, owned: [foundation.FnBody], render_i
 }
 
 program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, skip_signature_unions: Bool{false}) {
-    ^owned: functions.move()
+    ^owned: ^^functions
     program_take_templates(^p, owned)
     declared_owners_program(^p, ^owned)
     if !skip_signature_unions {
@@ -811,7 +811,7 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     workers: threads_mod.compiler_threads_admit(threads, owned.len(), owned.len(), 1024, 0, 0)
     if workers > 1 {
         scanned: program_bind_parallel(^p, owned, decls, workers, threads)
-        p.functions = owned.move()
+        p.functions = ^^owned
         p.quiet_points = shared3.find_quiet_points(p, threads)
         program_scan_bodies_apply(^p, ^^scanned)
         return
@@ -826,7 +826,7 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     ^core_roles: [Int]{}
     p.trait_methods = bind_owners(p, owned, 1, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
     bind_operators(p, owned, ^render_impls)
-    p.functions = owned.move()
+    p.functions = ^^owned
     p.quiet_points = shared3.find_quiet_points(p, threads)
     p.rows = rows
     program_scan_bodies(^p, threads)
@@ -1229,7 +1229,7 @@ declared_owner_rows: fn(owners: names_mod.NameTable, types: [foundation.TTypeDef
         if names_mod.name_find(owners, definition.name) == None { skip }
         declare_owner(^declared_keys, ^declared, definition, index)
     }
-    DeclaredOwnerRows{keys: declared_keys.move(), rows: declared.move()}
+    DeclaredOwnerRows{keys: ^^declared_keys, rows: ^^declared}
 }
 
 // Rekeys the owner of method `function` to its declared type's key, when
@@ -1299,7 +1299,7 @@ body_scan_range: fn(functions: [foundation.FnBody], interner: foundation.Interne
         shared3.scan_function_nodes(row, functions[row], functions[row].generic_params.len() == 0, interner, ^spawns, ^boxed, ^print_value, ^installs)
         loop boxed_rows.len() < boxed.len() { boxed_rows.push(row) }
     }
-    BodyScanPart{spawns: spawns.move(), boxed: boxed.move(), boxed_rows: boxed_rows.move(), print: print_value, installs: installs.move()}
+    BodyScanPart{spawns: ^^spawns, boxed: ^^boxed, boxed_rows: ^^boxed_rows, print: print_value, installs: ^^installs}
 }
 
 body_scan_parts: fn(functions: [foundation.FnBody], interner: foundation.Interner, bounds: [Int], part: Int) -> [BodyScanPart] {
@@ -1349,7 +1349,7 @@ body_scan_collect: fn(functions: [foundation.FnBody], interner: foundation.Inter
 // the key words of the effects `#Context` blocks install handlers for
 // (p.effect_installs).
 program_scan_bodies_apply: fn(p: ^shared3.Program, scan: ^^BodyScanPart) {
-    spawns: scan.spawns.move()
+    spawns: ^^scan.spawns
     ^files: names_mod.name_column_table()
     ^starts: [[Int]]{[Int]{}}
     loop s in spawns {
@@ -1377,7 +1377,7 @@ program_scan_bodies_apply: fn(p: ^shared3.Program, scan: ^^BodyScanPart) {
     // Range concatenation keeps all candidates from a row contiguous.
     ^previous: -1
     ^concrete: false
-    loop (at, c) in scan.boxed.move() {
+    loop (at, c) in ^^scan.boxed {
         row: scan.boxed_rows[at]
         if row != previous {
             previous = row
@@ -1387,9 +1387,9 @@ program_scan_bodies_apply: fn(p: ^shared3.Program, scan: ^^BodyScanPart) {
     }
     p.trait_boxed = boxed
     p.trait_implementers = shared3.trait_implementers_table(p)
-    p.print_style = scan.print.move()
+    p.print_style = ^^scan.print
     ^keys: [Int]{}
-    ^pending: scan.installs.move()
+    ^pending: ^^scan.installs
     loop {
         install: pending.pop() ?? break
         keys.push(install.word)
@@ -1400,7 +1400,7 @@ program_scan_bodies_apply: fn(p: ^shared3.Program, scan: ^^BodyScanPart) {
     loop key in keys {
         if unique.len() == 0 || unique[unique.len() - 1] != key { unique.push(key) }
     }
-    p.effect_installs = Val(unique.move())
+    p.effect_installs = Val(^^unique)
 }
 
 // Single-pass (parallel across `threads` for large modules) scan of every
@@ -1452,7 +1452,7 @@ program_body_scan_digest: fn(functions: [foundation.FnBody], interner: foundatio
 // (TConstantDef.item_function) stands only for its build and joins no
 // `taken`: its constant's value takes over once it lands.
 program_put_constant: fn(p: ^shared3.Program, definition: ^^foundation.TConstantDef, taken_keys: ^names_mod.NameTable, taken: ^[Int]) {
-    owned: definition.move()
+    owned: ^^definition
     computed: owned.item_function != ""
     by_name: owned.symbol_key != "" && names_mod.name_column_get(taken_keys, taken, owned.symbol_key) == None
     by_key: names_mod.name_column_get(taken_keys, taken, owned.key) == None
@@ -1581,7 +1581,7 @@ apply_extra_held_symbols: fn(p: ^shared3.Program) {
         export_rows.sort()
         ^deduped: [String]{}
         ^prev_sym: ""
-        loop row in export_rows.move() {
+        loop row in ^^export_rows {
             sym: row.partition("\t").head
             if sym == "" || sym == prev_sym { skip }
             prev_sym = "{sym}"
@@ -1636,7 +1636,7 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     if !trace_open {
         if trace_sink == .Val(sink) { sink.begin("ir.build.program", "", -1, -1) }
     }
-    ^p: program.move()
+    ^p: ^^program
     shared3.kept_index(^p)
     p.checks = checks.copy()
     if checks.quiet_exports.len() > 0 { p.checks.quiet_index = quiet_index(checks.quiet_exports, checks.quiet_stops) }
@@ -1651,9 +1651,9 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     if exported.failures.len() > 0 {
         if p.core_kept.len() > 0 { core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^p.core_kept) }
         if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
-        return shared3.Result2{program: shared3.module_for(p), failures: exported.failures.move()}
+        return shared3.Result2{program: shared3.module_for(p), failures: ^^exported.failures}
     }
-    p.checks.hooks = exported.rows.move()
+    p.checks.hooks = ^^exported.rows
     row: shared3.function_row2(p, entry_key) ?? {
         if p.core_kept.len() > 0 { core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^p.core_kept) }
         if trace_sink == .Val(sink) { sink.end("ir.build.program", -1) }
@@ -1686,14 +1686,14 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
                 ^reach: shared3.WaveReach{}
                 tally_threads: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - 1)
                 p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach, trace_sink)
-                p.wave = reach.move()
+                p.wave = ^^reach
             } else {
                 p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
             }
             if p.core_kept.len() > 0 {
                 ^reach: replace(^p.wave, shared3.WaveReach{slots: [Int]{}, count: 0})
                 shared3.wave_reach_kept_expand(^reach, p, stand_in, runs)
-                p.wave = reach.move()
+                p.wave = ^^reach
             }
         } else if needed { p.pools = shared3.lineage_facts(p, ^^pins, scan) }
         if !needed {
@@ -1720,7 +1720,7 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
     if waves.program.core_kept.len() > 0 {
         core_kept_out = foundation.compiler_take_rows<shared3_mod.CoreKept>(^waves.program.core_kept)
     }
-    ^built: waves.result.move()
+    ^built: ^^waves.result
     loop key in kept_keys {
         at: shared3.keyed_function(built.program, key) ?? skip
         built.program.kept.push(at)
@@ -1736,7 +1736,7 @@ priv program_from_kept: fn(program: ^^shared3.Program, entry_key: String, checks
         shared3.join_push_type_helpers(built.program, core_kept_out[0], by_id, ^kept_rows, ^seen_fn)
         built.program.kept = kept_rows
     }
-    loop hook in waves.program.checks.hooks.move() {
+    loop hook in ^^waves.program.checks.hooks {
         at: shared3.keyed_function(built.program, hook.key) ?? skip
         built.program.hooks.push(shared3.LibraryExport{function: at, symbol: hook.symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
@@ -1799,7 +1799,7 @@ program_reclaim_interner: fn(program: ^shared3.Program, from_module: ^shared3.Mo
     if from_module.interner.pop() == .Val(table) {
         ^restored: table
         foundation.interner_truncate(^restored, marks)
-        program.interner = restored.move()
+        program.interner = ^^restored
     }
 }
 
@@ -1886,9 +1886,9 @@ pkg_foreign_cells: fn(m: shared3.Module, owned_keys: [String:Bool], callers: [[I
 // was moved into `module.interner[0]`; the caller must call
 // `ir_program_reclaim_interner` once optimization and x64 compilation finish.
 package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_cell_keys: [String:Bool], checks: ^^shared3.Checks, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?) -> PackageUnitResult {
-    ^p: program.move()
+    ^p: ^^program
     start_marks: foundation.interner_marks(p.interner)
-    p.checks = checks.move()
+    p.checks = ^^checks
     p.quiet_core_only = true
     p.zone_table = true
     p.sentries = shared3.checks_sentries(p.checks)
@@ -1903,7 +1903,7 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
     }
     if p.pools.facts.len() > 0 || p.pools.has_reactive {
         p.quiet_core_only = false
-        return PackageUnitResult{ok: false, program: p.move(), module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
+        return PackageUnitResult{ok: false, program: ^^p, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
     }
     ^roots: [shared3.WaveJob]{}
     ^keys: [String]{}
@@ -1922,16 +1922,16 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
     }
     if roots.len() == 0 {
         p.quiet_core_only = false
-        return PackageUnitResult{ok: false, program: p.move(), module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
+        return PackageUnitResult{ok: false, program: ^^p, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
     }
     ^kept: shared3.kept2(p, roots, false, threads, trace_sink, release_program: false)
     kept.program.quiet_core_only = false
-    ^built: kept.result.move()
+    ^built: ^^kept.result
     if built.failures.len() > 0 || built.program.type_tokens.len() > 0 {
         program_reclaim_interner(^kept.program, ^built.program, start_marks)
-        return PackageUnitResult{ok: false, program: kept.program.move(), module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
+        return PackageUnitResult{ok: false, program: ^^kept.program, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
     }
-    ^m: built.program.move()
+    ^m: ^^built.program
     if kept.program.checks.core == .Val(image) { shared3.core_cells_bind(^m, image) }
     callers: shared3.core_callers(m)
     open: shared3.core_open(kept.program, m, callers)
@@ -1964,9 +1964,9 @@ package_unit: fn(program: ^^shared3.Program, package_modules: [U32:Bool], owned_
     }
     if clashed || exports.len() == 0 {
         program_reclaim_interner(^kept.program, ^m, start_marks)
-        return PackageUnitResult{ok: false, program: kept.program.move(), module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
+        return PackageUnitResult{ok: false, program: ^^kept.program, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks}
     }
-    PackageUnitResult{ok: true, program: kept.program.move(), module: m.move(), exports: exports, data: data, rows: rows, interner_start: start_marks}
+    PackageUnitResult{ok: true, program: ^^kept.program, module: ^^m, exports: exports, data: data, rows: rows, interner_start: start_marks}
 }
 
 // Whether checked function `function` directly names a trait-object type in
@@ -2015,7 +2015,7 @@ program_for_dev_patch: fn(
     checks: shared3.Checks,
     threads: threads_mod.CompilerThreads,
 ) -> shared3.Result2 {
-    ^p: program.move()
+    ^p: ^^program
     p.checks = checks.copy()
     p.quiet_core_only = true
     p.zone_table = true
@@ -2104,7 +2104,7 @@ package_batch_prepare: fn(
     entry_key: String,
     checks: shared3.Checks,
 ) -> PackageBatch {
-    ^p: program.move()
+    ^p: ^^program
     p.checks = checks.copy()
     p.quiet_core_only = true
     p.zone_table = true
@@ -2121,7 +2121,7 @@ package_batch_prepare: fn(
         p.quiet_core_only = false
         return PackageBatch{
             ok: false,
-            program: p.move(),
+            program: ^^p,
             base_core_exports: [U8]{},
             pre_rows: [PackagePreRow]{},
             unit_root_rows: [[Int]]{},
@@ -2277,12 +2277,12 @@ package_batch_prepare: fn(
     }
     PackageBatch{
         ok: true,
-        program: p.move(),
+        program: ^^p,
         base_core_exports: base_core_exports,
-        pre_rows: deduped.move(),
-        unit_root_rows: unit_root_rows.move(),
-        unit_modules: unit_modules.move(),
-        unit_source_files: unit_source_files.move(),
+        pre_rows: ^^deduped,
+        unit_root_rows: ^^unit_root_rows,
+        unit_modules: ^^unit_modules,
+        unit_source_files: ^^unit_source_files,
     }
 }
 
@@ -2297,13 +2297,13 @@ package_batch_build_unit: fn(
     threads: threads_mod.CompilerThreads,
     trace_sink: trace_mod.CompilerTraceSink?,
 ) -> PackageBatchUnitResult {
-    b: batch_in.move()
-    ^p: b.program.move()
-    base_core_exports: b.base_core_exports.move()
-    pre_rows: b.pre_rows.move()
-    unit_root_rows: b.unit_root_rows.move()
-    unit_modules: b.unit_modules.move()
-    unit_source_files: b.unit_source_files.move()
+    b: ^^batch_in
+    ^p: ^^b.program
+    base_core_exports: ^^b.base_core_exports
+    pre_rows: ^^b.pre_rows
+    unit_root_rows: ^^b.unit_root_rows
+    unit_modules: ^^b.unit_modules
+    unit_source_files: ^^b.unit_source_files
     start_marks: foundation.interner_marks(p.interner)
 
     ^roots: [shared3.WaveJob]{}
@@ -2316,7 +2316,7 @@ package_batch_build_unit: fn(
         }
     }
     if roots.len() == 0 {
-        out_batch: PackageBatch{ok: true, program: p.move(), base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+        out_batch: PackageBatch{ok: true, program: ^^p, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
         return PackageBatchUnitResult{ok: false, batch: out_batch, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks, ext_dep_fn_keys: [String]{}, ext_dep_files: [String]{}, ext_cell_imports: [String]{}}
     }
     // Linear filter over pre-sorted `pre_rows`: bind every OTHER CGU's exports
@@ -2335,13 +2335,13 @@ package_batch_build_unit: fn(
         p.checks.core = None
     }
     ^kept: shared3.kept2(^^p, roots, false, threads, trace_sink, release_program: false)
-    ^built: kept.result.move()
+    ^built: ^^kept.result
     if built.failures.len() > 0 || built.program.type_tokens.len() > 0 {
         program_reclaim_interner(^kept.program, ^built.program, start_marks)
-        out_batch: PackageBatch{ok: true, program: kept.program.move(), base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+        out_batch: PackageBatch{ok: true, program: ^^kept.program, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
         return PackageBatchUnitResult{ok: false, batch: out_batch, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks, ext_dep_fn_keys: [String]{}, ext_dep_files: [String]{}, ext_cell_imports: [String]{}}
     }
-    ^m: built.program.move()
+    ^m: ^^built.program
     if kept.program.checks.core == .Val(image) { shared3.core_cells_bind(^m, image) }
     callers: shared3.core_callers(m)
     open: shared3.core_open(kept.program, m, callers)
@@ -2374,7 +2374,7 @@ package_batch_build_unit: fn(
     }
     if clashed || exports.len() == 0 {
         program_reclaim_interner(^kept.program, ^m, start_marks)
-        out_batch: PackageBatch{ok: true, program: kept.program.move(), base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+        out_batch: PackageBatch{ok: true, program: ^^kept.program, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
         return PackageBatchUnitResult{ok: false, batch: out_batch, module: shared3.module_new(), exports: [shared3.LibraryExport]{}, data: [runtime_object.X64DataExport]{}, rows: [shared3.CoreExport]{}, interner_start: start_marks, ext_dep_fn_keys: [String]{}, ext_dep_files: [String]{}, ext_cell_imports: [String]{}}
     }
     // Record every external function body lowered locally into `m` (e.g.
@@ -2431,18 +2431,18 @@ package_batch_build_unit: fn(
         ext_cell_imports.push("{sym}")
     }
     ext_cell_imports.sort()
-    out_batch: PackageBatch{ok: true, program: kept.program.move(), base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
+    out_batch: PackageBatch{ok: true, program: ^^kept.program, base_core_exports: base_core_exports, pre_rows: pre_rows, unit_root_rows: unit_root_rows, unit_modules: unit_modules, unit_source_files: unit_source_files}
     PackageBatchUnitResult{
         ok: true,
         batch: out_batch,
-        module: m.move(),
+        module: ^^m,
         exports: exports,
         data: data,
         rows: rows,
         interner_start: start_marks,
-        ext_dep_fn_keys: ext_dep_fn_keys.move(),
-        ext_dep_files: ext_dep_files.move(),
-        ext_cell_imports: ext_cell_imports.move(),
+        ext_dep_fn_keys: ^^ext_dep_fn_keys,
+        ext_dep_files: ^^ext_dep_files,
+        ext_cell_imports: ^^ext_cell_imports,
     }
 }
 
@@ -2450,10 +2450,10 @@ package_batch_build_unit: fn(
 // `batch.program` and hands the shared `IRProgram` back for the final
 // entry/residual `ir_build_program_from`.
 package_batch_finish: fn(batch_in: ^^PackageBatch) -> shared3.Program {
-    b: batch_in.move()
-    ^p: b.program.move()
+    b: ^^batch_in
+    ^p: ^^b.program
     p.quiet_core_only = false
-    p.checks.core = if b.base_core_exports.len() > 0 { Val(shared3.CoreImage{exports: b.base_core_exports.move()}) } else { None }
+    p.checks.core = if b.base_core_exports.len() > 0 { Val(shared3.CoreImage{exports: ^^b.base_core_exports}) } else { None }
     shared3.core_image_index(^p)
     p
 }
@@ -2477,7 +2477,7 @@ checked_waves: fn(p: ^^shared3.Program, rows: [Int], threads: threads_mod.Compil
     marks: foundation.compiler_take_rows<shared3.PoolMark>(^waves.result.program.pool_marks)
     refuted: shared3.lineage_refuted(waves.program.pools, marks, waves.result.program, waves.program.functions[waves.program.entry].key)
     if refuted.len() == 0 { return waves }
-    ^again: waves.program.move()
+    ^again: ^^waves.program
     again.interner = waves.result.program.interner.pop() ?? panic("ir_build_checked_waves: the built module holds no interner")
     foundation.interner_truncate(^again.interner, start)
     shared3.lineage_refute(^again.pools, refuted)
@@ -2488,7 +2488,7 @@ checked_waves: fn(p: ^^shared3.Program, rows: [Int], threads: threads_mod.Compil
 // ir_program_declared and ir_program_bind) and every function they reach,
 // as ir_build_root_rows does.
 roots_in: fn(program: ^^shared3.Program, root_keys: [String], threads: threads_mod.CompilerThreads) -> shared3.Kept {
-    p: program.move()
+    p: ^^program
     ^rows: [Int]{}
     ^failures: [shared3.Failure]{}
     loop key in root_keys {
@@ -2500,7 +2500,7 @@ roots_in: fn(program: ^^shared3.Program, root_keys: [String], threads: threads_m
     }
     if failures.len() > 0 {
         empty: shared3.module_for(p)
-        return shared3.Kept{result: shared3.Result2{program: empty.move(), failures: failures}, program: p.move()}
+        return shared3.Kept{result: shared3.Result2{program: ^^empty, failures: failures}, program: ^^p}
     }
     root_rows(p, rows, threads)
 }
@@ -2526,7 +2526,7 @@ root_jobs2: fn(program: shared3.Program, rows: [Int]) -> [shared3.WaveJob] {
 // a held function the image holds calls the image's code (IRChecks.held,
 // ir_held_symbols).
 held_program: fn(program: ^^shared3.Program, decls: types_mod.DeclTable, foreign: ^^[shared3_mod.ForeignFunction], checks: shared3.Checks, bind: Bool{false}) -> shared3.Program {
-    ^p: program.move()
+    ^p: ^^program
     p.checks = checks.copy()
     p.sentries = shared3.checks_sentries(p.checks)
     p.user_values = true
@@ -2574,15 +2574,15 @@ HELD_ROOT_SOURCE: "<eval>"
 // in its own `text`, which no checked file holds, so its file is
 // IR_HELD_ROOT_SOURCE, whose source is `text`.
 held_root: fn(program: ^^shared3.Program, root: ^^foundation.FnBody, text: String, threads: threads_mod.CompilerThreads) -> shared3.Kept {
-    ^p: program.move()
+    ^p: ^^program
     held_source_put(^p, HELD_ROOT_SOURCE, text)
-    ^function: root.move()
+    ^function: ^^root
     declared_function_owner(^p.interner, ^function, p.types)
     shared3.add_function_union_types(^p.types, ^p.type_rows_keys, ^p.type_rows, function, p.interner)
     function.source_file = HELD_ROOT_SOURCE
     row: shared3.function_row2(p, function.key) ?? p.functions.len()
     if {
-        row < p.functions.len() -> p.functions[row] = function.move()
+        row < p.functions.len() -> p.functions[row] = ^^function
         else -> {
             names_mod.name_column_set(^p.rows.keys, ^p.rows.rows, function.key, row)
             p.functions.push(^^function)
@@ -2654,7 +2654,7 @@ held_source_put: fn(program: ^shared3.Program, file: String, text: String) {
 // own `text`, which no checked file holds, so its file is
 // IR_HELD_ROOT_SOURCE followed by its key, whose source is `text`. Its row.
 held_append: fn(program: ^shared3.Program, function: ^^foundation.FnBody, decl: foundation.DeclID, text: String) -> Int {
-    ^appended: function.move()
+    ^appended: ^^function
     declared_function_owner(^program.interner, ^appended, program.types)
     shared3.add_function_union_types(^program.types, ^program.type_rows_keys, ^program.type_rows, appended, program.interner)
     appended.source_file = "{HELD_ROOT_SOURCE}{appended.key}"
@@ -3364,19 +3364,19 @@ gap_open: fn(b: ^shared3.Builder, root: Int, path: ^^String, address: Int, row: 
         b.gap_restores[found].holder = holder
         b.gap_restores[found].catch_depth = b.catches.len()
         b.gap_restores[found].stop_depth = b.defer_stops.len()
-        b.gap_restores[found].empty = empty.move()
+        b.gap_restores[found].empty = ^^empty
         b.gap_restores[found].active = true
         return
     }
     b.gap_restores.push(GapRestore{
         root_slot: root,
-        field_path: path.move(),
+        field_path: ^^path,
         address: address,
         row: row,
         holder: holder,
         catch_depth: b.catches.len(),
         stop_depth: b.defer_stops.len(),
-        empty: empty.move(),
+        empty: ^^empty,
         active: true,
     })
 }
@@ -3747,7 +3747,7 @@ recursion_checks_parted: fn(m: ^shared3.Module, workers: Int) {
             rows.push(row)
         }
         rows.reverse()
-        parts.push(RecursionPart{functions: rows.move(), start: bounds[part], stacks: m.stop_points, calls: [Int]{}, ends: [Int]{}, taken: [Int]{}})
+        parts.push(RecursionPart{functions: ^^rows, start: bounds[part], stacks: m.stop_points, calls: [Int]{}, ends: [Int]{}, taken: [Int]{}})
         part -= 1
     }
     parts.reverse()
@@ -3772,7 +3772,7 @@ recursion_scan_range: fn(functions: [shared3.Function], start: Int, end: Int, co
         recursion_calls(functions[row], count, ^calls, ^taken)
         ends.push(calls.len())
     }
-    RecursionScan{calls: calls.move(), ends: ends.move(), taken: taken.move()}
+    RecursionScan{calls: ^^calls, ends: ^^ends, taken: ^^taken}
 }
 
 recursion_scan_ranges: fn(functions: [shared3.Function], bounds: [Int], count: Int, at: Int) -> [RecursionScan] {
@@ -3808,7 +3808,7 @@ RecursionPart: struct {
 // Walks `parts` (ir_recursion_part), in part order: the last part on its
 // own thread, the ones before it the same way, and the first on this one.
 recursion_walks: fn(count: Int, recursive: [Bool], parts: ^^[RecursionPart]) -> [RecursionPart] {
-    ^rest: parts.move()
+    ^rest: ^^parts
     last: rest.pop() ?? return rest
     if rest.len() == 0 {
         rest.push(recursion_part(count, recursive, ^^last))
@@ -3826,7 +3826,7 @@ recursion_walks: fn(count: Int, recursive: [Bool], parts: ^^[RecursionPart]) -> 
 // One part's walk: its functions' calls while `recursive` is empty, else
 // their stack checks and the removal of their entry checks.
 recursion_part: fn(count: Int, recursive: [Bool], part: ^^RecursionPart) -> RecursionPart {
-    ^walked: part.move()
+    ^walked: ^^part
     start: walked.start
     scanning: recursive.len() == 0
     loop row in 0..<walked.functions.len() {
@@ -5440,7 +5440,7 @@ program_standalone: fn() -> Program {
 }
 
 program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], sources: ^^SourceTexts, constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> Program {
-    owned_sources: sources.move()
+    owned_sources: ^^sources
     ^programs: [Program]{}
     // Share the admission budget across source indexing, function probes
     // and declaration indexing rather than launching three full teams.
@@ -5535,7 +5535,7 @@ impl_dispatch_key: fn(symbols: types_mod.SymbolTable, implementation: foundation
 // `symbols`.
 program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], functions: [foundation.FnBody], symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> Program {
     ^p: program_declared_in(^^type_defs, impl_defs, ^^constant_defs, functions, symbols, ^^interner, threads)
-    p.symbols = symbols.move()
+    p.symbols = ^^symbols
     p
 }
 
@@ -5559,7 +5559,7 @@ program_declared_in: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundati
     // (TConstantDef.symbol_key); the first definition of a key holds it.
     // Each trait constant of an implementation is one more constant, keyed
     // by ir_trait_constant_key alone.
-    ^defs: constant_defs.move()
+    ^defs: ^^constant_defs
     loop (index, implementation) in impl_defs {
         trait_name: impl_dispatch_key(symbols, implementation)
         if trait_name == "" || implementation.constants.len() == 0 { skip }
@@ -5598,7 +5598,7 @@ program_declared_in: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundati
         if trait_name == "" { skip }
         identity: replace(^resolved[index].identity, "")
         first: resolved[index].first
-        implementers.push({identity: identity.move(), first: first})
+        implementers.push({identity: ^^identity, first: first})
         if implementation.target_os == .Val(os) {
             if os != .Linux { skip }
         }
@@ -6127,7 +6127,7 @@ entry_function: fn(m: ^Module, p: Program, entry: Int, failures: ^[Failure]) -> 
     }
     resolve_deferred(^m, p, ^b)
     id: m.functions.len()
-    m.functions.push(b.f.move())
+    m.functions.push(^^b.f)
     function_bind(^m, key, id)
     id
 }
@@ -6231,7 +6231,7 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
         keep_failures(^failures, b, m, queued.id, job.source_file, job.lambda.source_span)
         resolve_deferred(^m, p, ^b)
         builder_exchange(^b, ^scratch)
-        m.functions[queued.id] = b.f.move()
+        m.functions[queued.id] = ^^b.f
         return
     }
     if queued.args.len() == 0 && is_kept_direct(p, queued.row) {
@@ -6239,12 +6239,12 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
         build_retained_walk_shell(^m, p, ^b, queued.row, p.functions[queued.row])
         keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
         builder_exchange(^b, ^scratch)
-        m.functions[queued.id] = b.f.move()
+        m.functions[queued.id] = ^^b.f
         return
     }
     if queued.args.len() > 0 {
         ^names: generic_names(p, p.functions[queued.row])
-        ^args: queued.args.move()
+        ^args: ^^queued.args
         instance_projections(^m, p, p.functions[queued.row], ^names, ^args)
         b.instance = Instance{names: names, args: args}
     }
@@ -6260,7 +6260,7 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
     resolve_deferred(^m, p, ^b)
     builder_tree_exchange(^b, ^scratch)
     builder_exchange(^b, ^scratch)
-    m.functions[queued.id] = b.f.move()
+    m.functions[queued.id] = ^^b.f
 }
 
 // Populates `p.kept_part` / `p.kept_body` by `p.functions` row for direct-core
@@ -6296,8 +6296,8 @@ kept_index: fn(p: ^Program) {
         kept_body.push(-1)
     }
     kept_index_fill(p, p.core_kept[0], ^kept_part, ^kept_body)
-    p.kept_part = kept_part.move()
-    p.kept_body = kept_body.move()
+    p.kept_part = ^^kept_part
+    p.kept_body = ^^kept_body
 }
 
 is_kept_direct: fn(p: Program, row: Int) -> Bool {
@@ -6496,7 +6496,7 @@ reserve_slot: fn(m: ^Module, key: String) -> Int {
 }
 
 builder_new: fn(f: ^^Function) -> Builder {
-    Builder{f: f.move(), bindings: [Binding]{}, scopes: [Int]{}, loops: [LoopFrame]{}, fresh: [Bool]{}, subjects: [Int]{}, pending: [Pending]{}, line: 0, error: "", error_span: foundation.Span{start: 0, end: 0}, ret: foundation.type_none(), failure: foundation.TFailureCarrier.Infallible, plain: false, cells: [String]{}, deferred: [DeferredCall]{}, closes: [Close2]{}, places: [Place]{}, moved: [MovedPart]{}, part_closes: [PartClose]{}, transactions: [TxFrame]{}, contracts: [ContractFrame]{}}
+    Builder{f: ^^f, bindings: [Binding]{}, scopes: [Int]{}, loops: [LoopFrame]{}, fresh: [Bool]{}, subjects: [Int]{}, pending: [Pending]{}, line: 0, error: "", error_span: foundation.Span{start: 0, end: 0}, ret: foundation.type_none(), failure: foundation.TFailureCarrier.Infallible, plain: false, cells: [String]{}, deferred: [DeferredCall]{}, closes: [Close2]{}, places: [Place]{}, moved: [MovedPart]{}, part_closes: [PartClose]{}, transactions: [TxFrame]{}, contracts: [ContractFrame]{}}
 }
 
 // Makes `b` build from checked function `row` (None: glue): the body its
@@ -6855,7 +6855,7 @@ bind_pending: fn(m: ^Module, p: Program, b: ^Builder) {
     }
     if b.pending.len() == 0 {
         pending.clear()
-        b.pending = pending.move()
+        b.pending = ^^pending
     }
 }
 
@@ -7219,7 +7219,7 @@ move_member: fn(m: ^Module, p: Program, b: ^Builder, place: Int, span: foundatio
             b.fresh[taken] = true
             ^empty: [DropWord]{}
             drop_words(^m, p, 0, row, ^empty)
-            gap_open(^b, gap_key.root, gap_key.path.move(), field_addr, row, taken, ^^empty)
+            gap_open(^b, gap_key.root, ^^gap_key.path, field_addr, row, taken, ^^empty)
             return taken
         }
     }
@@ -7852,7 +7852,7 @@ loop_exit_lives: fn(p: Program, m: ^Module, b: ^Builder, edge: Int) -> LoopLives
 // pre-loop ownership snapshot.
 loop_pop_frame: fn(b: ^Builder) -> LoopLives {
     frame: b.loops.pop() ?? return LoopLives{lives: [Int]{}, before: [OwnState]{}}
-    LoopLives{lives: frame.lives.move(), before: frame.before.move()}
+    LoopLives{lives: ^^frame.lives, before: ^^frame.before}
 }
 
 // Before an exit branches to the end of the Block with edge word `edge`: sets

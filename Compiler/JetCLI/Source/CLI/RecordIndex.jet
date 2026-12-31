@@ -99,7 +99,7 @@ evict: fn(entries: ^[shared5.RecordIndexEntry], budget: U64) status_read.ReadErr
                 }
             }
             if !referenced && (selected.len() == 0 || sequence < selected_sequence || (sequence == selected_sequence && id < selected_id)) {
-                selected = group.move()
+                selected = ^^group
                 selected_sequence = sequence
                 selected_id = id
             }
@@ -111,7 +111,7 @@ evict: fn(entries: ^[shared5.RecordIndexEntry], budget: U64) status_read.ReadErr
         loop position in 0..<entries.len() {
             if !selected[position] { kept.push(entries[position].copy()) }
         }
-        entries = kept.move()
+        entries = ^^kept
     }
 }
 
@@ -138,7 +138,7 @@ update3: fn(index: ^shared5.RecordIndex, entry: shared5.RecordIndexEntry, authen
     if !retained {
         return Err(status_read.read_error("disposable record `{row.kind}/{row.artifact_id}` exceeds the byte budget and was not retained"))
     }
-    index.entries = candidate.move()
+    index.entries = ^^candidate
 }
 
 replace2: fn(index: ^shared5.RecordIndex, entry: shared5.RecordIndexEntry, authenticated: Bool{false}) status_read.ReadError! {
@@ -170,7 +170,7 @@ replace2: fn(index: ^shared5.RecordIndex, entry: shared5.RecordIndexEntry, authe
     if !retained {
         return Err(status_read.read_error("disposable record `{row.kind}/{row.artifact_id}` exceeds the byte budget and was not retained"))
     }
-    index.entries = candidate.move()
+    index.entries = ^^candidate
 }
 
 to_bytes: fn(index: shared5.RecordIndex) -> [U8] status_read.ReadError! {
@@ -242,7 +242,7 @@ store_held: fn(index: shared5.RecordIndex, held: shared5.RootedDirectory, projec
 }
 
 fresh_sequence: fn(index: shared5.RecordIndex, entry: ^^shared5.RecordIndexEntry) -> shared5.RecordIndexEntry status_read.ReadError! {
-    ^updated: entry.move()
+    ^updated: ^^entry
     ^maximum: U64{0}
     loop existing in index.entries {
         if existing.kind == updated.kind && existing.artifact_id == updated.artifact_id {
@@ -398,12 +398,12 @@ publish_and_store: fn(index: ^RecordIndex, project_root: String, entry: ^^Record
                 retained.push(existing)
             }
         }
-        candidate.entries = retained.move()
+        candidate.entries = ^^retained
     }
     fresh: fresh_sequence(candidate, entry)!
     update3(^candidate, fresh, authenticated: authenticated)!
     store_held(candidate, held, project_root, previous)!
-    index = candidate.move()
+    index = ^^candidate
 }
 
 upsert_many_and_store: fn(index: ^RecordIndex, project_root: String, entries: ^^[RecordIndexEntry], authenticated: Bool{false}) -[FS, Env, Time]> status_read.ReadError! {
@@ -411,7 +411,7 @@ upsert_many_and_store: fn(index: ^RecordIndex, project_root: String, entries: ^^
     owner: held.lock("record index") !! return Err(err)
     ^candidate: reload(held, index)!
     previous: candidate.entries
-    loop entry in entries.move() {
+    loop entry in ^^entries {
         authenticate_sensitive(project_root, entry, authenticated)!
         if {
             find3(candidate, entry.kind, entry.artifact_id, true) != None -> {
@@ -424,7 +424,7 @@ upsert_many_and_store: fn(index: ^RecordIndex, project_root: String, entries: ^^
         }
     }
     store_held(candidate, held, project_root, previous)!
-    index = candidate.move()
+    index = ^^candidate
 }
 
 save_replay_and_store: fn(index: ^RecordIndex, project_root: String, artifact_id: String, identity: RecordIdentity, path: String, size: U64) -> RecordIndexEntry status_read.ReadError! {
@@ -434,7 +434,7 @@ save_replay_and_store: fn(index: ^RecordIndex, project_root: String, artifact_id
     previous: candidate.entries
     saved: save_replay(^candidate, artifact_id, identity, path, size)!
     store_held(candidate, held, project_root, previous)!
-    index = candidate.move()
+    index = ^^candidate
     Ok(saved)
 }
 
@@ -445,7 +445,7 @@ unsave_replay_and_store: fn(index: ^RecordIndex, project_root: String, artifact_
     previous: candidate.entries
     unsaved: unsave_replay(^candidate, artifact_id, path, size)!
     store_held(candidate, held, project_root, previous)!
-    index = candidate.move()
+    index = ^^candidate
     Ok(unsaved)
 }
 }

@@ -29,7 +29,7 @@ BuildSessionDependencies: struct {
 // Binds package `name` to the folder `root`, replacing an earlier folder.
 build_session_dependencies_add: fn(dependencies: ^BuildSessionDependencies, name: String, root: ^^String) {
     if names_mod.name_column_get(dependencies.names, dependencies.rows, name) == .Val(row) {
-        dependencies.roots[row] = root.move()
+        dependencies.roots[row] = ^^root
         return
     }
     names_mod.name_column_set(^dependencies.names, ^dependencies.rows, name, dependencies.roots.len())
@@ -152,7 +152,7 @@ build_session_set_tree_source: fn(session: ^shared3.BuildSession, key: String) {
 // it, whose `b.folder("../<name>")` names a folder beside it; a session never
 // told one refuses such a path.
 build_session_set_package_root: fn(session: ^shared3.BuildSession, root: ^^String) {
-    session.state.package_root = root.move()
+    session.state.package_root = ^^root
 }
 
 // The folders of the packages the build's package.jet lists, by name.
@@ -168,7 +168,7 @@ build_session_set_identity: fn(session: ^shared3.BuildSession, identity: String)
 
 // The type table of the build's checked program (BuildSessionState.types).
 build_session_set_types: fn(session: ^shared3.BuildSession, types: ^^compiler_services.JetCompilerServicesTypeTable) {
-    session.state.types = types.move()
+    session.state.types = ^^types
 }
 
 // The build file's display path and source, whose lines the `site` of each
@@ -186,7 +186,7 @@ build_session_add_source: fn(session: ^shared3.BuildSession, file: String, sourc
         if byte == 10 { lines.push(index + 1) }
     }
     if names_mod.name_column_get(session.state.line_files, session.state.line_rows, file) == .Val(row) {
-        session.state.line_starts[row] = lines.move()
+        session.state.line_starts[row] = ^^lines
         return
     }
     names_mod.name_column_set(^session.state.line_files, ^session.state.line_rows, file, session.state.line_starts.len())
@@ -332,10 +332,10 @@ build_session_profile: fn(state: ^shared3.BuildSessionState, call: shared3.Build
 priv build_session_profile_reply: fn(state: shared3.BuildSessionState, name: String) -> shared3.BuildSessionReply {
     found: shared3.build_session_profile_values(state, name)
     if found.code != "" {
-        return shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Failure, error: Val(shared3.BuildSessionDiagnostic{code: found.code.move(), what: found.what.move(), why: found.why.move(), fix: found.fix.move(), start: state.start, end: state.end})}
+        return shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Failure, error: Val(shared3.BuildSessionDiagnostic{code: ^^found.code, what: ^^found.what, why: ^^found.why, fix: ^^found.fix, start: state.start, end: state.end})}
     }
-    texts: build_options.option_texts(found.name.move(), found.values.move())
-    values: [loop text in texts.move() { shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: text} }]
+    texts: build_options.option_texts(^^found.name, ^^found.values)
+    values: [loop text in ^^texts { shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: text} }]
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: values}}
 }
 
@@ -346,8 +346,8 @@ build_session_set_options: fn(state: ^shared3.BuildSessionState, call: shared3.B
     output: shared3.build_session_handle(state, call.args[0], "BuildTarget") ?? return shared3.build_session_fail(state, "the output does not belong to this build")
     chosen: shared3.build_session_output_options(state, call.args[1])
     if chosen.problem != "" { return shared3.build_session_fail(state, chosen.problem) }
-    state.targets[output].profile = chosen.profile.move()
-    state.targets[output].options = chosen.options.move()
+    state.targets[output].profile = ^^chosen.profile
+    state.targets[output].options = ^^chosen.options
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
 }
 
@@ -486,7 +486,7 @@ build_session_compiler_handoff: fn(state: ^shared3.BuildSessionState, call: shar
     chain.push(step)
     target: state.compilers[compiler].target
     root: build_session_compiler_root(state, compiler)
-    state.compilers.push(BuildSessionCompiler{target: target, start: call.start, end: call.end, root: root, handoffs: chain.move()})
+    state.compilers.push(BuildSessionCompiler{target: target, start: call.start, end: call.end, root: root, handoffs: ^^chain})
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Handle, text: "Compiler", number: state.id, extra: state.compilers.len() - 1}}
 }
 
@@ -704,22 +704,22 @@ build_session_safe_name: fn(name: String) -> String {
 build_session_add_generated: fn(state: ^shared3.BuildSessionState, generated: ^^shared3.BuildSessionGeneratedModule) -> shared3.BuildSessionReply {
     ^checked: generated
     if checked.name.trim() == "" || checked.path.trim() == "" || checked.source.trim() == "" {
-        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.EmptyGeneratedModuleField, first: checked.name.move()})
+        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.EmptyGeneratedModuleField, first: ^^checked.name})
     }
     if !checked.path.starts_with(".jet/generated/") || !checked.path.ends_with(".jet") || !build_session_path(checked.path) {
-        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.InvalidGeneratedModulePath, first: checked.path.move()})
+        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.InvalidGeneratedModulePath, first: ^^checked.path})
     }
     loop action in state.actions {
         if shared3.build_session_contains_string(action.outputs, checked.path) {
-            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.GeneratedModuleCycle, first: checked.name.move(), second: checked.path.move()})
+            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.GeneratedModuleCycle, first: ^^checked.name, second: ^^checked.path})
         }
     }
     loop old in state.generated {
         if old.name == checked.name {
-            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModuleName, first: checked.name.move()})
+            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModuleName, first: ^^checked.name})
         }
         if old.path == checked.path {
-            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModulePath, first: checked.path.move()})
+            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModulePath, first: ^^checked.path})
         }
     }
     if checked.into >= 0 { shared3.build_session_append_unique(^state.targets[checked.into].sources, checked.path) }
@@ -1441,8 +1441,8 @@ build_session_output_options: fn(state: BuildSessionState, value: BuildSessionVa
     if value.kind != .List || value.values.any(fn(text) { text.kind != .Text }) { return BuildSessionChosen{problem: "an output's options must be a `BuildOptions` value"} }
     if value.values.len() % 2 != 1 { return BuildSessionChosen{problem: "an output's options lost a value"} }
     base: build_session_profile_values(state, value.values[0].text)
-    if base.code != "" { return BuildSessionChosen{problem: base.what.move()} }
-    ^chosen: BuildSessionChosen{profile: base.name.move()}
+    if base.code != "" { return BuildSessionChosen{problem: ^^base.what} }
+    ^chosen: BuildSessionChosen{profile: ^^base.name}
     loop at in 0..<(value.values.len() /% 2) {
         name: value.values[1 + at * 2].text
         row: shared4.build_option_row(name) ?? return BuildSessionChosen{problem: "`{name}` isn't a build option"}
@@ -1453,7 +1453,7 @@ build_session_output_options: fn(state: BuildSessionState, value: BuildSessionVa
         same: loop known in base.values {
             if known.name == name { break build_options.build_option_unchanged(row, known.value, text) }
         } ?? false
-        if !same { chosen.options.push(BuildSessionOption{name: row.name.move(), value: text, pinned: false, start: state.start, end: state.end, file: state.file.copy()}) }
+        if !same { chosen.options.push(BuildSessionOption{name: ^^row.name, value: text, pinned: false, start: state.start, end: state.end, file: state.file.copy()}) }
     }
     chosen
 }

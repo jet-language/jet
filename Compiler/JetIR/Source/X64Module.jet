@@ -105,7 +105,7 @@ x64_static_int: fn(tables: ^shared3.IRX64Tables, text: String) {
     }
     limbs_row: tables.data.len()
     tables.lengths.push(limbs.len())
-    tables.data.push(emission.X64Data{id: emission.X64DataID{value: limbs_row}, bytes: limbs.move(), align: 4, relocs: [emission.X64DataReloc]{}})
+    tables.data.push(emission.X64Data{id: emission.X64DataID{value: limbs_row}, bytes: ^^limbs, align: 4, relocs: [emission.X64DataReloc]{}})
     // refs, retired_next, negative, limbs (relocated), len, cap.
     words: [Int]{4611686018427387904, 0, if negative { 1 } else { 0 }, 0, count, count}
     ^carrier: [U8]{}
@@ -114,13 +114,13 @@ x64_static_int: fn(tables: ^shared3.IRX64Tables, text: String) {
     }
     carrier_row: tables.data.len()
     tables.lengths.push(48)
-    tables.data.push(emission.X64Data{id: emission.X64DataID{value: carrier_row}, bytes: carrier.move(), align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 24, target: emission.X64DataID{value: limbs_row}, addend: 0}}})
+    tables.data.push(emission.X64Data{id: emission.X64DataID{value: carrier_row}, bytes: ^^carrier, align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 24, target: emission.X64DataID{value: limbs_row}, addend: 0}}})
     // The Int word is the carrier's address with bit 62 set (Int.jet int_tag).
     ^tagged: [U8]{}
     loop _ in 0..<8 { tagged.push(U8{0}) }
     word_row: tables.data.len()
     tables.lengths.push(8)
-    tables.data.push(emission.X64Data{id: emission.X64DataID{value: word_row}, bytes: tagged.move(), align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 0, target: emission.X64DataID{value: carrier_row}, addend: 4611686018427387904}}})
+    tables.data.push(emission.X64Data{id: emission.X64DataID{value: word_row}, bytes: ^^tagged, align: 8, relocs: [emission.X64DataReloc]{emission.X64DataReloc{offset: 0, target: emission.X64DataID{value: carrier_row}, addend: 4611686018427387904}}})
     x64_text_rows_set(^tables.ints, text, word_row)
 }
 
@@ -713,7 +713,7 @@ priv x64_prepare_tails: fn(m: ^shared3.Module, threads: threads_mod.CompilerThre
             m.functions[row].a[call] = item.plan.targets[site]
         }
     }
-    IRX64Tails{slot: slot.move(), work: work.move()}
+    IRX64Tails{slot: ^^slot, work: ^^work}
 }
 
 // O(N) 3-bucket claim order for fast_o0: heavy functions (>= 512 ops, sorted
@@ -816,14 +816,14 @@ priv IRX64Ready: struct {
 }
 
 priv x64_rebase_run: fn(all: ^^[IRX64Selected], bases: [Int], ids: [Int]) -> [IRX64Ready?] {
-    ^part: all.move()
+    ^part: ^^all
     ^out: [IRX64Ready?]{}
     out.try_reserve(part.len()) !! ()
     loop part.len() > 0 {
         item: part.pop() ?? break
-        ^selected: item.compiled.move()
+        ^selected: ^^item.compiled
         x64_resolve_at(^selected.function, ids, selected.local_relocs, bases[item.row])
-        out.push(Val(IRX64Ready{function: selected.function.move(), debug: selected.debug.move(), variables: selected.variables.move(), errors: selected.errors.move(), log: selected.log.move()}))
+        out.push(Val(IRX64Ready{function: ^^selected.function, debug: ^^selected.debug, variables: ^^selected.variables, errors: ^^selected.errors, log: ^^selected.log}))
     }
     out
 }
@@ -861,7 +861,7 @@ x64_select_rows: fn(m: shared3.Module, names: [String], inputs: ^IRX64Inputs, wo
         ^part: runs.parts.pop() ?? break
         loop part.len() > 0 {
             selected: part.pop() ?? break
-            outputs[selected.row] = Val(selected.compiled.move())
+            outputs[selected.row] = Val(^^selected.compiled)
         }
     }
 }
@@ -917,7 +917,7 @@ priv x64_select_runs: fn(m: shared3.Module, names: [String], inputs: ^IRX64Input
 
 // The next round claims `rows`.
 x64_reclaim: fn(inputs: ^IRX64Inputs, rows: ^^[Int]) {
-    inputs.order = rows.move()
+    inputs.order = ^^rows
     inputs.next.store(0)
     loop seat in 0..<inputs.seats.len() { inputs.seats[seat].batch.store(0) }
 }
@@ -954,7 +954,7 @@ priv x64_select_batch: fn(m: shared3.Module, names: [String], inputs: IRX64Input
         row: inputs.order[rank]
         inputs.seats[seat].row.store(row)
         compiled: shared3.x64_select_program_row(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^patch)
-        selected.push(IRX64Selected{row: row, compiled: compiled.move()})
+        selected.push(IRX64Selected{row: row, compiled: ^^compiled})
     }
 }
 
@@ -1035,10 +1035,10 @@ IRX64ReachedPair: struct {
 }
 
 x64_reached_pair: fn(functions_in: ^^[emission.X64CompiledFunction], debug_in: ^^[emission.X64FunctionDebug], roots: [Int], main: Bool, data: [emission.X64Data]{[emission.X64Data]{}}) -> IRX64ReachedPair {
-    ^functions: functions_in.move()
-    ^debug_value: debug_in.move()
+    ^functions: ^^functions_in
+    ^debug_value: ^^debug_in
     x64_reached_only(^functions, ^debug_value, roots, main, data)
-    IRX64ReachedPair{functions: functions.move(), debug: debug_value.move()}
+    IRX64ReachedPair{functions: ^^functions, debug: ^^debug_value}
 }
 
 x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^emission.X64ObjectModule, functions: ^^[emission.X64CompiledFunction], debug_value: ^^[emission.X64FunctionDebug], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool, ways: Int) -> backend.X64ExecutableResult {
@@ -1046,7 +1046,7 @@ x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^emission.X64Objec
 }
 
 priv x64_write_output: fn(owned_in: ^^IRX64Result, program: ^^emission.X64ObjectModule, functions: ^^[emission.X64CompiledFunction], debug_value: ^^[emission.X64FunctionDebug], exports: [runtime_object.X64RuntimeExport], data_exports: [runtime_object.X64DataExport], threads: threads_mod.CompilerThreads, debug_info: Bool, own_sections: Bool, split: Bool, ways: Int, direct: Bool) -> backend.X64ExecutableResult {
-    ^rest: owned_in.move()
+    ^rest: ^^owned_in
     if ways <= 1 {
         return backend.x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split, direct)
     }
@@ -1069,11 +1069,11 @@ x64_link_sections: fn(compiled: ^^IRX64Result, debug_info: Bool) -> backend.X64E
 }
 
 priv x64_program_output: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool, direct: Bool) -> backend.X64ExecutableResult {
-    ^owned: compiled.move()
+    ^owned: ^^compiled
     ^functions: [emission.X64CompiledFunction]{}
     ^debug_value: [emission.X64FunctionDebug]{}
     errors: x64_main_rows_collect(^owned, ^functions, ^debug_value)
-    if errors.len() > 0 { return backend.X64ExecutableResult{bytes: [U8]{}, errors: errors.move()} }
+    if errors.len() > 0 { return backend.X64ExecutableResult{bytes: [U8]{}, errors: ^^errors} }
     has_main: owned.program.entry >= 0
     kept_roots: foundation.compiler_take_rows<Int>(^owned.program.kept)
     ^exports: [runtime_object.X64RuntimeExport]{runtime_object.X64RuntimeExport{function: emission.X64FunctionID{value: -1}, symbol: "main"}}
@@ -1096,8 +1096,8 @@ priv x64_program_output: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bo
             reached: #Task x64_reached_pair(^^functions, ^^debug_value, kept_roots, has_main)
             programs.push(x64_object_module(^owned, debug_info))
             pair: threads_mod.compiler_threads_joined(reached)
-            functions = pair.functions.move()
-            debug_value = pair.debug.move()
+            functions = ^^pair.functions
+            debug_value = ^^pair.debug
         }
     } else {
         x64_reached_only(^functions, ^debug_value, kept_roots, has_main)
@@ -1123,16 +1123,16 @@ IRX64Program: struct {
 // The program of `compiled` (moved in, its rows moved on; the rest drops
 // here).
 x64_program: fn(compiled: ^^IRX64Result) -> IRX64Program {
-    ^owned: compiled.move()
+    ^owned: ^^compiled
     ^functions: [emission.X64CompiledFunction]{}
     ^debug_value: [emission.X64FunctionDebug]{}
     errors: x64_main_rows(^owned, ^functions, ^debug_value)
     IRX64Program{
         program: x64_object_module(^owned, false),
-        functions: functions.move(),
-        debug: debug_value.move(),
+        functions: ^^functions,
+        debug: ^^debug_value,
         threads: threads_mod.CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()},
-        errors: errors.move(),
+        errors: ^^errors,
     }
 }
 
@@ -1140,16 +1140,16 @@ x64_program: fn(compiled: ^^IRX64Result) -> IRX64Program {
 // metadata rows (everything except its function bodies and static data blobs)
 // into `types_out` with zero copies.
 x64_program_keeping_types: fn(compiled: ^^IRX64Result, types_out: ^shared3.Module) -> IRX64Program {
-    ^owned: compiled.move()
+    ^owned: ^^compiled
     ^functions: [emission.X64CompiledFunction]{}
     ^debug_value: [emission.X64FunctionDebug]{}
     errors: x64_main_rows(^owned, ^functions, ^debug_value)
     out: IRX64Program{
         program: x64_object_module(^owned, false),
-        functions: functions.move(),
-        debug: debug_value.move(),
+        functions: ^^functions,
+        debug: ^^debug_value,
         threads: threads_mod.CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()},
-        errors: errors.move(),
+        errors: ^^errors,
     }
     owned.program.functions = [shared3.Function]{}
     owned.program.data_bytes = [U8]{}
@@ -1158,7 +1158,7 @@ x64_program_keeping_types: fn(compiled: ^^IRX64Result, types_out: ^shared3.Modul
     owned.program.reloc_start = [Int]{}
     owned.program.reloc_count = [Int]{}
     owned.program.relocs = [shared3.DataReloc]{}
-    types_out = owned.program.move()
+    types_out = ^^owned.program
     out
 }
 
@@ -1168,16 +1168,16 @@ x64_program_keeping_types: fn(compiled: ^^IRX64Result, types_out: ^shared3.Modul
 // rows. `jet debug`'s `fix` swaps these into a running image (JetDebug
 // NativeFix.jet); their zone sites join no table, so they stay off.
 x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program {
-    ^owned: compiled.move()
+    ^owned: ^^compiled
     ^functions: [emission.X64CompiledFunction]{}
     ^debug_value: [emission.X64FunctionDebug]{}
     errors: x64_main_rows(^owned, ^functions, ^debug_value)
     IRX64Program{
         program: x64_object_module(^owned, true),
-        functions: functions.move(),
-        debug: debug_value.move(),
+        functions: ^^functions,
+        debug: ^^debug_value,
         threads: threads_mod.CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()},
-        errors: errors.move(),
+        errors: ^^errors,
     }
 }
 
@@ -1400,7 +1400,7 @@ x64_release_ways: fn(program: shared3.Module, threads: threads_mod.CompilerThrea
 // worker keeps the original vector. All drops complete before the join;
 // this also works for compilers embedded in a long-lived process.
 x64_release_runs: fn(all: ^^[shared3.Function], ways: Int) -> Int {
-    ^rows: all.move()
+    ^rows: ^^all
     if ways <= 1 || rows.len() <= 1 { return rows.len() }
     share: (rows.len() + ways - 1).div_nonneg(ways)
     ^head: [shared3.Function]{}
@@ -1561,7 +1561,7 @@ x64_library_globals: fn(program: shared3.Module, functions: ^[emission.X64Compil
 }
 
 x64_library_object: fn(compiled: ^^IRX64Result, exports: [shared3.LibraryExport], data_exports: [runtime_object.X64DataExport], debug_info: Bool, own_sections: Bool) -> backend.X64ExecutableResult {
-    ^owned: compiled.move()
+    ^owned: ^^compiled
     if owned.errors.len() > 0 {
         return backend.X64ExecutableResult{bytes: [U8]{}, errors: foundation.compiler_take_rows<String>(^owned.errors)}
     }
@@ -1646,7 +1646,7 @@ priv x64_source_range: fn(m: shared3.Module, tables: shared3.IRX64Tables, glue: 
             name: x64_glue_name(m, callee, glue) ?? x64_source_name(m, callee.name)
             inlines.push(emission.X64InlineSite{function: row, name: name, file: x64_file_row(tables, callee.source_file), line: callee.line, parent: parent, call_line: call_line})
         }
-        sources.push(emission.X64FunctionSource{name: x64_debug_name(m, f, file, glue), file: file, line: f.line, variables: [emission.X64DebugVariable]{}, inlines: inlines.move()})
+        sources.push(emission.X64FunctionSource{name: x64_debug_name(m, f, file, glue), file: file, line: f.line, variables: [emission.X64DebugVariable]{}, inlines: ^^inlines})
     }
     sources
 }
@@ -1691,7 +1691,7 @@ x64_object_module: fn(owned: ^IRX64Result, debug_info: Bool) -> emission.X64Obje
     variables.reverse()
     loop index in 0..<count {
         listed: variables.pop() ?? break
-        sources[index].variables = listed.move()
+        sources[index].variables = ^^listed
     }
     emission.X64ObjectModule{
         data: foundation.compiler_take_rows<emission.X64Data>(^owned.tables.data),
@@ -1705,7 +1705,7 @@ x64_object_module: fn(owned: ^IRX64Result, debug_info: Bool) -> emission.X64Obje
             enumerators: foundation.compiler_take_rows<emission.X64DebugEnumerator>(^owned.tables.debug_enumerators),
             variants: foundation.compiler_take_rows<emission.X64DebugVariant>(^owned.tables.debug_variants),
         },
-        functions: sources.move(),
+        functions: ^^sources,
         runtime_symbols: foundation.compiler_take_rows<String>(^owned.tables.runtime_symbols),
     }
 }
@@ -1855,7 +1855,7 @@ x64_member_name: fn(name: String) -> String? {
                 _: shared3.value_type2(^m, p, tid) ?? panic("{foundation.type_carrier_identity(pair[at])} has no row")
             }
         }
-        shared3.module_finalize_interner(^m, p.interner.move())
+        shared3.module_finalize_interner(^m, ^^p.interner)
         named: [loop row in 0..<m.types.len() { shared3.module_tid_carrier_identity(m, shared3.module_row_ty(m, row)) }]
         names.push(named)
         ^tables: x64_tables_start(m)
@@ -1887,7 +1887,7 @@ x64_member_name: fn(name: String) -> String? {
     }]
     assert_eq(rows[0], rows[1])
     assert_eq(rows[2], rows[3])
-    shared3.module_finalize_interner(^m, p.interner.move())
+    shared3.module_finalize_interner(^m, ^^p.interner)
     ^tables: x64_tables_start(m)
     x64_debug_types(m, ^tables)
     loop (at, row) in rows {
@@ -1981,8 +1981,8 @@ priv x64_owned_tail_module: fn() -> shared3.Module {
     assert_eq(m.functions[1].op.len(), 4)
     assert_eq(m.functions[2].op.len(), 1)
     ^fast: shared3.x64_fast_module_new(m, true)
-    fast.tails = tails.move()
-    inputs: IRX64Inputs{fast: fast.move(), order: [Int]{2, 1}, next: 0, seats: [IRX64Seat]{IRX64Seat{row: -1}}}
+    fast.tails = ^^tails
+    inputs: IRX64Inputs{fast: ^^fast, order: [Int]{2, 1}, next: 0, seats: [IRX64Seat]{IRX64Seat{row: -1}}}
     loop _ in 0..<2 {
         ^patch: shared3.patch_emitter_new()
         ^selected: [IRX64Selected]{}
@@ -2342,7 +2342,7 @@ x64_function_tables_in: fn(m: Module, f: Function, names: [String]) -> IRX64Func
         }
     }
     if !has_stop {
-        tables.hot = read_rows.move()
+        tables.hot = ^^read_rows
     } else if reads.len() > 0 {
         dying: x64_dying(f)
         loop (index, at) in reads {
@@ -2470,7 +2470,7 @@ x64_program_live: fn(m: Module, names: [String], poll: Int, trap: Int, turn: Int
 // module's structs (IRModule.struct_fields), so a reader of the log names
 // the member an `offset` or `load` reaches.
 x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerThreads, names: [String], trace_sink: trace.CompilerTraceSink?{None}, program_only: Bool{false}, kept: ^^[shared3_mod.CoreKept]{[shared3_mod.CoreKept]{}}) -> IRX64Result {
-    ^m: program.move()
+    ^m: ^^program
     joining: retained_selection_enabled() && program_only && m.fast_o0 && names.len() == 0 && kept.len() == 1 && m.interner.len() > 0
     ^values: JoinedValues{}
     if joining {
@@ -2567,7 +2567,7 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     ^errors: [String]{}
     if workers <= 1 {
         ^fast: if m.fast_o0 || joining { x64_fast_module_new(m, true) } else { x64_fast_module_empty() }
-        if joining { fast.join = joined.move() }
+        if joining { fast.join = ^^joined }
         ^tables: x64_tables_start(m)
         ^patch: patch_emitter_new()
         ^rows: [Int]{}
@@ -2601,16 +2601,16 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
                 errors.extend(foundation.compiler_take_rows<String>(^compiled.errors))
             }
             if compiled.log.len() > 0 { log.extend(foundation.compiler_take_rows<String>(^compiled.log)) }
-            functions.push(compiled.function.move())
-            debug_value.push(compiled.debug.move())
-            variables.push(compiled.variables.move())
+            functions.push(^^compiled.function)
+            debug_value.push(^^compiled.debug)
+            variables.push(^^compiled.variables)
         }
-        if fast.use_indexed_rt { tables.runtime_symbols = fast.runtime_symbols.move() }
+        if fast.use_indexed_rt { tables.runtime_symbols = ^^fast.runtime_symbols }
         if trace_sink == .Val(sink) { sink.end("ir.x64.select", wanted) }
         if trace_sink == .Val(sink) { sink.begin("ir.x64.tables_finish", "", -1, -1) }
         x64_tables_finish(m, ^tables)
         if trace_sink == .Val(sink) { sink.end("ir.x64.tables_finish", m.types.len()) }
-        return IRX64Result{program: m.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: threads.copy(), log: log.move()}
+        return IRX64Result{program: ^^m, functions: ^^functions, debug: ^^debug_value, variables: ^^variables, errors: ^^errors, tables: ^^tables, threads: threads.copy(), log: ^^log}
     }
     ^seats: [IRX64Seat]{}
     loop _ in 0..<workers { seats.push(IRX64Seat{row: -1}) }
@@ -2619,12 +2619,12 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
         ^selected: [Int]{}
         selected.try_reserve(wanted) !! ()
         loop row in order { if live[row] { selected.push(row) } }
-        order = selected.move()
+        order = ^^selected
     }
     ^fast: if m.fast_o0 || joining { x64_fast_module_new(m, true) } else { x64_fast_module_empty() }
-    if joining { fast.join = joined.move() }
-    fast.tails = tails.move()
-    ^inputs: IRX64Inputs{fast: fast.move(), order: order.move(), next: 0, seats: seats.move(), poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
+    if joining { fast.join = ^^joined }
+    fast.tails = ^^tails
+    ^inputs: IRX64Inputs{fast: ^^fast, order: ^^order, next: 0, seats: ^^seats, poll: poll, trap: trap, turn: turn, zone_plot: zone_plot, zone_frame: zone_frame}
     ^stops: [String]{}
     ^tables_box: [IRX64Tables]{}
     ^runs: x64_select_runs(m, names, ^inputs, workers, [IRX64FunctionResult?]{}, ^stops, ^tables_box, live, trace_sink)
@@ -2632,7 +2632,7 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     inputs.fast.tails = IRX64Tails{}
     if trace_sink == .Val(sink) { sink.end("ir.x64.select", wanted) }
     if trace_sink == .Val(sink) { sink.begin("ir.x64.scatter", "", -1, -1) }
-    program_back: m.move()
+    program_back: ^^m
     ^tables: threads_mod.compiler_threads_taken(^tables_box)
     if inputs.fast.use_indexed_rt { tables.runtime_symbols = foundation.compiler_take_rows<String>(^inputs.fast.runtime_symbols) }
     has_stops: stops.len() == count
@@ -2667,11 +2667,11 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
             // Runs join in seat order; each seat drains from the back.
             slot: ready[seat].len() - 1 - runs.slot[row]
             selected: replace(^ready[seat][slot], None) ?? panic("missing x64 run row")
-            if selected.errors.len() > 0 { errors.extend(selected.errors.move()) }
-            if selected.log.len() > 0 { log.extend(selected.log.move()) }
-            functions.push(selected.function.move())
-            debug_value.push(selected.debug.move())
-            variables.push(selected.variables.move())
+            if selected.errors.len() > 0 { errors.extend(^^selected.errors) }
+            if selected.log.len() > 0 { log.extend(^^selected.log) }
+            functions.push(^^selected.function)
+            debug_value.push(^^selected.debug)
+            variables.push(^^selected.variables)
         } else {
             stop: if has_stops { stops[row].copy() } else { "" }
             name: name2(program_back, program_back.functions[row].name)
@@ -2685,7 +2685,7 @@ x64_compile_module_logged: fn(program: ^^Module, threads: threads_mod.CompilerTh
     if trace_sink == .Val(sink) { sink.begin("ir.x64.tables_finish", "", -1, -1) }
     x64_tables_finish(program_back, ^tables)
     if trace_sink == .Val(sink) { sink.end("ir.x64.tables_finish", program_back.types.len()) }
-    IRX64Result{program: program_back.move(), functions: functions.move(), debug: debug_value.move(), variables: variables.move(), errors: errors.move(), tables: tables.move(), threads: threads.copy(), log: log.move(), parallel_selection: program_only}
+    IRX64Result{program: ^^program_back, functions: ^^functions, debug: ^^debug_value, variables: ^^variables, errors: ^^errors, tables: ^^tables, threads: threads.copy(), log: ^^log, parallel_selection: program_only}
 }
 
 // Precomputed O0 module-wide read-only tables (built once per module in
@@ -3086,28 +3086,28 @@ x64_fast_module_new: fn(m: Module, use_indexed_rt: Bool) -> IRX64FastModule {
     }
 
     IRX64FastModule{
-        type_class: type_class.move(),
-        type_kind: type_kind.move(),
-        type_size: type_size.move(),
-        type_align: type_align.move(),
-        type_bits: type_bits.move(),
-        type_signed: type_signed.move(),
-        type_is_str_drop: type_is_str_drop.move(),
-        type_has_drop: type_has_drop.move(),
-        type_drop_is_int: type_drop_is_int.move(),
-        type_copy_clones: type_copy_clones.move(),
-        type_clone_is_int: type_clone_is_int.move(),
-        type_drop_fn: type_drop_fn.move(),
-        type_drop_rt_id: type_drop_rt_id.move(),
-        type_is_alloc_row: type_is_alloc_row.move(),
-        name_rt_tag: name_rt_tag.move(),
-        name_rt_sym_id: name_rt_sym_id.move(),
-        name_is_alloc: name_is_alloc.move(),
-        fn_is_unique: fn_is_unique.move(),
-        fn_has_asm: fn_has_asm.move(),
-        fn_is_stop: fn_is_stop.move(),
-        data_core_cell_rt_id: data_core_cell_rt_id.move(),
-        runtime_symbols: rt_syms.move(),
+        type_class: ^^type_class,
+        type_kind: ^^type_kind,
+        type_size: ^^type_size,
+        type_align: ^^type_align,
+        type_bits: ^^type_bits,
+        type_signed: ^^type_signed,
+        type_is_str_drop: ^^type_is_str_drop,
+        type_has_drop: ^^type_has_drop,
+        type_drop_is_int: ^^type_drop_is_int,
+        type_copy_clones: ^^type_copy_clones,
+        type_clone_is_int: ^^type_clone_is_int,
+        type_drop_fn: ^^type_drop_fn,
+        type_drop_rt_id: ^^type_drop_rt_id,
+        type_is_alloc_row: ^^type_is_alloc_row,
+        name_rt_tag: ^^name_rt_tag,
+        name_rt_sym_id: ^^name_rt_sym_id,
+        name_is_alloc: ^^name_is_alloc,
+        fn_is_unique: ^^fn_is_unique,
+        fn_has_asm: ^^fn_has_asm,
+        fn_is_stop: ^^fn_is_stop,
+        data_core_cell_rt_id: ^^data_core_cell_rt_id,
+        runtime_symbols: ^^rt_syms,
         use_indexed_rt: use_indexed_rt,
     }
 }

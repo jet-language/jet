@@ -710,7 +710,7 @@ priv comptime_base: fn(program: shared3.ProgramTables, module_identity: names.Mo
     ^td: [foundation.InternerDelta]{}
     light: shared3.scope_light_copy(graph.interner, ^td, slot.table)
     raw: replace(^slot.table, light)
-    built: ComptimeBase{table: Shared{raw.move()}, light: Shared{slot.move()}}
+    built: ComptimeBase{table: Shared{^^raw}, light: Shared{^^slot}}
     rows: shared3.check_module_scope_rows(graph, row)
     ^guard: bases.guard_edit()
     if guard.value.modules.has_key(row) {
@@ -735,7 +735,7 @@ enter_one: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTab
         template: base.light.guard_read()
         ^slot: template.value.copy()
         slot.version = version
-        return PrecheckEntered{offset: offset, kept: true, scope_items: scope_items, environment: Val(entered_environment.move()), slot: Val(slot.move())}
+        return PrecheckEntered{offset: offset, kept: true, scope_items: scope_items, environment: Val(^^entered_environment), slot: Val(^^slot)}
     }
     PrecheckEntered{offset: offset, kept: false, scope_items: 0, environment: None, slot: None}
 }
@@ -773,7 +773,7 @@ enter_place: fn(entered: ^[PrecheckEntered], placed: ^[PrecheckEntered?]) {
     loop entered.len() > 0 {
         row: entered.pop() ?? break
         offset: row.offset
-        placed[offset] = Val(row.move())
+        placed[offset] = Val(^^row)
     }
 }
 
@@ -806,8 +806,8 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
             entered: threads_mod.compiler_threads_slot_taken(slot)
             if !entered.kept { skip }
             if entered.scope_items > scope_items { scope_items = entered.scope_items }
-            module_environments.push(threads_mod.compiler_threads_slot_taken(entered.environment.move()))
-            module_slots.push(threads_mod.compiler_threads_slot_taken(entered.slot.move()))
+            module_environments.push(threads_mod.compiler_threads_slot_taken(^^entered.environment))
+            module_slots.push(threads_mod.compiler_threads_slot_taken(^^entered.slot))
             row: start + offset
             wave_module: firsts.len()
             firsts.push(positions.len())
@@ -851,12 +851,12 @@ wave2: fn(type_delta: ^[foundation.InternerDelta], environment: ^shared3.ScopeEn
                 order.push(first + index)
             }
         }
-        plan: PrecheckPlan{positions: positions.move(), modules: job_modules.move(), order: order.move(), next: 0}
+        plan: PrecheckPlan{positions: ^^positions, modules: ^^job_modules, order: ^^order, next: 0}
         ^done: [PrecheckDone]{}
         claimers2(^type_delta, program, available, sources, services, module_environments, module_slots, plan, threads, 0, workers, ^done, ^memory_plan)!
         loop done.len() > 0 {
             row: done.pop() ?? break
-            checks[row.position] = Val(row.check.move())
+            checks[row.position] = Val(^^row.check)
         }
     }
 }
@@ -919,8 +919,8 @@ PrecheckDone: struct {
 enter: fn(environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, module_environments: ^[shared3.ScopeEnvironment], module_slots: ^[shared3.ComptimeModuleScope], bases: Shared<ComptimeBases>) -> Int? {
     entered: enter_one(environment, program, module_identity, version, 0, bases)
     if !entered.kept { return None }
-    module_slots.push(threads_mod.compiler_threads_slot_taken(entered.slot.move()))
-    module_environments.push(threads_mod.compiler_threads_slot_taken(entered.environment.move()))
+    module_slots.push(threads_mod.compiler_threads_slot_taken(^^entered.slot))
+    module_environments.push(threads_mod.compiler_threads_slot_taken(^^entered.environment))
     Val(entered.scope_items)
 }
 
@@ -1021,7 +1021,7 @@ claimed2: fn(program: shared3.ProgramTables, available: shared3.ComptimeAvailabl
         }
         ^check: shared3.check_comptime_item_in(program.registration_graph.modules[module_environments[current].module_row].program.tables, module_environments[current], program, ^comptime_scopes, available, sources[claim.position])
         check.folded = fold(program, check, sources[claim.position])
-        claimed.push(PrecheckDone{position: claim.position, check: check.move()})
+        claimed.push(PrecheckDone{position: claim.position, check: ^^check})
     }
     claimed
 }
@@ -1233,7 +1233,7 @@ comptime_walk_inputs: fn(environment: shared3.ScopeEnvironment, program: ^shared
     ^fallback: [shared3.ComptimeItemValue]{}
     if available.counted_values < values.len() { fallback = values.copy() }
     plan: replace(^memory_plan, [shared3.Plan]{})
-    ComptimeWalkInputs{shared: Shared{ComptimeWalkInputsData{bases: bases.copy(), environment: environment.copy(), program: walk_program.move(), available: available.copy(), values: fallback.move(), memory_plan: plan, services: shared3.host_services(host_hooks)}}}
+    ComptimeWalkInputs{shared: Shared{ComptimeWalkInputsData{bases: bases.copy(), environment: environment.copy(), program: ^^walk_program, available: available.copy(), values: ^^fallback, memory_plan: plan, services: shared3.host_services(host_hooks)}}}
 }
 
 priv comptime_walk_inputs_swap_program: fn(data: ^ComptimeWalkInputsData, program: ^shared3.ProgramTables) {
@@ -1246,7 +1246,7 @@ priv comptime_walk_inputs_restore_program: fn(data: ^ComptimeWalkInputsData, pro
     ^td: [foundation.InternerDelta]{}
     ^restored: replace(^data.program, shared3.program_tables_snapshot(^td))
     restored.registration_graph.counting = counting
-    program = restored.move()
+    program = ^^restored
 }
 
 // Moves `program` into an existing walk inputs handle with lookup counting
@@ -1405,7 +1405,7 @@ comptime_walk_module_run: fn(inputs: ComptimeWalkInputs, slot: Int, module_ident
         guard: inputs.shared.guard_read()
         entered = comptime_base(guard.value.program, module_identity, version, guard.value.bases)
     }
-    base: entered.move() ?? {
+    base: ^^entered ?? {
         loop {
             job: claims.receive() !! break
             comptime_walk_answer(answers, ComptimeWalkAnswer{slot: slot, job: job, check: None, entered: false, failure: None})!
@@ -1453,7 +1453,7 @@ priv comptime_walk_thread_init: fn(inputs: ComptimeWalkInputs, scope: Shared<sha
         table_guard: table.guard_read()
         comptime_function_thread_scopes(inputs_guard.value.program.registration_graph.interner, ^type_delta, scope_guard.value, table_guard.value, inputs_guard.value.services)
     }
-    {environment: environment.move(), scopes: scopes.move()}
+    {environment: ^^environment, scopes: ^^scopes}
 }
 
 priv comptime_walk_check_one: fn(inputs: ComptimeWalkInputs, environment: ^shared3.ScopeEnvironment, comptime_scopes: ^shared3.ComptimeScopes, job: ComptimeFunctionJob) -> shared3.ComptimeFunctionResult? {
@@ -1472,8 +1472,8 @@ priv comptime_walk_check_one: fn(inputs: ComptimeWalkInputs, environment: ^share
 comptime_walk_checks: fn(inputs: ComptimeWalkInputs, scope: Shared<shared3.ComptimeModuleScope>, table: Shared<shared3.ScopeTable>, slot: Int, claims: Receiver<ComptimeFunctionJob>, answers: Sender<ComptimeWalkAnswer>) Err! {
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
         init: comptime_walk_thread_init(inputs, scope, table)
-        ^environment: init.environment.move()
-        ^comptime_scopes: init.scopes.move()
+        ^environment: ^^init.environment
+        ^comptime_scopes: ^^init.scopes
         loop {
             job: claims.receive() !! break
             check: comptime_walk_check_one(inputs, ^environment, ^comptime_scopes, job)
@@ -1537,7 +1537,7 @@ comptime_walk_busy: fn(walk: ComptimeWalk) -> Bool {
 // of its answers itself, so a receive ends without an answer only when the
 // driver is canceled.
 priv comptime_walk_record_answer: fn(walk: ^ComptimeWalk, answer: ^^ComptimeWalkAnswer, taken: ^[ComptimeWalkDone]) {
-    row: answer.move()
+    row: ^^answer
     if row.failure == .Val(failure) { threads_mod.compiler_threads_failed(failure) }
     walk.outstanding -= 1
     slot: row.slot
@@ -1548,8 +1548,8 @@ priv comptime_walk_record_answer: fn(walk: ^ComptimeWalk, answer: ^^ComptimeWalk
         walk.fanouts[slot] = walk.fanouts[slot] - 1
         if walk.pending[slot] == 0 { walk.held_rows -= walk.slot_rows[slot] }
     }
-    if row.check.move() == .Val(made) {
-        taken.push(ComptimeWalkDone{job: row.job.move(), check: made})
+    if ^^row.check == .Val(made) {
+        taken.push(ComptimeWalkDone{job: ^^row.job, check: made})
         return
     }
     if !row.entered {
@@ -1880,7 +1880,7 @@ comptime_symbol_waits: fn(symbol: types_mod.Symbol) -> Bool {
 // value. (The old row-by-row copy cloned the whole module list for every
 // symbol it visited.)
 comptime_graph_with_values: fn(graph: ^^RegistrationGraph, values: [ComptimeItemValue]) -> RegistrationGraph {
-    ^resolved: graph.move()
+    ^resolved: ^^graph
     ^trail: graph_trail_init()
     comptime_graph_apply_values(^resolved, values, ^trail)
     resolved

@@ -21,7 +21,7 @@ call_param_optional: fn(param: shared3.CallParam) -> Bool {
 call_params_from_type_range: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, offset: Int) -> [shared3.CallParam]? {
     ^result: [shared3.CallParam]{}
     if !call_fill_params(type_table, type_delta, ty, offset, ^result) { return None }
-    Val(result.move())
+    Val(^^result)
 }
 
 priv call_fill_params: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, offset: Int, result: ^[shared3.CallParam]) -> Bool {
@@ -35,11 +35,11 @@ priv call_fill_params: fn(type_table: foundation.Interner, type_delta: [foundati
         row: type_nodes.types_call_next(type_table, type_delta, ^cursor)
         if index < offset { skip }
         result.push(shared3.CallParam{
-            label: row.label.move(),
-            name: row.name.move(),
+            label: ^^row.label,
+            name: ^^row.name,
             zone: row.zone,
             default: None,
-            default_ref: row.default_ref.move(),
+            default_ref: ^^row.default_ref,
             convention: row.convention,
             ty: type_i_ds.types_child_type(type_table, type_delta, ty, index),
             variadic: row.variadic,
@@ -366,23 +366,23 @@ call_take_params: fn(type_table: foundation.Interner, type_delta: [foundation.In
     // Delta IDs can be recycled on rollback. Only the frozen prefix is
     // an identity for the lifetime of the enclosing function check.
     frozen: type_delta.len() == 0 || Int{ty.id} < type_delta[0].base.types
-    if frozen && entry.offset == offset && entry.signature == ty { return Val(entry.move()) }
+    if frozen && entry.offset == offset && entry.signature == ty { return Val(^^entry) }
     entry.rows.clear()
     if !call_fill_params(type_table, type_delta, ty, offset, ^entry.rows) { return None }
     entry.signature = ty
     entry.offset = if frozen { offset } else { -1 }
-    Val(entry.move())
+    Val(^^entry)
 }
 
 call_recycle_params: fn(context: ^CheckContext, buffer: ^^CallParamBuffer, generic: Bool) {
-    ^entry: buffer.move()
+    ^entry: ^^buffer
     slot: Int{entry.signature.id} %% 16
     // Inference may have retargeted or replaced the entire parameter list.
     if generic || entry.offset < 0 {
         entry.offset = -1
         entry.rows.clear()
     }
-    context.param_buffers[slot] = entry.move()
+    context.param_buffers[slot] = ^^entry
 }
 
 call_params_from_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> [CallParam]? {
@@ -503,7 +503,7 @@ call_bind_args: fn(type_table: foundation.Interner, type_delta: [foundation.Inte
         return Val(binding)
     }
     rewritten: call_working_args(type_table, type_delta, ast_names, ^context, params, binding, args, call_span) ?? return None
-    args = rewritten.move()
+    args = ^^rewritten
     Val(binding)
 }
 
@@ -518,7 +518,7 @@ call_working_args: fn(type_table: foundation.Interner, type_delta: [foundation.I
     rewritten.try_reserve(count) !! ()
     if written {
         loop arg in args { rewritten.push(arg.copy()) }
-        return Val(rewritten.move())
+        return Val(^^rewritten)
     }
     if binding.identity_count >= 0 {
         // Checking still needs writable rows, but there is no source map
@@ -528,7 +528,7 @@ call_working_args: fn(type_table: foundation.Interner, type_delta: [foundation.I
             call_mark_written(^row, index, index, params[index], call_span)
             rewritten.push(^^row)
         }
-        return Val(rewritten.move())
+        return Val(^^rewritten)
     }
     loop position in 0..<count {
         source: call_source_at(binding, position)
@@ -545,12 +545,12 @@ call_working_args: fn(type_table: foundation.Interner, type_delta: [foundation.I
             }
         }
     }
-    Val(rewritten.move())
+    Val(^^rewritten)
 }
 
 call_recycle_args: fn(context: ^CheckContext, buffer: ^^[foundation.CallArg]) {
     if buffer.len() == 0 { return }
-    ^rows: buffer.move()
+    ^rows: ^^buffer
     rows.clear()
     context.call_buffers.push(^^rows)
 }
@@ -734,7 +734,7 @@ call_bind_view: fn(type_table: foundation.Interner, type_delta: [foundation.Inte
     }
     refs: if unresolved { call_default_refs(params, sources) } else { [foundation.FunctionDefaultRef]{} }
     ordered: call_source_ordered(sources)
-    Val(CallBinding{slots: source_slots.move(), sources: sources.move(), default_refs: refs, source_ordered: ordered, rewrote: rewrote})
+    Val(CallBinding{slots: ^^source_slots, sources: ^^sources, default_refs: refs, source_ordered: ordered, rewrote: rewrote})
 }
 
 // When `positional_bool_argument` is requested and the winning signature would

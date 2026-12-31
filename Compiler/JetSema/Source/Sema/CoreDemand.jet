@@ -110,7 +110,7 @@ defer: fn(rows: ^shared3.Rows2, key: String, module_index: Int, site: ^^Site2) {
     id: names_mod.name_index(names_mod.name_intern(^rows.keys, key))
     if id < rows.modules.len() {
         if rows.sites[id].implementation && !site.implementation { return }
-        rows.sites[id] = site.move()
+        rows.sites[id] = ^^site
         rows.modules[id] = module_index
         return
     }
@@ -335,10 +335,10 @@ core_text_count: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphMod
 // later one is what the bodies before it name (sema_core_demand_named). The
 // pass ends when a wave names nothing new, with core_wave_rows empty.
 pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, first_affected: ^^[Int], values: [shared3.ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, tally: ^shared3.Tally2, carried: ^[shared3.PassFacts], modules: ^[shared3.GraphModuleResult]) -> shared3.RegistrationGraph Err! {
-    graph: owned.move()
+    graph: ^^owned
     ^size: shared3.core_wave_size(graph.core_wave_rows)
     ^pass: shared3.pass_open(^type_delta, graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
-    ^affected: first_affected.move()
+    ^affected: ^^first_affected
     pass.program.registration_graph.core_demand.active = [loop _ in pass.program.registration_graph.modules { shared3.Batch{} }]
     // Core waves append to results but never publish a replacement caller
     // index. Invalidate their union once without enumerating (and copying)
@@ -362,16 +362,16 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         if trace_sink == .Val(sink) { sink.end("sema.core_demand", checked_functions) }
         // The next wave, named on the pass's own graph.
         ^wave: names_mod.name_table_sized(16)
-        published: affected.move()
+        published: ^^affected
         affected = [Int]{}
-        ^pass_graph: pass.program.registration_graph.move()
+        ^pass_graph: ^^pass.program.registration_graph
         shared3.merge_module_type_deltas(^pass_graph, ^modules, threads, trace_sink: trace_sink)
         if type_delta.len() > 0 { ^_: type_delta.pop() }
         pass_graph.core_stand_in_wave = false
         named2(^type_delta, ^pass_graph, modules, ^tally.read_functions, ^tally.read_facts, ^tally.names, ^wave, ^affected, host_hooks, threads, published)
         size = shared3.core_wave_size(wave)
-        pass_graph.core_wave_rows = wave.move()
-        pass.program.registration_graph = pass_graph.move()
+        pass_graph.core_wave_rows = ^^wave
+        pass.program.registration_graph = ^^pass_graph
     }
     pass.program.registration_graph.core_demand.active = [shared3.Batch]{}
     if pass.wave_state.body_calls.len() > 0 {
@@ -501,8 +501,8 @@ priv core_demand_worker: fn(environment: shared3.ScopeEnvironment, program: shar
     // Summary scope creation re-enters each module, as in the serial pass.
     ^entered: environment.copy()
     done.try_reserve(batch.len()) !! ()
-    loop job in batch.move() {
-        ^work: job.move()
+    loop job in ^^batch {
+        ^work: ^^job
         index: work.module_index
         ^scratch: [foundation.InternerDelta]{}
         #Context(thread_demand: Val(shared3.thread_demand_new())) {
@@ -527,9 +527,9 @@ priv core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: sha
             done = threads_mod.compiler_threads_joined(head)
         }
     }
-    loop work in done.move() {
+    loop work in ^^done {
         slot: work.slot
-        placed[slot] = Val(work.move())
+        placed[slot] = Val(^^work)
     }
 }
 
@@ -577,7 +577,7 @@ priv core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^sh
             loads[lane] += weights[position]
             packets: if stand_ins || from_text { shared3.CoreBodiesCache{} } else { shared3.core_body_transfer(pass.program.registration_graph.core_demand, index, ^cache) }
             prior: replace(^modules[index], shared3.graph_module_result_empty())
-            batches[lane].push(Work{slot: slot, module_index: index, result: prior.move(), cache: packets.move()})
+            batches[lane].push(Work{slot: slot, module_index: index, result: ^^prior, cache: ^^packets})
         }
         core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), ^batches, ^placed)
     }
@@ -600,7 +600,7 @@ priv core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^sh
             }
         }
         if trace_sink == .Val(sink) { sink.progress("counters.sema.core_demand.summary_functions_checked", work.summary, -1) }
-        modules[index] = work.result.move()
+        modules[index] = ^^work.result
     }
     if trace_sink == .Val(sink) {
         sink.progress("counters.sema.core_demand.parallel_rows", if workers > 1 { count } else { 0 }, -1)
@@ -1810,7 +1810,7 @@ core_stand_in_flush: fn(graph: ^shared3.RegistrationGraph, names: ^Names) -> [fo
         id: reversed.pop() ?? break
         waiting.push(id)
     }
-    loop id in waiting.move() {
+    loop id in ^^waiting {
         row: types.decl_id_index(id)
         if full && !names.valued && names.full_rows.get(row) == None {
             names.pending.push(id)
@@ -1826,9 +1826,9 @@ core_stand_in_flush: fn(graph: ^shared3.RegistrationGraph, names: ^Names) -> [fo
 body_keys_in_graph: fn(function: foundation.FnBody, graph: shared3.RegistrationGraph, names: ^Names) {
     body_names_in_graph(function, graph, ^names)
     values: take2(^names.values)
-    loop key in values.move() { names.keys.push(key) }
+    loop key in ^^values { names.keys.push(key) }
     full: take2(^names.full)
-    loop key in full.move() { names.keys.push(key) }
+    loop key in ^^full { names.keys.push(key) }
 }
 
 // Every key of `list`, in order, leaving it empty.
@@ -2038,7 +2038,7 @@ index2: fn(graph: ^RegistrationGraph, enabled: Bool) -> [AheadKey] {
             module_rows2(graph, module_index, roots, eager, eager_ready, ^rows, ^upfront)
         }
     }
-    graph.core_demand = rows.move()
+    graph.core_demand = ^^rows
     upfront
 }
 
@@ -2144,10 +2144,10 @@ names_new: fn() -> Names {
 // next round (jet_driver_land_local_values), so the full recheck, which reads
 // every value and function from the start, demands in the same order.
 waves2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, trail: ^GraphTrail, values: [ComptimeItemValue], comptime_functions: [ComptimeFunctionResult], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, tally: ^Tally2, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
-    ^graph: owned.move()
+    ^graph: ^^owned
     round: tally.rounds
     tally.rounds += 1
-    if !any2(graph.core_demand) { return graph.move() }
+    if !any2(graph.core_demand) { return ^^graph }
     tally.demanded = true
     // The trace times the round's seeds from the comptime functions
     // (`sema.core_demand.seeds`) and the naming of each wave
@@ -2177,13 +2177,13 @@ waves2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, 
         }
         if trace_sink == .Val(sink) { sink.end("sema.core_demand.name", core_wave_size(wave)) }
         if core_wave_size(wave) == 0 { break }
-        graph.core_wave_rows = wave.move()
+        graph.core_wave_rows = ^^wave
         checked_graph: pass2(^type_delta, graph, affected, values, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^tally, ^carried, ^modules)!
         if type_delta.len() > 0 { ^_: type_delta.pop() }
         after_codec_graph: codec_waves(^type_delta, checked_graph, ^trail, values, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
         graph = derive_waves(^type_delta, after_codec_graph, values, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
     }
-    graph.move()
+    ^^graph
 }
 
 // How many bodies demand wave `wave` (graph.core_wave_rows) names.
@@ -2267,8 +2267,8 @@ check_demand_module_in_pass: fn(type_delta: ^[foundation.InternerDelta], pass: ^
 // module scope as it was, as the module check takes them; the rest are
 // checked here. Returns how many checked functions it appended.
 check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index: Int, kind: WaveKind, owned_scopes: ^^ScopeTable, prepared: ^^PreparedBodies, pending_obligations: Bool, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult) -> Int {
-    ^scopes: owned_scopes.move()
-    bodies: prepared.move()
+    ^scopes: ^^owned_scopes
+    bodies: ^^prepared
     core: kind == WaveKind.Core
     // Local splice also uses the Core checker, but selects arbitrary owner
     // functions, including non-Core ones outside the deferred index.
@@ -2283,8 +2283,8 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     if core {
         item_count: check_registered_module_item_count(environment, program, module_index)
         ^return_view_rows: [U32:Int]{}
-        ^ready: bodies.bodies.move()
-        ^ready_deltas: bodies.body_deltas.move()
+        ^ready: ^^bodies.bodies
+        ^ready_deltas: ^^bodies.body_deltas
         ^functions_checked: 0
         // The functions already in the result made their conversion demands.
         loop position in 0..<before { prelude_demands[position] = [PreludeConversionDemand]{} }
@@ -2302,8 +2302,8 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     ^method_ready: [QueuedBody]{}
     ^method_deltas: [foundation.InternerDelta?]{}
     if bodies.methods_prepared && !scopes_changed {
-        method_ready = bodies.methods.move()
-        method_deltas = bodies.method_deltas.move()
+        method_ready = ^^bodies.methods
+        method_deltas = ^^bodies.method_deltas
     }
     ^scanned: 0
     jobs: if indexed {
@@ -2363,9 +2363,9 @@ template_key: fn(key: String) -> String {
 body_keys2: fn(function: foundation.FnBody, decls: types.DeclTable, symbols: types.SymbolTable, names: ^Names) {
     body_names(function, decls, symbols, ^names)
     values: take2(^names.values)
-    loop key in values.move() { names.keys.push(key) }
+    loop key in ^^values { names.keys.push(key) }
     full: take2(^names.full)
-    loop key in full.move() { names.keys.push(key) }
+    loop key in ^^full { names.keys.push(key) }
 }
 
 // The key of run-wide `id`, unless named before; a body's own id names no

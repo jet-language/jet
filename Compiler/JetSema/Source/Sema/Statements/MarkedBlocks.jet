@@ -57,13 +57,13 @@ priv marked_stmt: fn(context: ^shared3.CheckContext, kind: ^^foundation.StmtKind
 
 priv marked_wrap_stmt: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], wrap: MarkedWrapKind, body: ^^[Int], span: foundation.Span, context: ^shared3.CheckContext) -> Int {
     kind: if wrap == {
-        .Context(guards) -> foundation.StmtKind.ContextBlock{guards: shared3.body_flat_list_context_guard(type_table, type_delta, guards, ^context.arena), body: body.move(), span: span}
-        .Unsafe(gate) -> foundation.StmtKind.UnsafeBlock{gate: gate.copy(), body: body.move(), span: span}
-        .Shield -> foundation.StmtKind.Shield{body: body.move(), span: span}
-        .Live -> foundation.StmtKind.Live{body: body.move(), span: span}
-        .Region -> foundation.StmtKind.Region{body: body.move(), span: span}
-        .Impure -> foundation.StmtKind.Impure{body: body.move(), span: span}
-        .Transact(snapshots, stm) -> foundation.StmtKind.Transact{snapshots: snapshots.copy(), stm: stm.copy(), body: body.move(), span: span}
+        .Context(guards) -> foundation.StmtKind.ContextBlock{guards: shared3.body_flat_list_context_guard(type_table, type_delta, guards, ^context.arena), body: ^^body, span: span}
+        .Unsafe(gate) -> foundation.StmtKind.UnsafeBlock{gate: gate.copy(), body: ^^body, span: span}
+        .Shield -> foundation.StmtKind.Shield{body: ^^body, span: span}
+        .Live -> foundation.StmtKind.Live{body: ^^body, span: span}
+        .Region -> foundation.StmtKind.Region{body: ^^body, span: span}
+        .Impure -> foundation.StmtKind.Impure{body: ^^body, span: span}
+        .Transact(snapshots, stm) -> foundation.StmtKind.Transact{snapshots: snapshots.copy(), stm: stm.copy(), body: ^^body, span: span}
     }
     marked_stmt(^context, ^^kind)
 }
@@ -180,14 +180,14 @@ priv marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], body:
         row: shared3.arena_adopt(graph.interner, ^check.context, unit_value)
         finished = Val(shared3.node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.Ok{value: row}, span))
     }
-    ^catching: guards.move()
+    ^catching: ^^guards
     catching.push(shared3.TContextGuard{field: body_mod.CONTEXT_DEADLINE_CATCH_FIELD, value: shared3.node2(graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)})
     if inline_value {
-        wrap: MarkedWrapKind.Context{guards: catching.move()}
+        wrap: MarkedWrapKind.Context{guards: ^^catching}
         return Val(marked_result_block(graph.interner, type_delta, body, finished, wrap, out_local, timed_out, span, ^check.context))
     }
     // A bare block shares its output with the preceding statements.
-    ^inner_body: body.move()
+    ^inner_body: ^^body
     if finished == .Val(value) {
         inner_body.push(shared3.TStmt.Assign{place: shared3.TPlace.Local{local: out_local.copy()}, op: None, value: value.copy(), line: 0, span: value.span})
     }
@@ -301,7 +301,7 @@ marked_check_body_or_value: fn(type_delta: ^[foundation.InternerDelta], tables: 
     }
     tail_node: tail ?? {
         nested: stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, scope_name, loop_depth)
-        return MarkedBodyResult{stmts: nested.value.move(), tail: None, complete: nested.complete}
+        return MarkedBodyResult{stmts: ^^nested.value, tail: None, complete: nested.complete}
     }
     block_mark: scope_mark2(^check.scopes)
     scope_enter(^check.scopes, ^check.state, scope_name)
@@ -318,7 +318,7 @@ marked_check_body_or_value: fn(type_delta: ^[foundation.InternerDelta], tables: 
     }
     leave_scope(^check)
     scope_rollback(^check.scopes, block_mark)
-    MarkedBodyResult{stmts: checked_block.value.move(), tail: tail_value, complete: true}
+    MarkedBodyResult{stmts: ^^checked_block.value, tail: tail_value, complete: true}
 }
 
 // Both a marked function and a bare deadline block pass their own expiry
@@ -360,7 +360,7 @@ stmt_check_unsafe_core: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     }
     line: source_line ?? 0
     gate: foundation.TUnsafeGate{file: source_file, line: line, reason: reason.copy() ?? "", enabled: true, fenced: false}
-    UnsafeBlockResult{gate: gate, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
+    UnsafeBlockResult{gate: gate, stmts: ^^nested.stmts, tail: ^^nested.tail, complete: true}
 }
 
 // The parser normalizes the two arguments, but preserves the lexical
@@ -391,8 +391,8 @@ stmt_check_raw_contracts: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             exit: contract_block_clauses(^type_delta, tables, post, foundation.TContractKind.Post, program, environment, ^check)
             if checked.complete && entry == .Val(before) && exit == .Val(after) {
                 result: contract_block_result(return_type, check.scopes.contract_mode, span)
-                scope: TStmt.ContractScope{pre: before, body: checked.stmts.move(), post: after, result: result, span: span}
-                output.push(TStmt.UnsafeBlock{gate: checked.gate.move(), body: [TStmt]{scope}, span: span})
+                scope: TStmt.ContractScope{pre: before, body: ^^checked.stmts, post: after, result: result, span: span}
+                output.push(TStmt.UnsafeBlock{gate: ^^checked.gate, body: [TStmt]{scope}, span: span})
                 return true
             }
         }
@@ -615,7 +615,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             unsafe_arg: marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
             checked: stmt_check_unsafe_core(^type_delta, tables, unsafe_arg.reason, unsafe_arg.has_reason_expr, [foundation.StmtNode]{}, Val(value), false, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Unsafe{gate: ^^checked.gate}, span, expected, program, environment, ^check)
             return SpecialCheck{handled: true, value: wrapped}
         }
         if !marker_is_inline_block_name(marker_name) { return unhandled }
@@ -672,21 +672,21 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             unsafe_arg: marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
             checked: stmt_check_unsafe_core(^type_delta, tables, unsafe_arg.reason, unsafe_arg.has_reason_expr, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Unsafe{gate: ^^checked.gate}, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_CONTEXT -> {
             fields: marked_context_fields(tables, marker, [String]{"allocator", "logger"}, None, program, ^check)
             checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Context{guards: ^^checked.guards}, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_DEADLINE -> {
             fields: marked_context_fields(tables, marker, [String]{"limit"}, Val("deadline"), program, ^check)
             checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, marked_deadline_expected(type_delta, expected, program), span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: marked_deadline_value(^type_delta, checked.stmts.move(), checked.tail, checked.guards.move(), span, expected, program, environment, ^check)
+            wrapped: marked_deadline_value(^type_delta, ^^checked.stmts, checked.tail, ^^checked.guards, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         "Frame" -> {
@@ -694,7 +694,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             fields: marked_context_fields(tables, marker, [String]{"text"}, Val("frame"), program, ^check)
             checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Context{guards: ^^checked.guards}, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_FX -> {
@@ -726,7 +726,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                 rows.push(marked_expr_stmt(graph.interner, ^check.context, checked_tail))
                 checked_tail.ty
             } else if !stmt_tree_block_can_fall_through(checked.stmts) { foundation.TYPE_ID_NEVER } else { foundation.TYPE_ID_UNIT }
-            inline_block: node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.InlineBlock{body: rows.move()}, span)
+            inline_block: node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.InlineBlock{body: ^^rows}, span)
             SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)}
         }
         "Shield" -> {
@@ -740,7 +740,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             checked: stmt_check_transaction_core(^type_delta, tables, body_stmts, tail, is_value_block, expected, false, span, program, environment, ^check, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrap_kind: if checked.inside_transaction { MarkedWrapKind.Region } else { MarkedWrapKind.Transact{snapshots: checked.snapshots.move(), stm: checked.stm.move()} }
+            wrap_kind: if checked.inside_transaction { MarkedWrapKind.Region } else { MarkedWrapKind.Transact{snapshots: ^^checked.snapshots, stm: ^^checked.stm} }
             wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, wrap_kind, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }

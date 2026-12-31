@@ -112,7 +112,7 @@ priv core_jci_patch_i64: fn(out: ^[U8], at: Int, value: Int) {
 priv core_jci_put_raw_string: fn(out: ^[U8], text: String) {
     ^tmp: body_codec_rows.body_codec_out()
     codec.body_codec_put_string(^tmp, text)
-    out.extend(tmp.bytes.move())
+    out.extend(^^tmp.bytes)
 }
 
 // Record-local offsets for pread, image offsets for a resident JCI. The
@@ -147,7 +147,7 @@ priv CoreJCIEncodedModule: struct {
 // Packs the local pools (symbols, decls with kinds, modules, type syntaxes,
 // strings) and the encoded payload bytes into one self-contained record.
 priv core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^codec.BodyCodecOut) -> [U8] {
-    ^encoded: built.move()
+    ^encoded: ^^built
     ^rec: body_codec_rows.body_codec_out()
     // 1. Symbol keys (with compiler-builtin module rewritten to `<builtins>`).
     codec.body_codec_put_count(^rec, encoded.symbols.len())
@@ -182,7 +182,7 @@ priv core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^codec.B
     // 6. Payload bytes.
     codec.body_codec_put_count(^rec, encoded.bytes.len())
     rec.bytes.extend(foundation.compiler_take_rows<U8>(^encoded.bytes))
-    rec.bytes.move()
+    ^^rec.bytes
 }
 
 // Rewrites the compiler-builtin entry module prefix to `<builtins>` so symbol
@@ -220,12 +220,12 @@ priv core_jci_encode_one_module: fn(graph: shared3.RegistrationGraph, module_ind
     row.expand_captures = [shared3.DeriveCapture]{}
     row.derive_unread = 0
     ^own_exports: [shared3.RegistrationExport]{}
-    loop exp in row.exports.move() {
+    loop exp in ^^row.exports {
         if exp.source_module_identity == row.module_identity {
             own_exports.push(exp)
         }
     }
-    row.exports = own_exports.move()
+    row.exports = ^^own_exports
     ^out: body_codec_rows.body_codec_out()
     out.indexed = true
     out.names = replace(^shared_names, names.name_table_sized(2))
@@ -235,7 +235,7 @@ priv core_jci_encode_one_module: fn(graph: shared3.RegistrationGraph, module_ind
     CoreJCIEncodedModule{
         module_name: "{names.module_text(graph.module_table, graph.modules[module_index].module_identity)}",
         text_hash: text_hash,
-        record: record.move(),
+        record: ^^record,
     }
 }
 
@@ -382,7 +382,7 @@ core_jci_head: fn(bytes: [U8], total_size: Int{-1}) -> CoreJCIHead? {
 // (~24 KB of header + sorted directory + module names) for zero-copy on-demand
 // `pread` record loading against a file-backed `total_size`-byte part.
 core_jci_read_header: fn(prefix_in: ^^[U8], total_size: Int) -> shared3.CoreJCI? {
-    prefix: prefix_in.move()
+    prefix: ^^prefix_in
     head: core_jci_head(prefix, total_size: total_size) ?? return None
     if prefix.len() < head.header_end_offset { return None }
     Val(shared3.CoreJCI{bytes: prefix, head: head})
@@ -390,7 +390,7 @@ core_jci_read_header: fn(prefix_in: ^^[U8], total_size: Int) -> shared3.CoreJCI?
 
 // Parses a full in-memory `"JTCR"` v3 image (used in unit tests and fallback).
 core_jci_read: fn(bytes_in: ^^[U8]) -> shared3.CoreJCI? {
-    bytes: bytes_in.move()
+    bytes: ^^bytes_in
     head: core_jci_head(bytes) ?? return None
     Val(shared3.CoreJCI{bytes: bytes, head: head})
 }
@@ -419,7 +419,7 @@ priv core_jci_reserve_keys: fn(rows: ^types_mod.SymbolKeyRows, count: Int) {
         loop slots[slot] != 0 { slot = (slot + 1) & mask }
         slots[slot] = (hash << 32) | (row + 1)
     }
-    rows.slots = slots.move()
+    rows.slots = ^^slots
     rows.mask = mask
 }
 
@@ -583,7 +583,7 @@ priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3
     // than the local name table used while reading inline type syntax.
     pool.indexed = true
     pool.name_table = names.name_table_sized(2)
-    Val(pool.move())
+    Val(^^pool)
 }
 
 #Test("JCI symbol types relocate through the receiving interner and reject old images") {
@@ -679,10 +679,10 @@ priv core_jci_decode_job: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCoreJCIDecod
 }
 
 priv core_jci_decode_reusing: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCoreJCIDecodeJob, scratch: ^[names.Name]) -> shared3.RegistrationModule? {
-    ^job: job_in.move()
+    ^job: ^^job_in
     decoded: shared3.sema_core_jci_payload(jci_bytes, ^job, ^scratch)
     if !shared3.sema_core_jci_complete(job) { return None }
-    Val(decoded.move())
+    Val(^^decoded)
 }
 
 // Only spawned workers need a return vector of whole modules. The calling
@@ -713,7 +713,7 @@ priv core_jci_decode_part: fn(jci_bytes: [U8], jobs_in: ^^[shared3.SemaCoreJCIDe
 priv core_jci_decode_place: fn(done: ^[shared3.SemaCoreJCIDecodeDone], out: ^[shared3.RegistrationModule?]) {
     loop done.len() > 0 {
         item: done.pop() ?? break
-        out[item.index] = item.module_row.move()
+        out[item.index] = ^^item.module_row
     }
 }
 
@@ -998,7 +998,7 @@ priv(package) sema_core_jci_open_job: fn(jci: CoreJCI, records: Records?, entry:
         if entry.offset > jci.bytes.len() - entry.size { return None }
         core_jci_open_record(jci.bytes, entry.offset, entry.offset + entry.size, ^graph, share_strings: true) ?? return None
     }
-    Val(SemaCoreJCIDecodeJob{index: index, owned_bytes: record.move(), input: input.move()})
+    Val(SemaCoreJCIDecodeJob{index: index, owned_bytes: ^^record, input: ^^input})
 }
 
 // Prepared payload decode job: pools are already interned into `graph`
@@ -1031,6 +1031,6 @@ priv(package) sema_core_jci_payload: fn(jci_bytes: [U8], job: ^SemaCoreJCIDecode
         else -> body_codec_get_semaregistrationmodule(jci_bytes, ^job.input)
     }
     scratch = foundation.compiler_take_rows<names.Name>(^job.input.node_names)
-    decoded.move()
+    ^^decoded
 }
 }

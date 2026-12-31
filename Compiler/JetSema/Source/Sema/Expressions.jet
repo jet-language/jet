@@ -10,6 +10,7 @@ use {
 use {
     body_mod: jet_foundation.body
     checked_mod: jet_foundation.checked_mod
+    diagnostic_mod: jet_foundation.diagnostic
     expressions: jet_foundation.expressions
     foundation: jet_foundation.common
     items: jet_foundation.items
@@ -49,11 +50,11 @@ priv expression_named_field: fn(type_delta: ^[foundation.InternerDelta], tables:
     shared3.expression_field(^type_delta, tables, expr, base, shared3.name_text2(program, check.context, member), span, expected, program, environment, ^check)
 }
 
-priv expression_named_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: names_mod.Name, span: foundation.Span, owner_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_named_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call_expr: foundation.ExprNode, receiver: foundation.ExprNode, method: names_mod.Name, span: foundation.Span, owner_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     if shared3.name_shared(check.context, method) {
-        return expr_check_method_call_expr(^type_delta, tables, receiver, program.registration_graph.interner.names.texts[Int{method.id}], span, owner_args, type_args, args, expected, program, environment, ^check)
+        return expr_check_method_call_expr(^type_delta, tables, receiver, program.registration_graph.interner.names.texts[Int{method.id}], span, owner_args, type_args, args, expected, program, environment, ^check, call_expr: call_expr)
     }
-    expr_check_method_call_expr(^type_delta, tables, receiver, shared3.name_text2(program, check.context, method), span, owner_args, type_args, args, expected, program, environment, ^check)
+    expr_check_method_call_expr(^type_delta, tables, receiver, shared3.name_text2(program, check.context, method), span, owner_args, type_args, args, expected, program, environment, ^check, call_expr: call_expr)
 }
 
 // The overlay must not stay borrowed while a recursive check appends to
@@ -64,7 +65,7 @@ priv expression_method_args: fn(tables: foundation.ASTTables, own: foundation.AS
     ^rows: context.call_buffers.pop() ?? [foundation.CallArg]{}
     rows.try_reserve(view.args.len()) !! ()
     loop arg in view.args { rows.push(arg.copy()) }
-    rows.move()
+    ^^rows
 }
 
 // One expression level. Every recursive check passes through this frame, so
@@ -154,7 +155,7 @@ check_expression_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             type_args: [loop arg in foundation.ast_over_expr_method_call(tables, check.tables_own, expr).type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, arg) }]
             args: expression_method_args(tables, check.tables_own, expr, ^check.context)
             hole: check.scopes.hole_header != None
-            checked: expression_named_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
+            checked: expression_named_method(^type_delta, tables, expr, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
             shared3.call_recycle_args(^check.context, ^^args)
             if hole { shared3.expr_hole_header_call(tables, check.tables_own, expr, checked, environment, program, check.scopes, check.state, ^check.context, ^check.diagnostics) } else { checked }
         }
@@ -667,7 +668,7 @@ priv expr_check_tainted_tag: fn(tag_value: names_mod.Name, tag_text: String, spa
 
 expr_check_paren: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     marked: shared3.expr_check_marked_paren(^type_delta, tables, value, span, expected, program, environment, ^check)
-    if marked.handled { return marked.value.move() }
+    if marked.handled { return ^^marked.value }
     // The parser gives each arm of a hole table its header twice wrapped in
     // parentheses that span the written header; a call written there runs
     // once per arm (E0442).
@@ -678,7 +679,7 @@ expr_check_paren: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
     result: shared3.check_expression(^type_delta, tables, value, expected, program, environment, ^check)
     check.scopes.hole_header = outer.copy()
     checked: result ?? return None
-    Val(shared3.TExpr{ty: checked.ty, kind: checked.kind.move(), span: span})
+    Val(shared3.TExpr{ty: checked.ty, kind: ^^checked.kind, span: span})
 }
 
 expr_check_call_expr: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
@@ -701,7 +702,7 @@ expr_check_call_expr: fn(type_delta: ^[foundation.InternerDelta], tables: founda
     shared3.expr_check_direct_call(^type_delta, tables, call, expected, program, environment, ^check)
 }
 
-expr_check_method_call_expr: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+expr_check_method_call_expr: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, call_expr: foundation.ExprNode{foundation.ExprNode{id: U32{0}}}) -> shared3.TExpr? {
     if shared3.core_path_unimported(program.registration_graph.interner.names, tables, check.tables_own, receiver, method, "(...)", check.scopes) == .Val(report) {
         check.diagnostics.push(report)
         return None
@@ -742,21 +743,37 @@ expr_check_method_call_expr: fn(type_delta: ^[foundation.InternerDelta], tables:
     if method == "copy" && args.len() == 0 && type_args.len() == 0 && !shared3.expr_copy_receiver_names_type(program.registration_graph.interner.names, tables, check.tables_own, receiver, owner_type_args.len() > 0, check.scopes) {
         return shared3.expr_check_copy(^type_delta, tables, receiver, foundation.Span{start: overlay.ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}, expected, program, environment, ^check)
     }
-    // `value.move()` with no arguments is the
-    // compiler-owned take of a named place. A name or a
-    // field moves out of its owner; an element stays owned by its collection
-    // and a fresh value has no place to give up (E0225). A receiver naming a
-    // module, an import, or a type keeps its member lookup (`files.move`).
+    // Moves use prefix `^^`, never `.move()`. Reject `.move()` in the
+    // frontend with a Safe `jet fix` edit migrating preexisting `.move()` to
+    // `^^` (or dropping `.move()` on a direct read argument / non-place).
+    // A receiver naming a module, an import, or a type keeps its member lookup
+    // (`files.move`).
     if method == "move" && args.len() == 0 && type_args.len() == 0 && shared3.expr_move_receiver_names_value(program.registration_graph.interner.names, tables, check.tables_own, receiver, owner_type_args.len() > 0, check.scopes) {
-        moved_span: foundation.Span{start: overlay.ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}
+        recv_span: overlay.ast_over_expr_source_span(tables, check.tables_own, receiver)
+        call_end: method_span.end + 2
+        moved_span: foundation.Span{start: recv_span.start, end: call_end}
+        suffix_span: foundation.Span{start: recv_span.end, end: call_end}
         if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == {
             .Ident | .Field -> {
+                read_arg: if call_expr.id != U32{0} {
+                    if check.read_argument == .Val(ra) { ra.id == call_expr.id } else { false }
+                } else { false }
+                reported: shared3.error2("E0225", moved_span, "moving uses `^^`, not `.move()`", "Jet spells moves with the prefix `^^` operator (`^^value` or `^^owner.field`), never a `.move()` method", "replace `.move()` with prefix `^^` (`jet fix` migrates this automatically)")
+                diagnostic: if read_arg {
+                    diagnostic_mod.with_edit_grade(reported, foundation.TextEdit{span: suffix_span, new_text: ""}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+                } else {
+                    ^with_prefix: diagnostic_mod.with_edit_grade(reported, foundation.TextEdit{span: foundation.Span{start: recv_span.start, end: recv_span.start}, new_text: "^^"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
+                    with_prefix.fix_edits.push(foundation.TextEdit{span: suffix_span, new_text: ""})
+                    with_prefix
+                }
+                check.diagnostics.push(diagnostic)
                 taken: views.ast_add_expr_place(^check.tables_own, receiver, foundation.PlaceAccess.Take, moved_span, foundation.AST_NODE_GENERATED)
                 return shared3.check_expression(^type_delta, tables, taken, expected, program, environment, ^check)
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
-        check.diagnostics.push(shared3.error2("E0225", moved_span, "`.move()` takes a named place, not this value", "`.move()` moves a name or one of its fields out of its owner; an element stays owned by its collection, and a call result or literal is already new", "move the whole collection or name, or drop `.move()` from a fresh value"))
+        reported: shared3.error2("E0225", moved_span, "moving uses `^^`, not `.move()`, and only takes a named place", "Jet spells moves with prefix `^^` on a name or field; an element stays owned by its collection, and a call result or literal is already new", "drop `.move()` from this value, or move the whole collection or name with `^^`")
+        check.diagnostics.push(diagnostic_mod.with_edit_grade(reported, foundation.TextEdit{span: suffix_span, new_text: ""}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
         return None
     }
     // `value.freeze()` with no arguments is the compiler-owned immutable
@@ -1010,7 +1027,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // predicate (Expressions/PredicateLift.jet).
     if wanted == ExpectedName.Predicate {
         lifted: shared3.check10(^type_delta, tables, expr, expected, program, environment, ^check)
-        if lifted.handled { return check_expression_recorded(tables, check.tables_own, expr, lifted.value.move(), ^check.context) }
+        if lifted.handled { return check_expression_recorded(tables, check.tables_own, expr, ^^lifted.value, ^check.context) }
     }
     // A type written where a `Type` is expected is that type's value
     // (Expressions/TypeValues.jet).
@@ -1025,7 +1042,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     if wanted == ExpectedName.FieldPath {
         field_ref: shared3.field_ref_check(^type_delta, tables, expr, expected, program, environment, ^check)
         if field_ref.handled {
-            return check_expression_recorded(tables, check.tables_own, expr, field_ref.value.move(), ^check.context)
+            return check_expression_recorded(tables, check.tables_own, expr, ^^field_ref.value, ^check.context)
         }
     }
     // A failure value where `Err` is expected, or read for a field only `Err`
@@ -1033,7 +1050,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     if expr_kind == .Field || (expr_kind == .Ident && (expected_kind == foundation.TypeKind.Tagged || expected_kind == foundation.TypeKind.Option || wanted == ExpectedName.Failure)) {
         coerced: shared3.failure_err_coercion(^type_delta, tables, expr, expected, program, environment, ^check)
         if coerced.handled {
-            return check_expression_recorded(tables, check.tables_own, expr, coerced.value.move(), ^check.context)
+            return check_expression_recorded(tables, check.tables_own, expr, ^^coerced.value, ^check.context)
         }
     }
     // Only a bare member chain, plain or negated, can be handled there; testing
@@ -1044,7 +1061,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             if bare_member.value == None {
                 expr_mark_failed_call_reads(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, expr, check.scopes, ^check.state)
             }
-            return check_expression_recorded(tables, check.tables_own, expr, bare_member.value.move(), ^check.context)
+            return check_expression_recorded(tables, check.tables_own, expr, ^^bare_member.value, ^check.context)
         }
     }
     if !shared3.enter_source_nesting(^check, overlay.ast_over_expr_span(tables, check.tables_own, expr)) { return None }
@@ -1075,14 +1092,14 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     check.context.failure_mark_callee = previous_mark_callee
     check.context.failure_carrier_outer = previous_carrier_outer
     if propagates && checked != None {
-        taken_checked: checked.move()
+        taken_checked: ^^checked
         checked = None
-        call_value: taken_checked.move() ?? return None
+        call_value: ^^taken_checked ?? return None
         checked = shared3.expression_auto_propagate(^type_delta, tables, expr, ^^call_value, expected, program, environment, ^check)
     }
     // The checked value moves out and back: binding it while `checked` was
     // still returned copied the whole checked tree at every level.
-    ^value: checked.move() ?? {
+    ^value: ^^checked ?? {
         expr_mark_failed_call_reads(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, expr, check.scopes, ^check.state)
         return None
     }
@@ -1091,7 +1108,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     shared3.check_record_expr_id(tables, check.tables_own, expr, ^value, ^check.context)
     if value.type_id.id == 0 && value.ty.id <= foundation.TYPE_ID_POINTER.id { value.type_id = value.ty }
-    Val(value.move())
+    Val(^^value)
 }
 
 // A call that fails to check (an unresolved callee or member, a refused
@@ -1138,10 +1155,10 @@ expr_mark_failed_call_reads: fn(type_table: foundation.Interner, type_delta: ^[f
 // argument, a materialized view read, a bare member chain) files its node id
 // there.
 check_expression_recorded: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, checked: ^^shared3.TExpr?, context: ^shared3.CheckContext) -> shared3.TExpr? {
-    ^value: checked.move() ?? return None
+    ^value: ^^checked ?? return None
     shared3.check_record_expr_id(tables, own, expr, ^value, ^context)
     if value.type_id.id == 0 && value.ty.id <= foundation.TYPE_ID_POINTER.id { value.type_id = value.ty }
-    Val(value.move())
+    Val(^^value)
 }
 
 #Test("Source coordinates keep their coordinate space") {
@@ -1165,7 +1182,7 @@ shared3: module {
 // A checked node of `kind`. The kind moves in: callers build it as a literal
 // around their checked children, and copying it copied the whole subtree.
 tree_node: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, kind: ^^TExprKind, span: foundation.Span) -> TExpr {
-    TExpr{ty: ty, kind: kind.move(), span: span, type_id: if ty.id <= foundation.TYPE_ID_POINTER.id { ty } else { foundation.type_none() }}
+    TExpr{ty: ty, kind: ^^kind, span: span, type_id: if ty.id <= foundation.TYPE_ID_POINTER.id { ty } else { foundation.type_none() }}
 }
 
 // A checked node of `kind` built flat: a row of the context's arena, whose
@@ -1173,7 +1190,7 @@ tree_node: fn(type_table: foundation.Interner, type_delta: [foundation.InternerD
 // names the row; its id and type are the node's (a retype or a filed id
 // lands on the handle, BodyFlatten.jet body_flat_arena_node).
 node2: fn(type_table: foundation.Interner, context: ^CheckContext, ty: foundation.TypeID, kind: ^^foundation.NodeKind, span: foundation.Span) -> TExpr {
-    body_mod.push_node(^context.arena.tree, body_mod.Node{id: foundation.AST_NODE_GENERATED, kind: kind.move(), span: span})
+    body_mod.push_node(^context.arena.tree, body_mod.Node{id: foundation.AST_NODE_GENERATED, kind: ^^kind, span: span})
     context.arena.pending = context.arena.tree.node_base + context.arena.tree.nodes.len() - 1
     wk: if ty.id <= foundation.TYPE_ID_POINTER.id { ty } else { foundation.type_none() }
     body_flat_type(^context.arena, foundation.AST_NODE_GENERATED, ty)
@@ -1194,7 +1211,7 @@ arena_adopt: fn(type_table: foundation.Interner, context: ^CheckContext, value: 
 // of this arena's and only grew, so they replace them: every id either check
 // minted stays the same key.
 arena_take_back: fn(context: ^CheckContext, rows: ^^BodyFlat) {
-    ^nested: rows.move()
+    ^nested: ^^rows
     if nested.tree.node_base != context.arena.tree.node_base + context.arena.tree.nodes.len() || nested.tree.stmt_base != context.arena.tree.stmt_base + context.arena.tree.stmts.len() {
         panic("sema_arena_take_back: the enclosing check built nodes while a nested check ran")
     }
@@ -1206,9 +1223,9 @@ arena_take_back: fn(context: ^CheckContext, rows: ^^BodyFlat) {
         loop context.arena.arena_syntax.len() < limit { context.arena.arena_syntax.push(foundation.type_none()) }
     }
     body_mod.tree_append_rows(^context.arena.tree, ^nested.tree)
-    context.arena.tree.symbols = nested.tree.symbols.move()
-    context.arena.tree.templates = nested.tree.templates.move()
-    context.arena.tree.computed.extend(nested.tree.computed.move())
+    context.arena.tree.symbols = ^^nested.tree.symbols
+    context.arena.tree.templates = ^^nested.tree.templates
+    context.arena.tree.computed.extend(^^nested.tree.computed)
 }
 
 expr_unwrap_tag: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
@@ -1300,8 +1317,8 @@ check_expression: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         if check.scopes.lowering_rules[top].in_splice == 0 {
             if lowering_can_reuse_prechecked(check.scopes.lowering_rules[top], expr, expected, check) {
                 prechecked: replace(^check.scopes.lowering_rules[top].prechecked, None)
-                if prechecked.move() == .Val(pre) {
-                    return Val(pre.value.move())
+                if ^^prechecked == .Val(pre) {
+                    return Val(^^pre.value)
                 }
             }
             if scope_is_lowering_splice_root(check.scopes.lowering_rules[top].splice_roots, expr) {

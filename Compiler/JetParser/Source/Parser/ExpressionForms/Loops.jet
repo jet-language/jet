@@ -71,7 +71,7 @@ expression_form_loop_step: fn(state: ^shared.State, depth: Int) -> foundation.St
         assign_value: shared.assignment_value(^state, operator, value)
         return Val(views.ast_add_stmt_assign(^state.ast[0], place, shared.assignment_binop(operator.kind), operator.span, assign_value))
     }
-    Val(views.ast_add_stmt_expr(^state.ast[0], step_expr.expr.move()))
+    Val(views.ast_add_stmt_expr(^state.ast[0], ^^step_expr.expr))
 }
 
 expression_form_loop_range_kind: fn(state: ^shared.State, first: shared.ParsedExpr, depth: Int, failure_mark: foundation.Span?) -> foundation.ForKind {
@@ -131,7 +131,7 @@ expression_form_loop_range_kind: fn(state: ^shared.State, first: shared.ParsedEx
             .Val | .Assign | .Return | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
-    foundation.ForKind.In{collection: first.expr, step: step_expr.move(), failure_mark: failure_mark.copy()}
+    foundation.ForKind.In{collection: first.expr, step: ^^step_expr, failure_mark: failure_mark.copy()}
 }
 
 expression_form_loop_guard: fn(state: ^shared.State, depth: Int) -> foundation.ExprNode? {
@@ -156,7 +156,7 @@ expression_form_loop_rewritten_arms: fn(tables: ^foundation.ASTTables, arms: ^^[
     ^updated: arms
     loop arm_index in 0..<updated.len() {
         ^arm: updated[arm_index].copy()
-        arm.body = expression_form_loop_rewritten(^tables, arm.body.move(), target, nested_loop_depth)
+        arm.body = expression_form_loop_rewritten(^tables, ^^arm.body, target, nested_loop_depth)
         updated[arm_index] = arm
     }
     updated
@@ -342,11 +342,11 @@ expression_form_parse_counted_loop: fn(state: ^shared.State, start: foundation.S
                     assign_value: shared.assignment_value(^state, operator, value)
                     Val(views.ast_add_stmt_assign(^state.ast[0], place, shared.assignment_binop(operator.kind), operator.span, assign_value))
                 }
-                else -> Val(views.ast_add_stmt_expr(^state.ast[0], step_expr.expr.move()))
+                else -> Val(views.ast_add_stmt_expr(^state.ast[0], ^^step_expr.expr))
             }
         }
     }
-    ExpressionFormCountedLoop{init: init.move(), cond: condition.expr.copy(), step: step.move(), span: shared.cover(start, condition.span)}
+    ExpressionFormCountedLoop{init: ^^init, cond: condition.expr.copy(), step: ^^step, span: shared.cover(start, condition.span)}
 }
 
 // A map head's collecting body: its lines, ending in the `key: value` entry
@@ -371,7 +371,7 @@ expression_form_collect_entry_body: fn(state: ^shared.State, depth: Int) -> shar
                 value: shared.parse_expression(^state, 1, depth)
                 shared.skip_semicolons(^state)
                 if shared.current_kind(^state) == lexer.TOKEN_RBRACE && !shared.error_since(state, saved_diagnostics) {
-                    statements.push(views.ast_add_stmt_expr(^state.ast[0], key.expr.move()))
+                    statements.push(views.ast_add_stmt_expr(^state.ast[0], ^^key.expr))
                     state.collect_entry_values.push(value.expr.copy())
                     found = true
                     break
@@ -428,7 +428,7 @@ expression_form_loop_binding: fn(state: ^State) -> ExpressionFormLoopClause {
         second_name: value2(state, second)
         unit_id: node_id(^state)
         collection: views.ast_add_expr_unit(^state.ast[0], first.span, unit_id)
-        return ExpressionFormLoopClause{var: first.decoded.copy(), var_span: first.span.copy(), var2: Val(foundation.NamedSpan{name: intern(^state, second_name), span: second.span.copy()}), kind: foundation.ForKind.In{collection: collection.move(), step: None, failure_mark: None}, item_mutable: item_mutable}
+        return ExpressionFormLoopClause{var: first.decoded.copy(), var_span: first.span.copy(), var2: Val(foundation.NamedSpan{name: intern(^state, second_name), span: second.span.copy()}), kind: foundation.ForKind.In{collection: ^^collection, step: None, failure_mark: None}, item_mutable: item_mutable}
     }
     ^item_mutable: false
     if current_kind(^state) == lexer.TOKEN_CARET {
@@ -446,16 +446,16 @@ expression_form_loop_binding: fn(state: ^State) -> ExpressionFormLoopClause {
 // hidden row `clause.var`, and its body opens with the head's pattern binding
 // of that row (AST_LOOP_ROW_PREFIX).
 loop_clause_stmt: fn(tables: ^foundation.ASTTables, clause: ^^ExpressionFormLoopClause, body: ^^[foundation.StmtNode], span: foundation.Span, label: ^^foundation.NamedSpan?) -> foundation.StmtNode {
-    if clause.pattern.move() == {
+    if ^^clause.pattern == {
         .Val(pattern) -> {
             // copy: the row's pattern binding reads the hidden row the loop statement also names.
             ^binding: statements_mod.ast_binding(names.name_empty(), clause.var_span, false, foundation.ast_add_expr_ident(^tables, clause.var, clause.var_span, foundation.AST_NODE_GENERATED), None)
             binding.pattern = Val(pattern)
             ^statements: [foundation.StmtNode]{views.ast_add_stmt_val(^tables, binding)}
-            loop statement in body.move() { statements.push(statement) }
-            views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: clause.var, var_span: clause.var_span, var2: None, kind: clause.kind.move(), auto_vectorization: None}, statements, span, false, label)
+            loop statement in ^^body { statements.push(statement) }
+            views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: clause.var, var_span: clause.var_span, var2: None, kind: ^^clause.kind, auto_vectorization: None}, statements, span, false, label)
         }
-        .None -> views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: clause.var, var_span: clause.var_span, var2: clause.var2.move(), kind: clause.kind.move(), auto_vectorization: None}, body, span, false, label)
+        .None -> views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: clause.var, var_span: clause.var_span, var2: ^^clause.var2, kind: ^^clause.kind, auto_vectorization: None}, body, span, false, label)
     }
 }
 
@@ -474,7 +474,7 @@ expression_form_parse_loop: fn(state: ^State, depth: Int) -> ParsedExpr {
         refuse_sourceless_loop_mark(^state, failure_mark)
         block: parse_block(^state)
         end: block.span
-        loop_stmt: views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.Forever, block.statements.move(), cover(start.span, end), false, None)
+        loop_stmt: views.ast_add_stmt_loop(^state.ast[0], foundation.LoopHead.Forever, ^^block.statements, cover(start.span, end), false, None)
         return expression_form_make_loop_lambda(state: ^state, body: [foundation.StmtNode]{loop_stmt}, start: start.span, end: end, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
     }
     // A yielding loop accepts only the header shapes with an exhaustion edge
@@ -577,7 +577,7 @@ expression_form_parse_loop: fn(state: ^State, depth: Int) -> ParsedExpr {
                 end = block.span
             } else {
                 item: parse_expression(^state, 1, depth + 1)
-                body.push(views.ast_add_stmt_expr(^state.ast[0], item.expr.move()))
+                body.push(views.ast_add_stmt_expr(^state.ast[0], ^^item.expr))
                 end = item.span
                 // A map head's item is its `key: value` entry.
                 if slot == 3 && current_kind(^state) == lexer.TOKEN_COLON {

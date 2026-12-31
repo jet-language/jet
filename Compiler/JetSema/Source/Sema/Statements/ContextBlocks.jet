@@ -445,7 +445,7 @@ call_effect_trait_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     method_ref: foundation.TMethodRef{symbol: trait_method.symbol.id.copy(), name: method.copy(), mangled: false, trait_owner: Val(resolved.trait_symbol.id.copy()), operator_identity: None}
     call_effect_token: effect_trait_method_token(resolved, trait_method)
-    call_node: node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.HostCall{call: foundation.BodyHostCall.EffectCall{effect_key: resolved.effect_key.move(), effect_token: call_effect_token, trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: call_type_args.move(), args: checked_args.move()}}, span)
+    call_node: node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.HostCall{call: foundation.BodyHostCall.EffectCall{effect_key: ^^resolved.effect_key, effect_token: call_effect_token, trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: ^^call_type_args, args: ^^checked_args}}, span)
     SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, call_node, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -453,9 +453,9 @@ stmt_check_context_block: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     checked: stmt_check_context_block_core(^type_delta, tables, fields, body, None, true, foundation.type_none(), span, return_type, program, environment, ^check, loop_depth, false)
     if !checked.complete { return false }
     if fields.len() == 1 && fields[0].name == names.NAME_DEADLINE {
-        return marked_deadline_function(^type_delta, tables, checked.stmts.move(), checked.guards.move(), program, environment, ^check, ^output)
+        return marked_deadline_function(^type_delta, tables, ^^checked.stmts, ^^checked.guards, program, environment, ^check, ^output)
     }
-    output.push(TStmt.ContextBlock{guards: checked.guards.move(), body: checked.stmts.move(), span: span})
+    output.push(TStmt.ContextBlock{guards: ^^checked.guards, body: ^^checked.stmts, span: span})
     true
 }
 
@@ -598,8 +598,8 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
             if signature_valid {
                 guard: stmt_deadline_fields(program.registration_graph.interner, type_delta, checked.ty)
                 receiver: arena_adopt(program.registration_graph.interner, ^check.context, checked)
-                limit: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.Field{receiver: receiver, field: guard.reference.move()}, field.span)
-                guards.push(TContextGuard{field: guard.field.move(), value: limit})
+                limit: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.Field{receiver: receiver, field: ^^guard.reference}, field.span)
+                guards.push(TContextGuard{field: ^^guard.field, value: limit})
             }
             skip
         }
@@ -622,12 +622,12 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
                 }
                 is_place: receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, field.value) != None
                 if is_place {
-                    guards.push(TContextGuard{field: name_text2(program, check.context, field.name), value: checked, key: resolved_alloc.effect_key.move(), effect_trait: resolved_alloc.trait_key.move(), effect_token: resolved_alloc.effect_token.move(), borrowed: true, concrete_type: resolved_alloc.concrete})
+                    guards.push(TContextGuard{field: name_text2(program, check.context, field.name), value: checked, key: ^^resolved_alloc.effect_key, effect_trait: ^^resolved_alloc.trait_key, effect_token: ^^resolved_alloc.effect_token, borrowed: true, concrete_type: resolved_alloc.concrete})
                 } else {
                     target: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.TraitObject{bounds: [String]{"core.mem.Allocator"}})
                     row: arena_adopt(program.registration_graph.interner, ^check.context, checked)
                     boxed_alloc: node2(program.registration_graph.interner, ^check.context, target, foundation.NodeKind.TraitBox{value: row, target: target}, field.span)
-                    guards.push(TContextGuard{field: name_text2(program, check.context, field.name), value: boxed_alloc, key: resolved_alloc.effect_key.move(), effect_trait: resolved_alloc.trait_key.move(), effect_token: resolved_alloc.effect_token.move(), borrowed: false, concrete_type: resolved_alloc.concrete})
+                    guards.push(TContextGuard{field: name_text2(program, check.context, field.name), value: boxed_alloc, key: ^^resolved_alloc.effect_key, effect_trait: ^^resolved_alloc.trait_key, effect_token: ^^resolved_alloc.effect_token, borrowed: false, concrete_type: resolved_alloc.concrete})
                 }
                 skip
             } else {
@@ -639,7 +639,7 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
     }
     after_guards: check.state.next_seq
     open_views: check.state.context_views.len()
-    loop entry in pending_views.move() { check.state.context_views.push(entry) }
+    loop entry in ^^pending_views { check.state.context_views.push(entry) }
     previous_allocation: check.scopes.context_allocation
     // Each open block's allocator stays in place while the block runs
     // (Ownership/Checks.jet SemaOwnershipBlockAllocator).
@@ -691,7 +691,7 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
     }
     check.scopes.context_allocation = previous_allocation
     if !nested.complete || !complete { return failed_result }
-    ContextBlockResult{guards: guards, stmts: nested.stmts.move(), tail: nested.tail.move(), complete: true}
+    ContextBlockResult{guards: guards, stmts: ^^nested.stmts, tail: ^^nested.tail, complete: true}
 }
 
 // Whether the allocator guard `value` is `context.scratch` (any root that
@@ -709,7 +709,7 @@ stmt_context_scratch: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 // the function body. Block guards above already have the active context.
 stmt_deadline_guard: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], limit: ^^TExpr, span: foundation.Span) -> TContextGuard {
     guard: stmt_deadline_fields(type_table, type_delta, limit.ty)
-    TContextGuard{field: guard.field.move(), value: tree_node(type_table, type_delta, foundation.TYPE_ID_INT, TExprKind.Field{receiver: limit, field: guard.reference.move()}, span)}
+    TContextGuard{field: ^^guard.field, value: tree_node(type_table, type_delta, foundation.TYPE_ID_INT, TExprKind.Field{receiver: limit, field: ^^guard.reference}, span)}
 }
 
 // Whether a `#Deadline` bound is an `Instant`, under any spelling of Core's

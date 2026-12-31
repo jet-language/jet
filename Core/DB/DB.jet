@@ -1025,7 +1025,7 @@ priv sql_written_facts: fn(call: CompilerCall) -> sql_syntax.SQLStatementFacts? 
         }
     }
     checked: sql_syntax.sql_check_parts(parts) !! return None
-    Val(checked.facts.move())
+    Val(^^checked.facts)
 }
 
 // The class misuse of the literal `call` hands its method: None when the call
@@ -2889,7 +2889,7 @@ priv SQLWordSink: struct {
 priv sql_tokens: fn(text: String) -> [SQLToken] {
     ^sink: SQLWordSink{raw: text.bytes(), tokens: [SQLToken]{}}
     if WordStream.parse_into(text, ^sink) == .Err(_) {}
-    sink.tokens.move()
+    ^^sink.tokens
 }
 
 priv sql_has_comment: fn(raw: [U8]) -> Bool {
@@ -3395,7 +3395,7 @@ Store: struct {
     /// (found ?? panic("a.png is stored")).bytes // => 2048
     /// ```
     table: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(self, name: String, key: ^^fn(T) -[]> K, search: ^^(fn(T) -[]> String)?{None}) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: name.copy(), key_of: key.move(), search_of: search.move(), policy: None, policy_join: None}
+        Table<K, T>{state: self.state.copy(), name: name.copy(), key_of: ^^key, search_of: ^^search, policy: None, policy_join: None}
     }
 
     // An opened connection queries directly, meaning every row: `query`
@@ -4150,14 +4150,14 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     /// ```
     #DBPolicySQL
     guard: fn(self, check: ^^fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(check.move()), policy_join: None}
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(^^check), policy_join: None}
     }
 
     // Compiler lowering target for `Table.guard(policy)`: carries the policy
     // name and compiled SQL join plan (or per-row reason) so queries run
     // key-lookup policies in SQL and `jet inspect choices` names every policy.
     __guard_plan: fn(self, _policy_name: String, join_spec: String, check: ^^fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!) -> Table<K, T> {
-        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(check.move()), policy_join: table_parse_policy_join(join_spec)}
+        Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(^^check), policy_join: table_parse_policy_join(join_spec)}
     }
 
     // This table again, over the same store, for a query to read later.
@@ -5555,7 +5555,7 @@ priv db_open: fn(path: String, failure: String) -> Store {
         store = ":memory: {opened.value}"
     }
     jobs: path != ":memory:" && (table_exists(^driver, "__jet_jobs") !! true)
-    state: Shared{DBState{driver: driver.move(), path: path.copy(), store: store.copy(), written: [DBWritten]{}, looked: [DBLooked]{}, ended: Condition.new()}}
+    state: Shared{DBState{driver: ^^driver, path: path.copy(), store: store.copy(), written: [DBWritten]{}, looked: [DBLooked]{}, ended: Condition.new()}}
     if jobs { app.jobs.store(db_outbox(state, store)) }
     if path != ":memory:" { app.push.store(db_push_devices(state, store)) }
     if path != ":memory:" { app.reply_cache.store(db_kept_replies(state, store)) }
@@ -5663,7 +5663,7 @@ priv db_commit: fn(state: Shared<DBState>) DBError! {
     guard.value.written = [DBWritten]{}
     guard.value.looked = [DBLooked]{}
     db_release_transaction(^guard.value)
-    if failure.move() == .Val(cause) { return Err(cause) }
+    if ^^failure == .Val(cause) { return Err(cause) }
     Ok()
 }
 
@@ -7615,7 +7615,7 @@ DBPool: struct {
             if claim.failure == .Val(failure) { return Err(failure.copy()) }
             if claim.drivers.len() > 0 {
                 driver: claim.drivers.remove(0, .Slot) ?? panic("database pool lost a claimed connection")
-                return Ok(DBLease{state: Shared{LeaseState{pool: self.state.copy(), drivers: [DBDriver]{driver.move()}}}})
+                return Ok(DBLease{state: Shared{LeaseState{pool: self.state.copy(), drivers: [DBDriver]{^^driver}}}})
             }
             waiter.ticket = claim.ticket
             if !claim.retry { time.sleep(1ms) }
@@ -7683,7 +7683,7 @@ priv LeaseState: struct {
 
     impl Close {
         close: fn(^^self) {
-            ^drivers: self.drivers.move()
+            ^drivers: ^^self.drivers
             loop drivers.len() > 0 {
                 driver: drivers.remove(0, .Slot) ?? panic("database lease lost its connection")
                 pool_release(self.pool, driver)
@@ -7811,7 +7811,7 @@ priv pool_replace_one: fn(state: ^PoolState) {
 }
 
 priv pool_release: fn(pool_state: Shared<PoolState>, driver: ^^DBDriver) {
-    ^held: driver.move()
+    ^held: ^^driver
     fit: __driver_reset(^held)
     ^guard: pool_state.guard_edit()
     if guard.value.leased > 0 { guard.value.leased -= 1 }
@@ -8138,7 +8138,7 @@ priv DBDriver: struct {
             if !self.live {
                 return
             }
-            ^held: DBDriver{database: self.database.move(), cache: self.cache.move(), live: true}
+            ^held: DBDriver{database: ^^self.database, cache: ^^self.cache, live: true}
             _: __driver_shutdown(^held)
         }
     }
@@ -8196,7 +8196,7 @@ priv __driver_open: fn(path: String) -> DBDriver? {
     // sqlite3_open_v2 takes a NUL-terminated filename, so a NUL never opens.
     if __has_nul(path) { return None }
     opened: prep.open_v2(path, 32838)
-    ^database: opened.db.move()
+    ^database: ^^opened.db
     if opened.rc != base.OK {
         _: prep.close_v2(^database)
         return None
@@ -8206,7 +8206,7 @@ priv __driver_open: fn(path: String) -> DBDriver? {
         _: prep.close_v2(^database)
         return None
     }
-    Val(DBDriver{database: database.move(), cache: [CachedStatement]{}, live: true})
+    Val(DBDriver{database: ^^database, cache: [CachedStatement]{}, live: true})
 }
 
 // Finalize every cached statement, oldest first.
@@ -8483,7 +8483,7 @@ priv __driver_query: fn(driver: ^DBDriver, sql: String, params: [DBValue]) -> [[
             }
             wire_rows += cell_wire_width(value)
             if row.get(names[at]) == .Val(_) { duplicate = true }
-            row[names[at].copy()] = value.move()
+            row[names[at].copy()] = ^^value
         }
         if failure == .Val(_) { break }
         wire_rows += row_prefix

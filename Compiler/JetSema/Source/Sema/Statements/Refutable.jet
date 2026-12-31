@@ -384,9 +384,14 @@ stmt_map_group_store: fn(ast_names: names_mod.NameTable, tables: foundation.ASTT
     false
 }
 
-// Whether `value` is the local `name`, or `name.move()`.
+// Whether `value` is the local `name`, or `^^name`.
 stmt_names_local: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, name: String) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, value) == .Ident { return foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, value).name) == name }
+    if foundation.ast_over_expr_kind(tables, own, value) == .Place {
+        place_view: foundation.ast_over_expr_place(tables, own, value)
+        if place_view.access != foundation.PlaceAccess.Take { return false }
+        if foundation.ast_over_expr_kind(tables, own, place_view.value) == .Ident { return foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, place_view.value).name) == name }
+    }
     if foundation.ast_over_expr_kind(tables, own, value) == .MethodCall {
         method_call_view: foundation.ast_over_expr_method_call(tables, own, value)
         receiver: method_call_view.receiver
@@ -1707,7 +1712,7 @@ stmt_refutable_loop_body_can_break_inner: fn(type_table: foundation.Interner, ty
             }
             .Val -> {
                 val_view: foundation.ast_over_stmt_val(tables, own, statement)
-                binding: val_view.binding.move()
+                binding: ^^val_view.binding
                 stmt_refutable_binding_can_break(type_table, ^type_delta, ast_names, tables, own, binding, nested_labels, allow_unlabeled)
             }
             .Switch -> {
@@ -1954,10 +1959,10 @@ stmt_check_refutable_fallback: fn(type_delta: ^[foundation.InternerDelta], table
             if valid {
                 if as_value {
                     rows: shared3.body_flat_list_stmt(program.registration_graph.interner, type_delta, checked_block.value, ^check.context.arena)
-                    block_expr: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_NEVER, foundation.NodeKind.InlineBlock{body: rows.move()}, block_span)
+                    block_expr: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_NEVER, foundation.NodeKind.InlineBlock{body: ^^rows}, block_span)
                     result.or_fallback = Val(shared3.TOrFallback.Value{value: block_expr})
                 } else {
-                    result.statements = checked_block.value.move()
+                    result.statements = ^^checked_block.value
                 }
                 result.complete = true
             }
@@ -2001,9 +2006,9 @@ stmt_check_refutable_fallback: fn(type_delta: ^[foundation.InternerDelta], table
                 shared3.check_exit(^check.state, check.context.duty_scope_depth, "return", or_ret_span, ^check.diagnostics)
                 shared3.ownership_check_borrowed_gaps_exit(check.state, "`return`", or_ret_span, check.scopes, ^check.diagnostics)
                 if as_value {
-                    result.or_fallback = Val(shared3.TOrFallback.Return{value: statement_value.move()})
+                    result.or_fallback = Val(shared3.TOrFallback.Return{value: ^^statement_value})
                 } else {
-                    result.statements.push(shared3.TStmt.Return{value: statement_value.move(), span: return_span})
+                    result.statements.push(shared3.TStmt.Return{value: ^^statement_value, span: return_span})
                 }
                 result.complete = true
             }
@@ -2720,23 +2725,23 @@ stmt_check_refutable_binding: fn(type_delta: ^[foundation.InternerDelta], tables
         if checked_pattern_tree != None {
             ^typed: replace(^checked_pattern_tree, None) ?? skip
             stmt_refutable_assign_capture_identity(program.registration_graph.interner.names, check.context, ^typed.pattern, name, installed)
-            checked_pattern_tree = Val(typed.move())
+            checked_pattern_tree = Val(^^typed)
         }
         locals.push(^^installed)
     }
     if check.diagnostics.len() != before || !checked_pattern.complete || !move_valid || !checked_fallback.complete || locals.len() != names.len() {
         return None
     }
-    typed: checked_pattern_tree.move() ?? return None
+    typed: ^^checked_pattern_tree ?? return None
     if !foundation.type_is_none(payload) {
         fallback_tree: replace(^checked_fallback.or_fallback, None) ?? return None
         local: locals[0]
         subject_row: arena_adopt(program.registration_graph.interner, ^check.context, typed.subject)
         fallback_rows: body_flat_or_fallback(program.registration_graph.interner, type_delta, fallback_tree, ^check.context.arena)
-        initializer: node2(program.registration_graph.interner, ^check.context, payload, foundation.NodeKind.OrFallback{value: subject_row, fallback: fallback_rows.move(), ambient_err: checked_fallback.ambient_err.move()}, span)
+        initializer: node2(program.registration_graph.interner, ^check.context, payload, foundation.NodeKind.OrFallback{value: subject_row, fallback: ^^fallback_rows, ambient_err: ^^checked_fallback.ambient_err}, span)
         return Val(TStmt.Let{local: local.copy(), let_ty: foundation.TLetTy.Inferred, init: initializer, span: foundation.Span{start: local.span.start, end: overlay.ast_over_expr_span(tables, check.tables_own, binding.init).end}})
     }
-    Val(TStmt.RefutableBind{pattern: typed.pattern.move(), init: typed.subject.move(), fallback: checked_fallback.statements.move(), span: span})
+    Val(TStmt.RefutableBind{pattern: ^^typed.pattern, init: ^^typed.subject, fallback: ^^checked_fallback.statements, span: span})
 }
 
 // The stable Optional (an immutable local or parameter of type
@@ -2885,6 +2890,6 @@ stmt_check_else_complement: fn(type_delta: ^[foundation.InternerDelta], tables: 
     ^checked: check_statements2(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
     leave_scope(^check)
     foundation.compiler_transfer_rows<TStmt>(^statements, ^checked.value)
-    StatementResult{value: statements.move(), complete: complete && checked.complete}
+    StatementResult{value: ^^statements, complete: complete && checked.complete}
 }
 }
