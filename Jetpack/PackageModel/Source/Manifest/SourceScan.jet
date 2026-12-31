@@ -35,6 +35,228 @@ ParsedSource: struct {
     names: names.NameTable{names.name_table_compilation()},
 }
 
+// Top-level imports parsed from one package source file without parsing item bodies.
+ParsedImports: struct {
+    path: String,
+    imports: [foundation.ImportDecl],
+    names: names.NameTable{names.name_table_compilation()},
+}
+
+pkg_scan_skip_line_comment: fn(raw: [U8], start: Int) -> Int {
+    ^i: start + 2
+    loop i < raw.len() && (Int{raw[i]}) != 10 { i += 1 }
+    i
+}
+
+pkg_scan_skip_block_comment: fn(raw: [U8], start: Int) -> Int {
+    ^depth: 1
+    ^i: start + 2
+    loop i < raw.len() {
+        code: Int{raw[i]}
+        if code == PKG_SCAN_BLOCK_OPEN_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_BLOCK_OPEN_SECOND {
+            depth += 1
+            i += 2
+        } else if code == PKG_SCAN_BLOCK_CLOSE_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_BLOCK_CLOSE_SECOND {
+            depth -= 1
+            i += 2
+            if depth == 0 { return i }
+        } else { i += 1 }
+    }
+    raw.len()
+}
+
+pkg_scan_skip_backtick_string: fn(raw: [U8], start: Int) -> Int {
+    ^fence: 0
+    loop byte_text.pkg_bytes_code(raw, start + fence) == 96 { fence += 1 }
+    ^i: start + fence
+    loop i < raw.len() {
+        if (Int{raw[i]}) == 96 {
+            ^run: 0
+            loop byte_text.pkg_bytes_code(raw, i + run) == 96 { run += 1 }
+            if run == fence { return i + run }
+            i += run
+            skip
+        }
+        i += 1
+    }
+    raw.len()
+}
+
+pkg_scan_skip_braced: fn(raw: [U8], open: Int) -> Int {
+    ^i: open + 1
+    ^depth: 1
+    loop i < raw.len() && depth > 0 {
+        code: Int{raw[i]}
+        if code == 34 || code == 39 || code == 96 {
+            i = pkg_scan_skip_string(raw, i)
+            skip
+        }
+        if code == PKG_SCAN_LINE_COMMENT_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_LINE_COMMENT_SECOND {
+            i = pkg_scan_skip_line_comment(raw, i)
+            skip
+        }
+        if code == PKG_SCAN_BLOCK_OPEN_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_BLOCK_OPEN_SECOND {
+            i = pkg_scan_skip_block_comment(raw, i)
+            skip
+        }
+        if code == 123 { depth += 1 } else if code == 125 { depth -= 1 }
+        i += 1
+    }
+    i
+}
+
+pkg_scan_skip_string: fn(raw: [U8], start: Int) -> Int {
+    quote: Int{raw[start]}
+    if quote == 96 { return pkg_scan_skip_backtick_string(raw, start) }
+    if quote == 39 {
+        ^i: start + 1
+        loop i < raw.len() {
+            code: Int{raw[i]}
+            if code == 92 {
+                i += 2
+                skip
+            }
+            if code == 39 { return i + 1 }
+            i += 1
+        }
+        return raw.len()
+    }
+    triple: byte_text.pkg_bytes_starts_with(raw, start, "\"\"\"".bytes())
+    ^i: start + (if triple { 3 } else { 1 })
+    loop i < raw.len() {
+        code: Int{raw[i]}
+        if code == 92 {
+            i += 2
+            skip
+        }
+        if triple {
+            if byte_text.pkg_bytes_starts_with(raw, i, "\"\"\"".bytes()) { return i + 3 }
+        } else if code == 34 {
+            return i + 1
+        }
+        if code == 123 {
+            if byte_text.pkg_bytes_code(raw, i + 1) == 123 {
+                i += 2
+                skip
+            }
+            i = pkg_scan_skip_braced(raw, i)
+            skip
+        }
+        if code == 125 && byte_text.pkg_bytes_code(raw, i + 1) == 125 {
+            i += 2
+            skip
+        }
+        i += 1
+    }
+    raw.len()
+}
+
+pkg_scan_skip_inline_space_and_comments: fn(raw: [U8], start: Int) -> Int {
+    ^i: start
+    loop i < raw.len() {
+        code: Int{raw[i]}
+        if code == 32 || code == 9 || code == 13 {
+            i += 1
+            skip
+        }
+        if code == PKG_SCAN_BLOCK_OPEN_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_BLOCK_OPEN_SECOND {
+            i = pkg_scan_skip_block_comment(raw, i)
+            skip
+        }
+        return i
+    }
+    i
+}
+
+// Extract only top-level `use` declarations from `source` at delimiter depth 0,
+// skipping strings, comments, and item bodies.
+pkg_extract_top_level_use_source: fn(source: String) -> String {
+    raw: source.bytes()
+    ^i: 0
+    ^brace_depth: 0
+    ^bracket_depth: 0
+    ^paren_depth: 0
+    ^parts: [String]{}
+    loop i < raw.len() {
+        code: Int{raw[i]}
+        if code == 34 || code == 39 || code == 96 {
+            i = pkg_scan_skip_string(raw, i)
+            skip
+        }
+        if code == PKG_SCAN_LINE_COMMENT_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_LINE_COMMENT_SECOND {
+            i = pkg_scan_skip_line_comment(raw, i)
+            skip
+        }
+        if code == PKG_SCAN_BLOCK_OPEN_FIRST && byte_text.pkg_bytes_code(raw, i + 1) == PKG_SCAN_BLOCK_OPEN_SECOND {
+            i = pkg_scan_skip_block_comment(raw, i)
+            skip
+        }
+        if brace_depth == 0 && bracket_depth == 0 && paren_depth == 0 && code == 117 && byte_text.pkg_bytes_code(raw, i + 1) == 115 && byte_text.pkg_bytes_code(raw, i + 2) == 101 {
+            prev: byte_text.pkg_bytes_code(raw, i - 1)
+            next: byte_text.pkg_bytes_code(raw, i + 3)
+            word_ok: !byte_text.pkg_bytes_is_word(prev) && prev != 46 && prev != 58 && !byte_text.pkg_bytes_is_word(next)
+            if word_ok {
+                after_use: pkg_scan_skip_inline_space_and_comments(raw, i + 3)
+                after_code: byte_text.pkg_bytes_code(raw, after_use)
+                if after_code != 58 && after_code != 40 {
+                    start: i
+                    ^end: after_use
+                    if after_code == 123 {
+                        end = pkg_scan_skip_braced(raw, after_use)
+                    } else {
+                        ^local_braces: 0
+                        ^local_brackets: 0
+                        ^local_parens: 0
+                        loop end < raw.len() {
+                            ch: Int{raw[end]}
+                            if ch == 34 || ch == 39 || ch == 96 {
+                                end = pkg_scan_skip_string(raw, end)
+                                skip
+                            }
+                            if ch == PKG_SCAN_LINE_COMMENT_FIRST && byte_text.pkg_bytes_code(raw, end + 1) == PKG_SCAN_LINE_COMMENT_SECOND {
+                                end = pkg_scan_skip_line_comment(raw, end)
+                                skip
+                            }
+                            if ch == PKG_SCAN_BLOCK_OPEN_FIRST && byte_text.pkg_bytes_code(raw, end + 1) == PKG_SCAN_BLOCK_OPEN_SECOND {
+                                end = pkg_scan_skip_block_comment(raw, end)
+                                skip
+                            }
+                            if local_braces == 0 && local_brackets == 0 && local_parens == 0 && (ch == 10 || ch == 59) {
+                                break
+                            }
+                            if ch == {
+                                123 -> local_braces += 1
+                                125 -> { if local_braces > 0 { local_braces -= 1 } }
+                                91 -> local_brackets += 1
+                                93 -> { if local_brackets > 0 { local_brackets -= 1 } }
+                                40 -> local_parens += 1
+                                41 -> { if local_parens > 0 { local_parens -= 1 } }
+                                else -> {}
+                            }
+                            end += 1
+                        }
+                    }
+                    parts.push(byte_text.pkg_bytes_text(raw, start, end))
+                    i = end
+                    skip
+                }
+            }
+        }
+        if code == {
+            123 -> brace_depth += 1
+            125 -> { if brace_depth > 0 { brace_depth -= 1 } }
+            91 -> bracket_depth += 1
+            93 -> { if bracket_depth > 0 { bracket_depth -= 1 } }
+            40 -> paren_depth += 1
+            41 -> { if paren_depth > 0 { paren_depth -= 1 } }
+            else -> {}
+        }
+        i += 1
+    }
+    if parts.len() == 0 { return "" }
+    parts.join("\n")
+}
+
 // `ImportDecl::import_alias`: the written alias, else the default derived
 // from the import kind.
 pkg_import_alias: fn(ast_names: names.NameTable, import: foundation.ImportDecl) -> String {
@@ -393,5 +615,109 @@ pkg_real_build_entry_lines: fn(source: String, candidates: [Int]) -> [Int]? {
         if real.contains(line) { out.push(line) }
     }
     Val(out)
+}
+
+priv pkg_parse_one_source: fn(file: CheckedFile) -> ParsedSource? {
+    text: file.text() !! return None
+    masked: inline_package.pkg_mask_inline_package_source(text) !! return None
+    lexed: terminators.lex(masked.source.bytes())
+    if lexed.diagnostics.len() > 0 { return None }
+    parsed: entry.parse_lexed(lexed)
+    if parsed.diagnostics.len() > 0 { return None }
+    Val(ParsedSource{path: file.path.copy(), program: parsed.program.copy(), names: parsed.names.copy()})
+}
+
+// Parse only the top-level `use` imports of one file, falling back to a full
+// parse only if the extracted import header produces any diagnostic.
+priv pkg_parse_file_imports: fn(file: CheckedFile) -> ParsedImports? {
+    text: file.text() !! return None
+    masked: inline_package.pkg_mask_inline_package_source(text) !! return None
+    use_source: pkg_extract_top_level_use_source(masked.source)
+    if use_source == "" {
+        return Val(ParsedImports{path: file.path.copy(), imports: [foundation.ImportDecl]{}})
+    }
+    lexed: terminators.lex(use_source.bytes())
+    if lexed.diagnostics.len() == 0 {
+        parsed: entry.parse_lexed(lexed)
+        if parsed.diagnostics.len() == 0 {
+            return Val(ParsedImports{path: file.path.copy(), imports: parsed.program.imports.copy(), names: parsed.names.copy()})
+        }
+    }
+    full_lexed: terminators.lex(masked.source.bytes())
+    if full_lexed.diagnostics.len() > 0 { return None }
+    full_parsed: entry.parse_lexed(full_lexed)
+    if full_parsed.diagnostics.len() > 0 { return None }
+    Val(ParsedImports{path: file.path.copy(), imports: full_parsed.program.imports.copy(), names: full_parsed.names.copy()})
+}
+
+// Lazily follow the in-project import graph from root-level files to resolve
+// `alias.callable`, parsing only `use` headers of visited files and full-parsing
+// only the single selected target file.
+pkg_resolve_qualified_entry_path: fn(root: String, alias: String, callable: String, source_files: [CheckedFile]) -> String? {
+    ^by_norm: [String:Int]{}
+    ^pending: [Int]{}
+    loop index in 0..<source_files.len() {
+        if pkg_path_file_name(source_files[index].relative) == syntax_registry_mod.PACKAGE_FILE { skip }
+        normalized: pkg_normalize_discovery_path(source_files[index].path)
+        if !by_norm.has_key(normalized) { by_norm[normalized] = index }
+        if pkg_path_parent(source_files[index].path) == root { pending.push(index) }
+    }
+    ^visited: [String:Bool]{}
+    ^targets: [String]{}
+    loop pending.len() > 0 {
+        index: pending.pop() ?? break
+        normalized: pkg_normalize_discovery_path(source_files[index].path)
+        if visited.has_key(normalized) { skip }
+        visited[normalized] = true
+        parsed: pkg_parse_file_imports(source_files[index]) ?? return None
+        loop import in parsed.imports {
+            if pkg_import_is_unqualified(import) { skip }
+            is_match: pkg_import_alias(parsed.names, import) == alias
+            loop candidate in pkg_import_target_paths(parsed.names, root, parsed.path, import.kind) {
+                safe: pkg_normalize_safe_import_path(root, candidate) ?? skip
+                if by_norm.get(safe) == .Val(target_idx) {
+                    if is_match { targets.push(source_files[target_idx].path.copy()) }
+                    pending.push(target_idx)
+                }
+            }
+        }
+    }
+    ^unique_targets: [String]{}
+    loop target in shared4.pkg_manifest_sorted(targets) {
+        if !unique_targets.contains(target) { unique_targets.push(target) }
+    }
+    if unique_targets.len() != 1 { return None }
+    target_idx: by_norm.get(pkg_normalize_discovery_path(unique_targets[0])) ?? return None
+    source: pkg_parse_one_source(source_files[target_idx]) ?? return None
+    if pkg_unique_top_level_function(source.names, source.program, callable) == .Val(function) {
+        if function.is_pub { return Val(source.path.copy()) }
+    }
+    None
+}
+
+// Every file in `source_files` imported by any file in `source_files`,
+// normalized and sorted, scanning only top-level `use` headers.
+pkg_all_imported_source_paths: fn(root: String, source_files: [CheckedFile]) -> [String]? {
+    ^by_norm: [String:Int]{}
+    loop index in 0..<source_files.len() {
+        if pkg_path_file_name(source_files[index].relative) == syntax_registry_mod.PACKAGE_FILE { skip }
+        normalized: pkg_normalize_discovery_path(source_files[index].path)
+        if !by_norm.has_key(normalized) { by_norm[normalized] = index }
+    }
+    ^imported: [String:Bool]{}
+    loop file in source_files {
+        if pkg_path_file_name(file.relative) == syntax_registry_mod.PACKAGE_FILE { skip }
+        parsed: pkg_parse_file_imports(file) ?? return None
+        loop import in parsed.imports {
+            if pkg_import_is_unqualified(import) { skip }
+            loop candidate in pkg_import_target_paths(parsed.names, root, parsed.path, import.kind) {
+                safe: pkg_normalize_safe_import_path(root, candidate) ?? skip
+                if by_norm.get(safe) == .Val(target_idx) {
+                    imported[pkg_normalize_discovery_path(source_files[target_idx].path)] = true
+                }
+            }
+        }
+    }
+    Val(shared4.pkg_manifest_sorted(imported.keys().to_list()))
 }
 }

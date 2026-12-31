@@ -893,6 +893,34 @@ priv dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, o
     }
 }
 
+priv ReasonSpliceJob: struct {
+    slot: Int,
+    module_row: Int,
+    checked: shared3.GraphModuleResult,
+    keys: [String],
+}
+
+priv reason_splice_chunk: fn(failures: [Int:Int], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, jobs: ^^[ReasonSpliceJob]) -> [ReasonSpliceJob] {
+    ^owned: jobs.move()
+    loop i in 0..<owned.len() {
+        local_splice.landed_splice_reasons(^owned[i].checked, ^owned[i].keys, failures, values, landed, host_sites)
+    }
+    owned
+}
+
+priv reason_splice_parts: fn(failures: [Int:Int], values: [shared3.ComptimeItemValue], landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, buckets: ^[[ReasonSpliceJob]], done: ^[[ReasonSpliceJob]]) {
+    bucket: buckets.pop() ?? return
+    if buckets.len() == 0 {
+        done.push(reason_splice_chunk(failures, values, landed, host_sites, ^^bucket))
+        return
+    }
+    reason_splice_group: #Task(.Group) {
+        head: #Task reason_splice_chunk(failures, values, landed, host_sites, ^^bucket)
+        reason_splice_parts(failures, values, landed, host_sites, ^buckets, ^done)
+        done.push(threads.compiler_threads_joined(head))
+    }
+}
+
 // Read the original checked rows, not the temporary batch: batching moves
 // the rule out of every pending site. Only a published answer can invalidate
 // a body; unheard rules and unlanded aliases stay pending.
@@ -902,7 +930,7 @@ priv recheck_landed: fn(
     index: local_splice.Index2,
     post_demand: Bool,
     earlier_count: Int,
-    values: [shared3.ComptimeItemValue],
+    values: ^[shared3.ComptimeItemValue],
     functions: [shared3.ComptimeFunctionResult],
     request: shared4.CompileRequest,
     host_hooks: shared3.RegistrationHostHooks,
@@ -933,7 +961,6 @@ priv recheck_landed: fn(
             ^_: shared3.comptime_key_set_add(^changed_rules, values[vi].module_identity, values[vi].key)
         }
     }
-    earlier_values: values[0..<earlier_count]
     // Evaluation deduplicates keys, not owners. Visit every checked row
     // that shares the answer, even when its evaluation module differs.
     ^declaration_modules: [Int]{}
@@ -954,7 +981,10 @@ priv recheck_landed: fn(
     failures: if declarations.len() == 0 && !tracing {
         shared3.landed_local_failures(values, earlier_count, landed)
     } else { [Int:Int]{} }
-    // Publish only on the coordinator, in sorted module order.
+    // Collect ordered dirty candidates, compacting accepted rule sites first.
+    ^pending_modules: [Int]{}
+    ^pending_keys: [[String]]{}
+    ^reason_slots: [Int]{}
     loop {
         ^part: parts.pop() ?? break
         part.reverse()
@@ -971,20 +1001,54 @@ priv recheck_landed: fn(
                     bodies.modules[m].comptime_body_sources.push(source)
                 }
             }
-            if failures.len() > 0 && row.keys.len() > 0 && !local_splice.landed_capturing(graph, m) {
-                local_splice.landed_splice_reasons(^bodies.modules[m], ^row.keys, failures, values, landed, host_sites)
-            }
             if row.keys.len() > 0 {
-                dirty_modules.push(m)
-                owners.push(replace(^row.keys, [String]{}))
+                slot: pending_modules.len()
+                pending_modules.push(m)
+                pending_keys.push(replace(^row.keys, [String]{}))
+                if failures.len() > 0 && !local_splice.landed_capturing(graph, m) {
+                    reason_slots.push(slot)
+                }
             }
+        }
+    }
+    if reason_slots.len() > 0 {
+        reason_ways: if reason_slots.len() >= 2 { threads.compiler_threads_admit(request.compiler_threads, reason_slots.len(), reason_slots.len(), 2, 0, 0) } else { 1 }
+        if reason_ways <= 1 {
+            loop slot in reason_slots {
+                m: pending_modules[slot]
+                local_splice.landed_splice_reasons(^bodies.modules[m], ^pending_keys[slot], failures, values, landed, host_sites)
+            }
+        } else {
+            ^buckets: [loop _ in 0..<reason_ways { [ReasonSpliceJob]{} }]
+            loop (i, slot) in reason_slots {
+                m: pending_modules[slot]
+                checked_row: replace(^bodies.modules[m], shared3.graph_module_result_empty())
+                keys_row: replace(^pending_keys[slot], [String]{})
+                buckets[i % reason_ways].push(ReasonSpliceJob{slot: slot, module_row: m, checked: checked_row.move(), keys: keys_row.move()})
+            }
+            ^done_reasons: [[ReasonSpliceJob]]{}
+            reason_splice_parts(failures, values, landed, host_sites, ^buckets, ^done_reasons)
+            loop {
+                ^chunk: done_reasons.pop() ?? break
+                loop {
+                    job: chunk.pop() ?? break
+                    ^_: replace(^bodies.modules[job.module_row], job.checked.move())
+                    pending_keys[job.slot] = job.keys.move()
+                }
+            }
+        }
+    }
+    loop slot in 0..<pending_modules.len() {
+        if pending_keys[slot].len() > 0 {
+            dirty_modules.push(pending_modules[slot])
+            owners.push(replace(^pending_keys[slot], [String]{}))
         }
     }
     if dirty_modules.len() == 0 && declaration_modules.len() == 0 { return graph.move() }
     declaration_modules.sort()
     ^td_dirty: [foundation.InternerDelta]{}
     dirtied = true
-    local_splice.recheck_landed_owners(^td_dirty, ^^graph, declaration_modules, ^^dirty_modules, ^^owners, host_sites, post_demand, earlier_values, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+    local_splice.recheck_landed_owners(^td_dirty, ^^graph, declaration_modules, ^^dirty_modules, ^^owners, host_sites, post_demand, earlier_count, ^values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
 }
 
 // A finalization's pass facts (its one carried row) lent to a comptime run
@@ -1388,7 +1452,7 @@ land_body_comptime: fn(
                 values = landed.move()
                 break
             }
-            registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
+            registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
             values = landed.move()
             if dirtied { break }
             skip
@@ -1454,7 +1518,7 @@ land_body_comptime: fn(
         }
         trace_step_end(request.trace_sink, "comptime.body.answers", next_values.len() - old_values_len)
         trace_step_begin(request.trace_sink, "comptime.body.dirty")
-        registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
+        registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, ^next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
         trace_step_end(request.trace_sink, "comptime.body.dirty", next_values.len() - old_values_len)
         values = next_values.move()
         functions = next_functions.move()

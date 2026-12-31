@@ -606,14 +606,14 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) 
                 facts.type_id[Int{decl >> 3}] = type_resolve_declared(^type_delta, graph, graph.modules[at_module].nominals[at].ty, graph.modules[at_module].module_identity)
                 facts.type_symbol[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.id
                 facts.type_name[Int{decl >> 3}] = graph.modules[at_module].nominals[at].symbol.name.copy()
-                core_method_symbols(decl >> 3, graph.modules[at_module].nominals[at].methods, ^facts)
+                core_method_symbols(decl >> 3, graph.modules[at_module].nominals[at].methods, graph.keep_direct, ^facts)
             }
         }
         loop at in 0..<graph.modules[at_module].impls.len() {
             if graph.modules[at_module].impls[at].target_module_identity != graph.modules[at_module].module_identity { skip }
             name: names_mod.name_find(facts.names, graph.modules[at_module].impls[at].target_type_name) ?? skip
             decl: own[at_module].get(name.id) ?? skip
-            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(decl >> 3, graph.modules[at_module].impls[at].methods, ^facts) }
+            if decl & U32{7} == shared5.DECL_TYPE || decl & U32{7} == shared5.DECL_OPAQUE { core_method_symbols(decl >> 3, graph.modules[at_module].impls[at].methods, graph.keep_direct, ^facts) }
         }
     }
     core_type_ids(graph, ^facts)
@@ -625,14 +625,14 @@ core_symbols: fn(graph: RegistrationGraph, own: [[U32:U32]], facts: ^CoreFacts) 
 }
 
 // A name two methods of the type share is no row the core calls.
-core_method_symbols: fn(ty: U32, methods: [RegistrationFunction], facts: ^CoreFacts) {
+core_method_symbols: fn(ty: U32, methods: [RegistrationFunction], keep_direct: Bool, facts: ^CoreFacts) {
     loop method in methods {
         name: names_mod.name_find(facts.names, method.symbol.name) ?? skip
         function: facts.program.own_methods.get((Int{ty} << 32) | Int{name.id}) ?? skip
         if function == shared5.METHOD_OTHER { skip }
         facts.func_symbol[Int{function & ~shared5.METHOD_OF_TYPE}] = method.symbol.id
-        // What a trait asks of its method, only the full checker says.
-        if method.trait_block_index < 0 { facts.method_row[method.symbol.id.id] = function & ~shared5.METHOD_OF_TYPE }
+        // What a trait asks of its method, only the full checker says, except under direct keep.
+        if method.trait_block_index < 0 || keep_direct { facts.method_row[method.symbol.id.id] = function & ~shared5.METHOD_OF_TYPE }
     }
 }
 
@@ -792,12 +792,10 @@ core_value_gates: fn(graph: RegistrationGraph, landed: [U32:foundation.TComptime
                     sym: facts.const_symbol[c_row]
                     if !def.mutable && !def.is_persist && cty != shared5.TYPE_NONE && !types.symbol_is_none(sym) {
                         if landed.get(sym.id) == .Val(val) {
-                            if !def.is_comptime {
-                                if core_landed_number(val) == .Val(num) {
-                                    if cty != shared5.TYPE_INT || (num > -CORE_SMALL_INT_HI - 1 && num < CORE_SMALL_INT_HI) {
-                                        facts.const_settled[c_row] = true
-                                        facts.const_number[c_row] = num
-                                    }
+                            if core_landed_number(val) == .Val(num) && core_number_in_reach(cty, num) {
+                                if cty != shared5.TYPE_INT || (num > -CORE_SMALL_INT_HI - 1 && num < CORE_SMALL_INT_HI) {
+                                    facts.const_settled[c_row] = true
+                                    facts.const_number[c_row] = num
                                 }
                             }
                             if core_value_numbers(val) == .Val(nums) && core_numbers_fit(facts.program, cty, nums) {

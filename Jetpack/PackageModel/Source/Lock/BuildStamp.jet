@@ -73,9 +73,45 @@ pkg_lock_ensure_build_stamp: fn(project_root: String, lock: ^LockFile) -[Exec, T
 }
 
 pkg_lock_capture_build_stamp: fn(project_root: String) -[Exec, Time, Time.Wait]> BuildStamp {
-    revision: pkg_lock_git_output(project_root, [String]{"rev-parse", "HEAD"})
-    status: hardened_git.foundation_repo_status(project_root, true)
-    stamp_from_status(revision, status, pkg_lock_timestamp_now())
+    // Query HEAD revision and tracked/staged status in one hardened call so a
+    // dirty tracked tree or unborn HEAD skips the full untracked-file walk.
+    tracked: hardened_git.foundation_repo_git_run(project_root, [String]{"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no"}) !! {
+        if err == .NotFound(_) {
+            return stamp_from_status(None, hardened_git.RepoStatus.Absent, pkg_lock_timestamp_now())
+        }
+        revision: pkg_lock_git_output(project_root, [String]{"rev-parse", "HEAD"})
+        return stamp_from_status(revision, hardened_git.RepoStatus.Failed, pkg_lock_timestamp_now())
+    }
+    if !tracked.success {
+        revision: pkg_lock_git_output(project_root, [String]{"rev-parse", "HEAD"})
+        return stamp_from_status(revision, hardened_git.RepoStatus.Failed, pkg_lock_timestamp_now())
+    }
+    parsed: parse_porcelain_v2_tracked(tracked.output)
+    if parsed.tracked_dirty || parsed.revision == None {
+        return stamp_from_status(parsed.revision, hardened_git.RepoStatus.Available{output: "dirty"}, pkg_lock_timestamp_now())
+    }
+    // Tracked files are clean: check for any non-ignored untracked file without
+    // descending into untracked directories (`--untracked-files=normal`).
+    status: hardened_git.foundation_repo_status(project_root, false)
+    stamp_from_status(parsed.revision, status, pkg_lock_timestamp_now())
+}
+
+// Extract `# branch.oid <oid>` and whether any tracked/staged change appears
+// in `git status --porcelain=v2 --branch -z --untracked-files=no`.
+priv parse_porcelain_v2_tracked: fn(output: String) -> {revision: String?, tracked_dirty: Bool} {
+    ^revision: String?{None}
+    ^tracked_dirty: false
+    loop entry in hardened_git.foundation_git_nul_entries(output) {
+        if entry.starts_with("# ") {
+            if entry.starts_with("# branch.oid ") {
+                oid: entry.removeprefix("# branch.oid ").trim()
+                if oid != "" && oid != "(initial)" { revision = Val(oid) }
+            }
+            skip
+        }
+        tracked_dirty = true
+    }
+    {revision: revision, tracked_dirty: tracked_dirty}
 }
 
 // The wire format has no unknown state. Only a confirmed empty status
@@ -102,5 +138,17 @@ priv stamp_from_status: fn(revision: String?, status: hardened_git.RepoStatus, a
     assert(stamp_from_status(None, hardened_git.RepoStatus.Failed, "").dirty)
     assert(!stamp_from_status(None, hardened_git.RepoStatus.Absent, "").dirty)
     assert(!stamp_from_status(Val("abc"), hardened_git.RepoStatus.Available{output: ""}, "").dirty)
+}
+
+#Test("porcelain v2 tracked parser extracts revision and dirty flag") {
+    clean: parse_porcelain_v2_tracked("# branch.oid abc123\u{0}# branch.head main\u{0}")
+    assert_eq(clean.revision, Val("abc123"))
+    assert(!clean.tracked_dirty)
+    dirty: parse_porcelain_v2_tracked("# branch.oid abc123\u{0}# branch.head main\u{0}1 .M N... 100644 100644 100644 0 0 a.jet\u{0}")
+    assert_eq(dirty.revision, Val("abc123"))
+    assert(dirty.tracked_dirty)
+    unborn: parse_porcelain_v2_tracked("# branch.oid (initial)\u{0}# branch.head main\u{0}")
+    assert_eq(unborn.revision, None)
+    assert(!unborn.tracked_dirty)
 }
 }

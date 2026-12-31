@@ -163,14 +163,25 @@ rt_text_len: fn(value: I64) -> I64 {
 // The bytes [from, from + 8) of the `len` bytes at `ptr` as one word, the
 // bytes past `len` zero.
 rt_text_inline_word: fn(ptr: I64, len: I64, from: I64) -> I64 {
-    if (len <= from) { return I64{0} }
-    if (len - from >= I64{8}) { return rt_text_word(wrapping(ptr + from)) }
-    rt_text_short_word(wrapping(ptr + from), len - from)
+    rem: len - from
+    if (rem <= I64{0}) { return I64{0} }
+    addr: wrapping(ptr + from)
+    if (rem >= I64{8}) { return rt_text_word(addr) }
+    if ((addr & I64{4095}) <= I64{4088}) {
+        return rt_text_word(addr) & wrapping((I64{1} << (rem * I64{8})) - I64{1})
+    }
+    rt_text_short_word(addr, rem)
 }
 
 // Writes the inline value of the `len` (<= 23) bytes at `ptr` to `out`; the
 // bytes are read before any store, so `ptr` may lie inside `out`.
 rt_text_put_inline: fn(out: I64, ptr: I64, len: I64) {
+    if (len == I64{0}) {
+        rt_text_store(out, I64{0})
+        rt_text_store(wrapping(out + I64{8}), I64{0})
+        rt_text_store(wrapping(out + I64{16}), RT_TEXT_VALUE_INLINE)
+        return
+    }
     first: rt_text_inline_word(ptr, len, I64{0})
     second: rt_text_inline_word(ptr, len, I64{8})
     third: rt_text_inline_word(ptr, len, I64{16})
@@ -189,19 +200,33 @@ rt_text_put_inline: fn(out: I64, ptr: I64, len: I64) {
 // RT_TEXT_COMPACT_BYTES) and the buffer is freed.
 rt_text_settle: fn(out: I64, handle: I64) {
     if (handle == I64{0}) {
-        rt_text_put_inline(out, I64{0}, I64{0})
+        rt_text_store(out, I64{0})
+        rt_text_store(wrapping(out + I64{8}), I64{0})
+        rt_text_store(wrapping(out + I64{16}), RT_TEXT_VALUE_INLINE)
         return
     }
-    len: rt_text_len(handle)
-    data_value: rt_text_data(handle)
     tag: rt_text_tag(handle)
+    if rt_text_tag_inline(tag) {
+        first: rt_text_word(handle)
+        second: rt_text_word(wrapping(handle + I64{8}))
+        rt_text_store(out, first)
+        rt_text_store(wrapping(out + I64{8}), second)
+        rt_text_store(wrapping(out + I64{16}), tag)
+        return
+    }
+    data_value: rt_text_word(handle)
+    len: rt_text_word(wrapping(handle + I64{8}))
     if (tag == RT_TEXT_SLICE) {
         rt_text_copy_into(out, data_value, len)
         return
     }
     if (len <= RT_TEXT_VALUE_INLINE_MAX && !rt_text_tag_static(tag) && tag <= RT_TEXT_INLINE) {
         rt_text_put_inline(out, data_value, len)
-        jet_rt_string_drop(handle)
+        if (tag > I64{0} && rt_text_inline(handle, data_value)) {
+            if (main_process_ending == I64{0}) { rt_text_header_free(handle) }
+        } else {
+            jet_rt_string_drop(handle)
+        }
         return
     }
     if (tag > I64{0} && !rt_text_inline(handle, data_value)) {
@@ -411,65 +436,10 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
     rt_text_store(wrapping(out + I64{16}), tag)
 }
 
-// Copies `len` bytes, two ranges that do not overlap (callers copy into a
-// fresh or grown buffer): from 8 bytes on two words a step, then the word
-// ending at `len`, which rewrites bytes already copied with the same values
-// (x86 permits unaligned word access). Long and short texts have their own
-// functions, so this one needs few registers. No length nears the word's
-// range, so the arithmetic wraps and needs no overflow checks.
+// Copies `len` bytes from `source` to `target` via the vectorized/ERMS
+// `jet_rt_mem_move` (SSE on x86-64, memory.copy on WASM, overlap-safe).
 rt_text_bytes_copy: fn(target: I64, source: I64, len: I64) {
-    if (len < I64{8}) {
-        rt_text_copy_short(target, source, len)
-        return
-    }
-    if (len >= I64{64}) {
-        rt_text_copy_long(target, source, len)
-        return
-    }
-    ^to: target
-    ^from: source
-    last: wrapping(wrapping(source + len) - I64{16})
-    loop from < last {
-        rt_text_copy_pair(to, from)
-        to = wrapping(to + I64{16})
-        from = wrapping(from + I64{16})
-    }
-    // 1 to 16 bytes are left; the last word may reach back.
-    rest: wrapping(last - from)
-    if (rest > I64{-8}) { rt_text_store(to, rt_text_word(from)) }
-    rt_text_store(wrapping(wrapping(to + rest) + I64{8}), rt_text_word(wrapping(last + I64{8})))
-}
-
-// rt_text_bytes_copy of 64 bytes or more, four words a step.
-rt_text_copy_long: fn(target: I64, source: I64, len: I64) {
-    ^at: I64{0}
-    last: wrapping(len - I64{32})
-    loop at < last {
-        from: wrapping(source + at)
-        to: wrapping(target + at)
-        rt_text_copy_pair(to, from)
-        rt_text_copy_pair(wrapping(to + I64{16}), wrapping(from + I64{16}))
-        at = wrapping(at + I64{32})
-    }
-    rt_text_copy_pair(wrapping(target + last), wrapping(source + last))
-    rt_text_copy_pair(wrapping(wrapping(target + last) + I64{16}), wrapping(wrapping(source + last) + I64{16}))
-}
-
-// No full word is available in a short copy.
-rt_text_copy_short: fn(target: I64, source: I64, len: I64) {
-    ^at: I64{0}
-    loop at < len {
-        rt_text_put(wrapping(target + at), rt_text_byte(wrapping(source + at)))
-        at = wrapping(at + I64{1})
-    }
-}
-
-// Two words from `source` to `target`.
-#Inline(Always) priv rt_text_copy_pair: fn(target: I64, source: I64) {
-    first: rt_text_word(source)
-    second: rt_text_word(wrapping(source + I64{8}))
-    rt_text_store(target, first)
-    rt_text_store(wrapping(target + I64{8}), second)
+    jet_rt_mem_move(target, source, len)
 }
 
 // A heap text block is [data, len, cap][cache][hi][lo][buffer]; its one
@@ -1559,28 +1529,32 @@ rt_string_with_capacity: fn(capacity: I64, file: I64, file_len: I64, line: I64) 
         return
     }
     tag: rt_text_tag(value)
+    ^header: value
     if (tag <= I64{0}) {
+        // Inline (0xC0..0xD7), view/static (0x90.. or 0), slice (-3): no owner.
+        if (tag >= RT_TEXT_VALUE_VIEW) { return }
+        if (main_process_ending != I64{0}) { return }
         if rt_text_tag_owned(tag) {
-            jet_rt_string_drop(rt_text_owner(tag))
-        } else if rt_text_tag_compact_owned(tag) {
-            if (main_process_ending == I64{0}) { rt_text_compact_free(rt_text_owner(tag)) }
+            header = rt_text_owner(tag)
+            if (header == I64{0} || rt_text_tag(header) <= I64{0}) { return }
+        } else {
+            if rt_text_tag_compact_owned(tag) { rt_text_compact_free(rt_text_owner(tag)) }
+            return
         }
+    } else if (main_process_ending != I64{0}) {
         return
     }
-    if (main_process_ending != I64{0}) {
-        return
-    }
-    data_value: rt_text_data(value)
-    if !rt_text_inline(value, data_value) {
-        table: rt_text_word(wrapping(value + I64{64}))
+    data_value: rt_text_word(header)
+    if !rt_text_inline(header, data_value) {
+        table: rt_text_word(wrapping(header + I64{64}))
         if (table != I64{0}) { rt_text_rank_free(table) }
         before: jet_rt_session_status()
-        free_bytes(rt_text_word(wrapping(value + I64{48})), rt_text_buffer_size(value))
+        free_bytes(rt_text_word(wrapping(header + I64{48})), rt_text_buffer_size(header))
         if (jet_rt_session_status() != before && scheduler_stop_pending() != I64{0}) {
             return
         }
     }
-    rt_text_header_free(value)
+    rt_text_header_free(header)
 }
 
 // Equal and ordered comparisons skip equal 8-byte words. In the first word
@@ -1693,17 +1667,37 @@ rt_text_equal_bytes: fn(left: I64, right: I64, len: I64) -> Bool {
 
 #Export(c) jet_rt_string_eq: fn(left: I64, right: I64) -> Bool {
     if left == right { return true }
-    len: rt_text_len(left)
-    if len != rt_text_len(right) { return false }
+    ltag: rt_text_tag(left)
+    rtag: rt_text_tag(right)
+    l_inline: rt_text_tag_inline(ltag)
+    r_inline: rt_text_tag_inline(rtag)
+    // Both inline (0xC0..0xD7): unused tail bytes past len are guaranteed zero,
+    // so comparing w2 (length + bytes 16..22), w0, w1 is exact with zero loops.
+    if (l_inline && r_inline) {
+        if (ltag != rtag) { return false }
+        return rt_text_word(left) == rt_text_word(right) && rt_text_word(wrapping(left + I64{8})) == rt_text_word(wrapping(right + I64{8}))
+    }
+    len: if l_inline { (ltag >> I64{56}) & I64{31} } else { rt_text_word(wrapping(left + I64{8})) }
+    rlen: if r_inline { (rtag >> I64{56}) & I64{31} } else { rt_text_word(wrapping(right + I64{8})) }
+    if len != rlen { return false }
     if (len == I64{0}) { return true }
-    a: rt_text_data(left)
-    b: rt_text_data(right)
+    a: if l_inline { left } else { rt_text_word(left) }
+    b: if r_inline { right } else { rt_text_word(right) }
     if a == b { return true }
     if (len >= I64{8}) {
         if (rt_text_word(a) != rt_text_word(b)) { return false }
         if (len == I64{8}) { return true }
-        words: len & I64{-8}
         ^at: I64{8}
+        if (len >= I64{72}) {
+            #Raw("caller holds len readable bytes at a and b; 64-byte chunks stay inside [at, len)") {
+                last_block: wrapping(len - I64{64})
+                loop at <= last_block {
+                    if (os_equal_64_i64(wrapping(a + at), wrapping(b + at)) == I64{0}) { return false }
+                    at = wrapping(at + I64{64})
+                }
+            }
+        }
+        words: len & I64{-8}
         loop at < words {
             if (rt_text_word(wrapping(a + at)) != rt_text_word(wrapping(b + at))) { return false }
             at = wrapping(at + I64{8})

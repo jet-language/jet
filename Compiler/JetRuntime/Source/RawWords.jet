@@ -48,38 +48,85 @@ priv rt_ptr: fn<T>(address: I64) -> core_mem.Ptr<T> {
 // upward. The steps leave under 64 bytes, at the bottom or the top, to the
 // short classes. A longer move between disjoint ranges of at least
 // RT_MOVE_STRING_FROM bytes is one ascending string move instead.
-RT_MOVE_STRING_FROM: I64{2048}
+RT_MOVE_STRING_FROM: I64{1024}
 
 #Export(c) priv jet_rt_mem_move: fn(target: I64, source: I64, count: I64) {
     #Raw("native lowering owns both live ranges of count bytes; each leaf loads all its bytes before it stores any, and the steps run in the order the overlap requires") {
+        if (count <= I64{32}) {
+            if (count >= I64{16}) {
+                os_move_16_32_i64(target, source, count)
+            } else if (count >= I64{8}) {
+                os_move_8_16_i64(target, source, count)
+            } else if (count >= I64{4}) {
+                os_move_4_7_i64(target, source, count)
+            } else if (count > I64{0}) {
+                os_move_1_3_i64(target, source, count)
+            }
+            return
+        }
+        if (count <= I64{128}) {
+            if (count <= I64{64}) {
+                os_move_32_64_i64(target, source, count)
+            } else {
+                os_move_64_128_i64(target, source, count)
+            }
+            return
+        }
+        if (target == source) { return }
         ^to: target
         ^from: source
         ^left: count
-        if (left > I64{128}) {
-            if (from < to && to < wrapping(from + left)) {
-                loop left >= (I64{64}) {
-                    left = wrapping(left - I64{64})
-                    os_move_64_i64(wrapping(to + left), wrapping(from + left))
-                }
-            } else if (left >= RT_MOVE_STRING_FROM && (wrapping(to + left) <= from || wrapping(from + left) <= to)) {
+        if (wrapping(to + left) <= from || wrapping(from + left) <= to) {
+            if (left >= RT_MOVE_STRING_FROM) {
                 os_copy_ascending_i64(to, from, left)
                 return
-            } else {
-                loop left >= (I64{64}) {
-                    os_move_64_i64(to, from)
-                    to = wrapping(to + I64{64})
-                    from = wrapping(from + I64{64})
-                    left = wrapping(left - I64{64})
-                }
+            }
+            end_to: wrapping(to + left)
+            end_from: wrapping(from + left)
+            stop: wrapping(end_to - I64{128})
+            loop to < stop {
+                os_move_64_i64(to, from)
+                os_move_64_i64(wrapping(to + I64{64}), wrapping(from + I64{64}))
+                to = wrapping(to + I64{128})
+                from = wrapping(from + I64{128})
+            }
+            if (wrapping(end_to - to) > I64{64}) {
+                os_move_64_i64(to, from)
+            }
+            os_move_64_i64(wrapping(end_to - I64{64}), wrapping(end_from - I64{64}))
+            return
+        }
+        if (from < to && to < wrapping(from + left)) {
+            loop left >= (I64{128}) {
+                left = wrapping(left - I64{128})
+                os_move_64_i64(wrapping(to + wrapping(left + I64{64})), wrapping(from + wrapping(left + I64{64})))
+                os_move_64_i64(wrapping(to + left), wrapping(from + left))
+            }
+            if (left >= I64{64}) {
+                left = wrapping(left - I64{64})
+                os_move_64_i64(wrapping(to + left), wrapping(from + left))
+            }
+        } else {
+            loop left >= (I64{64}) {
+                os_move_64_i64(to, from)
+                to = wrapping(to + I64{64})
+                from = wrapping(from + I64{64})
+                left = wrapping(left - I64{64})
             }
         }
-        if (left <= I64{16}) {
-            if (left >= I64{8}) { os_move_8_16_i64(to, from, left) } else if (left >= I64{4}) {
+        if (left <= I64{32}) {
+            if (left >= I64{16}) {
+                os_move_16_32_i64(to, from, left)
+            } else if (left >= I64{8}) {
+                os_move_8_16_i64(to, from, left)
+            } else if (left >= I64{4}) {
                 os_move_4_7_i64(to, from, left)
-            } else if (left > I64{0}) { os_move_1_3_i64(to, from, left) }
-        } else if (left <= I64{32}) { os_move_16_32_i64(to, from, left) } else if (left <= I64{64}) {
+            } else if (left > I64{0}) {
+                os_move_1_3_i64(to, from, left)
+            }
+        } else {
             os_move_32_64_i64(to, from, left)
-        } else { os_move_64_128_i64(to, from, left) }
+        }
     }
 }
 

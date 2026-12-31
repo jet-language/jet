@@ -2603,6 +2603,11 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
     ^out_graph: pass_close(pass, phase, trace_sink, ^carried)
     merge_module_type_deltas(^out_graph, ^modules, threads, trace_sink: trace_sink)
+    if phase == "sema.bodies.dirty" && out_graph.keep_direct && out_graph.core_kept.len() > 0 && selected.len() > 0 {
+        ^evicted_modules: [Int:Bool]{}
+        loop m in selected { evicted_modules[m] = true }
+        evict_core_kept(^out_graph, evicted_modules, [String:Bool]{})
+    }
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     out_graph.move()
 }
@@ -3211,6 +3216,74 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
 // and every previously-checked derived method (`derive_checked[id] != None`)
 // in one pass without duplicating them. The caller runs generated waves
 // (codecs before derives) before the next demand scan.
+// Evicts retained direct-walk bodies belonging to rechecked modules or merged
+// body owners without discarding clean modules or forcing a full walk rerun.
+evict_core_kept: fn(graph: ^RegistrationGraph, evicted_modules: [Int:Bool], evicted_keys: [String:Bool]) {
+    if !graph.keep_direct || graph.core_kept.len() == 0 { return }
+    if evicted_modules.len() == 0 && evicted_keys.len() == 0 { return }
+    ^dropped_keys: evicted_keys.copy()
+    ^kept_parts: [CorePart]{}
+    ^remaining: 0
+    ^old_parts: replace(^graph.core_kept[0].parts, [CorePart]{})
+    loop pi in 0..<old_parts.len() {
+        ^part: replace(^old_parts[pi], CorePart{})
+        ^part_dirty: false
+        loop body in part.bodies {
+            if evicted_modules.has_key(body.at_module) {
+                part_dirty = true
+                break
+            }
+            if evicted_keys.len() > 0 && body.function >= 0 && body.function < graph.core_kept[0].key.len() && evicted_keys.has_key(graph.core_kept[0].key[body.function]) {
+                part_dirty = true
+                break
+            }
+        }
+        if !part_dirty {
+            remaining += part.bodies.len()
+            kept_parts.push(^^part)
+            skip
+        }
+        ^old_bodies: replace(^part.bodies, [CoreKeptBody]{})
+        ^kept_rev: [CoreKeptBody]{}
+        loop {
+            body: old_bodies.pop() ?? break
+            has_key: body.function >= 0 && body.function < graph.core_kept[0].key.len()
+            evicted: evicted_modules.has_key(body.at_module) || (evicted_keys.len() > 0 && has_key && evicted_keys.has_key(graph.core_kept[0].key[body.function]))
+            if evicted {
+                if has_key && graph.core_kept[0].key[body.function] != "" {
+                    dropped_keys[graph.core_kept[0].key[body.function].copy()] = true
+                }
+            } else {
+                kept_rev.push(body)
+            }
+        }
+        ^kept_bodies: [CoreKeptBody]{}
+        loop {
+            body: kept_rev.pop() ?? break
+            kept_bodies.push(body)
+        }
+        if kept_bodies.len() > 0 {
+            remaining += kept_bodies.len()
+            part.bodies = kept_bodies.move()
+            kept_parts.push(^^part)
+        }
+    }
+    graph.walk_taken = remaining
+    if kept_parts.len() == 0 {
+        graph.core_kept = [CoreKept]{}
+    } else {
+        graph.core_kept[0].parts = kept_parts.move()
+    }
+    if dropped_keys.len() > 0 && graph.walk_always.len() > 0 {
+        ^kept_edges: [CoreAlways]{}
+        loop edge in graph.walk_always {
+            caller_key: types_mod.symbol_table_key(graph.symbols, edge.caller)
+            if !dropped_keys.has_key(caller_key) { kept_edges.push(edge.copy()) }
+        }
+        graph.walk_always = kept_edges.move()
+    }
+}
+
 dirty_modules2: fn(
     type_delta: ^[foundation.InternerDelta],
     owned: ^^RegistrationGraph,
@@ -3230,10 +3303,12 @@ dirty_modules2: fn(
     ^graph: owned.move()
     if dirty_modules.len() == 0 { return graph.move() }
     if graph.keep_direct {
-        graph.keep_direct = false
-        graph.keep_lending = ""
-        graph.core_kept = [CoreKept]{}
-        graph.walk_dirty = true
+        if declarations_changed {
+            graph.keep_direct = false
+            graph.keep_lending = ""
+            graph.core_kept = [CoreKept]{}
+            graph.walk_dirty = true
+        }
     } else if graph.keep_lending != "" {
         graph.keep_lending = ""
         graph.core_kept = [CoreKept]{}
@@ -3263,7 +3338,7 @@ dirty_modules2: fn(
         // Check both the seeds and every importer for stand-ins.
         // A whole-module replacement cannot reconstruct sealed demand rows.
         // Keep them intact and require the existing unsealed rerun instead.
-        if post_demand && bodies.core_tally.names.stood_in.len() > 0 {
+        if post_demand && bodies.core_tally.names.stood_in.len() > 0 && names_mod.module_is_core(graph.modules[m].module_identity) {
             has_stand_in: loop function in bodies.modules[m].functions {
                 if function.stand_in { break true }
             } ?? false
@@ -3317,6 +3392,16 @@ dirty_modules2: fn(
             if sema_merge_body_owners(^bodies.modules[m], owners[positions[row]], before, row, ^after[row]) {
                 merged[m] = true
             }
+        }
+        if graph.keep_direct && graph.core_kept.len() > 0 && merged.len() > 0 {
+            ^evicted_keys: [String:Bool]{}
+            loop (row, m) in exact {
+                if !merged.has_key(m) { skip }
+                loop key in owners[positions[row]] {
+                    if key != "" { evicted_keys[key.copy()] = true }
+                }
+            }
+            evict_core_kept(^graph, [Int:Bool]{}, evicted_keys)
         }
     }
     replace_modules: [loop m in selected if !merged.has_key(m) { m }]

@@ -1079,26 +1079,101 @@ landed_capturing: fn(graph: shared3.RegistrationGraph, m: Int) -> Bool {
     (graph.core_seal && shared3.core_body_module(graph.modules[m])) || (m < graph.inc_capture_modules.len() && graph.inc_capture_modules[m])
 }
 
-// The demand checker consumes active job addresses, not just wave names.
-// Without them it walks every top-level item, producing extra functions
-// that cannot possibly pass the owner merge. Include cached helpers too:
-// the parallel preparation list deliberately leaves those out.
-priv local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [Int]) -> [shared3.Batch] {
-    ^batches: [loop _ in graph.modules { shared3.Batch{} }]
-    loop m in modules {
+priv LocalSpliceBatchRow: struct {
+    module_index: Int,
+    batch: shared3.Batch,
+}
+
+priv local_splice_batches_range: fn(graph: shared3.RegistrationGraph, modules: [Int], first: Int, last: Int) -> [LocalSpliceBatchRow] {
+    ^rows: [LocalSpliceBatchRow]{}
+    rows.try_reserve(last - first) !! ()
+    loop pos in first..<last {
+        m: modules[pos]
         source: graph.modules[m]
         identity: names_mod.module_text(graph.module_table, source.module_identity)
+        ^batch: shared3.Batch{}
         loop (index, item) in source.program.items {
             if item == .Func(func) {
                 key: shared3.check_top_level_key(identity, shared3.graph_name_text(graph, func.name))
-                if names_mod.name_find(graph.core_wave_rows, key) != None { batches[m].tops.push(index) }
+                if names_mod.name_find(graph.core_wave_rows, key) != None { batch.tops.push(index) }
             }
         }
         ^scratch: [foundation.InternerDelta]{}
         ^scanned: 0
-        batches[m].methods = shared3.check_method_jobs(^scratch, graph, source, ^scanned, false)
+        batch.methods = shared3.check_method_jobs(^scratch, graph, source, ^scanned, false)
+        rows.push(LocalSpliceBatchRow{module_index: m, batch: batch.move()})
+    }
+    rows
+}
+
+priv local_splice_batches_parts: fn(graph: shared3.RegistrationGraph, modules: [Int], first: Int, ways: Int, done: ^[[LocalSpliceBatchRow]]) {
+    end: first + (modules.len() - first + ways - 1) /% ways
+    if ways <= 1 || end >= modules.len() {
+        done.push(local_splice_batches_range(graph, modules, first, modules.len()))
+        return
+    }
+    sema_local_splice_batch_group: #Task(.Group) {
+        head: #Task local_splice_batches_range(graph, modules, first, end)
+        local_splice_batches_parts(graph, modules, end, ways - 1, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+// The demand checker consumes active job addresses, not just wave names.
+// Without them it walks every top-level item, producing extra functions
+// that cannot possibly pass the owner merge. Include cached helpers too:
+// the parallel preparation list deliberately leaves those out.
+priv local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [Int], threads: threads_mod.CompilerThreads) -> [shared3.Batch] {
+    ^batches: [loop _ in graph.modules { shared3.Batch{} }]
+    ways: if modules.len() >= 2 { threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 2, 0, 0) } else { 1 }
+    if ways <= 1 {
+        ^rows: local_splice_batches_range(graph, modules, 0, modules.len())
+        loop {
+            row: rows.pop() ?? break
+            batches[row.module_index] = row.batch.move()
+        }
+        return batches.move()
+    }
+    ^done: [[LocalSpliceBatchRow]]{}
+    local_splice_batches_parts(graph, modules, 0, ways, ^done)
+    loop {
+        ^part: done.pop() ?? break
+        loop {
+            row: part.pop() ?? break
+            batches[row.module_index] = row.batch.move()
+        }
     }
     batches.move()
+}
+
+priv DirtyMergeJob: struct {
+    module_index: Int,
+    result: shared3.GraphModuleResult,
+    keys: [String],
+    prior: Int,
+    fresh: shared3.ModuleBodyRows,
+    merged: Bool{false},
+}
+
+priv dirty_merge_chunk: fn(replay: [shared3.ModuleBodyRows], jobs: ^^[DirtyMergeJob]) -> [DirtyMergeJob] {
+    ^owned: jobs.move()
+    loop i in 0..<owned.len() {
+        owned[i].merged = shared3.sema_merge_body_owners(^owned[i].result, owned[i].keys, replay, owned[i].prior, ^owned[i].fresh)
+    }
+    owned
+}
+
+priv dirty_merge_parts: fn(replay: [shared3.ModuleBodyRows], buckets: ^[[DirtyMergeJob]], done: ^[[DirtyMergeJob]]) {
+    bucket: buckets.pop() ?? return
+    if buckets.len() == 0 {
+        done.push(dirty_merge_chunk(replay, ^^bucket))
+        return
+    }
+    sema_dirty_merge_group: #Task(.Group) {
+        head: #Task dirty_merge_chunk(replay, ^^bucket)
+        dirty_merge_parts(replay, ^buckets, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
 }
 
 priv local_splice_weights: fn(held: [shared3.ModuleBodyRows], wave: names_mod.NameTable) -> [Int] {
@@ -1200,7 +1275,7 @@ landed_import_templates: fn(graph: ^shared3.RegistrationGraph, threads: threads_
 recheck_landed_owners: fn(
     type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph,
     declarations: [Int], dirty: ^^[Int], keys: ^^[[String]], host_sites: shared3.ComptimeKeySet, post_demand: Bool,
-    earlier_values: [shared3.ComptimeItemValue], values: [shared3.ComptimeItemValue], functions: [shared3.ComptimeFunctionResult],
+    earlier_count: Int, values: ^[shared3.ComptimeItemValue], functions: [shared3.ComptimeFunctionResult],
     host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache,
     threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies,
 ) -> shared3.RegistrationGraph Err! {
@@ -1208,6 +1283,7 @@ recheck_landed_owners: fn(
     ^replaced: [Int:Bool]{}
     rounds: bodies.core_tally.rounds
     if declarations.len() > 0 {
+        earlier_values: values[0..<earlier_count]
         graph = shared3.dirty_modules2(^type_delta, ^^graph, declarations, [[String]]{}, true, post_demand, earlier_values, values, functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
         if dirty.len() == 0 { return graph.move() }
         loop m in shared3.module_dirty_closure(bodies.wave_state.schedule, declarations) { replaced[m] = true }
@@ -1225,7 +1301,7 @@ recheck_landed_owners: fn(
         ^wave: names_mod.name_table_sized(16)
         loop (i, m) in pending {
             if replaced.has_key(m) { skip }
-            if post_demand && bodies.core_tally.names.stood_in.len() > 0 {
+            if post_demand && bodies.core_tally.names.stood_in.len() > 0 && names_mod.module_is_core(graph.modules[m].module_identity) {
                 sealed: loop body in bodies.modules[m].functions {
                     if body.stand_in { break true }
                 } ?? false
@@ -1254,7 +1330,7 @@ recheck_landed_owners: fn(
         ^merged: [Int:Bool]{}
         if exact.len() > 0 {
             graph.core_wave_rows = wave.move()
-            batches: local_splice_batches(graph, exact)
+            batches: local_splice_batches(graph, exact, threads)
             previous: replace(^graph.core_demand.active, ^^batches)
             held: shared3.module_body_rows_take(^bodies.modules, exact)
             weights: local_splice_weights(held, graph.core_wave_rows)
@@ -1263,10 +1339,10 @@ recheck_landed_owners: fn(
             // under both snapshots without publishing the old demand.
             ^before: [shared3.ModuleBodyRows]{}
             ^after: [shared3.ModuleBodyRows]{}
-            ^body_only_delta: declarations.len() == 0 && values.len() >= earlier_values.len()
+            ^body_only_delta: declarations.len() == 0 && values.len() >= earlier_count
             ^added_body: 0
             if body_only_delta {
-                loop vi in earlier_values.len()..<values.len() {
+                loop vi in earlier_count..<values.len() {
                     if values[vi].kind == shared3.ComptimeItemKind.Constant {
                         body_only_delta = false
                         break
@@ -1288,8 +1364,15 @@ recheck_landed_owners: fn(
                     loop (row, m) in exact {
                         if old_weights.len() < replay.len() && replay[old_weights.len()] == m { old_weights.push(weights[row]) }
                     }
-                    before_unchanged: bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier == earlier_values.len()
-                    graph = local_splice_check_pass(^type_delta, ^^graph, earlier_values, bodies.checked_types, replay, old_weights, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: before_unchanged)!
+                    before_unchanged: bodies.carried.len() > 0 && bodies.carried[0].values_carried && bodies.carried[0].body_values.item_frontier == earlier_count
+                    ^suffix: [shared3.ComptimeItemValue]{}
+                    loop values.len() > earlier_count {
+                        added: values.pop() ?? break
+                        suffix.push(^^added)
+                    }
+                    graph = local_splice_check_pass(^type_delta, ^^graph, values, bodies.checked_types, replay, old_weights, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: before_unchanged)!
+                    suffix.reverse()
+                    values.extend(^^suffix)
                     before = shared3.module_body_rows_take(^bodies.modules, replay)
                     ^_: shared3.demand_swap(^graph, ^^demand)
                 }
@@ -1298,17 +1381,68 @@ recheck_landed_owners: fn(
             }
             graph.core_demand.active = previous.move()
             graph.core_wave_rows = names_mod.name_table_sized(4)
-            ^cursor: 0
             shared3.module_body_rows_put(^bodies.modules, ^^held)
-            loop (row, m) in exact {
-                selected_keys: owners[positions[row]]
-                if cursor < replay.len() && replay[cursor] == m {
-                    if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before, cursor, ^after[row]) { merged[m] = true }
-                    cursor += 1
-                } else {
-                    if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before, -1, ^after[row]) { merged[m] = true }
+            ^aside: aside2()
+            merge_ways: if exact.len() >= 2 { threads_mod.compiler_threads_admit(threads, exact.len(), exact.len(), 2, 0, 0) } else { 1 }
+            if merge_ways <= 1 {
+                ^cursor: 0
+                loop (row, m) in exact {
+                    selected_keys: owners[positions[row]]
+                    if cursor < replay.len() && replay[cursor] == m {
+                        if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before, cursor, ^after[row]) { merged[m] = true }
+                        cursor += 1
+                    } else {
+                        if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before, -1, ^after[row]) { merged[m] = true }
+                    }
+                }
+            } else {
+                ^priors: [Int]{}
+                ^cursor: 0
+                loop m in exact {
+                    if cursor < replay.len() && replay[cursor] == m {
+                        priors.push(cursor)
+                        cursor += 1
+                    } else {
+                        priors.push(-1)
+                    }
+                }
+                ^buckets: [loop _ in 0..<merge_ways { [DirtyMergeJob]{} }]
+                ^row: exact.len()
+                loop after.len() > 0 {
+                    row -= 1
+                    m: exact[row]
+                    fresh_row: after.pop() ?? break
+                    mod_row: replace(^bodies.modules[m], shared3.graph_module_result_empty())
+                    buckets[row % merge_ways].push(DirtyMergeJob{
+                        module_index: m,
+                        result: mod_row.move(),
+                        keys: owners[positions[row]].copy(),
+                        prior: priors[row],
+                        fresh: fresh_row.move(),
+                    })
+                }
+                ^done_merges: [[DirtyMergeJob]]{}
+                dirty_merge_parts(before, ^buckets, ^done_merges)
+                loop {
+                    ^chunk: done_merges.pop() ?? break
+                    loop {
+                        job: chunk.pop() ?? break
+                        m: job.module_index
+                        if job.merged { merged[m] = true }
+                        ^_: replace(^bodies.modules[m], job.result.move())
+                        aside.rows.push(job.fresh.move())
+                    }
                 }
             }
+            loop before.len() > 0 {
+                row: before.pop() ?? break
+                aside.rows.push(^^row)
+            }
+            loop after.len() > 0 {
+                row: after.pop() ?? break
+                aside.rows.push(^^row)
+            }
+            release(aside, threads)
         }
         if post_demand {
             rescan = true
@@ -1795,7 +1929,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     graph.counting = false
     // The owners are the wave both checks check; they come back after it.
     graph.core_wave_rows = owners.move()
-    batches: local_splice_batches(graph, owner_modules)
+    batches: local_splice_batches(graph, owner_modules, threads)
     previous: replace(^graph.core_demand.active, ^^batches)
     if !index.staged {
         index.checked_types = shared3.stage_checked_types(modules)

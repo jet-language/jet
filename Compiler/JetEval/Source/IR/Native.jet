@@ -1858,55 +1858,7 @@ priv native_catchup_parts: fn(replicas: ^[Replica], c: Child, program: Program, 
     }
 }
 
-priv empty_flight: fn() -> Flight {
-    Flight{
-        item: -1,
-        entry: 0,
-        size: -1,
-        primary: false,
-        state: shared.IRState{
-            child: session_host.X64ComptimeChild{},
-            pages: [[U8]]{},
-            page_rows: [Int:Int]{},
-            step_limit: 0,
-            stdout: "",
-            stderr: "",
-            max_depth: 0,
-            runtime_execution: false,
-            eval_entry: false,
-            impure: false,
-            host_held: false,
-            span: foundation.Span{start: 0, end: 0},
-            failure: None,
-            internal_problem: None,
-            exit_code: None,
-        },
-        cells: Cells{},
-    }
-}
-
-priv native_receive_one: fn(job: ^^Flight) -> Flight {
-    ^flight: job.move()
-    flight.reply = session_host.x64_comptime_receive(^flight.state.child)
-    if flight.reply == None { shared.ended(^flight.state) }
-    flight
-}
-
-priv native_receive_flights: fn(jobs: ^[Flight], done: ^[Flight]) {
-    job: jobs.pop() ?? return
-    if jobs.len() == 0 {
-        done.push(native_receive_one(^^job))
-        return
-    }
-    jet_eval_recv_group: #Task(.Group) {
-        head: #Task native_receive_one(^^job)
-        native_receive_flights(^jobs, ^done)
-        done.push(threads_mod.compiler_threads_joined(^^head))
-    }
-}
-
-priv native_try_answer_const_flight: fn(flight: ^Flight, program: ^Program) -> Bool {
-    reply: flight.reply.copy() ?? return false
+priv native_try_answer_const_flight: fn(flight: ^Flight, program: ^Program, reply: [U8]) -> Bool {
     if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_HOST { return false }
     if comptime_wire.x64_comptime_word(reply, 8) != comptime_wire.X64_COMPTIME_HOST_CONSTANT { return false }
     operands: comptime_wire.x64_comptime_word(reply, 16)
@@ -1947,7 +1899,7 @@ priv native_try_answer_pure_flight: fn(flight: ^Flight, program: ^Program, confi
     if comptime_wire.x64_comptime_word(reply, 0) != comptime_wire.X64_COMPTIME_HOST { return false }
     kind: comptime_wire.x64_comptime_word(reply, 8)
     if kind == comptime_wire.X64_COMPTIME_HOST_CONSTANT {
-        if native_try_answer_const_flight(^flight, ^program) { return true }
+        if native_try_answer_const_flight(^flight, ^program, reply) { return true }
         if ir_failed(flight.state) {
             session_host.x64_comptime_reap(^flight.state.child, true)
             flight.reply = None
@@ -1981,14 +1933,22 @@ priv native_try_answer_pure_flight: fn(flight: ^Flight, program: ^Program, confi
     false
 }
 
-// When multiple flights in a wave pause at pure batch-shared HOST routes (such
-// as sibling rules calling Type.type_info / CallTargetRef.function_info or
-// sibling constants reading HOST_CONSTANT), answer them in item order and
-// resume their child executions in parallel.
+// When the next-to-pop flight and at least one sibling pause at pure
+// batch-shared HOST routes (such as Type.type_info / CallTargetRef.function_info
+// or HOST_CONSTANT), answer them in exact item order so every child OS process
+// immediately resumes in parallel, then read their pipe replies directly in
+// place with zero task-group or flight-move overhead.
 priv native_advance_const_flights: fn(flights: ^[Flight], program: ^Program, config: ^shared.Config) {
     if flights.len() < 2 { return }
     allow_method: config.build_host_adapter == None
+    top: flights.len() - 1
     loop _ in 0..<4096 {
+        // Never delay returning a top-of-stack item that has already finished.
+        if flights[top].reply == .Val(top_reply) {
+            if !native_is_pure_wave_host(top_reply, allow_method) { return }
+        } else {
+            return
+        }
         ^paused_indices: [Int]{}
         // `flights` is stored in reverse item order (top of stack is next).
         // Walk from top down so host type interning follows exact item order.
@@ -2000,28 +1960,19 @@ priv native_advance_const_flights: fn(flights: ^[Flight], program: ^Program, con
             }
         }
         if paused_indices.len() < 2 { return }
-        ^resumed_mask: [loop _ in 0..<flights.len() { false }]
-        ^resumed_count: 0
+        ^resumed: [Int]{}
         loop idx in paused_indices {
             if native_try_answer_pure_flight(^flights[idx], ^program, ^config) {
-                resumed_mask[idx] = true
-                resumed_count += 1
+                resumed.push(idx)
             }
         }
-        if resumed_count == 0 { return }
-        ^waiting: [Flight]{}
-        ^waiting_indices: [Int]{}
-        loop idx in 0..<flights.len() {
-            if resumed_mask[idx] {
-                waiting_indices.push(idx)
-                waiting.push(replace(^flights[idx], empty_flight()))
-            }
-        }
-        waiting.reverse()
-        ^received: [Flight]{}
-        native_receive_flights(^waiting, ^received)
-        loop idx in waiting_indices {
-            flights[idx] = received.pop() ?? panic("a resumed comptime flight lost its child")
+        if resumed.len() == 0 { return }
+        // Each resumed child OS process is already executing concurrently.
+        // Reading their 64-byte pipe frames directly waits max(t_i) with zero
+        // fiber-group spawn, join, or Flight reallocation overhead.
+        loop idx in resumed {
+            flights[idx].reply = session_host.x64_comptime_receive(^flights[idx].state.child)
+            if flights[idx].reply == None { shared.ended(^flights[idx].state) }
         }
     }
 }
@@ -2060,12 +2011,14 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, first: I
     if calls.len() < 2 || batch.flights.len() > 0 || program.runtime_execution || config.impure || config.host_held || config.eval_entry || build_debug.debug_on() { return }
     if program.failure != "" || program.facts.len() > 0 { return }
     ^valid_len: 0
+    ^has_rule: false
     loop (offset, call) in calls {
         at: first + offset
         if at >= program.entries.len() || program.entries[at] == 0 { break }
         if call.column_slot >= 0 {
             is_list: if call.column_slot < columns.len() && columns[call.column_slot] == .List(_) { true } else { false }
             if !is_list || program.params[at].len() != 1 { break }
+            has_rule = true
         } else if program.params[at].len() != 0 {
             break
         }
@@ -2079,8 +2032,13 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, first: I
         batch.held.push(lent)
     }
     if batch.held[0].child.pid <= 0 || batch.held[0].generation != program.generation { return }
+    raw_want: valid_len - 1
+    want: if raw_want > 5 { 5 } else { raw_want }
+    // Pop only as many warm replicas as this wave needs; leave surplus warm
+    // replicas untouched in `batch.held[0].replicas` instead of paying SHM_LOAD
+    // catch-up on every small batch.
     ^to_catchup: [Replica]{}
-    loop {
+    loop batch.idle.len() + to_catchup.len() < want {
         ^rep: batch.held[0].replicas.pop() ?? break
         if rep.child.pid > 0 && rep.child.failure == "" {
             to_catchup.push(^^rep)
@@ -2088,12 +2046,13 @@ batch_wave: fn(batch: ^Batch, program: ^Program, config: shared.Config, first: I
             session_host.x64_comptime_close(^rep.child)
         }
     }
-    raw_want: valid_len - 1
-    want: if raw_want > 11 { 11 } else { raw_want }
     existing: batch.idle.len() + to_catchup.len()
     ^need: 0
-    if !batch.limited && want > existing {
-        budget: 15 - batch.spawned
+    // Reuse already-warm replicas for any 2+ item wave, but only pay new
+    // fork+SHM_LOAD spawn cost for rule waves or larger constant waves.
+    allow_spawn: has_rule || valid_len >= 6
+    if allow_spawn && !batch.limited && want > existing {
+        budget: 6 - batch.spawned
         if budget > 0 {
             diff: want - existing
             need = if diff > budget { budget } else { diff }

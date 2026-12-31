@@ -1455,6 +1455,12 @@ ComptimeRunIndex: struct {
     // node id.
     node_keys: shared3.ComptimeKeySet{shared3.ComptimeKeySet{}},
     nodes: [ComptimeClosureNode]{[ComptimeClosureNode]{}},
+    // Reusable dense visit stamps for BFS closures and dry-run delta merges,
+    // avoiding per-closure [Int:Bool] hash map allocations.
+    visit_mark: Int{0},
+    visit_stamp: [Int]{[Int]{}},
+    dry_mark: Int{0},
+    dry_stamp: [Int]{[Int]{}},
     // Negative proofs only. The first refusal from a single root is
     // reusable; a positive answer still needs the ordered failure solve.
     refusals: [Int:String]{[Int:String]{}},
@@ -1493,6 +1499,8 @@ ComptimeRunIndex: struct {
     prefetched: [[shared3.ComptimeFunctionResult]]{[[shared3.ComptimeFunctionResult]]{}},
     prefetched_refs: [[ComptimeFunctionRef]]{[[ComptimeFunctionRef]]{}},
     prefetched_has_refs: [Bool]{[Bool]{}},
+    prefetched_const_reads: [[String]]{[[String]]{}},
+    prefetched_has_const_reads: [Bool]{[Bool]{}},
     prefetched_marks: [Int]{[Int]{}},
     // Only outstanding jobs need invalidation, not the entire settled DAG.
     prefetched_nodes: [Int]{[Int]{}},
@@ -1565,6 +1573,8 @@ ComptimeClosureNode: struct {
 // (jet_driver_comptime_row_impurity).
 ComptimeClosureRow: struct {
     refs: [ComptimeFunctionRef],
+    const_reads: [String]{[String]{}},
+    has_const_reads: Bool{false},
     module_known: Bool{false},
     module_impurity: String?{None},
     local_known: Bool{false},
@@ -1636,6 +1646,28 @@ priv comptime_index_values: fn(index: ^ComptimeRunIndex, values: [shared3.Compti
     if !changed { return }
     index.refusals = [Int:String]{}
     index.expanded_required = [Int:Bool]{}
+}
+
+priv comptime_collect_const_reads: fn(graph: shared3.RegistrationGraph, tree: foundation.Tree) -> [String] {
+    ^keys: [String]{}
+    loop expr in tree.nodes {
+        if expr.kind == .ConstRef(symbol) {
+            keys.push(types_mod.symbol_key(graph.symbols, tree.symbols, symbol))
+        }
+    }
+    keys
+}
+
+priv comptime_watch_const_keys: fn(index: ^ComptimeRunIndex, node: Int, keys: [String]) {
+    loop key in keys {
+        slot: index.reader_slots.get(key) ?? index.readers.len()
+        if slot == index.readers.len() {
+            index.reader_slots[key.copy()] = slot
+            index.readers.push([Int]{})
+        }
+        count: index.readers[slot].len()
+        if count == 0 || index.readers[slot][count - 1] != node { index.readers[slot].push(node) }
+    }
 }
 
 // Match the ConstRef scan in named_refs, even before the first function
@@ -1871,10 +1903,10 @@ ComptimeWaitRow: struct {
 }
 
 // Queue the canonical module/key node once and return its id.
-comptime_function_ref_add: fn(index: ^ComptimeRunIndex, nodes: ^[Int], queued: ^[Int:Bool], module_identity: names_mod.ModuleID, function_key: String) -> Int {
+comptime_function_ref_add: fn(index: ^ComptimeRunIndex, nodes: ^[Int], mark: Int, module_identity: names_mod.ModuleID, function_key: String) -> Int {
     node: comptime_node_id(^index, module_identity, function_key)
-    if queued.get(node) != None { return node }
-    queued[node] = true
+    if index.visit_stamp[node] == mark { return node }
+    index.visit_stamp[node] = mark
     nodes.push(node)
     node
 }
@@ -2285,11 +2317,15 @@ comptime_node_id: fn(index: ^ComptimeRunIndex, module_identity: names_mod.Module
     id: shared3.comptime_key_set_index(^index.node_keys, module_identity, function_key)
     if id < index.nodes.len() { return id }
     index.nodes.push(ComptimeClosureNode{})
+    index.visit_stamp.push(0)
+    index.dry_stamp.push(0)
     index.checked_at.push(-1)
     index.waiting_at.push(-1)
     index.prefetched.push([shared3.ComptimeFunctionResult]{})
     index.prefetched_refs.push([ComptimeFunctionRef]{})
     index.prefetched_has_refs.push(false)
+    index.prefetched_const_reads.push([String]{})
+    index.prefetched_has_const_reads.push(false)
     index.prefetched_marks.push(-1)
     index.prefetched_typed.push(-1)
     index.prefetched_revision.push(0)
@@ -2309,7 +2345,7 @@ priv comptime_local_fallback: fn(reason: String?) -> ComptimeFunctionClosure {
 // failure settle. None at the first function that is not settled; the full
 // walk (jet_driver_comptime_function_closure) runs then. `impurity`,
 // `module_value` and `local_value` are the full walk's.
-comptime_settled_closure: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunIndex, checked_functions: [shared3.ComptimeFunctionResult], order: ^[Int], queued: ^[Int:Bool], expanded: ^Int, level_end: ^Int, module_value: Bool, local_value: Bool, impurity: String?, diagnostics: ^[foundation.Diagnostic], item_diagnostic_start: Int) -> ComptimeFunctionClosure? {
+comptime_settled_closure: fn(graph: shared3.RegistrationGraph, index: ^ComptimeRunIndex, checked_functions: [shared3.ComptimeFunctionResult], order: ^[Int], mark: Int, expanded: ^Int, level_end: ^Int, module_value: Bool, local_value: Bool, impurity: String?, diagnostics: ^[foundation.Diagnostic], item_diagnostic_start: Int) -> ComptimeFunctionClosure? {
     ^found: impurity
     ^impure_node: -1
     ^obligations: false
@@ -2332,8 +2368,8 @@ comptime_settled_closure: fn(graph: shared3.RegistrationGraph, index: ^ComptimeR
             }
         }
         loop successor in index.nodes[id].successors {
-            if queued.get(successor) != None { skip }
-            queued[successor] = true
+            if index.visit_stamp[successor] == mark { skip }
+            index.visit_stamp[successor] = mark
             order.push(successor)
         }
     }
@@ -2494,6 +2530,17 @@ priv comptime_merge_precheck_deltas: fn(program: ^shared3.ProgramTables, prechec
     }
 }
 
+priv comptime_remap_fn_result: fn(checked: ^shared3.ComptimeFunctionResult, remap: foundation.InternerRemap) {
+    if checked.function.in_place() == .Val(func) { body_remap.fn_body_remap_types(^func, remap) }
+    loop idx in 0..<checked.conversions.len() {
+        body_remap.fn_body_remap_types(^checked.conversions[idx], remap)
+    }
+    if checked.failure.in_place() == .Val(fail) {
+        loop fi in 0..<fail.union_members.len() { fail.union_members[fi] = foundation.type_id_remap(fail.union_members[fi], remap) }
+    }
+    shared3.remap_check_rows(remap, ^checked.calls, 0, ^checked.comptime_body_sources, ^checked.recorded_calls)
+}
+
 comptime_merge_fn_delta: fn(program: ^shared3.ProgramTables, checked: ^shared3.ComptimeFunctionResult) {
     if checked.type_delta.len() == 0 {
         return
@@ -2504,14 +2551,165 @@ comptime_merge_fn_delta: fn(program: ^shared3.ProgramTables, checked: ^shared3.C
     if type_id_ops.interner_remap_types_is_identity(remap) { remap.types = [foundation.TypeID]{} }
     if type_id_ops.interner_remap_names_is_identity(remap) { remap.names = [names_mod.Name]{} }
     if remap.types.len() == 0 && remap.names.len() == 0 { return }
-    if checked.function.in_place() == .Val(func) { body_remap.fn_body_remap_types(^func, remap) }
-    loop idx in 0..<checked.conversions.len() {
-        body_remap.fn_body_remap_types(^checked.conversions[idx], remap)
+    comptime_remap_fn_result(^checked, remap)
+}
+
+priv FnDeltaRemapJob: struct {
+    node: Int,
+    checked: shared3.ComptimeFunctionResult,
+    remap: foundation.InternerRemap,
+}
+
+priv comptime_remap_fn_chunk: fn(jobs: ^^[FnDeltaRemapJob]) -> [FnDeltaRemapJob] {
+    ^owned: jobs.move()
+    loop i in 0..<owned.len() {
+        comptime_remap_fn_result(^owned[i].checked, owned[i].remap)
     }
-    if checked.failure.in_place() == .Val(fail) {
-        loop fi in 0..<fail.union_members.len() { fail.union_members[fi] = foundation.type_id_remap(fail.union_members[fi], remap) }
+    owned
+}
+
+priv comptime_remap_fn_parts: fn(buckets: ^[[FnDeltaRemapJob]], done: ^[[FnDeltaRemapJob]]) {
+    bucket: buckets.pop() ?? return
+    if buckets.len() == 0 {
+        done.push(comptime_remap_fn_chunk(^^bucket))
+        return
     }
-    shared3.remap_check_rows(remap, ^checked.calls, 0, ^checked.comptime_body_sources, ^checked.recorded_calls)
+    jet_driver_fn_remap_group: #Task(.Group) {
+        head: #Task comptime_remap_fn_chunk(^^bucket)
+        comptime_remap_fn_parts(^buckets, ^done)
+        done.push(threads_mod.compiler_threads_joined(head))
+    }
+}
+
+// Traces the exact deterministic BFS prefix of prefetched functions reachable
+// from `queue_nodes[cursor..]` (stopping before any unprefetched serial check
+// or unknown-successor level), merges their interner deltas in exact BFS order,
+// and remaps their checked FnBodies in parallel across `threads`.
+priv comptime_merge_prefetched_deltas: fn(
+    program: ^shared3.ProgramTables,
+    index: ^ComptimeRunIndex,
+    available: shared3.ComptimeAvailableConstants,
+    values: [shared3.ComptimeItemValue],
+    checked_functions: [shared3.ComptimeFunctionResult],
+    rejected_dsl: shared3.ComptimeKeySet,
+    queue_nodes: [Int],
+    cursor: Int,
+    level_end: Int,
+    mark: Int,
+    threads: threads_mod.CompilerThreads,
+) {
+    if cursor >= queue_nodes.len() { return }
+    index.dry_mark += 1
+    dmark: index.dry_mark
+    ^dry_queue: [Int]{}
+    dry_queue.try_reserve(queue_nodes.len() - cursor) !! ()
+    loop i in cursor..<queue_nodes.len() { dry_queue.push(queue_nodes[i]) }
+    ^dry_level_end: if level_end > cursor { level_end - cursor } else { dry_queue.len() }
+    ^level_complete: true
+    ^to_merge: [Int]{}
+    ^dp: 0
+    loop dp < dry_queue.len() {
+        if dp == dry_level_end {
+            if !level_complete { break }
+            dry_level_end = dry_queue.len()
+        }
+        node: dry_queue[dp]
+        dp += 1
+        if index.nodes[node].settled {
+            if index.nodes[node].row >= 0 {
+                loop child in index.nodes[node].successors {
+                    if index.visit_stamp[child] == mark || index.dry_stamp[child] == dmark { skip }
+                    index.dry_stamp[child] = dmark
+                    dry_queue.push(child)
+                }
+            }
+            skip
+        }
+        checked_row: index.checked_at[node]
+        if checked_row >= 0 && (checked_functions[checked_row].complete || checked_functions[checked_row].obligations_pending) {
+            if !comptime_holds_dsl_run(checked_functions[checked_row], rejected_dsl) {
+                level_complete = false
+                skip
+            }
+        }
+        waited_row: index.waiting_at[node]
+        if waited_row >= 0 && !comptime_any_available(available, index.waiting_functions[waited_row].waiting_dependencies) {
+            level_complete = false
+            skip
+        }
+        if index.prefetched[node].len() == 0 || comptime_prefetch_stale(index.prefetched[node][0], index.prefetched_marks[node], values, index.prefetched_typed[node], available) {
+            // A serial check at `node` will merge its own delta before any
+            // subsequent node in BFS order; stop here for exact parity.
+            break
+        }
+        if index.prefetched[node][0].type_delta.len() > 0 {
+            to_merge.push(node)
+        }
+        if index.checked_at[node] < 0 && index.nodes[node].indexed && index.prefetched_has_refs[node] {
+            loop child in index.nodes[node].successors {
+                if index.visit_stamp[child] == mark || index.dry_stamp[child] == dmark { skip }
+                index.dry_stamp[child] = dmark
+                dry_queue.push(child)
+            }
+        } else {
+            level_complete = false
+        }
+    }
+    if to_merge.len() == 0 { return }
+    if to_merge.len() == 1 {
+        comptime_merge_fn_delta(^program, ^index.prefetched[to_merge[0]][0])
+        return
+    }
+    ^jobs: [FnDeltaRemapJob]{}
+    loop node in to_merge {
+        ^remap_opt: foundation.InternerRemap?{None}
+        if index.prefetched[node].len() > 0 && index.prefetched[node][0].type_delta.len() > 0 {
+            graph: program.registration_graph.in_place()
+            ^delta: index.prefetched[node][0].type_delta.pop() ?? skip
+            ^remap: foundation.interner_merge_delta(^graph.interner, ^delta)
+            if type_id_ops.interner_remap_types_is_identity(remap) { remap.types = [foundation.TypeID]{} }
+            if type_id_ops.interner_remap_names_is_identity(remap) { remap.names = [names_mod.Name]{} }
+            if remap.types.len() > 0 || remap.names.len() > 0 {
+                remap_opt = Val(remap.move())
+            }
+        }
+        if remap_opt.move() == .Val(remap) {
+            taken: index.prefetched[node].pop() ?? skip
+            jobs.push(FnDeltaRemapJob{node: node, checked: taken.move(), remap: remap.move()})
+        }
+    }
+    if jobs.len() == 0 { return }
+    ways: threads_mod.compiler_threads_admit(threads, jobs.len(), jobs.len(), 1, 0, 0)
+    if ways <= 1 {
+        loop i in 0..<jobs.len() {
+            comptime_remap_fn_result(^jobs[i].checked, jobs[i].remap)
+        }
+        loop {
+            job: jobs.pop() ?? break
+            index.prefetched[job.node].push(job.checked.move())
+        }
+        return
+    }
+    ^buckets: [loop _ in 0..<ways { [FnDeltaRemapJob]{} }]
+    ^b: 0
+    loop {
+        job: jobs.pop() ?? break
+        buckets[b].push(^^job)
+        b = (b + 1) % ways
+    }
+    ^done: [[FnDeltaRemapJob]]{}
+    comptime_remap_fn_parts(^buckets, ^done)
+    loop {
+        ^chunk: done.pop() ?? break
+        loop {
+            job: chunk.pop() ?? break
+            index.prefetched[job.node].push(job.checked.move())
+        }
+    }
+}
+
+priv comptime_result_has_obligations: fn(result: shared3.ComptimeFunctionResult) -> Bool {
+    result.obligations_pending && shared3.diagnostics_have_pending_obligations(result.diagnostics, 0)
 }
 
 comptime_check_fn_with_program: fn(
@@ -2595,7 +2793,7 @@ priv comptime_order_key: fn(index: ^ComptimeRunIndex, roots: [Int], module_value
         if index.prefixes.get(edge) == .Val(found) {
             prefix = found
         } else {
-            if index.prefixes.len() >= index.nodes.len() * 2 { return -1 }
+            if index.prefixes.len() >= index.nodes.len() * 4 { return -1 }
             prefix = -2 - index.prefixes.len()
             index.prefixes[edge] = prefix
         }
@@ -2607,7 +2805,7 @@ priv comptime_order_key: fn(index: ^ComptimeRunIndex, roots: [Int], module_value
 // immutable. A transient body, foreign row, wait, DSL site or obligation
 // always needs its usual visit. Roots are stable node ids even on rollback.
 priv comptime_remember_order: fn(index: ^ComptimeRunIndex, key: Int, order: [Int], rows: [Int]) {
-    if key == -1 || rows.len() == 0 || order.len() != rows.len() || index.ready_count + rows.len() > index.nodes.len() * 8 { return }
+    if key == -1 || rows.len() == 0 || order.len() != rows.len() || index.ready_count + rows.len() > index.nodes.len() * 32 { return }
     loop (at, id) in order {
         if !index.nodes[id].settled || index.nodes[id].obligations || index.nodes[id].row != rows[at] || rows[at] < 0 { return }
     }
@@ -2732,7 +2930,8 @@ priv comptime_prepare_part: fn(program: shared3.ProgramTables, index: ComptimeRu
         check: checks[position] ?? panic("missing frontier precheck")
         request: check.request ?? panic("missing frontier request")
         expr: request.expression
-        fold: !source.impure && source.kind != shared3.ComptimeItemKind.DSL
+        check_clean: check.diagnostics.len() == 0 && check.waiting_dependencies.len() == 0
+        fold: check_clean && !source.impure && source.kind != shared3.ComptimeItemKind.DSL
         if fold && request.calls.len() == 0 && values.len() > 0 {
             if fold_mod.comptime_fold_landed_in(^rows, program, expr.tree, expr.root, values) == .Val(value) {
                 part.push(ComptimePrepared{value: Val(value)})
@@ -2742,7 +2941,7 @@ priv comptime_prepare_part: fn(program: shared3.ProgramTables, index: ComptimeRu
         if prior.len() == 0 {
             ^own: [foundation.InternerDelta]{}
             refs: comptime_body_refs_in(^own, program.registration_graph, index, ^render, request.module_identity, expr.tree, [Int]{expr.root}, [Int]{})
-            settled: comptime_ready_rows(program.registration_graph.symbols, index, request, source, refs)
+            settled: if check_clean { comptime_ready_rows(program.registration_graph.symbols, index, request, source, refs) } else { [Int]?{None} }
             ^value: foundation.TComptimeValue?{None}
             if fold && settled == .Val(ready) {
                 value = comptime_helpers(program, request, checked, ready, values, ^rows, limit)
@@ -2760,9 +2959,7 @@ priv comptime_prepare_part: fn(program: shared3.ProgramTables, index: ComptimeRu
             node: shared3.comptime_key_set_pair(index.node_keys, call.module_identity, call.callee_key) ?? -1
             if !additional && node >= 0 && index.prefetched[node].len() == 1 && index.prefetched_has_refs[node] && index.prefetched_refs[node].len() == 0 && index.prefetched[node][0].type_delta.len() == 0 {
                 if index.prefetched[node][0].calls.len() == 0 && comptime_helpers(program, request, index.prefetched[node], [Int]{0}, values, ^rows, limit) == .Val(plain) && fold_mod.comptime_fold_data(plain, limit: limit) {
-                    ^failure: failure_solve.ComptimeFailureClosure{}
-                    failure_solve.comptime_failure_closure_add(program.registration_graph, ^failure, index.prefetched[node][0])
-                    if failure.obligations.len() == 0 {
+                    if !comptime_result_has_obligations(index.prefetched[node][0]) {
                         part.push(ComptimePrepared{value: Val(plain), leaf_node: node, revision: index.prefetched_revision[node]})
                         skip
                     }
@@ -2807,11 +3004,13 @@ priv comptime_prepare_leaves: fn(program: shared3.ProgramTables, index: Comptime
 
 // Discover implicit roots before opening the walk. Its direct readers
 // are registered here, not rediscovered by scanning every check at drain.
-priv comptime_prepare: fn(program: shared3.ProgramTables, index: ^ComptimeRunIndex, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], sources: [shared3.ComptimeItemSource], checks: [shared3.ComptimeItemCheck?], threads: threads_mod.CompilerThreads, limit: Int, leaves: ^ComptimeLeaves, prepared: ^[ComptimePrepared]) Err! {
+priv comptime_prepare: fn(program: shared3.ProgramTables, index: ^ComptimeRunIndex, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], sources: [shared3.ComptimeItemSource], checks: [shared3.ComptimeItemCheck?], batch: shared4.ComptimeBatch, threads: threads_mod.CompilerThreads, limit: Int, leaves: ^ComptimeLeaves, prepared: ^[ComptimePrepared]) Err! {
     ^jobs: [Int]{}
     loop (at, candidate) in checks {
         if candidate == .Val(check) {
-            if !check.complete || check.waiting_dependencies.len() > 0 || check.folded != None || check.request == None || check.diagnostics.len() > 0 { skip }
+            if !check.complete || check.folded != None || check.request == None { skip }
+            if check.waiting_dependencies.len() > 0 && !comptime_computed_waits(batch, check) { skip }
+            if check.diagnostics.len() > 0 && first_blocking_error_since(check.diagnostics, 0) != None { skip }
             jobs.push(at)
         }
     }
@@ -2831,7 +3030,7 @@ priv comptime_prepare: fn(program: shared3.ProgramTables, index: ^ComptimeRunInd
             row: part.pop() ?? break
             position: jobs[at]
             if row.settled == None && row.value == None && !sources[position].impure && sources[position].kind != shared3.ComptimeItemKind.DSL {
-                if checks[position] == .Val(check) && check.request == .Val(request) && request.calls.len() == 1 {
+                if checks[position] == .Val(check) && check.diagnostics.len() == 0 && check.waiting_dependencies.len() == 0 && check.request == .Val(request) && request.calls.len() == 1 {
                     call: request.calls[0]
                     node: shared3.comptime_key_set_pair(index.node_keys, call.module_identity, call.callee_key) ?? -1
                     if node >= 0 && index.prefetched[node].len() > 0 {
@@ -2865,7 +3064,7 @@ comptime_closure_seed: fn(
     module_value: Bool,
     local_value: Bool,
     queue_nodes: ^[Int],
-    queued: ^[Int:Bool],
+    mark: Int,
     expanded: ^Int,
     level_end: ^Int,
     ready_key: ^Int,
@@ -2874,7 +3073,7 @@ comptime_closure_seed: fn(
 ) -> {ok: Bool, impurity: String?, settled: ComptimeFunctionClosure?} {
     graph: program.registration_graph
     loop call in request.calls {
-        ^_: comptime_function_ref_add(^index, ^queue_nodes, ^queued, call.module_identity, call.callee_key)
+        ^_: comptime_function_ref_add(^index, ^queue_nodes, mark, call.module_identity, call.callee_key)
     }
     loop function_key in request.reachable_function_keys {
         if !index.owners_built { comptime_owners_build(graph, ^index) }
@@ -2884,11 +3083,11 @@ comptime_closure_seed: fn(
             return {ok: false, impurity: None, settled: Val(ComptimeFunctionClosure{functions: [foundation.FnBody]{}, waiting_dependencies: [String]{}, complete: false})}
         }
         owner_identity: module_identity
-        ^_: comptime_function_ref_add(^index, ^queue_nodes, ^queued, owner_identity, function_key)
+        ^_: comptime_function_ref_add(^index, ^queue_nodes, mark, owner_identity, function_key)
     }
     implicit: prepared_refs ?? comptime_body_refs(graph, ^index, request.module_identity, request.expression.tree, [Int]{request.expression.root}, [Int]{})
     loop found in implicit {
-        ^_: comptime_function_ref_add(^index, ^queue_nodes, ^queued, found.module_identity, found.function_key)
+        ^_: comptime_function_ref_add(^index, ^queue_nodes, mark, found.module_identity, found.function_key)
     }
     impurity: comptime_seed_impurity(request, module_value, local_value)
     if local_value && impurity != None {
@@ -2901,7 +3100,7 @@ comptime_closure_seed: fn(
         }
         ready_key = key
     }
-    if comptime_settled_closure(graph, ^index, checked_functions, ^queue_nodes, ^queued, ^expanded, ^level_end, module_value, local_value, impurity, ^diagnostics, item_diagnostic_start) == .Val(settled) {
+    if comptime_settled_closure(graph, ^index, checked_functions, ^queue_nodes, mark, ^expanded, ^level_end, module_value, local_value, impurity, ^diagnostics, item_diagnostic_start) == .Val(settled) {
         if settled.complete && settled.impurity == None && settled.lowered_call == None { comptime_remember_order(^index, ready_key, queue_nodes, settled.rows) }
         return {ok: true, impurity: impurity, settled: Val(settled)}
     }
@@ -2945,9 +3144,10 @@ comptime_function_closure: fn(
     ^expanded: 0
     ^level_end: 0
     ^queue_nodes: [Int]{}
-    ^queued: [Int:Bool]{}
+    index.visit_mark += 1
+    mark: index.visit_mark
     ^ready_key: -1
-    seeded: comptime_closure_seed(program, ^index, checked_functions, request, ^^prepared_refs, module_value, local_value, ^queue_nodes, ^queued, ^expanded, ^level_end, ^ready_key, ^diagnostics, item_diagnostic_start)
+    seeded: comptime_closure_seed(program, ^index, checked_functions, request, ^^prepared_refs, module_value, local_value, ^queue_nodes, mark, ^expanded, ^level_end, ^ready_key, ^diagnostics, item_diagnostic_start)
     if seeded.settled == .Val(settled) { return settled }
     if !seeded.ok {
         return ComptimeFunctionClosure{functions: [foundation.FnBody]{}, waiting_dependencies: [String]{}, complete: false, incomplete: [totality_mod.Row5]{totality_mod.Row5{owner: environment.module_name.copy(), function: "-", reason: "the staged comptime environment lost its registration graph"}}}
@@ -2955,6 +3155,8 @@ comptime_function_closure: fn(
     ^functions: [foundation.FnBody]{}
     ^rows: [Int]{}
     ^foreign: [shared3.ForeignFunction]{}
+    ^foreign_nodes: [Int]{}
+    ^transient_failure_checks: [shared3.ComptimeFunctionResult]{}
     ^waiting: [String]{}
     ^site_waits: false
     ^site_items: [shared3.ComptimeItemSource]{}
@@ -2964,12 +3166,16 @@ comptime_function_closure: fn(
     ^impurity: seeded.impurity.copy()
     ^lowered_call: shared3.ComptimeLoweredCall?{None}
     // #3708: obligations against unannotated callees settle over the closure.
-    ^failure_closure: failure_solve.ComptimeFailureClosure{}
+    // Build the failure closure lazily only when an obligation actually exists.
+    ^has_obligations: shared3.diagnostics_have_pending_obligations(diagnostics, item_diagnostic_start)
     ^cursor: 0
     loop cursor < queue_nodes.len() {
         if cursor == expanded || cursor == level_end {
             if cursor == level_end { level_end = queue_nodes.len() }
             comptime_closure_prefetch(environment, ^program, available, ^index, ^memory_plan, values, host_hooks, queue_nodes, cursor, level_end, threads, local_value)!
+            if !local_value && !ahead && threads_mod.compiler_threads_limit(threads) > 1 {
+                comptime_merge_prefetched_deltas(^program, ^index, available, values, checked_functions, rejected_dsl, queue_nodes, cursor, level_end, mark, threads)
+            }
         }
         // The visit settles the function's node when it is the same in
         // every closure (JetDriverComptimeClosureNode).
@@ -2988,11 +3194,11 @@ comptime_function_closure: fn(
                 impurity = if local_value { index.nodes[node].local_impurity.copy() } else { index.nodes[node].module_impurity.copy() }
             }
             rows.push(row)
-            failure_solve.comptime_failure_closure_add(graph, ^failure_closure, checked_functions[row])
+            if index.nodes[node].obligations { has_obligations = true }
             if cursor > expanded {
                 loop child in index.nodes[node].successors {
-                    if queued.get(child) != None { skip }
-                    queued[child] = true
+                    if index.visit_stamp[child] == mark { skip }
+                    index.visit_stamp[child] = mark
                     queue_nodes.push(child)
                 }
             }
@@ -3006,10 +3212,17 @@ comptime_function_closure: fn(
         // result stands for a fresh one (an asm body's check reads its
         // module's text), ahead of any older waiting row.
         settled_foreign: index.nodes[node].settled && index.nodes[node].foreign != None
+        if settled_foreign {
+            if index.nodes[node].foreign == .Val(fcheck) && fcheck.foreign == .Val(frow) {
+                foreign.push(frow.copy())
+                foreign_nodes.push(node)
+                if index.nodes[node].obligations { has_obligations = true }
+                skip
+            }
+        }
         ^successors: [Int]{}
         ^local_known: false
         ^local_impurity: String?{None}
-        obligation_mark: failure_closure.obligations.len()
         ^reused_row: -1
         ^stale_row: -1
         checked_row: index.checked_at[node]
@@ -3025,14 +3238,129 @@ comptime_function_closure: fn(
                 }
             }
         }
+        // Fast zero-copy path for an already-checked function row not yet settled.
+        if reused_row >= 0 {
+            graph: program.registration_graph.in_place()
+            if checked_functions[reused_row].foreign == .Val(frow) {
+                foreign.push(frow.copy())
+                node_ob: comptime_result_has_obligations(checked_functions[reused_row])
+                if node_ob { has_obligations = true }
+                if checked_functions[reused_row].waiting_dependencies.len() == 0 && !index.nodes[node].settled {
+                    index.nodes[node] = ComptimeClosureNode{settled: true, foreign: Val(checked_functions[reused_row].copy()), obligations: node_ob}
+                    foreign_nodes.push(node)
+                } else {
+                    transient_failure_checks.push(checked_functions[reused_row].copy())
+                }
+                skip
+            }
+            ^settles: checked_functions[reused_row].waiting_dependencies.len() == 0 && !index.nodes[node].settled
+            ^node_has_lowered_call: false
+            ^node_ob: false
+            loop dependency in checked_functions[reused_row].waiting_dependencies {
+                comptime_wait_add(^waiting, dependency)
+            }
+            if {
+                !checked_functions[reused_row].obligations_pending && (!checked_functions[reused_row].complete || shared4.has_errors2(checked_functions[reused_row].diagnostics)) -> {
+                    if module_value && impurity == None {
+                        impurity = comptime_items.comptime_call_facts_impurity(graph, checked_functions[reused_row].call_facts, local_value)
+                    }
+                    has_errors: shared4.has_errors2(checked_functions[reused_row].diagnostics)
+                    loop diagnostic in checked_functions[reused_row].diagnostics {
+                        diagnostics.push(shared4.attach_registration_source_location(diagnostic.copy(), graph, current.module_identity))
+                    }
+                    if checked_functions[reused_row].incomplete_reasons.len() == 0 && checked_functions[reused_row].waiting_dependencies.len() == 0 && !has_errors {
+                        incomplete.push(totality_mod.Row5{owner: names_mod.module_text(graph.module_table, current.module_identity), function: current.function_key.copy(), reason: "incomplete with no recorded cause"})
+                    }
+                    loop reason in checked_functions[reused_row].incomplete_reasons {
+                        incomplete.push(totality_mod.Row5{owner: names_mod.module_text(graph.module_table, current.module_identity), function: current.function_key.copy(), reason: reason.copy()})
+                    }
+                    complete = false
+                    settles = false
+                }
+                else -> {
+                    if checked_functions[reused_row].function == None {
+                        if module_value && impurity == None {
+                            impurity = comptime_items.comptime_call_facts_impurity(graph, checked_functions[reused_row].call_facts, local_value)
+                        }
+                        diagnostics.push(diagnostic_at_registration_site(graph, request.module_identity, "E0003", request.span, "a complete comptime function result has no published body", "a comptime function is lowered only from a complete typed function", "publish the checked body from the canonical on-demand Sema result"))
+                        complete = false
+                        skip
+                    }
+                    if shared3.comptime_call_facts_lower_marker(graph, checked_functions[reused_row].call_facts) == .Val(found_lowered) {
+                        node_has_lowered_call = true
+                        if lowered_call == None { lowered_call = Val(found_lowered) }
+                    }
+                    if !index.closure_rows.has_key(reused_row) {
+                        if !index.prefetched_has_refs[node] && checked_functions[reused_row].function == .Val(body) {
+                            comptime_watch_reads(graph, ^index, node, body.tree)
+                        }
+                        if index.prefetched_has_refs[node] {
+                            index.prefetched_has_refs[node] = false
+                            index.closure_rows[reused_row] = ComptimeClosureRow{
+                                refs: foundation.compiler_take_rows<ComptimeFunctionRef>(^index.prefetched_refs[node]),
+                                local_known: index.nodes[node].local_known,
+                                local_impurity: index.nodes[node].local_impurity.copy(),
+                            }
+                        }
+                    }
+                    closure_row: comptime_closure_row(graph, ^index, reused_row, checked_functions[reused_row], module_value && impurity == None, local_value)
+                    if closure_row.local_known {
+                        local_known = true
+                        local_impurity = closure_row.local_impurity.copy()
+                    }
+                    if module_value && impurity == None {
+                        impurity = if local_value { closure_row.local_impurity.copy() } else { closure_row.module_impurity.copy() }
+                    }
+                    loop found in closure_row.refs {
+                        successor: comptime_function_ref_add(^index, ^queue_nodes, mark, found.module_identity, found.function_key)
+                        if settles { successors.push(successor) }
+                    }
+                    rows.push(reused_row)
+                    node_ob = comptime_result_has_obligations(checked_functions[reused_row])
+                    if node_ob { has_obligations = true }
+                }
+            }
+            loop call in checked_functions[reused_row].calls {
+                if call.dsl != None { settles = false }
+                successor: comptime_function_ref_add(^index, ^queue_nodes, mark, call.module_identity, call.callee_key)
+                if settles { successors.push(successor) }
+            }
+            loop function_key in checked_functions[reused_row].reachable_function_keys {
+                if !index.owners_built { comptime_owners_build(graph, ^index) }
+                module_identity: comptime_function_owner(graph.symbols, index, function_key)
+                if {
+                    module_identity == None -> {
+                        diagnostics.push(diagnostic_at_registration_site(graph, request.module_identity, "E0003", request.span, "a nested comptime-reachable function has no unique registered module owner", "on-demand Sema function checks use the exact canonical module and symbol key", "retain the registered owner identity for every reachable function"))
+                        complete = false
+                        settles = false
+                    }
+                    else -> {
+                        owner_identity: module_identity
+                        successor: comptime_function_ref_add(^index, ^queue_nodes, mark, owner_identity, function_key)
+                        if settles { successors.push(successor) }
+                    }
+                }
+            }
+            if settles {
+                index.nodes[node] = ComptimeClosureNode{settled: true, row: index.checked_at[node], successors: successors, obligations: node_ob}
+                index.nodes[node].local_known = local_known
+                index.nodes[node].local_impurity = local_impurity.move()
+                index.nodes[node].has_lowered_call = node_has_lowered_call
+                if module_value && !local_value && impurity == None { index.nodes[node].module_known = true }
+            }
+            if local_value && complete && waiting.len() == 0 && impurity != None {
+                return comptime_local_fallback(impurity)
+            }
+            skip
+        }
         ^waiting_row: -1
         waited_row: index.waiting_at[node]
-        if !settled_foreign && reused_row < 0 && waited_row >= 0 {
+        if !settled_foreign && waited_row >= 0 {
             if !comptime_any_available(available, index.waiting_functions[waited_row].waiting_dependencies) {
                 waiting_row = waited_row
             }
         }
-        fresh: !settled_foreign && reused_row < 0 && waiting_row < 0
+        fresh: !settled_foreign && waiting_row < 0
         if fresh && memory_plan.len() == 0 {
             comptime_memory_plan_ensure(program, threads, ^memory_plan)
         }
@@ -3040,7 +3368,6 @@ comptime_function_closure: fn(
             // Unreachable stop: `settled_foreign` holds only when this node's
             // `foreign` is not None.
             settled_foreign -> index.nodes[node].foreign.copy() ?? panic("a settled foreign closure node lost its check")
-            reused_row >= 0 -> checked_functions[reused_row].copy()
             waiting_row >= 0 -> index.waiting_functions[waiting_row].copy()
             else -> comptime_prefetched(^index, node, program, values, available) ?? comptime_check_fn_with_program(^environment, program, ^comptime_scopes, available, memory_plan[0], values, current.module_identity, current.function_key, host_hooks, ^core_cache)
         }
@@ -3057,9 +3384,13 @@ comptime_function_closure: fn(
             foreign.push(row.copy())
             // An `#Import(c)`'s failure row (sema_check_comptime_function):
             // its callers' obligations against it settle over the closure.
-            failure_solve.comptime_failure_closure_add(graph, ^failure_closure, checked)
+            node_ob: comptime_result_has_obligations(checked)
+            if node_ob { has_obligations = true }
             if checked.waiting_dependencies.len() == 0 && !index.nodes[node].settled {
-                index.nodes[node] = ComptimeClosureNode{settled: true, foreign: Val(checked.move()), obligations: failure_closure.obligations.len() > obligation_mark}
+                index.nodes[node] = ComptimeClosureNode{settled: true, foreign: Val(checked.move()), obligations: node_ob}
+                foreign_nodes.push(node)
+            } else {
+                transient_failure_checks.push(^^checked)
             }
             skip
         }
@@ -3075,11 +3406,12 @@ comptime_function_closure: fn(
         if unlanded { site_waits = true }
         // A fresh check of a function with no row yet adds its row below,
         // which every later visit reuses.
-        ^settles: (reused_row >= 0 || (fresh && index.checked_at[node] < 0)) && checked.waiting_dependencies.len() == 0 && !index.nodes[node].settled && !unlanded
+        ^settles: (fresh && index.checked_at[node] < 0) && checked.waiting_dependencies.len() == 0 && !index.nodes[node].settled && !unlanded
         indexed: settles && fresh && index.nodes[node].indexed && index.prefetched_has_refs[node]
         // A new result is stored once its calls are queued, so it moves in.
         ^store: false
         ^node_has_lowered_call: false
+        ^node_ob: false
         loop dependency in checked.waiting_dependencies {
             comptime_wait_add(^waiting, dependency)
         }
@@ -3119,7 +3451,7 @@ comptime_function_closure: fn(
                 // A reused row's body walks ran at the first closure that
                 // read it (JetDriverComptimeClosureRow); a new row is kept
                 // at the position it is pushed to below.
-                kept_row: if reused_row >= 0 { reused_row } else if index.checked_at[node] < 0 && !unlanded { checked_functions.len() } else { -1 }
+                kept_row: if index.checked_at[node] < 0 && !unlanded { checked_functions.len() } else { -1 }
                 if indexed {
                     // The prefetch resolved every owner and ruled out DSL
                     // sites, waits and unmerged types. Keep exactly its BFS
@@ -3136,8 +3468,8 @@ comptime_function_closure: fn(
                         }
                     }
                     loop child in successors {
-                        if queued.has_key(child) { skip }
-                        queued[child] = true
+                        if index.visit_stamp[child] == mark { skip }
+                        index.visit_stamp[child] = mark
                         queue_nodes.push(child)
                     }
                 } else {
@@ -3167,10 +3499,12 @@ comptime_function_closure: fn(
                         impurity = if local_value { closure_row.local_impurity.copy() } else { closure_row.module_impurity.copy() }
                     }
                     loop found in closure_row.refs {
-                        successor: comptime_function_ref_add(^index, ^queue_nodes, ^queued, found.module_identity, found.function_key)
+                        successor: comptime_function_ref_add(^index, ^queue_nodes, mark, found.module_identity, found.function_key)
                         if settles { successors.push(successor) }
                     }
                 }
+                node_ob = comptime_result_has_obligations(checked)
+                if node_ob { has_obligations = true }
                 if kept_row >= 0 {
                     rows.push(kept_row)
                 } else if stale_row >= 0 && !unlanded {
@@ -3182,8 +3516,8 @@ comptime_function_closure: fn(
                         rows.push(-1)
                         functions.push(conversion.copy())
                     }
+                    transient_failure_checks.push(checked.copy())
                 }
-                failure_solve.comptime_failure_closure_add(graph, ^failure_closure, checked)
                 if (index.checked_at[node] < 0 || stale_row >= 0) && !unlanded { store = true }
             }
         }
@@ -3191,7 +3525,7 @@ comptime_function_closure: fn(
             loop call in checked.calls {
                 // A rejection is local to this run, not the carried index.
                 if call.dsl != None { settles = false }
-                successor: comptime_function_ref_add(^index, ^queue_nodes, ^queued, call.module_identity, call.callee_key)
+                successor: comptime_function_ref_add(^index, ^queue_nodes, mark, call.module_identity, call.callee_key)
                 if settles { successors.push(successor) }
             }
             loop function_key in checked.reachable_function_keys {
@@ -3205,7 +3539,7 @@ comptime_function_closure: fn(
                     }
                     else -> {
                         owner_identity: module_identity
-                        successor: comptime_function_ref_add(^index, ^queue_nodes, ^queued, owner_identity, function_key)
+                        successor: comptime_function_ref_add(^index, ^queue_nodes, mark, owner_identity, function_key)
                         if settles { successors.push(successor) }
                     }
                 }
@@ -3228,7 +3562,7 @@ comptime_function_closure: fn(
             }
         }
         if settles {
-            index.nodes[node] = ComptimeClosureNode{settled: true, row: index.checked_at[node], successors: successors, obligations: failure_closure.obligations.len() > obligation_mark}
+            index.nodes[node] = ComptimeClosureNode{settled: true, row: index.checked_at[node], successors: successors, obligations: node_ob}
             // Retain both outcomes. A refusal is reusable for automatic
             // locals, never a reason to cut a required walk.
             index.nodes[node].local_known = local_known
@@ -3252,10 +3586,26 @@ comptime_function_closure: fn(
     // A waiting closure is checked again once its dependencies land; its rows
     // are not all checked yet, so its obligations settle then.
     if waiting.len() == 0 {
-        graph: program.registration_graph.in_place()
-        ^td: [foundation.InternerDelta]{}
-        if !failure_solve.comptime_failure_closure_settle(^td, graph, failure_closure, ^diagnostics, item_diagnostic_start) {
-            complete = false
+        if has_obligations {
+            graph: program.registration_graph.in_place()
+            ^failure_closure: failure_solve.ComptimeFailureClosure{}
+            loop row in rows {
+                if row >= 0 {
+                    failure_solve.comptime_failure_closure_add(graph, ^failure_closure, checked_functions[row])
+                }
+            }
+            loop fnode in foreign_nodes {
+                if index.nodes[fnode].foreign == .Val(fcheck) {
+                    failure_solve.comptime_failure_closure_add(graph, ^failure_closure, fcheck)
+                }
+            }
+            loop tcheck in transient_failure_checks {
+                failure_solve.comptime_failure_closure_add(graph, ^failure_closure, tcheck)
+            }
+            ^td: [foundation.InternerDelta]{}
+            if !failure_solve.comptime_failure_closure_settle(^td, graph, failure_closure, ^diagnostics, item_diagnostic_start) {
+                complete = false
+            }
         }
         if complete && impurity == None && lowered_call == None { comptime_remember_order(^index, ready_key, queue_nodes, rows) }
     }
@@ -3266,6 +3616,8 @@ priv comptime_drop_prefetched_refs: fn(index: ^ComptimeRunIndex, node: Int) {
     index.nodes[node].indexed = false
     index.prefetched_refs[node] = [ComptimeFunctionRef]{}
     index.prefetched_has_refs[node] = false
+    index.prefetched_const_reads[node] = [String]{}
+    index.prefetched_has_const_reads[node] = false
 }
 
 priv comptime_prefetch_stale: fn(checked: shared3.ComptimeFunctionResult, mark: Int, values: [shared3.ComptimeItemValue], typed: Int, available: shared3.ComptimeAvailableConstants) -> Bool {
@@ -3314,7 +3666,7 @@ comptime_prefetched: fn(index: ^ComptimeRunIndex, node: Int, program: shared3.Pr
 // the run's (SemaComptimeScopes.host_hooks): the walk leaves out the
 // functions whose checks load from the Core library's check
 // (sema_comptime_walk_open). The result is the number of checks kept.
-priv comptime_prefetch: fn(environments: [shared3.ScopeEnvironment], programs: ^[shared3.ProgramTables], available: shared3.ComptimeAvailableConstants, index: ^ComptimeRunIndex, memory_plan: ^[shared3.Plan], values: [shared3.ComptimeItemValue], pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], prepared: ^[ComptimePrepared], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads, leaves: ^ComptimeLeaves, limit: Int) -> Int Err! {
+priv comptime_prefetch: fn(environments: [shared3.ScopeEnvironment], programs: ^[shared3.ProgramTables], available: shared3.ComptimeAvailableConstants, index: ^ComptimeRunIndex, memory_plan: ^[shared3.Plan], values: [shared3.ComptimeItemValue], pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], batch: shared4.ComptimeBatch, prepared: ^[ComptimePrepared], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads, leaves: ^ComptimeLeaves, limit: Int) -> Int Err! {
     if !comptime_prefetches(threads) { return 0 }
     // A waiting check one of whose waits has landed is made again, as the
     // closure that reaches it would make it (jet_driver_comptime_function_closure),
@@ -3332,7 +3684,7 @@ priv comptime_prefetch: fn(environments: [shared3.ScopeEnvironment], programs: ^
     }
     index.waiting_nodes = waiting.move()
     ^demand: ComptimeDemand{}
-    seeds: comptime_prefetch_seeds(programs[0], ^index, pending, prechecks, prepared, ^demand, threads)
+    seeds: comptime_prefetch_seeds(programs[0], ^index, pending, prechecks, batch, prepared, ^demand, threads)
     if seeds.len() == 0 { return 0 }
     workers: comptime_precheck.comptime_walk_admit(threads, programs[0], seeds, host_hooks, grows: true)
     if workers <= 1 { return 0 }
@@ -3364,7 +3716,7 @@ comptime_prefetch_prune: fn(index: ^ComptimeRunIndex, values: [shared3.ComptimeI
             index.expanded_required = [Int:Bool]{}
             index.prefetched[node] = [shared3.ComptimeFunctionResult]{}
         }
-        if index.prefetched_has_refs[node] { comptime_drop_prefetched_refs(^index, node) }
+        if index.prefetched_has_refs[node] || index.prefetched_has_const_reads[node] { comptime_drop_prefetched_refs(^index, node) }
         index.prefetched_marks[node] = -1
         // Keep the typed slot registered in prefetched_nodes until clear.
     }
@@ -3409,7 +3761,7 @@ comptime_prefetch_clear: fn(index: ^ComptimeRunIndex, retain: Bool{false}) {
             index.expanded_required = [Int:Bool]{}
             index.prefetched[node] = [shared3.ComptimeFunctionResult]{}
         }
-        if index.prefetched_has_refs[node] {
+        if index.prefetched_has_refs[node] || index.prefetched_has_const_reads[node] {
             comptime_drop_prefetched_refs(^index, node)
         }
         index.prefetched_marks[node] = -1
@@ -3530,12 +3882,15 @@ comptime_closure_prefetch: fn(environment: shared3.ScopeEnvironment, program: ^s
 // each item's closure queues them (jet_driver_comptime_function_closure).
 // An item its precheck folded lands that fold at its turn and has no
 // closure, so it seeds nothing: most of a pass's items are folded tables.
-priv comptime_seed_rows: fn(program: shared3.ProgramTables, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], prepared: [ComptimePrepared], start: Int, end: Int) -> [Int] {
+priv comptime_seed_rows: fn(program: shared3.ProgramTables, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], batch: shared4.ComptimeBatch, prepared: [ComptimePrepared], start: Int, end: Int) -> [Int] {
     ^ready: [Int]{}
     graph: program.registration_graph
     loop at in start..<end {
         if prechecks[at] == .Val(check) {
-            if !check.complete || check.waiting_dependencies.len() > 0 || check.folded != None {
+            if !check.complete || check.folded != None {
+                skip
+            }
+            if check.waiting_dependencies.len() > 0 && !comptime_computed_waits(batch, check) {
                 skip
             }
             if check.request == .Val(request) {
@@ -3559,15 +3914,15 @@ priv comptime_seed_rows: fn(program: shared3.ProgramTables, pending: [shared3.Co
 
 // Only the eligibility scan reads expressions. Publish the admitted rows
 // in turn order so node numbering and first-seen jobs remain deterministic.
-priv comptime_seed_parts: fn(program: shared3.ProgramTables, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], prepared: [ComptimePrepared], start: Int, ways: Int, parts: ^[[Int]]) {
+priv comptime_seed_parts: fn(program: shared3.ProgramTables, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], batch: shared4.ComptimeBatch, prepared: [ComptimePrepared], start: Int, ways: Int, parts: ^[[Int]]) {
     end: start + (prechecks.len() - start + ways - 1) /% ways
     if end >= prechecks.len() {
-        parts.push(comptime_seed_rows(program, pending, prechecks, prepared, start, prechecks.len()))
+        parts.push(comptime_seed_rows(program, pending, prechecks, batch, prepared, start, prechecks.len()))
         return
     }
     jet_driver_seed_group: #Task(.Group) {
-        head: #Task comptime_seed_rows(program, pending, prechecks, prepared, start, end)
-        comptime_seed_parts(program, pending, prechecks, prepared, end, ways - 1, ^parts)
+        head: #Task comptime_seed_rows(program, pending, prechecks, batch, prepared, start, end)
+        comptime_seed_parts(program, pending, prechecks, batch, prepared, end, ways - 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -3580,12 +3935,12 @@ priv ComptimeDemand: struct {
     replay: [Int]{[Int]{}},
 }
 
-comptime_prefetch_seeds: fn(program: shared3.ProgramTables, index: ^ComptimeRunIndex, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], prepared: [ComptimePrepared], demand: ^ComptimeDemand, threads: threads_mod.CompilerThreads) -> [comptime_precheck.ComptimeFunctionJob] {
+comptime_prefetch_seeds: fn(program: shared3.ProgramTables, index: ^ComptimeRunIndex, pending: [shared3.ComptimeItemSource], prechecks: [shared3.ComptimeItemCheck?], batch: shared4.ComptimeBatch, prepared: [ComptimePrepared], demand: ^ComptimeDemand, threads: threads_mod.CompilerThreads) -> [comptime_precheck.ComptimeFunctionJob] {
     ^jobs: [comptime_precheck.ComptimeFunctionJob]{}
     graph: program.registration_graph
     ways: threads_mod.compiler_threads_admit(threads, prechecks.len(), prechecks.len(), 4, 0, 0)
     ^parts: [[Int]]{}
-    comptime_seed_parts(program, pending, prechecks, prepared, 0, ways, ^parts)
+    comptime_seed_parts(program, pending, prechecks, batch, prepared, 0, ways, ^parts)
     loop {
         ready: parts.pop() ?? break
         loop at in ready {
@@ -3647,6 +4002,8 @@ priv comptime_probe_part: fn(graph: shared3.RegistrationGraph, index: ComptimeRu
         if comptime_settled_probe(check) && comptime_types_readable(graph, check) && check.function == .Val(body) {
             probe.local_known = true
             probe.local_impurity = comptime_row_impurity(graph, check, body, true)
+            probe.const_reads = comptime_collect_const_reads(graph, body.tree)
+            probe.has_const_reads = true
             if probe.local_impurity == None {
                 defaults: comptime_default_roots(body)
                 // copy: the closure merges exactly the rows the check made.
@@ -3701,6 +4058,10 @@ priv comptime_prefetch_keep_in: fn(program: shared3.ProgramTables, index: ^Compt
             if probe.local_impurity == None {
                 index.prefetched_refs[node] = probe.refs.move()
                 index.prefetched_has_refs[node] = true
+            }
+            if probe.has_const_reads {
+                index.prefetched_const_reads[node] = probe.const_reads.move()
+                index.prefetched_has_const_reads[node] = true
             }
             index.nodes[node] = ComptimeClosureNode{local_known: true, local_impurity: probe.local_impurity.move()}
         } else {
@@ -3811,7 +4172,13 @@ priv comptime_prefetch_expand: fn(graph: shared3.RegistrationGraph, index: ^Comp
         ^edges: [Int]{}
         if expand && !waiting && readable {
             if check.function == .Val(function) {
-                comptime_watch_reads(graph, ^index, node, function.tree)
+                if index.prefetched_has_const_reads[node] {
+                    const_reads: foundation.compiler_take_rows<String>(^index.prefetched_const_reads[node])
+                    index.prefetched_has_const_reads[node] = false
+                    comptime_watch_const_keys(^index, node, const_reads)
+                } else {
+                    comptime_watch_reads(graph, ^index, node, function.tree)
+                }
                 refs: if index.prefetched_has_refs[node] {
                     foundation.compiler_take_rows<ComptimeFunctionRef>(^index.prefetched_refs[node])
                 } else {
@@ -5709,7 +6076,7 @@ comptime_flush_items: fn(
     ^failed_keys: names_mod.name_table()
     ^loan: native_mod.Batch{}
     #Defer { native_mod.batch_close(^loan) }
-    ways: threads_mod.compiler_threads_admit(request.compiler_threads, 12, batch.entries.len(), 1, 16777216, 0)
+    ways: threads_mod.compiler_threads_admit(request.compiler_threads, 6, batch.entries.len(), 1, 16777216, 0)
     loop item in 0..<batch.entries.len() {
         dep_failed: loop dep in batch.entries[item].dependencies {
             if names_mod.name_find(failed_keys, dep) != None { break true }
@@ -6498,11 +6865,11 @@ comptime_run2: fn(
         ^prepared: [ComptimePrepared]{}
         ^leaves: ComptimeLeaves{}
         comptime_prefetch_prune(^run_index, values, available)
-        comptime_prepare(programs[0], ^run_index, checked_functions, values, pending, prechecks, request.compiler_threads, request.eval_config.max_collection_len, ^leaves, ^prepared)!
+        comptime_prepare(programs[0], ^run_index, checked_functions, values, pending, prechecks, batch, request.compiler_threads, request.eval_config.max_collection_len, ^leaves, ^prepared)!
         prepared_functions: run_index.value_functions.functions.len()
         shared4.trace_step_end(request.trace_sink, "comptime.prepare", prepared.len())
         shared4.trace_step_begin(request.trace_sink, "comptime.prefetch")
-        prefetched: comptime_prefetch(environments, ^programs, available, ^run_index, ^memory_plan, values, pending, prechecks, ^prepared, request.host_hooks, request.compiler_threads, ^leaves, request.eval_config.max_collection_len)!
+        prefetched: comptime_prefetch(environments, ^programs, available, ^run_index, ^memory_plan, values, pending, prechecks, batch, ^prepared, request.host_hooks, request.compiler_threads, ^leaves, request.eval_config.max_collection_len)!
         shared4.trace_step_end(request.trace_sink, "comptime.prefetch", prefetched)
         shared4.trace_step_begin(request.trace_sink, "comptime.prepare.leaf")
         if leaves.ready.len() > 0 {
@@ -6520,6 +6887,10 @@ comptime_run2: fn(
         prechecked_typed: available.typed
         loop pending.len() > 0 {
             if pending.len() == ahead_count {
+                if values.len() > resolved_count {
+                    comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
+                    resolved_count = values.len()
+                }
                 if next_pending.len() > 0 {
                     pending.reverse()
                     held = foundation.compiler_take_rows<shared3.ComptimeItemSource>(^pending)
@@ -6537,13 +6908,16 @@ comptime_run2: fn(
             ^retry: true
             loop retry {
                 retry = false
-                if values.len() > resolved_count {
-                    comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
-                    resolved_count = values.len()
-                }
                 // Its waits stand until one of them lands, unless the batch
                 // computes them all, which it may read in the batch's program.
                 settled_pair: shared3.comptime_key_set_pair(settled_waits.items, source.module_identity, source.key) ?? -1
+                // Batch-defer applying newly folded values across consecutive
+                // self-contained precheck-folded items that read zero new state.
+                can_defer_apply: if settled_pair < 0 && precheck == .Val(pc) && pc.complete && pc.dependencies.len() == 0 && pc.waiting_dependencies.len() == 0 && pc.folded != None && pc.diagnostics.len() == 0 && !source.impure && !source.module_value && !source.local_value && !source.test_name && !source.ahead && source.kind != shared3.ComptimeItemKind.DSL && source.kind != shared3.ComptimeItemKind.FieldDefault && source.dsl.len() == 0 && source.point_name == None { true } else { false }
+                if values.len() > resolved_count && !can_defer_apply {
+                    comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
+                    resolved_count = values.len()
+                }
                 if settled_pair >= 0 && settled_waits.waits[settled_pair] == .Val(previous_waits) {
                     if !comptime_any_available(available, previous_waits) && !comptime_batch_computes(batch, previous_waits) {
                         wait_rows.push(
@@ -6721,7 +7095,7 @@ comptime_run2: fn(
                 }
                 // A whole input whose path is literal or already landed
                 // needs a host read but no native image.
-                if shared4.comptime_direct_input(programs[0], comptime_request, values, ^fold_rows, batch_deps.len() > 0) == .Val(literal_input) {
+                if folded == None && shared4.comptime_direct_input(programs[0], comptime_request, values, ^fold_rows, batch_deps.len() > 0) == .Val(literal_input) {
                     value: if inc_ct_plan.cache_dir != "" {
                         read_val: shared4.comptime_read_input_inc(request, source.source_file, literal_input, inc_ct_plan.input_tx, inc_ct_plan.fetch_tx) !! {
                             shared4.jet_inc_comptime_drain_item(^inc_ct_plan, programs[0].registration_graph, source, true)
@@ -6796,12 +7170,18 @@ comptime_run2: fn(
                         comptime_request.expected_type = foundation.type_none()
                     }
                 }
-                if staging.run_index_values < values.len() {
+                if folded == None && staging.run_index_values < values.len() {
                     comptime_index_values(^run_index, values, staging.run_index_values)
                     staging.run_index_values = values.len()
                 }
-                if holder_root != None || prepared_functions != run_index.value_functions.functions.len() || shared3.diagnostics_have_pending_obligations(diagnostics, item_diagnostic_start) {
+                if holder_root != None || prepared_functions != run_index.value_functions.functions.len() {
                     plan = ComptimePrepared{}
+                } else if shared3.diagnostics_have_pending_obligations(diagnostics, item_diagnostic_start) {
+                    // Pending obligations still need the ordered failure solve,
+                    // but `plan.refs` (expression implicit roots) remains valid.
+                    plan.settled = None
+                    plan.value = None
+                    plan.leaf_node = -1
                 }
                 if plan.leaf_node >= 0 && (batch_deps.len() > 0 || !comptime_publish_leaf(plan, ^run_index, programs[0], values, available, ^checked_functions)) {
                     plan = ComptimePrepared{}
@@ -6833,6 +7213,15 @@ comptime_run2: fn(
                         skip
                     }
                     counters.fold_unproven += 1
+                }
+                // Flush any deferred folded values before entering closures.
+                if values.len() > resolved_count {
+                    comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
+                    resolved_count = values.len()
+                }
+                if staging.run_index_values < values.len() {
+                    comptime_index_values(^run_index, values, staging.run_index_values)
+                    staging.run_index_values = values.len()
                 }
                 if source.local_value && comptime_local_refusal(programs[0].registration_graph.symbols, ^run_index, comptime_request, plan) == .Val(reason) {
                     comptime_local_value_runs(^values, source, reason)
@@ -7149,6 +7538,12 @@ comptime_run2: fn(
                 loop emitted.len() < next_pending.len() { emitted.push(frontier.ready[turn]) }
                 turn += 1
             }
+        }
+        // Flush any deferred folded values from the tail of this pass before
+        // checking blocked waits, flushing the batch, or advancing the frontier.
+        if values.len() > resolved_count {
+            comptime_apply_landed(^environments[0], ^programs[0], ^available, staging.sites, values, resolved_count, ^trail, request.trace_sink)
+            resolved_count = values.len()
         }
         // A dependency on the batch alone is not a barrier: while this
         // pass unlocked other work, let it join the same native program.
